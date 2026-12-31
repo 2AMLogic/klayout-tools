@@ -14,6 +14,10 @@ Two OpenROAD sessions, both generated here as plain ``*_lines`` emitters:
   the pins its routes reach (``EST-0026``, which the route stage's own log
   carries too), and a separate ``read_db`` never does.
 
+Each session ends its measurements with ``check_antennas`` (issue #11829):
+the repair session on the unedited design, the after session on the repaired
+one.
+
 Every measurement the Python side parses sits between ``===KLT_ECO_...===``
 markers; a check that ran prints an explicit ``KLT_ECO_CHECK_OK`` sentinel so
 a block that never ran is never read as zero.
@@ -25,7 +29,9 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from ._openroad_io import script_stem
 from ._tcl import tcl_literal
+from .place_and_route_antenna import antenna_check_lines
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_completeness import routing_completeness_lines
 from .place_and_route_detailed_route import DetailedRouteSettings, detailed_route_lines
@@ -259,10 +265,16 @@ class EcoSession:
 
     @property
     def stem(self) -> str:
-        return f"{self.hdl_toplevel}{ECO_STEM}"
+        return f"{script_stem(self.hdl_toplevel)}{ECO_STEM}"
 
     def path(self, suffix: str) -> str:
         return os.path.join(self.output_dir, f"{self.stem}{suffix}")
+
+    @property
+    def antenna_stems(self) -> tuple[str, str]:
+        """The ``(before, after)`` names the antenna reports are filed under
+        (:func:`~klayout_tools.place_and_route_antenna.antenna_report_path`)."""
+        return f"{self.stem}_before", self.stem
 
     @property
     def odb_path(self) -> str:
@@ -364,6 +376,9 @@ def repair_script_lines(session: EcoSession) -> list[str]:
         *session.wire_rc_lines,
         "estimate_parasitics -global_routing",
         *_check_lines("BEFORE_EST"),
+        *antenna_check_lines(
+            session.output_dir, session.antenna_stems[0], guarded=True
+        ),
         f"write_guides {tcl_literal(session.guides_before_path)}",
         *_ECO_PROCS.strip("\n").splitlines(),
         "set klt_eco_fillers [klt_eco_filler_masters]",
@@ -441,7 +456,8 @@ def _grid_lines() -> list[str]:
 
 def after_script_lines(session: EcoSession) -> list[str]:
     """The after session: a fresh ``read_db`` of the repaired ODB, the same
-    constraints, and the global-routing estimate the repair is judged on."""
+    constraints, the global-routing estimate the repair is judged on, and the
+    repaired design's antenna check."""
     return [
         f"read_db {tcl_literal(session.odb_path)}",
         *session.liberty_lines,
@@ -450,5 +466,8 @@ def after_script_lines(session: EcoSession) -> list[str]:
         *session.wire_rc_lines,
         "estimate_parasitics -global_routing",
         *_check_lines("AFTER_EST"),
+        *antenna_check_lines(
+            session.output_dir, session.antenna_stems[1], guarded=True
+        ),
         f'puts "{_COMPLETE}"',
     ]

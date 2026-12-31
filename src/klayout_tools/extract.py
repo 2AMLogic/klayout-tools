@@ -146,6 +146,7 @@ from . import extract_dead_metal as _dead_metal
 from . import extract_label_scope, extract_rerun_replay, extract_runset
 from . import extract_resistor_bends as _bends
 from . import extract_split_terminal as _split_terminal
+from . import parasitics_temperature as _rc_temperature
 from ._annotation import is_reserved_annotation_layer
 from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
@@ -165,7 +166,6 @@ from ._report_verify import (
     hash_check,
     resolve_committed_path,
 )
-from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import positional_input_hash_check
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result
@@ -295,10 +295,20 @@ from .extract_hierarchical_account import (
     _HIERARCHICAL_PASSTHROUGH,
     _hierarchical_unsupported,
 )
-from .extract_hierarchical_preflight import _validate_hierarchical_request
+from .extract_hierarchical_preflight import (
+    _normalize_hierarchical_cells,
+    _validate_hierarchical_request,
+    _validate_hierarchical_selection,
+)
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
-from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
+from .extract_labelled_mos_capacitor import (
+    extract_labelled_mos_capacitors,
+    resolve_labelled_mos_capacitors,
+)
+from .extract_layer_coverage import _unread_stream_layers
+from .extract_load_solve import resolve_load_solve, solve_load_case
+from .extract_mom_capacitor import register_mom_capacitors
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
 )
@@ -330,7 +340,10 @@ from .extract_netlist_target import _resolve_netlist_target as _resolve_netlist_
 from .extract_netlist_target import (
     _validate_no_netlist_flags as _validate_no_netlist_flags,
 )
-from .extract_netlist_target import _validate_safe_spice_names_flags
+from .extract_netlist_target import (
+    _validate_safe_spice_names_flags,
+    default_subcircuit_output_path,
+)
 
 # Moved out (issue #5481) and re-exported, so every existing
 # `from .extract import _resolve_netlist_target` still resolves -- and
@@ -343,6 +356,8 @@ from .extract_netlist_write import (
     write_spice_netlist,
 )
 from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
+from .extract_on_resistance import measure_on_resistance, resolve_on_resistance
+from .extract_openrcx import load_committed_extract_report as _load_committed_report
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
@@ -354,6 +369,7 @@ from .extract_parasitics import (
 from .extract_parasitics import spice_safe_net_name as spice_safe_net_name
 from .extract_parasitics_block import build_parasitics_report
 from .extract_parasitics_delay import attach_delays, parse_delay_drivers
+from .extract_parasitics_mom_cap import MomCapMetal, attach_mom_cap_metal
 from .extract_parasitics_unmodelled_overlap import attach_unmodelled_overlaps
 
 # Passive-device geometry and MoM-capacitor extraction live in their own
@@ -364,7 +380,6 @@ from .extract_parasitics_unmodelled_overlap import attach_unmodelled_overlaps
 # `netlist_capacitor_recovery.py`, `pdk_models.py`, `tests/test_sg13g2_deck.py`).
 from .extract_passive_regions import MOM_FEED_TOKENS as MOM_FEED_TOKENS
 from .extract_passive_regions import (
-    _build_mom_capacitor_extractor,
     _capacitor_top_via_exclusions,
     _detect_unclaimed_resistor_markers,
     _exclude_capacitor_top_via_overlap,
@@ -390,6 +405,7 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_pin_split import pin_label_scope, retie_split_pins
+from .extract_port_network import require_port_pins, write_port_network_deck
 from .extract_preflight import (
     preflight_layout,
     require_declared_set_for_rename,
@@ -461,9 +477,15 @@ from .extract_spef_block import (
     _spef_missing_conn_warnings as _spef_missing_conn_warnings,
 )
 from .extract_spef_block import write_spef_block
+from .extract_sub_metals import connect_sub_metals, read_sub_metals, register_sub_metals
 from .extract_subcircuit_flags import (
     validate_subcircuit_flags,
     validate_subcircuit_placement,
+)
+from .extract_substrate_global import (
+    global_substrate_nets,
+    resolve_substrate_scopes,
+    unshadow_global_ports_in_file,
 )
 from .extract_substrate_nets import (
     _read_substrate_taps,
@@ -708,53 +730,54 @@ def run_extract(
     parasitics_delay: Sequence[str] | None = None,
     parasitics_file: str | None = None,
     *,
+    parasitics_exclude_mom_cap_metal: bool = False,
+    load_solve: str | Mapping[str, Any] | None = None,
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
+    resistance_subcircuit: str | None = None,
+    on_resistance: Mapping[str, Any] | None = None,
+    resistance_temperature: _rc_temperature.ResistanceTemperature | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
-    Under the default ``klayout`` engine, ``deck_file`` supplies an extraction
-    deck from a Python module in place of ``deck_name``. Its stem names the
-    deck and the report records the hash of the imported source. Deck modules
-    support device and connectivity extraction. See docs/cli/extract.md,
-    "Deck modules", for the file contract and supported options.
-    Under ``klayout-runset``, ``deck_file`` selects the PDK's own LVS runset
-    (:mod:`klayout_tools.extract_runset`).
+    Under the default ``klayout`` engine, ``deck_file`` supplies an extraction deck from
+    a Python module in place of ``deck_name``. Its stem names the deck and the report
+    records the hash of the imported source. Deck modules support device and
+    connectivity extraction. See docs/cli/extract.md, "Deck modules", for the file
+    contract and supported options. Under ``klayout-runset``, ``deck_file`` selects the
+    PDK's own LVS runset (:mod:`klayout_tools.extract_runset`).
 
-    The report carries an additive ``timing`` object (issue #3181):
-    ``stages`` (wall seconds per named stage), ``total_seconds`` and
-    ``unattributed_seconds``. The ``progress`` keyword (added by the ``_timed``
-    wrapper, not in the signature below) narrates stages to stderr when ``True``
-    and emits only the 30 s heartbeat for ``"heartbeat"``; default: silent.
+    The report carries an additive ``timing`` object (issue #3181): ``stages`` (wall
+    seconds per named stage), ``total_seconds`` and ``unattributed_seconds``. The
+    ``progress`` keyword (added by the ``_timed`` wrapper, not in the signature below)
+    narrates stages to stderr when ``True`` and emits only the 30 s heartbeat for
+    ``"heartbeat"``; default: silent.
 
-    ``no_netlist`` (issue #2850, ``klt extract --no-netlist``) is the opt-in
-    census-only mode. It writes the full deck in a private temporary directory
-    and discards it. The writer contributes model substitution warnings to the
-    report. Counts are preserved, and the netlist path and hashes are null.
-    Case collisions in node or parasitic card names can pass because only
-    persistent decks are screened. Incompatible with ``output``,
-    ``subcircuit_cell``/``subcircuit_output`` and ``safe_spice_names``.
+    ``no_netlist`` (issue #2850, ``klt extract --no-netlist``) is the opt-in census-only
+    mode. It writes the full deck in a private temporary directory and discards it. The
+    writer contributes model substitution warnings to the report. Counts are preserved,
+    and the netlist path and hashes are null. Case collisions in node or parasitic card
+    names can pass because only persistent decks are screened. Incompatible with
+    ``output``, ``subcircuit_cell``/``subcircuit_output`` and ``safe_spice_names``.
 
-    ``safe_spice_names`` (issue #9207, ``klt extract --safe-spice-names``)
-    is the opt-in final pass over the written deck that renames every node
-    and instance token to ``[A-Za-z0-9_]+`` -- ``\\$6`` to ``n_6``, ``A|B``
-    to ``A_B``, ``M$1`` to ``M_1`` -- so an ngspice ``.control`` block can
-    name an internal node or a device current that today only parses. The
-    pass runs after every other post-pass (pin ties, pin order) and before
-    the hash, so ``netlist_sha256`` covers the renamed deck; see
-    :mod:`klayout_tools.spice_safe_names` for the rule. Additive in the
-    report, and only under the flag: every ``nets[]``/``devices[]`` entry
-    gains ``spice_name`` (``name`` is unchanged) and the ``safe_spice_names``
-    block lists the renames. ``--check --rerun`` replays the flag from that
-    block. Incompatible with ``no_netlist``, the ``--subcircuit`` family and
-    the runset engine (each refused by name). ``False`` (the default) is
-    byte-identical to before this parameter existed.
+    ``safe_spice_names`` (issue #9207, ``klt extract --safe-spice-names``) is the opt-in
+    final pass over the written deck that renames every node and instance token to
+    ``[A-Za-z0-9_]+`` -- ``\\$6`` to ``n_6``, ``A|B`` to ``A_B``, ``M$1`` to ``M_1``
+    -- so an ngspice ``.control`` block can name an internal node or a device current
+    that today only parses. The pass runs after every other post-pass (pin ties, pin
+    order) and before the hash, so ``netlist_sha256`` covers the renamed deck; see
+    :mod:`klayout_tools.spice_safe_names` for the rule. Additive in the report, and
+    only under the flag: every ``nets[]``/``devices[]`` entry gains ``spice_name``
+    (``name`` is unchanged) and the ``safe_spice_names`` block lists the renames.
+    ``--check --rerun`` replays the flag from that block. Incompatible with
+    ``no_netlist``, the ``--subcircuit`` family and the runset engine (each refused by
+    name). ``False`` (the default) is byte-identical to before this parameter existed.
 
-    ``lvs_report`` (issue #9334, ``klt extract --net-names-from-lvs``) is a
-    ``klt lvs --format json`` report whose ``net_correspondence[]`` -- the layout
-    net pairing the compare *proved* -- is replayed onto this extraction: every
-    top-circuit net it covers takes its reference name, every other net keeps its
-    own. Applied after every other net-rename pass, so ``nets[]``, the parasitics
-    passes, the SPEF writer and the written netlist all see one spelling.
+    ``lvs_report`` (issue #9334, ``klt extract --net-names-from-lvs``) is a ``klt lvs
+    --format json`` report whose ``net_correspondence[]`` -- the layout net pairing the
+    compare *proved* -- is replayed onto this extraction: every top-circuit net it
+    covers takes its reference name, every other net keeps its own. Applied after every
+    other net-rename pass, so ``nets[]``, the parasitics passes, the SPEF writer and
+    the written netlist all see one spelling.
     Fail-closed -- a report that does not describe this extraction raises before
     any net is renamed; see :mod:`klayout_tools.extract_net_renames` for the
     contract, the ``error.code`` values, the zero-rename ``warnings[]`` entry and
@@ -763,23 +786,24 @@ def run_extract(
 
     ``parasitics_delay`` (#9674): driver terminals for ``--parasitics-delay``.
 
-    ``parasitics_file`` (``klt extract --parasitics-file``, issue #11236) is a
-    JSON file whose R/C tables replace the deck's curated ones, loaded into an
-    ordinary :class:`~klayout_tools.decks.ParasiticsDeck` so the RC passes are
-    unchanged (:mod:`klayout_tools.parasitics_file`). It needs ``parasitics``
-    unless ``deck_name`` is ``None``, in which case the file's ``layers`` block
-    is also the deck: no curated deck is looked up, the report's ``deck`` is
-    ``None``, ``provenance.deck`` pins the file, and ``--pdk``/``--pdk-root``
-    and ``--substrate-spreading`` are refused. The additive
-    ``parasitics.coefficient_file`` names the file and its SHA-256.
+    ``parasitics_file`` (``--parasitics-file``, #11236) replaces the R/C tables
+    (:mod:`klayout_tools.parasitics_file`). It needs ``parasitics`` unless
+    ``deck_name`` is ``None``, when its ``layers`` block is also the deck
+    (``--pdk``/``--substrate-spreading`` are then refused).
+    ``resistance_temperature`` (#12122) evaluates the resistances at a given
+    temperature (:mod:`klayout_tools.parasitics_temperature`).
+
+    ``resistance_subcircuit`` (``--resistance-subcircuit``, issue #10677) writes
+    the ``resistance_ports`` networks as standalone resistor-only ``.SUBCKT`` decks.
+    ``on_resistance`` (``--on-resistance-*``, #12011) adds that report block.
+    ``load_solve`` (``--load-solve``, #12099): see :mod:`.extract_load_solve`.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``), or is ``None`` for a deck-less
-    ``parasitics_file`` run. ``output`` overrides the written
-    SPICE path (default: ``path`` with its extension replaced by
-    ``.spice``, next to the input -- the "next to the input" convention
-    ``klt render``/``klt sim`` already use). ``top`` selects the top cell
-    when the stream has more than one (required in that case; otherwise
+    ``parasitics_file`` run. ``output`` overrides the written SPICE path (default:
+    ``path`` with its extension replaced by ``.spice``, next to the input -- the "next
+    to the input" convention ``klt render``/``klt sim`` already use). ``top`` selects
+    the top cell when the stream has more than one (required in that case; otherwise
     optional and must name the sole top cell if given).
 
     ``deck_options`` (``klt extract --deck-option <key>=<value>``, repeatable;
@@ -1197,6 +1221,14 @@ def run_extract(
     ``critical_nets`` rather than ``mom_net``'s stricter contract.
     ``None``/empty (the default) runs the full-layout pass -- byte-identical
     to before this feature existed.
+
+    ``parasitics_exclude_mom_cap_metal`` (``klt extract
+    --parasitics-exclude-mom-cap-metal``, issue #11794) removes each
+    recognised MoM capacitor's own metal from its terminal nets before
+    R/C is measured -- see :mod:`klayout_tools.extract_parasitics_mom_cap`.
+    ``False`` (the default) keeps it in the interconnect RC and says so in
+    ``warnings``. Requires ``parasitics=True``; not combinable with
+    ``mom_net`` or ``resistance_graph``.
 
     ``parasitics_top_cell_only`` (``klt extract --parasitics-top-cell-only``,
     issue #1704) additionally splits each net's ground R/C into the portion
@@ -2155,6 +2187,9 @@ def run_extract(
         parasitics_deck = coefficient_file.parasitics
     elif parasitics:
         parasitics_deck = resolve_parasitics_deck(deck_name, requested_deck_options)
+    parasitics_deck, temperature = _rc_temperature.apply_resistance_temperature(
+        parasitics_deck, resistance_temperature, r_cut_ohm=resistance_graph_r_cut_ohm
+    )
 
     # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (
@@ -2173,6 +2208,7 @@ def run_extract(
         parasitics_nets=parasitics_nets,
         parasitic_variants=parasitic_variants,
         parasitics_top_cell_only=parasitics_top_cell_only,
+        parasitics_exclude_mom_cap_metal=parasitics_exclude_mom_cap_metal,
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
@@ -2195,12 +2231,15 @@ def run_extract(
         parasitics=parasitics,
         probes=probes,
     )
+    load_case = resolve_load_solve(load_solve, parasitics_deck)
     declared_ports = resolve_resistance_ports(
         resistance_ports,
         parasitics_deck,
         resistance_graph=resistance_graph,
         emits_graph=emit_selected_resistance or emit_resistance_network,
     )
+    require_port_pins(resistance_subcircuit, declared_ports)
+    switch = resolve_on_resistance(on_resistance, parasitics_deck)
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
     # unparseable or non-matching report fails fast. The loader owns its `None` test
@@ -2275,6 +2314,7 @@ def run_extract(
         parasitics_nets=parasitics_nets_set,
         net_selectors=net_selectors,
         parasitics_top_cell_only=parasitics_top_cell_only,
+        parasitics_exclude_mom_cap_metal=parasitics_exclude_mom_cap_metal,
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
@@ -2334,13 +2374,9 @@ def run_extract(
 
     netlist_path, scratch_dir = _resolve_netlist_target(path, output, no_netlist)
 
-    # `_purge_preserving_named_nets()` (in `_extract_netlist`) still drops a
-    # circuit entirely when it has no devices, no named/labelled nets, and no
-    # subcircuits -- a legitimate "nothing extracted" result, not an error:
-    # report zero devices/nets rather than dereferencing a `None` circuit. A
-    # circuit with named/labelled nets but zero devices survives with those
-    # nets/pins intact instead (issue #539) -- `circuit` below is only ever
-    # `None` for the genuinely-empty case.
+    # `_purge_preserving_named_nets()` drops only a circuit with no devices,
+    # named nets or subcircuits: report zero devices/nets for that `None`
+    # circuit. Named nets without devices survive (issue #539).
     #
     # `devices[]`/`nets[]` are built from the schematic-equivalent netlist
     # *before* any parasitic R/C is injected, so they carry their exact
@@ -2360,6 +2396,9 @@ def run_extract(
 
     circuit = netlist.circuit_by_name(top_cell_name)
     bend_approximations = _bends.resistor_bend_approximations(circuit, deck)
+    load_field = solve_load_case(
+        load_case, netlist, extractors, deck, top_cell_name, dbu_um
+    )
     if circuit is not None:
         # JSON and SPICE read the same device parameters after any corrections.
         devices, device_counts = _describe_devices(circuit, device_instance_paths)
@@ -2367,6 +2406,9 @@ def run_extract(
     else:
         devices, device_counts, nets = [], {}, []
     device_census = finfet_device_census(deck, circuit)  # before parasitic injection
+    switch_field = measure_on_resistance(
+        switch, netlist, extractors, deck, top_cell_name, dbu_um
+    )
 
     # Snapshotted *here* -- before `_inject_parasitics` below can add a single
     # R/C/L -- so `--subcircuit` (issue #2245) can tell a real device from an
@@ -2374,13 +2416,8 @@ def run_extract(
     # See `_pre_parasitic_device_ids`' own docstring.
     pre_parasitic_device_ids = _pre_parasitic_device_ids(circuit, subcircuit_cell)
 
-    # `--matched-group` (issue #1018): a caller-declared set of device
-    # instances expected to stay geometrically matched (a differential pair,
-    # a current-mirror leg) -- see `run_extract`'s own `matched_device_groups`
-    # docstring paragraph and `_describe_matched_device_groups`'s docstring
-    # for the exact comparison. Computed from the already-built `devices[]`
-    # (so it reuses the same rounded `params` values every other consumer of
-    # this response reads), independent of `--parasitics`/`--pdk`.
+    # `--matched-group` (issue #1018): see `_describe_matched_device_groups`.
+    # Computed from `devices[]`, independent of `--parasitics`/`--pdk`.
     matched_device_groups_report, matched_group_warnings = (
         _describe_matched_device_groups(matched_device_groups, devices)
     )
@@ -2447,10 +2484,15 @@ def run_extract(
     # coupling element covers, attached after the block the same way
     # `attach_delays` does.
     attach_unmodelled_overlaps(parasitics_report, parasitic_nets, warnings)
+    attach_mom_cap_metal(
+        parasitics_report, warnings, exclude=parasitics_exclude_mom_cap_metal
+    )
     attach_substrate_globals(
         parasitics_report, parasitic_nets, warnings, deck.substrate_net
     )
     attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
+    if temperature is not None:
+        temperature.attach(parasitics_report, path, warnings)
 
     spef_path = write_spef_block(
         circuit=circuit,
@@ -2465,19 +2507,14 @@ def run_extract(
         warnings=warnings,
     )
 
-    # Issue #1503: every synthesized substrate identity `_tie_substrate_nets_
-    # to_ground` just tied to ground (`substrate_dc_tie["nets"]`, already
-    # computed above as part of `parasitics_report`) is declared SPICE-global
-    # via `.GLOBAL` -- see `create_model_binding_delegate`'s `global_nets`
-    # docstring paragraph and `_tie_substrate_nets_to_ground`'s own docstring
-    # for why. `[]` (the pre-#1503 default) whenever `--parasitics` was not
-    # given or synthesized no substrate identity at all (then
-    # `create_model_binding_delegate`'s `write_header` emits nothing).
-    substrate_global_nets: list[str] = []
+    # Every synthesized substrate identity `--parasitics` tied to ground (none
+    # without it). Each deck writer declares `.GLOBAL` the ones that are not
+    # ports of the circuit it writes (issues #1503, #11838).
+    substrate_tied_nets: list[str] = []
     if parasitics_report is not None:
-        substrate_global_nets = [
-            entry["net"] for entry in parasitics_report["substrate_dc_tie"]["nets"]
-        ]
+        substrate_tied_nets = resolve_substrate_scopes(
+            parasitics_report["substrate_dc_tie"], circuit, pin_renames
+        )
     # `--hierarchical-cells` (issue #2722): rebuild hierarchy in the live netlist now --
     # after every flat-view field above (devices[], nets[], counts) was computed and
     # before the writer runs -- so the ordinary writer, model bindings and digest path
@@ -2487,13 +2524,13 @@ def run_extract(
         netlist, circuit, hierarchical_names, hierarchy_placements
     )
 
-    reported_netlist_path, netlist_sha256, pin_ties, safe_names = write_flat_netlist(
+    written = write_flat_netlist(
         kdb=kdb,
         netlist=netlist,
         circuit=circuit,
         deck_name=deck_name,
         model_bindings=model_bindings,
-        substrate_global_nets=substrate_global_nets,
+        substrate_tied_nets=substrate_tied_nets,
         parasitics_report=parasitics_report,
         substrate_tie_requested=substrate_tie_requested,
         fixed_value_capacitor_note=fixed_value_capacitor_note,
@@ -2507,6 +2544,7 @@ def run_extract(
         nwell_body_binding_lines=nwell_body_binding_lines(abstracted_cells),
         safe_spice_names=safe_spice_names,
     )
+    reported_netlist_path, netlist_sha256, pin_ties, safe_names, port_renames = written
 
     # Write and hash the flat result before --subcircuit slices the live
     # circuit. The separate deck contains the selected cell's devices (#2245).
@@ -2522,14 +2560,22 @@ def run_extract(
         device_instance_paths=device_instance_paths,
         pre_parasitic_device_ids=pre_parasitic_device_ids,
         model_bindings=model_bindings,
-        substrate_global_nets=substrate_global_nets,
-        parasitics=parasitics_report is not None,
+        substrate_tied_nets=substrate_tied_nets,
+        parasitics_report=parasitics_report,
         substrate_tie_ohms=substrate_tie_requested,
         coefficient_file=coefficient_file,
     )
-    # The slice's own warnings are also surfaced in the top-level `warnings[]`,
-    # so a caller reading only that (the documented contract) still sees them.
     warnings.extend(_subcircuit_warnings(subcircuit_report))
+    port_network_report = write_port_network_deck(
+        resistance_subcircuit,
+        parasitic_nets,
+        declared_ports,
+        netlist,
+        warnings,
+        temperature_note=_rc_temperature.netlist_temperature_note(
+            parasitics_report, "* parasitic "
+        ),
+    )
 
     result = assemble_extract_report(
         abstracted_cells=abstracted_cells,
@@ -2586,59 +2632,19 @@ def run_extract(
     )
 
     result.update(device_census)
+    result.update(switch_field)
     result.update(extract_label_scope.label_scope_field(label_scope))  # 9298
+    if port_renames and reported_netlist_path is not None:
+        result["global_port_renames"] = port_renames
+    if port_network_report is not None:
+        result["resistance_subcircuit"] = port_network_report
+    result.update(load_field)
     return result
 
 
 # --------------------------------------------------------------------------- #
 # --check / --rerun: verify a previously committed report (issue #1149)
 # --------------------------------------------------------------------------- #
-
-
-def _normalize_hierarchical_cells(
-    hierarchical_cells: Sequence[str],
-    *,
-    parasitics: bool,
-    subcircuit_cell: str | None,
-    abstract_cell_patterns: tuple[str, ...],
-    abstract_cell_lef_paths: tuple[str, ...],
-) -> tuple[str, ...]:
-    """Normalize ``--hierarchical-cells`` (issue #2722) to a sorted, de-duped
-    tuple (``()`` when omitted) and reject the option combinations it does
-    not support -- before the extraction engine runs."""
-    names = tuple(sorted({name.strip() for name in hierarchical_cells}))
-    if not hierarchical_cells:
-        return ()
-    if not all(names) or not names:
-        raise ExtractError("--hierarchical-cells was given an empty cell name")
-    from .extract_hierarchy import HierarchyError, reject_unsupported_combinations
-
-    try:
-        reject_unsupported_combinations(
-            parasitics=parasitics,
-            subcircuit_cell=subcircuit_cell,
-            abstract_cell_patterns=abstract_cell_patterns,
-            abstract_cell_lef_paths=abstract_cell_lef_paths,
-        )
-    except HierarchyError as exc:
-        raise ExtractError(str(exc)) from exc
-    return names
-
-
-def _validate_hierarchical_selection(
-    layout: Any, top_cell: Any, names: tuple[str, ...]
-) -> None:
-    """Validate ``--hierarchical-cells`` against the live hierarchy (absent /
-    top / unreachable) before any extraction work (issue #2722).
-    No-op when the option was omitted."""
-    if not names:
-        return
-    from .extract_hierarchy import HierarchyError, validate_selection
-
-    try:
-        validate_selection(layout, top_cell, names)
-    except HierarchyError as exc:
-        raise ExtractError(str(exc)) from exc
 
 
 def _collect_hierarchy_placements(
@@ -2740,8 +2746,8 @@ def _write_subcircuit_deck(
     device_instance_paths: dict[int, list[dict[str, Any]]],
     pre_parasitic_device_ids: frozenset[int],
     model_bindings: Mapping[str, Any] | None,
-    substrate_global_nets: list[str],
-    parasitics: bool,
+    substrate_tied_nets: list[str],
+    parasitics_report: dict[str, Any] | None,
     substrate_tie_ohms: float = SUBSTRATE_DC_TIE_RESISTANCE_OHM,
     coefficient_file: ParasiticsFile | None = None,
 ) -> dict[str, Any] | None:
@@ -2758,14 +2764,7 @@ def _write_subcircuit_deck(
     if cell_name is None:
         return None
     if circuit is None:
-        # `circuit_by_name(top_cell_name)` is `None` when the deck recognized
-        # no device *anywhere* in the layout (`run_extract` degrades to empty
-        # `devices`/`nets` for that case). A cell can be placed -- so the
-        # placement-count validation above passed -- in a layout that still
-        # contributes zero devices, so this is a real user-facing refusal, not
-        # an invariant: same "refuse rather than guess" shape (and the same
-        # message prefix) `slice_subcircuit` raises for an empty
-        # `selected_ids`.
+        # A placed cell passes the placement check even on a device-free layout.
         raise ExtractError(
             f"--subcircuit {cell_name!r} matched no extracted device -- this "
             "deck recognized no device anywhere in the layout, so there is "
@@ -2783,7 +2782,7 @@ def _write_subcircuit_deck(
     subcircuit_path = (
         output
         if output is not None
-        else _default_subcircuit_output_path(netlist_path, cell_name)
+        else default_subcircuit_output_path(netlist_path, cell_name)
     )
     create_output_directory(subcircuit_path)
     try:
@@ -2797,25 +2796,16 @@ def _write_subcircuit_deck(
         raise ExtractError(str(exc)) from exc
 
     # Same writer configuration as the flat deck (so device cards, net
-    # spellings and `--pdk` model bindings are identical), with the `.GLOBAL`
-    # substrate declarations narrowed to the nets that survived the slice.
-    surviving_nets = {
-        spice_safe_net_name(net.expanded_name()) for net in circuit.each_net()
-    }
+    # spellings and `--pdk` model bindings are identical), with `.GLOBAL` cards
+    # decided by the slice's own nets and pins (issue #11838).
     writer = kdb.NetlistSpiceWriter(
         create_model_binding_delegate(
             model_bindings if model_bindings is not None else {},
-            global_nets=[
-                name for name in substrate_global_nets if name in surviving_nets
-            ],
+            global_nets=global_substrate_nets(substrate_tied_nets, circuit),
         )
     )
     writer.use_net_names = True
-    # Only the *first* description line is comment-prefixed by
-    # `NetlistSpiceWriter`; every continuation line has to carry its own `* `
-    # or ngspice reads it as a card (verified: an unprefixed prose line aborts
-    # the run with "Undefined parameter"). Same convention
-    # `_parasitic_model_header_comment` already follows.
+    # NetlistSpiceWriter only comments the first line. Prefix every continuation.
     description = (
         netlist_deck_description(deck_name, coefficient_file)
         + f" --subcircuit {cell_name}\n"
@@ -2824,7 +2814,10 @@ def _write_subcircuit_deck(
         f"(ground/coupling) parasitics belong to the parent deck\n"
         "* see docs/cli/extract.md, section: Sub-circuit isolation"
     )
-    if parasitics:
+    if parasitics_report is not None:
+        description += _rc_temperature.netlist_temperature_note(
+            parasitics_report, "\n* parasitic "
+        )
         description += "\n" + _parasitic_model_header_comment(substrate_tie_ohms)
     try:
         write_spice_netlist(netlist, subcircuit_path, writer, description)
@@ -2834,6 +2827,7 @@ def _write_subcircuit_deck(
             subcircuit_path,
             str(exc),
         ) from exc
+    unshadow_global_ports_in_file(subcircuit_path)
     report["path"] = subcircuit_path
     report["sha256"] = sha256_file(subcircuit_path)
     return report
@@ -2904,6 +2898,7 @@ def check_extract_report(
         ),
         _netlist_sha256_check(committed, report_path, netlist_path),
         *([file_row] if file_row is not None else []),
+        *_rc_temperature.temperature_hash_rows(committed, report_path),
     ]
     unverifiable = netlist_path is not None and committed.get("netlist_sha256") is None
     return build_input_check_result(
@@ -3148,6 +3143,7 @@ def extract_netlist_from_layout(
     *,
     resistance_ports: Sequence[ResistancePort] = (),
     hierarchical: bool = False,
+    parasitics_exclude_mom_cap_metal: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3256,6 +3252,9 @@ def extract_netlist_from_layout(
     ``lvs_net_names_out`` is a dict, the pass fills it with its report block
     (the ``subcircuit_info`` out-parameter idiom, so this function's return
     tuple stays unchanged).
+
+    ``parasitics_exclude_mom_cap_metal`` (issue #11794): likewise forwarded; see
+    :func:`run_extract`.
 
     ``parasitics_top_cell_only`` (issue #1704): forwarded to
     ``_extract_netlist``/:func:`_compute_parasitics` -- ``True`` additionally
@@ -3373,13 +3372,14 @@ def extract_netlist_from_layout(
     missing/ambiguous top cell, with the same semantics as :func:`run_extract`.
     """
     # The preflight checks are shared with the engine-free PEX dry run.
-    extract_label_scope.validate_label_scope(label_scope, error_cls=ExtractError)
-    deck, layout, top_cell = preflight_layout(
+    deck, layout, top_cell, label_override_warnings = preflight_layout(
         path,
         deck_name,
         top=top,
         deck_options=deck_options,
         label_layers=label_layers,
+        label_scope=label_scope,
+        coverage=layout_coverage,
         deck=deck,
         refuse_options={
             "--top-cell-pins": top_cell_pins_only,
@@ -3403,7 +3403,6 @@ def extract_netlist_from_layout(
         },
     )
 
-    capture_layout_coverage(layout_coverage, layout, top_cell, deck, label_scope)
     _validate_probes(deck, probes)
 
     # `--hierarchical-cells` (issue #2722): selection validated against the
@@ -3606,6 +3605,7 @@ def extract_netlist_from_layout(
         parasitics_nets=parasitics_nets,
         net_selectors=net_selectors,
         parasitics_top_cell_only=parasitics_top_cell_only,
+        parasitics_exclude_mom_cap_metal=parasitics_exclude_mom_cap_metal,
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
@@ -3647,7 +3647,7 @@ def extract_netlist_from_layout(
     ) = _staged(
         "diagnostics", _detect_voltage_domain_overlap, layout, top_cell, deck, deck_name
     )
-    warnings = warnings + voltage_domain_prose_warnings
+    warnings = warnings + label_override_warnings + voltage_domain_prose_warnings
 
     # Missing flavour markers (issue #2417): additive diagnostic, reported
     # through the optional `missing_flavour_markers` out-parameter (same
@@ -3717,20 +3717,6 @@ def extract_netlist_from_layout(
         substrate_spreading,
         pin_renames,
     )
-
-
-def _default_subcircuit_output_path(netlist_path: str, cell_name: str) -> str:
-    """Where ``--subcircuit <cell>`` writes its sliced deck when
-    ``--subcircuit-output`` was not given (issue #2245): the flat netlist's own
-    path with ``.<cell>`` inserted before its extension, e.g.
-    ``build/gcd.spice`` -> ``build/gcd.delaywin_hv.spice``.
-
-    Derived from the *flat netlist* path rather than from the input layout, so
-    an ``--output`` redirect takes the slice with it and both artifacts of one
-    run always land side by side.
-    """
-    stem, ext = os.path.splitext(netlist_path)
-    return f"{stem}.{cell_name}{ext or '.spice'}"
 
 
 def _declared_pin_rename_collision_finding(before: str, target: str) -> dict[str, Any]:
@@ -4424,6 +4410,7 @@ def _resolve_black_box_regions(
     well_label: kdb.Texts,
     poly_label: kdb.Texts,
     metal_labels: list[kdb.Texts],
+    sub_metals: dict[str, kdb.Region],
 ) -> tuple[
     list[dict[str, Any]],
     kdb.Region,
@@ -4456,7 +4443,8 @@ def _resolve_black_box_regions(
     is the JSON response's new field (one entry per geometrically separate
     marker shape -- non-touching marker shapes are reported individually,
     never merged into one bbox) and the remaining values are the caller's
-    originals with every black-box region **subtracted**. A layout with no
+    originals with every black-box region **subtracted** (``sub_metals``, the
+    declared levels and cuts, is masked in place). A layout with no
     reserved-layer geometry returns the inputs unchanged and an empty list,
     so extraction of a layout that never uses this feature is bit-for-bit
     what it was before this feature existed.
@@ -4498,6 +4486,7 @@ def _resolve_black_box_regions(
 
     dbu = layout.dbu
     conductor_regions = [active, poly, nwell, tap, contact, *metals, *vias]
+    conductor_regions.extend(sub_metals.values())
     label_collections = [well_label, poly_label, *metal_labels]
 
     black_box_regions: list[dict[str, Any]] = []
@@ -4519,6 +4508,7 @@ def _resolve_black_box_regions(
     black_box_regions.sort(
         key=lambda entry: (entry["bbox_um"]["left"], entry["bbox_um"]["bottom"])
     )
+    sub_metals.update({key: region - marker for key, region in sub_metals.items()})
 
     return (
         black_box_regions,
@@ -4564,18 +4554,6 @@ def _resolve_black_box_regions(
 # `_extract_netlist` calls its `extract_bipolars` entry point and keeps only
 # the `connect()` wiring of the regions it returns.
 # --------------------------------------------------------------------------- #
-
-
-def _mos_capacitor_gates(
-    mos_capacitors: list[tuple[MosCapacitorDevice, kdb.Region, kdb.Region]],
-) -> kdb.Region:
-    """Union of every recognised MOS-capacitor gate region."""
-    import klayout.db as kdb
-
-    gates = kdb.Region()
-    for _cap, gate, _sd in mos_capacitors:
-        gates += gate
-    return gates
 
 
 def _register_mos_capacitors(
@@ -4836,6 +4814,8 @@ def _extract_netlist(
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
     resistance_ports: Sequence[ResistancePort] = (),
+    *,
+    parasitics_exclude_mom_cap_metal: bool = False,
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5107,6 +5087,7 @@ def _extract_netlist(
     metals = [_region(layout, top_cell, layer) for layer in deck.metals]
     metal_labels = [_label_texts(layer) for layer in deck.metal_labels]
     vias = [_region(layout, top_cell, layer) for layer in deck.vias]
+    sub_metal_regions = read_sub_metals(layout, top_cell, deck)
 
     # Keep every island’s DEF identity for the abstract-pin short check.
     def_net_name_probes = (
@@ -5148,6 +5129,7 @@ def _extract_netlist(
         well_label,
         poly_label,
         metal_labels,
+        sub_metal_regions,
     )
 
     # A well crosses cell boundaries physically. Capture from the original
@@ -5172,16 +5154,14 @@ def _extract_netlist(
     # geometry remains erased, so the black boxes still contain no devices.
     nwell = nwell_body_cover
 
-    # Dummy-device marker layer (issue #295, extended to resistors/bipolars
-    # in #462): resolved *before* `_resolve_resistors` below so a resistor
-    # recognition pass can subtract it from a candidate body the same way
-    # the MOS gate-suppression block (further down) already does for
-    # `nfet_gate`/`pfet_gate` -- see `_resolve_resistors`'s docstring for the
-    # exact contract. `dummy_devices_dropped` accumulates across all three
-    # recognition passes (resistor here, MOS and bipolar further below) into
-    # a single JSON-response counter.
+    # All device families share this dummy marker and suppression count.
+    # Reserve text-labelled cores before any resistor, tap or MOS derivation.
     dummy = _region(layout, top_cell, deck.dummy)
-    dummy_devices_dropped = 0
+    labelled_caps, labelled_gates, moscap_warnings, dummy_devices_dropped = (
+        resolve_labelled_mos_capacitors(
+            layout, top_cell, deck, active, poly, nwell, dummy
+        )
+    )
 
     # Drawn precision resistors (#222), resolved *before* the MOS split
     # below: a recognised resistor body is cut out of its own conductor
@@ -5223,11 +5203,7 @@ def _extract_netlist(
         pre_erasure_exclusions=abstract_capacitor_top_via_exclusions,
     )
 
-    # Marker-scoped MOS capacitors (issue #2919), resolved before the tap
-    # derivation and the MOS split below: a recognised capacitor island must
-    # reach neither -- an Nplus gate inside Nwell would otherwise be read as a
-    # well tie (leaving a gate "touching no diffusion"), and a plain
-    # NMOS-style capacitor would extract as a transistor.
+    # The GF180 marker claims a whole island before the tap and MOS splits.
     (
         mos_capacitors,
         active,
@@ -5300,6 +5276,11 @@ def _extract_netlist(
         # recognition runs.
         active = active - tap
         tap_declared = True
+
+    # Keep the drawn active intact while deriving taps: the well-tie
+    # complement uses gate adjacency to distinguish a tap from diffusion.
+    if not labelled_gates.is_empty():
+        active = active - labelled_gates
 
     # Per-flavour MOS marker split (issue #1111, option 2 of #552): a deck
     # may declare one or more `mos_flavours` entries (e.g. gf180mcu's
@@ -5473,19 +5454,15 @@ def _extract_netlist(
     # when the deck declares no such layer (or the stream has no shapes on
     # it), matching this function's behaviour before #1425.
     poly_interconnect_markers = _region(layout, top_cell, deck.poly_interconnect)
-    # Combine the default nfet/pfet gates with every declared flavour's own
-    # (issue #1111): a flavoured transistor's gate is a real, recognised MOS
-    # gate just like the default split's, and must not be misflagged as
-    # unmodelled poly merely because it is not part of `nfet_gate`/
-    # `pfet_gate` specifically.
-    all_nfet_gate = nfet_gate
+    # Every device gate excludes its poly from the unmodelled-body diagnostic.
+    all_nfet_gate = nfet_gate + labelled_gates
     for gate in flavour_nfet_gate:
         all_nfet_gate = all_nfet_gate + gate
     all_pfet_gate = pfet_gate
     for gate in flavour_pfet_gate:
         all_pfet_gate = all_pfet_gate + gate
-    # A recognised MOS-capacitor gate (issue #2919) is likewise a real device.
-    all_nfet_gate = all_nfet_gate + _mos_capacitor_gates(mos_capacitors)
+    for _cap, gate, _sd in mos_capacitors:
+        all_nfet_gate += gate
     unmodelled_device_warnings, unmodelled_poly = _detect_unmodelled_poly_bodies(
         poly,
         contact,
@@ -5535,8 +5512,7 @@ def _extract_netlist(
 
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
     # `register` returns the layer index `polygons_of_net(net, index)` needs
-    # for the per-net geometry the parasitics pass reads back (see
-    # `_compute_parasitics`); capture the ones the RC roles map to.
+    # for the per-net geometry the RC pass reads back; capture the RC roles'.
     layer_index: dict[str, int] = {}
     for name, region in [
         ("nfet_sd", nfet_sd),
@@ -5550,13 +5526,10 @@ def _extract_netlist(
     ]:
         layer_index[name] = l2n.register(region, name)
     # Per-flavour MOS SD/gate regions (issue #1111), registered under their
-    # own `nfet_sd_<flavour>`/`pfet_gate_<flavour>`-style names into the same
-    # `layer_index` map -- kept distinct from the default `nfet_sd`/
-    # `nfet_gate` entries above (rather than folded into a union under the
-    # same name) so each flavour's own `extract_devices` call below feeds it
-    # *only* that flavour's geometry, never double-counting the default
-    # split. `_compute_parasitics` folds these back into its diffusion/poly
-    # roles alongside the default pair (see its own docstring).
+    # own `nfet_sd_<flavour>`/`pfet_gate_<flavour>`-style names, kept distinct
+    # from the default `nfet_sd`/`nfet_gate` entries above so each flavour's
+    # `extract_devices` call feeds it *only* its own geometry; the RC pass
+    # folds these back into its diffusion/poly roles alongside the default.
     drain_bridges: dict[str, kdb.Region] = {}
     for flavour, f_nfet_sd, f_nfet_gate, f_pfet_sd, f_pfet_gate, terminals in zip(
         deck.mos_flavours,
@@ -5596,8 +5569,6 @@ def _extract_netlist(
             body_region = _region(layout, top_cell, flavour.body)
             l2n.register(body_region, f"mos_body_{flavour.flavour}")
             flavour_body[flavour.flavour] = body_region
-    # MOS-capacitor gate/diffusion regions (issue #2919), one pair per entry
-    # that claimed an island, registered under the entry's own name.
     _register_mos_capacitors(l2n, mos_capacitors, layer_index)
     metal_index: list[int] = []
     for index, region in enumerate(metals):
@@ -5605,12 +5576,9 @@ def _extract_netlist(
     via_index: list[int] = []
     for index, region in enumerate(vias):
         via_index.append(l2n.register(region, f"via{index}"))
-    # `register` return values are captured here (unlike the geometry-role
-    # layers above where every caller reads back through `layer_index`/
-    # `metal_index`) so `net_label_positions` below (issue #1540) can read
-    # each net's own drawn-label shapes back via `l2n.texts_of_net()` while
-    # `l2n` is still alive, the same "read back before `l2n` dies" pattern
-    # `layer_index`/`metal_index` already follow for `polygons_of_net`.
+    register_sub_metals(l2n, deck, layer_index, sub_metal_regions)
+    # Label `register` handles, captured so `net_label_positions` (issue
+    # #1540) can read each net's own labels back via `l2n.texts_of_net()`.
     label_layer_index: list[int] = [
         l2n.register(well_label, "well_label"),
         l2n.register(poly_label, "poly_label"),
@@ -5725,6 +5693,20 @@ def _extract_netlist(
     l2n.extract_devices(pfet_extractor, {"SD": pfet_sd, "G": pfet_gate, "W": nwell})
 
     _extract_mos_capacitors(l2n, mos_capacitors)
+    if labelled_caps:
+        extract_labelled_mos_capacitors(
+            l2n,
+            labelled_caps,
+            poly,
+            nwell,
+            nfet_body,
+            tap,
+            contact,
+            metals[0],
+            layout,
+            top_cell,
+            moscap_warnings,
+        )
 
     # One additional `nfet` extraction pass per isolated region (issue
     # #1128), mirroring the `mos_flavours` "additional pass, same device
@@ -6037,124 +6019,13 @@ def _extract_netlist(
         layout, top_cell, deck
     )
 
-    # MoM (Metal-oxide-Metal) capacitor device recognition (issue #1466): each
-    # of the deck's `mom_capacitors` entries (`MomCapacitorDevice`) is
-    # recognised by one marker layer covering the whole device footprint,
-    # holding exactly two per-metal port shapes told apart by *position* --
-    # unlike the MiM `capacitors` block above (two drawn plate layers,
-    # capacitance from their overlap). `_build_mom_capacitor_extractor` (a
-    # transcription of upstream's `CapMomExtractor`) reports `W`/`L` (the
-    # marker's bounding box) and `MMIN`/`MMAX` (the finger stack's metal
-    # range, issue #2435), but no capacitance: the SPICE/Verilog-A model has `C`.
-    for mom_capacitor in deck.mom_capacitors:
-        # Deck-authoring validation (mirrors the capacitor block's own
-        # `top_plate_via`/`top_plate_via_metal` pairing check above):
-        # checked unconditionally so a mistake in a deck module is caught
-        # even on a MoM-cap-free layout, since `metal_pins` must line up
-        # index-for-index with `deck.metals` for the per-metal connectivity
-        # wiring below to attach each port to the *right* metal level.
-        if len(mom_capacitor.metal_pins) != len(deck.metals):
-            raise ExtractError(
-                f"mom_capacitor '{mom_capacitor.name}': metal_pins has "
-                f"{len(mom_capacitor.metal_pins)} entries, but this deck "
-                f"declares {len(deck.metals)} metals -- metal_pins must have "
-                "exactly one entry (or None) per deck.metals level"
-            )
-
-        marker_region = _region(layout, top_cell, mom_capacitor.marker)
-
-        # Dummy-device suppression (issue #295, extended to capacitors above
-        # and to MoM capacitors here): count and cut whole recognised marker
-        # components covered by the deck's `dummy` marker, the same
-        # "component fully covered is dropped, partially covered is a clean
-        # geometric cut" rule every other device family in this loop
-        # applies.
-        if not dummy.is_empty():
-            for component in marker_region.merged().each():
-                if (kdb.Region(component) - dummy).is_empty():
-                    dummy_devices_dropped += 1
-            marker_region = marker_region - dummy
-
-        if marker_region.is_empty():
-            # No PDK MoM-cap marker drawn anywhere on this layout -- the
-            # common case. Registering/extracting an empty device would be
-            # a no-op anyway, but skipping it entirely keeps a MoM-cap-free
-            # layout's extraction bit-for-bit what it was before this
-            # feature existed, the same guard the MiM capacitor block above
-            # applies.
-            continue
-
-        # Per-metal port regions, index-aligned with `deck.metals`/`metals`
-        # (an empty `Region` at every index `metal_pins` left `None` -- the
-        # extractor below simply never finds a port there).
-        port_regions = [
-            _region(layout, top_cell, pin) if pin is not None else kdb.Region()
-            for pin in mom_capacitor.metal_pins
-        ]
-
-        # Drawn finger geometry per metal level (issue #2435), index-aligned
-        # with `deck.metals`/`metals` exactly like `port_regions` above.
-        #
-        # Two deliberate narrowings, both load-bearing:
-        #
-        # * only levels the entry declares a `metal_pins` layer for are read
-        #   -- that tuple is the deck's own statement of which levels this
-        #   device family can reach, so a level it leaves `None` (cmos5l's
-        #   `TopMetal1`, sg13g2's `TopMetal1`/`TopMetal2`) is never mistaken
-        #   for a finger level by a design that merely routes across the
-        #   capacitor up there;
-        # * `inside()`, not `&` -- only conductor polygons lying *entirely*
-        #   within the marker count. Ordinary routing that crosses the
-        #   device (or lands on it and continues out) leaves the marker
-        #   footprint and is excluded, while the PCell's own bars/teeth are
-        #   enclosed by construction (the marker is painted over the full
-        #   device extent). This is also what keeps the extractor's own
-        #   marker-to-geometry clustering from bridging two devices joined
-        #   by a shared route.
-        merged_marker = marker_region.merged()
-        drawn_metal_regions = [
-            metals[metal_level].inside(merged_marker)
-            if pin is not None
-            else kdb.Region()
-            for metal_level, pin in enumerate(mom_capacitor.metal_pins)
-        ]
-
-        l2n.register(marker_region, f"{mom_capacitor.name}_marker")
-        layer_geometry = {"core": marker_region, "dev_mk": marker_region}
-        # NOTE: named `metal_level`, not `metal_index`: that name is already
-        # bound earlier in this function to the registered `metals[]` layer
-        # indices `_detect_dead_metal` reads back, and a `for` target leaks
-        # into the function scope, so reusing it would clobber that list.
-        for metal_level, (port_region, drawn_region) in enumerate(
-            zip(port_regions, drawn_metal_regions, strict=True)
-        ):
-            port_layer_name = f"m{metal_level + 1}p"
-            l2n.register(port_region, f"{mom_capacitor.name}_{port_layer_name}")
-            layer_geometry[port_layer_name] = port_region
-
-            # The drawn-finger layers are registered but deliberately never
-            # `connect`ed (issue #2435): this geometry is already part of
-            # `metals[metal_level]`, which the generic `metals[i]`/`vias[i]`
-            # loop wires up on its own, so they are purely input layers for
-            # this extractor's own `mmin`/`mmax` measurement.
-            drawn_layer_name = f"m{metal_level + 1}d"
-            l2n.register(drawn_region, f"{mom_capacitor.name}_{drawn_layer_name}")
-            layer_geometry[drawn_layer_name] = drawn_region
-
-            # Per-metal port connectivity (mirrors upstream's own
-            # `cap_cmomi_connections.lvs`/`cap_cmomf_connections.lvs`): tie
-            # each port *only* to its own metal's routed conductor, never to
-            # every metal at once -- a merged "all ports to all metals"
-            # connect would bridge two ports the real device keeps
-            # electrically independent (the `same`-feed stacked-pin PCell
-            # configuration in particular).
-            if not port_region.is_empty():
-                l2n.connect(port_region, metals[metal_level])
-
-        l2n.extract_devices(
-            _build_mom_capacitor_extractor(mom_capacitor.name, len(deck.metals)),
-            layer_geometry,
-        )
+    # MoM finger capacitors (issue #1466). `_mom_regions` only holds the
+    # registered regions for `l2n`'s lifetime; `mom_markers` also feeds the
+    # parasitics pass (issue #11794).
+    mom_markers, _mom_regions, mom_dummy_dropped = register_mom_capacitors(
+        l2n, layout, top_cell, deck, metals, dummy
+    )
+    dummy_devices_dropped += mom_dummy_dropped
 
     connect_inductors(
         l2n, deck, inductors, metals, metal_labels, nwell, isolation_islands
@@ -6199,6 +6070,7 @@ def _extract_netlist(
         + diode_near_miss_warnings
         + bipolar_size_warnings
         + capacitor_variant_warnings
+        + moscap_warnings
     )
 
     # Connectivity. Deliberately no blanket `nwell`/`tap` -> `contact`
@@ -6213,6 +6085,7 @@ def _extract_netlist(
     l2n.connect(poly)
     l2n.connect(nfet_gate, poly)
     l2n.connect(pfet_gate, poly)
+    diffusion = [nfet_sd, pfet_sd, *flavour_nfet_sd, *flavour_pfet_sd]
     # Same connectivity, per declared MOS flavour (issue #1111) -- mirrors
     # the default pair above exactly, just against each flavour's own SD/gate
     # regions.
@@ -6226,6 +6099,7 @@ def _extract_netlist(
         strict=True,
     ):
         if terminals is not None:
+            diffusion.extend(terminals)
             for terminal in terminals:
                 l2n.connect(terminal)
                 l2n.connect(terminal, contact)
@@ -6247,16 +6121,9 @@ def _extract_netlist(
     connect_flavour_gates(l2n, flavour_isolated_gates, poly)
     # Same connectivity again, this time against the isolation-split "SD"/
     # "G" regions actually passed to `extract_devices` above (issue #1128):
-    # KLayout ties a device terminal's connectivity to the *exact*
-    # registered layer object passed as that terminal, not merely to its
-    # underlying geometry, so `nfet_sd_outside`/`nfet_sd_isolated[i]` (and
-    # the matching gate regions) need their own `connect()` calls here even
-    # though they physically overlap `nfet_sd`/`nfet_gate` above -- both
-    # ends geometrically meet at `contact`/`poly`, so this still resolves
-    # into the exact same merged nets, just reached through two registered
-    # layers instead of one. A no-op block (`isolation_islands` empty) for
-    # every deck that leaves `substrate_isolation` unset.
+    # KLayout connects terminals through the exact registered layer objects.
     if isolation_islands:
+        diffusion.extend((nfet_sd_outside, *nfet_sd_isolated))
         l2n.connect(nfet_sd_outside)
         l2n.connect(nfet_gate_outside)
         l2n.connect(nfet_gate_outside, poly)
@@ -6282,8 +6149,6 @@ def _extract_netlist(
             contact,
             (tap_substrate_outside, *tap_substrate_isolated),
         )
-    # Connect terminal poly and retain its probe layers for abstract-pin wiring (#7663).
-    poly_probes = connect_terminal_poly(l2n, terminal_poly_cover, poly, contact)
     # Re-join an abstracted macro's own well to the contact/metal stack its
     # tie was contacted up through (issue #2398) -- the `tap`/`nwell`/
     # `contact` triangle above, restricted to the well-tie geometry erasure
@@ -6310,6 +6175,12 @@ def _extract_netlist(
         l2n.connect(f_nfet_sd, contact)
         l2n.connect(f_pfet_sd, contact)
     l2n.connect(poly, contact)
+    poly_cuts = connect_sub_metals(
+        l2n, deck, sub_metal_regions, poly, diffusion, metals
+    )
+    poly_probes = connect_terminal_poly(
+        l2n, terminal_poly_cover, poly, contact, *poly_cuts
+    )
     _split_terminal.connect_terminals(l2n, resistors, contact)
 
     connect_metal_stack(l2n, contact, metals, vias, metal_labels)
@@ -7016,6 +6887,7 @@ def _extract_netlist(
                 critical_nets=critical_nets,
                 parasitics_nets=parasitics_nets,
                 parasitics_top_cell_only=parasitics_top_cell_only,
+                mom_caps=MomCapMetal(mom_markers, parasitics_exclude_mom_cap_metal),
                 resistance_graph=resistance_graph,
                 resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                 resistance_graph_caps=resistance_graph_caps,

@@ -338,7 +338,7 @@ def _mismatch(
 def _terminal_names(device_class: Any) -> list[str]:
     """The ordered terminal names ``device_class`` declares (e.g. ``["A",
     "B", "W"]`` for KLayout's ``DeviceClassResistorWithBulk``) -- the same
-    ``terminal_definitions()`` walk ``lvs_body._device_body_net_name`` and
+    ``terminal_definitions()`` walk ``lvs_body_hierarchy._body_terminal_id`` and
     ``_degraded_param_pair`` already use, factored out for
     :func:`_device_class_arity_mismatch`."""
     return [terminal.name for terminal in device_class.terminal_definitions()]
@@ -771,6 +771,7 @@ def _build_mismatches(
         _same_nets_hint_outcomes,
         _same_nets_rejections,
     )
+    from .lvs_unmatched_terminals import describe_unmatched_device
 
     mismatches: list[dict[str, Any]] = []
 
@@ -846,7 +847,7 @@ def _build_mismatches(
     )
     mismatches.extend(unmerged.entries)
 
-    for a, b in logger.device_mismatches:
+    for index, (a, b) in enumerate(logger.device_mismatches):
         if (a is not None and id(a) in unmerged.consumed) or (
             b is not None and id(b) in unmerged.consumed
         ):
@@ -865,26 +866,21 @@ def _build_mismatches(
             if obj is not None:
                 class_name = obj.device_class().name
                 break
+        description, details = describe_unmatched_device(
+            logger, index, a, b, degraded, combine_evidence(combine_lineage, a, b)
+        )
         mismatches.append(
             _mismatch(
                 CATEGORY_DEVICE_UNMATCHED,
                 "warning" if degraded else "error",
-                (
-                    "device has no counterpart on the other side, but the "
-                    "circuit is too small for the comparer to pair it "
-                    "structurally -- the root cause is the parameter "
-                    "difference reported as 'device.property' on this same "
-                    'device pair (see docs/cli/lvs.md, "Negative controls")'
-                )
-                if degraded
-                else "device has no counterpart on the other side",
+                description,
                 side,
                 device={
                     "layout": _name_or_none(a),
                     "reference": _name_or_none(b),
                     "class": class_name,
                 },
-                details=combine_evidence(combine_lineage, a, b),
+                details=details,
             )
         )
 

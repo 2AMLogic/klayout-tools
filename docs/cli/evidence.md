@@ -43,7 +43,16 @@ Wrapper fields: `schema`, `recorded_at`, `block`, `scope`, `request_path`
 - **Honest snapshot** — if any corner lacks `artifacts.deck` (the report was
   run without `options.keep_artifacts`), `artifacts.netlist_snapshot` is
   `{"status": "unavailable", "reason": ...}`; the source netlist is never
-  substituted.
+  substituted. A report written with `klt sim --portable-paths`
+  ([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)) names
+  its artifacts directory in `outdir` and writes `artifacts.deck` / `.log`
+  relative to it: the writer joins `outdir.path` onto the root of the
+  checkout containing `--request` (`scope: "repo"`; `--root` only when the
+  request is in no checkout), as the producer measured it, before opening
+  them. When the report withheld the
+  directory (`scope: "external"`), those paths cannot be placed, and the
+  snapshot is `unavailable` with a reason saying so. For a merged report,
+  an individual corner's `outdir` supplies the base for that corner.
 - **No leaks** — wrapper metadata (everything but `result`) is scanned with
   the `klt env-provenance` rules; a hit exits 1 with
   `error.code: "provenance_leak"` and writes nothing.
@@ -251,8 +260,9 @@ the kinds that have one, the kind's canonicalizer (bookkeeping keys dropped
 by name *at every depth* — `run_id`, `script_path`, `blackbox_path`,
 `engine_logs`, `elapsed_s`, … — plus `extract`'s `net_id` strip and
 anonymous-`$N` net renaming). For LVS reports with `provenance.input.role`
-set to `layout`, anonymous device handles in `device.parameter_tolerated` and
-`device.parameter_excluded` entries become the JSON object `{"anonymous": true}`
+set to `layout`, anonymous device handles in `device.parameter_tolerated`,
+`device.parameter_excluded` and `device.parameter_tile_matched` entries become
+the JSON object `{"anonymous": true}`
 (issue #8736). The view sorts these disclosures by their remaining content
 within each category and retains duplicates. The same handles in
 `layout_structural_id` of `net_correspondence[]` and `mismatches[].net` take a
@@ -264,6 +274,13 @@ remain strings. Verdict-bearing fields are untouched. A canonical LVS file
 committed before this spelling, from a report with such handles in
 `layout_structural_id`, differs from today's output although the report did
 not change: regenerate it once when upgrading.
+
+For `lvs` and `extract`, the issue #11715 `warnings[]` entry for a
+`label_layers` override whose conductor the layout never draws is removed
+from both views: it postdates every report that carries such an override,
+and whether it fires is fixed by the layout digest, the `label_layers` echo
+and the deck, which stay in the comparison. Every other `warnings[]` entry
+is compared as before.
 
 Guarantees:
 
@@ -313,7 +330,8 @@ documents differ.
 tolerates fields the *committed* report never carried (issues #1952/#2692 —
 e.g. an `options` key a newer build added), and so does `klt equiv --check …
 --rerun` for the `coverage` block and `provenance.input.source_hashes` a
-report committed before #11252 lacks. That tolerance is a property of the
+report committed before #11252 lacks, and for the
+`provenance.input.aux_hashes` one committed before #12330 lacks. That tolerance is a property of the
 *pair* of reports and cannot be expressed on one, so the canonical `lvs` and
 `equiv` views apply only the static exclusion set. Consequence: two
 canonical views produced by the same build compare exactly, but across a

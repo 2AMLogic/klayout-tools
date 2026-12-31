@@ -8,6 +8,8 @@ import math
 import threading
 from typing import TYPE_CHECKING, Any
 
+from .sim_batch_job_timeout import unit_cap_remedy
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import BatchConfig, _ShardManifest
 
@@ -124,9 +126,12 @@ def _assess_resumed_jobs(
     if "warning" in assessment:
         remedy = "a single unit does not fit: lower options.timeout_s"
         if hosts:
+            cap = unit_cap_remedy(
+                assessment["max_units_per_job"], config.job_ceiling_check
+            )
             remedy = (
-                f"set remote.hosts to at least {hosts}, or --resume again once "
-                "the running shards finish"
+                f"set remote.hosts to at least {hosts}, {cap}, or --resume again "
+                "once the running shards finish"
             )
         assessment["warning"] = (
             f"--resume would submit a job of {assessment['job_unit_count']} units "

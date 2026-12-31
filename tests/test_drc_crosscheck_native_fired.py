@@ -110,6 +110,8 @@ def test_spelling_bridge_matches_real_citations_and_only_the_named_rule():
         "DF.4d_LV": "nwell.enclosing.comp.1",
         "NW.2a_LV": "nwell.space.1",
         "PL.1_LV": "poly2.width.1",
+        "PL.5b_LV": "poly2.separation.comp.1",
+        "PL.5b_MV": "poly2.separation.comp.mv.1",
     }
     for prefix, layer, levels in [("M", "metal", 5), ("V", "via", 4)]:
         for i in range(1, levels + 1):
@@ -117,11 +119,12 @@ def test_spelling_bridge_matches_real_citations_and_only_the_named_rule():
             expected[f"{prefix}{i}.2a"] = f"{layer}{i}.space.1"
     assert bridge == expected
     for category, rule in bridge.items():
-        citation = (
-            category.removesuffix("_LV")
-            if category.endswith("_LV")
-            else category[0] + "n." + category.split(".")[1]
-        )
+        if category.startswith("PL.5b"):  # one statement, cited as `PL.5a`
+            citation = category.replace("5b", "5a")
+        elif category.endswith("_LV"):
+            citation = category.removesuffix("_LV")
+        else:
+            citation = category[0] + "n." + category.split(".")[1]
         assert cited[rule] == citation
     curated = {"deck": "gf180mcu", "coverage": {"rules_checked": list(cited)}}
     native = {"rule_counts": dict.fromkeys(bridge, 1)}

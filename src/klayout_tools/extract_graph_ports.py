@@ -20,7 +20,7 @@ from . import extract_graph_budget as budget
 from ._time_budget import checked
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 from .extract_graph_admission import build_admitted_graph
-from .extract_graph_mesh import boundary_sides
+from .extract_graph_mesh import boundary_lookup
 from .extract_graph_mos import (
     MOS_SD_ROLES,
     capacitor_plate_ports,
@@ -69,6 +69,7 @@ if TYPE_CHECKING:
     from .extract_pin_split import PinLabelScope
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
     from .extract_resistance_graph_caps import ResistanceGraphCaps
+    from .extract_sub_metals import SubMetalLanding
 
 
 class _NetLandings(NamedTuple):
@@ -84,34 +85,40 @@ def _graph_landings_and_ports(
     vias: list[kdb.Region],
     dbu: float,
     r_cut_for: CutResistanceResolver,
+    sub_metals: Sequence[SubMetalLanding] = (),
 ) -> _NetLandings:
     """The ``LandingInput`` / terminal ``PortInput`` lists for one net.
 
     A contact/via polygon whose two sides are both modelled roles becomes a
-    landing; one with a single modelled side is where current leaves the
-    modelled conductor (into a device diffusion, or a level past the deck's
-    coefficient table), so it becomes a terminal on that side. Device-body cut
-    edges (drawn-layer interfaces) are terminals too. Every ordering is by
-    integer geometry, so repeated equivalent requests are byte-identical.
+    landing; one with a single modelled side is where current leaves the modelled
+    conductor (into a device diffusion, or a level past the deck's coefficient
+    table), so it becomes a terminal on that side. Device-body cut edges
+    (drawn-layer interfaces) are terminals too. Every ordering is by integer
+    geometry, so repeated equivalent requests are byte-identical.
     ``r_cut_for`` resolves each landing's per-cut resistance from the deck
     (or a uniform override) by its ``(lower_role, upper_role)``; a cut with
     no side on the conductor outline (a landing in the interior of a strap)
-    is attached by its whole bounding box."""
+    is attached by its whole bounding box. A declared sub-metal cut is an
+    internal join and supplies a landing only where both graph roles meet."""
     import klayout.db as kdb
 
     from .extract_resistance_graph import LandingInput, PortInput
 
     region_of = {name: region for name, _rs, region, _drawn in roles}
-    joins: list[tuple[kdb.Region, list[str], str]] = []
+    sides_of = boundary_lookup(region_of)  # one outline index per role
+    joins: list[tuple[kdb.Region, Sequence[str], str, bool]] = []
     if contacts is not None:
-        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0"))
-    joins.extend((via, [f"metal{i}"], f"metal{i + 1}") for i, via in enumerate(vias))
+        joins.append((contacts, [*MOS_SD_ROLES, "diffusion", "poly"], "metal0", False))
+    joins.extend(
+        (via, [f"metal{i}"], f"metal{i + 1}", False) for i, via in enumerate(vias)
+    )
+    joins.extend((cut.region, *cut.role_pair(), True) for cut in sub_metals)
 
     landings: list[LandingInput] = []
     cuts: list[GraphCut] = []
     terminals: dict[str, PortInput] = {}
     metal_only_contacts = kdb.Region()
-    for cut_region, lower_names, upper_name in joins:
+    for cut_region, lower_names, upper_name, internal in joins:
         for polygon in checked(cut_region.merged().each()):
             probe = kdb.Region(polygon)
             lower = next(
@@ -130,9 +137,9 @@ def _graph_landings_and_ports(
             )
             box = polygon.bbox()
             attached = [r for r in (lower, upper) if r is not None]
-            if not attached:
+            if len(attached) < (2 if internal else 1):
                 continue
-            sides = [boundary_sides(box, region_of[r]) for r in attached]
+            sides = [sides_of(box, r) for r in attached]
             shared = [side for side in sides[0] if all(side in s for s in sides)]
             patch = shared[0] if shared else box
             cuts.append(GraphCut(polygon, lower, upper, patch))
@@ -151,7 +158,7 @@ def _graph_landings_and_ports(
                     graph_port_name("via", box, dbu), ((attached[0], patch),)
                 )
                 terminals.setdefault(port.name, port)
-                if upper == "metal0" and lower is None:
+                if cut_region is contacts and upper == "metal0" and lower is None:
                     metal_only_contacts.insert(polygon)
     landings.sort(
         key=lambda lnd: (
@@ -167,9 +174,8 @@ def _graph_landings_and_ports(
 
 
 class ResistanceGraphCollector:
-    """Per-net geometry kept for ``--resistance-graph`` (issue #2982). Every
-    method is a no-op when ``enabled`` is false, so the caller stays
-    branch-free and the default path does no graph work and adds no key."""
+    """Per-net geometry for ``--resistance-graph`` (#2982). Every method is a no-op
+    unless ``enabled``, so the default path does no graph work and adds no key."""
 
     def __init__(
         self,
@@ -198,7 +204,16 @@ class ResistanceGraphCollector:
         # Index the source/drain layers once for all terminal footprint queries.
         self._sd_layers = (
             mos_sd_layers(l2n, extraction_deck.mos_flavours)
-            if enabled and deck and deck.diffusion_contacts
+            if enabled
+            and deck
+            and (
+                deck.diffusion_contacts
+                or any(
+                    cut.joins == "diffusion"
+                    for level in extraction_deck.sub_metals
+                    for cut in level.cuts
+                )
+            )
             else None
         )
         self._plates = (
@@ -206,14 +221,20 @@ class ResistanceGraphCollector:
         )
         self._caps = caps
         self._roles: dict[Any, list[GraphRole]] = {}
-        self._landings: dict[Any, tuple[kdb.Region | None, list[kdb.Region]]] = {}
+        self._landings: dict[
+            Any, tuple[kdb.Region | None, list[kdb.Region], Sequence[SubMetalLanding]]
+        ] = {}
 
     def begin_net(
-        self, net: Any, contacts: kdb.Region | None, vias: list[kdb.Region]
+        self,
+        net: Any,
+        contacts: kdb.Region | None,
+        vias: list[kdb.Region],
+        sub_metals: Sequence[SubMetalLanding] = (),
     ) -> None:
         if self._enabled:
             self._roles[net] = []
-            self._landings[net] = (contacts, vias)
+            self._landings[net] = (contacts, vias, sub_metals)
 
     def add_role(
         self,
@@ -226,6 +247,27 @@ class ResistanceGraphCollector:
         if self._enabled:
             self._roles[net].append((name, sheet_res, region, drawn))
 
+    def _diffusion_contacts(
+        self,
+        net: kdb.Net,
+        contacts: kdb.Region | None,
+        sub_metals: Sequence[SubMetalLanding],
+    ) -> kdb.Region | None:
+        """Candidate cuts meeting this net's routing conductor.
+
+        The MOS port builder checks the other side against each terminal's
+        extracted source or drain. Here a sub-metal cut has to land on its
+        declared level as well, even when diffusion already owns the cut.
+        """
+        region = contacts if self._deck and self._deck.diffusion_contacts else None
+        conductors = {name: shape for name, _, shape, _ in self._roles[net]}
+        for cut in sub_metals:
+            conductor = conductors.get(cut.level)
+            if cut.joins == "diffusion" and conductor is not None:
+                landed = cut.region.merged().overlapping(conductor)
+                region = landed if region is None else region + landed
+        return region
+
     @budget.bounded_net_graph
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
@@ -235,9 +277,13 @@ class ResistanceGraphCollector:
             labels = (self._l2n, net, self._label_layers)
             scope = self._pin_labels
             plan = scope.record_labels(entry, *labels) if scope is not None else None
-            contacts, vias = self._landings[net]
+            contacts, vias, sub_metals = self._landings[net]
             mos_roles, mos_ports = mos_graph_inputs(
-                self._l2n, net, self._sd_layers, contacts, dbu
+                self._l2n,
+                net,
+                self._sd_layers,
+                self._diffusion_contacts(net, contacts, sub_metals),
+                dbu,
             )
             plate_ports, unattached = capacitor_plate_ports(
                 self._l2n, net, self._plates, dbu
@@ -252,6 +298,7 @@ class ResistanceGraphCollector:
                 entry["resistance_ohm"],
                 self._r_cut_ohm,
                 deck=self._deck,
+                sub_metals=sub_metals,
                 gates=shared_net_gates(self._l2n, net),
                 mos_ports=[*mos_ports, *plate_ports],
                 device_count=net.terminal_count(),
@@ -361,12 +408,13 @@ def _resistance_graph_and_owners(
     unattached_plates: int = 0,
     probe_bound: Literal["upper", "lower"] | None = None,
     heads: Sequence[ResistorHead] = (),
+    sub_metals: Sequence[SubMetalLanding] = (),
 ) -> tuple[dict[str, Any], list[PortOwner]]:
     """Build the graph at physical terminals and keep their card ownership."""
     from .extract_resistance_graph import RoleInput, terminal_resistance_matrix
 
     resolver = cut_resistance_resolver(r_cut_ohm, deck)
-    joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver)
+    joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver, sub_metals)
     ends = resistor_ends(
         heads, joins.cuts, {name: region for name, _, region, _ in roles}, dbu
     )
@@ -375,21 +423,27 @@ def _resistance_graph_and_owners(
     )
     if contact_owners is not None and not joins.metal_only_contacts.is_empty():
         port_owners.extend(contact_owners(joins.metal_only_contacts))
-    # Two geometry ports can both be on the same card terminal. Resolve any
-    # contact claims before deciding whether that pair needs a pin port.
+    # Resolve contact claims before deciding whether the pair needs a pin.
     ambiguous_pair = len(ports) == 2 and _pair_ownership_mismatch(port_owners)
     role_inputs = [
         RoleInput(name, sheet_res, tuple(region.merged().each()))
         for name, sheet_res, region, _drawn in roles
     ]
     lone_face = device_count == len(ports) == 1 and ports[0].name.startswith("device@")
+    device_to_pin = (
+        bool(sub_metals and mos_ports) and device_count == external_pins == 1
+    )
     # A grouped reduction must keep the external pin independent of every card.
     if add_pins is not None:
         add_pins(ports, role_inputs)
         external_pins = sum(port.name.startswith("pin:") for port in ports)
-    elif lone_face or ambiguous_pair or len(ports) > max(2, device_count):
+    elif (
+        device_to_pin
+        or lone_face
+        or ambiguous_pair
+        or len(ports) > max(2, device_count)
+    ):
         add_promoted_pin_port(ports, role_inputs, pin_site, dbu)
-    # Card ownership applies to both device faces and one-sided contacts.
     graph, grouping = build_admitted_graph(
         role_inputs, ports, joins.landings, dbu, port_owners, caps
     )
@@ -411,8 +465,14 @@ def _resistance_graph_and_owners(
         grouped_mismatch
         or (unattached_plates > 0 and matrix.status == "ok")
         or (len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners))
+        or (
+            device_to_pin
+            and len(matrix.terminals) == 2
+            and _grouped_terminal_mismatch(
+                matrix.terminals, port_owners, device_count, external_pins
+            )
+        )
     )
-    # An unsupported graph's matrix just repeats the graph's diagnostics.
     reported = (
         graph.diagnostics
         if graph.status != "ok"

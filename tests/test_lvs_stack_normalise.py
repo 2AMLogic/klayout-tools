@@ -235,8 +235,37 @@ def _opts(**overrides) -> SimpleNamespace:
         "flatten_layout": False,
         "flatten_reference": False,
         "finfet_layout": True,
+        "supply_nets": [],
     }
     return SimpleNamespace(**{**settings, **overrides})
+
+
+@pytest.mark.parametrize(
+    "pins, called, kept",
+    [("VDD VSSG", True, True), ("VDD VSSG", False, False), ("A VSSG", False, True)],
+    ids=["rail-called", "rail-uncalled", "signal-uncalled"],
+)
+def test_normalize_stacks_drops_only_uncalled_rail_stubs(tmp_path, pins, called, kept):
+    tap_call = f"XTAP {pins} TAP\n"
+    cdl = f".SUBCKT TAP {pins}\n.ENDS\n.SUBCKT TOP {pins}\n{tap_call}.ENDS\n"
+    reference = _read(tmp_path, cdl)
+    layout = _read(tmp_path, cdl if called else cdl.replace(tap_call, ""))
+    request = {
+        "layout": {"top": "TOP"},
+        "reference": {"top": "TOP", "form": "gate-level-verilog"},
+    }
+    _stack_normalise(
+        (layout, reference),
+        request,
+        _opts(flatten_reference=True, supply_nets=["vssg"]),
+        [],
+        reference_subckts=frozenset({"TAP"}),
+    )
+
+    top = reference.circuit_by_name("TOP")
+    assert [sub.circuit_ref().name for sub in top.each_subcircuit()] == (
+        ["TAP"] if kept else []
+    )
 
 
 def test_routed_asap7_variant_is_normalised_before_flattening(tmp_path):

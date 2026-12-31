@@ -1,0 +1,1 @@
+- SG13G2 NWell enclosure and spacing checks now include implicit N+ Activ. SG13G2 high-voltage guard rings use the NW.e1 well enclosure margin (#12205).

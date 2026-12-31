@@ -26,7 +26,10 @@ from .._deck_refusal import RegistryRefusal
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
 from ..env_provenance import render_path_field
 from ..extract_base import ExtractError
+from ..extract_load_solve import load_solve_text
+from ..extract_on_resistance_report import on_resistance_text
 from ..extract_output_paths import scope_output_paths
+from ..extract_port_network import port_network_text
 from ._stdout_encoding import escaped
 from .output import emit_error, emit_success
 
@@ -370,6 +373,9 @@ def _print_text(report: dict) -> None:
 
     # Additive (issue #2245): a no-op unless --subcircuit was given.
     _print_subcircuit_text(report.get("subcircuit"))
+    _print_port_network_text(report.get("resistance_subcircuit"))
+    print(on_resistance_text(report.get("on_resistance")), end="")
+    print(load_solve_text(report.get("load_solve")), end="")
     # Additive (issue #2722): a no-op unless --hierarchical-cells was given.
     _print_hierarchy_text(report.get("hierarchy"))
 
@@ -475,6 +481,13 @@ def _print_subcircuit_text(subcircuit: dict | None) -> None:
             f"{excluded['capacitance_ff']} fF  "
             f"{excluded['resistance_ohm']} ohm"
         )
+
+
+def _print_port_network_text(block: dict | None) -> None:
+    """Render the `resistance_subcircuit` block (issue #10677); nothing when
+    `--resistance-subcircuit` was not given."""
+    if block is not None:
+        print("\n".join(["", *port_network_text(block)]))
 
 
 def emit_scoped_report(report: dict, layout: str, format: str) -> None:

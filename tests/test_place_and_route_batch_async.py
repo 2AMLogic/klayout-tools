@@ -173,6 +173,64 @@ def test_attach_returns_the_report_a_blocking_run_would(fake):
     assert attached == blocking
 
 
+@pytest.mark.parametrize("collect_later", [False, True])
+@pytest.mark.parametrize(
+    ("target", "nominal", "inventory", "accepted"),
+    [
+        ("place", CORNERS[0], {}, False),
+        ("place", CORNERS[0], {"corners": [CORNERS[0]]}, False),
+        ("place", CORNERS[0], {"corners": list(reversed(CORNERS))}, False),
+        ("place", CORNERS[0], {"corners": CORNERS}, True),
+        ("place", None, {"corners": list(reversed(CORNERS))}, True),
+        ("floorplan", CORNERS[0], {"corners": None}, True),
+        ("floorplan", CORNERS[0], {}, False),
+    ],
+)
+def test_batch_collect_confirms_the_requested_repair_corners(
+    fake, collect_later, target, nominal, inventory, accepted
+):
+    pdk = {"repair_corners": CORNERS}
+    if nominal is not None:
+        pdk["corner"] = nominal
+    request_path = _single(
+        fake,
+        pdk=pdk,
+        target_stage=target,
+        constraints={"clock_port": "clk", "clock_period_ns": 2},
+    )
+    run_corner = nominal or fake.nominal_corner
+    outputs = fake.default_outputs(run_corner)
+    report = json.loads(outputs["report.json"])
+    report["stage_reached"] = target
+    report["provenance"]["deck"]["name"] = f"sky130_fd_sc_hd__{run_corner}"
+    report["timing_repair"] = inventory
+    if target != "floorplan":
+        report["provenance"]["repair_decks"] = {
+            name: fake.deck_hash[name] for name in CORNERS if name != run_corner
+        }
+    outputs["report.json"] = json.dumps(report)
+    fake.outputs[run_corner] = outputs
+
+    def collect():
+        if collect_later:
+            manifest = _submit(request_path)["manifest_path"]
+            return _attach(request_path, manifest)
+        return run_place_and_route(request_path, backend="batch")
+
+    stage_dir = _stage_root(request_path)
+    if accepted:
+        assert collect()["timing_repair"] == inventory
+        assert (stage_dir / "gcd_floorplan.odb").is_file()
+    else:
+        with pytest.raises(PlaceAndRouteError, match="did not confirm") as excinfo:
+            collect()
+        assert excinfo.value.code == "batch_deck_mismatch"
+        assert not (stage_dir / "gcd_floorplan.odb").exists()
+    assert len(fake.launched) == 1
+    unit = json.loads(fake.upload(fake.launched[0], "request.json").read_text())
+    assert unit["pdk"]["repair_corners"] == CORNERS
+
+
 def test_attach_needs_nothing_but_the_manifest_and_the_request(fake):
     """A new session: no shared objects, only files on disk."""
     request_path = _single(fake)
@@ -186,6 +244,49 @@ def test_attach_needs_nothing_but_the_manifest_and_the_request(fake):
     assert _reads_of_the_job(fake)  # attach is what polls and collects
     assert fake.launched == launched  # collecting launches nothing
     assert (_stage_root(request_path) / par_async.MANIFEST_NAME).is_file()
+
+
+def test_attach_treats_a_legacy_manifest_as_heavy(fake):
+    request_path = _single(fake)
+    manifest = Path(_submit(request_path)["manifest_path"])
+    document = json.loads(manifest.read_text())
+    del document["image_profile"], document["job_timeout_s"]
+    manifest.write_text(json.dumps(document))
+
+    report = _attach(request_path, str(manifest))
+
+    assert report["environment"]["remote"]["image_profile"] == "heavy"
+
+
+def test_attach_refuses_a_profile_that_differs_from_the_submitted_job(fake, tmp_path):
+    (tmp_path / "batch-fleet.env").write_text("BATCH_HEAVYLONG_MAX_JOB_SECONDS=28800\n")
+    request_path = _single(fake)
+    manifest = _submit(request_path)["manifest_path"]
+    _edit_request(request_path, batch={"image_profile": "heavylong"})
+
+    with pytest.raises(PlaceAndRouteError, match="image_profile") as exc:
+        _attach(request_path, manifest)
+
+    assert exc.value.code == par_async.MANIFEST_MISMATCH_CODE
+    assert len(fake.launched) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"), [("image_profile", "sim"), ("job_timeout_s", -1)]
+)
+def test_attach_rejects_an_invalid_saved_profile_or_timeout(fake, field, value):
+    request_path = _single(fake)
+    manifest = Path(_submit(request_path)["manifest_path"])
+    document = json.loads(manifest.read_text())
+    document[field] = value
+    manifest.write_text(json.dumps(document))
+    fake.calls.clear()
+
+    with pytest.raises(PlaceAndRouteError, match=field) as exc:
+        _attach(request_path, str(manifest))
+
+    assert exc.value.code == par_async.MANIFEST_INVALID_CODE
+    assert fake.calls == []
 
 
 def test_attach_to_a_job_still_running_times_out_without_collecting(fake):

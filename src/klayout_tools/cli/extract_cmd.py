@@ -48,16 +48,20 @@ from ..extract import (
     rerun_extract_report,
     run_extract,
 )
-from ..extract_runset import DEFAULT_ENGINE, RUNSET_ENGINE, parse_device_params
+from ..extract_runset import DEFAULT_ENGINE, parse_device_params
 from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
+from . import extract_openrcx_cmd as openrcx
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
+    _coefficient_args,
+    _parasitics_usage_error,
     _parse_hierarchical_cells,
     _parse_matched_groups,
     _parse_resistance_paths,
+    _require_deck,
 )
-from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request
+from ._extract_request import _REQUEST_FIELD_DESTS, _apply_request, _on_resistance
 from ._parsing import (
     parse_deck_options,
     parse_declared_pins,
@@ -203,11 +207,9 @@ def run(args: argparse.Namespace) -> int:
         # fields the argv form produces, so everything below sees one shape.
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        # A module, a runset or a coefficient file with layers can supply the deck.
-        if args.engine != RUNSET_ENGINE and not any(
-            (args.deck, args.deck_file, args.parasitics_file)
-        ):
-            raise ExtractError("argument --deck is required")
+            if args.engine == "openrcx":  # issue #12076: routed DEF -> SPEF
+                return openrcx.run(args)
+        _require_deck(args)
         if (usage := _parasitics_usage_error(args)) is not None:
             # Usage errors (exit 2): a parasitic-only flag without the
             # `--parasitics` switch that turns the pass on.
@@ -243,9 +245,7 @@ def run(args: argparse.Namespace) -> int:
             pdk_variant=args.pdk,
             pdk_root=args.pdk_root,
             parasitics=args.parasitics,
-            # `--parasitics-file` (issue #11236): the JSON coefficient file
-            # whose tables replace the deck's. `None` when never given.
-            parasitics_file=args.parasitics_file,
+            **_coefficient_args(args),
             top_cell_pins_only=args.top_cell_pins,
             declared_pins=declared_pins,
             # `--defer-resistor-fixed-offset` (issue #588) is the CLI half of the
@@ -314,33 +314,31 @@ def run(args: argparse.Namespace) -> int:
             # injection time. `None` when the flag was never given,
             # unchanged from every call site that predates it.
             parasitic_variants=args.parasitic_variants,
-            # `--parasitics-top-cell-only` (issue #1704) splits each net's ground
-            # R/C into a top-cell/instance share; `--parasitics-delay` (issue
-            # #9674) adds a report-only Elmore delay. Unset: `False` / `None`.
+            # `--parasitics-top-cell-only` (#1704), `--parasitics-delay` (#9674),
+            # `--parasitics-exclude-mom-cap-metal` (#11794). Unset: `False`/`None`.
             parasitics_top_cell_only=args.parasitics_top_cell_only,
             parasitics_delay=args.parasitics_delay,
+            parasitics_exclude_mom_cap_metal=args.parasitics_exclude_mom_cap_metal,
+            load_solve=args.load_solve,
             # `--resistance-graph` (issue #2982): additive opt-in
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
             resistance_graph=args.resistance_graph,
-            # The graph's via resistance (#2983), its explicit build caps as
-            # `{builder keyword: value}` (#6964) and its declared ports, which
-            # `run_extract` parses (#10675). Each `None` when never given.
+            # The graph's via resistance (#2983), caps (#6964), ports (#10675).
             resistance_graph_r_cut_ohm=args.resistance_graph_r_cut,
             resistance_graph_caps=parse_resistance_graph_caps(args),
             resistance_ports=args.resistance_ports,
-            # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
-            # the star/Gamma-shunt R/C model with a distributed ladder for
-            # every `--critical-net`-named net. `False` when the flag was
-            # never given, unchanged from every call site that predates it.
+            resistance_subcircuit=args.resistance_subcircuit,
+            on_resistance=_on_resistance(args),
+            # `--distributed-rc` (#977, Epic #709 Phase 2b): replaces the
+            # star/Gamma-shunt R/C model with a distributed ladder for every
+            # `--critical-net`-named net. `False` when the flag was not given.
             distributed_rc=args.distributed_rc,
-            # `--substrate-tie-ohms` (issue #3089): `None` when the flag was
-            # never given -- the default 1e12 tie.
+            # `--substrate-tie-ohms` (issue #3089): `None` -- the 1e12 tie.
             substrate_tie_ohms=args.substrate_tie_ohms,
             # `--resistance-path` (issue #2765): shortest series path
             # resistance queries over --distributed-rc ladders. `None` when
-            # the flags were never given, unchanged from every call site
-            # that predates them.
+            # the flags were never given, as for every predating call site.
             resistance_paths=resistance_paths,
             resistance_path_max_nodes=args.resistance_path_max_nodes,
             resistance_path_max_resistors=args.resistance_path_max_resistors,
@@ -410,16 +408,12 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
-    """The ``--backend batch`` run (issue #4613): the request document is
-    forwarded whole; the argv form forwards ``extract_batch.ARGV_FORWARDED``
-    plus ``--deck-option`` and refuses any other flag, since the runner's
-    request is built from exactly what is shipped."""
-    if getattr(args, "parasitics_file", None):
-        _refuse_batch_coefficient_file("--parasitics-file")
+    """Forward the request document or build one from the supported argv fields."""
+    _refuse_batch_coefficient_inputs(vars(args), argv=True)
     if args.file is not None and looks_like_request_document(args.file):
         request, base_dir = load_request_arg(args.file)
-        if request.get("parasitics_file"):
-            _refuse_batch_coefficient_file("parasitics_file")
+        openrcx.refuse_batch(request)
+        _refuse_batch_coefficient_inputs(request)
         reqdoc.check_schema(
             request, expected=REQUEST_SCHEMA, verb="extract", error_cls=ExtractError
         )
@@ -452,9 +446,7 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
             {**vars(args), "deck_options": _parse_deck_options(args.deck_options)}
         )
         base_dir, output = os.getcwd(), args.output
-    # The request document was not read when `run()` checked the argv engine,
-    # so re-check the engine the request itself declares -- the one a
-    # `--backend batch` run actually honours.
+    # The request document can select an engine independently of argv.
     refuse_batch(request.get("engine", DEFAULT_ENGINE), request.get("deck_file"))
     if not request.get("deck"):
         raise ExtractError("argument --deck is required")
@@ -469,29 +461,22 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
-def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
-    """The requirement a parasitic-only flag breaks without ``--parasitics``
-    (``--parasitic-variant``, and ``--parasitics-file`` -- issue #11236), or
-    ``None``. The runset engine is left to refuse ``--parasitics-file`` by
-    name itself, whichever other flags are given."""
-    if args.parasitics:
-        return None
-    if args.parasitic_variants:
-        return "--parasitic-variant requires --parasitics"
-    if args.parasitics_file and args.engine != RUNSET_ENGINE:
-        return "--parasitics-file requires --parasitics"
-    return None
-
-
-def _refuse_batch_coefficient_file(field: str) -> None:
-    """Issue #11236: the batch runner executes on another host, which the
-    coefficient file does not reach, so the flag (argv form) and the request
-    field are each refused by name rather than forwarded."""
-    raise ExtractError(
-        f"{field} cannot be used with --backend batch: the coefficient file "
-        "would have to reach the executing host. Run it locally "
-        "(--backend local)"
+def _refuse_batch_coefficient_inputs(
+    fields: dict[str, Any], *, argv: bool = False
+) -> None:
+    """Batch extraction cannot stage the coefficient files used by these options."""
+    local_only = (
+        "parasitics_file",
+        "resistance_tempco_file",
+        "resistance_temperature_c",
     )
+    for key in local_only:
+        if fields.get(key) is not None:
+            name = "--" + key.replace("_", "-") if argv else key
+            raise ExtractError(
+                f"{name} cannot be used with --backend batch: the coefficient file "
+                "is a local input. Use --backend local"
+            )
 
 
 def _run_check(args: argparse.Namespace) -> int:

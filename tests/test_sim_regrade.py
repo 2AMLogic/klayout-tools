@@ -31,6 +31,7 @@ from helpers.sim_regrade_bench import (
     _stub_engine,
 )
 from klayout_tools import sim, sim_regrade, sim_regrade_run
+from klayout_tools.cli import main
 from klayout_tools.sim_errors import SimError
 
 pytestmark = pytest.mark.usefixtures(
@@ -394,7 +395,41 @@ def test_dry_run_previews_the_selection_without_dispatch(tmp_path, monkeypatch):
     assert launched == []
 
 
-# --------------------------------------------------------------------------- #
+def test_portable_dry_run_preview_names_no_host_directory(
+    tmp_path, monkeypatch, capsys
+):
+    """The regrade preview is a dry run too (issue #10968): the flag rewrites
+    the derived request's preview the way it does any other."""
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    _stub_engine(monkeypatch)
+    (tmp_path / "models.lib").write_text(".lib tt\n.endl tt\n")
+    request = _request(tmp_path, corners={"process": ["tt"]})
+    document = json.loads(request.read_text())
+    document["models"] = {"lib": "models.lib"}
+    request.write_text(json.dumps(document))
+    argv = ["sim", str(request), "--backend", "local", "--format", "json"]
+    main([*argv, "--portable-paths", "-o", "runs/first"])
+    Path("baseline.json").write_text(capsys.readouterr().out)
+    (corner,) = json.loads(Path("baseline.json").read_text())["corners"]
+    argv += ["--regrade", "baseline.json", "--check-id", "voltage"]
+    argv += ["--corner", corner["corner_id"], "-o", "runs/second", "--dry-run"]
+
+    assert main(argv) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert main([*argv, "--portable-paths"]) == 0
+    stdout = capsys.readouterr().out
+    flagged = json.loads(stdout)
+    Path("preview.json").write_text(stdout)
+
+    for key in ("netlist", "models_lib"):
+        assert Path(plain[key]).is_absolute()
+    assert flagged["netlist"] == "body.spice"
+    assert flagged["models_lib"] == "models.lib"
+    assert str(tmp_path) not in stdout
+    lint = ["env-provenance", "lint-envelope", "--format", "json", "preview.json"]
+    assert main(lint) == 0
+
 
 # --------------------------------------------------------------------------- #
 # A request without the policy keeps today's behaviour
@@ -414,3 +449,40 @@ def test_request_without_the_policy_is_unchanged(tmp_path, monkeypatch):
     assert "regrade" not in report["environment"]
     assert not any("25p" in d for d in decks)
     assert not any(".options reltol=0.0001" in d for d in decks)
+
+
+@pytest.mark.parametrize("declared_on", ["report", "corner"])
+def test_portable_source_keeps_the_first_observations_artifact_base(
+    tmp_path, monkeypatch, capsys, declared_on
+):
+    """``first.artifacts`` stays relative, so it needs the baseline's base:
+    beside the companion record the same names open the tightened files. A
+    merged source declares that base on each corner."""
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    _stub_engine(monkeypatch)
+    request = str(_request(tmp_path))
+    argv = ["sim", request, "--portable-paths", "--format", "json"]
+    main([*argv, "--backend", "local", "-o", "runs/baseline"])
+    source = json.loads(capsys.readouterr().out)
+    failing = next(c for c in source["corners"] if c["status"] == "fail")
+    if declared_on == "corner":
+        base = source.pop("outdir")
+        for corner in source["corners"]:
+            corner["outdir"] = base
+    Path("baseline.json").write_text(json.dumps(source))
+
+    flags = ["--regrade", "baseline.json", "--check-id", "voltage"]
+    flags += ["--corner", failing["corner_id"], "-o", "runs/rechecked"]
+    assert main([*argv, *flags]) == 0
+
+    record = Path("runs/rechecked/regrade/voltage/regrade.json")
+    (unit,) = json.loads(record.read_text())["units"]
+    first, tightened = unit["first"], unit["tightened"]
+    assert first["outdir"] == {"scope": "repo", "path": "runs/baseline"}
+    for key in ("deck", "log"):
+        opened = tmp_path / first["outdir"]["path"] / first["artifacts"][key]
+        assert opened.samefile(tmp_path / "runs/baseline" / failing["artifacts"][key])
+        rerun = Path(tightened["artifacts"][key])
+        assert rerun.read_bytes() != opened.read_bytes()
+    assert "outdir" not in tightened

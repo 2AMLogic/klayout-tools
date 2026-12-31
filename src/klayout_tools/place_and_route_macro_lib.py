@@ -12,11 +12,11 @@ response's only hint is ``sta::GateTableModel::driveResistance`` in a stack
 trace that names no file, cell or pin.
 
 :func:`check_output_transition_tables` names them instead, before the engine
-starts. It reads each resolved file with the shared Liberty reader
+starts. It reads each resolved file, with its ``include_file`` statements
+expanded, with the shared Liberty reader
 (:mod:`klayout_tools.liberty_parse`) and raises a request error listing every
-delay-only output arc. A file that reader cannot parse is left alone: the
-engine reads it exactly as it did before this check existed, so nothing
-OpenROAD accepts becomes a new failure here.
+delay-only output arc. A repair-corner deck must also declare each signal
+macro cell bound to that file. Other unparseable files are left to the engine.
 
 The output arcs are those of every group whose ``timing()`` children belong
 to one pin (issue #11223): a ``pin`` group, a ``bus`` or ``bundle`` group,
@@ -46,8 +46,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 
-from .liberty_parse import Group, LibertyParseError, parse_liberty
+from ._digest import content_hash, content_hash_bytes
+from ._jsongz import READ_ERRORS, open_text
+from ._liberty_includes import INCLUDE_STATEMENT, file_include_names
+from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 from .place_and_route_base import PlaceAndRouteError
 
 #: The groups whose member ``pin`` groups carry arcs of their own and take
@@ -79,7 +83,113 @@ _FOOTER = (
 )
 
 
-def delay_only_output_arc_findings(paths: Iterable[str]) -> list[str]:
+@dataclass(frozen=True)
+class RequiredMacroCell:
+    cell: str
+    instance: str
+    corner: str
+
+    @property
+    def description(self) -> str:
+        return f"signal macro '{self.instance}' ({self.cell}) at corner '{self.corner}'"
+
+
+def _effective_text(path: str) -> str:
+    """The Liberty at ``path`` with each ``include_file`` replaced by the file's
+    contents, as the engine reads it.
+
+    Like OpenSTA, a name is taken literally, is relative to the working
+    directory (which the engine inherits), may not itself include another file,
+    and contributes nothing when it cannot be opened (the engine only warns;
+    :func:`captured_identity` names those)."""
+
+    def expand(match: re.Match[str]) -> str:
+        if match["name"] is None:
+            return match[0]  # a comment or a string
+        name = match["name"].lstrip(" ")
+        try:
+            handle = open_text(name, errors="replace")
+        except OSError:
+            return " "
+        with handle:
+            included = handle.read()
+        if any(m["name"] is not None for m in INCLUDE_STATEMENT.finditer(included)):
+            raise LibertyParseError(
+                f"included file '{name}' has its own include_file, which the "
+                "engine does not support"
+            )
+        return f"\n{included}\n"
+
+    with open_text(path, errors="replace") as handle:
+        text = handle.read()
+    return INCLUDE_STATEMENT.sub(expand, text)
+
+
+def _included_hash(name: str) -> str:
+    """An included file's content hash; ``-`` when the engine cannot open it."""
+    try:
+        return content_hash(name) or "-"
+    except OSError:
+        return "-"
+
+
+def liberty_identity(path: str) -> str | None:
+    """The ``sha256:`` digest of what the engine reads for the Liberty at
+    ``path``: the file's own content hash when it has no ``include_file``, else
+    one digest over it and every file it includes. ``None`` when ``path`` is
+    not a file.
+
+    Included names resolve as :func:`_effective_text` resolves them; they do not
+    enter the digest, so hosts with the same bytes agree."""
+    return captured_identity(path)[0]
+
+
+def captured_identity(path: str) -> tuple[str | None, list[str]]:
+    """:func:`liberty_identity` of ``path``, and the ``include_file`` names
+    that could not be opened while it was taken: one read per file, so an
+    include reported as opened is one whose bytes are in the digest."""
+    own = content_hash(path)
+    if own is None:
+        return None, []
+    try:
+        names = file_include_names(path)
+    except READ_ERRORS:
+        return own, []  # left to the engine; the bytes still identify it
+    if not names:
+        return own, []
+    included = [_included_hash(name) for name in names]
+    missing = [n for n, digest in zip(names, included, strict=True) if digest == "-"]
+    return content_hash_bytes("\0".join([own, *included]).encode()), missing
+
+
+def _checked_library(path: str, models: list[RequiredMacroCell]) -> Group | None:
+    """Read a macro deck once and verify every repair binding that uses it."""
+    try:
+        text = _effective_text(path)
+        library = parse_liberty_text(text, source=path)
+    except READ_ERRORS + (LibertyParseError,) as exc:
+        if models:
+            raise PlaceAndRouteError(
+                f"request.pdk.repair_corners cannot read request.macros[].lib "
+                f"'{path}' for {models[0].description}: {exc}"
+            ) from exc
+        return None
+    if models:
+        cells = {group.args[0] for group in library.children("cell") if group.args}
+        for model in models:
+            if model.cell not in cells:
+                raise PlaceAndRouteError(
+                    f"request.pdk.repair_corners requires request.macros[].lib "
+                    f"'{path}' to define cell '{model.cell}' for "
+                    f"{model.description}"
+                )
+    return library
+
+
+def delay_only_output_arc_findings(
+    paths: Iterable[str],
+    required_cells: dict[str, list[RequiredMacroCell]] | None = None,
+) -> list[str]:
     """One line per output arc in the Liberty files ``paths`` that states a
     delay table with no matching transition table, in file order -- what
     :func:`check_output_transition_tables` raises on. ``klt liberty check``
@@ -88,24 +198,24 @@ def delay_only_output_arc_findings(paths: Iterable[str]) -> list[str]:
     place_and_route_macro_views.check_timing_model`).
 
     Each distinct path is read once, in order. A path the shared reader
-    cannot parse is skipped: the engine reads it as it did before this
-    check existed (the module docstring).
+    cannot parse is skipped unless a repair corner requires proof of its cell.
     """
     findings: list[str] = []
     for path in dict.fromkeys(paths):
-        try:
-            library = parse_liberty(path)
-        except LibertyParseError:
-            continue
-        findings.extend(_delay_only_output_arcs(library, path))
+        library = _checked_library(path, (required_cells or {}).get(path, []))
+        if library is not None:
+            findings.extend(_delay_only_output_arcs(library, path))
     return findings
 
 
-def check_output_transition_tables(paths: Iterable[str]) -> None:
+def check_output_transition_tables(
+    paths: Iterable[str],
+    required_cells: dict[str, list[RequiredMacroCell]] | None = None,
+) -> None:
     """Raise :class:`PlaceAndRouteError` naming every output arc in the
     Liberty files ``paths`` that states a delay table with no matching
     transition table; return quietly when there is none."""
-    findings = delay_only_output_arc_findings(paths)
+    findings = delay_only_output_arc_findings(paths, required_cells)
     if findings:
         raise PlaceAndRouteError("\n".join([_HEADER, *findings, _FOOTER]))
 

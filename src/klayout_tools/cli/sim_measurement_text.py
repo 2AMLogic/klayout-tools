@@ -22,7 +22,10 @@ def print_corner(corner: dict) -> None:
         f"runtime={escaped(corner['runtime_s'])}s"
     )
     for diag in corner["diagnostics"]:
-        print(f"    diagnostic: {escaped(diag['code'])} - {escaped(diag['message'])}")
+        code = escaped(diag["code"])
+        step = diag.get("step")
+        label = f" [step={escaped(step)}]" if step is not None else ""
+        print(f"    diagnostic: {code}{label} - {escaped(diag['message'])}")
 
 
 def print_measurement_head(m: dict, corners: list[dict]) -> None:

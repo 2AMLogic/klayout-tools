@@ -30,7 +30,9 @@ if TYPE_CHECKING:
         dogbone_terminals: bool
         dummy: int
         dummy_layer: kdb.LayerInfo
+        dummy_marker: bool
         dummy_present: bool
+        dummy_rows: int
         finger_topology: str
         fingers: int
         flavor: str
@@ -62,6 +64,8 @@ if TYPE_CHECKING:
         sd_implant_present: bool
         share_sd: bool
         tap_layer: kdb.LayerInfo
+        tap_poly_space_um: float
+        gap_contact_enclosure_um: float
         tap_pad_um: float
         top_endcap_um: float
         topology: str

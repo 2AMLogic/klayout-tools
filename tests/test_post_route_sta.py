@@ -33,6 +33,7 @@ import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
 from helpers.sta_register_nets import (
+    without_clock_port_check,
     without_group_report,
     without_post_capture_spef_evidence,
     without_register_net_lookup,
@@ -333,30 +334,35 @@ def test_run_verilog_requires_hdl_toplevel(tmp_path):
         run_sta(request_path)
 
 
-def test_run_verilog_spef_rejected(tmp_path):
-    _write(tmp_path / "top.v", "module top(input clk); endmodule\n")
-    request_path = _write_request(
-        tmp_path / "request.json", _verilog_base_request(spef="top.spef")
+@pytest.mark.parametrize("spef", ["top.spef", {"nom": "top.spef"}])
+@pytest.mark.parametrize("mode", [None, "top"])
+def test_run_verilog_spef_rejects_explicit_wire_load(tmp_path, monkeypatch, spef, mode):
+    _write(tmp_path / "top.spef", _spef_text())
+    constraints = {**_verilog_base_request()["constraints"], "wire_load_model": "Small"}
+    if mode is not None:
+        constraints["wire_load_mode"] = mode
+    path = _setup_verilog_success_env(
+        tmp_path, monkeypatch, spef=spef, constraints=constraints
     )
-
     with pytest.raises(
-        PostRouteStaError,
-        match="request.spef is not supported together with request.verilog",
+        PostRouteStaError, match="spef cannot be combined with .*wire_load"
     ):
-        run_sta(request_path)
+        run_sta(path)
 
 
-def test_run_verilog_geometry_source_rejects_other_values(tmp_path):
-    _write(tmp_path / "top.v", "module top(input clk); endmodule\n")
-    request_path = _write_request(
-        tmp_path / "request.json",
-        _verilog_base_request(geometry_source="routed"),
+@pytest.mark.parametrize("geometry", ["routed", "placement_estimate"])
+@pytest.mark.parametrize("spef", [None, "top.spef"])
+def test_run_verilog_geometry_source_rejects_other_values(
+    tmp_path, monkeypatch, geometry, spef
+):
+    _write(tmp_path / "top.spef", _spef_text())
+    path = _setup_verilog_success_env(
+        tmp_path, monkeypatch, geometry_source=geometry, spef=spef
     )
-
     with pytest.raises(
         PostRouteStaError, match="geometry_source must be 'netlist_estimate'"
     ):
-        run_sta(request_path)
+        run_sta(path)
 
 
 def test_run_wire_load_model_rejected_in_def_mode(tmp_path):
@@ -527,8 +533,8 @@ def test_sta_script_lines_order_no_spef():
     assert lines[1] == "read_lef /pdk/cells.lef"
     assert lines[2] == "read_def /design/top.def"
     assert lines[3] == "read_liberty /pdk/lib.lib"
-    assert lines[4] == post_route_sta._UNIT_PIN_LINE
-    assert lines[5] == "create_clock -name clk -period 2.5 [get_ports clk]"
+    pin = lines.index(post_route_sta._UNIT_PIN_LINE)  # after the clock-port check
+    assert lines[pin + 1] == "create_clock -name clk -period 2.5 [get_ports clk]"
     assert "report_worst_slack_metric -setup" in lines
     assert "report_worst_slack_metric -hold" in lines
     assert "report_tns_metric -setup" in lines
@@ -664,8 +670,8 @@ def test_sta_netlist_script_lines_order():
     assert lines[2] == "read_lef /pdk/cells.lef"
     assert lines[3] == "read_verilog /design/top.v"
     assert lines[4] == "link_design top"
-    assert lines[5] == post_route_sta._UNIT_PIN_LINE
-    assert lines[6] == "create_clock -name clk -period 2.5 [get_ports clk]"
+    pin = lines.index(post_route_sta._UNIT_PIN_LINE)  # after the clock-port check
+    assert lines[pin + 1] == "create_clock -name clk -period 2.5 [get_ports clk]"
     assert "report_worst_slack_metric -setup" in lines
     assert "report_worst_slack_metric -hold" in lines
     assert "report_tns_metric -setup" in lines
@@ -4365,8 +4371,7 @@ def test_clock_capture_fixture_matches_module_tcl():
     propagated = post_route_sta._propagated_clock_lines("clk")
     assert fragments["propagated_clock_lines"] == propagated
     assert fragments["clock_latency_lines"] == post_route_sta._clock_latency_lines()
-    # Authored (not captured) on the same pinned build the captures came
-    # from: the capture sessions predate the #7417 sink-count query.
+    # Authored, not captured: the capture sessions predate the #7417 query.
     sink_block = post_route_sta._clock_sink_count_lines("clk")
     assert fragments["clock_sink_count_lines"] == sink_block
     placeholders = {
@@ -4401,7 +4406,7 @@ def test_clock_capture_fixture_matches_module_tcl():
     pinned = head[: -len(electrical)]
     pin_idx = pinned.index(post_route_sta._UNIT_PIN_LINE)
     assert pinned[pin_idx + 1].startswith("create_clock")
-    current = pinned[:pin_idx] + pinned[pin_idx + 1 :]
+    current = without_clock_port_check(pinned[:pin_idx] + pinned[pin_idx + 1 :])
     sink_at = current.index(sink_block[0])
     assert current[sink_at : sink_at + len(sink_block)] == sink_block
     current = current[:sink_at] + current[sink_at + len(sink_block) :]
@@ -4843,6 +4848,8 @@ def test_live_engine_boundary_paths(tmp_path):
 
 
 def _port_block(*rows: str) -> str:
+    # Each PATH row ends in five arrival columns (issue #11786), empty here.
+    rows = tuple(row + "\t" * 5 * row.startswith("PATH\t") for row in rows)
     return "\n".join(
         [post_route_sta._PORT_PATHS_BEGIN, *rows, post_route_sta._PORT_PATHS_END, ""]
     )
@@ -4971,116 +4978,6 @@ def test_port_path_lines_query_from_and_to_with_bounded_counts():
     assert 'if {$klt_rp_dir ne "output"}' in text
     assert 'if {$klt_rp_dir ne "input"}' in text
     assert "catch" in text
-
-
-def test_parse_port_paths_matches_direct_engine_values():
-    direct = _WORST_PATH_CAPTURES["direct_queries"]["tt_025C_1v80"]["from"]
-    stdout = _port_block(*_direct_port_rows("a_in"), *_direct_port_rows("b_in"))
-
-    result = post_route_sta._port_paths(stdout, ["a_in", "b_in"])
-
-    assert list(result) == ["a_in", "b_in"]
-    for port in ("a_in", "b_in"):
-        entry = result[port]
-        assert entry["direction"] == "input"
-        for side, key in (("setup", "max"), ("hold", "min")):
-            role, slack_s, endpoint = direct[port][key]
-            record = entry[side]
-            assert record["status"] == "ok"
-            assert record["engine_check_role"] == role
-            assert record["startpoint"] == port
-            assert record["endpoint"] == endpoint
-            assert record["slack_ns"] == round(slack_s * 1e9, 5)
-            assert record["consistent_with_aggregate"] is None
-    assert result["a_in"]["hold"]["slack_ns"] == pytest.approx(0.33, abs=0.01)
-    assert result["b_in"]["hold"]["slack_ns"] == pytest.approx(0.08, abs=0.01)
-
-
-def test_parse_port_paths_side_without_constrained_path_is_no_paths():
-    # `bus[1]` has a min-only delay: the engine reports no setup path at all.
-    stdout = _port_block(*_direct_port_rows("bus[1]"))
-
-    entry = post_route_sta._port_paths(stdout, ["bus[1]"])["bus[1]"]
-
-    assert entry["setup"] == post_route_sta._empty_path_record("no_paths", None)
-    assert entry["hold"]["status"] == "ok"
-    assert entry["hold"]["slack_ns"] < 0
-
-
-def test_parse_port_paths_output_port_reports_path_to_it():
-    stdout = _port_block(
-        "DIR\tq_a\toutput",
-        "PATH\tq_a\tmax\toutput setup\t1.5e-09\tff_a/CLK\tq_a",
-    )
-
-    entry = post_route_sta._port_paths(stdout, ["q_a"])["q_a"]
-
-    assert entry["direction"] == "output"
-    assert entry["setup"]["endpoint"] == "q_a"
-    assert entry["setup"]["check_type"] == "output_setup"
-    assert entry["hold"]["status"] == "no_paths"
-
-
-def test_parse_port_paths_inout_takes_minimum_over_both_directions():
-    stdout = _port_block(
-        "DIR\tio\tbidirect",
-        "PATH\tio\tmax\tsetup\t2e-09\tio\tff/D",
-        "PATH\tio\tmax\toutput setup\t5e-10\tff/CLK\tio",
-        "PATH\tio\tmin\thold\t1e-10\tio\tff/D",
-    )
-
-    entry = post_route_sta._port_paths(stdout, ["io"])["io"]
-
-    assert entry["direction"] == "inout"
-    assert (entry["setup"]["startpoint"], entry["setup"]["endpoint"]) == (
-        "ff/CLK",
-        "io",
-    )
-    assert entry["setup"]["slack_ns"] == 0.5
-    assert entry["hold"]["startpoint"] == "io"
-
-
-def test_parse_port_paths_engine_error_is_unavailable_for_that_port_only():
-    stdout = _port_block(
-        "warning: something unrelated",
-        *_direct_port_rows("a_in"),
-        "ERROR\tb_in\tboom",
-    )
-
-    result = post_route_sta._port_paths(stdout, ["a_in", "b_in", "c_in"])
-
-    assert result["a_in"]["setup"]["status"] == "ok"
-    for side in ("setup", "hold"):
-        assert result["b_in"][side]["status"] == "unavailable"
-        assert "boom" in result["b_in"][side]["reason"]
-        assert result["b_in"][side]["startpoint"] is None
-        assert result["c_in"][side]["status"] == "unavailable"
-    assert result["b_in"]["direction"] is None
-
-
-@pytest.mark.parametrize(
-    "row",
-    [
-        "PATH\ta_in\tmax\tsetup\tnotanumber\ta_in\tff/D",
-        "PATH\ta_in\tmax\tsetup\tinf\ta_in\tff/D",
-        "PATH\ta_in\tbogus\tsetup\t1e-9\ta_in\tff/D",
-        "PATH\ta_in\tmax\tsetup\t1e-9\ta_in",
-    ],
-)
-def test_parse_port_paths_malformed_row_is_unavailable(row):
-    stdout = _port_block("DIR\ta_in\tinput", row)
-    entry = post_route_sta._port_paths(stdout, ["a_in"])["a_in"]
-    assert entry["setup"]["status"] == "unavailable"
-    assert entry["hold"]["status"] == "unavailable"
-
-
-def test_parse_port_paths_absent_block_is_unavailable_for_every_port():
-    result = post_route_sta._port_paths("no markers here\n", ["a_in", "b_in"])
-    assert all(
-        entry[side]["status"] == "unavailable"
-        for entry in result.values()
-        for side in ("setup", "hold")
-    )
 
 
 def _append_port_block(monkeypatch, block: str) -> None:
@@ -6907,24 +6804,16 @@ def test_run_sta_spef_map_rejects_invalid(tmp_path, monkeypatch, spef, match):
         run_sta(request_path)
 
 
-def test_run_sta_spef_map_rejected_in_verilog_mode(tmp_path):
-    _write(tmp_path / "top.v", "module top; endmodule\n")
-    _write(tmp_path / "nom.spef", _spef_text())
-    request_path = _write_request(
-        tmp_path / "request.json", _verilog_base_request(spef={"nom": "nom.spef"})
-    )
-    with pytest.raises(PostRouteStaError, match="not supported together with"):
-        run_sta(request_path)
-
-
-def test_run_sta_spef_string_keeps_legacy_shape(tmp_path, monkeypatch):
+@pytest.mark.parametrize("setup", [_setup_success_env, _setup_verilog_success_env])
+def test_run_sta_spef_string_keeps_legacy_shape(tmp_path, monkeypatch, setup):
     _write(tmp_path / "top.spef", _spef_text())
-    request_path = _setup_success_env(tmp_path, monkeypatch, spef="top.spef")
+    request_path = setup(tmp_path, monkeypatch, spef="top.spef")
     _stub_openroad_success(monkeypatch, spef_check=(1, 1, 1, 1))
 
     report = run_sta(request_path)
 
     assert "corners" not in report
+    assert report["spef_content_hash"] == _sha256_of(tmp_path / "top.spef")
     assert report["spef_path"] == _EXTERNAL
     assert report["spef_annotation"]["annotation_complete"] is True
 

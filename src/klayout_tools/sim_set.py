@@ -31,7 +31,6 @@ The aggregate payload is a versioned envelope (``schema_version`` 1,
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from collections.abc import Callable
@@ -40,11 +39,12 @@ from dataclasses import replace
 from functools import partial
 from typing import Any
 
+from . import _warn
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
+from .sim_batch_errored_retry import refuse_set_member
 from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
-from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_set_dry_run import dry_run_report
 from .sim_set_member import (
     CAPACITY_CODES,  # noqa: F401  (re-exported)
@@ -55,11 +55,9 @@ from .sim_set_member import (
     cancel_stalled_job,
     collect_partial_attach,
     collected_fields,
-    print_set_text,  # noqa: F401  (re-exported for the CLI)
     raised_fields,
     resume_due,
     run_with_capacity_retries,
-    shard_text_lines,  # noqa: F401  (re-exported)
 )
 from .sim_set_runtime import (
     NOT_LAUNCHED_CODE,  # noqa: F401  (re-exported)
@@ -71,6 +69,11 @@ from .sim_set_runtime import (
     _MemberScheduler,
     _record_job,
     _ShardTracker,
+    write_member_report,
+)
+from .sim_set_text import (
+    print_set_text,  # noqa: F401  (re-exported for the CLI)
+    shard_text_lines,  # noqa: F401  (re-exported)
 )
 
 SET_SCHEMA_VERSION = 1
@@ -125,6 +128,7 @@ def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
 
 
 @owns_run
+@_warn.record()
 def _run_one(
     index: int,
     path: str,
@@ -225,6 +229,7 @@ def _run_one(
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
+        tracker.settle()  # before the manifest records it (#12160)
         jobs = tracker.outstanding_jobs
         entry.update(raised_fields(exc, jobs, directory, path, run_kwargs))
         entry["shards"] = tracker.summary(None)
@@ -232,14 +237,11 @@ def _run_one(
             manifest.record_error(index, entry)
         return entry
 
-    os.makedirs(directory, exist_ok=True)
+    tracker.settle()
     report_path = os.path.join(directory, REPORT_FILENAME)
-    with open(report_path, "w", encoding="utf-8") as handle:
-        payload = portable_batch_report(
-            report, enabled=portable_base is not None, backend="batch"
-        )
-        json.dump(payload, handle, indent=2)
-        handle.write("\n")
+    write_member_report(
+        report_path, report, request=path, portable=portable_base is not None
+    )
     entry.update(
         collected_fields(
             report,
@@ -270,6 +272,7 @@ def _preflight_set(
     attaches: list[dict[str, Any]],
     *,
     dry_run: bool,
+    dirs: list[str],
 ) -> dict[int, dict[str, Any]]:
     """Collect built-in dry-run plans in order and report all preflight failures."""
     plans: dict[int, dict[str, Any]] = {}
@@ -284,6 +287,7 @@ def _preflight_set(
                 options["plan_out"] = plans[i]
         try:
             preflight(path, **options)
+            refuse_set_member(path, {**attach, **run_kwargs}, dirs[i])
         except (SimError, OutputLockError) as exc:
             code = getattr(exc, "code", None)
             failures.append(f"{path}: {code + ': ' if code else ''}{exc}")
@@ -316,14 +320,14 @@ def _execute_members(
     unfinished member into a ``set_interrupted`` entry instead of exiting
     silently.
 
-    Issue #5849: the replacement is admitted only while no abandoned member
-    still holds a ``pending`` job -- the set then holds no more fleet capacity
-    than it has member threads. A job that never launches cannot starve the
-    set: past one more ``launch_budget`` the unstarted members become
-    ``not_launched`` entries instead of being submitted -- but, once no live
-    member remains to run them (#6278); while another member is still running,
-    its worker keeps draining the unstarted members at the reduced
-    concurrency.
+    Issue #5849: a vacated slot is re-filled only once its abandoned member
+    holds no ``pending`` job, slot by slot (#11334) -- the set then holds no
+    more fleet capacity than it has member threads. A job that never launches
+    cannot starve the set: past one more ``launch_budget`` the unstarted
+    members become ``not_launched`` entries instead of being submitted -- but,
+    once no live member remains to run them (#6278); while another member is
+    still running, its worker keeps draining the unstarted members at the
+    reduced concurrency.
 
     Issue #9993: with ``capacity_retries`` a stalled member whose worker can
     still re-submit it is held live instead of being abandoned, until
@@ -416,7 +420,7 @@ def run_sim_set(
     plans = {}
     if preflight is not None:
         plans = _preflight_set(
-            request_paths, preflight, run_kwargs, attaches, dry_run=dry_run
+            request_paths, preflight, run_kwargs, attaches, dry_run=dry_run, dirs=dirs
         )
 
     if dry_run:
@@ -477,6 +481,7 @@ def run_sim_set(
         "refused": errored,
         "refused_codes": sorted(
             {r["error"]["code"] for r in requests if r["error"] and r["error"]["code"]}
+            | {code for r in requests for code in r.get("refused_codes", ())}
         ),
         "requests": requests,
     }

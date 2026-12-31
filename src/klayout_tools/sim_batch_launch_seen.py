@@ -1,16 +1,21 @@
 """What the client does once it has read a state of a shard's job (issue
 #10670). Such a job was launched and is paid for: a map entry left
-``launching`` is later waited out as never started and its units submitted
-again, and so is a job replaced because re-attaching to it failed. The
-``--resume`` harvest, the dispatch's poll, the partial-attach probe and the
-lost-shard probe all apply the rules here."""
+``launching`` whose job was never seen is launched again under its own id
+once its launch can no longer land, and so is a job replaced because
+re-attaching to it failed. The ``--resume`` harvest, the dispatch's poll, the
+partial-attach probe and the lost-shard probe all apply the rules here."""
 
 from __future__ import annotations
 
 import time
 from typing import TYPE_CHECKING, Any
 
-from .sim_batch_contract import BATCH_TERMINAL_STATES, BATCH_WAITING_STATES, BatchError
+from .sim_batch_contract import (
+    BATCH_JOB_CANCELLED_CODE,
+    BATCH_TERMINAL_STATES,
+    BATCH_WAITING_STATES,
+    BatchError,
+)
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -26,6 +31,17 @@ _AT_WORK_STATES = (*BATCH_WAITING_STATES, "pending")
 
 class JobStillAtWork(BatchError):
     """A lost shard whose job was last seen at work: it is never replaced."""
+
+
+class CancelledUnlaunched(BatchError):
+    """A shard job about to be launched reads ``cancelled`` and has no
+    instance: nothing will run it, so its units may be submitted again."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(
+            f"job {job_id} was cancelled (klt sim --cancel) before it was launched",
+            code=BATCH_JOB_CANCELLED_CODE,
+        )
 
 
 def observed_state(status: dict[str, Any] | None) -> str:
@@ -59,8 +75,7 @@ def publish_shard_map(
                 f"may still be running, but {path} could not record it as "
                 f"launched: {exc}. Before any further --resume, make the "
                 'file writable and, in this job\'s entry, set "state" to '
-                f'"launched" and "{sim_batch_shard_map.UNSTARTED_WAITED_FIELD}"'
-                " to null; an unedited map can submit its units again",
+                '"launched"; an unedited map can launch its job again',
                 code=BATCH_LAUNCH_RECORD_CODE,
             ) from exc
 
@@ -69,9 +84,12 @@ def record_observed_launch(
     manifest: _ShardManifest, index: int, job_id: str, state: str
 ) -> None:
     """Move shard ``index`` to ``launched`` and make sure the map on disk says
-    so. The transition is kept in memory only once it has been written."""
+    so. The transition is kept in memory only once it has been written. A
+    read-only manifest (a legacy attach, issue #11555) records nothing."""
     from . import sim_batch_shard_map  # deferred: it imports sim_batch
 
+    if manifest.read_only:
+        return
     key = str(index)
     with manifest._lock:
         entry = manifest._entries.get(key, manifest.prior.get(key))

@@ -8,23 +8,26 @@ Split out of :mod:`klayout_tools.drc_klayout_engine` so the verdict run
 share **one** ``klayout -b -r`` invocation shape rather than two copies that
 can drift -- the deck-var ordering, the ``input``/``report`` pair and the
 three launch failure modes are a contract, not an implementation detail.
-:func:`deck_input` names the stream the deck reads;
-:func:`launch_klayout_deck` starts the process; :func:`_check_klayout_run`
-judges the result and :func:`_klayout_deck_output` keeps its scrubbed stdout
-(issue #8696, the completion half split out of the engine).
+:func:`deck_top_cells` resolves the cell checked and :func:`deck_input` names
+the stream the deck reads; :func:`launch_klayout_deck` starts the process;
+:func:`_check_klayout_run` judges the result and :func:`_klayout_deck_output`
+keeps its scrubbed stdout (issue #8696, the completion half split out of the
+engine).
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import signal
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from ._c_stdout import output_dbu_problem
-from .drc import CODE_KLAYOUT_UNAVAILABLE, DrcError
+from ._layout import select_top_cells
+from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_MULTIPLE_TOP_CELLS, DrcError
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
     _klayout_deck_error_detail,
@@ -32,7 +35,33 @@ from .drc_klayout_abort import (
     deck_aborted_error,
 )
 from .drc_klayout_artifacts import run_with_raw_logs
+from .drc_klayout_progress import (
+    KlayoutDeckTimeout,
+    strip_progress,
+    timeout_progress,
+)
 from .pdk_native_drc import gf180_main_path
+
+
+def _cleanup_klayout_drc_work_dir(work_dir: str) -> None:
+    """Remove a native run's scratch directory (report, input, derived deck)."""
+    shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def deck_top_cells(layout: Any, path: str, top: str | None) -> list:
+    """The top cell(s) a deck run of ``path`` covers, resolved before KLayout
+    is launched (issue #3788): a deck reads ``$input`` as a single-top layout,
+    so several top cells without ``top`` raise :class:`DrcError` here rather
+    than let the deck die with a generic message."""
+    top_cells = select_top_cells(layout, top, DrcError)
+    if top is None and len(top_cells) > 1:
+        names = ", ".join(sorted(cell.name for cell in top_cells))
+        raise DrcError(
+            f"'{path}' has {len(top_cells)} top cells ({names}); the klayout "
+            "engine needs a single top cell -- pass --top to select one",
+            code=CODE_MULTIPLE_TOP_CELLS,
+        )
+    return top_cells
 
 
 def deck_input(
@@ -124,10 +153,11 @@ def launch_klayout_deck(
     except subprocess.TimeoutExpired as exc:
         # Both spellings (issue #11420): with a request document -- the only
         # form a batch job runs -- the flag is refused as mutually exclusive.
-        raise DrcError(
+        raise KlayoutDeckTimeout(
             f"klayout did not complete within {timeout_s}s (raise "
             "--timeout-s, or timeout_s in the request document, to allow "
-            "more time)"
+            "more time)",
+            timeout_progress(exc, raw_log_dir),  # issue #12297
         ) from exc
 
 
@@ -184,10 +214,13 @@ _DECK_OUTPUT_WORKDIR_PLACEHOLDER = "<klt-drc-klayout-workdir>"
 def _klayout_deck_output(stdout: str | None, work_dir: str) -> dict[str, Any]:
     """Keep the deck's stdout as evidence, replacing the temporary work path.
 
-    Preserve short logs verbatim after scrubbing. For longer logs, retain the
-    tail (including any final summary) and report the original line count.
+    Progress marker lines (issue #12297) are dropped first. Preserve short logs
+    verbatim after scrubbing. For longer logs, retain the tail (including any
+    final summary) and report the line count.
     """
-    text = (stdout or "").replace(work_dir, _DECK_OUTPUT_WORKDIR_PLACEHOLDER)
+    text = strip_progress(stdout or "").replace(
+        work_dir, _DECK_OUTPUT_WORKDIR_PLACEHOLDER
+    )
     lines = text.splitlines()
     if len(lines) <= _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES:
         return {"stdout": text, "truncated": False, "line_count": len(lines)}

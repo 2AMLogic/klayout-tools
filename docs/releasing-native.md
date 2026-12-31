@@ -11,8 +11,9 @@ plain `pip install 'klayout-tools[<extra>]'` needs no Rust toolchain.
 | `native/mom/`, `native/statime/` | `klt-<crate>-native` | — | — | not yet (add when asked, see below) |
 
 Platforms, for both crates: Linux x86_64 (manylinux_2_28) and macOS arm64
-(GitHub-hosted `macos-15` runner). The `yield` wheel is `abi3` (`cp310-abi3`),
-so one wheel per platform covers CPython 3.10+. The `wave` wheel is tagged
+(GitHub-hosted `macos-15` runner). Both packages require Python 3.11 or later.
+The `yield` wheel is tagged `cp311-abi3`, so one wheel per platform covers
+CPython 3.11 and later. The `wave` wheel is tagged
 `py3-none-<platform>`: it holds only the executable, which the installer puts
 in the environment's scripts directory (`klt wave` finds it through the
 installed distribution, not `PATH`). Other platforms fall back to the

@@ -9,24 +9,24 @@ them), plus the lookup-failure exception
 :class:`UnknownExtractionDeckError`. The other lookup failure these lookups
 raise, :class:`~klayout_tools.decks.InvalidDeckOptionError`, is
 ``_deck_refusal.py``'s with the base it shares. Nothing here references the DRC
-rule domain (``rules.py``) or the extraction device domain
-(``extraction.py``).
+rule domain (``rules.py``) or the extraction device domain (``extraction.py``).
 
 The registry/lookup functions that use these types
 (:func:`get_extraction_deck`, :func:`get_parasitics_deck`, etc.) stay in
 ``decks/__init__.py``, which re-exports the deck types below so existing
-``from klayout_tools.decks import X`` call sites are unaffected. The helpers
-added since -- ``device_deck_options``, ``resolve_parasitic_corner``,
-``corner_deck``, :data:`POLY_ROLE` and :func:`cross_layer_role_order` -- are
+``from klayout_tools.decks import X`` call sites are unaffected; the helpers
+added since (the corner helpers, the role constants and sort keys) are
 imported from this module by their callers.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from typing import Any
 
 from .._deck_refusal import InvalidDeckOptionError
+from .parasitics_poly import PolyCapacitance
 
 NOMINAL_CORNER = "nominal"
 HIGH_CORNER = "high"
@@ -70,12 +70,11 @@ class LayerRC:
     - ``cap_perim_ff_um`` -- sidewall/fringe capacitance to substrate,
       femtofarads per micrometre of the net's perimeter on this layer.
 
-    **These are representative, uncalibrated, order-of-magnitude starter
-    values**, exactly like the DRC decks' "curated starter subset" scope
-    (see ``docs/cli/drc.md`` -> "Coverage"). Parasitic-extraction accuracy
-    tuning/calibration against silicon is an explicit non-goal of the first
-    cut (issue #216's "Non-goals"); each family deck's ``PARASITICS``
-    docstring cites the public source its numbers are drawn from.
+    **Representative, uncalibrated, order-of-magnitude starter values**, like
+    the DRC decks' "curated starter subset" scope (``docs/cli/drc.md`` ->
+    "Coverage"): calibration against silicon is a non-goal of the first cut
+    (issue #216), and each family deck's ``PARASITICS`` docstring cites the
+    public source its numbers come from.
     """
 
     sheet_res_ohm_sq: float
@@ -109,12 +108,11 @@ class CutRC:
     ``metals[lower_metal_index + 1]`` (same index alignment as
     :attr:`ParasiticsDeck.metal_overlaps`).
 
-    ``nominal_ohm`` is the per-cut resistance in ohms. ``high_ohm`` /
-    ``low_ohm`` are the PDK's published high-R / low-R interconnect corners,
-    ``None`` where unpublished. A published ``0.0`` is stored as published
-    (the low-R corner of gf180mcu prices every cut at 0 ohm): ``klt power``
-    treats a ``resistance_ohm: 0`` edge as an ideal short, so the value is
-    meaningful and is neither clamped nor rejected here.
+    ``nominal_ohm`` is the per-cut resistance in ohms; ``high_ohm`` /
+    ``low_ohm`` the published high-R / low-R corners, ``None`` where
+    unpublished. A published ``0.0`` is stored as published (gf180mcu's
+    low-R corner prices every cut at 0 ohm, which ``klt power`` treats as an
+    ideal short): neither clamped nor rejected here.
     """
 
     name: str
@@ -130,12 +128,9 @@ class CutRC:
 
 @dataclass(frozen=True)
 class CornerCapacitances:
-    """The capacitance rows of one Magic ``variants`` corner block, in fF
-    (Magic states aF; divided by 1000, as the nominal table is):
-    ``area_ff_um2`` / ``fringe_ff_um`` one row for ``poly`` then each
-    ``metals`` level; ``overlap_ff_um2`` one per adjacent metal pair
-    (``metal_overlaps`` order); ``sidewall_ff_um`` one per metal level
-    (``metal_sidewalls`` order).
+    """One Magic ``variants`` corner block's capacitance rows, in fF (Magic
+    states aF): area/fringe per ``poly`` then ``metals`` level, overlap per
+    adjacent pair, sidewall per metal level.
     """
 
     area_ff_um2: tuple[float, ...]
@@ -144,26 +139,42 @@ class CornerCapacitances:
     sidewall_ff_um: tuple[float, ...]
 
 
-#: A deck's named Magic extraction styles: each style's name maps to the
-#: resistance corner its ``variants`` block selects (``high`` or ``low``, a
-#: :data:`RESISTANCE_CORNERS` name) and that block's capacitance rows.
+#: A deck's named Magic extraction styles: each maps to the resistance corner
+#: (a :data:`RESISTANCE_CORNERS` name) and capacitance rows of its block.
 CornerStyles = Mapping[str, tuple[str, CornerCapacitances]]
 
 
-#: The one non-metal conductor role a :class:`CrossLayerRC` pair can name.
-#: Every other role is an ``int``: a :class:`ParasiticsDeck` ``metals`` index.
+#: The poly conductor role of a :class:`CrossLayerRC` pair: the
+#: gate-subtracted poly region (issue #226).
 POLY_ROLE = "poly"
 
-#: A conductor role in a :class:`CrossLayerRC` pair: ``"poly"`` or a
-#: ``metals`` index (``0`` is ``metals[0]``, sky130's ``li1``).
+#: The gate role a gate-sidewall row (issue #11529) couples *from*: the
+#: transistor gate region (``poly`` over ``active``) that ``"poly"`` subtracts.
+GATE_ROLE = "gate"
+
+#: The deck's own ``contact`` cut layer as a gate-sidewall role (issue #11529).
+CONTACT_ROLE = "contact"
+
+#: A conductor role in a :class:`CrossLayerRC` pair: ``"poly"``, ``"gate"``
+#: (gate rows only), a ``metals`` index or a ``sub_metals`` level name.
 CrossLayerRole = str | int
 
 
+def cross_layer_role_sort_key(role: CrossLayerRole) -> tuple[int, Any]:
+    """Sort key for a coupling role, lowest conductor first: ``"poly"``,
+    ``"gate"``, each ``sub_metals`` name, then each ``metals`` index. Two
+    roles are a canonical pair once sorted by it."""
+    if role == POLY_ROLE:
+        return (0, 0)
+    if role == GATE_ROLE:
+        return (1, 0)
+    if isinstance(role, int):
+        return (3, role)
+    return (2, role)
+
+
 def cross_layer_role_order(role: CrossLayerRole) -> int:
-    """Sort key for a cross-layer coupling role: ``"poly"`` sorts before
-    every metal level (it is the lowest conductor in the stack), then each
-    ``metals`` index ascending. Two roles are a canonical, unordered pair
-    once sorted by this key."""
+    """Sort key for a poly-or-metal role: ``"poly"`` (-1) before metals."""
     return -1 if role == POLY_ROLE else int(role)
 
 
@@ -172,11 +183,9 @@ class CrossLayerRC:
     """Lateral (sidewall) coupling between two conductors on *different*
     layers (issue #11237).
 
-    ``role_a``/``role_b`` name the pair's two conductor roles, unordered:
-    ``"poly"`` is the poly role and an ``int`` a ``ParasiticsDeck.metals``
-    index, the same index convention ``metal_overlaps``/``metal_sidewalls``
-    use. The two must differ -- coupling between two nets on one layer is
-    what ``metal_sidewalls`` curates.
+    ``role_a``/``role_b`` name the pair's two conductor roles (see
+    :data:`CrossLayerRole`), unordered. The two must differ -- coupling
+    between two nets on one layer is what ``metal_sidewalls`` curates.
 
     ``cap_ff_um`` is femtofarads per micrometre of facing-edge length
     between two *distinct* nets' conductors on the two roles.
@@ -187,14 +196,12 @@ class CrossLayerRC:
 
     The poly side is the gate-subtracted poly region the ground pass
     measures (issue #226), so a poly edge running along a transistor's gate
-    over diffusion is not a facing edge here -- only field poly is.
-
-    **No built-in deck curates a row.** The decks transcribe magic's
-    ``defaultsidewall`` (same plane) and ``defaultoverlap``; no verified
-    public value exists for the side-by-side term between two planes, so
-    ``klt extract --critical-net`` reports every uncurated role pair in
-    ``parasitics.cross_layer_pairs_without_coefficient`` instead of letting
-    it read as zero.
+    over diffusion is not a facing edge here -- only field poly is; the gate
+    edge is :attr:`ParasiticsDeck.gate_sidewalls`' (issue #11529). **No
+    built-in deck curates a row**: no verified public value exists for the
+    side-by-side term between two planes, so ``klt extract --critical-net``
+    lists every uncurated role pair in
+    ``parasitics.cross_layer_pairs_without_coefficient`` rather than zero.
     """
 
     role_a: CrossLayerRole
@@ -212,9 +219,18 @@ class CrossLayerRC:
     @property
     def roles(self) -> tuple[CrossLayerRole, CrossLayerRole]:
         """The pair's two roles in canonical order (see
-        :func:`cross_layer_role_order`)."""
-        role_a, role_b = sorted((self.role_a, self.role_b), key=cross_layer_role_order)
+        :func:`cross_layer_role_sort_key`)."""
+        role_a, role_b = sorted(
+            (self.role_a, self.role_b), key=cross_layer_role_sort_key
+        )
         return role_a, role_b
+
+
+def _roles_of(
+    rows: tuple[CrossLayerRC, ...], *drop: CrossLayerRole
+) -> frozenset[CrossLayerRole]:
+    """Every role the ``rows`` name, less ``drop``."""
+    return frozenset(role for row in rows for role in row.roles) - frozenset(drop)
 
 
 @dataclass(frozen=True)
@@ -242,13 +258,11 @@ class ParasiticsDeck:
     overlapping area, the same aF/um^2 -> fF/um^2 convention as
     ``cap_area_ff_um2``). A fully-populated table has ``len(metals) - 1``
     entries; a shorter tuple, or an explicit ``None`` entry, means that pair
-    has no curated coupling coefficient -- see
-    ``klayout_tools.extract._describe_parasitics_overlap_gaps`` (the
-    ``metals_without_coefficient``-style gap report for this table, issue
-    #547's pattern extended to overlap coupling) for how that is surfaced
-    rather than silently zeroed. Empty by default so a deck that never
-    populates this field behaves exactly as before this field existed
-    (ground capacitance only, `--parasitics`'s pre-#760 behaviour).
+    has no curated coupling coefficient, surfaced by
+    ``klayout_tools.extract._describe_parasitics_overlap_gaps`` (issue #547's
+    gap-report pattern) rather than silently zeroed. Empty by default so a
+    deck that never populates this field behaves exactly as before this
+    field existed (ground capacitance only, `--parasitics`'s pre-#760).
 
     ``metal_sidewalls``/``metal_sidewall_lookback_um`` (issue #976, Epic
     #709 Phase 2a) curate the *lateral* (same-layer, sidewall) coupling
@@ -268,38 +282,43 @@ class ParasiticsDeck:
     transcription of magic's own ``defaultsidewall`` *second* parameter --
     that parameter's exact distance/scaling semantics are an open question
     flagged in the roadmap doc (open question #1) rather than guessed at
-    here. Exactly the bare minimum spacing was tried first and rejected: a
+    here. Exactly the minimum spacing was tried and rejected: a
     ``separation_check(d)``-style query only reports edges *closer than*
-    ``d``, so a 1x lookback can only ever fire on a DRC-*illegal* layout,
-    making it a near-no-op on any real, DRC-clean design -- see
-    ``decks/sky130_parasitics.py``'s own ``metal_sidewall_lookback_um`` comment
-    for the
-    measured ``gcd`` corpus evidence behind the 2x choice. Unlike
-    ``metal_overlaps`` (unconditional across every net pair on the whole
-    layout, issue #760), lateral coupling is only ever computed for a net
-    pair where at least one side is named in a caller's ``critical_nets``
-    request (``klt extract --critical-net``) -- see
-    ``klayout_tools.extract._compute_parasitics``'s docstring for why a
-    full-layout lateral pass is deliberately out of this issue's scope.
-    Neither table deducts the matching charge from either net's substrate
-    fringe term (unlike ``metal_overlaps``' ground-charge deduction) -- see
-    that same docstring's "known simplification" note. Both empty by default,
-    so a deck that never populates them (or a run that never names a
-    ``critical_nets`` entry) behaves exactly as before this field existed.
+    ``d``, so a 1x lookback fires only on a DRC-*illegal* layout -- see
+    ``decks/sky130_parasitics.py``'s ``metal_sidewall_lookback_um`` comment
+    for the measured ``gcd`` corpus evidence behind the 2x. Unlike
+    ``metal_overlaps`` (unconditional, issue #760), lateral coupling is
+    computed only for a net pair with one side in the caller's
+    ``critical_nets`` (``--critical-net``); why a full-layout lateral pass
+    is out of scope, and why neither table deducts from either net's
+    substrate fringe term (unlike ``metal_overlaps``), are the two notes on
+    ``klayout_tools.extract._compute_parasitics``'s docstring. Both empty
+    by default, so a deck that never populates them (or a run that never
+    names a ``critical_nets`` entry) behaves exactly as before they existed.
 
     ``cross_layer_sidewalls`` (issue #11237) curates the same lateral term
     between two conductor roles on *different* layers that run side by side
     without overlapping -- a gate poly line beside a local-interconnect
     line, which neither ``metal_overlaps`` (overlap area only) nor
     ``metal_sidewalls`` (one layer at a time) sees. One :class:`CrossLayerRC`
-    row per unordered role pair (``"poly"`` or a ``metals`` index against
-    another), each with its own fF/um coefficient and lookback in um. The
-    pass runs under the same ``critical_nets`` restriction as
-    ``metal_sidewalls`` and is likewise additive (no ground deduction), so a
-    pair that also couples vertically or on one layer gets one capacitor
-    with the sum. Empty by default: no built-in deck curates a value, and
-    every uncurated pair is listed in
+    row per unordered role pair, each with its own fF/um coefficient and
+    lookback in um. The pass runs under the same ``critical_nets``
+    restriction as ``metal_sidewalls`` and is likewise additive (no ground
+    deduction), so a pair that also couples vertically or on one layer gets
+    one capacitor with the sum. Empty by default: no built-in deck curates a
+    value, and every uncurated pair is listed in
     ``parasitics.cross_layer_pairs_without_coefficient`` instead.
+
+    ``gate_sidewalls`` (issue #11529) curates the same lateral term from a
+    transistor's **gate edge** (the ``poly``-over-``active`` gate region the
+    ``"poly"`` role subtracts, issue #226) to a contact conductor beside the
+    channel: one :class:`CrossLayerRC` row whose first role is
+    :data:`GATE_ROLE` and whose second is a ``metals`` index, a ``sub_metals``
+    name or the deck's ``contact`` layer. It runs for every net pair, with
+    no ``critical_nets`` selection: the term is bounded by transistor count,
+    not routing. ``sub_metals`` is index-aligned with
+    :class:`ExtractionDeck.sub_metals`: each level below ``metals[0]``'s
+    ground R/C, ``None`` where it has none. Both empty by default.
 
     ``cuts`` (issue #3053) curates the per-cut resistance of each via/contact
     layer between adjacent ``metals`` levels, as :class:`CutRC` rows with
@@ -333,16 +352,22 @@ class ParasiticsDeck:
     metal_sidewalls: tuple[float | None, ...] = ()
     metal_sidewall_lookback_um: tuple[float | None, ...] = ()
     cross_layer_sidewalls: tuple[CrossLayerRC, ...] = ()
+    gate_sidewalls: tuple[CrossLayerRC, ...] = field(default=(), kw_only=True)
+    sub_metals: tuple[LayerRC | None, ...] = field(default=(), kw_only=True)
     cuts: tuple[CutRC, ...] = ()
     poly_contact: CutRC | None = None
+    poly_capacitance: PolyCapacitance | None = field(default=None, kw_only=True)
     diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
 
     @property
     def cross_layer_roles(self) -> frozenset[CrossLayerRole]:
-        """Conductors used by cross-layer rows, including those without ground R/C."""
-        return frozenset(
-            role for row in self.cross_layer_sidewalls for role in row.roles
-        )
+        """Conductors the cross-layer rows use, ground R/C or not."""
+        return _roles_of(self.cross_layer_sidewalls)
+
+    @property
+    def gate_roles(self) -> frozenset[CrossLayerRole]:
+        """Conductors a gate-sidewall row couples the gate edge to."""
+        return _roles_of(self.gate_sidewalls, GATE_ROLE)
 
     @property
     def has_sidewall(self) -> bool:

@@ -37,8 +37,13 @@ import argparse
 from ..env_provenance import render_path_field
 from ..output_lock import OutputLockError
 from ..post_route_sta import PostRouteStaError, run_sta
+from ..post_route_sta_clock_propagation import SKEW_NOT_IN_SLACKS
 from ..post_route_sta_verify import check_sta_report, rerun_sta_report
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
+from .sta_group_stages_text import print_path_group_stages
+from .sta_net_electrical_text import print_net_electrical
+from .sta_power_text import print_power_fields
+from .sta_spef_annotation_text import print_spef_annotation
 
 #: The --check/--rerun outcome (issue #5841) -- the same 0/3 split `klt
 #: place-and-route --check` uses. A fresh run never exits 3, so 3 means, and
@@ -159,7 +164,7 @@ def _print_text(report: dict) -> None:
                 print(f"interconnect_corner: {entry['interconnect_corner']}")
                 print(f"spef_path: {_render_input_path(entry['spef_path'])}")
             _print_slack_fields(entry, indent="  ")
-            _print_spef_annotation(entry.get("spef_annotation"), indent="  ")
+            print_spef_annotation(entry.get("spef_annotation"), indent="  ")
             print()
     else:
         _print_slack_fields(report, indent="")
@@ -176,7 +181,7 @@ def _print_text(report: dict) -> None:
     print(f"spef_path: {_render_input_path(report['spef_path'])}")
 
     if "corners" not in report:
-        _print_spef_annotation(report.get("spef_annotation"), indent="  ")
+        print_spef_annotation(report.get("spef_annotation"), indent="  ")
 
 
 def _render_input_path(value) -> str:
@@ -215,6 +220,14 @@ FMAX_CAVEAT = (
 )
 
 
+#: Suffix on a text `clock_skew_ns` the slacks were not timed with (issue
+#: #11856): the engine propagates the clock network for this metric only.
+IDEAL_CLOCK_SKEW_CAVEAT = (
+    " (propagated through the clock network;"
+    " not in the reported slacks, which use ideal clocks)"
+)
+
+
 def _print_slack_fields(fields: dict, *, indent: str) -> None:
     print(f"{indent}worst_slack_ns: {fields['worst_slack_ns']}")
     print(f"{indent}total_negative_slack_ns: {fields['total_negative_slack_ns']}")
@@ -244,39 +257,20 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
         )
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
+    print_net_electrical(fields.get("net_electrical"), indent=indent)
     _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
-    print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
+    print_path_group_stages(fields.get("path_group_stages"), indent=indent)
+    _print_path_classes(fields.get("path_classes"), indent=indent)
+    unapplied = fields.get("clock_skew_basis") == SKEW_NOT_IN_SLACKS
+    caveat = IDEAL_CLOCK_SKEW_CAVEAT if unapplied else ""
+    print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}{caveat}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
-    print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
-    _print_power_breakdown(fields.get("power_breakdown_mw"), indent=indent)
-    basis = fields.get("power_basis")
-    if basis is not None:
-        print(
-            f"{indent}power_basis: activity_source={basis['activity_source']} "
-            f"activity={basis['activity']} duty={basis['duty']} "
-            f"parasitics={basis['parasitics']}"
-        )
+    print_power_fields(fields, indent=indent)
     # Issue #2886: the per-corner SDF, only when `request.sdf` asked for one
     # (text output for a request without it stays unchanged).
     sdf = fields.get("sdf")
     if sdf is not None:
         print(f"{indent}sdf: {_render_input_path(sdf)} ({sdf['content_hash']})")
-
-
-def _print_power_breakdown(block: dict | None, *, indent: str) -> None:
-    """Issue #11113: the total's internal / switching / leakage terms (mW),
-    then one line per cell group when the by-group split is available."""
-    if block is None:
-        return
-    rows = [("power_breakdown_mw", block)] + [
-        (f"  {group}", terms) for group, terms in (block["by_group"] or {}).items()
-    ]
-    for label, terms in rows:
-        values = " ".join(
-            f"{key}={terms[key]}"
-            for key in ("internal", "switching", "leakage", "total")
-        )
-        print(f"{indent}{label}: {values}")
 
 
 def _print_clock_propagation(block: dict | None, *, indent: str) -> None:
@@ -362,6 +356,36 @@ def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:
             )
 
 
+def _print_path_classes(block: dict | None, *, indent: str) -> None:
+    """Issue #11747: one line per class and side -- reachable, timed and
+    violating endpoint counts, then the worst path when there is one. An
+    ``inconsistent`` block prints its status and reason above its counts, an
+    ``unavailable`` one prints only that line, and nothing is printed for a
+    request without ``report_path_classes``."""
+    if not block:
+        return
+    if block["status"] != "ok":
+        print(f"{indent}path_classes: {block['status']} ({block['reason']})")
+        if block["status"] == "unavailable":
+            return
+    for name, sides in block.items():
+        if name in ("status", "reason"):
+            continue
+        for side, counts in sides.items():
+            summary = " ".join(
+                f"{key.removesuffix('_endpoints')}={value}"
+                for key, value in counts.items()
+                if key != "worst_path"
+            )
+            worst = counts["worst_path"]
+            if worst:
+                summary += (
+                    f" worst={worst['check_type']} {worst['startpoint']} -> "
+                    f"{worst['endpoint']} slack_ns={worst['slack_ns']}"
+                )
+            print(f"{indent}path_classes.{name}.{side}: {summary}")
+
+
 #: The completeness records in print order; a report written before the
 #: third existed (issue #11277) carries the first two only.
 _COMPLETENESS_KEYS = (
@@ -417,40 +441,3 @@ def _print_liberty_warnings(block: dict | None, *, indent: str) -> None:
     print(f"{indent}liberty_warnings: count={block['count']} ({counts})")
     for line in block.get("sample") or []:
         print(f"{indent}  {line}")
-
-
-def _print_spef_annotation(annotation: dict | None, *, indent: str) -> None:
-    if annotation is None:
-        return
-    print()
-    print(
-        "spef_annotation: "
-        f"{annotation['design_nets_annotated']}/"
-        f"{annotation['design_nets_total']} design nets annotated "
-        f"(complete={annotation['annotation_complete']})"
-    )
-    print(f"{indent}delay_changed: {annotation.get('delay_changed')}")
-    print(f"{indent}reader_warning_count: {annotation.get('reader_warning_count')}")
-    print(
-        f"{indent}unannotated_driver_count: "
-        f"{annotation.get('unannotated_driver_count')} "
-        f"(partial: {annotation.get('partially_unannotated_driver_count')})"
-    )
-    if annotation["annotation_warning"]:
-        print(f"{indent}warning: {annotation['annotation_warning']}")
-    missing_sample = annotation.get("design_nets_missing_sample")
-    if missing_sample:
-        print(f"{indent}missing nets (sample): {', '.join(missing_sample)}")
-    for key, label in (
-        ("unannotated_driver_sample", "unannotated drivers (sample)"),
-        ("partially_unannotated_driver_sample", "partial drivers (sample)"),
-        ("floating_driver_sample", "floating no-net drivers (sample)"),
-    ):
-        pins = annotation.get(key)
-        if pins:
-            print(f"{indent}{label}: {', '.join(pins)}")
-    warning_sample = annotation.get("reader_warning_sample")
-    if warning_sample:
-        print(f"{indent}reader warnings (sample):")
-        for line in warning_sample:
-            print(f"{indent}  {line}")

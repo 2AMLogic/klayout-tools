@@ -67,7 +67,9 @@ this document (and the code) win.
   `state`, `runner_klt_version`, ...) must be read from `fleet[]`; the
   `job_ids` and `runner_compatibility` roll-ups are sibling keys on that
   same `environment.remote` object, beside `fleet` (see "Fleet sharding"
-  below). For a corner request an
+  below), and each `corners[]` entry names the job that ran it (`job_id`,
+  [#11576](https://github.com/2AMLogic/klayout-tools/issues/11576)). For a
+  corner request an
   explicit cap is honored even when a shard's serial upper bound exceeds the
   ceiling (a stderr warning says so). For a `decks` request the cap produces
   `ceil(len(decks)/N)` balanced contiguous slices, one batch job each, merged
@@ -103,6 +105,9 @@ this document (and the code) win.
   or a split): keep at most this many shard jobs in flight at once and start
   the rest as earlier ones finish; overrides `batch.max_concurrent_jobs`.
   Unset submits every shard at once. Applies to a split `decks` request too.
+  It bounds jobs in flight; the launcher commands running at once are bounded
+  separately ("Capacity refusal and `batch_no_capacity`",
+  [#11975](https://github.com/2AMLogic/klayout-tools/issues/11975)).
   A `--submit-only` is refused before any S3 write, with `error.code:
   "submit_only_concurrency_cap"`, when the effective cap is below the shard
   count of a corner split (`--hosts`, `--max-units-per-job` or
@@ -124,12 +129,17 @@ this document (and the code) win.
   only, rejected with `--batch-set`). Applied before the `batch` pre-submit
   job-ceiling assessment (`timeout_s` x units + 120 s vs. `max_job_seconds`),
   so lowering it legitimately silences the warning; the warning still fires
-  whenever the bound truly exceeds the ceiling. No JSON field changes.
+  whenever the bound truly exceeds the ceiling. No report field changes.
+  Repeat the flag on an `--attach` of that `batch` job or shard map; a refusal
+  for leaving it off names the value (see "Waiting, job id, and re-attaching"
+  below).
 - `--resume` — resume from a matching on-disk checkpoint, skipping corners a
   prior interrupted run of this same request already completed, overriding
   the request's own `options.resume` when given. On a sharded `batch` run,
   `--resume` first harvests the retained shard map: shards whose remote jobs
-  are already terminal (`done`) are collected and their units reused, and
+  are already terminal (`done`) are collected — up to eight at a time, each
+  recorded as it is collected, so a stopped harvest keeps its progress — and
+  their units reused, and
   only the unlaunched/failed ones are submitted again; a shard whose job is
   still running keeps its recorded job id and is polled
   (see "Lost and interrupted shards are resumable too" below). A completed
@@ -142,6 +152,21 @@ this document (and the code) win.
   budget, orphan safety, and resume" below. For a deck list on `batch`, decks
   that a job from an earlier run may still return are collected from that job,
   not submitted again; see "Decks a batch job is still running" below.
+  Units that ran and ended `status: "error"` (a `timeout` included) are reused
+  like any other finished unit; add `--retry-errored` to re-run each once.
+- `--retry-errored` — with `--resume` (or `options.resume`) on the `batch`
+  backend ([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)):
+  re-run each unit that ran and ended `status: "error"` (a `timeout`
+  included) at most once across every resume of the sweep, under its own
+  corner id, sample index and Monte Carlo seeds; submit only those units plus
+  any that never ran. Works from a retained shard map, a `--resume` checkpoint
+  and a finished run's `batch-complete.json`; the ledger of attempts is kept in
+  `checkpoint.json` and `batch-complete.json` (`retry_attempts`) and echoed as
+  `environment.resume.retry_errored`. Units that passed or failed a check are
+  never re-run. Refused without `--resume`, off `batch`, with `--attach` or
+  `--submit-only`, on `decks`/`commands` requests, and when `-o` holds only a
+  single job's receipt. With `--batch-set`, forwarded to every request. See
+  "Units that ran and errored are reused by `--resume`" below.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
@@ -153,6 +178,14 @@ this document (and the code) win.
   `error.code: "batch_shard_manifest_filename"` before it is opened (see
   "Asynchronous submit, status and cancel"). See "Waiting, job id, and
   re-attaching" below.
+- `--find-completed` — with `--backend batch`, report the jobs that already ran
+  this request, found by the content of the request and its netlist, without
+  submitting anything
+  ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)). See
+  "Finding completed jobs by their inputs" below.
+- `--reuse-matching` — on a blocking batch corner sweep, collect existing jobs
+  when they cover every requested unit. Otherwise submit the whole request.
+  See “Reusing matching jobs in a blocking sweep” below.
 - `--attach-deck ID` — select a deck when attaching by job ID to a batch job
   that ran a subset of the request. Repeat for every submitted deck. The job
   must contain exactly the selected decks in request order.
@@ -222,9 +255,13 @@ this document (and the code) win.
   include the off-host stager would ship, one `{name, source_path, sha256}`
   per file; `[]` on `local`/`local-parallel` -- see
   [Previewing what a job would ship](#previewing-what-a-job-would-ship---dry-run)),
-  and `warnings[]` (unknown top-level request keys; a warning only, never an
-  error; on `remote`/`batch` with `models.pdk` set, also one entry per
-  staged include read from another PDK tree, see the same section), plus a
+  and `warnings[]` (unknown top-level request keys, and unknown `remote.*`
+  keys as described under [Remote backend](#remote-backend); a warning only,
+  never an error; on `remote`/`batch` with `models.pdk` set, also one entry per
+  staged include read from another PDK tree, see the same section; on
+  `remote`/`batch`, also one entry per runner-resolved `options.osdi_preload`
+  string, see
+  [Image-baked `.osdi` resolve on the runner](#image-baked-osdi)), plus a
   top-level `diagnostics[]` when a report-level finding applies (the runner
   and save/warning entries above, and `monte_carlo_instances_offhost` when
   the resolved `remote`/`batch` backend would refuse an ihp-sg13g2
@@ -244,9 +281,9 @@ this document (and the code) win.
   a `--format text` dry run prints a `batch plan:` line with the unit count
   and planned job count. A top-level `diagnostics[]` carries the report-level
   pre-flight warnings the real run would report (`model_bin_range_preflight`,
-  `save_all_supersedes`, `supply_v_near_miss`, `model_option_excluded`), each
-  printed as a `diagnostic:` line by the text rendering; it is absent when
-  there is none (issue #10314).
+  `save_all_supersedes`, `supply_v_near_miss`, `model_option_excluded`,
+  `res_mismatch_offset`), each printed as a `diagnostic:` line by the text
+  rendering; it is absent when there is none (issue #10314).
 - `--fail-on-diagnostic` — grade any corner that emitted this diagnostic
   `code` as `status: "inconclusive"` rather than `pass`/`fail` ("the solve
   did not convincingly converge", reported as a distinct claim from "the
@@ -296,36 +333,70 @@ this document (and the code) win.
   holds the run's output locks through publication and also locks the
   resolved report destination. If it cannot write the error envelope, the
   original diagnostic also names the destination and the write failure.
-- `--portable-paths` — keep the submitting machine's engine path out of the
-  report
-  ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)). On
-  `local` and `local-parallel`, for corner and deck-list requests alike,
-  `environment.ngspice_binary` becomes the binary's basename instead of the
-  absolute path resolved from `options.ngspice_binary` /
-  `$KLT_NGSPICE_BINARY` / `$PATH`; `engine_version` and
-  `engine_build.binary_sha256` still identify the engine, and a `null`
-  (`engine: "xyce"`) stays `null`. On `batch` and `remote` the engine path
-  is already the worker's and is kept. A command-list report names no
-  engine and is unchanged. Stdout, the `--report-out` copy and the implicit
-  `<outdir>/report.json` all carry the rewritten report. Without the flag
-  the report is unchanged. With `--batch-set` the flag also makes the member
-  report paths relative (see "Submitting a set of requests" below).
+- `--portable-paths` — keep the submitting machine's paths out of the report
+  ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937),
+  [#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)). Stdout,
+  the `--report-out` copy and the implicit `<outdir>/report.json` all carry
+  the rewritten report; without the flag the report is unchanged. Under the
+  flag, measured against the checkout containing the request file:
+  - `environment.ngspice_binary` on `local` and `local-parallel`, for corner
+    and deck-list requests alike, becomes the binary's basename instead of
+    the absolute path resolved from `options.ngspice_binary` /
+    `$KLT_NGSPICE_BINARY` / `$PATH`; `engine_version` and
+    `engine_build.binary_sha256` still identify the engine, and a `null`
+    (`engine: "xyce"`) stays `null`. A launcher's
+    `engine_build.launcher_target` keeps its basename alone as well (issue
+    [#11664](https://github.com/2AMLogic/klayout-tools/issues/11664)), its
+    digest beside it. On `batch` and `remote` the engine path is already the
+    worker's and is kept. A command-list report names no engine and is
+    unchanged.
+  - A corner report gains the top-level `outdir` the deck- and command-list
+    reports carry -- the artifacts directory as `{path, scope}`, the default
+    `.klt/sim` beside the request or the `-o` directory. Kept-artifact paths
+    are written **relative to it** in `corners[].artifacts.*`
+    (log, deck, rawfile, waveform, values, the spectrum, the two-port file,
+    ...), `corners[].passes[].raw`, `corners[].artifacts.plots[].path`,
+    top-level `plots[].path` and `measurements[].plot`, each as a POSIX path.
+    With a repo-scoped `outdir`, these fields are `null` for files that
+    resolve outside the checkout, including plots sent there by `--plot`.
+    Plots elsewhere inside the checkout may use `../<plot dir>/...`. An
+    artifacts directory given as an absolute path is reported the same way
+    (by where it is, never by how it was spelled): inside the checkout it is
+    `{"path": "<repo-relative>", "scope": "repo"}`, and outside it
+    `{"path": null, "scope": "external"}` -- the artifact paths are still
+    relative to it, and the caller supplies the directory. A `batch` report
+    follows the same rule, since its kept
+    artifacts are installed under that directory before the report returns,
+    and so does each `--batch-set` member report, relative to its own member
+    directory (see "Submitting a set of requests" below).
+  - The free text that quotes a host path names no directory either:
+    `environment.netlist_closure_error` / `netlist_identity_error` when an
+    `.include` does not resolve, every `diagnostics[].message` (the
+    report's, each corner's and each deck or command unit's --
+    `netlist_title_line` names the netlist), and a `--dry-run` report's
+    `netlist`, `models_lib`, staged `source_path` entries and `warnings[]`
+    (the `--regrade --dry-run` preview included).
+    Each absolute path becomes checkout-relative, or its basename outside
+    the checkout. In this free text, a relative path that `lint-envelope`
+    would read as rooted part way (below `sim (rev A)/`, say) is also
+    reduced to its basename; the fields that hold a single path keep it whole.
+  - `environment.remote` is left alone: the worker observations there are
+    the worker's own, as on every report.
+  - The companion record of a `--regrade` run (`regrade.json` and its
+    `--report-out` copy) is **not** rewritten: it still names the request,
+    the derived request and the re-run's artifacts by absolute path. Only
+    the `--regrade --dry-run` preview is.
 
-  **The flag does not make every report safe to commit.** On a `local` or
-  `local-parallel` single-request report the engine path is the only field it
-  rewrites. Other fields keep absolute paths, among them:
-  - `corners[].artifacts.*` (log, deck, rawfile, waveform, values) when
-    artifacts are kept, by `options.keep_artifacts` or by `--plot`, which
-    forces it.
-    `options.portable_artifacts` rewrites paths inside the deck and log
-    files, not these report fields.
-  - `environment.netlist_closure_error` and
-    `environment.netlist_identity_error` when an `.include` does not resolve.
-  - the top-level `netlist` of a `--dry-run` report.
+  `--format text` names each plot relative to the invocation directory, so
+  the printed link opens as it is.
 
-  A passing corner run that keeps no artifacts, with its own paths inside
-  its checkout, passes `klt env-provenance scan` with the binary under a home
-  directory. Run `scan` on a report before committing it.
+  `klt evidence record` resolves a flagged report's relative `deck`/`log`
+  from `outdir.path` under the checkout containing `--request`, and says why
+  it cannot when the report withheld the directory (see
+  [evidence.md](evidence.md)). The flag does
+  not touch the *contents* of a kept deck or log -- that is
+  `options.portable_artifacts`' job. Run `klt env-provenance scan` and
+  `lint-envelope` on a report before committing it.
 - `--plot` — write one self-contained, dependency-free waveform SVG per
   non-sweep signal per corner to this directory, forcing
   `options.waveforms`/`keep_artifacts` on for this run. See "Waveform
@@ -362,7 +433,7 @@ this document (and the code) win.
   governs the closure this invocation captures for its own report and is
   not sent to a `remote`/`batch` worker. It is a usage error (exit `2`) with
   `--check`, `--regrade`, `--batch-set`, `--op-lint`, `--job-status`,
-  `--cancel`, `--list-jobs` or `--check-models`, and a deck-list or command-list request
+  `--cancel`, `--list-jobs`, `--find-completed` or `--check-models`, and a deck-list or command-list request
   refuses it (exit `1`): those reports record no closure.
 - `--check <report.json>` (issue #5821) — **re-verify a finished report's
   netlist evidence without simulating** (no engine, network or PDK). Compares
@@ -562,17 +633,85 @@ in `environment.engine_version`. Any other value is an invalid request: there
 is no upper bound or range, no other operator, and no space after `>=`.
 
 **A minimum needs a runner that knows the form.** A `klt` built before the
-minimum form was added (0.10.11 included) rejects `">=..."` as an invalid
-`engine_version`. A local run says so at once. Off-host the request is
+minimum form was added rejects `">=..."` as an invalid `engine_version`. The
+form landed on `main` in merge `8370dd954` ([#11235](https://github.com/2AMLogic/klayout-tools/pull/11235)),
+and first shipped in klt `0.10.14`: releases through `0.10.13` predate it. A
+local run says so at once. Off-host the request is
 forwarded unchanged, so a runner image carrying such a `klt` rejects it *on the
 runner, after launch*: no corner simulates and the run still fails closed (on
 `batch`, each unit reports `batch_job_failed` quoting the runner's error, and
 the submitter's post-run check raises `engine_version_unreported` because the
 runner rejected the request syntax before reporting an engine version).
-Neither pre-submit check is meant to catch this — the image manifest
-check compares engine versions, and `batch.runner_version_check`
-compares `klt` major.minor only — so update the runner image before relying on
-a minimum off-host.
+
+On `batch`, `klt sim` warns first ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)).
+For a request whose pin is a minimum, it reads the runner `klt` identities the
+batch image pointer already published -- the one snapshot the submit took, no
+second read -- and, under either `runner_version_check`, prints a
+`klt sim: warning:` line naming the published `klt` version, the support
+boundary and the remedy (update the runner image, or rebuild it from a build
+that has the form). The line is printed once, immediately before the first S3
+write or launch the invocation makes -- a retry or `--resume` that launches
+already-uploaded inputs prints it before that launch, and one that only collects
+prints nothing (a dry run prints it after its job assessment) -- so a request
+that another pre-submit check refuses -- runner features or version, engine pin,
+PDK variant, deck-list support, job ceiling -- gets the refusal alone.
+
+A split deck list reads the pointer once per job, before any of them is
+dispatched. The warning and the reports then describe every image any of those
+reads returned, so one failed read does not hide an old runner another one saw.
+
+**Under `--format json` the stderr line comes late.** As with every `klt`
+warning there, it is held until the report is written, so that stderr can carry
+the [error envelope](../json-contract.md) alone: it appears after the upload
+and launch, and is dropped if the run ends in an error. To see the finding
+before committing to a paid job, run the same request with `--dry-run` first
+(its `diagnostics[]` carries it and nothing is launched), or submit with the
+default `--format text`, which prints the line before the first upload.
+
+The same finding rides the
+`--dry-run` report, the `--submit-only` payload and the collected report as a
+top-level `diagnostics[]` entry, beside any
+`batch_runner_request_feature_predated` entry:
+
+| `code` | When |
+| ----- | ---- |
+| `batch_runner_lacks_engine_version_minimum` | At least one candidate image runs a *released* `klt` known to predate the form (below the boundary; a same-minor older patch counts). |
+| `batch_runner_engine_version_minimum_unverified` | No candidate is known to predate the form, but at least one's support cannot be read. |
+
+Both are `severity: "warning"` and carry the pin as `engine_version`, the
+boundary as `first_supporting_release` (`"0.10.14"`),
+`runner_klt_version`, `client_klt_version`, `source: "manifest"` and
+`images[]`: each candidate that is a possible risk, with `support:
+"predates"` or `"unknown"`. The boundary is `ENGINE_MINIMUM_RUNNER_RELEASE`
+in `klayout_tools.sim_batch_prelaunch`, and a released runner is compared
+patch-aware against it. The warning is advisory --
+the submission proceeds -- and the refusals above still come first, so the
+post-run comparison stays the backstop. Published metadata cannot guarantee two things, and the entry says
+so rather than guessing:
+
+- **The launched build.** The pointer is publication metadata, not a probe of
+  the instance. With several candidate images, every old or unknown one is
+  listed as a possible risk even when another candidate has the form -- the
+  fleet chooses the image -- and the message names the current candidate too.
+  Only a set whose every candidate is a release at or above the boundary is
+  silent.
+- **Development build ancestry.** A development build's version
+  (`0.10.14.devN+g...`) names the release it is working towards, not the
+  commits it contains, so it is `support: "unknown"` -- support *cannot be
+  verified*, never *predates* -- whether or not it includes the merge.
+
+No published identity at all (a failed or timed-out pointer read, an unusable
+record, or a PDK on a separate image profile whose runner the default pointer
+does not describe), or an image with no readable `klt` version (the whole
+string must parse: `0.10.14-broken` is unreadable, not `0.10.14`), is the
+`unverified` entry, with an empty `images[]` or one carrying `support:
+"unknown"`. An exact pin, an unpinned request, a `local` or `remote` run, and
+`--attach`, `--job-status` and `--job-cancel` get no such warning. An attach
+that recovers a submitted, unlaunched shard re-runs the refusals above against a
+fresh read before that launch, but does not repeat this warning. The runner side
+is unchanged: the job command is still the plain `klt sim --backend
+local-parallel`, which refuses or honours the forwarded pin as its own build
+dictates.
 
 When the pin is set, `klt sim` compares it with the engine it resolved and, on
 a mismatch, exits 1 *before simulating* with
@@ -675,12 +814,13 @@ unit's `engine_version` is the binary's own answer to `ngspice --version`
 (#4543), and the binary is the one the unit was launched from. A unit the
 timeout killed used to report `null`, because it has no exit code, so a job
 whose every unit timed out carried no `environment.engine_version` at all and
-a pinned `--attach` refused it -- the case the kept report covers. The version
-is now asked for a timed-out unit too, so on a runner image that carries this
-change such a report settles the pin and is returned (exit `4`: the units
-timed out). `null` remains only for a unit whose engine never launched
-(`engine_not_found`). Jobs run by older runners still depend on the kept
-report.
+a pinned `--attach` refused it. Current runners probe the binary for a
+timed-out unit too. If that probe succeeds and the version satisfies the
+pin, collection returns the timeout report (exit `4`). An older runner or
+a failed probe can still leave the unit version `null`. In that case a
+batch worker probe can supply the report-level version. A deck pin checks
+that version for a mismatch and still requires each deck that ran or timed
+out to report its own version.
 
 **Reading `the batch runner's report reported no ngspice version`
 ([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700),
@@ -752,7 +892,9 @@ corner, klt expands `$PDK_ROOT` in the body’s include paths with the selected
 install root and passes the same `PDK_ROOT` to the child process. This also
 applies to a store selected by discovery. Corner requests and `--op-lint` accept the pin.
 `decks`/`commands` requests, `--batch-set` and `--job-status`
-refuse it. A nonexistent `DIR` fails with the usual PDK-not-found error.
+refuse it. A nonexistent `DIR` fails with the usual PDK-not-found error. A
+`decks` request still pins `$PDK_ROOT` from its own `models.pdk` (see
+[Pre-composed decks](#pre-composed-decks-decks-requests)).
 
 **Pinning the PDK revision (`models.pdk_version`, issue #4046).** The
 request's `models` block may carry an optional `models.pdk_version` string,
@@ -803,6 +945,17 @@ report is unchanged apart from `engine_host: "local"` — except that under
 its absolute path (`--portable-paths` above,
 [#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)).
 
+**Where the batch ngspice version comes from.** Collection keeps the version
+reported by the deck units or corner grid. If neither the runner report nor any
+deck unit has a version, the collector reads it from the worker's
+`ngspice --version` banner.
+It sets `environment.engine_version_source` to `"worker_probe"` only when it
+uses that fallback. Every shard must have an `ok` capture and `ok` version
+probe, with an agreed, parseable banner and no conflicting build digests.
+Otherwise the version stays `null`, even if the submitter has a local ngspice
+installation. On a corner grid, pin validation uses the runner report before
+this fallback. A probe alone cannot satisfy a corner pin.
+
 **`engine_version` is the major version only; `engine_build` records the
 build (issue #3095).** `environment.engine_version` (e.g. `"46"`) says nothing
 about how the binary was built, and two ngspice binaries of one major version
@@ -820,6 +973,34 @@ to 2000 characters (the worker capture's cap). A failed or timed-out probe
 `null` for `engine: "xyce"`. Additive; `engine_version` and `ngspice_binary`
 are unchanged.
 
+**Which file `binary_sha256` covers (issue
+[#11664](https://github.com/2AMLogic/klayout-tools/issues/11664)).** It is
+the digest of the file `ngspice_binary` names — the `PATH` entry — and on
+some hosts that entry is a small `#!` launcher script that `exec`s the
+simulator from a versioned directory. The digest then identifies the
+script, not the build, and stays put across rebuilds of the binary behind
+it while `version_banner`, which comes from running it, moves.
+`engine_build.binary_kind` says which the file is: `"binary"`, run by the
+kernel itself, so the digest is the build's; `"launcher"`, a `#!` script
+standing in front of the simulator; `null` when the file could not be
+read. For a launcher, `launcher_target` is the absolute path its `exec`
+chain ends at — followed through any further launcher — and
+`launcher_target_sha256` the lowercase SHA-256 of *that* file, the
+simulator's digest, which a rebuild of the target changes while the
+launcher stays byte-identical. Both are `null` when the target cannot be
+read with certainty, and the run is no different for it: the `exec` names a
+variable, a `PATH` lookup or a relative path, the script has a conditional,
+a redirection, a pipeline, a second `exec` or a sourced file, it gives its
+shell `errexit`, `nounset`, `noexec` or the like, its interpreter is not a
+POSIX shell, or the chain is longer than 8 hops. Then the script's own
+`binary_sha256` is all the report has — qualified by `binary_kind`, never
+the build's digest. A launcher that is a symlink is read through it; a
+binary reached through a symlink is still `"binary"` with the same
+`binary_sha256` as before. Additive: `binary_sha256` keeps its meaning, and
+a consumer comparing builds reads a `"launcher"` side's
+`launcher_target_sha256` and compares nothing when it is `null`.
+`klt pdk --load-probe`'s `load_probe.engine_build` carries the same keys.
+
 **On an off-host report `engine_build` describes the worker** (issue
 [#5566](https://github.com/2AMLogic/klayout-tools/issues/5566)), under the
 same `engine_host` contract as `ngspice_binary`: `version_banner` is
@@ -828,7 +1009,14 @@ capture's `capture` is `"ok"` (a sharded run reports one only when every
 member captured the same banner). A batch worker also hashes the executable it
 selected. `binary_sha256` contains its lowercase SHA-256 when every member
 captured the same valid digest. Older captures, missing hashes and mixed
-digests yield `null`. When every member reports the same usable banner but two
+digests yield `null`. The worker says what that executable is too (issue
+[#11664](https://github.com/2AMLogic/klayout-tools/issues/11664)):
+`binary_kind` and, for a launcher, `launcher_target` are the kind and the
+path every member agrees on, and `launcher_target_sha256` the target's
+digest when every member's agrees — two that differ behind one banner are a
+`disagreement` like two `binary_sha256` values. A capture that says nothing
+(a runner image predating #11664) leaves all three `null`. When every member
+reports the same usable banner but two
 observed hashes differ, `probe` is `"disagreement"` and `reason` names the
 hash mismatch. With no usable worker banner, `version_banner` is
 `null` and `probe`/`reason` say why (`"absent"` for a runner that predates
@@ -839,11 +1027,17 @@ members each failed the probe for *different* reasons, issue
 [#6260](https://github.com/2AMLogic/klayout-tools/issues/6260)) — never the
 submitter's banner. `"absent"` therefore always means no worker probe code was
 reported at all. The submitting host's probe is kept
-verbatim under `environment.client_engine_build`, with the same four keys and
-present only on off-host reports. `worker_environment.engine_build_comparison`
+under `environment.client_engine_build`, with the same keys and
+present only on off-host reports — all but its `launcher_target`, a client
+path, which is `null` there (#9187) while its digest stays.
+`worker_environment.engine_build_comparison`
 (below) compares the two for you: its `status` compares the banners, and when
-both sides carry a valid `binary_sha256` it also carries `digest` — the same
-binary or not, which a banner cannot say. A `local` report is unchanged: there
+both sides carry a valid digest of the simulator that ran — `binary_sha256`
+for a `"binary"`, `launcher_target_sha256` for a `"launcher"` (issue
+#11664), so a launcher whose target could not be read compares nothing — it
+also carries `digest` — the same
+binary or not, which a banner cannot say. A `local` report is unchanged by
+all of this: there
 `engine_build` is the local probe and there is no `client_engine_build`.
 An off-host deck-list (`decks[]`) report carries `environment.engine_build`
 describing the worker the same way, read from the worker capture alone
@@ -917,10 +1111,9 @@ whatever the host's own init file sets.
 **What was in effect is recorded (issue
 [#5648](https://github.com/2AMLogic/klayout-tools/issues/5648)).** A run-directory
 `.spiceinit` *replaces* `$HOME/.spiceinit` rather than merging with it, and
-klt also writes one on requests that declared nothing whenever it pins the
-thread count (`options.threads_per_worker`, or `local-parallel` with more than
-one worker and unit) — so the same request can read the host's ambient init on
-`--backend local` and ignore it on `--backend local-parallel`. The report's
+klt also writes one when it pins the thread count. This includes an explicit
+`options.threads_per_worker`, concurrent workers, and a lone ngspice worker
+on an oversubscribed host (see "Threads per worker"). The report's
 `environment.ngspice_init` is `{source, lines, sha256}` (`null` for xyce);
 `source` is `"request"`, `"thread_pin"`, `"home"`, `"none"`, or `"runner"` for
 `remote`/`batch` (resolved by the worker). The digest identifies the effective init file's bytes. Batch corner reports
@@ -932,6 +1125,24 @@ digest. Missing, malformed or different evidence yields `unverified`.
 The simulator's application of the file remains unverified for every job.
 The observed worker values remain in `worker_environment.ngspice_init`.
 
+On a collected `batch` corner report that `runner` block also carries
+`observed` ([#11663](https://github.com/2AMLogic/klayout-tools/issues/11663)):
+the worker's own `{source, lines, sha256}` when every job of the run — the one
+job, or each `fleet[]` member — reported the same observation, so a reader
+gets the observed `source` and `sha256` without walking `environment.remote`.
+It is `null` when the jobs disagree, any is unobserved (missing, legacy,
+malformed) or `--collect-partial` left a shard uncollected
+(`unfinished_shards[]`): no one member's value stands for the whole run and no
+client value — request lines or the client's `$HOME` — is substituted; the
+per-job blocks stay on `environment.remote.worker_environment.ngspice_init`
+and `environment.remote.fleet[].worker_environment.ngspice_init`. The jobs are
+those of [Batch job records](#batch-job-records): a block with no job record
+contributes nothing. Corners `--resume` reused count too, even when
+`environment.remote` no longer names the job that ran them: the checkpoint and
+completion record keep each corner's observation, and a reused corner with none
+recorded (including from an older record) makes `observed` `null`. The
+`remote` (SSH) backend carries no `observed`.
+
 Two stderr warnings (stdout JSON unaffected, silent when no
 `$HOME/.spiceinit` exists): the run **inherits** an ambient `$HOME/.spiceinit`
 (declare `options.ngspice_init` to make the request self-contained), or klt's
@@ -942,6 +1153,21 @@ emits the **replaced** warning once on the executing host when klt generates
 an init for a pending deck, whether from a thread pin or declared lines.
 A fully resumed deck run is silent
 ([#9950](https://github.com/2AMLogic/klayout-tools/issues/9950)).
+
+A collected corner-mode ngspice `batch` run adds a third, **no init file**
+([#11663](https://github.com/2AMLogic/klayout-tools/issues/11663)): one
+`klt: warning:` on stderr when any job's worker reported
+`worker_environment.ngspice_init.source: "none"` and the request declared
+no `options.ngspice_init`. The worker read no user init file. The job of a
+corner `--resume` reused counts, so a separately resumed or replayed run warns
+too. `--batch-set` warns once per member across automatic retries. A batch
+replay of decks minted under a client-side init file is only comparable to
+its source when the same lines are declared. The warning names
+`options.ngspice_init` and no path (never the client's `$HOME`); unit statuses,
+the exit code and stdout JSON are unchanged. It is absent when lines are
+declared, when no job reported `none` (unknown, `request`, `thread_pin` or
+`home`), for xyce, and on every other backend -- the local backend's
+`source: "none"` stays silent, since there the report itself says so.
 
 ### Transient noise coverage (ngspice, [#2985](https://github.com/2AMLogic/klayout-tools/issues/2985))
 
@@ -1082,6 +1308,86 @@ noise under a seed echo. When a Monte Carlo block is also declared, its
 `.options seed=` (file scope, evaluated during deck parse) keeps governing
 mismatch sampling; the later `.control` `setseed` governs the
 transient-noise stream. Not measured: the batch fleet's ngspice build.
+
+#### A replayable noise record: choosing the source ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656))
+
+Three ways to put a noise record into a transient, by what each can
+replay. All three are written in the netlist; none needs a request field
+beyond the seed named for `trrandom`.
+
+| Form | Spectrum | Replayable | Where the samples live |
+| --- | --- | --- | --- |
+| `Vn n 0 dc 0 trnoise(NA NT NALPHA NAMP)` | white **and** 1/f (`NA` white-noise RMS amplitude, `NT` sample interval, `NALPHA` 1/f exponent, `NAMP` 1/f amplitude) | **no** — no known seeding route pins it | generated by the engine |
+| `Vn n 0 dc 0 trrandom(2 TS RD SD)` | white only, `trrandom` kind 2 | **yes**, with `options.transient_noise_seed` | generated by the engine |
+| `.model <m> filesource (file="noise.dat" ...)` | any — the record was shaped elsewhere | **yes** — the bytes are the record | a data file beside the netlist |
+
+**`trnoise`** is the only engine-native form with a flicker component, and
+the one thing it cannot do is replay: the same deck runs a different
+realization each time (see the #3957 section above). Use it to measure a
+distribution over many runs, never to compare two runs.
+
+**`trrandom`** replays: with `options.transient_noise_seed: N` the request
+pins the stream, and the same deck plus the same seed replays it bit for
+bit — measured locally on ngspice-47, not on the fleet build. It has no 1/f
+shaping; the record is white.
+
+**A data file** is the route for a replayable record with any spectrum: the
+realization (flicker, colored, measured) is precomputed into a text file
+and read back by an XSPICE `filesource` model:
+
+```
+* noise.dat: "<time> <value>" rows, one value per output, time in seconds.
+* Write plain or scientific numbers (10e-6): ngspice 42 does not read `10u` there.
+.model n1 filesource (file="noise.dat" amploffset=[0] amplscale=[1]
++ timescale=1)
+a1 %vd([n 0]) n1
+r1 n 0 1k
+```
+
+`amploffset`/`amplscale` are required (one entry per output), `timescale`
+multiplies the file's time column, and `file` must be a double-quoted
+literal — a bare or single-quoted `file=NAME` is a `.param` expression to
+ngspice, which klt leaves alone. The card is read as ngspice reads it: any
+case, with the model type or `file=` on any `+` continuation line, across
+blank and full-line comment lines. The rules klt applies to that name:
+
+- A **relative** `file=` is resolved beside the request's `netlist`, on
+  every backend. That is where ngspice looks when the netlist is the top
+  deck; `klt sim` runs the engine on a deck in a per-corner directory, so
+  it links the file there before the launch (locally) or stages it beside
+  the staged netlist (off-host) to give the name the same meaning. The
+  directory of an included file that carries the `.model` is **not**
+  searched — measured on ngspice 47, which never looks there.
+- An **absolute** path is used as written; off-host it is uploaded under
+  its basename and the card rewritten, like an absolute `.include`. Under a
+  forwarded `models.pdk_root` it is left for the runner to read in place. A
+  local run hashes those bytes. Off-host the submitter cannot verify them, so
+  the report lists the path as a `pdk_root` target with no `sha256`, and no
+  earlier result is reused on `--resume`.
+- A name klt **writes its own outputs under** is refused: `*.cir`, `*.log`,
+  `*.raw`, `*.json`, `*.s2p`, `.spiceinit` and `netlist.expanded.*` /
+  `netlist.supply_waveforms.*`. The corner's write would otherwise follow the
+  link into the data file. Rename it, for example to `.dat`.
+- A **missing** file is a named error before anything runs or uploads
+  (`filesource model '<m>' in '<carrier>' line N: data file '...' not
+  found`), locally and at submit alike.
+- A **`$VAR`** in the name is refused: ngspice expands none in a `.model`
+  parameter.
+- **Size**: data files share the include closure's 64-file count and are
+  capped at **256 MiB** together (`MAX_STAGED_DATA_BYTES`, plus, under
+  `options.stage_model_inputs`, the complete-closure caps). Past the cap,
+  decimate the record or split the run; the error names the file.
+
+The file is hashed into `environment.netlist_closure` and the `--resume`
+key like an include: edit its bytes and the run is a different one, never
+a reused result. A `filesource` model inside a *model* library staged under
+`options.stage_model_inputs` is not followed, and a `decks` request
+declares its data files in the unit's own `inputs[]`.
+
+Not measured: whether `filesource` is faster than inline `PWL` at a given
+size, and whether a very large set (some 90 sources at 1e5 samples each)
+fits the cap — check the cap against the record before committing to the
+route.
 
 ### Measurement output precision (`measureprec` / `numdgt`)
 
@@ -1419,6 +1725,8 @@ deck run" below for the supported backends and per-unit recovery. An
 explicit flag or
 request field is never overridden —
 pass `--backend local` to keep a multi-corner run on the host on purpose.
+A one-unit run that stepped back from `batch` ignores `--wait-for-capacity`
+and says so (see that flag below).
 
 `$KLT_SIM_BACKEND` was introduced in `klt` **0.7.0** (the first tag that
 reads it). An older client never reads the variable, so `KLT_SIM_BACKEND=batch`
@@ -1577,24 +1885,31 @@ Off-host, the job instance classifies against its own cgroup and memory and
 its report carries the field.
 
 **Threads per worker (issue [#2970](https://github.com/2AMLogic/klayout-tools/issues/2970)).**
-When several workers share a host, klt gives each ngspice process `OMP_NUM_THREADS=1` and writes
-`set num_threads=1` to its corner's `.spiceinit`. A single worker inherits the
-ambient settings. Set `options.threads_per_worker` to a positive integer to
-override either default on `local` or `local-parallel`, including a batch
-worker. Invalid values return exit 1. A declared `options.ngspice_init` line
-runs after the generated pin, and the netlist's `.control` runs later still.
-`environment.threads_per_worker` records the count klt requested when it set
-one.
+When several workers run concurrently, klt gives each ngspice corner process
+`OMP_NUM_THREADS=1` and writes `set num_threads=1` to its `.spiceinit`. A
+lone ngspice worker gets the same pin if the executing host's one-minute load
+average exceeds its logical CPU count. At or below that threshold, or if
+either reading is unavailable, a lone worker inherits the ambient settings.
+The fail-fast probe and all pending corners share the pin klt resolves
+before dispatch. The generated file replaces the host's `~/.spiceinit`,
+with a warning on stderr if the home file exists.
+
+Set `options.threads_per_worker` to a positive integer to choose a count
+independent of load on `local` or `local-parallel`, including a batch worker.
+Invalid values return exit 1. Declared `options.ngspice_init` lines run
+after the generated pin, and the netlist's `.control` runs later still.
+In the executing ngspice run's report, `environment.threads_per_worker`
+records the launch pin. Its absence means klt chose no thread count.
 
 Deck lists follow the same rule
 ([#9908](https://github.com/2AMLogic/klayout-tools/issues/9908)):
 `options.threads_per_worker` pins every deck, a one-deck request included,
-and with the option unset each unit of a deck pool that can run more than one
-of the job's pending decks at once gets `set num_threads=1` as the first line
-of the `.spiceinit` klt writes in its directory. The pool is the one resolved
-on the executing host -- `$KLT_SIM_MAX_WORKERS` and `options.mem_per_worker_mb`
-included -- and a unit whose own `inputs[]` stage a `.spiceinit` keeps those
-bytes after the pin, so they override it as a declared line does. The file
+and with the option unset each pending deck gets `set num_threads=1` as the
+first line of its generated `.spiceinit` if several decks can run concurrently
+or the executing host exceeds the load threshold above. The host applies
+`$KLT_SIM_MAX_WORKERS` and `options.mem_per_worker_mb` before checking how
+many decks can run at once. A unit whose `inputs[]` stage a `.spiceinit`
+keeps those bytes after the pin, so they override it as a declared line does. The file
 klt generates for each pending deck takes the place of the executing host's
 `$HOME/.spiceinit`. If the ambient file exists, klt emits the corner path's
 stderr warning once
@@ -1606,9 +1921,55 @@ On the `batch` backend an explicit deck-list pin needs a fleet runner
 `>= 0.10.8` ([#11400](https://github.com/2AMLogic/klayout-tools/issues/11400)):
 a `0.10.0` worker predates #9908 and runs the decks unpinned, so the submit is
 refused before launch under the default `runner_version_check: "enforce"` and
-reported `runner_request_features.status: "unsupported"` under `warn`. The
-implicit pool pin is resolved on the executing host and needs no runner
-feature. See "Request features and minimum runner version".
+reported `runner_request_features.status: "unsupported"` under `warn`. See
+"Request features and minimum runner version".
+
+**The implicit pool pin on an older runner**
+([#11748](https://github.com/2AMLogic/klayout-tools/issues/11748)). Runners
+older than `0.10.8` lack the implicit pin for concurrent decks. On `batch`,
+the job command checks the runner's version on the instance. On an older
+runner it prepends `set num_threads=1` to `options.ngspice_init` in the
+worker request when the job holds at least two decks, `options.max_workers`
+is unset or greater than `1`, and the request supplies neither
+`options.threads_per_worker` nor a line in `options.ngspice_init` that sets
+`num_threads`. A line that only reads it, such as
+`set previous_threads=$num_threads`, does not count; the same rule applies to a
+staged `.spiceinit`.
+This fallback uses the request's worker limit, so it also applies if a host
+or memory cap later reduces the pool to one worker. Runners `0.10.8` and
+newer resolve the pin themselves. A development build's release number does
+not say whether it has the pin (`0.10.6.dev84+g...` can), so for one numbered
+below `0.10.8` the job first asks the runner's own `klt`, with a two-deck local
+run over a stand-in engine, and adds nothing if that run records a pin. Such an
+image is never refused before launch. The submitted request, its files and the
+`--resume` keys do not change. When klt forwards the pin,
+`environment.remote.deck_thread_pin` reads `{"status": "forwarded", "reason": null}`.
+Runners `0.10.0` through `0.10.7` lack launch records, so
+`worker_environment.threads_per_worker` and `ngspice_init` stay `null`.
+
+klt cannot supply the pin in two cases:
+
+- a unit stages its own `.spiceinit` (the runner refuses that beside
+  `options.ngspice_init`, and klt does not edit a submitted file). If every
+  unit stages one that sets `num_threads`, the decks are already pinned and
+  nothing is reported;
+- the runner predates `0.10.0`, which drops `options.ngspice_init` on a deck
+  list. Only `runner_version_check: "warn"` reaches such a runner; `enforce`
+  refuses it at the version gate.
+
+Then, under `enforce`, the submit and `--dry-run` are refused with
+`batch_runner_feature_unsupported` when the published image is known to
+predate the pin, and a runner learned only on the instance makes the job exit
+`87` before any simulation (`deck_thread_pin.status: "refused"`). Under `warn`
+the job runs: klt prints a warning, the report carries the
+`batch_runner_request_feature_predated` diagnostic naming
+`decks[] implicit thread pin`, `runner_request_features` reads
+`status: "unsupported"` with that name in `missing`, and `deck_thread_pin`
+reads `status: "unpinned"` (the job-wide pin was not supplied; a unit that sets
+`num_threads` itself keeps its count) with `reason` `staged_spiceinit`,
+`runner_lacks_ngspice_init` or `pin_step_failed` (the instance could not apply
+it; under `enforce` that fails the job instead). A split run keeps each job's
+fields under `remote.shards[].remote`.
 
 With `engine: "xyce"`, klt still validates `options.threads_per_worker`.
 It leaves the process’s `OMP_NUM_THREADS` setting alone and writes no
@@ -1757,6 +2118,23 @@ implements against.
 | `remote.ssh_ready_timeout_s` | number | Overall budget waiting for SSH to become reachable after the instance reaches `running`. Defaults to 600s (raised from an original 240s after a live run observed cold boots — AMI first-boot cloud-init, not just the instance reaching `running` — take longer than that on some instance types/regions). Raise this further if `wait_for_ssh` still times out on a cold-boot run. Must be finite (see ["Non-finite numbers"](#non-finite-numbers)). |
 | `remote.ssh_timeout_s` | number | Overall SSH-command timeout for the remote `klt sim` invocation itself. Defaults to a conservative fully-serial-worst-case bound (`options.timeout_s * corner_count + 120`) — the provisioned box is right-sized to run every corner concurrently, so real runs finish far faster. Must be finite (see ["Non-finite numbers"](#non-finite-numbers)). |
 | `remote.ami_manifest` | string | Explicit override path for the AMI manifest (`remote_launcher.load_ami_manifest`'s resolution order, step 1 of 4) — use this to point at an operator-built manifest (e.g. one `scripts/aws/build-remote-sim-ami.sh` wrote) without relying on the `$KLT_AMI_MANIFEST` env var or the user-scope/packaged fallbacks. No default: when absent, resolution falls through to `$KLT_AMI_MANIFEST`, then `~/.config/klt/remote-sim-ami-manifest.json`, then the packaged `data/remote-sim-ami-manifest.json`. |
+
+**Unknown `remote` keys warn.** Any other key under `remote` is ignored, and
+`klt sim` says so by name: `klt sim: warning: unknown request key
+'remote.<key>' (ignored by klt sim)` on stderr. This holds on every backend
+and request form, for real runs and submissions as well as `--dry-run`; a
+corner `--dry-run` also lists the message in `warnings[]`. It is never an
+error, so no existing request starts failing. `remote.max_units_per_job` caps
+nothing: the message points to `batch.max_units_per_job` /
+`--max-units-per-job`. Another unknown key close to a known one gets a "did
+you mean" hint. `remote.hosts` and the fields in the table above are
+recognized. For a command list the `remote.max_units_per_job` message says
+instead that a batch command list runs as one job, so no cap applies. A
+`--batch-set --dry-run` also lists the messages in the member's
+`plan.warnings[]`. Under `--format json`, as for other warnings, the line is
+printed with the report. A run that ends in the error envelope prints no line;
+the envelope lists the messages in `error.warnings[]` instead, since a job may
+already have been submitted.
 
 **AMI manifest resolution order** (first hit wins, mirroring [`klt pdk
 find`](pdk.md)'s documented search order): (1) `remote.ami_manifest`
@@ -1910,10 +2288,11 @@ and runner skew from the null-safe `job_ids` / `runner_compatibility`
 roll-ups, which omit the lost shards. The affected corners still report
 `lost_shard` and
 the exit code stays 4; the fields only let an unattended caller tell
-"incomplete, rerun with `--resume` and the same outdir" from a real failure
+"incomplete, finish it from the same outdir" from a real failure
 ([#4856](https://github.com/2AMLogic/klayout-tools/issues/4856)). Unattended
 callers should set `batch.capacity_wait_s` to wait out refusals before falling
-back to `--resume`.
+back to the command
+[that finishes the run](#incomplete-run-recovery-action).
 
 **Lost and interrupted shards are resumable too.** When a batch run ends with
 any corner that never ran (`lost_shard`, `batch_launch_credentials`,
@@ -1923,7 +2302,8 @@ state to resume from (the shard map, else the `--resume` checkpoint),
 `environment.remote` additionally carries `unrun_units` (count) and
 `resumable: true`, with `shard_map` naming the retained file (repo-relative
 when it lies inside a git repo, absolute otherwise), and stderr names
-the `--resume` rerun once. Each affected shard is a `null` entry in
+the rerun once
+([which command](#incomplete-run-recovery-action)). Each affected shard is a `null` entry in
 `environment.remote.fleet[]` at its own index, as for unlaunched shards above.
 Absent when every unit ran. `unrun_units` counts
 every corner that never ran; `unlaunched_shards` (above) counts only shards that
@@ -1956,6 +2336,45 @@ neither a retained checkpoint nor a shard map -- an unsharded run without
 `--resume` -- the report carries none of these fields and no hint, exactly
 as for a lost shard.
 
+<a id="incomplete-run-recovery-action"></a>
+**Which command finishes an incomplete sharded run**
+([#12042](https://github.com/2AMLogic/klayout-tools/issues/12042)). `--resume`
+refuses the shard map of a deck the worker partly reads for itself: a
+worker-read `.include` ([rule](#resume-worker-read-include-shard-map)) or a
+worker-resolved `.lib` ([rule](#resume-worker-resolved-lib)). When such a run
+has lost shards, unlaunched and unfinished ones included,
+`environment.remote` also carries `recovery_action: "attach_shard_map"`. The
+field has no other value and is otherwise absent. Rerun the same request with
+the same `-o`, choosing by it:
+
+| `resumable` | `recovery_action` | Command that finishes the run |
+| --- | --- | --- |
+| `true` | `"attach_shard_map"` | `--attach <shard_map>` (plain), in place of `--resume` |
+| `true` | absent | `--resume` |
+
+`resumable` and the counts keep their meaning in both rows. A repo-relative
+`shard_map` is relative to the repository root, so resolve it (or run from the
+root) before passing it to `--attach`. The stderr hint names the same command,
+with the map's absolute path.
+
+- The plain attach launches the shards the map records as `submitted` under
+  their recorded job ids, waits for running ones and collects finished ones.
+  Worker-read `.include` entries are reported under
+  `netlist_closure_unverified`.
+- It never replaces a job. Units still `lost_shard` after an attach, with no
+  `unlaunched_shards` and no job still running, stay lost however often it is
+  repeated: run them from a request narrowed to them.
+- `--attach` ignores `--wait-for-capacity`, with a note in `diagnostics[]`. A
+  `batch.capacity_wait_s` in the request still applies to the launches.
+- `--attach <shard_map> --collect-partial` is collection only: it launches
+  nothing and waits for nothing.
+- A run whose only outstanding units were skipped by the worker (below) has no
+  `recovery_action`, because an attach collects the same skips. `--resume` runs
+  them for a verifiable deck. For a worker-read one it is refused, and they
+  need a request narrowed to them.
+- A shard map written by an earlier klt does not list worker-resolved `.lib`
+  files, so a report from such a map carries no `recovery_action` for them.
+
 **What `--resume` does with a retained shard map**
 ([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). A deck with
 a `.lib` the worker reads from its own PDK is refused
@@ -1971,17 +2390,41 @@ whose remote job is
 already terminal (`done`) is collected through the plain attach machinery and
 its units are recorded into the run's checkpoint — counted in the
 `resume: reused N checkpointed corner(s)` summary and never re-billed.
+Shards are collected up to eight at a time
+([#11772](https://github.com/2AMLogic/klayout-tools/issues/11772)), so a long
+campaign's finished work no longer holds up its outstanding units one
+download at a time. A collection reads a job's status and downloads its
+outputs, and launches nothing, so `batch.max_concurrent_jobs` — paid jobs in
+flight — does not bound it. Whatever order the shards complete in, the report
+and the map follow map order, exactly as if they were collected one at a
+time. Each shard is recorded as soon as it is collected — its corners into
+`checkpoint.json`, then `collected` on its map entry — so a session stopped
+part-way through the harvest resumes without downloading the shards it had
+already taken; the stop waits for the downloads in flight and keeps the ones
+that complete.
 The reused unit count appears in `environment.resume.resumed_corners`. The
 invocation's `environment.remote.fleet[]` lists the harvest's shards first, in
-map order, with a `null` for each one a failed `job.json` lookup holds back
-([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)), followed
-by dispatch observations. A job seen in both appears once. Shards the map records
+map order, with a `null` for each one a failed `job.json` lookup or output
+download holds back
+([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605),
+[#11010](https://github.com/2AMLogic/klayout-tools/issues/11010)), followed
+by dispatch observations. A job seen in both appears once. A finished shard
+whose outputs cannot be downloaded — throttled, denied, timed out or
+unspawnable — is held the same way rather than replaced: its units read
+`lost_shard` with a message naming the job and an `--attach <batch-shards.json>`
+command (a bare job ID is refused when the request declares several hosts), the
+map keeps the job ID, and a later `--resume` collects it without a new launch.
+Only a shard whose outputs are confirmed absent (`batch_outputs_missing`) or
+whose report is unreadable (`batch_report_invalid`) is replaced, once: its
+outstanding units stay together in one new job when the host and job size limits
+allow it, even if a collected sibling has freed another host. Shards the map records
 `pending` or `submitted` (never launched) are skipped without probing —
 their `status.json` is not read and no notice is printed for them — and,
-like shards still `running`/`interrupted`, shards whose `status.json` cannot
+like shards still `running`, shards whose `status.json` cannot
 be read, and terminally failed ones, are *not*
-waited on or launched by the harvest. A shard whose job may still be running
-— read `running` or `interrupted`, or not readable at all — keeps its
+waited on or launched by the harvest (an `interrupted` one is
+[waited on briefly](#resume-interrupted-shard)). A shard whose job may still be
+running — read `running`, or not readable at all — keeps its
 recorded job id and unit list: dispatch re-attaches to it and polls it, so
 its units are not launched again because a sibling shard finished
 ([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)). A
@@ -2005,6 +2448,119 @@ its original job ID, unit list and collection state. The map covers every unit
 once, and `hosts` counts all listed shards. An interrupted resume leaves the
 previous map or the complete replacement map on disk.
 ([#8440](https://github.com/2AMLogic/klayout-tools/issues/8440))
+
+<a id="resume-interrupted-shard"></a>
+**An interrupted shard is settled before the dispatch is planned**
+([#12247](https://github.com/2AMLogic/klayout-tools/issues/12247)). When the
+harvest reads a shard's job as `interrupted`, it says so on stderr, waits about
+one poll (`batch.poll_interval_s`, at least 1 s) and reads the status again. If
+the job is still `interrupted`, the harvest checks its `job.json` and reads the
+status once more. A job still `interrupted` then is replaced: its units are
+planned with the other outstanding units under the current `remote.hosts`,
+`max_units_per_job` and whole-job ceiling, so one `--resume` is enough even when
+the old grouping no longer fits. A job read `running` or `done` on the way is
+followed or collected under its original ID. The harvest replaces nothing on an
+unreadable status (dispatch re-attaches to the job) or on a failed `job.json`
+lookup (its units are `lost_shard`). `batch.interrupted_grace_s: 0` turns this
+off: the job is kept and waited on. The waits run inside the eight concurrent
+collectors, so more than eight interrupted shards wait in turns.
+
+<a id="resume-cancelled-shard"></a>
+**A cancelled corner shard is submitted again**
+([#11999](https://github.com/2AMLogic/klayout-tools/issues/11999)). When
+`--resume` reads a shard's job as `cancelled` -- one that ran or one whose
+paid launch is unconfirmed (read by the harvest), or one never launched
+(`submitted`, read by the dispatch before it launches) -- it submits the
+shard's units as a new job under a new ID. The cancelled ID is not
+launched again, and collected shards are not resubmitted. To give up a shard
+job that will not start, run `klt sim <request> --cancel <job-id>` and then
+repeat `--resume`. A refused cancel writes no `cancelled` status, so the job
+stays held. `cancelled` is only a marker, written before any instance is
+terminated (["A cancelled job can come back
+`running`"](#cancel-can-come-back)), so the job is replaced only while the
+fleet inventory lists no instance for it. If it lists one, or cannot be read,
+the shard's units are `lost_shard`, nothing is launched for them, and a later
+`--resume` checks again. This applies to a sharded run; the `--resume` of a
+single-job corner request still stops with `batch_job_cancelled`, and only a
+run without `--resume` submits it again.
+
+**Units that ran and errored are reused by `--resume`; `--retry-errored` re-runs
+them once** ([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)).
+A job whose command exits `4` is a completed run: the fleet may list it
+`failed`, but klt collects its outputs like a `done` job's, and its units that
+ran and ended `status: "error"` -- a `timeout` included -- are recorded in the
+checkpoint exactly like a `pass`. A plain `--resume` therefore never dispatches
+them again, from the shard map, the checkpoint or `batch-complete.json`. That
+is the right default (a rerun is a re-bill), but a rerun-once protocol -- the
+same unit, the same seeds, once more, to tell a transient from a deterministic
+failure -- needs an opt-in: `--resume --retry-errored`. It re-opens every unit
+the resume would otherwise reuse that ran and ended `status: "error"`, and
+submits only those units plus any that never ran; units that passed, failed a
+check or were graded `inconclusive` are never re-run. A re-run unit keeps its
+`corner_id`, `sample_index` and `monte_carlo.{seed,process_seed,mismatch_seed}`,
+because a dispatch takes each unit's identity from the request. It works from
+each retained state without editing a file: a live `batch-shards.json` (the
+harvest collects the finished shards, then the re-opened units leave the reused
+set), a `checkpoint.json`
+of a sweep finished across jobs, and a finished run's `batch-complete.json`
+with the map already gone (the re-opened units are dropped from the record so
+the next resume finds them outstanding, and the record is rewritten whole when
+the retry finishes).
+
+Before selecting retries, the client collects the results of a matching
+single-job receipt alongside the checkpoint. If that job can still be running
+when the client stops polling, the receipt is kept and retry selection waits
+for a later `--resume --retry-errored`. This keeps paid jobs recoverable even
+when the new dispatch will cover a different group of units.
+
+A shard job may likewise have run an errored unit again since the retained
+result was recorded (for example, a plain `--resume` that stopped polling). So
+each shard job holding an errored unit is collected by job ID before selection,
+and its newer result counts. If such a job cannot be collected -- still running,
+or unreadable -- it keeps its units: the command stops with
+`batch_poll_timeout` and submits nothing.
+
+Before dispatching the retry, the client stamps the jobs whose results it is
+replacing with `retry_superseded_at`. This applies to entries in the shard map
+and to a single-job receipt when that job provided a re-opened result. If the
+client stops before collecting the retry, a later `--resume` can collect its
+job by ID from the map or receipt.
+
+Each unit can be retried once across all resumes of the sweep. Before submitting
+a retry, klt saves `retry_attempts` (`{corner_id: attempts}`) in `checkpoint.json`
+and in any existing `batch-complete.json`. If klt cannot save recovered results
+or the retry ledger, it stops with `batch_retry_record_failed` and names the
+file. Make the file and its directory writable and rerun with
+`--resume --retry-errored`.
+Repeating the same command never re-bills a unit past the bound; one at the
+bound is reused as it is and stderr says so. A plain `--resume` keeps its
+result too, even a `timeout` under a changed `--budget-s`. The message reads,
+for example,
+`klt sim: --retry-errored re-runs 1 corner (tt/1.800_27) that ran and errored
+under their own corner ids and seeds (attempt 1 of 1); 2 corners
+(tt/1.800_3, tt/1.800_7) already retried are reused as they are`. The report
+echoes the selection as `environment.resume.retry_errored` (`units`: the ones
+this run re-opened; `attempts`: the whole ledger), present only when the flag
+was given. A unit re-opened stays outstanding for any later `--resume`, with or
+without the flag, until it has been re-run.
+
+At collection time a job that returned units that ran and errored is named on
+stderr whether or not the flag was given -- one line per job, at most four ids
+named: `klt sim: batch job <id> returned 5 corners (<id>, <id>, <id>, <id>,
+... (+1 more)) that ran and errored; a plain --resume reuses them as they are
+(--resume --retry-errored re-runs each unit at most once)`.
+
+`--retry-errored` is refused by name, before any artifact is written: without
+`--resume` (or `options.resume`), off the `batch` backend, with `--attach` or
+`--submit-only`, and on `decks` and `commands` requests. It is also refused
+when `-o` holds a single job's `batch-receipt.json` and nothing else
+(`--retry-errored has nothing to re-open`): an unsharded run that finished
+leaves no unit result to re-open, and its plain `--resume` re-collects the job
+as it is. Run such a sweep sharded (`--hosts N`, or `batch.max_units_per_job`)
+so each unit's result is retained, or drop `--resume` to run the whole request
+again. With `--batch-set` the flag is forwarded to every member, like
+`--resume`, and the set preflight applies these refusals to every member, so
+one ineligible member means nothing is submitted.
 
 **Recovering from the same output directory**
 ([#8915](https://github.com/2AMLogic/klayout-tools/issues/8915)). The
@@ -2213,6 +2769,21 @@ there, together with every file it names by a relative path. When the runner can
 resolve an include, the per-corner `diagnostics[]` carries a
 `missing_include` entry naming the file (when the engine log is retrieved,
 which needs `keep_artifacts`), not only `measurement ... produced no value`.
+The report records the retained ngspice log's SHA-256 as
+`corners[].log_sha256` and the diagnostic policy used to grade each corner
+as `corners[].fail_on_diagnostic`, including any CLI override applied to the run.
+A corner of a `corners.process` bundle also records the model sections its
+`process` name selected, as `corners[].process_sections`, with the SHA-256 of
+each section's library as `corners[].process_section_lib_sha256`.
+On batch, these fields come from the runner. An older runner can omit
+either field even when `runner_compatibility` is `"match"`, because that
+check compares only the major and minor version. The client leaves missing
+corner evidence unconfirmed. If either field is missing, the top-level
+`diagnostics[]` contains one `batch_process_sections_unconfirmed` warning.
+Its `jobs[]` lists the affected job IDs, each job's `runner_klt_version`
+(null when unknown), and the `missing_fields` on its bundle corners.
+Single-job, sharded and `--attach` collections use the same warning.
+After a job timeout, the client checks the verified recovered corner results.
 A job that fails without a usable report states `engine log unavailable`
 in its `batch_job_failed` message, or carries the tail of the retrieved
 `ngspice.log`. Which PDK locations a given runner image provides, and its
@@ -2242,11 +2813,12 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.image_pointer_timeout_s` | number > 0 | The budget, in seconds, for each attempt to read the published batch image pointer (`images/eda-batch-runner/current.json`) ahead of the pre-launch checks ([#11336](https://github.com/2AMLogic/klayout-tools/issues/11336)). Resolution order: this field, then `$KLT_BATCH_IMAGE_POINTER_TIMEOUT_S` (a host-wide default for a busy shared client), else `5`. A read that outlasts the budget is tried once more, so the read is bounded by twice the budget, before the runner is reported `unknown` with `published_runner.status_reason: "timeout"`; raise it on a loaded client host where the `aws` CLI child is slow to answer. A present but not positive-finite number -- a `bool`, zero, negative, non-numeric or non-finite -- is rejected before any S3 write with a message naming its source; on `--dry-run` the request field is refused the same way on a host without fleet configuration. |
 | `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)), or a launch refused for an unconfirmed reservation (at most 3 re-launches, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
 | `batch.capacity_backoff_cap_s` | number in `[30, 600]`, or unset | Opt-in lower ceiling on the backoff a `batch.capacity_wait_s` wait sleeps between re-launches of the same job ([#11352](https://github.com/2AMLogic/klayout-tools/issues/11352)). The schedule doubles from 30 s and otherwise stops at 10 min; with a cap it stops at the cap instead (a 60 s cap asks about once a minute), so a long wait is seldom asleep when the fleet frees a reservation. Unset (or `null`) keeps the 10-minute cap, exactly as before. The wait still ends at `capacity_wait_s`, the first re-launch is unchanged, and each delay is still jittered into 50–100 % of its nominal value. Every re-launch is a paid `launch --apply` that holds a counted reservation while the fleet decides ([#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)), so a low cap asks the fleet more often on behalf of other clients; 30 s is the floor because it is the schedule's own first retry. A value outside the range, a `bool`, a non-number or a non-finite number is rejected before any S3 write. Request only: there is no flag and no environment default. See "Capacity refusal and `batch_no_capacity`" below. |
-| `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. |
+| `batch.launch_timeout_s` | number in `(0, 86400]` | How long **one** paid `launch --apply` command may run before the client stops it ([#11162](https://github.com/2AMLogic/klayout-tools/issues/11162)). Defaults to `900`; raise it when a busy fleet takes longer than that to admit a launch. It applies to every paid launch of the request (corner, deck list and sharded runs, and each re-launch during a capacity wait). `--wait-for-capacity` / `batch.capacity_wait_s` does **not** change it: that budget bounds the loop around the launch calls, not one call, so a long wait does not lengthen a call and a long call is not cut short by a short wait. It does not apply to the report-only `launch` that precedes a capped launch (`batch.max_launch_attempts`), which keeps 900 s. A call that runs out of time is reconciled as before: the job is used if the fleet shows it, else the run fails with `batch_launch_unknown`, and it is never launched again; the message states the value used. The `--batch-set` watch for a member still `pending` past `--wait-for-capacity` is separate and unchanged, so it can give up on a member whose launch command is still running. Unlike other request-only settings, it is **not** part of `request_sha256`, so a `--resume` or `--attach` may use another value. A value that is not a positive finite number up to 86400 (a `bool` or `null` included) is rejected before any S3 write. Request only: there is no flag and no environment default. |
+| `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. **`simlong` cannot run SG13CMOS5L** ([#12105](https://github.com/2AMLogic/klayout-tools/issues/12105)): the `sim` image does not carry that PDK, and naming the profile overrides the PDK-based route to the CMOS5L image. `simlong` with `models.pdk` `"ihp-sg13cmos5l"` or `"sg13cmos5l"` is refused before any S3 write or launch with `error.code: "batch_image_profile_invalid"`, on a submission, a `--dry-run` or a shard-map `--attach` that would launch an unstarted shard; the check does not read the image pointer. Omit `image_profile` (or select `"sim"`) and use `"ihp-sg13cmos5l"`. SG13CMOS5L has no long-running profile ([#12107](https://github.com/2AMLogic/klayout-tools/issues/12107)). |
 | `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split corner request reports `environment.remote` as an object carrying a `fleet[]` list (one block per job, even with `remote.hosts: 1`) with the `job_ids` / `runner_compatibility` roll-ups as sibling keys on that same object, beside `fleet`, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
 | `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups beside it on `environment.remote`, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so for a corner request an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A deck list is the exception ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)): the cap slices it by count and never sizes slices by time, so every deck slice must fit the ceiling, and with a cap or `job_ceiling_check: "split"` in play a planned slice over the ceiling is refused with `batch_job_ceiling_exceeded`, even under `"warn"`, even when the cap is at least the deck count and leaves the list as one slice (the same list with no cap only warns). State a deck list's real whole-job bound with `batch.job_timeout_s`; a stated bound over the ceiling is still refused when a cap or `"split"` is in play (see "Deck-list jobs and the fleet's whole-job ceiling"). A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
-| `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. For a split deck list, a job still running when the client stops waiting for it keeps its slot, and a shard left without one reports `batch_concurrency_held`. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below its shard count -- a split deck list's slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)) or a corner split's (`remote.hosts`, `batch.max_units_per_job` or `job_ceiling_check: "split"`, [#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued shard. On retry the same minimum applies to the full recorded shard count, and raising the cap then resumes the map (the cap is not part of the request fingerprint); a corner shard-map `--attach` accepts a cap below the shard count and uses it to limit concurrent collection. After this check the client launches all eligible slices subject to profile capacity. A corner submit-only split must publish its initial shard map: if that write fails, the run exits `1` with `resume_fingerprint_mismatch` (the shard-map error code), launches nothing and keeps the completed run's record. |
+| `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. For a split deck list, a job still running when the client stops waiting for it keeps its slot, and a shard left without one reports `batch_concurrency_held`. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units (the resume's own harvest of finished shards, which launches nothing, is not bounded by it: it collects up to eight shards at a time, [#11772](https://github.com/2AMLogic/klayout-tools/issues/11772)). A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below its shard count -- a split deck list's slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)) or a corner split's (`remote.hosts`, `batch.max_units_per_job` or `job_ceiling_check: "split"`, [#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued shard. On retry the same minimum applies to the full recorded shard count, and raising the cap then resumes the map (the cap is not part of the request fingerprint); a corner shard-map `--attach` accepts a cap below the shard count and uses it to limit concurrent collection. After this check the client launches all eligible slices subject to profile capacity. A corner submit-only split must publish its initial shard map: if that write fails, the run exits `1` with `resume_fingerprint_mismatch` (the shard-map error code), launches nothing and keeps the completed run's record. |
 | `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. Choose a bound that gives the whole job time to finish. At a ceiling kill, only units with verified completion records retain their results. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
 | `batch.capacity` | `"spot"` or `"on-demand"` | The purchase model the fleet requests for every job of a `klt sim` batch run ([#10198](https://github.com/2AMLogic/klayout-tools/issues/10198)): `"spot"`, the default, is cheap and reclaimable; `"on-demand"` runs the same profile on capacity Spot cannot reclaim, at the fleet's on-demand rates and outside the Spot vCPU budget. An omitted key and an explicit `"spot"` both run on Spot. A named value is written to each job's `job.json` as `capacity` (an omitted key writes none) and the resolved choice is echoed as `environment.remote.capacity`. Any other value -- another string, `null`, a number, a boolean, a list or an object -- is rejected before any S3 write, dry run included, with `error.code: "batch_capacity_invalid"`; `--resume` refuses it too, even when every unit is already complete. See "On-demand capacity" below. |
@@ -2294,21 +2866,29 @@ cancel commands and `error.job_id` name the affected job. A split deck-list
 `--submit-only` can also report `batch_launch_unknown` when it reopens a map
 left in that state. It reports that code whenever a shard launch is unknown,
 even if an earlier shard failed another way. `error.job_id` names the first
-unknown launch in shard order, and the message lists every unfinished job.
+unknown launch in shard order, and the message lists every unfinished job and
+the [recovery steps](#split-submit-unconfirmed) for the unconfirmed ones.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
 success, a refusal, or a failure other than a timeout. A later write that
 fails therefore cannot make a timed-out launch look safe to repeat. A client
 killed while the command runs leaves the flag set, so no age authorizes a
-second launch of that job. `--cancel` is refused for a job that never got an
-instance, so run without `--resume` to give it up. A shard whose `launching`
+second launch of that job. To give it up, cancel it with `--cancel <job-id>`
+([below](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351));
+a sharded corner run's next `--resume` then
+[submits its units again](#resume-cancelled-shard), a split deck-list submit
+follows [its own steps](#split-submit-unconfirmed), and any other request is
+run again without `--resume`. A shard whose `launching`
 record cannot be written is not launched (`batch_receipt_unwritable`). A later
 `--resume`, including a `--batch-set` member's `--retry-interrupted` retry,
 keeps that job ID. It checks both sources again, with the bounded wait
 described below, and collects the job once either confirms it. Until then it
-reports the affected shard's units as errored and launches nothing for them.
-Other shards resume as usual. A single deck job still awaiting confirmation
+reports the affected shard's units as errored and launches nothing for them;
+a corner shard's `lost_shard` diagnostic names the `--cancel` command for its
+job, since repeating `--resume` alone never launches it. Other shards resume
+as usual. A
+single deck job still awaiting confirmation
 returns `batch_launch_unknown` and its original job ID. Resume first looks
 once for evidence, and records a confirmed deck launch, after which the usual
 rules for interrupted jobs and edited decks apply. If the job is still
@@ -2441,7 +3021,7 @@ collects:
 | `request_sha256` | Digest of the request document, to tie a later read back to it |
 | `unit_count` | Corners × Monte Carlo samples in the job (the number of `decks` for a deck-list request) |
 | `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), `unit_count` / `job_unit_count` the decks in that job (see "Deck-list jobs and the fleet's whole-job ceiling"), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
-| `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
+| `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries -- or when the request's `engine_version` pin is a minimum the published runner `klt` predates or cannot be verified to know ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)), under either `runner_version_check`: one `batch_runner_lacks_engine_version_minimum` or `batch_runner_engine_version_minimum_unverified` entry, beside the feature entry when there is one. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
 
 Anything it cannot represent fails **before any S3 write** with
 `error.code: "submit_only_unsupported"`: a non-`batch` backend, `--resume`,
@@ -2477,7 +3057,7 @@ every job id before that job is uploaded. A submit, corners or decks, whose
 even when the map lists one job, because a retry from the map does not store it.
 Without `--submit-only`, or with
 `--batch-set`, `--dry-run`, `--attach`, `--job-status`, `--cancel`,
-`--list-jobs`, `--op-lint`, `--check` or `--regrade`, the token is a usage
+`--list-jobs`, `--find-completed`, `--op-lint`, `--check` or `--regrade`, the token is a usage
 error (exit `2`) that names the flag. It is never accepted and then dropped.
 
 **Sibling requests in one directory**
@@ -2564,7 +3144,7 @@ submits and launches **every shard** and exits `0` with a different payload
 | `sharded` | `true` (absent for a one-job submit) |
 | `shards[]` | One entry per shard: `index`, `job_id`, `job_uri`, `unit_start`, `unit_count` (its contiguous slice of the unit list) |
 | `manifest_path` | The `batch-shards.json` shard map written under the artifacts dir (the `--resume` shard map, plus the top-level `request_sha256`) |
-| `request_sha256` | The request digest recorded in the corner shard map. For a new map, the client removes `batch.capacity_wait_s` and `batch.max_concurrent_jobs`, omits an empty `batch` object, and hashes the canonical JSON. A retry returns the verified digest from the map, even if an older writer included `"batch": {}` when hashing. |
+| `request_sha256` | The request digest recorded in the corner shard map. For a new map, the client removes `batch.capacity_wait_s`, `batch.launch_timeout_s` and `batch.max_concurrent_jobs`, omits an empty `batch` object, and hashes the canonical JSON. A retry returns the verified digest from the map, even if an older writer included `"batch": {}` when hashing. |
 | `unit_count`, `job_ceiling`, `bucket`, `region`, `jobs_prefix`, `launched_at`, `diagnostics[]` | As above (the last only under the same condition); there is no single `job_id` |
 
 With `--format text` (the default) the same receipt prints one
@@ -2576,6 +3156,60 @@ repeats the submit-time flags `--attach` needs (`--backend`, `--hosts`,
 `--pdk-root`, `--timeout-s`, `--require-pdk-match` and `-o`, each only as it
 was given), so run it as printed: it never carries `--wait-for-capacity`, which
 `--attach` refuses, or `--max-concurrent-jobs`, which is not compared.
+
+<a id="corner-submit-launch"></a>
+**Launching a corner split**
+([#12300](https://github.com/2AMLogic/klayout-tools/issues/12300)). The client
+uploads and launches as many shards at once as its
+[launch limit](#launch-limit) allows (`$KLT_BATCH_MAX_LAUNCHES`; 4 on a host
+with 8 CPUs or more), taking them in shard order, so a grid takes about
+`shards / limit` launch times to submit. Each shard's map row reads
+`launching` before its own paid command. After a capacity refusal the launch
+commands run one at a time. With `--wait-for-capacity`, a shard's wait budget
+starts when that shard starts. Each launch command holds a capacity reservation
+while the fleet decides, so launches running together can refuse one another on
+a fleet short of vCPU budget: pass `--wait-for-capacity`, or set
+`KLT_BATCH_MAX_LAUNCHES=1` to launch one at a time.
+
+- **Completion.** `--submit-only` exits `0` only when every shard is `launched`
+  or `collected`, and its receipt lists them in shard order, whatever order the
+  launches finished in. Otherwise it prints no receipt and exits `1`:
+  `error.message` names every unfinished shard by index, job ID and map state,
+  and the retained map. After one shard fails no further shard starts; those
+  already launching are waited for.
+- **Every shard launched, still no receipt.** The submit also exits `1` when
+  the final map could not be written (`error.code:
+  "resume_fingerprint_mismatch"`; the map may still read `launching`), or when
+  it handled a SIGINT or SIGTERM (`batch_client_interrupted`), even one that
+  arrived after the last launch returned. Both errors name the launched job IDs
+  and the map. Run the same command again, after making the output directory
+  writable in the first case; it launches no job twice.
+- **A map row in an unknown state** (anything but `pending`, `submitted`,
+  `launching`, `launched`, `collected`, or none at all in an older map) is
+  refused with `resume_fingerprint_mismatch`, naming the shard and state, before
+  anything is probed, uploaded or launched.
+- **Continuing.** Run the same command again, with the same request file, flags
+  and `-o` directory, for instance
+  `klt sim grid.json --backend batch --submit-only --max-units-per-job 5 -o out --format json`.
+  It launches the `pending` and `submitted` rows under their recorded job IDs,
+  uploads only a job that has no `job.json`, and launches no `launched`,
+  `collected` or `launching` row.
+- **An unconfirmed launch** is a row of `batch-shards.json` that reads
+  `launching`: the paid command started and no result of it was recorded (the
+  client was interrupted or killed, the command timed out, or the launcher
+  failed with something other than a refusal). The error reports it as
+  `launch outcome unknown` and lists it under `Unconfirmed job(s):`. The next
+  submit looks for it in the fleet inventory and reads its `status.json`. A
+  listed instance, or a status that says the job ran (`running`,
+  `interrupted`, `done`, `failed` or `timeout`), records it `launched`; a
+  queued job's `pending`, or `cancelled`, confirms nothing. With neither, that
+  submit launches the other eligible shards and still exits `1`, with `error.code:
+  "batch_launch_unknown"`, `error.job_id` and the
+  [recovery steps](#split-submit-unconfirmed). For a corner split, the
+  `--resume` of the last step submits the cancelled jobs' corners as new jobs,
+  collects finished jobs under their existing IDs and launches shards never
+  launched; it submits no new job in place of an unconfirmed one you did not
+  cancel.
 
 A submit cannot honor a cap below the shard count: the blocking run starts a
 queued shard as an earlier one is collected, and a submit-only client collects
@@ -2601,8 +3235,12 @@ uploads again a job the map calls `pending` or `submitted`, it reads the fleet's
 inventory once and then, for each job with no listed instance, its
 `status.json`. A job with a listed instance or a status is recorded as
 `launched` and left alone; the instance covers the time before the job publishes
-its first status. A job with neither is launched only if the inventory could be
-read and names the job of every instance. Otherwise, and for a status read that
+its first status. The retry reads the same for a `launching` row, which it
+never launches again, but there only a listed instance or a status that says the
+job ran is evidence: a `pending` or `cancelled` status, or a failed status read,
+leaves the row `launching`. A `pending` or `submitted` job with neither a listed
+instance nor a status is launched only if the inventory could be read and names
+the job of every instance. Otherwise, and for a status read that
 fails for any reason but a missing object, the retry stops with
 `error.code: "batch_job_status_unreadable"` (or the credential failure's own code).
 Repeating a submit therefore needs a readable inventory even when the earlier
@@ -2700,6 +3338,15 @@ compared on attach, while a changed `remote.hosts` in the request file is a
 `request_sha256` mismatch naming `remote`. `--collect-partial` takes such a
 map too.
 
+A run that completes retires its shard map and keeps the results in
+`batch-complete.json` beside it. An `--attach` of that map's old path collects
+nothing ([#12139](https://github.com/2AMLogic/klayout-tools/issues/12139)): it
+fails with `error.code: "resume_fingerprint_mismatch"`, names the record, and
+gives the `--resume -o DIR` command that re-reports it for the same request,
+overrides and `--report-out`. That command reads the record locally and
+refuses one written for another request or circuit. Without a record beside it,
+a missing map is reported as unreadable.
+
 **Worked example: a 135-unit grid** ([#4878](https://github.com/2AMLogic/klayout-tools/issues/4878)).
 A job is capped by the whole-job ceiling (`max_job_seconds`, default `3600`
 s), and a job's units run back to back at up to `options.timeout_s` each, so
@@ -2725,7 +3372,9 @@ only that map plus the request, so no other local state is needed: copy
 `batch-shards.json` into an empty `-o` directory on the other host, use the
 same request file and overrides, and the same bucket environment, then run
 the `--attach` command above. A test attaches from a copied map in an
-otherwise empty directory.
+otherwise empty directory. Both `--attach` and `--resume` there report whether
+the submitting run is still going, and `--resume` is refused while it is; see
+[Submitter heartbeat](#submitter-heartbeat).
 
 *Collecting a partial result.* When a long sharded run is still going (or
 Spot interruptions keep restarting shards), `--attach <map> --collect-partial`
@@ -2747,8 +3396,9 @@ shards above (when no shard returned a remote block there is no `fleet`; see
 [Reading the job records](#batch-job-records)). The exit code is `4`
 (incomplete). With every shard `done` the report equals a plain `--attach`;
 with none done every unit is lost. The map is changed only by collected state,
-so a later plain `--attach` (or `--resume`) still finishes the remaining
-shards. Without `--attach <shard map>` the flag is refused
+so a later plain `--attach` still finishes the remaining shards, as does
+`--resume` unless the report carries
+[`recovery_action`](#incomplete-run-recovery-action). Without `--attach <shard map>` the flag is refused
 (`error.code: "collect_partial_requires_attach"`).
 
 For a split `decks` request the same flags apply, with deck ids in place of
@@ -2778,16 +3428,20 @@ Interrupted-shard retry stays with 2am's `reconcile`; the client never
 re-launches an `interrupted` job. To lose less work per reclaim, use smaller
 shards (`--max-units-per-job`) and `--collect-partial` plus `--resume`.
 
-*Interrupted submit.* If `--submit-only` is killed (for example during a long
-`--wait-for-capacity`), the shards not yet reached stay `pending` in
-`batch-shards.json`. Re-run the **same** `--submit-only` command: it reuses the
-map and submits only the `pending` shards (launched shards are never
-resubmitted; a shard stopped in `launching` is not re-launched. If the client
+*Interrupted submit.* If `--submit-only` is interrupted or killed (for example
+during a long `--wait-for-capacity`), no further shard starts and the shards not
+yet reached stay `pending` in `batch-shards.json`. Re-run the **same**
+`--submit-only` command: it reuses the map and submits the `pending` and
+`submitted` shards (launched shards are never resubmitted; a shard stopped in
+`launching` is not re-launched, and the re-run exits `1` naming it unless the
+fleet shows that launch, see [launching a corner split](#corner-submit-launch). If the client
 was killed while the launch command ran, its row also holds
 `launch_outcome_unknown: true` and `--resume` keeps the job ID until evidence
-confirms it. Otherwise `--attach` or `--resume` bounds its no-`status.json`
-wait to 600 s,
-[#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)).
+confirms it. Otherwise `--attach` bounds its no-`status.json` wait to 600 s
+([#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)), and
+`--resume` launches the recorded job again once nothing shows that launch
+landed
+([#11574](https://github.com/2AMLogic/klayout-tools/issues/11574)).
 
 *Sibling requests need distinct `-o` directories.* A directory holds one
 `batch-shards.json`, so each sharded request needs its own `-o` directory.
@@ -2804,12 +3458,20 @@ digest ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
 `-o` dir collects only that shard (found via the `batch-shards.json` there)
-and reports just its corners. It leaves that map in place and writes no
+and reports just its corners, even when `--resume` regrouped the grid. If
+the map names the job but its units cannot be verified against the request,
+the attach reports a shard mapping error. A poll timeout includes each
+corner's `job_id` when the map or the job's submit receipt records a launch,
+or the poll reads a remote status. The attach leaves the map in place and writes no
 completion record, so the other shards stay collectible
 ([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
-shard-map attach for the merged report. Under a `-o` dir with no map listing
-that job there is nothing to narrow the request with, so the whole grid is
-asked for and one shard's report cannot cover it: the command fails with
+shard-map attach for the merged report. With no map listing the job (a
+completed run drops it), the job's submit receipt in the `-o` dir narrows the
+request the same way; a receipt recording units the request cannot reproduce
+is a shard mapping error. With neither there is nothing to narrow the request
+with, so the whole grid is asked for. Rows for a failed or timed-out job then
+carry no `job_id`. A passing shard's report cannot cover the grid: the command
+fails with
 `error.code: "batch_report_invalid"` naming the supported form -- the `-o`
 dir of the submitting run, or `--attach <that dir>/batch-shards.json` for
 every shard together
@@ -2890,11 +3552,62 @@ job ID. To finish the submission, **re-run the same `--submit-only` command**
 with the same request, split override and output directory. The client reads
 the recorded slices and reuses their job IDs. It uploads a `pending` shard
 only if its job is absent, and launches an uploaded shard in place. It skips
-`launched` and `collected` shards. A shard left in `launching` has an unknown
-outcome and the retry reports it for inspection with `--job-status <job_id>`.
+`launched` and `collected` shards. Repeating the submit therefore retries only
+`pending` and `submitted` rows. A shard left in `launching` has an unknown
+outcome: the retry launches nothing for it, whatever `--job-status` reads, and
+reports it ([recovering unconfirmed shards](#split-submit-unconfirmed)).
 Once every shard is launched or collected, the retry returns the sharded
 receipt. While waiting for capacity, use `--attach <map> --collect-partial`
 to collect finished jobs. A later plain attach collects the whole list.
+
+<a id="split-submit-unconfirmed"></a>
+**Recovering unconfirmed shards**
+([#12192](https://github.com/2AMLogic/klayout-tools/issues/12192)). When an
+interrupted submit, or its repeat, leaves shards `launching`, the error
+message names the retained map and every unconfirmed job ID, and prints these
+steps:
+
+1. Keep the map. Check each job with `klt sim <request> --job-status <job-id>`,
+   and collect the available work with
+   `klt sim <request> --attach <map> --backend batch --collect-partial`,
+   using the original split settings and `-o` directory.
+2. For each unfinished job you want to abandon, run
+   `klt sim <request> --cancel <job-id>`. If the job finishes first,
+   `--cancel` reports `already finished` and the job keeps its result.
+3. After each cancel attempt, even a refusal, recheck `--job-status` and
+   `klt sim <request> --list-jobs` on the same fleet. Keep the map and job
+   records and repeat both checks until each affected job has **no live
+   instance** and reads `cancelled`, `done`, `failed` or `timeout`.
+   An older provisioner can refuse a still-pending job with
+   `batch_cancel_nothing_to_cancel`, and a
+   [cancelled job can come back `running`](#cancel-can-come-back).
+
+   `--job-status`, `--cancel` and `--list-jobs` read the request file without
+   the submit's flags. A submit can succeed on a request whose `batch` field is
+   invalid because a flag overrode it, for instance
+   `batch.max_concurrent_jobs: 0` with `--max-concurrent-jobs 3`, or
+   `batch.capacity_wait_s: -1` with `--wait-for-capacity 60`. These commands
+   then refuse that field. Run them with a copy of the request, saved beside
+   the original, that has the flag's value in that field and the same fleet
+   settings, for instance
+   `klt sim <request-copy> --job-status <job-id>`. Keep the original request
+   and flags for `--attach` and `--resume`.
+4. Repeat the submit command with `--resume` in place of `--submit-only`, using
+   the same request file, split settings and `-o` directory. This run **blocks**
+   and **can start paid jobs**:
+   - It submits the cancelled jobs' decks as new jobs.
+   - A finished job that no run has collected yet is collected under its
+     existing ID, whatever its decks' results.
+   - For a job **already collected**, by the partial attach in step 1 for
+     instance, it reuses the [verified passing decks](#resume-deck) and submits
+     the errored, timed-out or incomplete ones **again as new jobs**. To see
+     these before you pay for them, read that attach's report. With `-o`, it is
+     `report.json` in that directory. Without `-o` the attach writes no
+     `report.json`: add `--format json` to it and read the report on stdout. In
+     the shards listed there as `collected` or `failed`, each deck that is not
+     `pass`, or that lists `missing_outputs`, runs again.
+   - It also launches shards never launched and waits on other recorded jobs
+     that may still run.
 
 The cap preflight uses the full recorded shard count on retry. After it
 passes, the profile's capacity determines which eligible jobs launch.
@@ -2969,11 +3682,42 @@ backend" for the resolution order and the no-bucket error):
 | `terminal` | `true` for `done`/`failed`/`timeout`/`cancelled` |
 | `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted |
 | `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is older than its staleness threshold: `stale: true` and the age of `updated_at` in seconds — the age itself, never the amount past the threshold. The threshold is 900 s (`STALE_AFTER_S`, three heartbeat periods), except for a `running` / `executing` record. The harness writes that record right before it starts the job command, and nothing rewrites it until the command ends, so a unit that legitimately outlives 900 s is the normal reading of a healthy job; for that record — and only once the 900 s rule would already flag it — `klt` reads the job's `job.json` once (bounded, best-effort) and uses the later of 900 s and the submitted `timeout_seconds` plus the harness's 30 s kill grace ([#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The budget counts from the record's own `updated_at`, so time spent in the queue, an earlier attempt or a long input fetch spends none of it. A missing, unreadable or malformed `job.json`, or one whose `timeout_seconds` is not a positive integer, keeps the 900 s rule and never fails the status read. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
-| `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job (no `status.json`) whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and the same "never started" message `--attach` prints. Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332)) |
-| `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read the submit token of batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
+| `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job whose `status.json` is confirmed missing (S3 answers that there is no such object) and whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and a "never started" message that names the `klt sim` commands to list the fleet and withdraw the job, with no local path or setting in it. `klt` confirms the object is missing with a second read: a status record that read returns is reported like any other (its `state`, `terminal` and the rest), and a read that failed (throttled, denied) or returned something other than a status record leaves `pending` without these three fields. The text format prints all three, then the ready-to-run `list_command` and `cancel_command` lines. The verdict is a missing runner report plus age, not proof that nothing booted or that the job is abandoned (see "A `never_started` job" below). Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332), [#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)) |
+| `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read metadata for batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
+| `request_sha256`, `unit_count`, `shard_index`, `shard_count` | The job's request identity as stored with its `job.json` ([#11675](https://github.com/2AMLogic/klayout-tools/issues/11675)), the same fields `--list-jobs` reports per job: the digest of the request file, the units the job runs, and which shard of the shard map it is (`0` of `1` for a whole-request job). Read from the same `job.json` head as `submit_token`; additive and absent for a job staged before klt recorded one, by another verb, or when that read failed (the same stderr warning). See "List jobs on the fleet". |
 | `progress` | Optional object the runner publishes into `status.json` while a job runs, e.g. `{"sim_time_s": 1.5e-6, "stop_time_s": 1e-5}` (simulated time reached, and the target stop time when known). Passed through verbatim and additive: omitted when the runner publishes none, so callers must treat it as optional ([#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)) |
 | `instance` | `instance_type`, `region`, `lifecycle`, `spot`, ... when published. The instance's cloud identity (`instance_id`, `availability_zone`, `ami_id`) is never forwarded, and there is no `instance` block at all when `status.json` carries none of these fields ([#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)) |
 | `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
+
+**A `never_started` job may be booting, or may still be launched.** `klt` knows
+only that no runner has published `status.json` and how old `job.json` is. An
+instance can be up before it publishes its first status, and a client can sit in
+a capacity wait (`--wait-for-capacity`) for longer than 1800 s. Before
+withdrawing or resubmitting the job, list the fleet (`--list-jobs`) and look
+for its `job_id` in two places:
+
+- `jobs`: an entry with this `job_id` lists the instances running for it.
+- `fleet.reservations`: a row with this `job_id` and `waiting: true` is a launch
+  still waiting for admission. A missing row is not proof that no client is
+  waiting, since a waiting launch's hold lapses between retries (and an older
+  provisioner sends no rows), so repeat the listing.
+
+The text format prints both commands ready to run, as `list_command` and
+`cancel_command` (see `--cancel` below). They are written for the fleet the
+status read used: they set `KLT_BATCH_PROVISION_SCRIPT`, `KLT_BATCH_PROFILE`
+and, when one is configured, `KLT_BATCH_REGION`, and repeat the request file if
+`klt sim --job-status` was given one. Run them from the same directory and
+shell: any other `KLT_BATCH_*` override is not repeated. `klt place-and-route
+--job-status` prints them without a request file. The JSON `diagnostic` omits
+those paths and settings, so a JSON reader passes the same request file and
+`KLT_BATCH_*` settings to both commands itself.
+
+`--cancel` acts only on the job store named in `batch-fleet.env` beside the
+provision script. When the status was read from another bucket or prefix (a
+`batch.bucket`, `batch.jobs_prefix` or `KLT_BATCH_JOB_BUCKET` override), no
+`cancel_command` is printed and `diagnostic` says so: withdraw the job with the
+provisioner of that store
+([#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)).
 
 **An absent `stale` is not proof that the job is alive.** `stale` describes
 the *record*, and `status.json` is written at state transitions only: during
@@ -3049,6 +3793,7 @@ envelope carries the job ID, instance IDs and the client-resolved `region`,
 which can be `null` when the provisioner selects the region. The profile is
 the one the same request, `KLT_BATCH_PROFILE` or the fleet config selects.
 
+<a id="cancel-can-come-back"></a>
 **A cancelled job can come back `running`.** `cancelled` is a fleet-side
 marker, not a lock ([#9375](https://github.com/2AMLogic/klayout-tools/issues/9375)):
 `klt` keeps no record of a cancel, `state: "cancelled"` lives only in the
@@ -3079,15 +3824,33 @@ is working or wedged, and only the age of `updated_at` tells them apart. A
 job still inside its own `timeout_seconds` budget is deliberately not
 flagged, though, so keep polling past it (see `stale` above).
 
-A job with nothing live to terminate (already finished, already cancelled,
-or unknown to the fleet tag) fails with `error.code:
-"batch_cancel_nothing_to_cancel"`; any other script failure surfaces its
-bucket-redacted stderr. A job that was **accepted into the queue but never
+A cancel the fleet refuses with "nothing to cancel" fails with `error.code:
+"batch_cancel_nothing_to_cancel"`: an unknown job id, or an unfinished job whose
+instances have all terminated. A **finished** job (`done`, `failed` or `timeout`) is
+refused in other words, `job <id> already finished ('<state>') — its outcome
+stands, nothing cancelled`, which klt does not classify: the command exits `1`,
+the envelope carries **no `error.code`** and the message is the script's
+bucket-redacted stderr. An already **cancelled** job is not refused: the command
+exits `0` with the envelope above. Any other script failure also surfaces its
+bucket-redacted stderr.
+
+**Cancelling a finished job can still release capacity.** Before refusing, the
+provisioner releases the job's durable `request-` reservations that are proven
+settled ("When a hold is released", below), and its refusal then ends `; N
+stranded durable request(s) holding V vCPU released (2am#10251)`
+([2AMLogic/2am#10251](https://github.com/2AMLogic/2am/issues/10251)). With
+nothing to release it says `nothing written`. The command exits `1` either way,
+so read the message to tell them apart. A finished job's instance that is still
+live is left alone and named in the message.
+
+A job that was **accepted into the queue but never
 provisioned** (`--job-status` reads `state: "pending"` — for example after a
 `--wait-for-capacity` budget ran out) is cancelled like any other on a fleet
 provisioner since 2am#8954: with no instance to terminate only `status.json`
 is marked `cancelled`, and no later launch of the job can create an instance.
-An older provisioner refuses it with the code above instead
+For a shard of a corner run, the next `--resume`
+[submits its units again](#resume-cancelled-shard).
+An older provisioner refuses it with `batch_cancel_nothing_to_cancel` instead
 ([#8359](https://github.com/2AMLogic/klayout-tools/issues/8359)): its cancel
 verb short-circuits before the `status.json` write that would keep
 `reconcile` from later launching it, so the client cannot withdraw a queued
@@ -3133,19 +3896,106 @@ the waiting launches' share of `vcpus_reserved` and `reservation_count`
 ([2AMLogic/2am#10172](https://github.com/2AMLogic/2am/issues/10172)). The
 difference is every other reservation, and the text output prints it as such.
 A fleet with launches waiting for admission is busy: they take the room as it
-frees. When much vCPU is reserved and little of it waits, each hold is either an
-admitted launch about to join the inventory or one that needs an operator, and
-the figures do not say which: the provisioner reports no per-hold rows.
+frees. The figures alone do not say whose the other holds are; the per-hold rows
+do (`fleet.reservations`,
+[2AMLogic/2am#10251](https://github.com/2AMLogic/2am/issues/10251),
+[#11897](https://github.com/2AMLogic/klayout-tools/issues/11897)).
 
-A finished job's `request-` hold is not released by waiting, `--cancel` or
-`--attach`: the provisioner's `cancel`, which `--cancel` calls, refuses a job
-whose status is already `done`, `failed` or `timeout`, and a later launch does
-not retire such a hold either. Releasing one is an operator reconcile (2am
-`infra/aws/batch-fleet.md`, "Holding the bound across hosts").
+**Per-hold rows.** Each row of `fleet.reservations` is one of the holds counted,
+in the provisioner's order. klt forwards these fields as sent, and no others:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The reservation id. |
+| `kind` | `dated` (a launch's preflight hold), `request` (a durable hold kept through dispatch) or `unseen` (an accepted instance that is not in the inventory). |
+| `vcpu` | The vCPU it holds. |
+| `written_at` | When the ledger wrote it, or null. |
+| `job_id` | The job it was taken for. |
+| `waiting` | `true` for a `dated` hold whose launch has not been admitted yet. |
+| `job_state` | On a `request` row, the job's `status.json` state, or `unknown`; null on the other kinds. The provisioner looks under the jobs prefix of its own configuration, so a job under another prefix reads `unknown`. |
+| `gate` | On a `request` row older than the provisioner's reclaim bound (`BATCH_ADMISSION_RECLAIM_AFTER_S`, 1800 s by default): `enrolled`, `armed`, `legacy` or `unknown`. Null otherwise. Absent when the provisioner does not send it. |
+
+`job_state` is diagnostic evidence, not a verdict on the hold. `done`, `failed`
+and `timeout` mean that the job's status says it finished; the request may still
+be in flight, or belong to a later launch of the same job. `unknown` is not
+finished.
+
+**When a hold is released.** `status --json`, and so `--list-jobs`, releases
+nothing. A launch normally releases its own holds. A `dated` hold also lapses by
+itself (600 s by default), and an `unseen` one is retired on evidence that its
+instance terminated. A `request` hold its launch left behind goes as follows
+(2am `infra/aws/batch-fleet.md`, "Holding the bound across hosts"):
+
+- A later `launch --apply`, of any job, releases a finished job's request once it
+  is proven settled: a `done` / `failed` / `timeout` status at least 600 s old,
+  one settled marker, and every instance that marker names confirmed terminated.
+- A later `launch --apply` also releases an `enrolled` hold past the reclaim
+  bound, whatever its job state: its launcher never reached dispatch.
+- `reconcile --apply` releases an `armed` hold that it can prove dead
+  ([2AMLogic/2am#10366](https://github.com/2AMLogic/2am/issues/10366)).
+- `klt sim --cancel` on a finished job releases that job's requests that are
+  proven settled, and then fails (see `--cancel` above).
+- A hold without that evidence still takes an operator.
 
 The command calls the provisioner's `status --json` once, using the same fleet
-configuration as `--job-status`. An optional request supplies batch configuration.
-A staged job without an instance is invisible until the fleet allocates one.
+configuration as `--job-status`. An optional request supplies batch configuration
+and, beyond that, names the submission to look for (next section). A staged job
+without an instance is invisible until the fleet allocates one.
+
+**Finding a submission's live jobs**
+([#11675](https://github.com/2AMLogic/klayout-tools/issues/11675)). A client
+that was stopped or moved can no longer read its scratch directory, so its
+`batch-shards.json` and submit receipt are gone and the fleet is the only place
+its campaign still exists. Every `klt sim` batch job therefore carries its
+identity as object metadata on `job.json`, written by the upload that stages it
+(the `job.json` body is untouched), and `--list-jobs` reads it back for every
+listed job:
+
+| Field | Meaning |
+| --- | --- |
+| `jobs[].request_sha256` | The digest of the request file the job was submitted from (see "What the digest covers" below). Null for a job staged before klt recorded one, by another verb, or whose `job.json` is gone. |
+| `jobs[].unit_count` | The units the job runs (corners × samples, or decks), so the live jobs can be counted against the whole request. Null as above. |
+| `jobs[].shard_index`, `jobs[].shard_count` | Which shard of the shard map the job is: `0` of `1` for a job that is the whole request. Null as above. |
+| `jobs[].submit_token` | Present when the job was staged with a `--submit-token`. |
+| `jobs[].identity_error` | Present only when the `job.json` read failed for that job (the detail, with the bucket redacted); its identity fields are then null. One job's failed read does not fail the listing, and this field tells it apart from a job that has no identity. |
+| `request_sha256` (top level) | Only when a request is given: the digest of that request file. |
+| `jobs[].own_request` | Only when a request is given: `true` when the job's `request_sha256` is that digest, `false` for another request's job, `null` when the job's identity is unknown or could not be read. |
+
+Without a job tag there is nothing to read, so the untagged group has the four
+identity fields null. Output from the read that cannot be parsed is an
+`identity_error`, like any other failed read.
+
+```bash
+klt sim request.json --list-jobs --format json        # own_request marks the caller's jobs
+```
+
+**What the digest covers.** It is taken from the request file as loaded
+(measurement templates expanded), before any command-line flag or preparation
+step rewrites it, and `--list-jobs` takes it the same way. Submission flags
+therefore do not change it and need not be repeated: `--max-units-per-job`,
+`--capacity-retries`, `--wait-for-capacity`, `--timeout-s`, `--pdk-root` and the
+rest. A `--resume` that submits only some units still stores the whole request's
+digest, with the new job's own `unit_count`. `batch.capacity_wait_s`,
+`batch.max_concurrent_jobs` and an empty `batch` object are excluded. It covers
+the document only, not the netlist's contents or the flags, and the paths
+written in the request count. It is not the `request_sha256` of a submit payload
+or shard map, which hashes the request as dispatched; the two can differ. An
+edited request does not match, and the listing says so with
+`own_request: false`, never by failing. In text output each
+job line says `this request`, `another request` or `request unknown`, and a
+summary line counts the caller's live jobs.
+
+A corner submit retry can reuse jobs after a change to the split settings. Each
+job keeps the digest of the request that uploaded it. List with the original
+settings to find reused jobs and with the revised settings to find new uploads.
+
+The listing is read-only: it uploads and launches nothing, and makes one
+`job.json` head per listed job after the inventory read. It shows only jobs with
+an instance. **A job of the request missing from the result may be waiting for an
+instance, finished, or never launched** -- the listing cannot tell which; a
+resubmission doubles the cost of one that is alive. `--job-status <job-id>`
+returns the same four identity fields (absent for a job without them) and
+`submit_token` for any job, `pending` included.
 
 | Field | Meaning |
 | --- | --- |
@@ -3154,12 +4004,17 @@ A staged job without an instance is invisible until the fleet allocates one.
 | `fleet` (reservations) | `vcpus_reserved` is the vCPU held by unreleased launch reservations whose instances are not yet in this inventory. `reservation_count` is how many there are. `oldest_reservation_at` is the time of the oldest, null when there are none or the provisioner gave no time. All three are null when the provisioner omits `vcpus_reserved` or reports it as null. |
 | `fleet` (waiting) | `vcpus_waiting` and `waiting_launch_count` are the part of `vcpus_reserved` and `reservation_count` held by launches still waiting for admission. Both are null when the provisioner omits them or reports them as null, which is what a provisioner older than the split does, and whenever `vcpus_reserved` is null. |
 | `fleet` (vCPU) | `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. The headroom is `vcpu_budget - vcpus_in_use - vcpus_reserved` and can be negative. It is null when `vcpu_budget` is null (no budget is configured) or when `vcpus_reserved` is null (reservations were not reported). |
-| `jobs[]` | Each group has a `job_id`, an `instance_count`, its earliest `launched_at` and the individual `instances`. Instances without a job tag appear together under a null job ID. |
+| `fleet.reservations` | The holds one by one (above), `[]` for a successfully read empty ledger. Null, never `[]`, when the provisioner omits it or reports it as null (an older provisioner, or a ledger it could not read), and whenever `vcpus_reserved` is null. |
+| `jobs[]` | Each group has a `job_id`, an `instance_count`, its earliest `launched_at` and the individual `instances`. Instances without a job tag appear together under a null job ID. Since [#11675](https://github.com/2AMLogic/klayout-tools/issues/11675) each group also carries the identity its `job.json` was staged with, read from the fleet: `request_sha256`, `unit_count`, `shard_index` and `shard_count` (see "Finding a submission's live jobs" below), and `submit_token` when the job was named with one. |
 | `jobs[].instances[]` | Each row gives the instance `id`, `type`, `az`, `state`, `lifecycle`, `launch_time` and nullable `image_profile`. |
 
 In text output the `Launch reservations:` line is followed by the waiting
 launches' count and vCPU and by the other reservations' count and vCPU, or by a
-line saying the provisioner did not report the split.
+line saying the provisioner did not report the split. Then comes one
+`Held by job <job_id>:` line per row, with its vCPU, kind, age, job state, gate
+and id. A `request` row whose job is `done`, `failed` or `timeout` ends in
+`[job finished]`, and a note below says that this is not proof the hold is
+leaked. Without rows there are no such lines.
 
 Groups are ordered by earliest launch and then by job ID, with untagged
 groups last on ties. An empty fleet returns `jobs: []` and the budget figures.
@@ -3170,6 +4025,12 @@ error: the jobs are still listed and the exit code is 0. `vcpus_reserved` withou
 a valid `reservation_count` is an error. So is a waiting figure that is negative,
 not an integer, larger than its total (`vcpus_waiting` above `vcpus_reserved`,
 `waiting_launch_count` above `reservation_count`), or reported without the other.
+So are a `reservations` value that is neither an array nor null, a row count that
+differs from `reservation_count`, and a row that is not an object, lacks a
+required field (`id`, `kind`, `vcpu`, `written_at`, `job_id`, `waiting`,
+`job_state`) or has an invalid one. An omitted `reservations` or `gate` is not an
+error. klt checks types, not the value lists, so a `kind`, `job_state` or `gate`
+the fleet adds later is passed through.
 The command conflicts with
 `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`,
 `--cancel`, `--op-lint`, `--pdk-root`, `--batch-set` and non-batch backends.
@@ -3183,24 +4044,65 @@ that does not write it leaves the field absent (runner dependency tracked on
 [#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)).
 
 `--attach` on a job that has a `job.json` but no `status.json` after 120 s
-(the launch was refused, e.g. `batch_concurrency_cap`, or never issued) prints
-one stderr line naming the job as never started. It only reports: polling
-continues to its normal timeout.
+(for example the launch was refused with `batch_concurrency_cap`, was never
+issued, or is still waiting for capacity) prints one stderr line naming the job
+as never started, with the `--list-jobs` command for its fleet. It only reports:
+polling continues to its normal timeout.
 
-`--submit-only` also writes the [submit receipt](#submit-receipt-and-client-termination-3065)
-(`batch-receipt.json`, `state: null`) into the artifacts directory, so the job
-id survives the caller; a sharded submit, corners or a split deck list alike,
-writes the shard map instead, which holds every shard's job id. A single-job
+`--submit-only` also keeps the [submit receipt](#submit-receipt-and-client-termination-3065)
+(`batch-receipt.json`) in the artifacts directory, so the job id survives the
+caller: a single-job submit names the job there before its launch, as a
+blocking run does, and completes the receipt once launched; a sharded submit,
+corners or a split deck list alike, writes the shard map instead, which holds
+every shard's job id. A single-job
 submit writes a [submit record](#submit-record) before upload. Collecting a
 finished `--submit-only` job's report is
 `--attach`, below: the full flow is `--submit-only` → `--job-status` (repeat) →
 `--attach <job_id>`, and an `interrupted` job is reported, never re-launched.
 
+**A durable list of the jobs a process publishes
+([#11686](https://github.com/2AMLogic/klayout-tools/issues/11686)).** With
+`$KLT_BATCH_JOB_LEDGER` naming a directory, every batch job a `klt` process
+publishes -- corners, a deck list or a command list; one job or every shard of
+a split; `--submit-only` included; the jobs of klt's other batch backends
+too -- appends one line to `<directory>/batch-jobs.jsonl`: its `job_id` and
+`unit_count` as soon as `job.json` is published, then the
+`runner_klt_version`, `runner_compatibility` and `client_klt_version` a
+collection reads from that job's outputs. Unlike the receipt and the shard
+map it does not live under `-o`, so a wrapper that removes its output
+directory keeps it. A job never collected keeps `null` runner fields and a
+backend that reports no unit count a `null` count; a job the process only
+re-attaches to is not written, and a line that cannot be written is skipped.
+`klt signoff --attest` sets the
+variable for each declared command and reports the jobs as the check's
+live-only `batch_jobs` ([signoff](signoff.md)).
+
 ### Waiting, job id, and re-attaching ([#2978](https://github.com/2AMLogic/klayout-tools/issues/2978))
 
 Unsharded `--attach <job_id>` checks the supplied request against the
 `request_sha256` in `<artifacts_dir>/batch-receipt.json` when that receipt is
-for the same job id. New corner receipts also record `netlist_sha256`, the
+for the same job id. Corner receipts also record `attach_request_sha256`, the
+same digest without `batch.capacity_retries`, `batch.max_units_per_job`,
+`options.max_workers` and `options.wall_clock_budget_s`, and a request that
+matches it is accepted too. A `--batch-set` flag (`--capacity-retries`,
+`--max-units-per-job`, `--max-workers`, `--budget-s`) writes those settings
+into the request each member submits, so a member's job attaches in its own
+directory with the unchanged request file and no flags. A receipt without
+`attach_request_sha256` (written by an earlier `klt`) needs the original flags
+repeated ([#11816](https://github.com/2AMLogic/klayout-tools/issues/11816)).
+`--timeout-s` is not among them, so repeat it on the attach. A receipt or
+submit-only shard map records the submitted
+`options.timeout_s` as `submitted_timeout_s`, and a `resume_fingerprint_mismatch`
+against a request with another value says which `--timeout-s` to pass. An
+integer value, or a float at or below zero, can only be restored in the request
+file, since the flag is read as a float and must be positive. A record without
+the field keeps the plain refusal
+([#11882](https://github.com/2AMLogic/klayout-tools/issues/11882)).
+If a shard recorded as `submitted` never started, a plain `--attach` or
+`--resume` can launch it under its recorded job id, even if the submitter
+heartbeat cannot be read. The refusal warns about this and points to
+`--attach --collect-partial` to collect finished shards without launching any.
+New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before
 collection. The receipt's include closure is checked the same way, and a deck
@@ -3243,6 +4145,18 @@ the first place, every provisioner launch, sharded or not, runs with
 `AWS_METADATA_SERVICE_TIMEOUT=10` and `AWS_METADATA_SERVICE_NUM_ATTEMPTS=10`
 in its own environment unless the caller set them (see "Fleet sharding").
 
+An **empty role cache file** is named, and is never retried
+([#12289](https://github.com/2AMLogic/klayout-tools/issues/12289)). The AWS CLI
+keeps assumed-role credentials in `~/.aws/cli/cache/<key>.json`. If that file
+is empty (a full disk can truncate it), every command on the profile fails with
+only the key, and the CLI does not replace the file by itself. When a failed
+command prints a key whose file is empty, the error names
+`~/.aws/cli/cache/<key>.json`. Check free disk space, move that file aside (for
+example `mv ~/.aws/cli/cache/<key>.json ~/.aws/cli/cache/<key>.json.empty`) and
+run the command again with the same profile. `klt` leaves the file as it is.
+The code is `batch_launch_credentials` (`batch_collect_credentials` for a
+finished job's download); `--list-jobs` keeps `batch_fleet_status_unreadable`.
+
 If the fleet reports `done` and the download still fails, the error names the
 completed job. A credential failure at this stage has code
 `batch_collect_credentials`. Run `klt sim <request> --backend batch --attach
@@ -3283,8 +4197,10 @@ reserved for a plain "not found" answer: a lookup that fails any other way
 `error.code: "batch_job_lookup_failed"`, or `batch_launch_credentials` when the
 credentials are missing or expired. The message names the job and the cause
 ([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)).
-`--attach` applies to a single-job `batch` run only: it is refused
-for other backends, for sharded (`hosts > 1`) runs, and with `--batch-set` or
+`--attach <job_id>` applies to a single job on `batch` only: it is refused
+for other backends, for sharded (`hosts > 1`) requests unless a shard map, a
+submit receipt or the job's own metadata says which units it ran (see "Finding
+completed jobs by their inputs" below), and with `--batch-set` or
 `--submit-only`.
 For a deck-list request, `--attach` returns the same deck report a blocking
 run would (unit trees installed under the outdir, `environment.remote` filled
@@ -3301,8 +4217,168 @@ through its shard map (`--attach <batch-shards.json>`). A job whose submitted
 request cannot be read, or is not a deck-list request, is not attached
 either: it fails with `batch backend failed: …`, likewise before the outdir
 is touched. `--resume` is refused with `--submit-only` and `--attach`.
-`--wait-for-capacity` is refused with `--attach` but combines with
-`--submit-only`.
+`--wait-for-capacity` combines with `--submit-only`. With `--attach` it is
+ignored, since a collection submits nothing
+([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)): the report
+carries an `info` `capacity_wait_ignored` entry in `diagnostics[]` and stderr a
+`klt sim: note:` line, so a harness can pass the flag on every call. A bad
+value and a non-batch backend are still refused.
+
+### Finding completed jobs by their inputs (`--find-completed`, [#12097](https://github.com/2AMLogic/klayout-tools/issues/12097))
+
+A client that lost its job ids (a removed worktree, another host) can ask the
+fleet whether a request was already run, before paying for it again:
+
+```bash
+klt sim request.json --backend batch --find-completed --format json
+# then collect a match, from any -o directory
+klt sim request.json --backend batch --attach klt-sim-0123456789ab -o out/
+```
+
+It takes a request and no job id, and it finds finished jobs, which
+`--list-jobs` cannot (that lists jobs with a live instance). It is read only:
+nothing is launched, nothing is written to the store and no job's inputs are
+downloaded. A job staged with a content identity is named
+`klt-sim-<first 16 hex of the identity><12 hex>`, so the lookup lists only
+that prefix, not the whole store, and reads only the jobs under it
+(`job.json`'s metadata, `status.json`, the runner identity file and whether
+`outputs/report.json` exists).
+
+**What a match means.** Every `klt sim` batch submit stores a *content
+identity* with its job. A match is a job whose identity equals the one computed
+from your request now. It covers the netlist, the files of its include closure,
+data files, the model libraries this host resolves, staged model inputs, the
+expanded corners and samples, and the request fields that change a result or
+what the job returns (`options.timeout_s`, `options.wall_clock_budget_s` and
+`options.keep_artifacts` among them). Where and how a job is dispatched is left
+out: the `backend`, `batch` and `remote` blocks, and `options.fail_fast_probe`,
+`max_workers`, `mem_per_worker_mb`, `progress_interval_s` and `resume`. So
+another `batch.capacity_wait_s` or split size still matches. So does another
+`netlist` path over the same contents, as from a second checkout; other paths
+written in the request count as written. Flags that rewrite
+the request (`--timeout-s`, `--require-pdk-match`) or choose the client's PDK
+(`--pdk-root`) must be given as they were to the submit.
+
+Staged model files count by staged name as well as content, so two of them
+that trade contents no longer match. A submit reads them again to upload them:
+if one changed in between, the job is staged without an identity, stderr says
+so, and no lookup matches it.
+
+**What a match does not establish** (`not_established[]`): the PDK revision and
+model files on the worker that are not staged with the job, and the worker's
+simulator build and runner `klt` release. Check `runner_klt_version` here and
+`environment.worker_environment` on the collected report if those matter.
+
+**When nothing can be matched.**
+
+- A request whose include closure holds a file only the worker reads (a
+  `$PDK_ROOT` `.include` or `.lib` in the netlist body, for example), or cannot
+  be resolved on this host, has no identity: this host cannot tell whether that
+  file changed. The report has `searched: false` and
+  `content_identity.unavailable_reason` says why.
+- A job submitted by a `klt` release without this feature carries no identity
+  and is never reported, however its `request_sha256` reads. `scope` says so on
+  every report.
+- `decks` and `commands` requests are refused
+  (`error.code: "find_completed_unsupported_request"`).
+
+No match is a successful read: exit `0` with `matches: []`. A store that cannot
+be listed or read is an error (exit `1`, the batch error code, or
+`find_completed_store_unreadable`), never "no match".
+
+| Field | Description |
+| ----- | ----------- |
+| `schema_version`, `lookup` | `1`, `"find_completed"` |
+| `content_identity` | `{sha256, unavailable_reason}`; one of the two is null |
+| `searched` | `false` when there is no identity, so the store was not read |
+| `unit_count`, `complete`, `missing_units[]` | The request's units; `complete` is `true` only when the matches that hold results cover every one of them |
+| `matches[]` | Newest first: `job_id`, `state`, `exit_code`, `results_available`, `runner_klt_version` (null when the job reports none), `staged_at`, `shard_index`, `shard_count`, `unit_start`, `unit_count` |
+| `splits[]` | For each shard count above one among the matches: `shard_count`, `shards_found[]` (with results) and `shards_missing[]` |
+| `not_matched[]` | Jobs the listing found but did not accept: `{job_id, reason}` |
+| `not_established[]`, `scope` | What a match leaves open, and which jobs are searched |
+| `diagnostics[]` | Only for `--wait-for-capacity`: the `capacity_wait_ignored` note |
+
+`results_available` is `true` for a `done` job, or a `failed` one that ended on
+a `klt sim` verdict exit (`0`, `3`, `4`), whose report is in the store. A
+`pending` or `running` match is a job to wait for rather than to launch again;
+`--attach` waits for it. A `failed` match without results is listed so that it
+is not mistaken for absent.
+
+**Split requests.** Each shard is its own match. Attach them one by one: a job
+staged with its identity also records which units it ran, so `--attach
+<job_id>` from a directory with no shard map or receipt reports just those
+units, with an `attach_partial_request` warning in `diagnostics[]`. It is
+accepted for a request that sets `remote.hosts` from that directory and from
+the submitting run's, whose shard map or receipt names the units. Check
+`complete` before treating a set of shard reports as the whole request.
+
+The command conflicts (exit `2`) with `--dry-run`, `--submit-only`,
+`--attach`, `--attach-deck`, `--collect-partial`,
+`--adopt-legacy-fingerprint`, `--job-status`, `--cancel`, `--list-jobs`,
+`--op-lint`, `--resume`, `--retry-errored`, `--plot`, `--report-out`,
+`--command-approvals`,
+`--batch-set`, `--check`, `--regrade`, `--check-models` and non-batch backends.
+`--wait-for-capacity` is ignored with a note, since nothing is submitted.
+
+### Reusing matching jobs in a blocking sweep
+
+```bash
+klt sim request.json --backend batch --reuse-matching -o out --format json
+```
+
+Use `--reuse-matching` when the client-comparable identity described above is
+sufficient for your run. It leaves the worker PDK revision, unstaged model
+files, simulator build and runner release unverified. Collection still enforces
+explicit compatibility requirements, including `--require-pdk-match` and
+engine version pins. Supply the same identity-affecting overrides as the submitter.
+
+The client first looks for jobs covering the entire expanded grid. It prefers
+finished jobs with reports, then running or interrupted jobs. A pending job
+qualifies if the fleet inventory lists an instance for that job ID. One the
+inventory does not list is read once more, since it may have finished meanwhile,
+before its units are submitted again. A status document without a recognised
+`state` stops the run. In each
+group it prefers wider slices, then more recently staged jobs. A descriptor
+left after a capacity refusal supplies no units on its own. A terminal job
+without results and a legacy job without a content identity are ineligible.
+
+On full coverage, the command collects each selected job once with no uploads
+or launches. It works from a fresh output directory and across different shard
+sizes. The usual sweep report and exit code cover each unit once in request
+order. Each `corners[].job_id` names its source. A worker failure or a wait
+that expires under `batch.poll_timeout_s` remains visible for that job and its
+units; status reads and their retries count against that wait. Store or
+collection errors stop the run, including a report row that cannot be graded
+(`batch_report_invalid`, with `job_id` and `units[]`). Selecting a job never
+schedules a replacement.
+
+In `environment.remote`, `image_profile`, `capacity`, `max_launch_attempts` and
+`requested_max_workers` describe the source job, not this command.
+`image_profile` or `requested_max_workers` is `null` when the job's descriptor
+or stored request cannot be read. The repeated-`tran` T-line check applies only
+when the command goes on to submit.
+
+A collection replaces the completion record in the output directory, so a later
+`--resume` there reports the collected result. If the directory holds another
+request's shard map or submit receipt, those are left as they are and no record
+is written. `--resume` of the reused request then has nothing to replay there:
+it is refused or runs the request again. Use a separate output directory to
+avoid that.
+
+`environment.batch_reuse` records `input_sha256` and `reused`. A reused report
+includes `not_established[]` with the worker facts outside the identity.
+When the command submits fresh work, `reason` is one of the following.
+
+| Reason | Meaning |
+| --- | --- |
+| `no_matches` | The store has no job with matching identity and units. |
+| `incomplete_coverage` | Eligible jobs leave gaps listed in `missing_units[]`. The client submits the full grid. |
+| `identity_unavailable` | The client cannot establish an identity. It skips lookup and reports the cause in `detail`. |
+
+The flag applies to fresh blocking corner/sweep requests. Other modes,
+including deck and command lists, batch sets, resume, explicit attach and
+submit-only, give a usage error. Without the flag a blocking submit skips the
+lookup. Concurrent clients can both observe a miss and submit.
 
 ### Capacity refusal and `batch_no_capacity`
 
@@ -3318,7 +4394,8 @@ Under `--format json`, callers can read the same evidence from the error envelop
 | `instance_cap` | The launch would exceed `BATCH_MAX_CONCURRENT_INSTANCES`. | `batch_concurrency_cap` |
 | `unidentified` | The provisioner returned temporary refusal exit `75` without a recognized limit. | `batch_no_capacity` |
 
-For example, a Spot refusal can produce this envelope (provisioner text abbreviated).
+For example, a Spot refusal on a single-job `--submit-only` launch can produce
+this envelope (provisioner text abbreviated).
 
 ```json
 {
@@ -3327,6 +4404,9 @@ For example, a Spot refusal can produce this envelope (provisioner text abbrevia
     "command": "sim",
     "message": "batch backend failed: batch-fleet-provision.sh launch failed (exit 1): error: no capacity in any of the 30 pools after 3 attempt(s) … (image profile sim: no instance from the Spot pools; pool errors: InsufficientInstanceCapacity=2)",
     "code": "batch_no_capacity",
+    "job_id": "klt-sim-a1b2c3",
+    "jobs_prefix": "nightly/jobs",
+    "region": "us-west-2",
     "image_profile": "sim",
     "limit": "spot_pools",
     "pool_error_counts": {"InsufficientInstanceCapacity": 2}
@@ -3362,6 +4442,45 @@ unchanged. [Provisioner source](https://github.com/2AMLogic/2am/blob/b9cab8d26/i
 Both capacity error codes support the same retry options. The client also
 recognizes the older exit-`1` Spot, shared vCPU budget and instance cap
 messages. Unrecognized exit-`1` failures stop immediately.
+
+**The job a refused launch leaves behind**
+([#11334](https://github.com/2AMLogic/klayout-tools/issues/11334)). The
+descriptor was uploaded before the first launch attempt, and a capacity
+refusal does not withdraw it: the job stays on the fleet, where it may still
+hold a launch reservation. `klt` does not cancel it on the way out -- the
+manual cancel verb also terminates an instance that had started, and the
+queued-only withdrawal is not on every provisioner. Instead, when a launch
+that runs alone (`--submit-only`, the blocking one-job path, a deck list, a
+command list) gives up on a capacity code, stderr names the job before the
+error envelope:
+
+```text
+klt sim: batch job klt-sim-…: launch refused [batch_no_capacity] -- capacity wait budget of 600s exhausted; batch job klt-sim-… left submitted, not launched and not withdrawn by this client -- as far as it observed the job remains queued (pending) and may still hold a launch reservation; check it with klt sim '<request>' --job-status klt-sim-…; cancel it with klt sim '<request>' --cancel klt-sim-… (replace <request> with the original request file path)
+```
+
+The disposition is qualified on purpose: this client's evidence is a submit
+that succeeded and a launch that was refused, not a read of the fleet after
+the refusal. Replace `<request>` with the original request file path so the
+commands resolve the same fleet. Read the job with `--job-status` and cancel
+it with `--cancel` if it is still `pending`.
+
+For a single-job corner or deck-list `--submit-only`, the final JSON error
+and its eligible `--report-out` copy also identify the uploaded job, even with
+`--wait-for-capacity 0`. Read `error.job_id` for the ID, `error.jobs_prefix`
+for the resolved jobs prefix, and `error.region` for the configured region
+(`null` if unresolved). The error replaces the configured bucket name with
+`<bucket>` wherever it appears in the prefix. A refusal before the
+descriptor upload omits these fields.
+
+If the request is gone, use `klt sim --job-status JOB_ID` or
+`klt sim --cancel JOB_ID` with the ID from the error. The `KLT_BATCH_*`
+environment and the fleet configuration must resolve the same destination.
+For cancellation, the bucket and prefix must match `BATCH_JOB_BUCKET` and
+`BATCH_JOBS_PREFIX` in `batch-fleet.env` beside the provision script.
+
+A sharded run names each refused shard (`shard left submitted, not launched`), and a
+`--batch-set` member's line is printed by the set when the member ends
+("Capacity refusals" under `--batch-set`).
 
 **An unconfirmed launch reservation** has its own code,
 `batch_reservation_unconfirmed`
@@ -3413,29 +4532,58 @@ made. Things worth knowing:
   before any record is opened), and 2am's own Spot-interruption `reconcile`
   already re-launches under an existing job id. The uploaded `job.json` and
   `inputs/` are reused, never re-uploaded.
-- **Launches run one at a time after a shared vCPU budget refusal**
-  ([#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)). Every
+- <a id="launch-limit"></a>**One process bounds its launcher commands**
+  ([#11975](https://github.com/2AMLogic/klayout-tools/issues/11975)). A launcher
+  command (`batch-fleet-provision.sh launch`, both `--apply` and the
+  report-only form that `batch.max_launch_attempts` runs first) is a local
+  shell process tree making many cloud CLI calls. One `klt` process runs only a
+  few at once, whatever `--max-concurrent-jobs`, `--max-in-flight` or `--hosts`
+  say, and `--batch-set` members share the limit. The default is half of the
+  process's subprocess slots, which number the host's CPU count held between 2
+  and 8: **1** on a host with up to 3 CPUs, **2** on 4 or 5, **3** on 6 or 7,
+  and **4** from 8 CPUs up. `$KLT_BATCH_MAX_LAUNCHES` (a positive integer;
+  blank counts as unset) overrides it. A value above one less than the
+  subprocess slots is lowered to that, so a status poll always has a slot. A
+  value that is not a positive integer is a configuration error, reported before
+  any S3 write by `klt sim` and by the other verbs' batch backends, which share
+  the limit. A corner `--submit-only` uploads and launches that many shards at
+  once ([above](#corner-submit-launch)). Only launcher commands count: a launched job that is running, a
+  launch sleeping out a backoff and a status poll do not. Further launches queue and run in arrival order. **The
+  trade-off:** a launch command can take minutes, so with capacity free a large
+  `--hosts` or `--batch-set` run now launches its jobs more slowly (up to 8
+  commands ran at once before). Raise the variable on a host with CPU to spare.
+  Time queued counts against `capacity_wait_s`, but the queue never ends a
+  launch: a job whose budget ran out while queued still gets its attempt. Under
+  `--batch-set`, a job queued before its first attempt is not counted as stuck
+  `pending`: that budget starts when it leaves the queue.
+- **Launches run one at a time after a capacity refusal**
+  ([#11274](https://github.com/2AMLogic/klayout-tools/issues/11274),
+  [#11975](https://github.com/2AMLogic/klayout-tools/issues/11975)). Every
   paid `launch` takes a reservation of the fleet's largest configured instance
   type before the provisioner reads the inventory, and every other launch
   counts that hold while it decides. So the members of a `--batch-set`, or
   the shards of one request, each waiting out a refusal on its own thread,
-  can refuse one another while vCPU sits unused. Once any launch in one `klt`
-  process is refused with `limit: shared_vcpu_budget`, the later
-  `launch --apply` calls of that process run **one at a time** until one
+  can refuse one another while vCPU sits unused, and load the submitting host.
+  Once any launcher command in one `klt` process is refused for capacity, the
+  later ones of that process run **one at a time** until a `launch --apply`
   succeeds: that opens the gate again, and launches run concurrently as
-  before. Any other refusal (`spot_pools`, `instance_cap`,
-  `profile_vcpu_slice`, `unidentified`) and any other failure leaves the gate
-  as it was. The gate is held around the launch command only, never around a
-  backoff sleep or a status poll, so a queued launch holds no reservation.
-  While it waits the job is still a pending launch: no `launching` phase is
-  reported for it, and every second it is admitted again, so a member the set
-  closed (`not_launched`) or a client that was interrupted leaves the queue
-  without launching. A launch command that fails, times out or is interrupted
-  releases the gate. Every job still gets its launch attempts, with the same
-  refusal codes and `capacity_wait` fields. The gate is **per process**: it
-  orders one client's own launches and does not order launches across `klt`
-  processes or hosts, which is the fleet's own admission. While the gate is
-  closed, a hung launch command delays the others for up to its own timeout.
+  before, up to the limit above. Every limit closes it: `shared_vcpu_budget`,
+  `spot_pools`, `instance_cap`, `unidentified` and `profile_vcpu_slice`. The
+  last concerns one image profile, so another profile's launches then only run
+  in turn, and the first that succeeds reopens the gate. Any other failure, an
+  unconfirmed reservation included, leaves the gate as it was. The gate is held
+  around the launcher command only, never around a backoff sleep or a status
+  poll, so a queued launch holds no reservation. While it waits the job is
+  still a pending launch: no `launching` phase is reported for it, and every
+  second it is admitted again, so a member the set closed (`not_launched`) or a
+  client that was interrupted leaves the queue without launching. A launch
+  command that fails, times out or is interrupted releases the gate. Refusal
+  codes and `capacity_wait` fields are unchanged, and every job still gets a
+  launch attempt; a retry that has to queue can come after its backoff's end.
+  The gate is **per process**: it orders one client's own launches and does not
+  order launches across `klt` processes or hosts, which is the fleet's own
+  admission. A hung launch command delays the launches queued behind it for up
+  to its own timeout.
 - **A shared vCPU budget refusal also watches the fleet's headroom**
   ([#11399](https://github.com/2AMLogic/klayout-tools/issues/11399)). The
   backoff above is a schedule for asking again, not a condition for being
@@ -3500,8 +4648,9 @@ made. Things worth knowing:
   roughly 80. Leave it unset unless launches are being overtaken, and raise
   it once they are not. The setting is a request field only (no flag, no
   environment variable). Unlike `capacity_wait_s`, it is part of
-  `request_sha256`, as every `batch` setting without a flag is: keep it
-  unchanged between a submit and its `--attach` or `--resume`. A client that
+  `request_sha256`, as every `batch` setting without a flag is except
+  `launch_timeout_s`: keep it unchanged between a submit and its `--attach` or
+  `--resume`. A client that
   predates the field hashed it the same way, so work submitted with it in the
   request file is still recovered after an upgrade.
 - **The budget is per `launch` call for a single job, and per shard or per
@@ -3599,14 +4748,32 @@ made. Things worth knowing:
   over** the request field (`--wait-for-capacity 0` forces a single attempt even
   if the request asks for a wait). It applies to the blocking path and to
   `--submit-only`; an invalid value is refused before any S3 write, like the
-  request field. It requires the `batch` backend and is refused with `--attach`,
-  `--job-status`; with `--batch-set` it is applied to every member request and
+  request field. It requires the `batch` backend (with the one-unit exception
+  below). With `--attach` (and `--find-completed`) it is ignored with a
+  `capacity_wait_ignored` note, since nothing is submitted
+  ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)). It is
+  refused with `--job-status`; with `--batch-set` it is applied to every member request and
   coexists with `--capacity-retries`. It applies to deck-list requests too. On expiry the run fails with the existing `batch_no_capacity` /
   `batch_concurrency_cap` code. `--submit-only`'s reported `request_sha256`
   covers the request with every override folded in **except** the
-  submission-only `batch.capacity_wait_s` and `batch.max_concurrent_jobs`
+  submission-only `batch.capacity_wait_s`, `batch.launch_timeout_s` and
+  `batch.max_concurrent_jobs`
   (they never change what a shard computes), so a shard map submitted with
   `--wait-for-capacity` still attaches without repeating it.
+  **One unit under a `batch` host default**
+  ([#11793](https://github.com/2AMLogic/klayout-tools/issues/11793)): when
+  `$KLT_SIM_BACKEND=batch` chose the backend and the single-unit rule kept one
+  corner or one deck on this host (with or without `--resume`), the flag is
+  ignored instead of refused, so a harness can pass it on every call. The run
+  exits as it would without the flag. Its report carries an `info`
+  `capacity_wait_ignored` entry in `diagnostics[]` and stderr has a
+  `klt sim: note:` line. The note says why nothing went to the fleet: the unit
+  stayed on this host, or `--resume` found a lone corner's result already in
+  its local checkpoint. A bad value is still refused. So is the flag on every
+  other `local` run: an explicit `--backend local` or `request.backend`, and a
+  host default that stepped back for another reason (`engine: "xyce"`,
+  `request.adapt`, a host-local `options.osdi_preload`, `netlist_overrides`,
+  or `--resume` of a multi-unit local checkpoint).
 - **`$KLT_BATCH_CAPACITY_WAIT_S`** ([#9930](https://github.com/2AMLogic/klayout-tools/issues/9930))
   is the environment-wide default for the budget: a block harness that
   drives `klt sim` from many repositories sets it once per environment
@@ -3646,25 +4813,46 @@ Before each paid `launch` command of an unsharded job, the client writes
 default `<request dir>/.klt/sim`), and updates it once the launch succeeds —
 before the `launched; re-attach with ...` stderr line and the first poll. A
 sharded run records its launches in `batch-shards.json` instead and writes
-`batch-receipt-<job-id>.json` per shard after each one. The receipt holds
+`batch-receipt-<job-id>.json` per shard after each one. That includes a shard
+whose first launch was refused and that a capacity retry pass or a `--resume`
+then launches (`had been submitted but never launched; launched it`): its
+receipt names the job id the shard was submitted under and records the launch
+that started it, at the same artifact location as a first launch's; a shard
+that stays unlaunched has none
+([#11678](https://github.com/2AMLogic/klayout-tools/issues/11678)). Its
+`request_sha256` and `units_request_sha256` are those of the request the job
+was uploaded with, kept on its `batch-shards.json` row, so a `--resume` with
+changed client settings records the same ones. A map written by an earlier
+client has no such record, and the receipt then holds the resuming request's.
+The receipt holds
 `job_id`, `jobs_prefix`, `region`, `profile`, `launch_started_at` (UTC, when
 the `launch` command was started; unsharded only), `launched_at` (UTC; absent
 until the launch succeeded),
 `allocation_confirmed` (present as `true` when the launch summary or the
 fleet inventory confirmed an instance for this job;
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
-`request_sha256`, `units_request_sha256` (the same digest without the fields
+`request_sha256`, `attach_request_sha256` (corner receipts only; see
+[Waiting, job id, and re-attaching](#waiting-job-id-and-re-attaching-2978)),
+`submitted_timeout_s` (corner receipts whose request set `options.timeout_s`),
+`units_request_sha256` (the same digest without the fields
 that only group units into jobs: `remote.hosts`, `batch.max_units_per_job` and
 `batch.job_ceiling_check`;
 [#10663](https://github.com/2AMLogic/klayout-tools/issues/10663)),
 `netlist_sha256` (present only when a netlist digest is recorded),
 `netlist_closure` (present only when the include closure was keyed, see
 [Netlist digest scope](#environmentnetlist_closure_scope-issue-8400) below),
-`unit_count`, `units_sha256` and `state`. `unit_count` is the number of
+`unit_count`, `units_sha256`, `corner_ids` and `state`. `unit_count` is the number of
 dispatched units ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350));
 `units_sha256` is the ordered digest over the dispatched units' corner ids,
 present only when every dispatched point carries one
-([#7208](https://github.com/2AMLogic/klayout-tools/issues/7208)). `state` is
+([#7208](https://github.com/2AMLogic/klayout-tools/issues/7208)).
+`corner_ids` lists the dispatched units' corner ids in dispatch order and is
+present exactly when `units_sha256` is; `--resume --retry-errored` reads it to
+recover that job's exact group of units
+([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)). A receipt
+without it is matched by `unit_count` and `units_sha256` against the
+outstanding units, those plus the checkpointed limit-stopped ones, or the whole
+grid. `state` is
 `launching` from before the `launch` command until its outcome is known, then
 `null` until the job reaches a terminal state, so a receipt
 that still has `state: null` means the client died (or timed out polling) while
@@ -3680,9 +4868,34 @@ record a later `--resume` would launch a second job for the same corners. Any
 receipt already in the directory is left as it was. Once the job is launched,
 an update that cannot be written is a stderr warning, not a failed sweep: the
 client keeps polling and collects the job. So is a per-shard receipt that
-cannot be written, and the receipt of a corner request's `--submit-only`, which
-still writes it only after the launch. A deck list records each job before its
-launch, with or without `--submit-only`, see below.
+cannot be written. A `--submit-only` of a corner request keeps its receipt the
+same way, before the launch
+([#10591](https://github.com/2AMLogic/klayout-tools/issues/10591)): it used to
+write the receipt only after the launch, so a client that stopped during the
+launch, or a receipt write that failed, left the paid job named by nothing
+`--resume` reads, and the next `--resume` launched a second one. Now a
+`--submit-only` refused with `batch_receipt_unwritable` has launched nothing,
+and one that returns a job id has a receipt naming it, whatever its stderr or
+its disk did afterwards. A deck list records each job before its launch, with
+or without `--submit-only`, see below.
+
+**A launch that never happens does not cost the earlier receipt**
+([#10591](https://github.com/2AMLogic/klayout-tools/issues/10591)). The receipt
+already in the directory may be all that names an earlier paid job. For a corner
+request, blocking or `--submit-only`:
+
+- If it exists but cannot be read or parsed as a JSON object, the launch is
+  refused with `error.code: "batch_receipt_unreadable"` and the file is left
+  alone. Restore it, or move it away once its job is accounted for.
+- Otherwise it is copied to `batch-receipt.json.previous` before the new record
+  takes its place. When nothing is launched, the copy is renamed back, which
+  needs no free disk space.
+- If the rename fails too, the copy is kept and a warning names both files. The
+  new record stays as an unknown outcome, so `--resume` launches nothing. Move
+  the copy over `batch-receipt.json`, then `--resume`.
+
+The copy is removed once the new launch succeeds. After a launch that failed, or
+whose outcome is unknown, it stays beside the new record.
 
 Because the receipt is updated before the `launched` line, a stderr write
 that fails there (stderr redirected to a file on a full disk) still leaves
@@ -3694,16 +4907,17 @@ What the receipt says after a launch that did not succeed:
 
 | Outcome of `launch` | Receipt | Next `--resume` |
 | --- | --- | --- |
-| Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | As it was before: the earlier receipt, or none | As if this run had not been made |
-| Failed any other way or the client caught an interrupt | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the job before attempting another launch |
+| Refused for capacity or for an unconfirmed reservation, or the command could not be started | Corner request: as it was before, the earlier receipt or none. A deck list keeps its new receipt (see below) | Corner request: as if this run had not been made |
+| Interrupted during the report-only launch check, while the job was being recorded for launch, or between attempts of `batch.capacity_wait_s` after a refusal | For a corner request, the earlier receipt or none | A corner request resumes as if this run had not been made |
+| The paid command failed any other way or the client caught an interrupt during it | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the recorded job ID before attempting another launch under that ID |
 | Timed out with no launch confirmation, or the client stopped before recording an outcome | `state: "launching"` with `launch_outcome_unknown: true` | Checks for the original job without launching again |
 
 <a id="submit-record"></a>
 **Submit record for a single-job `--submit-only`**
 ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)). A corner
-submit writes its receipt after launch, which can take minutes under
-`--wait-for-capacity`. A deck submit writes its receipt after upload and before
-launch. Both write `batch-submit-<job-id>.json` into the artifacts directory
+submit and a deck submit alike write their receipt after upload and before
+launch (#10591, #10669), which leaves the upload uncovered. Both write
+`batch-submit-<job-id>.json` into the artifacts directory
 before the first upload. After a successful launch, `klt` removes that record
 once the receipt names the same job. The record holds
 `schema_version` (`1`), `job_id`, `jobs_prefix`, `region`, `profile`,
@@ -3712,11 +4926,15 @@ when one was given, `submit_token`.
 
 | What happened | What is in the directory |
 | ------------- | ------------------------ |
-| The launch succeeded and the receipt names this job | `batch-receipt.json` |
+| The launch succeeded and the receipt names this job | `batch-receipt.json`, `state: null` |
+| The launch succeeded but the receipt could not be completed | The receipt from before the launch. For corners it keeps `state: "launching"` and `launch_outcome_unknown: true`, so `--resume` checks that job and re-attaches once it finds evidence of the launch. The `--submit-only` output carries the job id and a warning is printed if stderr is writable |
 | The client stopped during upload, or the upload failed | The record |
-| The client stopped during launch or the capacity wait, or the launch failed with an error such as `batch_no_capacity` | The record, plus the pre-launch receipt for a deck list |
-| A deck receipt could not be written before launch | The record. The job was staged and the launch was refused with `batch_receipt_unwritable` |
-| The launch succeeded but no receipt names the job | The record. A receipt write failure prints a warning |
+| The client stopped during the paid command, or the launch timed out without confirmation | The record and the receipt naming the job. On a timeout, `--resume` checks the recorded job and keeps its id until it can confirm the launch |
+| A corner launch was refused, with `batch_no_capacity` for example, or the command could not be started | The record. The receipt from before the launch is taken back, leaving the earlier one, if any |
+| A deck list launch ended with `batch_no_capacity` or `batch_concurrency_cap` | The record and the deck receipt. Read `launch_refusal.code` for the final error and `job_id` to inspect the staged job |
+| A deck list launch was refused for an unconfirmed reservation, or the command could not be started | The record and the deck receipt. Its `launch_state` is `"submitted"` after the reservation refusal and `"launching"` when the command could not be started |
+| A corner submit found an earlier receipt it cannot read | The record and the earlier receipt, untouched. The launch was refused with `batch_receipt_unreadable` |
+| The receipt could not be written before the launch | The record. The job was staged and the launch was refused with `batch_receipt_unwritable`; a later `--resume` submits afresh, and the staged job does not strand the request |
 | The record cannot be written, or it or its directory entry cannot be synced to disk | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload. A file system that has no directory sync is accepted |
 
 A record says that a submission got as far as choosing this job id, not that the
@@ -3768,9 +4986,19 @@ likewise). The deck receipt adds these fields:
 | field | meaning |
 | --- | --- |
 | `deck_inputs` | deck id -> digest of everything `--resume` compares for that deck: its files as uploaded, declared outputs and timeout, and the worker settings (`models` without `pdk_expect`, `options.ngspice_binary`, `options.ngspice_init`, `options.threads_per_worker`) |
-| `launch_state` | `launching` (`launch` started, outcome unknown), `launched`, or `submitted` (the fleet refused the launch) |
+| `launch_state` | `launching` (paid command started), `launched`, or `submitted` (job staged, launch refused). A receipt can read `submitted` between attempts or after an older client exited |
+| `launch_refusal` | Present when an unsharded `--submit-only` ends on a capacity refusal. `code` is `batch_no_capacity` or `batch_concurrency_cap`. `withdrawn: false` means this client left the job staged |
 | `launch_started_at` | ISO-8601 UTC |
 | `launch_outcome_unknown` | `true` from before the paid launch until its outcome is known, so after a timeout until confirmation. The startup grace cannot authorize a replacement for this job. |
+
+When `launch_refusal` is present, skip `--attach` for that attempt. Use
+`klt sim request.json --job-status JOB_ID` on the original fleet to inspect
+the job named by the receipt. It may still hold a launch reservation. To
+give it up after checking its state, use `klt sim request.json --cancel JOB_ID`.
+Deck `--resume` treats both this receipt and an older `submitted` receipt as
+a job this client never launched. A successful retry writes the usual success
+receipt with `launched_at` and an attachable `job_id`. A paid launch timeout
+with `launch_outcome_unknown: true` keeps the original job ID for recovery.
 
 `state` stays `null` until the job's outcome has been collected, by the run
 itself, by `--resume` or by `--attach`. How `--resume` uses this receipt is
@@ -4019,14 +5247,26 @@ it started share a process group that lives no longer than the client:
   the same Python process is unaffected). It names the job ids on
   stderr and exits nonzero: a single job (also `--submit-only` or a re-attach)
   with `error.code: "batch_client_interrupted"`, a sharded run with its partial
-  report, `--batch-set` with its envelope of `set_interrupted` entries. The
-  same applies during the backoff of `--wait-for-capacity`.
+  report, `--batch-set` with its envelope of `set_interrupted` entries.
+  For a single job interrupted during the report-only check for
+  `batch.max_launch_attempts` or the `--wait-for-capacity` backoff after a
+  refusal, stderr and JSON `error.message` say that no launch is outstanding.
+  A corner request leaves the earlier `batch-receipt.json` in the output
+  directory, or no receipt if the directory began without one.
+- **A split corner `--submit-only`** stops every running launcher and input
+  upload, starts no queued shard and exits with `error.code: "batch_client_interrupted"`, naming
+  each unfinished shard and keeping the map
+  ([continuing](#corner-submit-launch)). A shard stopped part-way through its
+  upload stays `pending` under its job ID, and the next submit uploads it
+  again.
 - **A split deck list** stops the same way, queued slices included. The
   blocking run ends its status waits too and prints its partial report: the
   decks of an unfinished slice carry `batch_client_interrupted`, and
   `environment.remote.interrupted` is `true`. `--submit-only` exits with
   `error.code: "batch_client_interrupted"`, listing the slices still to
-  launch, and keeps the shard map.
+  launch, and keeps the shard map. Repeating it does not retry a slice left
+  `launching`: the message names those jobs and gives the
+  [recovery steps](#split-submit-unconfirmed).
 - **The client dying any other way**, `SIGKILL` of it or of its whole process
   group included, ends the group the same way within 20 seconds, with nothing
   printed. A small supervisor process in its own session does this. Killing
@@ -4040,11 +5280,123 @@ it started share a process group that lives no longer than the client:
 - **Other verbs** that launch a fleet job get the same cleanup of the
   launcher; how they report an interrupt is unchanged.
 
-A job whose launcher was stopped part-way may or may not have launched: read
-`klt sim --job-status <job-id>`, and `--cancel` it if it is not wanted. In
+A paid `launch --apply` can reach the fleet before the client stops it.
+Check `klt sim --job-status <job-id>` and use `--cancel` to withdraw the job. In
 `batch-shards.json` such a shard stays `launching`; a shard whose launcher
 never started stays `submitted`, so `--resume`, or the same `--submit-only`
-again, launches it.
+again, launches it. A `launching` shard is launched again by `--resume` under
+its recorded id once nothing shows its launch landed
+([#11574](https://github.com/2AMLogic/klayout-tools/issues/11574)).
+
+<a id="submitter-heartbeat"></a>
+### Submitter heartbeat on sharded runs (`batch_submitter_live`, [#12049](https://github.com/2AMLogic/klayout-tools/issues/12049))
+
+A `batch-shards.json` can be copied to another host and resumed there, and the
+copy cannot say whether the run that wrote it is still going. So each
+invocation that can launch jobs of a sharded `--backend batch` run, for a
+corner grid and for a split deck list, keeps a heartbeat record in the job
+bucket: the blocking run, `--submit-only`, `--resume`, and an `--attach` that is
+about to launch a shard left unlaunched.
+
+```
+s3://<bucket>/<jobs_prefix>/_owners/<owner_record>/<invocation_id>.json
+```
+
+`owner_record` is a random value in `batch-shards.json`, which every copy of
+the map carries. An invocation writes only its own object, so none overwrites
+another's. The record is written before the invocation launches anything,
+rewritten every **30 s** while it runs (also while it waits for capacity, and
+while it polls with no shard changing state), and rewritten once as `exited`
+when it ends. It holds `invocation_id`, `host` (the pseudonymous `host-<8hex>`
+id, never the hostname), `pid`, `operation` (`run` for the invocation that
+wrote the map, else `--resume`, `--submit-only` or `--attach`), `started_at`,
+`last_seen` (the writer's clock), `state` (`running` or `exited`) and `locks`
+(the output-directory locks it holds). The client needs `s3:PutObject` under
+the jobs prefix, `s3:GetObject` and `s3:ListBucket`, which submitting and
+collecting already use.
+
+The report of a `--resume` or `--attach` of an existing map says what it found
+as `environment.remote.submitter` (additive; absent on a run that wrote a new
+map, or that had nothing left to read the map for; the `--submit-only` payload
+does not carry it):
+
+```json
+"submitter": {
+  "liveness": "live",
+  "invocation_id": "<32 hex>",
+  "host": "host-1a2b3c4d",
+  "pid": 4242,
+  "operation": "run",
+  "started_at": "2027-01-05T10:00:00+00:00",
+  "last_seen": "2027-01-05T10:41:30+00:00"
+}
+```
+
+| `liveness` | meaning |
+| --- | --- |
+| `live` | a record says `running` and was written less than **300 s** ago |
+| `exited` | the invocation ended and released its record, or this run now holds an output-directory lock that it held |
+| `stale` | the record says `running` but has been silent for 300 s or more |
+| `unknown` | nothing can be told: the map has no `owner_record`, no record was found, or a record could not be listed or read. `detail` says which, and the identity fields are `null` |
+
+`unknown` is not proof that the submitter is gone. With several records, the
+map is `live` if any of them is; otherwise the one seen last is reported.
+
+**While another invocation is `live`:**
+
+- `--resume` and a `--submit-only` retry are refused with
+  `error.code: "batch_submitter_live"` before anything is launched.
+  `error.message` names the invocation id, host, pid and last-seen time.
+- `--attach <batch-shards.json>`, with or without `--collect-partial`, is not
+  refused. It warns on stderr and collects as usual, but does not launch a
+  shard the map records as submitted and never launched (only a corner grid's
+  attach does that otherwise): that shard is left to the live submitter, its
+  units are `lost_shard`, and it is listed in `unfinished_shards[]` with
+  `state: "unlaunched"`.
+
+**Recovering after a submitter is gone.** A run that ends, including on a
+SIGINT or SIGTERM that it handles, releases its record, so a later `--resume`
+proceeds at once. A submitter that was killed, or whose host was lost, leaves a
+`running` record:
+
+- **Same host, same `-o`** (`<the interrupted command> --resume`): proceeds at
+  once on Linux, including right after a `SIGKILL`. A run holds the lock on its
+  output directory until its process ends, so a resume that now holds that lock
+  knows the earlier run has ended. This does not apply without a Linux boot id,
+  across a reboot, or under an inherited output lock
+  (`KLT_OUTDIR_LOCK_INHERIT`); use one of the next two then.
+- **Anywhere:** wait until the record has been silent for 300 s.
+- **Anywhere, without waiting:** once you know it is gone, set
+  `KLT_BATCH_TAKE_OVER=<invocation_id>` (comma-separated for several; the
+  refusal prints the id). It overrides only the invocations it names, and the
+  run warns that it is taking over. `submitter.detail` records the override.
+
+If the record cannot be read, the run warns that it cannot tell whether the
+submitter is still running and continues. If it cannot be written, the run
+warns once and continues: a heartbeat never fails a run. The record is written
+when the map is opened, so a `--resume` or `--submit-only` retry that is then
+refused for another reason (a job ceiling, say) has written and released one;
+"before any S3 write" elsewhere on this page is about job objects.
+
+**Limits.** This is a guard against resuming a run that is still going, not a
+distributed lock. Two submitters can still run at once when:
+
+- the owner is alive but has not been able to write its record for 300 s
+  (no network, expired credentials, a suspended host or VM), so it reads
+  `stale`;
+- the owner's clock is more than 300 s behind the reader's, which makes a fresh
+  record read `stale` (a clock that is ahead only delays recovery);
+- the record cannot be listed or read by the resuming client (`unknown`);
+- the map carries no `owner_record`: it was written by an earlier client, or
+  copied before a `--resume` of such a map added one;
+- either side runs an earlier client, which neither writes nor reads records;
+- the second run does not pass `--resume` or `--submit-only` against the map (a
+  fresh run does not check).
+
+Two launchers that start at the same moment each write their record and then
+look again, so at least one of them sees the other; both may be refused.
+Records are small objects that the client does not delete. The single-job
+`batch-receipt.json` of an unsharded run has no heartbeat.
 
 ### Submitting a set of requests (`--batch-set`, [#2869](https://github.com/2AMLogic/klayout-tools/issues/2869))
 
@@ -4089,15 +5441,23 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   free. The bound is a client-side politeness knob, not the fleet's cap.
 - **Capacity refusals.** Each request runs the ordinary batch path, so
   in-request waiting is `batch.capacity_wait_s` (above) via
-  `sim_batch.launch_job`. The members' paid launches share one launch gate
-  per process: after any of them is refused with `limit: shared_vcpu_budget`
-  they run one at a time until one succeeds, and a member still queued there
-  when the set ends it never launches (see "Capacity refusal and
-  `batch_no_capacity`", [#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)).
+  `sim_batch.launch_job`. The members' launcher commands share one launch gate
+  per process: only a few run at once
+  ([#11975](https://github.com/2AMLogic/klayout-tools/issues/11975)), after any
+  of them is refused for capacity they run one at a time until one succeeds,
+  and a member the set ends while queued there never launches (see "Capacity
+  refusal and `batch_no_capacity`",
+  [#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)).
   A refusal that still reaches the set carries its
   `error.code` (`batch_no_capacity` / `batch_concurrency_cap`) and appears in
-  `refused_codes`. `--capacity-retries N` (default `0`, off -- the set's own
-  re-submit; a sharded member's in-request retry is on by default, next
+  `refused_codes`. A refusal can also stay inside a report the member
+  returned, as unit diagnostics (a split deck list reports it this way). That
+  entry's `error` is `null`; it lists the codes in its own `refused_codes`,
+  which the aggregate `refused_codes` includes and `--format text` shows on the
+  entry's line
+  ([#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)).
+  `--capacity-retries N` (default `0`, off -- the set's own
+  re-submit; a sharded corner member's in-request retry is on by default, next
   paragraph;
   [#3520](https://github.com/2AMLogic/klayout-tools/issues/3520)) additionally
   re-submits such a request up to `N` more times with doubling backoff
@@ -4123,7 +5483,11 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   attempt, including after a capacity refusal's backoff and after waiting for
   a subprocess slot, and keeps polling the original job once an instance has
   been identified.
-  On `--resume` the worker keeps a
+  On `--resume` a split deck-list member checks the fleet under each matching
+  shard's recorded job ID. It collects a job that has run and reuses a queued
+  reservation for that shard's launch. If the set retries a returned capacity
+  refusal, it withdraws that same queued ID before submitting a replacement.
+  The worker keeps a
   confirmed job even if its harness still reports `pending` or the fleet
   inventory temporarily omits its instance.
   After each shard cancellation, the worker rechecks the next shard before
@@ -4179,6 +5543,30 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   outstanding job IDs for recovery. Its error carries the fleet's refusal
   code, or `batch_cancel_failed` when the fleet supplied no code. An
   interruption during backoff leaves that retry unspent.
+  When the member stops waiting for good -- the capacity wait and its
+  `--capacity-retries` spent, with or without a queued-only withdrawal -- a
+  stderr notice for each uncollected job the last attempt staged and left
+  appears as the member ends while its siblings may still be running:
+  `klt sim: notice: <request>: batch job <id> (<code>) left submitted, not
+  launched and not withdrawn by this client -- as far as it observed the job
+  remains queued (pending) and may still hold a launch reservation; check it
+  with klt sim <request> --job-status <id>; cancel it with klt sim <request>
+  --cancel <id>`
+  ([#11334](https://github.com/2AMLogic/klayout-tools/issues/11334)). A job
+  left earlier without a withdrawal was named when it was left. The notice
+  uses each job's own launch result. If a paid launch timed out and the fleet
+  could not confirm its outcome, the notice names `batch_launch_unknown` and
+  warns that the job may still start. Check it with `--job-status`. Only a
+  shard with a confirmed capacity refusal and no evidence of a launch gets
+  queued-job cancellation advice. Each job with
+  a confirmed allocation, an acknowledged launch, or an observed non-pending
+  state is reported separately as possibly running uncollected, with status
+  advice. Its notice omits the cancel command because the fleet's manual cancel
+  can terminate the instance. The member's entry is unchanged:
+  `error.code` is the capacity code and `job_ids` names the job for
+  recovery; without `--capacity-retries` the slot is released as before and
+  the entry's `job_ids` stay empty (the id is in `shards[]` and in
+  `set-manifest.json`).
 
   On a **sharded single request** (`remote.hosts > 1`, or a split job)
   `--capacity-retries N` ([#5567](https://github.com/2AMLogic/klayout-tools/issues/5567))
@@ -4216,9 +5604,13 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   waits. `--capacity-retries 0` (or `batch.capacity_retries: 0`) restores the
   single-pass behaviour; an explicit `N` is still the number of passes. On
   `--batch-set` an explicit `--capacity-retries N` (`0` included) is also each
-  sharded member's own pass count for that invocation, on top of the set's
-  re-submit above; left out, a member keeps its request's
-  `batch.capacity_retries` or the default.
+  sharded corner member's own pass count for that invocation, on top of the
+  set's re-submit above; left out, such a member keeps its request's
+  `batch.capacity_retries` or the default. A split deck-list member has no
+  passes of its own in a set: only the set's re-submit retries it, so it is
+  not retried without `--capacity-retries`, and a report it returned is
+  retried only against a provisioner with queued-only withdrawal
+  ("Capacity refusals" above), under `--resume` too.
 - **Interrupted members (`--retry-interrupted`,
   [#9310](https://github.com/2AMLogic/klayout-tools/issues/9310)).** When the
   fleet reclaims a member's Spot instance mid-run, that member's poll gives up
@@ -4269,8 +5661,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `status: "dry_run"` entry per member. For a valid request, its `plan.unit_count`
   counts the expanded corners, decks or command units. `plan.shard_count` is the
   number of planned batch jobs, including a single job for a command list.
-  `plan.warnings` lists the member's ceiling advisories and is empty when there
-  are none. Text output shows the counts and warnings below each member.
+  `plan.warnings` lists the member's ceiling advisories, plus one entry per
+  [runner-resolved `options.osdi_preload` string](#image-baked-osdi), and is
+  empty when there are none. Text output shows the counts and warnings below each member.
   It never contacts the fleet and writes
   no `set-manifest.json` or output directory. A failing member exits `1` with
   `batch_set_preflight_failed`, as without the flag.
@@ -4312,16 +5705,27 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   runner error identifies the shard as `failed`. If another shard of that
   member exceeds its launch budget, the member error names the failed shard
   and uses its runner error code when available, or `batch_job_failed`.
-  Admission rule ([#5849](https://github.com/2AMLogic/klayout-tools/issues/5849)):
-  a replacement member is admitted only while no abandoned member still holds a
-  `pending` job, so the set never holds more fleet capacity than
-  `--max-in-flight × --max-concurrent-jobs` plus the abandoned members'
-  already-submitted jobs. Each held job gets a full `--wait-for-capacity`
+  Admission rule ([#5849](https://github.com/2AMLogic/klayout-tools/issues/5849)),
+  charged per slot
+  ([#11334](https://github.com/2AMLogic/klayout-tools/issues/11334)). A live
+  member -- retrying or not -- holds its own slot, and a member that ended
+  with a job that is not terminal (still `pending`, allocated, or a launch
+  acknowledged but unconfirmed) keeps its slot charged to that job, so the
+  set never holds more fleet capacity than `--max-in-flight ×
+  --max-concurrent-jobs` plus the abandoned members' already-submitted jobs.
+  A slot whose ended member's job was withdrawn or reached a terminal state
+  is re-filled from the queue at the next scan while a sibling's held job
+  keeps that sibling's slot closed. While members are queued, an ended member's
+  jobs are checked with bounded, read-only fleet status probes so an external
+  cancellation or other terminal state can release its slot. An unreadable
+  status or nonterminal state keeps the hold, and the reads do not block the
+  other slots' admission scans. Each held job gets a full `--wait-for-capacity`
   window starting at abandonment or at its acceptance, whichever came later
   ([#6324](https://github.com/2AMLogic/klayout-tools/issues/6324)). Once
   that window expires, a live member can still drain the queue at reduced
-  concurrency. When no live member remains, the unstarted members become
-  `not_launched` entries naming the held job, with no job IDs of their own
+  concurrency. When no live member remains and every slot is still held,
+  the unstarted members become `not_launched` entries naming the held job,
+  with no job IDs of their own
   ([#6278](https://github.com/2AMLogic/klayout-tools/issues/6278)).
   An interrupt
   (`KeyboardInterrupt`/`SystemExit`) turns every unfinished member into a
@@ -4336,7 +5740,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   report never records `environment.client_ngspice_binary`, with or without
   the flag. On a single-request report the flag reduces a `local` or
   `local-parallel` run's `environment.ngspice_binary` to its basename
-  (`--portable-paths` above).
+  (`--portable-paths` above). Each member report is rewritten the way a
+  single-request report is ([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)):
+  a corner report carries its own `outdir` -- the member directory, as
+  `{path, scope}` -- and its kept-artifact paths relative to it.
   In a batch set, resolve each non-null `requests[].report` from the
   aggregate file's directory when using `--report-out`, including for the
   copy on stdout. For stdout alone, use the directory containing
@@ -4478,9 +5885,12 @@ carry additive fields that appear only when they apply: `interrupted: true`
 (the client stopped the member), `shards[]` (per-shard summary, below),
 `expected_report` (a `not_launched` member that holds a job),
 `interrupted_retries` (how many `--retry-interrupted` resumes the member used,
-at least `1`) and `capacity_retries` (how many `--capacity-retries` re-submits
+at least `1`), `capacity_retries` (how many `--capacity-retries` re-submits
 the set spent on the member, at least `1`; issue
-[#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)).
+[#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)) and
+`refused_codes` (the sorted capacity refusal codes the units of the member's
+returned report still carry, which the aggregate `refused_codes` includes;
+issue [#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)).
 
 **Exit code:** the worst per-request code -- `0` all passed, `3` a measurement
 failed, `4` at least one request errored or was refused (**a partial set exits
@@ -4536,10 +5946,11 @@ merged corner order. Merging N per-process reports therefore yields the report
 one request over the same grid would.
 
 Sibling requests may use different model libraries for the same netlist.
-Each shard must agree on the measurement names, units and limits, and on
-the `spec_row` and `case` declarations whenever present. A disagreement
-returns `inconsistent_shards` (exit 10). The merged measurement rollup carries
-those row and case labels and grades limits over every declared corner.
+Each shard must agree on the measurement names, units, limits, and any
+`spec_row`, `case`, or `on_absent` settings carried in the rollup. They must
+also agree on whether `checks.terminal_voltage` is enabled and on its limits. A
+disagreement returns `inconsistent_shards` (exit 10). The merged rollup keeps
+these settings and grades the union of the corners.
 
 You can cite the merged report for item 5 of a `klt signoff` manifest.
 List the intended rows on the citation. Passing tagged measurements with
@@ -4557,6 +5968,18 @@ additive block, `merge` (`schema_version: 1`, `shard_count`, `shards[]` with
 ([`docs/schemas/sim-merge-report.schema.json`](../schemas/sim-merge-report.schema.json)).
 `measurements[].plot` is not carried over (it names one shard's artifact).
 
+When portable shards name different output directories inside the checkout,
+the merged report uses the checkout root (`outdir.path` is `"."`). Its deck,
+log and plot paths still point to each shard's own files, and withheld paths
+stay `null`. Shards that name the same directory keep that base.
+
+A shard with an external output directory withholds its location. When a
+multi-shard merge includes such a shard, or mixes portable and unflagged
+reports, each portable corner and top-level plot carries its source
+`outdir` and the merged report omits the top-level `outdir`. Resolve a
+corner's artifacts (including plots) and a top-level plot from that entry's
+base. Supply the originating shard's directory for an external base.
+
 **Refusals.** Nothing is merged from a set that is not exactly the plan. A
 refusal is a verdict, so (per the "a report was emitted" rule for exits `>= 3`)
 stdout carries `{"schema_version": 1, "status": "refused", "refusal": {"code",
@@ -4569,7 +5992,7 @@ stdout carries `{"schema_version": 1, "status": "refused", "refusal": {"code",
 | `7` | `unexpected_shard` | a report shares no corner with the plan |
 | `8` | `corner_mismatch` | a report overlaps the plan but is not exactly one shard's corners |
 | `9` | `request_mismatch` | a planned request file is unreadable or not the one the plan pinned |
-| `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, the simulated netlist or `schema_version` |
+| `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, `checks.terminal_voltage` enablement or limits, the simulated netlist, `schema_version` or `coverage.capture_only` |
 
 When several classes apply the exit code is the first in the order `9, 8, 7, 6,
 5, 10`; the message lists every problem. Other exits: `1` could not run, with the usual error envelope on stderr
@@ -4675,7 +6098,7 @@ are unchanged.
 
 **Only a submission or a dry run is compared.** A job already submitted stays
 collectable from a shell whose budget is above the limit. `--attach` (a job id
-or a shard map), `--job-status`, `--cancel`, `--list-jobs`, the members
+or a shard map), `--job-status`, `--cancel`, `--list-jobs`, `--find-completed`, the members
 `--batch-set --collect-partial` attaches to, and `--resume`'s collection of
 finished shards are not refused for it, from the variable or the request.
 **A `--resume` with units still to dispatch is a submission and is refused**
@@ -4750,7 +6173,7 @@ when the bound fits. A fully reused checkpoint has no new dispatch to assess.
   "check": "warn",
   "max_units_per_job": 29,
   "recommended_hosts": 3,
-  "warning": "batch job bound 7680s (options.timeout_s 120s x 63 units + 120s; ...) ... Set request.remote.hosts to at least 3 ..."
+  "warning": "batch job bound 7680s (options.timeout_s 120s x 63 units + 120s; ...) ... Set request.remote.hosts to at least 3 ..., or set request.batch.max_units_per_job (--max-units-per-job) to at most 29"
 }
 ```
 
@@ -4759,6 +6182,10 @@ when the bound fits. A fully reused checkpoint has no new dispatch to assess.
 (the selected profile’s ceiling in `batch-fleet.env`), or `"default"` (`3600`,
 the value 2am's harness falls back to when the instance's `MaxJobSeconds`
 tag is absent). `warning` is present only when `exceeds_ceiling` is `true`.
+When a split can bring the job under the ceiling, its text names both
+`remote.hosts` and `batch.max_units_per_job` / `--max-units-per-job` (under
+`job_ceiling_check: "enforce"`, which refuses the cap, it adds that the cap
+needs `"warn"` or `"split"`).
 `recommended_hosts` is `null` when no `hosts` value fits. `unit_count` is
 the number of units to dispatch after any checkpoint reuse.
 `job_unit_count` is the number of units behind
@@ -4961,6 +6388,13 @@ before its first S3 write
   `gf180mcu`, `sg13g2`, `sg13cmos5l`), checked by `sim_batch.batch_pdk_key`
   ([#2727](https://github.com/2AMLogic/klayout-tools/issues/2727)). So
   `ihp-sg13cmos5l` is accepted on `batch` but still refused on `remote`.
+  **SG13CMOS5L on `batch` needs `models.pdk: "ihp-sg13cmos5l"`** to select
+  its separate image profile; **`batch.image_profile: "simlong"` cannot run
+  SG13CMOS5L** and is refused (see that key above). The default image pointer's
+  variant inventory omits SG13CMOS5L. When that inventory is available, submission with the
+  family name `sg13cmos5l` is refused before any upload or launch and the
+  message recommends `ihp-sg13cmos5l`
+  ([#11777](https://github.com/2AMLogic/klayout-tools/issues/11777)).
 
 ```
 unsupported PDK 'sky130B' for the batch backend (supported: sky130A, gf180mcu, sg13g2, sg13cmos5l). ...
@@ -4974,8 +6408,8 @@ Both use the same variant → family reduction
   `models.pdk: "ihp-sg13g2"` → family `sg13g2`. The *variant* name is what
   keeps flowing off-host (`job.json`'s `pdk_variant`), because the executing
   box resolves the PDK locally exactly as the `local` backend does. That is
-  the family check only: on `batch`, once the pointer publishes an
-  inventory, the variant itself must be one the image ships
+  the family check only. On `batch` submission, if the selected image's
+  inventory is available, the variant itself must be one the image ships
   ([#3251](https://github.com/2AMLogic/klayout-tools/issues/3251)) -- a
   family's short name is not a variant, so `models.pdk: "sg13g2"` is refused
   where the image carries `ihp-sg13g2`, and the refusal lists what it does
@@ -5042,7 +6476,9 @@ schema is [`docs/schemas/batch-job-spec.schema.json`](../schemas/batch-job-spec.
 
 **`options.resume` is supported for `batch`** (unlike `remote`). After a job
 returns, the checkpoint records each corner that ran, keyed by `corner_id`,
-including corners that ran and errored. It omits corners the worker skipped
+including corners that ran and errored (which `--resume --retry-errored` alone
+re-runs; see "Units that ran and errored are reused by `--resume`" above). It
+omits corners the worker skipped
 (`budget_exceeded`, `orphaned`, `timeout_budget_unreachable`) and those the
 batch backend reported as unrun (`lost_shard` for lost Spot capacity,
 `batch_launch_credentials`, `batch_job_failed`, `batch_job_timeout`,
@@ -5071,11 +6507,11 @@ live (`jobs_prefix`, `region`, `profile`; never the bucket) and per shard its `i
 
 | field | meaning |
 | --- | --- |
-| `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown; once a `--resume` or shard-map `--attach` reads a non-empty `state` of the job it becomes `launched`, [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670)), `launched`, `collected` |
-| `submitted_at`, `launch_started_at`, `launched_at`, `collected_at` | ISO-8601 UTC, `null` until that step is reached |
+| `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown; once a `--resume` or shard-map `--attach` reads a non-empty `state` of the job it becomes `launched`, [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670); a `launching` entry without `launch_outcome_unknown` whose job never got an instance is launched again under its recorded `job_id` by the next `--resume`, [#11574](https://github.com/2AMLogic/klayout-tools/issues/11574), see below), `launched`, `collected` |
+| `submitted_at`, `launch_started_at`, `launched_at`, `collected_at` | ISO-8601 UTC, `null` until that step is reached; `launch_started_at` moves to each new paid attempt |
 | `launch_outcome_unknown` | `true` once the paid launch command has timed out on the client; absent before that. While `state` is `launching`, the job may still start, so no later run replaces it. Cleared to `null` when the job is seen `launched`. [#10665](https://github.com/2AMLogic/klayout-tools/issues/10665) |
 | `interrupted_at` | ISO-8601 UTC, `null` until the poller first observes the job `interrupted` (Spot reclaimed) ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)); additive, schema_version stays 1. It never advances `state` -- a Spot-stalled shard reads `state: "launched"` with `interrupted_at` set, so the stall is visible in the map without reading stderr, and the entry keeps its `job_id` for `--resume` to harvest the fleet's relaunch. A stamp already set by a prior run is kept |
-| `unstarted_waited_at` | ISO-8601 UTC, `null` until a `--resume` has waited out a `launching` shard whose status it could never read. The shard keeps its job ID so a late `done` can still be harvested. If the next resume also cannot read its status, it submits those units again, unless the entry has `launch_outcome_unknown: true`. As soon as the harvest, dispatch poll, or shard-map `--attach` (including `--collect-partial`) reads a state for that job, it saves `state: "launched"` and clears the wait stamp. This survives an interruption during collection or a later shard's probe. A `status.json` with no `state` value records nothing. A failed write of this record is retried; if it keeps failing, the harvest stops with `error.code: "batch_launch_record_failed"` (a dispatched or attached shard is reported lost with the same message), naming the job and the edit to make before the next `--resume`. A re-attach that fails for another reason, such as a throttled `head-object`, does not submit the units again while the job was last seen `running`, `interrupted` or `pending`: the shard is reported lost and the next `--resume` polls the same job. `launched_at` records the first read and `launch_started_at` keeps the original attempt. Later resumes continue polling the recorded job if its status becomes unreadable. [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613), [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670) |
+| `unstarted_waited_at` | Not written since [#11574](https://github.com/2AMLogic/klayout-tools/issues/11574): a `--resume` used to stamp a `launching` shard it had waited out, and the next one submitted its units again under a new job id. Such a shard is now launched again under its recorded `job_id`. A map from an earlier client may still carry the stamp: it is ignored, and cleared when the job is seen `launched`. Recording an observed launch survives an interruption during collection or a later shard's probe. A `status.json` with no `state` value records nothing. A failed write of this record is retried; if it keeps failing, the harvest stops with `error.code: "batch_launch_record_failed"` (a dispatched or attached shard is reported lost with the same message), naming the job and the edit to make before the next `--resume`. A re-attach that fails for another reason, such as a throttled `head-object`, does not submit the units again while the job was last seen `running`, `interrupted` or `pending`: the shard is reported lost and the next `--resume` polls the same job. `launched_at` records the first read and `launch_started_at` the latest paid attempt. Later resumes continue polling the recorded job if its status becomes unreadable. [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613), [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670) |
 
 A map that a `--resume`'s harvest has just rewritten also carries `probed`,
 a top-level object mapping each launched shard's `job_id` to what the harvest
@@ -5092,6 +6528,13 @@ status or a throttled `head-object`. In that case the client keeps a
 `launched` shard's job ID and reports the shard lost for this run. The next
 `--resume` tries the same job again.
 
+If every corner of a shard reports `timeout_budget_unreachable`, raise
+`options.timeout_s` and rerun with `--resume` in the same output directory.
+For a shard that reports `budget_exceeded` throughout, raise or remove
+`options.wall_clock_budget_s`. Resume keeps the finished corners and submits
+the skipped corners in new jobs. Keeping the same limit reports the same
+whole-shard skips without launching another job.
+
 A client stopped mid-run (terminal timeout, session end) therefore leaves a
 durable record of which jobs were never launched; the end-of-run stderr line
 names the map and how many shards are `submitted` but not launched. A re-run
@@ -5101,20 +6544,37 @@ units, so its grouping always matches its recorded digest, and dispatch
 re-attaches through the `--attach` path: a `done` job is collected, a live one
 is polled, a shard still in `state: "submitted"` is **launched** first -- but
 only while the fleet has published no `status.json` for it, and never from
-`launching` or `launched` (a possibly-launched job is polled, not launched
-again; a `launching` shard that never publishes `status.json` times out after
-600 s instead of `batch.poll_timeout_s`,
-[#9100](https://github.com/2AMLogic/klayout-tools/issues/9100), and is then
-stamped `unstarted_waited_at` (a timed-out launch, marked
-`launch_outcome_unknown`, is instead kept until confirmed), whereas one whose status *is* read, by the
-harvest, that poll or a diagnostic probe, becomes `launched` and is never given up,
-[#10670](https://github.com/2AMLogic/klayout-tools/issues/10670)) -- and only
-a shard with no usable job (never submitted, outputs gone, a terminally
+`launching` or `launched` on that ground alone. A `launching` shard whose paid
+launch timed out (`launch_outcome_unknown`) is kept until confirmed. Any other
+`launching` shard -- left by a client older than #10665, or by a launch that
+failed other than by a timeout or a refusal -- follows the rule for a receipt
+in `launching` ([#10567](https://github.com/2AMLogic/klayout-tools/issues/10567)):
+`--resume` checks the fleet's inventory and the job's `status.json`, waits
+until the launch can no longer land, and unless an instance is listed, a
+status is published (a stateless one counts) or the entry says
+`allocation_confirmed`, launches the recorded job again under its **own
+`job_id`** -- nothing is uploaded again -- and collects it, all in the same
+`--resume`, for a single request and for a `--batch-set` member alike
+([#11574](https://github.com/2AMLogic/klayout-tools/issues/11574)). No second
+`--resume` is needed. The window is 600 s from `launch_started_at`, the bound
+of [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100), when the
+inventory is readable and does not list the job, and 1800 s when the
+inventory cannot be read, since then only age is left. A resume that comes
+sooner says so on stderr and looks again every 30 s; that wait is not charged
+to `batch.poll_timeout_s`, and until the window has elapsed the shard's poll
+keeps #9100's 600 s bound instead of `batch.poll_timeout_s`. A resume that
+finds evidence records the shard `launched`, which every later `--resume`
+polls and none launches again ([#10670](https://github.com/2AMLogic/klayout-tools/issues/10670));
+a status read that fails other than "not found" (throttling, `AccessDenied`)
+authorizes no launch: the shard is reported lost with the reason and its
+entry is left as it was. A launch refused for capacity returns the entry to
+`submitted` under the same `job_id`, as any refusal does. `--attach` and
+`--collect-partial` launch nothing for a `launching` shard. Only a shard with
+no usable job (never submitted, outputs gone, a terminally
 `failed` job, one still `interrupted`
 after Spot reclaimed it -- the prior run already waited out
 `interrupted_grace_s`, so the resume reports it after about one poll instead
-of another full window -- or a `launching` one a resume has already waited out
-and the next still cannot read, [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613))
+of another full window)
 is submitted again under a new id, overwriting its entry. A shard whose
 `job.json` is confirmed gone is such a shard. The units submitted again are
 split under the hosts the kept shards leave free, so a shard is never launched
@@ -5145,16 +6605,19 @@ or wait for those shards), and `"warn"` warns. `recommended_hosts` then gives
 the same host count as that message. A shard held by a failed lookup also keeps
 its host slot while its job may be running.
 
-A job the plan kept can be found gone or finished later, at dispatch. It is
+A shard the harvest reads `interrupted` is
+[settled before that plan](#resume-interrupted-shard). A job the plan kept can
+still be found gone, finished or reclaimed later, at dispatch. It is
 replaced there only if the kept jobs fit `remote.hosts` and the replacement fits
 `max_units_per_job` and the whole-job ceiling, under `"warn"` too (except a
 single unit or a stated `batch.job_timeout_s`, which no regrouping can shrink).
 Otherwise its units are reported as `lost_shard` and another `--resume` plans
-them with the rest. If a job stayed `interrupted` past its grace, the next
-`--resume` checks its contract and current status. A job that recovered is
-polled or collected under its original ID. If it is still interrupted, its
-units join the replacement plan under the current host and job size limits.
-`job_ceiling` reports the largest admitted replacement.
+them with the rest. For a job that stayed `interrupted` past its grace at
+dispatch, that `--resume` checks its contract and current status without
+waiting again. A job that recovered is polled or collected under its original
+ID. If it is still interrupted, its units join the replacement plan under the
+current host and job size limits. `job_ceiling` reports the largest admitted
+replacement.
 
 The invocation's `environment.remote.fleet[]` includes harvested jobs and jobs
 observed during dispatch. Harvested entries carry `resumed: true`; the
@@ -5195,9 +6658,48 @@ client lists per-section libraries, `corner_section_libs_comparison`. Both
 report `not_comparable` because this invocation harvested no worker identity.
 `environment.models_lib_sha256_scope` remains `"client"`.
 
-The client stores observations in `batch-run-history.json` under the artifact
-directory before replacing the shard map. It binds them to the checkpoint
-fingerprint and request digest. A fresh run starts a new history. On a legacy
+<a id="whole-run-job-list"></a>
+
+**Whole-run job list.** `environment.remote.fleet[]` (for one unsharded job,
+`environment.remote` itself) describes only what the reporting invocation
+harvested or dispatched. A `--resume` report also lists the run's jobs, each
+once, in `environment.remote.run.jobs[]`
+([#12137](https://github.com/2AMLogic/klayout-tools/issues/12137)): every job
+with launch evidence in this output directory, and every job named by
+`corners[].job_id` on a unit that ran. A submission with no launch evidence is
+not listed. Each entry has:
+
+- the fields of the job's `fleet[]` entry, as retained when a round observed it
+  (`job_id`, `runner_klt_version`, `client_submitted_at`, `client_launched_at`,
+  `client_status_terminal_at`, `client_collected_at`, `corner_ids`,
+  `worker_environment` and the rest);
+- `record_status`: `"observed"`, or `"unknown"` when no record was retained. That
+  is so for an artifact directory written by an earlier version, a round stopped
+  before it retained the record, and a job that returned no record block. Then
+  `state`, the four `client_*` times, `runner_klt_version`, `corner_ids` and
+  `worker_environment` are `null` and `runner_compatibility` is `"unknown"`.
+  Nothing is reconstructed, and such an entry is not evidence of verification;
+- `contributed_units`: how many units of this report's `corners[]` ran and name
+  the job. `0` marks a launched job that contributed none, such as a failed shard
+  later replaced. When some units that ran name no job
+  (`run.unattributed_units`), positive counts are lower bounds and `null`
+  replaces `0`;
+- `launched_at` and `terminal_states`: the launch and first-terminal times
+  observed for the job, in UTC.
+
+The retained record is that of the round that collected the job's outputs.
+Until then a later observation updates it without erasing the submit and launch
+times, which a re-attach does not see. A `null` client time in an observed record
+means no retained observation saw it.
+
+An unsharded `--resume` report has `run` only when an earlier unfinished
+`--resume` round of the same request left observations, or a restored unit names
+a job this invocation has no record of. Reports of runs without `--resume`, and
+of other backends, have no `jobs[]`.
+
+The client stores observations and job records in `batch-run-history.json` under
+the artifact directory before replacing the shard map. It binds them to the
+checkpoint fingerprint and request digest. A fresh run discards them. On a legacy
 resume, `history_coverage: "partial"` means the original `declared_hosts` and
 `rounds` are null. Job counts and the observed time span cover only available
 evidence; with no known launch, the count is null. `"from_start"` means the
@@ -5219,16 +6721,23 @@ all
 ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900), see
 "Requiring a PDK revision match").
 A shard map or checkpoint written for a Monte Carlo request before #8390 no
-longer matches, so it cannot be resumed once: re-run without `--resume`.
-Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
+longer matches, so it cannot be resumed once: re-run without `--resume`, or
+recover it explicitly with
+`--adopt-legacy-fingerprint` ("Adopting a pre-#8390 Monte Carlo shard map").
+Non-Monte Carlo fingerprints did not change. A map that still matches but
+cannot show which init lines its jobs ran is refused too, and kept; the same
+flag adopts it ("Adopting a shard map of unknown init lines").
+Without `--resume` an existing map is ignored and
 overwritten. When the sweep finishes with no unrun corner, the map is replaced
 by a completion record (below); a sharded `--attach` keeps its map (by its
 path or by one shard's job id, [#10913](https://github.com/2AMLogic/klayout-tools/issues/10913);
 a multi-leg caller such as `klt pex --attach`
 removes it once every leg has collected, so an interrupted attach can be re-run).
-A refusal names the fingerprint (shown as hash prefixes; it is one hash of
-units, seed, netlist, settings and -- for a gated run, its PDK requirement --
-so which of those changed is not recoverable). `hosts` is not compared on resume
+A refusal names the fingerprint (shown as hash prefixes) and, as far as the
+map's recorded `fingerprint_scheme` tells, whether the scheme or a
+fingerprinted input changed (units, seed, netlist, settings and -- for a gated
+run, its PDK requirement); a map that records no scheme cannot say which.
+`hosts` is not compared on resume
 ([#4821](https://github.com/2AMLogic/klayout-tools/issues/4821)): a changed
 shard count re-splits the remaining units under the new count. A shard lost
 at the collect stage
@@ -5258,10 +6767,30 @@ because the checkpoint does not record the limits it ran under.
 
 A corner the worker skipped (`budget_exceeded`, `orphaned`,
 `timeout_budget_unreachable`) keeps either sweep open, sharded or not: no
-record is written, the shard map stays, and `--resume` submits only the skipped
+record is created, the shard map stays, and `--resume` submits only the skipped
 corners
 ([#10998](https://github.com/2AMLogic/klayout-tools/issues/10998); see
-"Worker-skipped corners are resumable too" above).
+"Worker-skipped corners are resumable too" above). A single job that orphaned
+every corner it ran is not re-attached, since its report cannot change.
+
+Earlier versions could save a skipped corner as finished in this record.
+`--resume` judges each such skip by the limits submitted to the latest job that
+ran the corner, named by the record's `environment.remote` or run history. If
+neither names it, the run is refused with `resume_fingerprint_mismatch` before anything
+is submitted; delete the record and rerun with `--resume` to run the skipped
+corners. A single-job retry that is skipped again updates the record with its
+own reports, job and run history, so later runs judge the newer limits. A retry
+split over several jobs leaves a shard map instead: the map decides the units it
+lists and the record still decides the rest. A retry from the record counts as a
+new round in `environment.remote.run`. That history is `partial` when the record
+kept none, or when a limit changes again after a retry has left a shard map
+([#10610](https://github.com/2AMLogic/klayout-tools/issues/10610)).
+
+A record carries `retry_attempts` (`{corner_id: attempts}`, issue #11689) once
+`--retry-errored` has re-run a unit. While such a unit is outstanding its
+corner is absent from the record and the ledger names it, so `--resume` still
+admits the record and dispatches the unit; the run that re-ran it replaces the
+record with one covering the whole sweep.
 
 A checkpoint from an earlier version that omits the request identity is
 reused, but leaves no completion record, so the next resume runs the sweep
@@ -5330,7 +6859,13 @@ map for the harvest. An unsharded resume keeps its previous checkpoint and
 the last job's receipt so it can retry collection. A record written before
 #9356 (no `remote` / `history`) is
 reused as it was, with no provenance to carry: its rebuilt report has no
-`environment.remote` jobs, as before. Nothing else in the JSON report
+`environment.remote` jobs, as before. Since
+[#11576](https://github.com/2AMLogic/klayout-tools/issues/11576) each
+`corners[]` entry of the record names the job its report came from
+(`job_id`, see "Fleet sharding"), and the rebuilt report keeps it, so a
+finished split run's corners stay attributable to their jobs after the map is
+gone; a record written before that is reused with the field absent, and
+nothing is inferred from `job_ids`. Nothing else in the JSON report
 changes.
 
 The dispatch-time fail-fast probe is skipped for `batch` —
@@ -5471,10 +7006,13 @@ learned only on the instance is refused by the job's own feature gate before
 `klt sim` runs; under `warn` the job runs and the report reads
 `runner_request_features.status: "unsupported"` with the row in `missing`,
 while `worker_environment.threads_per_worker` stays `null`. With the option
-unset there is no explicit-pin requirement: the implicit `set num_threads=1`
-a deck pool resolves on the executing host needs no runner feature. To reach
-an older runner, put `set num_threads=<N>` in `options.ngspice_init` (floor
-`0.10.0`) or in a `.spiceinit` input of each deck.
+unset there is no explicit-pin requirement, but the implicit `set num_threads=1`
+of a deck pool is also absent before `0.10.8`: klt forwards it through
+`options.ngspice_init` on the instance, or says it could not
+([#11748](https://github.com/2AMLogic/klayout-tools/issues/11748), "Threads per
+worker"). To set a count other than 1 on an older runner, put
+`set num_threads=<N>` in `options.ngspice_init` (floor `0.10.0`) or in a
+`.spiceinit` input of each deck.
 
 **Recording is a second, higher floor**
 ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)). Applying the
@@ -5810,6 +7348,9 @@ release segment:
 | `options.ngspice_options` ([#4212](https://github.com/2AMLogic/klayout-tools/issues/4212)) | `options.ngspice_options` is set and non-empty | `0.8.0` |
 | `options.osdi_preload` | `options.osdi_preload` is set and non-empty | `0.7.0` |
 | `osdi_pdk_relative` | The worker receives a PDK-relative preload object. The mandatory preflight checks the installed CLI. | `0.9.3` release segment |
+| `filesource_data` ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656)) | The job ships a `filesource` data file. The mandatory preflight checks that the installed CLI links it. | `0.10.15` release segment |
+| `checks.terminal_voltage` ([#12146](https://github.com/2AMLogic/klayout-tools/issues/12146)) | `checks.terminal_voltage` is declared; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would not run the check). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
+| `decks[].reduce` ([#12336](https://github.com/2AMLogic/klayout-tools/issues/12336)) | a `decks[]` entry declares `reduce`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would skip the reduction and return the rawfiles). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `options.stage_model_inputs` | `options.stage_model_inputs` is set | `0.7.0` |
 
 The rows from `measurements[].expr` down are the released entries of
@@ -6189,7 +7730,7 @@ contents), size-capped, serialised with a JSON encoder, errors recorded as
 | --- | --- |
 | `capture` | `ok`, `absent` (older worker, no artifact, poll timeout) or `malformed`. When not `ok`, preflight observations are `null`. The worker's simulation report supplies `ngspice_init` and `threads_per_worker` independently. |
 | `simulator` | `requested_binary`, `binary_source` (`request` / `KLT_NGSPICE_BINARY` / `PATH`), `selected_path` (binary actually selected on the worker), `version_banner` (full `--version` text, bounded to 2000 chars), `version_probe` (`ok` / `timeout` / `exit_N` / `error` / `unavailable`). Regular ngspice batch captures include `binary_sha256` when the worker resolves the executable — corner and deck-list requests alike ([#11629](https://github.com/2AMLogic/klayout-tools/issues/11629)). It is a lowercase SHA-256 digest, or `null` if hashing failed. Older captures, unresolved executables and Xyce requests omit the key. |
-| `ngspice_init` | Issue #6045. Corner-mode worker report's `{source, lines, sha256}` (on a deck-list report, issue #9908: the worker's deck report's block, `null` when the worker generated no init or reported none): path-free `source` is `request`, `thread_pin`, `home` or `none`; `lines` is retained only for klt-written `request`/`thread_pin` files, never home contents. Digest is `sha256:<hex>` (`null` for `none`). Missing/legacy, Xyce or malformed observations are `null`. Collected from the worker's simulation report after execution, independently of preflight `capture`, including recovered failed jobs and each fleet shard (for a deck-list job killed before its report, from the `launch` block of the pool record it wrote before its first unit, [#11552](https://github.com/2AMLogic/klayout-tools/issues/11552)). Init lines are bounded to 256 entries, 2000 characters per entry and 32768 characters total including newlines; oversized content is rejected as `null`, never truncated beside its full-file digest. On a deck list whose runner `klt` is `0.10.0` up to, not including, `0.10.8` the worker records no block at all ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): the field is `null` and the report carries `batch_deck_ngspice_init_unrecorded` naming the gap and the runner version -- the client never fills a block in from the request. The client's `environment.ngspice_init.source` remains `runner`; SSH and deck-mode provenance are outside this field's scope. |
+| `ngspice_init` | Issue #6045. Corner-mode worker report's `{source, lines, sha256}` (on a deck-list report, issue #9908: the worker's deck report's block, `null` when the worker generated no init or reported none): path-free `source` is `request`, `thread_pin`, `home` or `none`; `lines` is retained only for klt-written `request`/`thread_pin` files, never home contents. Digest is `sha256:<hex>` (`null` for `none`). Missing/legacy, Xyce or malformed observations are `null`. Collected from the worker's simulation report after execution, independently of preflight `capture`, including recovered failed jobs and each fleet shard (for a deck-list job killed before its report, from the `launch` block of the pool record it wrote before its first unit, [#11552](https://github.com/2AMLogic/klayout-tools/issues/11552)). Init lines are bounded to 256 entries, 2000 characters per entry and 32768 characters total including newlines; oversized content is rejected as `null`, never truncated beside its full-file digest. On a deck list whose runner `klt` is `0.10.0` up to, not including, `0.10.8` the worker records no block at all ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): the field is `null` and the report carries `batch_deck_ngspice_init_unrecorded` naming the gap and the runner version -- the client never fills a block in from the request. The client's `environment.ngspice_init.source` remains `runner`, and that block's `observed` carries this value when every job of the run reported the same one ([#11663](https://github.com/2AMLogic/klayout-tools/issues/11663); `null` when they differ or any is unobserved, and a `none` here on a request without `options.ngspice_init` warns once on stderr -- see "What was in effect is recorded"); SSH and deck-mode provenance are outside this field's scope. |
 | `model_inputs` | Under `options.stage_model_inputs`: `[{name, sha256}]` digests of the staged model files in `$EDA_INPUT_DIR` -- a sample bounded to the first 64 files; `model_inputs_closure` covers the rest. `null` otherwise or when an older worker does not report it. Lifted to `environment.remote.runner_model_inputs`. **Staged files only**: a runner-resolved, image-baked `.osdi` (issue #3819) is never staged, so it can never appear here -- its digest is `environment.remote.runner_osdi_preload` instead. |
 | `model_inputs_closure` | Under `options.stage_model_inputs` (issue #10090): `{count, sha256}` -- how many staged files the worker hashed (every one, up to the stager's 512-file cap) and a SHA-256 over their sorted `(name, sha256)` pairs, which `pdk_stamp_comparison` recomputes from `environment.staged_model_inputs`. `null` otherwise, from an older worker, or when any file failed to hash. |
 | `pdk` | `variant` is the requested PDK and `root` is the worker’s `$PDK_ROOT`. The worker probes `$PDK_ROOT/<variant>/SOURCES` for the revision stamp. It reports `stamp_scheme: "sources-sha256"`, the digest in `stamp_sha256`, and bounded text in `stamp_text`. If that file is unreadable, the store marker supplies `stamp_scheme: "store-version-sha256"`, the SHA-256 of its trimmed version string, and `stamp_text: "store:<version>"` -- read from the PDK the worker resolved, by the same nearest-marker rule as `install` (inside the variant tree, then beside its real path; a nearer marker that is present but unusable is not skipped, issue #10102), or, with no resolved tree, from the parent of the real path of `$PDK_ROOT/<variant>` (issue #5318). Stamp fields are `null` when neither probe yields a revision. Under `options.stage_model_inputs`, `models_staged` is true. The worker reports `stamp_scope` as `image` when models are staged or when a deck’s `.include` or `.lib` closure stages one of that unit’s declared `inputs[]` (issue #7981). Otherwise `stamp_scope` is `executed`. The worker also reports `install` and `store_layout` for the PDK it discovers. |
@@ -6272,12 +7813,17 @@ directives say which staged files it names: a matching digest shows which
 bytes were staged beside the deck, not that the simulator opened them -- klt
 does not trace simulator file access.
 
-Four sibling fields sit on `environment.remote` itself (and on each `fleet[]`
-member), for a runner whose image has no readable `SOURCES` stamp. The first
-pair (issue #5321) attests the `models.lib`; the second (issue #5457) attests
-the per-section corner libraries, which carry the identity when there is no
-`models.lib` to attest:
+<a id="batch-model-evidence"></a>Each batch job reports model evidence on
+`environment.remote` or its `fleet[]` member. These fields also work with
+images that lack a readable `SOURCES` stamp. `runner_models_lib_sha256` and
+`models_lib_comparison` (issue #5321) attest the `models.lib`.
+`runner_corner_section_libs` and `corner_section_libs_comparison` (issue #5457)
+attest the per-section corner libraries, which carry the identity when there is
+no `models.lib` to attest.
 
+- `runner_model_library_closure` records the job's pre-dispatch hashes of
+  nested model files, including those in an installed PDK. See
+  [Model library dependency hashes](#model-library-dependency-hashes).
 - `runner_models_lib_sha256`: the `environment.models_lib_sha256` the runner's
   own `klt sim` reported, i.e. the model card the worker actually loaded;
   `null` when absent or malformed (older runner, error envelope), so
@@ -6335,7 +7881,7 @@ exactly the shape that has no all-device library to point `models.lib` at.
 A third sibling covers the OSDI objects the runner loaded (issue #5562):
 
 - `runner_osdi_preload`: the runner's own `environment.osdi_preload` lifted to
-  `[{name, sha256}]` in declared order -- the digests of the `.osdi` files the
+  `[{name, sha256, build}]` in declared order -- the digests of the `.osdi` files the
   worker actually opened, which for a runner-resolved, image-baked object the
   submitting host never sees. `null` when the runner does not report it
   (older runner, error envelope, malformed report), so "unknown" is
@@ -6403,7 +7949,7 @@ comparison's status, so a divergence can be attributed from the report alone:
 | Runner | `environment.remote.worker_environment.pdk.stamp_text` (plus `stamp_scheme` / `stamp_sha256`, and under sharding the same block on each `fleet[]` member). |
 | Submitter's model library | `environment.models_lib_sha256` -- a content hash of the top model library file actually loaded. |
 | Runner's model library | `environment.remote.runner_models_lib_sha256`, compared in `models_lib_comparison`. |
-| Runner's OSDI objects | `environment.remote.runner_osdi_preload` (`[{name, sha256}]`), joined onto `environment.osdi_preload_runner_resolved[].sha256`. |
+| Runner's OSDI objects | `environment.remote.runner_osdi_preload` (`[{name, sha256, build}]`), joined onto `environment.osdi_preload_runner_resolved[].sha256` and `.build` (see [OSDI build manifests](#osdi-build-manifests)). |
 | Runner's own includes | `environment.remote.runner_netlist_closure[].runner_sha256`, joined onto `environment.netlist_closure[].runner_sha256` (issue #10544). |
 
 On a new run, the submitter hashes the top model library, `osdi_preload`
@@ -6634,7 +8180,8 @@ Set `options.keep_artifacts: true` (and pass `--outdir DIR` to choose where
 they land). The job writes `artifacts/` inside its `outputs/`, klt downloads
 it, and each corner's `artifacts.deck` / `artifacts.log` point at the local
 copies under `DIR` (one `DIR/<job_id>/` subdirectory per shard when
-`hosts > 1`). This works for any run that produced a simulator report,
+`hosts > 1`) -- by absolute path, or relative to the report's `outdir` under
+`--portable-paths`. This works for any run that produced a simulator report,
 including failed corners and exit-3/4 jobs.
 
 What comes back for a kept corner, per corner directory: `corner.cir`, the
@@ -6942,20 +8489,22 @@ in the deck path), exactly as corner jobs do.
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `decks[]` | array\<object\>, required | The units to run. Each entry: `id`, `deck`, optional `inputs[]`, `outputs[]`, `timeout_s`. Every rejectable condition below fails before any upload, SSH push, or fleet launch (exit 1). |
+| `decks[]` | array\<object\>, required | The units to run. Each entry: `id`, `deck`, optional `inputs[]`, `outputs[]`, `timeout_s`, `reduce`. Every rejectable condition below fails before any upload, SSH push, or fleet launch (exit 1). |
 | `decks[].id` | string, required | Unique unit identifier; doubles as the unit's directory name under `outdir`, so it must be a single path segment (no `/`, no `..`). Uniqueness ignores letter case and Unicode normalization ([#10418](https://github.com/2AMLogic/klayout-tools/issues/10418)): `A` and `a`, or the precomposed and the decomposed spelling of `é`, can be one directory on a case-insensitive filesystem (the macOS default), where the later unit's run removed the earlier unit's outputs while the report listed both units as `pass`. Such a pair is refused on every backend and every filesystem, before anything runs or uploads, with exit `1` and an error naming both entries; an exact repeat keeps its `duplicates an earlier deck id` message. Even a single id is refused if it contains a code point unassigned in the running Python’s Unicode tables (category `Cn`). A filesystem with newer tables could treat that character as a case variant of another name. Two ids match if their `casefold()` strings are equal or if they are a Unicode canonical caseless match (NFD, `casefold()`, NFD). It is wider than some filesystems' own (`straße` and `STRASSE` match), and it does not join dotless `ı` and `i`, which uppercasing maps to one `I`. |
 | `decks[].deck` | string, required | Path to the pre-composed deck. Relative paths resolve against the request file's directory. **Shipped byte-for-byte** — never rewritten. |
 | `decks[].inputs[]` | array\<string \| {path, name}\> | Extra input files copied into the unit directory. A bare string lands at its basename; the object form names the destination explicitly. Destinations must be relative and traversal-free. |
 | `decks[].outputs[]` | array\<string\> | Unit-relative paths the deck is expected to write (parent directories are created up front). After the run each is reported as present (`outputs`) or absent (`missing_outputs`) — a missing output is evidence, never a silent drop. Outputs must not name a staged input. |
 | `decks[].timeout_s` | number | Per-unit wall-clock budget. Defaults to `options.timeout_s`, then `120` (the corner default). Must be positive and finite. Exceeding it kills the engine; whatever it emitted first is kept. |
+| `decks[].reduce` | object | Optional worker-side reduction ([#12336](https://github.com/2AMLogic/klayout-tools/issues/12336)): `argv` (non-empty list of strings) and an optional `timeout_s` (default: the unit's own). Needs operator approval and at least one `outputs[]` entry. See "Reducing large outputs on the worker". |
 | `engine` | string | Must be `"ngspice"` (the default). Deck transport composes and grades nothing, so there is no `xyce` deck path. |
 | `models.pdk` / `models.pdk_root` | string | Image selection for `remote`/`batch` — the same field, semantics, and validation as corner requests (`remote` refuses to provision without `models.pdk`; `batch` validates it against the published fleet images). Independent of any corner axis; PDK model files stay on the image. |
 | `options.timeout_s` | number | Default per-unit timeout (see `decks[].timeout_s`); positive and finite. |
 | `options.max_workers` | integer | Worker-pool size for `local-parallel`; overridable with `--max-workers`, capped by `$KLT_SIM_MAX_WORKERS`, same as corners. |
 | `options.mem_per_worker_mb` | number | Per-worker memory footprint in MiB (positive). Lowers the `local-parallel` pool to what the running host's available memory fits, same as corners (see "Memory cap"); forwarded in the worker request for `remote`/`batch`. An invalid value is an application error (exit 1) before any upload or launch. |
-| `options.threads_per_worker` | integer | Same meaning and rule as corners ("Threads per worker"): a positive integer pins every unit through `set num_threads=<N>`, the first line of the `.spiceinit` klt writes in each unit's directory, a one-deck request included. Unset, units that would share the host — the pool resolved on the executing host can run more than one of the job's pending decks at once — get `set num_threads=1`; a lone worker keeps the ambient settings. Forwarded in the worker request for `remote`/`batch`, so the pin resolves where the decks run. An invalid value is an application error (exit 1) before any upload or launch. A `batch` deck list carrying the option needs a fleet runner `>= 0.10.8` ([#11400](https://github.com/2AMLogic/klayout-tools/issues/11400)): a runner that predates it drops the pin, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, a runner learned only on the instance is refused by the job's own feature gate before `klt sim` runs, and under `warn` the report reads `runner_request_features.status: "unsupported"` with `worker_environment.threads_per_worker: null`. With the option unset no pin feature is required. To reach an older runner, put `set num_threads=<N>` in `options.ngspice_init` instead. |
+| `options.threads_per_worker` | integer | Same meaning and rule as corners ("Threads per worker"): a positive integer pins every unit through `set num_threads=<N>`, the first line of the `.spiceinit` klt writes in each unit's directory, a one-deck request included. With the option unset, current runners pin to one when several decks can run concurrently or the executing host's one-minute load average exceeds its logical CPU count. Otherwise a lone worker inherits the ambient settings. Forwarded in the worker request for `remote`/`batch`, so the pin resolves where the decks run. An invalid value is an application error (exit 1) before any upload or launch. A `batch` deck list carrying the option needs a fleet runner `>= 0.10.8` ([#11400](https://github.com/2AMLogic/klayout-tools/issues/11400)): a runner that predates it drops the pin, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, a runner learned only on the instance is refused by the job's own feature gate before `klt sim` runs, and under `warn` the report reads `runner_request_features.status: "unsupported"` with `worker_environment.threads_per_worker: null`. For the fallback on older `batch` runners, see "Threads per worker" ([#11748](https://github.com/2AMLogic/klayout-tools/issues/11748)). To set a count on an older runner, put `set num_threads=<N>` in `options.ngspice_init` instead. |
 | `options.ngspice_binary` | string | Same resolution rules as corners (issue #2423). Interpreted on the *executing* host. |
 | `options.ngspice_init` | array\<string\> | Same meaning as corners (issue #2520): each string becomes one line of the `.spiceinit` written into every unit's own directory before `ngspice -b` runs there (issue #5738), on every backend. Replaces the executing host's `$HOME/.spiceinit` — lines must be complete. A unit staging its own `.spiceinit` while this is set is rejected by name (with the option unset the staged file is kept, after the thread pin when one is in effect). A `batch` deck list carrying the option needs a fleet runner `>= 0.10.0` (issue #9024): a runner that predates it drops the lines, so under the default `runner_version_check: "enforce"` the submit (and `--dry-run`) is refused before launch when the published image is known to be older, and a runner learned only after the run is reported `runner_request_features.status: "unsupported"`. A runner that meets that floor but predates the `0.10.8` recording floor applies the lines yet records no `ngspice_init` provenance ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): `klt sim` warns before launch and the report carries `batch_deck_ngspice_init_unrecorded` -- a warning, never a refusal. |
+| `options.prune_staged_includes` | boolean | Issue [#11730](https://github.com/2AMLogic/klayout-tools/issues/11730). Defaults to `false`. With `true`, `local` and `local-parallel` remove every unit's staged include closure copies -- each `.include`/`.inc` and `.lib <file> <section>` target and the `pre_osdi` file, exactly the names in `units[].include_sha256` -- from `<outdir>/<id>/` once the engine is gone, whatever the unit's status, so a campaign of N units sharing one model library leaves no library copy behind. The deck, `inputs[]`, `stdout.bin`/`stderr.bin`, `unit.json` and every declared output stay, `include_sha256` is still reported, the source files are never touched, and `--resume` still skips a pruned unit (see "Resuming a deck run"). An empty directory the prune emptied goes too. The copies are plain copies, never links, so the caller's files cannot be modified through them. A copy that cannot be removed (a directory the engine put in its place) is named on a `warning` diagnostic, `staged_include_prune_failed`, without changing the unit's status. **Refused by name on `remote` and `batch`, `--dry-run` included** (exit 1, before any upload or launch): those runs bring each unit's staged closure back into `outdir` unchanged. A non-boolean value is refused by name. |
 | `remote.*` / `batch.*` | object | The same backend blocks corner requests carry; only read for the matching backend. `remote.hosts` sharding is refused for deck requests — one off-host job runs the whole list across its own worker pool. |
 
 A deck-list request must not also declare `netlist`, `corners`, `analysis`,
@@ -6977,8 +8526,9 @@ with `--resume`. An explicit `--attach` takes precedence over the file's
 `options.resume` setting. `--require-pdk-match` (`options.require_pdk_match`) is
 accepted on `batch` and grades each collected unit against its worker's PDK
 revision — see "Requiring a PDK revision match"; it keeps a one-deck request
-on a host-default `batch` backend, is refused on every other backend, and
-cannot be combined with `--resume`.
+on a host-default `batch` backend and is refused on every other backend. With
+`--resume`, a finished unit is skipped only if the worker stamp kept in its
+record passes the check (see "Resuming a deck run").
 
 ### Preservation and isolation
 
@@ -7050,6 +8600,22 @@ cannot be combined with `--resume`.
   `deck_sha256` stay byte-for-byte as submitted. An absolute path under the
   *submitting* host's `$PDK_ROOT` is not rewritten (the deck is never
   modified) and is refused with a message naming this spelling.
+
+  **What `$PDK_ROOT` stands for**
+  ([#11826](https://github.com/2AMLogic/klayout-tools/issues/11826)). The
+  host that runs the units resolves `models.pdk` (with `models.pdk_root`,
+  when set) as a corner request does: this host for `local` and
+  `local-parallel`, the worker for `remote` and `batch`. When it resolves to
+  an install, that install's root is `$PDK_ROOT` for the whole run, whether
+  the variable was unset or named another store: in the directives klt
+  expands, in the files `--resume` hashes, and in ngspice's environment (so a
+  `.control` block reads the same root). As for a corner request, an install
+  found by discovery counts: if `$PDK_ROOT` names a tree that does not hold
+  `models.pdk` and another install on the host does, that install is used.
+  Set `models.pdk_root` to choose one. Without `models.pdk`, or when it
+  resolves to no install on that host, the environment is left as it is; a
+  deck that needs no PDK file runs either way. `models.pdk_root` alone does
+  not pin `$PDK_ROOT` here. klt's own process environment is not changed.
 
   For example, on a runner with `gf180mcuD` installed, a corner request
   resolves `models.lib` relative to the variant selected by `models.pdk`.
@@ -7138,7 +8704,15 @@ cannot be combined with `--resume`.
   staged include, or declared output may claim them; so does `unit.json`,
   the completion record `--resume` reads. `ngspice -b <deck>`
   runs with the unit directory as `cwd` — the invocation a local `ngspice -b` in the
-  caller's own harness would be.
+  caller's own harness would be. The staged closure copies stay in the unit
+  directory after the run; `options.prune_staged_includes` (issue
+  [#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) removes
+  them once the engine is gone, on every status alike, leaving the deck,
+  the declared `inputs[]`, both streams, `unit.json` and the declared
+  outputs. klt copies rather than links them, with or without the option:
+  a staged include whose text names a `$VAR` file is rewritten in place
+  before the engine runs, and a deck's `.control` block can write into its
+  unit directory, so a link would put the caller's file at risk.
 - **Streams are evidence, untouched.** Each unit's engine stdout and
   stderr are captured as separate **binary** files (`stdout.bin`,
   `stderr.bin`) with no decoding, stripping, or normalization. Both files
@@ -7183,34 +8757,102 @@ directory of the request is left alone.
 | `mode` | `"decks"` |
 | `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. |
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
-| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
+| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
-| `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure. |
+| `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure; their files are under `host_resolved_files`. |
+| `units[].host_resolved_files` | `{"complete": <boolean>, "sha256": {<path>: <digest or null>}}`: the model files the executing host supplied to the unit, hashed on that host (additive, [#12323](https://github.com/2AMLogic/klayout-tools/issues/12323)). `null` when unknown. See [Files the executing host supplied](#files-the-executing-host-supplied-12323). |
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its evidence comes from the earlier run's record), `false` for a unit that ran. |
 | `units[].unverified_files` | Present only on a unit that `--resume` skipped on `batch` and whose deck loads files that only the worker can read (additive, [#10639](https://github.com/2AMLogic/klayout-tools/issues/10639)): the targets, as in `host_resolved`, that klt could not compare with the earlier run. See [Files only the worker can read](#resume-deck-worker-files). |
 | `units[].stdout_partial` / `units[].stderr_partial` | Present only on a unit that a job without a usable deck report left **with its completion unverified** — no verified completion record on the ceiling-kill path; records are not read at all for a `failed` or `interrupted` job — and only for each stream installed from the job's uploaded output (additive, [#10199](https://github.com/2AMLogic/klayout-tools/issues/10199)): `true` means the file at `stdout` / `stderr` **may be incomplete** — what the upload held of the engine's output — and is not evidence of a completed unit. The unit keeps the job's own failure (`batch_job_timeout` / `batch_job_failed` / `batch_job_interrupted`): `status: "error"`, `duration_s: null`, `exit_code: null`, every declared output in `missing_outputs`; its diagnostic names the streams that came back. Never present on a unit reported from its completion record or on a collected report. See "Partial streams of a unit cut off mid-run". |
 | `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
 | `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `engine_build` (off-host runs only, issue #11629: the worker's build as on a corner report, `{version_banner, binary_sha256, probe, reason}`, read from the worker capture -- `binary_sha256` is the SHA-256 of the executable the worker selected, and `null` -- with `probe`/`reason` saying why -- when the capture is missing or legacy, the executable was unresolved, the hash failed, or a split run's shards disagree; a deck-list report carries no `client_engine_build`, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. Every run that launched units also carries the corner report's `threads_per_worker` and `ngspice_init` — the pin and the init klt generated for them, `ngspice_init` being `null` when klt generated none ("Threads per worker"); a `batch` run exposes the worker's through `remote.worker_environment` too, and a split run keeps each shard's own `threads_per_worker` and `ngspice_init` on its `remote.shards[]` entry instead of the top level ([#9908](https://github.com/2AMLogic/klayout-tools/issues/9908)), `null` where the worker reported none. A `batch` run this client launched also carries the corner report's `capacity_wait` on its `remote`, and on each `remote.shards[]` entry of a split run ([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)); `--attach <job id>` omits it, while `--attach <shard map>` recovers what the submit recorded per shard ([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)). Each `remote.shards[]` entry of a split deck-list run also keeps its own `environment.remote` block -- instance type, elapsed seconds, runner identity, `worker_environment` -- under `remote`, with that slice's own `job_ceiling` (see "Deck-list jobs and the fleet's whole-job ceiling"). A deck-list job that left no usable report adds `unit_recovery` — the decks reported from their completion records, and the streams recovered partial (`partial_streams`) — see "Recovering finished decks after a whole-job timeout" and "Partial streams of a unit cut off mid-run" below. |
-| `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields), and the deck-list init-recording gap (`batch_deck_ngspice_init_unrecorded`, [#11353](https://github.com/2AMLogic/klayout-tools/issues/11353): the runner applies `options.ngspice_init` but predates the `0.10.8` release that records it -- a warning under `enforce` too, and on a split run one entry whose `jobs[]` names each affected shard). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entry alone, when there is one ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
+| `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields), the deck-list init-recording gap (`batch_deck_ngspice_init_unrecorded`, [#11353](https://github.com/2AMLogic/klayout-tools/issues/11353): the runner applies `options.ngspice_init` but predates the `0.10.8` release that records it -- a warning under `enforce` too, and on a split run one entry whose `jobs[]` names each affected shard), and the pre-launch minimum-pin warning for a request whose `engine_version` is a `">=..."` pin ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264): `batch_runner_lacks_engine_version_minimum` or `batch_runner_engine_version_minimum_unverified`, the corner report's entries with the same codes and fields, under either `runner_version_check`). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entries alone, when there are any ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
 
 The content hashes are additive in `schema_version: 4`. Save the report to
 compare its digests with the files after another run reuses `outdir`.
 Resume and whole-job timeout recovery reuse digests from the verified
 completion record. A failed `remote` job can supply the same digests when
-its pulled unit tree verifies. For an unrun unit, a recovered tree without a
-verified record, or a report from a runner that predates these fields, the
-client emits `null` for both streams, both closure maps and each declared
-output's digest. Collection never substitutes a digest computed after the run.
+its pulled unit tree verifies, and so does a report from a runner that
+predates these fields (before `0.10.11`,
+[#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)): the
+client completes each such row from the `unit.json` in this job's own
+download when that record verifies, and otherwise emits `null` for both streams, both
+closure maps and each declared output's digest, with a
+`content_hashes_unavailable` diagnostic saying so. For an unrun unit or a
+recovered tree without a verified record, the client emits the same `null`s.
+Collection never substitutes a digest computed after the run.
 How a row relates to the `unit.json` beside it is stated under
 [A unit's report row and its `unit.json`](#a-units-report-row-and-its-unitjson-11510).
+
+### Files the executing host supplied (#12323)
+
+`include_sha256` covers the closure a unit ships. A target written through a
+`$VAR`, such as `$PDK_ROOT`, is the executing host's to resolve, so no staged
+digest says what it holds. `units[].host_resolved_files` does: before the engine
+starts, the host that runs the unit reads each file the deck loads from outside
+the unit directory and records its SHA-256, on every backend that runs a unit.
+
+```json
+"host_resolved_files": {
+  "complete": true,
+  "sha256": {
+    "$PDK_ROOT/gf180mcuD/libs.tech/ngspice/design.ngspice": "<sha256>",
+    "$PDK_ROOT/gf180mcuD/libs.tech/ngspice/sm141064.ngspice": "<sha256>"
+  }
+}
+```
+
+The map is per unit, so look a deck's files up by its `id`. For the revision of
+the PDK that held them, read `environment.remote.worker_environment.pdk` for a
+single job, or the `worker_pdk` of the `environment.remote.shards[]` entry whose
+`unit_ids` names the unit. The stamp and the digests are separate evidence:
+other bytes under the same revision and path give another digest.
+
+**Coverage.** `.include`/`.inc`, `.lib <file> <section>` and `pre_osdi <file>`,
+in the deck, in its staged closure and in the files those reach on the host,
+followed by ngspice's file lookup and section rules (see "Preservation and
+isolation"): an include anywhere in a library file is loaded, and only the
+selected section's `.lib` references are expanded. A file that no such directive
+reaches is not read. **Not covered:** files a `.control` script opens (`source`,
+`load`, `shell`, `osdi`) and files loaded by `spinit`, `.spiceinit` or
+`options.ngspice_init` commands. `complete` speaks only of the covered
+directives.
+
+**Names.** A file under `$PDK_ROOT` is `$PDK_ROOT/<relative path>`, also when a
+variant directory is a link into a per-revision store (ciel, volare). Another
+file under the executing user's home directory is `~/<relative path>`, and any
+other is named by its path on that host. Files in the unit directory are not
+listed: declared inputs and the staged closure are under `input_sha256` and
+`include_sha256`.
+
+**Unknown is not empty.**
+
+| `host_resolved_files` | Meaning |
+| --------------------- | ------- |
+| `{"complete": true, "sha256": {}}` | The deck loads no file from outside the unit directory through a covered directive. |
+| `{"complete": true, "sha256": {...}}` | Every file the covered directives load from outside the unit directory is listed with its digest. |
+| `{"complete": false, "sha256": {...}}` | The map may not hold every file. A `null` digest names a target that no readable file answered, such as a missing file or an unset variable (then spelled as on the card). `complete` is also `false` for a card or library section klt cannot follow, for two files that take one name with different bytes, and for a `.spiceinit` that changes how ngspice finds files (`set sourcepath`, or a PSpice/LTspice `ngbehavior`). |
+| `null` | No evidence: the runner predates the field, or the unit has no completion evidence (never run, a failed job, partial streams only). |
+
+The client never fills the field from its own copy of the PDK or from the
+revision stamp. A `batch` fleet runner reports it once the klt release it runs
+has the field. `--submit-only` followed by `--attach` reports what a blocking
+run does. `--resume` reports what the skipped unit's own run recorded, without
+reading the files again. The field is not part of the resume key: a record
+without it is still reused, and reads `null`.
+
+Each file is listed once per unit that loads it. A full sky130 corner section
+loads about 300 files, which adds about 50 KB per unit to the report.
 
 ### A unit's report row and its `unit.json` (#11510)
 
 Every unit writes `<outdir>/<id>/unit.json`, whose `result` is that unit's
 result as the runner recorded it, beside the resume `key` and the runner's
-`output_sha256` map. For a unit run by a runner that has the content hashes
+`output_sha256` map. A `batch` collection adds a `worker_pdk` field beside
+them, outside `result`, when the job's worker reported a usable PDK stamp (see
+"Resuming a deck run"). For a unit run by a runner that has the content hashes
 (`0.10.11` and later, [#10397](https://github.com/2AMLogic/klayout-tools/issues/10397)),
 collected as the worker reported it, and neither resumed nor graded, the
 report's `units[]` entry **is** that `result`: the record is written from the
@@ -7222,15 +8864,28 @@ the reporting host, and the client adds or changes fields in these cases,
 each checked against the code:
 
 - **A runner that predates the content hashes** (before `0.10.11`). The
-  worker's report carries none of the five fields, and the client adds all
-  five to the row: `stdout_sha256`, `stderr_sha256`, `input_sha256` and
-  `include_sha256` are `null`, and `output_sha256` holds one `null` per
-  declared output (`{}` when the unit declares none). The record beside the
-  collected outputs predates the fields too, so its `result` has none of the
-  five, while its top-level `output_sha256` and its `key.inputs` /
-  `key.includes` hold the real digests. Such a row carries no content hash at
-  all: to bind a collected output, a staged include or a declared input to
-  that unit, read `unit.json`, not the row.
+  worker's report carries none of the five fields, and the client completes
+  the row from the record beside the collected outputs
+  ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)). It reads
+  that record from this job's own download, before the tree is installed
+  under `outdir`, so a `unit.json` an earlier run left there is never
+  consulted. When the record verifies -- this unit's, complete, still
+  agreeing with the files downloaded with it -- and its `result` agrees with
+  the row on every other field both carry, the row takes the record's digests
+  exactly: the recorded `output_sha256` under `output_sha256` (one `null` per
+  declared output the record does not hash), `key.inputs` / `key.includes`
+  under `input_sha256` / `include_sha256`, and `null` under `stdout_sha256`
+  and `stderr_sha256`, which a record that old does not carry. Verifying the
+  record rehashes its recorded outputs on the client; what the row publishes
+  is the worker's recorded digests, never one the client computed. Otherwise
+  -- no record, one that does not verify, or one that disagrees with the row
+  -- the client adds all five as `null` (`output_sha256` one `null` per
+  declared output, `{}` when the unit declares none) and appends a `warning`
+  diagnostic, `content_hashes_unavailable`, whose message says which of the
+  three it was. Such a row carries no content hash at all, and a `unit.json`
+  found at that unit's path under `outdir` is no substitute: do not use it to
+  bind a collected output, a staged include or a declared input to this run.
+  The record on disk is not rewritten either way.
 - **`--resume`.** Every row carries `resumed`, which the record does not, and
   a unit skipped on `batch` whose deck loads files only the worker can read
   also carries `unverified_files`. A skipped unit's row is its record's
@@ -7257,12 +8912,18 @@ each checked against the code:
 To check a report row against a `unit.json`, compare over the fields the
 record's `result` carries: whole-object equality is not a contract. Every
 shared field must agree, except `status` and `diagnostics` on a row that
-carries a `pdk_stamp_*` diagnostic, and except a hash field the record lacks
-(the row's `null` there is not a disagreement). Fields only the row carries
-(`resumed`, `unverified_files`, the five hash fields on an older record) are
-expected and say nothing against the row. A difference in a field both carry,
-outside the cases above, means the row is not that record's completion: treat
-it as a failed check, not as a version difference to be ignored.
+carries a `pdk_stamp_*` diagnostic, and except a `content_hashes_unavailable`
+entry under `diagnostics` on a row the client could not complete from its
+record. A hash field the record's `result` lacks is no disagreement: on a
+completed row its value is projected from the record (`null` for a stream
+digest the record does not carry), and on a row carrying
+`content_hashes_unavailable` it is `null`. Fields only the row carries
+(`resumed`, `unverified_files`, the five hash fields on an older record, and
+`host_resolved_files: null` where the runner reported none) are
+expected and say nothing against the row. A difference in a field both
+carries, outside the cases above, means the row is not that record's
+completion: treat it as a failed check, not as a version difference to be
+ignored.
 
 ### Resolving a list report's `outdir` (#9226)
 
@@ -7299,6 +8960,20 @@ To open a unit's evidence from a report:
   and `sim_commands.resolve_outdir` resolve it exactly as the CLI does.
   `--format text` prints that directory on its `outdir:` line either way.
 
+**A corner report under `--portable-paths` carries the same `outdir`
+([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)).** The
+corner report has no `outdir` of its own otherwise; with the flag it names
+its artifacts directory -- the default `.klt/sim` beside the request, or
+the `-o` directory, resolved exactly as above -- in the same `{path, scope}`
+form, and its kept-artifact paths are relative to it: join `outdir.path`
+onto the checkout root (`scope: "repo"`), or the directory you passed
+(`scope: "external"`), then the corner's `artifacts.deck`,
+`artifacts.log`, `artifacts.values`, each `passes[].raw` and
+`artifacts.plots[].path`, top-level `plots[].path` and
+`measurements[].plot` onto that. A plot
+directory outside the artifacts directory reads `../..`-relative. Without
+the flag those paths are absolute and there is no `outdir`, as before.
+
 **Version 3 to 4.** `schema_version` `4` retypes `outdir` from the absolute
 string a version `3` list report carried to the object above. The version
 is per command and shared by all three `mode`s, so the corner report moves
@@ -7309,6 +8984,8 @@ and Python callers is always the `4` shape. Reports committed before the
 change are left as written — a version `3` record carries the absolute
 string and reads as before. A deck `--dry-run` plan and a `--submit-only`
 receipt carry no `outdir` and are unchanged.
+
+<a id="resume-deck"></a>
 
 ### Resuming a deck run (`--resume`, [#3957](https://github.com/2AMLogic/klayout-tools/issues/3957))
 
@@ -7342,6 +9019,8 @@ disk), so an interrupted run leaves either no record or a whole one. With
   the file the deck names is hashed, not what that file itself loads. On
   `batch` these files are not part of the key: the report names them instead
   ([below](#resume-deck-worker-files));
+- under `--require-pdk-match`, its record keeps a worker PDK stamp that passes
+  the check today ([below](#resume-deck-pdk-match));
 - it recorded `status: "pass"` with no `missing_outputs`;
 - every declared output still exists with its recorded SHA-256, and
   `stdout.bin`/`stderr.bin` exist and match any stream digests in the record.
@@ -7380,6 +9059,14 @@ available for recovery. Omit `--resume` to start a fresh run.
 A record written before #10656 carries no `host_resolved` digests, so a unit
 whose deck names such a file re-runs once after the upgrade on `local` and
 `local-parallel`; a unit that names none keeps its record.
+
+Neither check reads the staged closure copies in the unit directory: the key
+hashes the deck's source tree, and the record verifies outputs and streams.
+A unit run with `options.prune_staged_includes`
+([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)), whose
+`<outdir>/<id>/` therefore holds no `.include`/`.lib`/`pre_osdi` copies,
+skips under `--resume` exactly as it would with them still there; a unit
+that re-runs has its directory recreated and pruned again.
 
 <a id="resume-deck-worker-files"></a>
 **Files only the worker can read are not checked on `batch`**
@@ -7425,11 +9112,38 @@ shard map that `--attach <shard map>` collects (issue
 [#9978](https://github.com/2AMLogic/klayout-tools/issues/9978); see
 `--max-units-per-job` above).
 
-**Required PDK revision match.** `--resume` is refused together with
-`--require-pdk-match` / `options.require_pdk_match`, before anything is
-submitted or written (issue [#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)):
-a completion record does not say which PDK revision its worker used, so a
-skipped unit could not be graded.
+<a id="resume-deck-pdk-match"></a>
+**Required PDK revision match**
+([#11978](https://github.com/2AMLogic/klayout-tools/issues/11978)). `--resume`
+combines with `--require-pdk-match` / `options.require_pdk_match` on `batch`,
+so a sharded run can retry only its missing units and keep the check. When a
+`batch` job is collected (a blocking run, `--attach`, a `--resume` harvest or
+the recovery of a failed job), the client adds the PDK stamp of that job's
+worker to each unit's record, as `unit.json`'s `worker_pdk` (`variant`,
+`stamp_scheme`, `stamp_sha256`). It does so with or without the check. A later
+run that replaces the record replaces the stamp with it.
+
+Under the check, a unit is skipped only if its stamp passes the rules of
+"[Requiring a PDK revision match](#requiring-a-pdk-revision-match)" against
+what this run expects: the `models.pdk_expect` pin, else the stamp of this
+host's own install. Otherwise it is run again, and a notice on stderr counts
+the finished units that were not reused. That happens when:
+
+- the stamp differs from the expected one, for example after the pin changed;
+- the record has no stamp: it was written by a `local` run or by a `klt` from
+  before this rule, or the worker capture was missing or malformed, or lacked
+  the variant, scheme or digest;
+- the stamp could not describe the models that ran: the job staged models, or
+  one of its decks executed a declared `inputs[]` file (`stamp_scope_image`);
+- the job failed the check when it was collected (`pdk_stamp_mismatch` or
+  `pdk_stamp_not_comparable`). Such a record keeps no stamp even if the
+  expectation later changes to match the worker. To grade that job's results
+  again without paying for it, collect it with `--attach` while it is still on
+  the fleet.
+
+A matching stamp says nothing about each file only the worker can read, so a
+reused unit still lists those under `unverified_files`
+([above](#resume-deck-worker-files)).
 
 #### Decks a batch job is still running ([#10669](https://github.com/2AMLogic/klayout-tools/issues/10669))
 
@@ -7732,14 +9446,14 @@ same record carries the launch configuration under `launch` --
 `environment` holds them -- so a job killed before it published one reports,
 under `environment.remote.worker_environment`, the `threads_per_worker` and
 `ngspice_init` a published report from the same run would carry: an explicit
-`options.threads_per_worker` and the automatic multi-unit pin alike, when no
+`options.threads_per_worker` and the automatic pin alike, when no
 deck finished too, on a blocking run, `--attach` and each shard of a split
 run (its own, beside its `unit_ids` on `remote.shards[]`). A published
 report always wins over the record. Both stay `null` for a runner image
 predating the block, when the job's outputs were not collected, or for a
 record that is malformed or names another run's decks -- never filled in
-from the request. A lone worker with the option unset records no pin and
-reports `threads_per_worker: null`, as a published report would.
+from the request. A lone worker keeping ambient settings reports
+`threads_per_worker: null`, as a published report would.
 
 **The pre-submit advisory.** The client cannot see the job instance's pool,
 so before any upload — in `--dry-run` too — a deck list that omits
@@ -7946,6 +9660,135 @@ collection brought its record. **An instance lost without a surviving upload
 cannot be recovered this way**: with nothing under the job's `outputs/`
 prefix there is no transcript to recover, and the unit reports as before.
 
+### Reducing large outputs on the worker (`decks[].reduce`, [#12336](https://github.com/2AMLogic/klayout-tools/issues/12336))
+
+A transient rawfile is often large while the values a harness needs from it are
+small. A unit with a `reduce` object runs its reduction **beside the deck, on
+the executing host**, and returns only the declared results. Each unit's
+reducer runs in the deck-list worker pool, after that unit's `ngspice -b`
+exits 0. Omitting a rawfile from `outputs[]` alone does **not** keep it out of
+a `batch` download; declaring `reduce` does.
+
+```json
+{
+  "backend": "batch",
+  "models": { "pdk": "sky130A" },
+  "decks": [
+    {
+      "id": "tt_27c",
+      "deck": "rendered/tt_27c.spice",
+      "inputs": ["reduce.py"],
+      "outputs": ["summary.json"],
+      "timeout_s": 600,
+      "reduce": { "argv": ["python3", "-I", "reduce.py"], "timeout_s": 120 }
+    }
+  ]
+}
+```
+
+**Stage the reducer** as an ordinary `inputs[]` file and name it as the first
+argument after the interpreter that is not an option (`python3 -I reduce.py`,
+`awk -f reduce.awk trace.raw`). Inline code (`-c`), modules (`-m`) and an option
+value written as a separate word before the reducer are refused. It starts with the unit
+directory as its working directory, so it reads what the deck wrote there (the
+rawfile, and the engine's `stdout.bin`/`stderr.bin`) and writes the declared
+`outputs[]`. Staged files are copied without execute permission, so name an
+interpreter in `argv[0]` (`python3`, `sh`, `awk`). The interpreter and any
+library it imports come from the executing host's image.
+
+**Approve it.** The request cannot approve its own code. Pass
+`--command-approvals FILE` or set `$KLT_SIM_COMMAND_APPROVALS`; the file has the
+format of "Operator-approved commands" below, with one extra rule: an entry
+used for a reducer must have `bound_inputs` that pin the staged reducer, and
+every input that `argv` names, by content hash. An entry that pins only data
+files approves no reducer.
+
+```json
+{"schema_version": 1, "approvals": [
+  {"id": "tran-summary", "interpreter": "python3",
+   "allowed_arguments": [["-I", "reduce.py"]],
+   "bound_inputs": {"reduce.py": "sha256:<64 hex>"}}
+]}
+```
+
+```bash
+klt sim request.json --backend batch --command-approvals approvals.json -o out
+```
+
+```bash
+# the hash to put in bound_inputs
+printf 'sha256:%s\n' "$(sha256sum reduce.py | cut -d' ' -f1)"
+```
+
+An unapproved reducer is refused before anything runs or uploads, on every
+backend (`command_approvals_missing`, `command_not_approved`,
+`command_approvals_invalid`; exit 1). A `batch` job receives only the matched
+entries, the worker checks them again, and the bound files are hashed once more
+after the simulation: a deck that rewrote one gets `reducer_not_approved` and
+the reducer does not start. `--attach` collects and runs nothing, so it needs no
+approvals. `--batch-set` refuses `--command-approvals`; set the environment
+variable there. A set's preflight and dry run apply the same refusal to each
+reducing member.
+
+This is a **trusted-code policy, not isolation**. A deck can itself run shell
+commands (`.control` / `shell`), and a reducer runs with the job's network and
+S3 role. Prefer `python3 -I`, which keeps the unit directory off the import
+path, so another staged file cannot stand in for a library the reducer imports.
+
+**What comes back.** A reducing unit runs in a temporary directory on the
+executing host (under `$TMPDIR`), which is removed afterwards. Its
+`<outdir>/<id>/`, and on `batch` the job's upload, hold only:
+
+| File | Content |
+| ---- | ------- |
+| declared `outputs[]` | Those that exist, byte-for-byte. A rawfile listed here is returned too. |
+| `stdout.bin`, `stderr.bin` | The engine's streams, written as it prints. |
+| `reducer_stdout.bin`, `reducer_stderr.bin` | The reducer's streams, when it started. Both names are reserved. Keep them small: they are returned. `--resume` reruns a unit whose recorded streams are gone or changed. |
+| `unit.json` | The completion record `--resume` reads. |
+
+The intermediate rawfile, anything else the deck or reducer wrote, and the
+staged copies of the deck, inputs and includes are **not** published, whether
+the unit passes or fails. This holds on `local` and `local-parallel` too; to
+debug a reducer against its rawfile, run the unit without `reduce`, or list the
+rawfile in `outputs[]`.
+
+**Failures.** The unit's report row gains `reduce`:
+
+```json
+{"status": "pass", "exit_code": 0, "duration_s": 0.4,
+ "stdout": "tt_27c/reducer_stdout.bin", "stderr": "tt_27c/reducer_stderr.bin",
+ "stdout_sha256": "<64 hex>", "stderr_sha256": "<64 hex>"}
+```
+
+`reduce.status` is `pass`, `error`, `timeout`, or `skipped` (the simulation
+errored or timed out, so the reducer never started). A reducer failure makes the
+unit `status: "error"` (exit 4) with one diagnostic naming the unit; the other
+units are unaffected and their results are collected.
+
+| Diagnostic code | Meaning |
+| --------------- | ------- |
+| `reducer_failed` | Non-zero exit; the message carries the end of its stderr. |
+| `reducer_timeout` | Killed at `reduce.timeout_s`, with the children in its process group. |
+| `reducer_missing_output` | Exit 0 without every declared output. |
+| `reducer_launch_failed` | `argv[0]` could not be started. |
+| `reducer_not_approved` | A bound input changed during the simulation. |
+| `reducer_publish_failed` | A declared output could not be copied into the unit directory. It is left missing, never partial; the others are still published. |
+
+A row for a unit whose job never ran it (a failed or killed job) has no `reduce`
+block. On POSIX the reducer leads its own process group, which is killed when it
+exits, times out or is cancelled; a child that starts its own session escapes.
+The unit's `timeout_s` still bounds only ngspice. The batch job's time
+bound and its whole-job-ceiling assessment count **both** `timeout_s` and
+`reduce.timeout_s` for each reducing unit.
+
+**Backends and runner support.** `batch`, `local` and `local-parallel` accept
+`reduce`; `remote` refuses it by name. A `batch` worker needs the
+`decks[].reduce` runner feature, which is mandatory: a published image known to
+predate it is refused before launch, and otherwise the job's own preflight
+probes the installed `klt` and exits with `batch_runner_feature_unsupported`
+before simulating, also under `runner_version_check: "warn"`. It never runs the
+decks with the reduction skipped. A request without `reduce` behaves as before.
+
 ### Exit codes (deck mode)
 
 | Code | Meaning |
@@ -8004,11 +9847,13 @@ or output may claim.
 
 ### Approvals (the trust gate)
 
+The same file approves a deck list's [worker-side reducer](#reducing-large-outputs-on-the-worker-decksreduce-12336).
 Commands run only if **every step's argv** matches an entry of an
 operator-supplied approvals file (`--command-approvals FILE` or
 `$KLT_SIM_COMMAND_APPROVALS`) -- on every backend. The request cannot approve
 itself; without a trusted source the request is refused with
-`command_approvals_missing`.
+`command_approvals_missing`. `--batch-set` refuses `--command-approvals`, so its
+members take the file from the environment variable.
 
 ```json
 {"schema_version": 1, "approvals": [
@@ -8492,7 +10337,7 @@ not just equivalent.
   | Split, every shard returned | every `fleet[]` entry | every job |
   | Split, a shard never returned | the entries and a `null` slot | **Not verified.** A `null` slot is a shard with no record, so nobody verified the units it was to run. `job_ids` omits the slot, so "every id in `job_ids` verified" is not enough. |
   | `--resume` that restored every unit from `checkpoint.json` | none: `run`, no `fleet` | **Not verified.** This invocation harvested no record ([Whole-run batch summary](#whole-run-batch-summary)). |
-  | `--resume` that reused some units | the jobs this invocation harvested or dispatched | Every listed job verified is **not** every unit verified. Each record names the units it returned (`corner_ids`). A reused unit, counted in `environment.resume.resumed_corners`, that no record names ran under an earlier job and has no evidence here. |
+  | `--resume` that reused some units | the jobs this invocation harvested or dispatched | Every listed job verified is **not** every unit verified. Each record names the units it returned (`corner_ids`). A reused unit, counted in `environment.resume.resumed_corners`, that no record names ran under an earlier job and has no evidence under this rule. The earlier jobs are listed in [`run.jobs[]`](#whole-run-job-list), which the rule does not read; a verifier that does must treat `record_status: "unknown"` as **not verified**. |
   | Deck-list split | none: a third shape, `remote.shards[]`, each job's block under `shards[i].remote` | read every `shards[i].remote` and apply the same test to each |
   | `local` / `local-parallel` | none: no `environment.remote` | **Not verified**: nothing ran on a worker |
   | No shard returned a remote block (every shard lost, or `--collect-partial` with none finished) | none: no `fleet` | **Not verified.** This collection has no job record to verify, though its jobs may have run, or still be running, on workers (`--collect-partial` lists the unfinished ones in `unfinished_shards[]`) |
@@ -8513,6 +10358,23 @@ not just equivalent.
   has to read either one as not verified.
   The same enumeration hands the per-job checks their records: runner skew,
   PDK stamps, `worker_environment` and the rest.
+- **Which job ran a corner
+  ([#11576](https://github.com/2AMLogic/klayout-tools/issues/11576)).** The
+  roll-ups name jobs, not units, and the shard map that recorded which job
+  ran which units (`batch-shards.json`) is dropped once the run completes.
+  So every `corners[]` entry of a `batch` run carries `job_id`, the job its
+  report came from — the one that ran it, or the one whose failure, timeout
+  or interruption it reports (see the `corners[]` table under "JSON schema
+  (the contract)"). A corner no job returned a report for has no `job_id` at
+  all: a lost shard's `lost_shard` corners, a shard never launched, one held
+  back for capacity or refused for credentials. Read a corner's job from that
+  field, never from its position: `fleet[]` is positional in the *final*
+  run's shard order (after `--resume`, harvested shards come first), and a
+  corner reused from an earlier run can name a job that is absent from the
+  final `fleet[]` and `job_ids`. The field rides unchanged in
+  `checkpoint.json`, `batch-complete.json` and a `--resume` / `--attach`
+  report; a completion record written before it is reused with the field
+  absent, never inferred.
 - **`local`/`local-parallel`: in-process sharding.** `local` and
   `local-parallel` consume the expanded unit list directly (no separate
   "request document" to slice), so `hosts > 1` fans it across a thread pool
@@ -8672,7 +10534,9 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)). Changing
   `monte_carlo.seed` starts the local run fresh and makes a retained batch
   shard map fail with `resume_fingerprint_mismatch`. Monte Carlo samples
-  checkpointed before #8390 run again once.
+  checkpointed before #8390 run again once; a sharded batch campaign of that
+  age is recovered explicitly with `--adopt-legacy-fingerprint`
+  ("Adopting a pre-#8390 Monte Carlo shard map").
 
   The ordered `options.ngspice_init` lines are part of the fingerprint too
   ([#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)). A
@@ -8683,16 +10547,19 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   same request (execution-only fields aside). Otherwise, including when it
   records no digest, `--resume` prints a notice and runs every corner again.
 
-  An older batch shard map or completion record has the same gap. It is used
-  only if its `request_sha256` names this same request. Otherwise
+  An older batch shard map or completion record has the same gap. Ordinary
+  reuse requires a `request_sha256` that names this same request. Otherwise
   `--resume`, and for a shard map also `--attach` and `--submit-only`, refuse it
   with `resume_fingerprint_mismatch` before any result is reused or job
   submitted, and leave the file as written. This includes requests that never
-  declared init lines: a blocking run's shard map records no digest, so finish
-  outstanding blocking batch runs before upgrading. For an older map, keep it
-  and use `--attach <job id>` for each shard, or submit again in another
-  output directory. New maps and records carry
-  `fingerprint_keys_ngspice_init` and need no digest for this.
+  declared init lines: a blocking run's shard map records no digest. For an
+  older map, keep it: finish it with the client that wrote it, one from before
+  #11270 (`0.10.14.dev1098` or earlier), adopt it with `--resume
+  --adopt-legacy-fingerprint` when eligible (see "Adopting a pre-#8390 Monte
+  Carlo shard map" and "Adopting a shard map of unknown init lines"),
+  use `--attach <job id>` for each shard, or submit again in another output
+  directory. New maps and records carry `fingerprint_keys_ngspice_init` and
+  need no digest for this.
 
   When the deck uses `.include` or selects a section with `.lib <file> <section>`,
   the fingerprint covers the library and the files it loads, including nested
@@ -8737,7 +10604,8 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
     `resume_fingerprint_mismatch` before any S3 read or write, naming the
     library. Delete the file or drop `--resume` to run every unit again;
     `--attach <batch-shards.json> --collect-partial` still reports the jobs
-    that finished;
+    that finished, and a plain `--attach <batch-shards.json>` finishes an
+    incomplete run ([which command](#incomplete-run-recovery-action));
   - does not reuse the corners in a `checkpoint.json`, and says so on stderr;
   - refuses an unsharded request whose `batch-receipt.json` names an earlier
     job, with `resume_fingerprint_mismatch`. The error names the library and
@@ -8775,14 +10643,20 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `$KLT_NGSPICE_BINARY` or `PATH`), its sha256 and its `--version` banner.
   The fingerprint covers the request, not the engine, so an upgraded,
   rebuilt or relocated `ngspice` changes none of it. `--resume` reuses a
-  recorded corner only when all three are available and match. If a field
+  recorded corner only when all three are available and match -- and, when
+  the executable is a launcher script whose `exec` chain klt can read
+  (#11664, "Which file `binary_sha256` covers"), when the chain's last
+  file and the sha256 of every file along it match too, so a rebuilt
+  target, or an edited launcher in between, reruns every corner; a chain
+  that can be read but not hashed reruns them as well. If a field
   differs or is unavailable on either run, it reruns every corner. The report
   shows `resumed_corners` as `0`, and stderr carries `klt sim: notice: --resume discarded <n> checkpointed
   corner(s) ...`, naming the recorded executable and the resolved one.
   A different spelling of the resolved path (such as a symlink) triggers
-  a full rerun even when both paths name the same file. If the executable
-  is an unchanged wrapper, switching the engine behind it goes undetected
-  when both engines return the same version banner.
+  a full rerun even when both paths name the same file. A wrapper klt
+  cannot read -- its `exec` names a variable, or it is not a POSIX shell
+  script -- still hides a replacement behind it when both engines return
+  the same version banner.
   A local checkpoint written before #10329 records none of the three, so it
   is re-run in full once. This applies to `local`/`local-parallel` `ngspice`
   corner sweeps only: `xyce`, deck lists and off-host resumes are judged by
@@ -8807,6 +10681,30 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `resumed_corners` counts corners reused from the checkpoint rather than
   recomputed this run; `checkpoint_retained` is `false` once a run finishes
   with every corner accounted for (the file is then deleted).
+
+  **A `--retry-errored` resume says which errored units it re-ran**
+  ([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)). Only when
+  the flag was given, `environment.resume` also carries `retry_errored`:
+  `units` are the units this run re-opened for a retry (empty when every
+  errored unit had already had its one retry), and `attempts` is the whole
+  ledger, `{corner_id: attempts}`. The same ledger is kept in
+  `checkpoint.json` and `batch-complete.json` as `retry_attempts`.
+
+  ```json
+  {
+    "environment": {
+      "resume": {
+        "resumed_corners": 9,
+        "checkpoint_path": { "path": ".klt/sim/checkpoint.json", "scope": "repo" },
+        "checkpoint_retained": false,
+        "retry_errored": {
+          "units": ["tt/1.800_7"],
+          "attempts": {"tt/1.800_3": 1, "tt/1.800_7": 1}
+        }
+      }
+    }
+  }
+  ```
 
   <a id="resume-models-lib-reuse"></a>
   **A `batch` resume says which `models.lib` its corners ran under**
@@ -8877,6 +10775,242 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   not read it or its two codes: a report that mixes libraries and passes its
   limits is still cited as a `pass`.
 
+<a id="resume-legacy-fingerprint"></a>
+### Adopting a pre-#8390 Monte Carlo shard map (`--adopt-legacy-fingerprint`, [#11555](https://github.com/2AMLogic/klayout-tools/issues/11555))
+
+Every shard map and checkpoint this client writes records the scheme that
+computed its `fingerprint` (`fingerprint_scheme`, `1` today). A refusal on a
+hash mismatch says which of three cases it is: the map was written under
+another scheme than this client's (the client changed; use a client of the
+map's scheme), it records no scheme at all (written before schemes were
+recorded), or it is this client's scheme and a fingerprinted input changed
+(units, Monte Carlo seeds, netlist or `.include` closure, model library,
+settings, init lines). An older map whose hash still matches opens as before;
+only a mismatch is examined.
+
+The first fingerprint change a long campaign is likely to meet is
+[#8390](https://github.com/2AMLogic/klayout-tools/issues/8390): a Monte Carlo
+request's resume fingerprint moved when the drawn seeds were keyed in, so a
+`batch-shards.json` and `checkpoint.json` written before it match neither
+that client's nor any later one, and `--resume`, `--batch-set --resume` and
+`--attach <map>` refuse with `resume_fingerprint_mismatch` although the
+request did not change. `--adopt-legacy-fingerprint` is the explicit way back
+for that format on sharded `batch` work. For a map written by
+`--submit-only` with a matching request digest:
+
+- `klt sim <request> --resume --adopt-legacy-fingerprint` (also a
+  `--batch-set` member) validates the whole map, rewrites it and the
+  checkpoint under the current fingerprint and scheme, records the adoption
+  in the map (`adopted_legacy_fingerprint`: the stored hash and its scheme)
+  and resumes: finished units are reused once, only the outstanding ones are
+  submitted. Every check `--resume` makes on what it would reuse runs before
+  the first write (the map, the resolved fleet location, a library only the
+  worker reads, a completion record), so a refused resume leaves both files as
+  they were. The map is written before the checkpoint; a run stopped between
+  the two is completed by the next `--resume`. The next `--resume` needs no
+  flag.
+- `klt sim <request> --attach <batch-shards.json> --collect-partial
+  --adopt-legacy-fingerprint` reports the finished shards without writing
+  anything: the map and checkpoint are left byte for byte. The flag on a map
+  attach is refused without `--collect-partial`, also once the map has been
+  adopted, since a plain attach may launch a shard the map must then
+  record.
+
+A map is recognised as
+pre-#8390 only when its stored fingerprint is *this* request's hash
+recomputed as a client before #8390 computed it (netlist, model library,
+analysis, measurements and corner ids, with no seeds, `.include` closure or
+init lines keyed), so an edited netlist, model library or measurement
+specification is refused as before. A map that records any
+`fingerprint_scheme` is never adopted, and neither is the map of a request
+that draws no Monte Carlo seeds (#8390 did not move its hash, so a mismatch
+there has another cause). On top of that hash the adoption needs
+evidence for what it cannot hold:
+
+- **The drawn seeds**: a `--submit-only` map's `request_sha256` must name this
+  request. A changed `monte_carlo.seed` with the same corner ids fails this
+  check. For a blocking map with declared init lines, see **Limits** below.
+- **The circuit**: the deck must include nothing. That scheme keyed the top
+  deck only ([#8395](https://github.com/2AMLogic/klayout-tools/issues/8395)),
+  and no retained evidence shows which bytes an included file held, so a
+  deck with a transitive `.include` is refused by name. The same holds for
+  model inputs, whether or not `options.stage_model_inputs` uploads them. That
+  scheme keyed only each model library's own bytes (and OSDI binaries). A
+  standalone library is eligible. A request with `models.param_file` is
+  refused, as is a library with an `.include`/`.inc`, a
+  `.lib <file> <section>` card (in any section, even one naming itself, and
+  across `+` or `\\` continuations), or a `.control` block. File-backed model
+  cards in the deck or its model libraries also prevent adoption. For example,
+  ngspice reads `filesource.txt` when a `filesource` model omits `file=`.
+  Declared `ngbehavior` `ps` or `lt` reads every `.lib` card as an include,
+  so it refuses any. Many PDK libraries include other files, so their maps
+  cannot be adopted.
+- **The init lines**: the same digest satisfies
+  [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)'s rule for a
+  map written without its marker.
+- **The checkpoint**: `checkpoint.json` is a separate file, and that hash does
+  not tell apart requests that differ only in what it left unkeyed. Its units
+  are taken only when it records this request's digest. A client older than
+  #8390 wrote none, so its units are collected again from their shard jobs,
+  and run again if those outputs are gone.
+
+Under an adopted map every collected corner must also carry the seeds this
+request draws for its unit, in that invocation and every later one that
+collects from the map. The corner is found by its `corner_id`, not by its
+position in the report, and a `checkpoint.json` entry must name the id it is
+filed under. A unit whose worker report names other seeds, none, or not
+exactly one row for its id is set aside to run again. A client-synthesized row
+carries the expected seeds too, so it is no evidence: neither a unit that
+never ran nor one the PDK gate withheld (`pdk_stamp_mismatch`,
+`pdk_stamp_not_comparable`, still reported beside `lost_shard`). A harvested
+job with a unit set aside is not re-attached: its outstanding units take a new
+job. Every run that reads a digest-backed adoption records what it found under
+`environment.remote.legacy_fingerprint`:
+
+```json
+{
+  "legacy_fingerprint": {
+    "stored_fingerprint": "366e9944…",
+    "current_fingerprint": "227079fb…",
+    "fingerprint_scheme": 1,
+    "stored_fingerprint_scheme": 0,
+    "verified_units": ["default/novdd/27C/mc0", "…"],
+    "unverified_units": [
+      {"corner_id": "default/novdd/27C/mc17", "reason": "no worker evidence of the drawn seeds"}
+    ]
+  }
+}
+```
+
+`verified_units` are the units whose evidence matched: those collected from
+the fleet in this invocation and those kept from the checkpoint at adoption.
+`unverified_units` lists each unit set aside with its `reason`
+(`no worker evidence of the drawn seeds` or `worker evidence names other
+seeds than this request draws`); on `--resume` they run again, and the
+partial attach reports each as `lost_shard` with that reason.
+
+**Limits.** For a [pre-#8390 blocking map](https://github.com/2AMLogic/klayout-tools/issues/11973) and a request declaring
+`options.ngspice_init`, use `klt sim <request> --resume --adopt-legacy-fingerprint`
+(also supported with `--batch-set`). This applies when the legacy fingerprint
+matches, the circuit and model inputs meet the checks above, and the map has
+neither an init-line marker nor a request or dispatch digest. By opting in, you assert
+that the old jobs used the declared init lines and the same settings omitted
+from the legacy fingerprint, such as `options.retry_on_convergence_error`.
+
+The client recollects the old jobs. Each reused unit must have one worker row
+with matching drawn seeds. If the worker reported its init file, its source,
+ordered lines (including any thread pin) and file digest must match what this
+request would write. An absent init observation leaves the lines asserted.
+An incompatible or malformed observation, or missing or different seeds,
+sets the unit aside to run again. Intact rows in a partial shard report are
+checked individually. A fresh adoption starts from the jobs even if a checkpoint
+beside the map already carries the current fingerprint. If dispatch stops before
+saving a worker verdict, the next resume sets the affected draws aside and
+discards their checkpointed results, even if the old job's outputs are gone.
+A rejection saved by `--attach <map> --collect-partial` also applies on resume.
+The checkpoint records the job that produced each row, so a completed replacement
+can still be reused. Only the outstanding units are submitted.
+
+A fresh adoption is refused while the output directory holds a
+`batch-complete.json`: nothing shows that record belongs to the map's jobs.
+Move it out of the directory to adopt the map. This also applies to the
+unknown-init-lines adoption below.
+
+The map's `adopted_unkeyed_ngspice_init` and the report's
+`environment.remote.unkeyed_ngspice_init` record the verdicts.
+`worker_verified_units` and `asserted_units` both passed the seed check. The
+first list also had matching init evidence. The second relied on the assertion
+for init lines. `unverified_units` gives the reason for each rejected result.
+The `pre_8390` block records the old fingerprint, the declared lines, and the
+asserted request digest. `established_by` refers to the init lines. Other
+unkeyed settings remain a user assertion even when
+every init observation matches. A later `--resume` keeps this record and
+checks the asserted request before reusing the results.
+
+The assertion requires `--resume`. To inspect individual jobs before adopting
+the map, use `--attach <job id>`. Includes, edited fingerprinted inputs and
+conflicting request digests still prevent adoption. A digestless pre-#8390
+map for a request without declared lines and a finished pre-#8390
+`batch-complete.json` remain outside this recovery route.
+
+### Adopting a shard map of unknown init lines (`--adopt-legacy-fingerprint`, [#11960](https://github.com/2AMLogic/klayout-tools/issues/11960))
+
+A blocking sharded run's `batch-shards.json` written before
+[#11270](https://github.com/2AMLogic/klayout-tools/issues/11270) records no
+request digest, so nothing shows which `options.ngspice_init` lines its jobs
+ran. That is so even for a request that declares none: somebody may have
+removed the lines across the upgrade. `--resume` therefore refuses the map,
+before any upload or submission, and leaves it as written.
+
+When the map already matches the **current** fingerprint,
+`klt sim <request> --resume --adopt-legacy-fingerprint` (also a `--batch-set`
+member) is your assertion that those jobs ran without declared init lines.
+This case requires all of the following:
+
+- the map's `fingerprint` is the one this request computes now, so the
+  netlist, include closure, model library, units, seeds and settings match;
+- the map records no `request_sha256` and no `dispatch_request_sha256` (a
+  mismatched digest stays refused);
+- the request declares no `options.ngspice_init`.
+
+Every check `--resume` makes on what it would reuse runs before the first
+write. The map is written first, recording the adoption
+(`adopted_unkeyed_ngspice_init`: the adopted `job_ids` and the verdicts below),
+then the checkpoint. A run stopped between the two is completed by the next
+`--resume`, which applies the recorded verdicts to the checkpoint. Finished
+shards and checkpointed units are reused, and only outstanding units are
+submitted. The next `--resume` needs no flag. A checkpoint that records
+this request's `request_sha256` is reused by the ordinary rule above: its units
+do not rest on your assertion and are not listed below.
+
+The assertion is checked against what each adopted job's worker reported about
+its init file (`worker_environment.ngspice_init`). A unit whose job read
+request-declared lines (`source: "request"`) is not reused: it runs again (a
+job still running at the resume is judged when collected, and its units run on
+the next `--resume`). This covers checkpointed units too. One whose checkpoint
+recorded no worker evidence has its job's outputs read again; if those are
+gone, it is kept on your assertion. `--attach` of an adopted map, or of one of
+its job ids, applies the same rule. Each such run reports:
+
+```json
+{
+  "unkeyed_ngspice_init": {
+    "established_by": "user_assertion",
+    "worker_verified_units": ["default/novdd/27C/mc0", "…"],
+    "asserted_units": ["default/novdd/27C/mc5", "…"],
+    "unverified_units": [
+      {"corner_id": "default/novdd/27C/mc10", "reason": "worker evidence shows the job ran request-declared options.ngspice_init lines, which this request does not declare"}
+    ]
+  }
+}
+```
+
+The block sits under `environment.remote` and is kept in the completion
+record. `worker_verified_units` had a job report naming an init file no request
+line produced (`thread_pin`, `home` or `none`). `asserted_units` had no usable
+report, for example a checkpoint an older client wrote for a job whose outputs
+are gone: they rest on your assertion alone. `established_by` is
+`worker_evidence` only when every reused unit is in the first list, else
+`user_assertion`. `unverified_units` lists
+each unit set aside, with its `reason`.
+
+`--attach <shard map> --collect-partial --adopt-legacy-fingerprint` does not
+adopt such a map. To read one without resuming it, use `--attach <job id>` per
+shard.
+
+**Migration boundaries.** A consumer pinning a client across a long campaign
+can tell from these which retained state survives an upgrade:
+
+| Change | Client versions | What no longer matches |
+| --- | --- | --- |
+| [#8390](https://github.com/2AMLogic/klayout-tools/issues/8390), drawn Monte Carlo seeds keyed | `0.9.3.dev6706+gfc4d84906829` → `0.9.3.dev6710+g6150fcccafe6` | Maps and checkpoints of Monte Carlo requests; recoverable with `--adopt-legacy-fingerprint` |
+| [#8395](https://github.com/2AMLogic/klayout-tools/issues/8395), netlist `.include` closure keyed | `0.9.3.dev6836+ga3b741ff0a3e` → `0.9.3.dev6847+gd54a8815ebc9` | Maps and checkpoints of decks with includes; not recoverable, re-run |
+| [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270), `options.ngspice_init` lines keyed | `0.10.14.dev1098+g58e468131deb` → `0.10.14.dev1108+g19e86632e0f6` | Older maps and checkpoints need a matching request digest for ordinary reuse. `--resume --adopt-legacy-fingerprint` can recover a digestless blocking map with a matching current hash and no declared lines, or a matching pre-#8390 Monte Carlo hash and declared lines (see **Limits** above). |
+
+A non-Monte Carlo deck without includes or init lines kept its fingerprint
+across all three. That alone does not make a blocking run's map from before
+#11270 usable: it needs the adoption above.
+
 ## Timeout-budget hint
 
 Issue [#2894](https://github.com/2AMLogic/klayout-tools/issues/2894): when
@@ -8920,22 +11054,20 @@ raising `timeout_s` only 6×, and every one of 45 corners came back
 `timeout` after burning its full budget with no usable result, for ~45
 wall-clock hours of saturated cores before anyone noticed the shape.
 
-Before the grid starts, `klt sim` runs a coarse, advisory-only sanity check
-on `options.timeout_s` against a `tran` analysis's own declared step/window
-(scoped to `kind: "tran"` — `op`/`dc`/`ac` have no "window of simulated
-time" concept). It compares `timeout_s` against the number of timepoints
-implied by `window / step`, under a deliberately generous floor (50
-timepoints/second — **not** a real per-engine throughput estimate; ngspice's
-actual rate depends heavily on circuit size/complexity and is not knowable
-without running it, and can be *orders of magnitude* slower than this floor
-in practice, as the incident above shows). When `timeout_s` looks
-implausible even under that generous floor, the response carries an
-advisory string:
+Before the grid starts, `klt sim` estimates timepoints for a `tran` analysis
+by dividing its stop time (`tstop`) by its explicit maximum step (`tmax`, the
+fourth timing argument). If `tmax` is absent or does not parse as a finite
+positive number, the estimate uses the suggested step (`tstep`, the first
+argument). For example, `1n 0.1 0 1e-3` gives about 100 timepoints. At the
+heuristic's rate of 50 timepoints per second, that is 2 seconds per corner.
+If `options.timeout_s` is below the estimate, the report includes the advisory
+shown below. Actual runtime depends on adaptive timesteps and circuit
+complexity.
 
 ```json
 {
   "environment": {
-    "timeout_preflight_warning": "options.timeout_s (1s) looks implausible for a tran analysis with ~1e+05 timepoints (1n step, 100u window) -- even 50 timepoints/s (a generous floor, not a real engine-rate estimate) would need 2e+03s per corner. This is only a coarse, advisory pre-grid heuristic -- it does not block the sweep, and a plausible-looking budget can still turn out to be too short in practice."
+    "timeout_preflight_warning": "options.timeout_s (1s) looks implausible for a tran analysis with ~100 timepoints (1e-3 maximum step, 0.1 window) -- even 50 timepoints/s (a generous floor, not a real engine-rate estimate) would need 2s per corner. This is only a coarse, advisory pre-grid heuristic -- it does not block the sweep, and a plausible-looking budget can still turn out to be too short in practice."
   }
 }
 ```
@@ -10336,6 +12468,14 @@ no value, which keeps the narration at `error`. A malformed card
 still grades `error` even with `on_unreached: "null"`. Without the field,
 behavior and output are byte-identical to before.
 
+Deciding this after the campaign is also supported: `klt sim-reassess`
+(issue #11395) re-grades the archived corners of a report offline under
+`on_unreached: "null"` for named top-level cards, reading each corner's
+retained ngspice log (`options.keep_artifacts`) as the same evidence and
+applying the same classification. Nothing is simulated again and the source
+report is never written; a miss that does not qualify keeps its archived grade
+with a reason. See [`sim-reassess.md`](sim-reassess.md).
+
 `on_unreached` is rejected (exit `1`) on an `expr` or `crossings` measurement
 and for any value other than `"error"`/`"null"`. It is not applied to the
 Xyce engine (no ngspice `.meas` evidence to read).
@@ -11540,6 +13680,66 @@ made either way). Every request that omits `optional` (or sets it `false`) is
 byte-identical to before. A non-boolean `optional` is an application error
 (exit 1).
 
+**By default a corner can read `pass` while an optional measurement's
+`limits` were never evaluated.** The corner's `status` does not say so; the
+unevaluated bound is disclosed in `coverage.skipped[]` (reason
+`unavailable_measurement`), which makes the report `pass_partial` rather than
+`pass` when everything else passed -- still exit 0. Two ways to make that
+binding:
+
+- `options.fail_on_diagnostic: ["measurement_absent"]` grades the corner
+  `inconclusive` whenever any optional measurement is absent. It is
+  request-wide: it also fires for optional measurements that carry no
+  `limits`, and it distrusts the whole corner, so every other measurement on
+  it rolls up `inconclusive` too.
+- `on_absent: "inconclusive"`, per measurement (issue #11903) -- next.
+
+### Absence that must not read as a pass (`measurements[].on_absent`)
+
+```json
+{ "name": "t_rise_copy2", "spice": ".meas tran t_rise_copy2 trig v(a2) val=0.5 rise=1 targ v(a2) val=0.5 rise=2", "optional": true, "on_absent": "inconclusive", "limits": {"max": 200e-12} }
+```
+
+`on_absent` (issue #11903) says what an `optional` measurement's absence does
+to its corner. `"absent"` is the default -- exactly the behaviour above, and
+what every request that omits the field gets. `"inconclusive"` opts in, per
+measurement. When that measurement is absent, its corner grades
+`status: "inconclusive"`: not counted in `passed`, report `status:
+"inconclusive"`, exit 4. The corner carries a `warning` marker diagnostic
+`code: "measurement_unevaluated"` naming the measurement, so the report says
+*why* a corner whose other numbers look fine is not a pass. The rollup
+`status` of that measurement is `inconclusive` whenever it is absent at a
+corner (`absent` at every corner included; only an `error` elsewhere outranks
+it). The rollup echoes `on_absent: "inconclusive"` so `klt sim-merge` can
+recompute the grade from the saved shards. `worst_case` still skips absent
+corners.
+
+What the opt-in leaves alone:
+
+- **The entry itself**: `value: null`, `margin: null`, `status: "absent"`,
+  and the `info` `measurement_absent` diagnostic -- still data, not a
+  simulator failure. A `.meas` card ngspice rejects still grades `error` (and
+  its corner `error`); a non-optional measurement with no value still does.
+- A `pass`/`fail` sibling keeps its grade and contributes to Monte Carlo
+  statistics and cross-corner reductions. Other optional measurements
+  follow their own absence policies. A separate disqualification such as
+  `fail_on_diagnostic` still applies to the whole corner.
+- **Coverage**: the bound is still skipped with `unavailable_measurement`.
+- **Every request that declares neither field**: byte-identical.
+
+Precedence is `error > inconclusive > fail > pass` as everywhere: on a corner
+whose other measurement failed a limit, an opted-in absent measurement still
+grades the corner `inconclusive` and the marker is still written. The field is
+validated with `optional`: any value other than `"absent"`/`"inconclusive"`,
+or `on_absent` on a measurement that does not declare `optional: true`, is an
+application error (exit 1) rather than an ignored opt-in. It is
+scalar-analysis only, like `optional`: inside `analysis_steps[]` the request
+is refused. An `optional` card that also declares `on_unreached: "null"` is
+graded `not_reached` first (issue #3108 precedes the optional fallback), so it
+is never `absent` and never trips the opt-in. `klt sim-reassess` recomputes
+the marker from the request and agrees with a live run (see
+[`sim-reassess.md`](sim-reassess.md)).
+
 **What stays an error.** `optional` only covers "the figure does not exist
 here". A `.meas` card that ngspice rejects (any `Error: measure ... : <reason>`
 other than `out of interval`, e.g. a malformed `WHEN` expression) still grades
@@ -11559,8 +13759,10 @@ line N`, `Simulation interrupted due to error`, `fatal error in ngspice`).
 **Aggregation.**
 
 - Rollup (`measurements[]`): a measurement `absent` at some corners and `pass`
-  at others rolls up `pass`; `absent` at every corner rolls up `absent`.
-  `worst_case` skips absent entries (it is `null` when all are absent).
+  at others rolls up `pass`; `absent` at every corner rolls up `absent`
+  (a measurement declaring `on_absent: "inconclusive"` rolls up
+  `inconclusive` instead, see below). `worst_case` skips absent entries (it is
+  `null` when all are absent).
 - Monte Carlo: absent samples are excluded from every statistic and counted in
   a separate `absent` field of the statistics block -- present only for a
   measurement declared `optional` -- so `n + errored + inconclusive + absent`
@@ -11583,7 +13785,12 @@ grade the corner `error`; the batch backend's runner/client version check
 (`request.batch.runner_version_check`, see "Runner/client `klt` version skew")
 catches a known skew before launch, but `klt` does not separately detect whether
 a given older runner understands `optional`. A `remote` host's `klt` version is
-not checked.
+not checked. The client verifies `on_absent: "inconclusive"` at collection.
+For each returned non-error corner with an opted-in absent measurement, the
+client requires the `inconclusive` grade and a `measurement_unevaluated`
+marker. If either is missing, collection fails with
+`on_absent_unsupported_worker` (exit 1). Update the worker's `klt` or use a
+local backend.
 
 ## Threshold-crossing time series (`measurements[].crossings`)
 
@@ -12760,9 +14967,27 @@ statistics and `klt yield` consume it like any measurement:
   | Token | Meaning |
   |---|---|
   | `[search_bracket_invalid]` | the predicate has the same outcome at `lo` and `hi` |
-  | `[search_probe_failed]` | a probe's analysis failed or the predicate vector did not resolve (check node names and `options.save_mode`) |
+  | `[search_probe_failed]` | an endpoint or midpoint probe's own analysis failed, or its predicate vector did not resolve (check node names and `options.save_mode`). An aborted transient or DC sweep fails the search even when ngspice retains a partial plot. |
   | `[search_not_converged]` | `max_iter` was spent before `tol` (strict; there is no unconverged mode) |
   | `[search_no_result]` | the control block ended before the search reported |
+- **Engine killed by a signal.** The searches run inside the corner's one
+  ngspice process, so a `SIGSEGV`, `SIGABRT` or `SIGKILL` can end it at any
+  point. The corner stays `error`, and its `engine_killed` message says how far
+  it got (issue [#11980](https://github.com/2AMLogic/klayout-tools/issues/11980)),
+  read from the begin marker and final state each search writes to the ngspice
+  log:
+
+  | Token | What the output shows | Trusting a reported bracket |
+  |---|---|---|
+  | `[search_not_started]` | no search starting: the signal hit in the corner's own analysis or another step before the first probe, or that output was lost | there is none |
+  | `[search_unfinished]` | a search, named in the message, has no printed final state; searches that did print one are listed | none for the named search or any after it; a listed search ran its loop to the end |
+  | `[search_finished]` | every search printed its final state, so the signal came afterwards (`quit` or process teardown) | every loop ran to its end |
+
+  Output lost with the process only ever gives an earlier token, never a later
+  one. No token rules out that memory corruption ahead of the crash affected
+  the numbers, so treat a bracket from a killed corner as evidence for
+  debugging, not as a graded sample. The token comes from the `klt` that ran the
+  corner; an older `remote`/`batch` runner omits it.
 - **Searching a `.param` (`param`).** A source declared with an explicit
   waveform (`PULSE`/`PWL`/`SIN`) cannot be searched with `source`, because
   `alter` has no effect on it. Quantities that live inside such a waveform -- a
@@ -12793,6 +15018,31 @@ statistics and `klt yield` consume it like any measurement:
   ```
 
   with `.param td=1n` and `Vd d 0 PULSE(0 1 {td} 1p 1p 1 2)` in the netlist.
+- **Lossless transmission lines (`T`).** ngspice-47 corrupts its heap on every
+  `tran` after the first of one loaded circuit that holds a `T` element: each
+  analysis reallocates the line's delay table but keeps the previous
+  transient's entry count (issue
+  [#12136](https://github.com/2AMLogic/klayout-tools/issues/12136)). A search is
+  many transients in one process, so the corner could die by `SIGSEGV` or
+  `SIGABRT`, on some Monte Carlo draws and not others, often only at `quit`; a
+  level grid runs one transient per process and never meets the fault. When the
+  netlist, or a file it includes, has a `T` element and a search probes a
+  `source` with `tran`, the deck runs `reset` before each probe and re-applies
+  the corner's `save` and `corners.supply_v` lines, as a `param` probe does
+  (`options.transient_noise_seed` is set again too). Decks for other netlists
+  are unchanged.
+  - Monte Carlo draws are unchanged: `reset` re-seeds from the deck's seed card.
+    A deck with no seed card would draw its random parameters again, so klt
+    adds `.options seed=1` after any card of the netlist's own.
+  - Each probe starts from the netlist as loaded plus the corner's settings, so
+    a later search does not see the value an earlier one left on its source.
+  - Each probe re-parses the deck, model libraries included.
+  - Not covered: a `T` element in the request's model libraries, or in an
+    include this host cannot read (`$VAR`, a PDK root), is not detected; two or
+    more `tran` steps in `analysis_steps[]` still meet the ngspice fault
+    ([#12201](https://github.com/2AMLogic/klayout-tools/issues/12201)).
+  - A `remote` or `batch` runner has this remedy only once it runs a `klt`
+    release that carries it. Until then, use a level grid for such a netlist.
 - **Not supported.** `analysis_steps[]` (refused by name; search inside a step is
   a follow-up) and `engine: "xyce"`. Multi-dimensional or non-monotone search
   and read/write-margin wrapper templates are out of scope.
@@ -12821,13 +15071,30 @@ injection source active in each, and both complex result sets kept. An `ac`
   a non-empty `alter` array of `{target, value, field?}`. `target`/`value` obey
   the `analysis_steps[].alter` rules (top-level `V`/`I`/`R`/`C`/`L` name, finite
   number; no `.param`, `corners.supply_v` or waveform-source targets).
-  `field` is `"ac"` (default — the source's AC magnitude, `alter VINJ ac = 1`;
-  `V`/`I` only) or `"dc"` (`alter R3 = 2k`).
-- **Every pass must alter the same targets.** `alter` persists, so a pass that
-  omitted one would inherit its predecessor's value and depend on pass order;
-  such a request is refused. Passes run serially, in declaration order, inside
-  one corner job, each in a fresh plot (`setplot new`). No operating-point
-  reuse between passes is promised.
+  `field` is `"ac"` or `"dc"`:
+  - `"ac"`: the AC value, of a `V`/`I` source (its AC magnitude,
+    `alter VINJ ac = 1`) or of a resistor (its AC-only resistance,
+    `alter R1 ac = 2000`, which leaves the operating point alone). `C` and `L`
+    have none and are refused.
+  - `"dc"`: the value itself (`alter R3 = 2k`).
+  - `field` defaults to `"ac"` for a `V`/`I` source. **A resistor entry must
+    state it** -- an `R` entry that omits `field` is refused, because the
+    default would change only the AC value where the value itself is the more
+    likely intent.
+- **A resistor's two values are separate targets**, and its AC value sticks
+  once set: after `alter R1 ac = v`, `alter R1 = w` moves DC only (see "A
+  resistor's AC value" under `analysis_steps[]`).
+
+  ```json
+  {"name": "heavy", "alter": [{"target": "R1", "value": 2000, "field": "ac"}]}
+  ```
+
+- **Every pass must alter the same targets** (a target is a name *and* a
+  `field`). `alter` persists, so a pass that omitted one would inherit its
+  predecessor's value and depend on pass order; such a request is refused.
+  Passes run serially, in declaration order, inside one corner job, each in a
+  fresh plot (`setplot new`). No operating-point reuse between passes is
+  promised.
 - Refused before any engine launch: duplicate/malformed passes, a non-`ac`
   analysis, any `measurements[]` entry other than `tian` or a plain `expr`
   (see "DC operating-point scalar" below), `options.waveforms` / `--plot`, `engine: "xyce"`,
@@ -13182,6 +15449,192 @@ only a rawfile whose extraction failed stays, as the evidence behind its
 - Inside `analysis_steps[]` (exit 1): no per-step stress is implemented.
 - AC/noise/DC analyses; one window per entry.
 
+## Peak MOS terminal voltages against model ratings (`checks.terminal_voltage`)
+
+Issue [#12146](https://github.com/2AMLogic/klayout-tools/issues/12146).
+`measurements[].stress` watches one node pair that you name. This check finds
+the MOS devices itself and reports the worst voltage across each of the six
+terminal pairs of every device over a transient. You supply only the ratings,
+in volts, keyed by model and terminal pair:
+
+```json
+{
+  "netlist": "dut.cir",
+  "analysis": {"kind": "tran", "args": "0.1n 100n"},
+  "checks": {
+    "terminal_voltage": {
+      "limits": {
+        "nfet_thick": {"vgs": 5.5, "vgd": 5.5, "vds": 5.5, "vgb": 5.5, "vdb": 5.5, "vsb": 5.5},
+        "nfet_thin": {"vgs": 1.95, "vds": 1.95}
+      }
+    }
+  }
+}
+```
+
+No `.meas` card, probe source, node list or device list is needed, and the
+request's ordinary `measurements[]` run alongside (it may also declare none).
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `checks.terminal_voltage.limits` | yes | Object keyed by model name, compared without case. Each entry rates at least one of `vgs`, `vgd`, `vds`, `vgb`, `vdb`, `vsb` with a finite number of volts `>= 0`. |
+
+The model is the one named on the device's instance card: the `.model` name of
+an `M` element, or the cell name of a four-terminal PDK-style wrapper call
+(`X1 d g s b <cell>`, terminals in drain, gate, source, bulk order) whose cell
+comes from a PDK library or an `.include`d file. A subcircuit you define in the
+netlist body is your own hierarchy and is expanded, so rate the model of each
+device inside it. Ratings are never read from the model cards, and there are no
+defaults.
+
+`checks: {}`, `checks: null` and `terminal_voltage: null` leave the check off:
+the deck and the report are unchanged, and `decks[]`/`commands[]` requests
+accept them. An unknown key, an empty table, a model
+named twice (ignoring case), a model with no pair or a bad limit is refused
+(`SimError`, exit 1).
+
+### Supported combinations
+
+- `engine: "ngspice"` with one `analysis.kind: "tran"` analysis.
+- Backends `local`, `local-parallel`, `remote` and `batch`. The check runs
+  where the corner runs, so `options.keep_artifacts: false` is fine. A `batch`
+  job needs a runner `klt >= 0.10.17`; see "Request features and minimum
+  runner version".
+- Refused when enabled (`SimError`, exit 1): another engine, another analysis
+  kind, `analysis_steps`, `options.save_vectors` (it would drop node
+  voltages), and `decks[]`/`commands[]` requests (which also refuse a malformed
+  `checks`).
+- `options.save_mode: "netlist"` is accepted. A terminal node that your own
+  `.save` cards leave out reads `unavailable`.
+
+### Result
+
+Each entry of `corners[]` gains `terminal_voltage`. There is no top-level
+block and no `schema_version` bump:
+
+```json
+"terminal_voltage": {
+  "limits": {"nfet_thin": {"vgs": 1.95, "vds": 1.95}},
+  "status": "fail",
+  "simulation_status": "pass",
+  "window": {"from": 0.0, "to": 1e-07},
+  "devices": [
+    {
+      "instance": "x1.m1",
+      "model": "nfet_thin",
+      "nodes": {"drain": "out", "gate": "in", "source": "0", "bulk": "0"},
+      "status": "fail",
+      "pairs": {
+        "vgs": {"peak_v": 2.4, "peak_time_s": 5e-09, "limit_v": 1.95, "margin_v": -0.45, "status": "exceeds"},
+        "vds": {"peak_v": 1.8, "peak_time_s": 0.0, "limit_v": 1.95, "margin_v": 0.15, "status": "pass"},
+        "vgd": {"peak_v": 2.1, "peak_time_s": 5e-09, "limit_v": null, "margin_v": null, "status": "unrated"}
+      }
+    }
+  ],
+  "unresolved": [],
+  "reasons": ["unrated_pairs"]
+}
+```
+
+(`pairs` always holds all six; three are shown.)
+
+- `limits` is the rating table the corner was held to, keyed by lower-case
+  model name. `klt sim-merge` compares it across shards.
+
+- `instance` is the hierarchical path, so two calls of one subcircuit report
+  separately. Devices that share a node pair still get their own entry and
+  their own model's limit. `nodes` are the four external nodes. Only the whole
+  name `gnd`, or one a `.global` card declares, is shared between instances;
+  `bias.gnd` is an ordinary net. When the simulated circuit keeps `gnd` as a
+  name (`set no_auto_gnd`), it is read as an ordinary net, not as node `0`.
+- `devices[]` holds only the netlist devices matched to an instance ngspice
+  simulated; the others are in `unresolved[]` and are held to no rating.
+- `peak_v` is `max |V(first) - V(second)|`, where `vgs` means gate and source,
+  `vdb` drain and bulk, and so on. `peak_time_s` is the first time it occurs.
+  A negative excursion counts by its magnitude; a pair on one node reads `0`.
+- `window` gives the first and last recorded timepoints. The check uses every
+  sample in that window. A positive `tran` start time (`tstart`) can hide a
+  startup peak. When the first sample is after zero, the check reports
+  `late_start` and grades the window as `incomplete` unless a recorded
+  voltage exceeds its rating, in which case the check fails.
+- Pair `status` is `pass`, `exceeds`, `unrated` (no limit) or `unavailable`
+  (no waveform). `margin_v` is `limit_v - peak_v`, negative when exceeded.
+  Equality passes (within 1 nV).
+- Device `status` is `fail` if any pair exceeds, `pass` only if all six pass,
+  otherwise `incomplete`. So a `pass` needs all six pairs of every model in the
+  circuit rated.
+
+### How it relates to the corner status
+
+| Block `status` | When | Corner status | Exit |
+| --- | --- | --- | --- |
+| `pass` | every pair of every device rated, sampled and within its limit, with no `reasons` | unchanged | unchanged |
+| `fail` | any pair exceeds, even if other things are incomplete | at least `fail` | 3 |
+| `incomplete` | nothing exceeds, but `reasons` is not empty | at least `inconclusive` | 4 |
+
+The check only ever raises a corner's status (`pass` < `fail` <
+`inconclusive` < `error`), and `simulation_status` keeps the status the corner
+had without it. A corner already graded `error` or `inconclusive` adds the
+reason `untrusted_simulation`, so its check never reads `pass`. A corner that is
+`inconclusive` only because of this check still lends its measurements their
+own grade. Diagnostics `terminal_voltage_exceeded` and
+`terminal_voltage_incomplete` (severity `warning`) go on the corner, and
+`coverage` has one row per corner ending `/terminal_voltage`. A skipped corner
+that still held some pair to a rating also has a checked row ending
+`/terminal_voltage/rated_pairs`. Monte Carlo
+per-measurement statistics and yield do not include this verdict; it counts in
+the corner totals and the report status.
+
+`reasons` holds one or more of:
+
+| Reason | Meaning |
+| --- | --- |
+| `unrated_pairs` | Some device has a pair with no limit. |
+| `unavailable_waveform` | A terminal node is not in the saved output. |
+| `unresolved_devices` | See `unresolved`. |
+| `no_mos_devices` | No MOS device was found in the netlist. |
+| `no_data` | No transient samples: the simulation failed, or the worker did not run the check. |
+| `late_start` | The first recorded sample is after zero. |
+| `truncated_window` | The samples end before `tstop`. |
+| `listing_unavailable` | ngspice's flattened circuit was not written, so no device could be matched to it and none is listed. |
+| `netlist_unreadable` | The netlist could not be parsed for devices. |
+| `untrusted_simulation` | The corner's own run is not trusted. |
+
+`unresolved[]` entries are `{instance, model, reason}`. The netlist's devices
+are compared with the circuit ngspice actually simulated:
+`undiscovered_device` is a simulated MOS transistor that no listed device
+covers (for example one inside a two-terminal MOS capacitor cell from a PDK
+library),
+`not_instantiated` is a netlist device that was not simulated,
+`ambiguous_instance` is a simulated instance that cannot be matched to one
+netlist card (the netlist reader does not evaluate `.if`, so two branches can
+name one instance; an `M` element is settled by its own nodes and model, a
+wrapper call is not. A conditional wrapper call in a netlist that loads a `.lib`
+section is also ambiguous, since the section may hold the simulated call),
+`uncertain_binding` is a device whose simulated transistors are not on the nodes
+the netlist card reads (a wrapper's transistors must each sit on the call's own
+nodes, or on nodes private to the call that it connects to them; a `.global`
+declared in a `.lib` section, for example, binds them elsewhere), and
+`wraps_multiple_devices` is a cell holding several transistors, whose internal
+nodes are not checked. Only the last of these leaves the device graded.
+
+### What `klt sim` generates
+
+When enabled, the `.control` block forces `save all` and, right after the
+analysis (before any `linearize`), writes every saved vector and ngspice's
+expanded circuit listing:
+
+```
+set filetype=ascii
+write terminal_voltage.raw all
+listing expand > terminal_voltage.listing
+```
+
+The peaks are reduced from these inside the corner run. No `par()` expression or
+behavioral source is added, so ngspice's limit on probe expressions does not
+apply however many devices there are. Both files are removed once read,
+whatever `options.keep_artifacts` is.
+
 ## Several solves per corner (`analysis_steps[]`)
 
 The scalar `analysis` runs **one** analysis per corner. Many analog figures of
@@ -13300,7 +15753,8 @@ error, exit 1).
   - `analysis.args` is a single-line string with no `{...}` brace
     references (see "Failure classification" below).
 - **`alter`** maps a top-level source or passive element (`V`/`I`/`R`/`C`/`L`
-  name) to a finite number. The overrides are applied as `alter` commands
+  name, optionally suffixed `.ac` for a source or resistor, below) to a finite
+  number. The overrides are applied as `alter` commands
   before that step's solve, in declaration order.
   - A source the netlist declares with a `pwl(...)` waveform takes a PWL
     vector instead: `"alter": {"VEN": {"pwl": [t0, v0, t1, v1, ...]}}` (an
@@ -13314,15 +15768,21 @@ error, exit 1).
     earlier step's value unless it alters the element again. Without
     `reset` (below), steps share circuit **and** solver state (each solve
     starts from the previous one's solution).
-  - **`"<SRC>.ac": <number>`** sets a source's **AC magnitude** instead of its
-    DC value, emitted as `alter <SRC> ac = <number>` before that step's
-    analysis (e.g. `{"VDM.ac": 1, "VCM.ac": 0}` for a differential-drive vs.
-    common-mode-drive pair of `ac` steps). Plain `"<SRC>": n` keeps meaning
-    DC; `VDM` and `VDM.ac` may both appear in one step. Only `V`/`I` sources
-    take the suffix, the target must be an element of the netlist, and AC
-    overrides are cumulative like DC ones. The `corners.supply_v` and
-    transient-waveform refusals below protect the DC value and do not apply
-    to `.ac`.
+  - **`"<NAME>.ac": <number>`** sets an element's **AC value** instead of its
+    DC value, emitted as `alter <NAME> ac = <number>` before that step's
+    analysis. Plain `"<NAME>": n` keeps meaning DC, and both may appear in one
+    step. It takes a source or a resistor:
+    - `V`/`I` source: the **AC magnitude** (e.g. `{"VDM.ac": 1, "VCM.ac": 0}`
+      for a differential-drive vs. common-mode-drive pair of `ac` steps).
+    - `R` resistor: the **AC-only resistance** (e.g. `{"R1.ac": 2000}`). The
+      small-signal load changes and the operating point does not, so "same
+      bias, different AC load" needs no duplicated circuit. The netlist card
+      does not need an `ac=` of its own. See "A resistor's AC value" below.
+    - `C` and `L` are refused: ngspice gives them no `ac` parameter.
+
+    The target must be an element of the netlist, and AC overrides are
+    cumulative like DC ones. The `corners.supply_v` and transient-waveform
+    refusals below protect the DC value and do not apply to `.ac`.
   - Refused:
     - a hierarchical or device-parameter target, or any key suffix other
       than `.ac`;
@@ -13337,6 +15797,45 @@ error, exit 1).
       of that name), where `alter` also has no effect -- the same rule and
       the same lexical limits as the supply axis
       ([#2867](https://github.com/2AMLogic/klayout-tools/issues/2867)).
+  - **An `alter` ngspice itself rejects is a corner error**
+    ([#12014](https://github.com/2AMLogic/klayout-tools/issues/12014)).
+    ngspice answers an `alter` that addresses no device it has with
+    `Error: no such device or model name <name>`, carries on and exits 0, so
+    the step solves at the netlist's own value. The observed case is a
+    resistor, capacitor or inductor whose value expression reads a node
+    voltage or current (`R2 out 0 r='1k + 0*v(in)'`): ngspice turns it into a
+    behavioural source that `alter` cannot address, while an expression over
+    `.param`s alone (`r='rp*1'`) stays an element and alters. No rule above
+    catches that (the element *is* declared), so it is read back from the
+    log: when the name ngspice reports is one of the `alter` targets of the
+    corner's own deck, the corner carries an `error` diagnostic (`code:
+    "netlist"`) naming the target and grades `error`, never `pass`. The same
+    text from a command that is not an `alter` -- a `print @dev[param]`
+    readback, which the `--op-lint` probe issues for every device path it
+    tries -- is not attributed and leaves the grade as it was. The rule
+    covers every `alter` `klt sim` writes: this field, `analysis.passes[]`,
+    a `corners.supply_v` key (a hierarchical one such as `x1.vdd` included,
+    since it is never refused up front), a two-port excitation and a
+    `search` probe. To sweep such an element, drive its value from a
+    `.param` and sweep that with `corners.params`.
+- **A resistor's AC value**
+  ([#11994](https://github.com/2AMLogic/klayout-tools/issues/11994); behaviour
+  observed on ngspice-47):
+  - A resistor has no AC value of its own until the netlist card gives one
+    (`ac=`) or an `alter` sets one. Until then its AC resistance follows the
+    DC value.
+  - **Once it has one, it sticks.** A later plain `"R1": v` changes DC only;
+    AC stays at the last AC value. The same holds for a card that declares
+    `ac=`. Only `reset: true` returns both to the netlist.
+  - Temperature coefficients and `m=` scale the AC value as they do the DC
+    value.
+  - A behavioural resistor (`r='...'` reading `v()`, `i()`, `temper`, ...) is
+    not alterable, AC or DC: ngspice logs `no such device or model name` and
+    solves at the unaltered value. klt does not refuse it before dispatch;
+    it grades the corner `error` (see "An `alter` ngspice itself rejects is a
+    corner error" above,
+    [#12014](https://github.com/2AMLogic/klayout-tools/issues/12014)).
+    An expression over `.param`s alone is an ordinary resistor.
 - **`reset`** (optional boolean, default `false`;
   [#3103](https://github.com/2AMLogic/klayout-tools/issues/3103)): `true`
   starts the step from a freshly parsed circuit, so independent
@@ -13355,6 +15854,50 @@ error, exit 1).
   - Decks without any `reset` are unchanged. Like any new request field it
     needs a runner with a matching `klt` version on the `remote`/`batch`
     backends.
+- **Repeated `tran` steps over a lossless line are refused**
+  ([#12201](https://github.com/2AMLogic/klayout-tools/issues/12201),
+  `error.code: "tline_repeated_tran"`). On **ngspice-47** a second `tran` on
+  one parsed circuit that holds a lossless transmission line (a `T` element)
+  can die with `SIGSEGV`, which a corner reports only as `engine_killed`.
+  - Refused: a second `tran` step on the same parsed circuit, when the
+    netlist has a `T` element. That is a `tran` step after an earlier one,
+    where neither it nor any step between them declares `reset: true`. Other
+    analyses between the two do not help. Short runs sometimes survive, but
+    that depends on run length and memory layout, so every repeat is refused.
+    The check is not tied to an ngspice version. It runs before any engine
+    launch or off-host submission, `--dry-run` included, and the message names
+    the steps and the `T` cards. With `--attach`, you can still collect a
+    job submitted before this check was introduced. If a submitted shard
+    still needs a launch, the check runs before that launch.
+  - Accepted: one `tran` step (alongside any number of other analyses), and
+    any sequence on a netlist without a `T` element.
+  - **To run independent transients**, declare `reset: true` on every later
+    `tran` step, or use one request per transient. A reset step starts from
+    the netlist's values, so restate each `alter` it needs:
+
+    ```json
+    "analysis_steps": [
+      {"name": "s1", "analysis": {"kind": "tran", "args": "1p 20n"},
+       "alter": {"V1": 2}},
+      {"name": "s2", "analysis": {"kind": "tran", "args": "1p 20n"},
+       "alter": {"V1": 2}, "reset": true}
+    ]
+    ```
+
+    `klt` does not insert `reset` itself, because that would silently drop the
+    cumulative `alter`s and shared solver state described above.
+  - Detection scope: the netlist and `models.param_file`, plus the files their
+    `.include`/`.lib` cards reach. A `T` card (first letter `t`, four terminals
+    followed by parameters including `Z0` or `ZO`) counts anywhere in them,
+    including in a `.subckt` that is never instantiated. The generated deck
+    includes the netlist, so its first line counts too. The scan follows
+    readable includes beyond the XSPICE bridge check's 256-file limit.
+    It handles a UTF-8 BOM at the start of a file and
+    both `+` and two-backslash continuations. It skips `.control` blocks and files
+    this host cannot read (a missing file, an unresolved `$VAR` path). It does
+    not scan the `models.lib` / corner process libraries. A line that only
+    those reach is not detected. Other line models (`O`, `U`, `Y`, `P`) are
+    not refused.
 - **Step measurements** use the same two forms as the top level, and each
   is evaluated against **that step's own solve**:
   - `expr`: any ngspice expression reducing to one real scalar. It may also
@@ -13931,11 +16474,24 @@ netlist's resolved include closure**, not just the netlist file
   library ships with its inline includes and the nested libraries called by
   the selected section. Request-level libraries declared in `models` still
   use the model-staging option below.
+- The data file an XSPICE `filesource` model reads travels with the job too
+  ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656)): every
+  double-quoted `file=` of a `.model <m> filesource (...)` card, in the
+  netlist or any file of its include closure, is uploaded like an include
+  and the card rewritten to the staged name. The runner has to link the file,
+  so such a job requires the `filesource_data` runner feature and an older
+  worker is refused before it simulates. A relative `file=` is
+  resolved beside the request's `netlist` — the directory ngspice itself
+  searches when the netlist is the top deck, never the working directory or
+  an included file's directory — on every backend, so a local run and an
+  off-host job read the same file. The rule and its bounds are under
+  "A replayable noise record" below.
 
 A closure larger than 64 files or 32 MiB is refused with the same named
 error rather than silently pushed — a closure that big is a host-resident
 library tree, which belongs under the PDK root or behind an environment
-variable.
+variable. `filesource` data files share the 64-file count and have their
+own byte cap.
 
 A sharded `batch` run stages the closure **once for the whole request**,
 before any shard uploads, and every fresh shard's job is built from that one
@@ -14001,8 +16557,11 @@ would and reports it, before anything is submitted:
   sha256 <hex>)` row per entry and each warning as a `warning:` line.
 
 A dry run is read on the submitting host before anything is submitted and is
-not committed evidence, so it may carry client paths -- as its `netlist` and
-`models_lib` fields already do. The collected report is unchanged: its
+not committed evidence, so by default it may carry client paths -- as its
+`netlist` and `models_lib` fields already do. `--portable-paths` rewrites
+them anyway ([#10968](https://github.com/2AMLogic/klayout-tools/issues/10968)):
+`netlist`, `models_lib` and each `source_path` checkout-relative or, outside
+the checkout, a basename. The collected report is unchanged: its
 external closure entries keep `{"path": null, "scope": "external"}` with the
 same `sha256`. A deck-list dry run stages at declared relative paths instead
 of rewriting, so it lists its includes in `staged_files[]`, each with the same
@@ -14037,17 +16596,22 @@ them with the job
   batch-runner image ships
   ([#3251](https://github.com/2AMLogic/klayout-tools/issues/3251)), so it is
   the open_pdks directory name, `ihp-sg13g2` above. `sg13g2`, the PDK's short
-  name, is a published *family* and passes the family check, then is refused
-  before any upload or launch, naming what the image carries:
+  name, is a published *family* and passes the family check. When the
+  inventory is available, submission refuses that name before any upload
+  or launch and lists what the image carries.
 
   ```
   backend 'batch': PDK variant 'sg13g2' is not shipped by the fleet image the batch pointer publishes (it carries: gf180mcuC, gf180mcuD, ihp-sg13g2, sky130A) -- the request was not submitted and no instance was launched; use one of those variants as models.pdk
   ```
 
-  A `--dry-run` of the request is refused the same way, so it is also how
-  the carried variants are listed; a corner request's `--dry-run` report
-  carries them as `published_runner.images[].pdk_variants`, read from the
-  batch pointer's `pdk.variants` per image. See
+  To inspect the default image's published inventory, run
+  `--dry-run --format json` on a batch corner request with a variant the
+  default image carries, such as `ihp-sg13g2`. A valid pointer inventory
+  appears in `published_runner.images[].pdk_variants`.
+  With a variant missing from that inventory, a dry run can return
+  `status: "valid"` and omit `published_runner`. Use
+  `models.pdk: "ihp-sg13cmos5l"` for SG13CMOS5L, whose separate image profile
+  is outside the default inventory. See
   [which variants an image ships](#gf180mcu-image-variants).
 - **Opt-in, boolean.** Absent or `false` is exactly the behaviour above
   (nothing model-related is uploaded). Any non-boolean value is an
@@ -14056,7 +16620,13 @@ them with the job
   files where they are.
 - **What is staged.** `models.lib`, every per-section `lib` of a
   `corners.process` bundle (and the same refs inside a fleet shard's
-  internal `_explicit_points`), and every `options.osdi_preload` entry.
+  internal `_explicit_points`), and every `options.osdi_preload` entry
+  **except** the runner-resolved strings: a literal `$PDK_ROOT/<rel>` (or
+  `${PDK_ROOT}/<rel>`), or a path under `models.pdk_root`. Those are **not
+  staged**, even with this option on -- the runner reads its own copy. To
+  stage this host's copy of a PDK `.osdi`, set `models.pdk` and write the
+  entry as `{"pdk_relative": "<path inside the variant>"}` (see
+  [Image-baked `.osdi` resolve on the runner](#image-baked-osdi)).
   Sources are resolved **on the submitting host** with the same rules a
   local run uses — a relative `lib` joins the PDK variant directory when
   `models.pdk`/`models.pdk_root` is set, otherwise the request file's
@@ -14162,15 +16732,18 @@ them with the job
 - **Provenance.** The submitter's report carries an additive
   `environment.staged_model_inputs` array — one
   `{name, field, kind, sha256, source_sha256, rewritten[, transform]}` per staged model file, where
-  `kind` is `"library"`, `"osdi"` or `"dependency"`, and `sha256` hashes the
+  `kind` is `"library"`, `"osdi"`, `"dependency"` or `"osdi_manifest"` (an
+  [OSDI build manifest](#osdi-build-manifests)), and `sha256` hashes the
   bytes the worker actually received (a library whose directives were
   rewritten hashes differently from its source; `rewritten` says so; an
   `.osdi` never does). `source_sha256` hashes the *original* source bytes
   (equal to `sha256` when `rewritten` is false), so a rewritten library can
-  still be tied back to its source. `transform` (issue #5325) is present
+  still be tied back to its source. An unreadable or oversized build manifest
+  has `source_sha256: null`. `transform` (issue #5325) is present
   exactly when `rewritten` is true and names what staging did
   (`"include-path-rewrite"`: `.include`/`.lib` targets rewritten to flat
-  job-relative names). A `sha256` that differs from
+  job-relative names; `"build-manifest-projection"`: a build manifest written
+  from the sidecar, see [OSDI build manifests](#osdi-build-manifests)). A `sha256` that differs from
   `environment.models_lib_sha256` is therefore **expected** for a rewritten
   library; the comparison key against the submitter's file is `source_sha256`.
   To cite a PDK *revision* for a staged run (the worker's `pdk` block describes
@@ -14235,8 +16808,12 @@ pin when supplied. Without enforcement the comparison remains advisory.
 
 When a worker runs staged models, its image stamp cannot establish the
 revision of the executed files. The required stamp check then reports
-`not_comparable` with reason `models_staged`. The individual file digest
-comparison remains available as `worker_environment.staged_model_comparison`.
+`not_comparable` with reason `models_staged`. A corner request that asks
+for both is refused before launch rather than run to that end ("Refused
+before launch" below); grading still ends this way when an `--attach`
+collects a job that was submitted with both by an earlier klt. The
+individual file digest comparison remains available as
+`worker_environment.staged_model_comparison`.
 A deck-list unit that executes one of its own declared `inputs[]` is the
 same case (issue [#7981](https://github.com/2AMLogic/klayout-tools/issues/7981),
 `stamp_scope: "image"`): the required check reports
@@ -14245,6 +16822,43 @@ match or mismatch.
 
 The gate applies to batch corner and deck-list requests. Other backends
 and command-list requests cannot grade a worker revision.
+
+**Refused before launch.** A gated run needs an expected stamp: a
+`models.pdk_expect.stamp_sha256` pin, or a stamp klt can compute on the
+submitting host from a local install of `models.pdk` with a readable
+`SOURCES` or `.pdk-store.json`. With neither (a PDK installed from a source
+tarball, for example), every unit could only end as
+`pdk_stamp_not_comparable` (`client_stamp_unavailable`), so klt refuses the
+run before anything is uploaded or submitted and names both remedies (issue
+[#11852](https://github.com/2AMLogic/klayout-tools/issues/11852)). This covers
+corner and deck-list requests, including under `--dry-run`, `--resume` and
+`--batch-set`, whose preflight refuses the whole set. Two invocations are not
+refused: `--submit-only`, which grades nothing and leaves the expected stamp to
+the collecting invocation, and `--attach`, which collects an already-submitted
+job and fails closed in grading.
+
+The gate cannot be combined with `options.stage_model_inputs` on a corner
+request (issue
+[#11965](https://github.com/2AMLogic/klayout-tools/issues/11965)). The worker
+then executes the staged files rather than its image's PDK, so the image stamp
+could never stand for the revision that ran; such a run used to launch anyway
+and end every unit `pdk_stamp_not_comparable` (`models_staged`), printing the
+same stamp as both observed and expected. klt now refuses it before anything
+is uploaded or submitted, saying the two options cannot be combined rather
+than reporting a stamp comparison. The refusal applies with the gate from
+`--require-pdk-match` or `options.require_pdk_match`, with or without a
+`models.pdk_expect` pin, under `--dry-run` and `--resume`, and to a
+`--batch-set` member (the whole set is refused). Unlike the no-stamp case,
+`--submit-only` is refused too: the collecting invocation grades the same
+request, so nothing it could hold would satisfy the gate. An `--attach` that
+only collects is not refused. One that would have to launch a shard, because
+an interrupted submit left it unstarted, is: no instance is launched for it,
+its job ID stays in the shard map, and `--attach <shard map> --collect-partial`
+still collects the launched shards. To grade the revision that ran, unset
+`options.stage_model_inputs`; to run your own model files, drop the gate and
+compare the staged-file digests in
+`worker_environment.staged_model_comparison`. Both mean a new submission.
+Deck-list requests are not affected: they never stage.
 
 **Deck-list requests.** The policy is the submitter's: it is never sent to
 the worker, and `--submit-only` grades nothing — the check runs when the job
@@ -14273,9 +16887,9 @@ split run gated by the flag refuses an `--attach <map>` that does not repeat
 it (`resume_fingerprint_mismatch`, naming `options.require_pdk_match`).
 Without a pin the expected stamp is resolved from the attaching machine's
 own PDK install; when attaching from another machine, use an explicit pin.
-`--resume` cannot be combined with the gate: a completion record does not
-say which PDK revision its worker used, so the combination is refused before
-anything is submitted.
+`--resume` combines with the gate: a unit is reused only when the worker
+stamp its completion record keeps passes the check, and is run again
+otherwise (see "Resuming a deck run").
 
 *Attaching a gated corner grid by its shard map.* A corner request's shard
 map is keyed by the resume fingerprint, and without a pin the gate keys the
@@ -14417,8 +17031,9 @@ loads the staged filename. Lists preserve order and repeated entries.
   exactly like `environment.models_lib` (an out-of-repo PDK file reports
   `{"path": null, "scope": "external"}`), `sha256` pinning the binary's
   content. An `.osdi` is as much a part of "which models produced this
-  result" as the `.lib` is. The field is present only when the request
-  declares the option. A resumable sweep's checkpoint fingerprint also keys
+  result" as the `.lib` is. Each entry also carries a `build` block (see
+  [OSDI build manifests](#osdi-build-manifests)). The field is present only
+  when the request declares the option. A resumable sweep's checkpoint fingerprint also keys
   on these hashes, so a rebuilt `.osdi` invalidates the checkpoint like an
   edited model library does.
 - **Off-host backends refuse it by default.** `remote`/`batch` fail the
@@ -14435,14 +17050,25 @@ loads the staged filename. Lists preserve order and repeated entries.
   off-host backend came from the host default (`$KLT_SIM_BACKEND`), the run
   steps back to `local` instead, like every other "this run cannot leave
   this host" case. Run OSDI-model sweeps on `local`/`local-parallel`.
-- **Image-baked `.osdi` resolve on the runner.** An entry written as a
+- <a id="image-baked-osdi"></a>**Image-baked `.osdi` resolve on the runner.** An entry written as a
   literal `$PDK_ROOT/<rel>` (or `${PDK_ROOT}/<rel>`), or an absolute path
   under `models.pdk_root`, names a file the fleet image already carries, so
   on `remote`/`batch` it is *runner-resolved* — the same two reasons the
   `.include` rule uses (`env_var`, `pdk_root`). It is not existence-checked,
   staged or hashed on the submitting host, is forwarded to the worker
   unexpanded in declared order, and neither triggers the refusal above nor
-  makes a host-default off-host backend step back to `local`. When some
+  makes a host-default off-host backend step back to `local`. Because
+  nothing here knows whether the image has the file, klt names each such
+  string entry
+  ([#11825](https://github.com/2AMLogic/klayout-tools/issues/11825)), saying
+  it resolves on the runner and is not staged or checked, plus the
+  `pdk_relative` remedy when `options.stage_model_inputs` is on. A
+  `--dry-run` lists them in `warnings[]`, or in each member's `plan.warnings`
+  under `--batch-set` (`warning:` lines under `--format text`). A real run,
+  `--submit-only` and `--batch-set` included, prints one `klt sim: notice:`
+  line per entry to stderr before submitting, under `--format json` too. It
+  changes no status, exit code, `staged_files[]` or worker request. A run
+  that executes on this host says nothing. When some
   *other* reason steps that host default back to `local` anyway — a
   single-unit run, or `options.resume` recovering a local checkpoint — the
   list is re-settled against the backend that actually executes (issue #5492):
@@ -14454,8 +17080,8 @@ loads the staged filename. Lists preserve order and repeated entries.
   mismatch there still surfaces as the per-corner `osdi_abi_mismatch`
   diagnostic (no client-side check is possible for an image-baked file).
   `environment.osdi_preload_runner_resolved`
-  lists them as `{entry, index, reason, sha256}` (additive, present only when
-  such entries ran off-host). `index` is the entry's position in the declared
+  lists them as `{entry, index, reason, sha256, build}` (additive, present
+  only when such entries ran off-host). `index` is the entry's position in the declared
   `options.osdi_preload`, so an entry can be related back to the request even
   when a list names the same entry twice. `sha256` is the digest the *runner*
   computed over the bytes it opened, lifted from its own report (issue #5562
@@ -14505,6 +17131,145 @@ loads the staged filename. Lists preserve order and repeated entries.
 
 `klt characterize` forwards its own `options.osdi_preload` to this option
 (see [`characterize.md`](characterize.md)).
+
+### OSDI build manifests
+
+An `.osdi` digest says which binary ran. It does not say which Verilog-A
+sources or compiler settings produced it: two builds of one source can have
+different digests. A model producer or installer can record that in a
+**build manifest**, and `klt sim` reports it next to the digest
+([#12279](https://github.com/2AMLogic/klayout-tools/issues/12279)). Manifests
+are optional. A preload without one runs exactly as before.
+
+#### Supplying a manifest
+
+Write a JSON file beside the object, named after it with `.build.json`
+appended (`psp103.osdi` takes `psp103.osdi.build.json`):
+
+```json
+{
+  "schema_version": 1,
+  "object_sha256": "<sha256 of the .osdi file>",
+  "source": {
+    "revision": "dwarning/VA-Models@6099b4e12e6f66ff530f59b8d01fb909094be85a",
+    "inputs": [{"name": "vacode111/bsimcmg.va", "sha256": "<sha256>"}]
+  },
+  "compiler": {
+    "name": "openvaf-r",
+    "version": "osdi_0.4-153-g2e066436",
+    "build_id": "sha256:<sha256 of the compiler executable>"
+  },
+  "target": "x86_64-unknown-linux-gnu",
+  "flags": [],
+  "pdk_bundle": null
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | Required. The integer `1`. |
+| `object_sha256` | Required. 64 hex digits: the SHA-256 of the object this manifest describes. |
+| `source.revision` | The Verilog-A source revision, such as a repository and commit. |
+| `source.inputs` | The Verilog-A input files, `{name, sha256}` each. `name` is a relative name; `sha256` may be `null`. |
+| `compiler.name`, `.version` | The compiler and its release. |
+| `compiler.build_id` | What tells two compiler builds of one release apart, such as the executable's digest. |
+| `target` | The platform the object was built for. |
+| `flags` | The build flags that affect the object, in command-line order. |
+| `pdk_bundle` | The PDK store bundle the sources came from (the `sha256` or `version` in its `.pdk-store.json`), or `null` when they did not come from one. |
+
+**Unknown values** are `null` or an omitted key, and are always reported as
+`null`. `"flags": []` says the object was built with no flags; `null` says the
+flags are unknown. Do not guess a value.
+
+**Portability.** No string may state a host-local absolute path, including one
+inside a flag (`-I/opt/models`, or forwarded as in `-Wl,-L/opt/lib`), a `~`
+path or a `file:` URL. Write relative
+names, or leave the value `null`. A manifest that states such a path is refused
+whole (`host_path`). Strings are non-empty, printable and at most 512
+characters, lists hold at most 256 items and the file at most 64 KiB. Keys
+not listed above are ignored and never reported.
+
+Write the manifest after every compile, from the object the compile produced:
+
+```bash
+openvaf-r -o bsimcmg.osdi bsimcmg.va
+printf '{"schema_version":1,"object_sha256":"%s","compiler":{"name":"openvaf-r","version":"%s"}}\n' \
+  "$(sha256sum bsimcmg.osdi | cut -d' ' -f1)" "osdi_0.4-153-g2e066436" \
+  > bsimcmg.osdi.build.json
+```
+
+The `scripts/fetch-*-sim-toolchain.sh` installers do not write manifests.
+
+#### Reading the metadata
+
+Every report entry that names a loaded object has a `build` block:
+
+| Report entry | Whose manifest |
+| --- | --- |
+| `environment.osdi_preload[].build` | The submitting host's, beside the file it hashed. |
+| `environment.remote.runner_osdi_preload[].build` (each `fleet[]` member under sharding) | The batch worker's, beside the object it loaded. |
+| `environment.osdi_preload_runner_resolved[].build` | The worker's, joined on with the digest. |
+
+```json
+"build": {
+  "status": "available",
+  "source": {"revision": "...", "inputs": null},
+  "compiler": {"name": "openvaf-r", "version": "...", "build_id": null},
+  "target": null,
+  "flags": null,
+  "pdk_bundle": null
+}
+```
+
+```json
+"build": {"status": "unavailable", "reason": "no_manifest"}
+```
+
+Read `status` first. An `available` block has every key shown. The `reason`
+of an `unavailable` one says why; treat the set as open:
+
+| `reason` | Meaning |
+| --- | --- |
+| `no_manifest` | No `.build.json` beside the object. |
+| `unreadable` | The sidecar is not a readable regular file. |
+| `malformed` | Not the JSON shape above, or over a limit. |
+| `unsupported_schema` | `schema_version` is not `1`. |
+| `digest_mismatch` | The manifest is for other bytes, typically left over from a rebuild. |
+| `host_path` | It states a host-local absolute path. |
+| `object_unhashed` | The object has no digest to check the manifest against. |
+| `not_reported` | The batch worker's `klt` predates build manifests. |
+| `not_established` | No runner digest could be established for a runner-resolved entry, so no metadata can be attributed to it. The SSH `remote` backend collects neither, so its runner-resolved entries always read this. |
+| `shards_disagree` | Shards loaded the same object but report different metadata; read each `fleet[]` member's. |
+| `staging_limit` | Off-host only: two entries for one object have different sidecars, and the staging limits left no room for a second copy. |
+
+The metadata never changes a run's status, exit code or digests.
+
+**Off-host.** With `options.stage_model_inputs`, the sidecar file itself is
+never uploaded. `klt sim` writes a new one under the object's *staged* name,
+so metadata follows its object when a basename clash renames it. It holds only
+the documented fields of an accepted manifest, or, for a refused one, only the
+`reason` (in a `klt_unavailable` key), so the worker reports the same thing.
+It appears in `environment.staged_model_inputs` with
+`kind: "osdi_manifest"`, `rewritten: true` and
+`transform: "build-manifest-projection"`; its `source_sha256` is the
+sidecar's digest, or `null` if the sidecar was unreadable or exceeded 64 KiB.
+When aliases share a staged projection, the first entry supplies both the field
+and the source digest. Staging skips projections that exceed its limits.
+A `batch` run reads each sidecar once, so the report, the job's content identity
+and the upload agree even if the file changes meanwhile. The sidecar is the one
+beside the file the object's path opens (a directory link is followed before a
+later `..`), under the object's name in the request.
+
+When two paths to one object have different sidecars, staging gives each its own
+name. That second copy is optional: it is made only if the staging limits still
+have room after every required input, so metadata never makes a request fail.
+Otherwise the two entries share one staged object and neither one's metadata is
+sent: the runner reports `staging_limit` for both, or `no_manifest` if the first
+entry has no sidecar or there is no room for the record itself. The submitter's
+`osdi_preload[].build` is unaffected. An
+image-baked object's manifest must be baked into the image beside it: the
+submitting host's manifest is never used for it, even for a file of the same
+name.
 
 ## ASAP7 FinFET (BSIM-CMG) simulation
 
@@ -14731,6 +17496,24 @@ Put `exclude` at the top level of the request, alongside `corners`.
     terms are `gauss()` draws gated on `mm_ok`, while the plain `res_<corner>`
     and `res_typ_stat` sections include `resistors_mod.lib`, which pins them
     to the constant `1` (IHP-Open-PDK v0.3.0, 2026-12-08, #9479).
+    <a id="sg13g2-resistor-mismatch-offset"></a>
+    **The v0.3.0 resistor draws are not centred on the nominal value**
+    ([#11914](https://github.com/2AMLogic/klayout-tools/issues/11914)). They are
+    `gauss(1, 1, (mm_ok != 1 ? 0 : 1))` with `sw_mman=1`, so their mean is `1`,
+    not `0`: under a `res_*_mismatch` section, gated (`mm_ok=0`) and sampled
+    `rsil`/`rppd`/`rhigh` alike are centred at **+1 sigma** of `rsh`, `w` and
+    `l`, not at the `res_<corner>` value (the plain sections set `sw_mman=0`,
+    which leaves their constant `1`s unapplied). A delta against a nominal run
+    is therefore biased, with or without `monte_carlo.instances`. Measured on
+    ngspice-47 against `res_typ` with `mm_ok=0`: `rhigh` `w=0.5u l=0.96u` reads
+    3644 Ω instead of 3431 Ω (+6.2%), `rppd` `w=l=0.5u` +2.0% and `rsil`
+    `w=l=0.5u` +0.7%; 400 sampled `rhigh` of that size averaged 3663 Ω
+    (standard deviation 268 Ω). **IHP-Open-PDK v.0.4.0 changes the model**: the
+    section names stay, `resistors_mod_mismatch.lib` is gone, `resistors_mod.lib`
+    gates `sw_mman` on `mm_ok` and draws `agauss(0, 1, ...)`, and these
+    subcircuits default `mm_ok=0`. klt does not patch either model; it reports
+    `res_mismatch_offset` (see "Failure classification") when the model it reads
+    has the offset.
     `cornerCAP.lib` and `cornerHBT.lib` follow the same two-section pattern
     for two more families (#9494). `cap_typ_mismatch`, `cap_bcs_mismatch` and
     `cap_wcs_mismatch` include `capacitors_mod_mismatch.lib`, whose
@@ -14873,12 +17656,19 @@ Put `exclude` at the top level of the request, alongside `corners`.
   rejected when any `.include`/`.lib` reference cannot be resolved, nor for
   hierarchical keys such as `x1.vdd`. Over an unresolved closure, a key that
   names no element among the declarations this host *could* read, while a
-  readable voltage source is such a near-miss, is instead reported as a
+  readable voltage source is such a near-miss, is also reported as a
   report-level `supply_v_near_miss` warning in `diagnostics[]` (also in
-  `--dry-run`) carrying `key` and `candidates`: ngspice-47 only logs
-  `Error: no such device or model name clkhi` and then simulates the nominal
-  value in every corner, so nothing else in the report says the rail was not
-  swept. See "Failure classification" below.
+  `--dry-run`) carrying `key` and `candidates`. Such a key is not refused, so
+  ngspice's `alter` addresses nothing: in a real run every corner where the
+  engine logs `Error: no such device or model name clkhi` (ngspice-47) for
+  the key then grades `error` with a `netlist` diagnostic naming it -- the
+  rule every rejected `alter` gets, see `analysis_steps[].alter` above
+  ([#12014](https://github.com/2AMLogic/klayout-tools/issues/12014)) -- and
+  the warning is what says so before a run, in `--dry-run` included. A
+  hierarchical key such as `x1.vdd`, which no rule refuses and which ngspice's
+  `alter` cannot address either, fails the same way at run time rather than
+  sweeping every corner at the nominal value. See "Failure classification"
+  below.
   **Scalar sources only.** ngspice's `alter` silently has no effect on an
   independent voltage source with an explicit transient waveform
   (`PWL`/`PULSE`/`SIN`/`EXP`/`SFFM`/`AM`), so `klt sim` rejects such a request
@@ -15319,7 +18109,11 @@ parameters (`AGAUSS`/`GAUSS` calls, e.g. sky130's `mc_mm_switch`/
 
 Each sample is reported as its own `corners[]` entry (raw, per-sample
 values), *and* reduced to a per-measurement statistical verdict under
-`measurements[].monte_carlo` — see "Monte Carlo statistics" below.
+`measurements[].monte_carlo` — see "Monte Carlo statistics" below. The
+`coverage` block lists one checked identity per sample and bound; a large
+`n` that will be kept as committed evidence can fold them with
+`options.summarise_coverage` — see
+[Summarised coverage for large sample sets](#summarised-coverage-for-large-sample-sets-optionssummarise_coverage-11820).
 
 - **`monte_carlo.n`** (integer, required) — number of samples per expanded
   corner point. Must be a positive integer.
@@ -15462,6 +18256,19 @@ and `--backend remote` results, which may run different ngspice builds:
 compare `environment.engine_version` first. A matching version string is
 useful provenance but does not uniquely identify every build, and a
 mismatch means per-sample differences are not evidence about the circuit.
+The ngspice init settings in effect belong to that request too, and are the
+one input two runs of the same request can still differ in: what
+`options.ngspice_init` declares, or a worker's `~/.spiceinit` when nothing is
+declared (`environment.ngspice_init`). A compatibility mode changes the draws
+an unchanged seed produces: on ngspice 47, two seeded sky130 `tt_mm` devices
+read `Id` of 3.994e-05 and 4.092e-05 A with no init file and 4.030e-05 and
+4.224e-05 A under `set ngbehavior=hsa`, while the nominal `tt` section agreed
+to printed precision — and the echoed seeds are identical either way. So
+samples from runs whose recorded init settings differ (klt's own
+`set num_threads=N` pin excepted, when no later init command could read it)
+must not be paired by seed, whatever
+`environment.engine_version` says; `klt sim-replay` refuses such a pair with
+exit `1` ("Pairing" in [sim-replay.md](sim-replay.md#pairing)).
 Each sample derives two independent components — `process_seed`
 and `mismatch_seed` — plus a combined `rndseed` written into the generated
 deck as `.options seed=<rndseed>` (ngspice's documented mechanism for
@@ -15684,7 +18491,9 @@ because the PDKs differ structurally:
 - **ihp-sg13g2 — instance-parameter mode**
   ([#5487](https://github.com/2AMLogic/klayout-tools/issues/5487)). sg13g2 has
   no global switch to shadow: its `*_mismatch.lib` device subcircuits write
-  every term as `agauss(nom, sigma, (mm_ok != 1 ? 0 : 1))` and default
+  every term as `agauss(nom, sigma, (mm_ok != 1 ? 0 : 1))` (the v0.3.0 poly
+  resistors write `gauss(1, 1, ...)`, see the
+  [offset caveat](#sg13g2-resistor-mismatch-offset)) and default
   `mm_ok=1` *inside each subcircuit*, which shadows any enclosing `.param`.
   klt therefore rewrites the unselected instance's own line to carry
   `mm_ok=0` (replacing an `mm_ok=` already on the line rather than duplicating
@@ -15765,6 +18574,12 @@ under the plain `mos_tt` section. A gated instance's operating point can still
 move at the ~4e-9 relative level with what else is in the deck, so treat
 "within 1e-6 relative of the mismatch-off run", not exact equality, as the
 negative-control criterion.
+
+**That identity was measured on MOSFETs only.** It does not hold for the
+IHP-Open-PDK v0.3.0 poly resistors: `mm_ok=0` removes their spread but leaves
+them at [+1 sigma](#sg13g2-resistor-mismatch-offset), so an instance reported
+`randomised: false` (or a whole `negative_control` run) differs from the
+`res_<corner>` run. The report says so with `res_mismatch_offset`.
 
 **Verified on ngspice 46 with sky130A (2026-10-16, #3442).** Wrapping every
 `X` instance under `tt_mm` removed all spread (8/8 samples exactly `0.0`, the
@@ -16324,6 +19139,10 @@ $ klt sim request.json --regrade report.json \
   attempts' values or waveform references, execution status and batch job
   provenance when available. The same checker then re-grades the tightened
   observations — a failure that survives the tightened run stays a failure.
+  When the source report was written with `--portable-paths`, a unit's
+  `first.artifacts` paths stay relative and `first.outdir` carries their
+  `{path, scope}` base (the corner's own in a merged report, else the source
+  report's), so they are not read against the re-run's directory.
 - **Grades.** A completed tightened run grades `pass`/`fail` from its own
   limits. A timeout, missing result or unusable solve grades `unresolved`
   with an explicit reason (and the first observation still in the record) —
@@ -16349,6 +19168,13 @@ dispatching), and the usual `--timeout-s`/`--budget-s`/`--wait-for-capacity`.
 It cannot combine with `--check`, `--batch-set`, `--submit-only`,
 `--attach`, `--collect-partial`, `--job-status`, `--op-lint`, `--plot` or
 `--resume`.
+
+`--regrade` is a re-run: it dispatches the selected corners again and keeps
+both observations. It is not the tool for a grading question that the archive
+already answers -- an unreached `.meas` target that should have carried
+`on_unreached: "null"`; that is `klt sim-reassess` (issue #11395), which runs
+nothing and re-grades the archived report offline. See
+[`sim-reassess.md`](sim-reassess.md).
 
 ## Monte Carlo statistics
 
@@ -16609,6 +19435,72 @@ and flat or reversed slopes produce a null grid value. The affected corner
 carries a reason and the run is `inconclusive` (exit 4). A simulation error
 keeps its existing precedence. A passing item 5 citation can credit the tagged
 row as derived when this statistic is the request’s only bound.
+
+## Model library dependency hashes
+
+In a `local` or `local-parallel` ngspice corner report,
+`environment.model_library_closure` records which files the selected
+model libraries resolve to on the executing host. klt takes this observation
+before the probe or engine dispatch. It hashes raw bytes, including comments
+and line endings. The observation describes the files available at that time.
+It provides no runtime file-open trace.
+
+For example, one corner selecting `tt` from the default library could report
+
+```json
+"model_library_closure": [
+  [
+    {
+      "library": "models.lib",
+      "name": "root.lib",
+      "section": "tt",
+      "files": {
+        "devices/nfet.lib": "71b46cf77364b3055c5c06b5b475b25b042adf39fb07cbc4546865499b8b102c",
+        "../common/geometry.inc": "799ae7a98e89e8435dd094742ed664429be0bb1adbddcbd68bc01d2605fddf85"
+      }
+    }
+  ]
+]
+```
+
+Each inner array represents one distinct sequence of `.lib` cards, in deck
+order. A per-section override identifies its root as `corner_section_libs[N]`,
+using the zero-based position in **that host's** reported list. For each card,
+`files` maps dependency paths to SHA-256 digests. The base is the directory
+of the root library's real file. A resolved file outside that directory uses
+leading `../` components. The top-level file's digest is available separately
+in `models_lib_sha256` or `corner_section_libs[N].sha256`.
+
+ngspice reads inline `.include` and `.inc` cards throughout a library, even
+in another section. It then expands the selected section's file-bearing
+`.lib` cards. The scan follows that order and searches directories already
+visited by the deck, including those introduced by `models.param_file` and
+the netlist. A root with `"files": {}` had no dependencies. An empty outer
+array means the deck selected no library.
+
+A missing field or `null` means the closure is unknown. This includes
+unreadable files, cycles, ambiguous or unsupported syntax, resource limits,
+and local results reused from a checkpoint. The scan covers default ngspice
+search settings, numeric thread, precision and width flags, and simple
+`ngbehavior=hs` or `hsa` settings. A custom search path, an unrecognized
+init command, a per-corner netlist rewrite, or a working-directory file
+shadowing a dependency can prevent an observation. The walk is bounded to
+64 levels of nesting, 4,096 file reads and section expansions, and 256 MiB
+of expanded inputs per capture. Deck-list, SSH and Xyce runs have no closure
+observation.
+
+For a batch job, read `environment.remote.runner_model_library_closure`.
+For a split batch run, read that field on each `environment.remote.fleet[]`
+member. Each value comes from the corresponding worker's own report, including
+when model staging is off. Each job's `runner_model_library_closure_status`
+is `observed` for a usable closure, including an empty array. It is
+`unreported` if the worker omitted the field, or `unconfirmed` if the
+worker supplied `null` or an unusable value. In both cases the collected
+closure is `null`. The closure is also `unreported` when timeout recovery
+has no aggregate worker report.
+An attach or resume with no retained worker observation has unknown evidence
+for that job. Model staging and its existing input comparison use their own
+evidence.
 
 ## Model library resolution (via `klt pdk`)
 
@@ -16981,9 +19873,11 @@ both statically — parsed or matched, never imported, executed or evaluated:
    `no_literal_binding`. This appears in `--check-models` output only; a sweep
    still emits nothing for an unknown option.
 2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
-   option constants with their defaults, and every `case <CONST>` whose
+   option constants with their defaults, every `case <CONST>` whose
    `when 'value'` branches carry `extract_devices(...('<model>', ...))`
-   declarations map each option value to the device classes it builds. The
+   declarations, and every top-level `if`/`unless` block whose condition
+   compares a bound option constant to literals, map each option value to the
+   device classes it builds (the gates are read since #10341). The
    closure follows active includes only: KLayout's `# %include` lines and
    Ruby's `require_relative`/`require`/`load` outside comments and strings.
    Conditions are not evaluated, so an include inside a block or behind a
@@ -17014,14 +19908,46 @@ Every `extract_devices` in the closure must have the
 `extract_devices(constructor('<model>', ...` shape; any other may declare any
 class, so the whole capability is unknown (`unread_declaration`). A
 declaration establishes that a class is built only as a statement of its own,
-with no modifier and in no block other than the option's `case`. A class
-declared under the selected value only behind a guard (the installed
+with no modifier and in no block other than the option's `case` or gate. A
+class declared under the selected value only behind a guard (the installed
 gf180mcuD's `ppolyf_u_1k_dw`, under `if CONSIDER_DN_DW_FEATURES`) is neither
 built nor excluded: it is listed in the option's `undecided`.
 
-A value of an option builds what the arm each `case` on it takes declares:
-the first `when` listing the value, else the `else`. A model is excluded when
-some listed value builds it and the selected one does not. A class the deck
+**Which deck constructs are read, and what happens to the rest.** The check
+reads two shapes of option-controlled extraction, and nothing else:
+
+- a `case <CONST>` / `when 'value'` block on a bound option constant (above);
+- a top-level `if`/`unless` block (read since #10341) whose condition is one
+  shape of literal comparisons of a *bound* option constant — `unless
+  METAL_LEVEL == '4LM' || METAL_LEVEL == '3LM'`, `if C == 'a' || C == 'b'`,
+  `if C != 'a' && C != 'b'` — together with its `else`, whose body runs under
+  exactly the values the condition excludes. The installed gf180mcu
+  `res_extraction.lvs` gates `rm2`..`rm5` this way rather than by a `case`,
+  so gf180mcuA (`metal_level=3LM`) is shown to build neither `rm3` nor `rm4`,
+  gf180mcuB (`4LM`) not `rm4`, and C/D (`5LM`) both.
+
+Everything else keeps its verdict. A gate on a name bound to no `-rd` switch
+(`if CONSIDER_DN_DW_FEATURES`, which the deck binds with
+`bool_check?($consider_dn_dw_features)`) is no option's, so what it declares at
+top level gets no verdict: the installed `nplus_u` stays `clean` on every
+variant. A gate inside a `case` arm, or any other block, is that branch's own
+code, like the `ppolyf_u_1k_dw` guard: its models stay in the option's
+`undecided`. A condition on a bound option constant that is not one of the
+shapes above (`METAL_LEVEL == '5LM' && CONSIDER_DN_DW_FEATURES`,
+`METAL_LEVEL.start_with?('5')`, two constants, an `==` joined by `&&`), or an
+`elsif` branch, leaves every option it depends on `unknown`
+(`branch_values_not_literal`): their models, the block's included, are
+`undecided`, and `unjudged` when instantiated — never `clean`, never
+excluded. A gate that declares no device (the installed `res_derivations.lvs`
+gates its layer derivations the same way its extractions are gated) is no
+family. A value an option can take is whatever the deck lists for it: a `when`
+literal of any of its `case` blocks (one naming no device included), a literal
+a gate compares it to, or its deck default.
+
+A value of an option builds what the arm each `case` on it takes declares —
+the first `when` listing the value, else the `else` — and what each gate
+holding for it declares. A model is excluded when some listed value builds it
+and the selected one does not. A class the deck
 also extracts outside that option's branches (unconditionally, like `rm1`, or
 under another option), a class only an `else` that no listed value takes
 declares (it is listed in `undecided`), or a name the deck never declares (the
@@ -17029,20 +19955,22 @@ SPICE library's own `cap_mim_1f0_m2m3_noshield` wrapper, say) is never
 excluded.
 Model names are compared without case. Commented-out declarations (`#`,
 `=begin`/`=end`) and calls quoted in a string or heredoc declare nothing. Nothing is hardcoded per PDK: the installed gf180mcuD runset
-yields the `poly_res` and `mim_cap` families (and `metal_top`'s terminal
-resistors), and a changed runner binding in the variant's own files changes
-which models warn.
+yields the `poly_res`, `mim_cap` and `metal_level` families (and `metal_top`'s
+terminal resistors), and a changed runner binding in the variant's own files
+changes which models warn.
 
 **When the check cannot know, it says nothing.** A request without a
 resolvable `models.pdk` (no variant, or one this host cannot resolve — the
 variant is never inferred from another installation), a `models.pdk_root`
 holding several variants with neither `models.pdk` nor `$PDK` naming one
 (`variant_not_selected` — the first by sort order is no evidence), a variant
-without a
-readable LVS runset (sky130A declares no option-controlled families), a
+without a readable LVS runset (sky130A's deck declares devices through
+`Extractor::new` constructors the reader does not attribute:
+`unread_declaration`), a
 runner binding that cannot be read, a `when` clause that is not a literal
 list (a double-quoted value with interpolation or an escape is computed, not
-literal), a selection the deck does not list, or an active include that was not
+literal), an `if`/`unless` condition on an option that is not read (above), a
+selection the deck does not list, or an active include that was not
 read (missing, not UTF-8, a computed path or a guarded load:
 `incomplete_lvs_deck`, since the unread file may declare any class) leave the capability (or the one
 option concerned) *unknown*: no warning is emitted and nothing is
@@ -17170,7 +20098,7 @@ written or submitted.
 | Field | Meaning |
 | --- | --- |
 | `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted); it still holds when `unjudged[]` is non-empty. `clean` — the variant's capability is known, nothing excluded is instantiated and `unjudged[]` is empty, so every referenced model was judged (exit `0`). `not_checked` — the capability is unknown, so nothing was judged, or the capability is known but a referenced model is listed in `unjudged[]` and no warning was emitted, so that model has no verdict (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read or on a model that could not be judged. |
-| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `runset_not_paired`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `option_value_rewritten`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `runset_not_paired`, `no_option_families`, `no_resolved_option`, `unread_declaration`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck's `case` branches list with the models each builds (an option built only by `if`/`unless` gates, such as gf180mcu's `metal_level`, has `{}` here: what its gates build shows in `excluded` and `undecided`), the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `option_value_rewritten`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
 | `unjudged` | Referenced models no verdict covers, each with `model`, `option`, `reason` and `instances`; `[]` when every referenced model was judged. With no diagnostic, a non-empty list makes `status` `not_checked` — see "What `--check-models` could not judge" above. |
@@ -17183,7 +20111,7 @@ an error (exit `1`), as for a sweep. An unresolvable `--pdk` variant or a
 missing/non-UTF-8 netlist is an error (exit `1`), and combining
 `--check-models` with a request, `--check`, `--regrade`, `--batch-set`,
 `--op-lint`, `--submit-only`, `--attach`, `--job-status`, `--cancel`,
-`--list-jobs` or `--closure-ignored-paths` is a usage error (exit `2`). `--format text` prints one
+`--list-jobs`, `--find-completed` or `--closure-ignored-paths` is a usage error (exit `2`). `--format text` prints one
 `diagnostic:` line per warning after a `capability:` line naming the
 selections read.
 
@@ -17253,6 +20181,7 @@ counted in that block's `inconclusive` field.
 | --- | --- | --- | --- |
 | The solve narrated trouble the caller does not trust | `options.fail_on_diagnostic` (issue #2492) | `inconclusive` | the whole corner (each measurement keeps its own `pass`/`fail`) |
 | The measurement is inconclusive | A plausibility bound (`measurements[].plausible_range` / `options.node_voltage_bounds`, issue #2493), or ambiguous AC margin coverage (`measurements[].transfer`, issue #3088; `measurements[].tian`, issue #11163) | `implausible_solution` or `margin_ambiguous` | the measurement (and so, by precedence, its corner) |
+| An optional measurement the caller needed was absent | `measurements[].on_absent: "inconclusive"` (issue #11903) | `measurement_unevaluated` | the corner's grade only: its numbers are trusted, so every other measurement keeps its own status and rollup |
 
 Both say exactly the same thing about the report — *a number exists and must
 not be graded against `limits` as if it were a result* — so they share one
@@ -17264,6 +20193,15 @@ neither of which is stronger than the other. The *reason* is not lost: it is
 in the marker diagnostic's `code`, which `diagnostic_counts.by_code` (issue
 #2491) already rolls up per code, so the per-reason breakdown is derived
 rather than duplicated.
+
+A third way in (issue #11903) borrows the token for the opposite situation:
+no number exists at all. An `optional` measurement that declared
+`on_absent: "inconclusive"` and was absent leaves a declared limit
+unevaluated, which is not a pass, so its corner grades `inconclusive` with a
+`measurement_unevaluated` marker. Unlike the two above it distrusts nothing:
+the corner's other numbers are fine and keep their rollups. It only declines
+to call the corner `pass` while a limit never ran. See "Optional
+measurements".
 
 A `klt eval` gate citing such a report reports `exit_code: 4` too, not `3` —
 see [`eval.md`](eval.md)'s `gates[].exit_code` row.
@@ -17336,9 +20274,10 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `singular_matrix`  | A `Warning: singular matrix` line.                                          |
 | `timestep_too_small` | ngspice's own transient abort, `Timestep too small; time = <t>, timestep = <dt>: trouble with node "<node>"` (issue [#2918](https://github.com/2AMLogic/klayout-tools/issues/2918)). Carries additional `time_s` (number \| null: simulation time of the abort), `timestep_s` (number \| null: the timestep ngspice had shrunk to) and `node` (string \| null: the node/branch ngspice blamed, e.g. `"vctl#branch"`) fields — each `null` when ngspice's line omitted that part — repeated in `message`. Surfaced from the log the classifier already reads, so `keep_artifacts` is not needed to see it. Always `error`, **never** downgraded by the stepping-recovery rule below: it is a terminal abort, not recovery narration. Previously such a run surfaced only as one `measurement` diagnostic per `.meas`. See "Known limitation: `trnoise()` with non-DC control sources" below for the commonest trigger, and "Transient startup failure after source stepping" for a transient that never started. |
 | `nonconvergence`   | Iteration-limit / gmin-stepping / source-stepping / time-step-too-small text (Xyce's `Time step too small`; ngspice's own `Timestep too small` abort is `timestep_too_small` above). |
-| `dc_homotopy_recovery` | **Emitted, never selectable.** ngspice explicitly completed a DC operating-point stepping method. The `recovered_via` field names the last completed method (`dynamic_gmin_stepping`, `true_gmin_stepping`, `spice3_gmin_stepping`, or `source_stepping`). Its message lists the attempts since the previous completed method, in engine order. This informational diagnostic is appended after grading, so it never changes status and cannot be selected in `options.fail_on_diagnostic`. |
+| `dc_homotopy_recovery` | **Emitted, never selectable.** ngspice explicitly completed a DC operating-point stepping method. The `recovered_via` field names the last completed method (`dynamic_gmin_stepping`, `true_gmin_stepping`, `spice3_gmin_stepping`, or `source_stepping`). For a named analysis step, `step` identifies the step. The message lists earlier attempts from the same step since the previous recovery, in engine order. This informational diagnostic is appended after grading, so it never changes status and cannot be selected in `options.fail_on_diagnostic`. |
+| `transient_op_recovery` | ngspice reported that its transient operating-point fallback finished successfully. The resulting point may differ from a DC equilibrium. This `info` diagnostic carries `recovered_via: "transient_op"`. A scalar analysis reports it once per corner. In an `analysis_steps[]` request, each affected step gets a diagnostic with its name in `step`. Select `--fail-on-diagnostic transient_op_recovery` or add the code to `options.fail_on_diagnostic` to grade an otherwise passing or failing corner `inconclusive`. Ordinary gmin or source stepping alone does not trigger this code. |
 | `missing_include`  | ngspice's own `Error: Could not find include file ...` — a `.include`/`.inc` target that did not resolve. Everything downstream of it (missing devices, then `.meas` cards finding no vector) reads like a broken circuit, so it gets its own code rather than surfacing only as measurement failures ([#2485](https://github.com/2AMLogic/klayout-tools/issues/2485)). For an off-host backend this is now unreachable by construction — the include closure is staged, or the submit is refused (see "Off-host backends stage the netlist's `.include` closure" above). |
-| `netlist`          | A top-level `Error:` line naming a syntax/unknown/undefined/parse/subckt problem. |
+| `netlist`          | A top-level `Error:` line naming a syntax/unknown/undefined/parse/subckt problem. Also the engine's run-time refusal of a request directive the corner deck applied, each message naming the refused target and what the corner therefore simulated, and each grading the corner `error`: an `alterparam` that no top-level `.param` answers (see `corners.params` above), or an `alter` of a target ngspice has no device for (`Error: no such device or model name <name>` -- a behavioural resistor, a `.param`-only or hierarchical supply key; issue [#12014](https://github.com/2AMLogic/klayout-tools/issues/12014), see `analysis_steps[].alter` above). A rejected `alter` is attributed by name against the corner deck's own `alter` targets, so the same log line from a `print @dev[param]` readback is never reported under this code. |
 | `model_bin_range`  | ngspice's own `Error: could not find a valid modelname` — undiagnostic on its own; enriched with the netlist's likely culprit instance (largest `w` as written, without `m=`) when one is found. See "Model bin-range diagnostic" below. |
 | `netlist_title_line` | [#5433](https://github.com/2AMLogic/klayout-tools/issues/5433). The request's `netlist` starts with a SPICE **title line**, which `.include` parses as circuit content (see "Netlist convention" above). Classified from the log after the fact: ngspice echoes the offending source line under its `Error on line N ...` location line, and this code is emitted when that echo is the netlist's own first non-blank line (compared case-insensitively, with internal whitespace folded the way ngspice folds it) and that line is not a `*`/`.`/`+` card. The message names the netlist **file and the line number in it** — not the composed deck's `line N`, which is what ngspice reports — and gives the fix (prefix the line with `*`). Being a deck abort it also carries `analysis_started: false` and collapses the measurement cascade, and it replaces the `ngspice_fatal` and `model_bin_range` readings of the same abort (a title beginning with `m` otherwise surfaces as a BSIM bin-range problem). Never fires when the netlist is unreadable where classification runs, when the echo is some other line, or when line 1 is a comment/dot/continuation card — each falls through to the classification it had before. A title that parses as a *valid* card is undetectable by construction: there is no abort to classify. |
 | `ngspice_fatal`    | The generic shape of an ngspice deck abort — `Error on line N ...`, `Simulation interrupted due to error!` or `fatal error in ngspice` — when no more specific code above (`missing_include`, `netlist`, `model_bin_range`, `netlist_title_line`) matched. The message carries the first matching log line verbatim. For a bare `fatal error in ngspice` line the message also appends up to two cause lines from the log (`can't find model ...`, `Undefined parameter ...`, or the first `Error`/`warning` line) as `[cause: ...]`. For an `Error on line N ...` header the same suffix instead carries the header's continuation block — the echoed offending card and the cause printed under it, in log order (e.g. `could not find a valid modelname` without an `Error:` prefix, which no cause pattern matches) — so a remote unit's failure reason is readable from the report without a local rerun; each line is bounded in length so an overlong card cannot consume the cause line's slot, and the block stops at the abort trailer or the next error header ([#7032](https://github.com/2AMLogic/klayout-tools/issues/7032)). For an `Error in netlist line no. N` location the message instead gains that abort's cause: the first non-blank line after the location that is not another location header, the abort trailer or an interruption notice (e.g. `Undefined parameter [foo]`). ngspice-47 separates the two with a blank line and never echoes the offending card itself — only its line numbers are reported ([#9463](https://github.com/2AMLogic/klayout-tools/issues/9463)). When the log shows no analysis ever began, the cause diagnostic (this code or one of those three) also carries `analysis_started: false` and notes that `runtime_s` is wall-clock before the failure, and the per-measurement `produced no value` diagnostics are collapsed (the measurement results stay `status: error`). Batch runs back-fill it from the retrieved `ngspice.log` ([#3879](https://github.com/2AMLogic/klayout-tools/issues/3879)). The `Error in netlist line no. N` reading is dropped when that alternative is the log's only fatal evidence *and* the run demonstrably completed (an analysis banner plus the `ngspice-N done` exit banner): ngspice-47 prints that line mid-analysis for a `.meas ... param='...'` whose referenced measure produced no value ("Cannot compute substitute"), so the corner fails only through its per-measurement diagnostics ([#6401](https://github.com/2AMLogic/klayout-tools/issues/6401)). On off-host (`batch`/`remote`) runs, when the message shows `Undefined parameter [expr]` or `Expression err: expr(` (a model-library `expr()` parameter the runner's ngspice cannot evaluate), one sentence is appended: the same library may load on a newer local ngspice, so compare `environment.remote.runner_klt_version` / `environment.engine_version` and update the runner image (an infra change); `--backend local` never gets it ([#4891](https://github.com/2AMLogic/klayout-tools/issues/4891)). |
@@ -17347,17 +20286,17 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `osdi_load_failed` | `Error: Library <x>.osdi couldn't be loaded!` — the module is unreadable or not loadable by this ngspice. |
 | `analysis_aborted` | The engine's own abort trailer (`... simulation(s) aborted`; Xyce: `Simulation aborted due to error`) is in the log: the analysis never completed. The message quotes the engine's error line(s) (e.g. `Error: TSTOP is invalid, must be greater than zero.`), and it is reported *in addition to* the per-measurement `measurement` diagnostics, so a harness can tell "the simulator never ran" from "the event never happened" (issue #2846). Always `severity: "error"`, even if some or all `measurements[]` values were parsed before the abort: the trailer means no trustworthy result. A corner whose singular-matrix/nonconvergence narration was recovered by stepping (issue #205) has no trailer and so never gets this code. |
 | `timeout`          | The per-corner `options.timeout_s` budget was exceeded; the process is killed. |
-| `engine_killed`    | The engine process died from a signal the harness did not send (OOM killer, host reaper, reclaimed worker). `corners[].engine_killed_by_signal` names it (issue #2848). Always `error`; accepted by `options.fail_on_diagnostic`. A harness `timeout` is never reported this way. The message quotes the last ~20 lines of engine output (issue #3067) and names the pool width and host memory (`MemAvailable` of `MemTotal`); on a `SIGKILL` it says whether a memory kill is the reported or the probable cause, and the corner gains `memory_kill` -- see "Memory-kill classification" under "Execution backends" (issue #8357). |
+| `engine_killed`    | The engine process died from a signal the harness did not send (OOM killer, host reaper, reclaimed worker). `corners[].engine_killed_by_signal` names it (issue #2848). Always `error`; accepted by `options.fail_on_diagnostic`. A harness `timeout` is never reported this way. The message quotes the last ~20 lines of engine output (issue #3067) and names the pool width and host memory (`MemAvailable` of `MemTotal`); on a corner with a `measurements[].search` it says how far the search got (see "Bisection / threshold search"); on a `SIGKILL` it says whether a memory kill is the reported or the probable cause, and the corner gains `memory_kill` -- see "Memory-kill classification" under "Execution backends" (issue #8357). |
 | `engine_aborted`   | The engine exited with a non-zero code (`corners[].engine_exit_code`) without a classifiable cause in its log. (A clean exit that wrote no log, or a non-zero exit with no log file at all, is reported as `unknown` with the exit status and output tail, issue #3016.) Always `error`; accepted by `options.fail_on_diagnostic`. The message carries the exit code and the last ~20 lines of engine stderr/stdout/log, also with `keep_artifacts: false` and on the batch backend. When a corner carries `engine_aborted` or `engine_killed`, its per-measurement `measurement ... produced no value` diagnostics are omitted (the measurement results stay `error`), so `diagnostics[0]` names the cause (issue #3067). |
 | `measurement`      | A declared `.meas` produced no value (missing, not a `"fail"` — see below). |
-| `measurement_absent` | Issue #2925. An `optional: true` measurement produced no value (`severity: "info"`; the measurement is `status: "absent"` and the corner is not graded `error` for it). Selectable in `options.fail_on_diagnostic` to grade a corner `inconclusive` when absence should not be accepted. See "Optional measurements". |
+| `measurement_absent` | Issue #2925. An `optional: true` measurement produced no value (`severity: "info"`; the measurement is `status: "absent"` and the corner is not graded `error` for it -- by default it may still grade `pass`). Two ways to make absence fail the grade: select the code in `options.fail_on_diagnostic` (request-wide, distrusts the whole corner) or declare `on_absent: "inconclusive"` on the measurement (issue #11903, per measurement, adds the `measurement_unevaluated` marker). See "Optional measurements". |
 | `par_call_cap`     | Issue #4084. ngspice aborts a file at its 99-calls-per-file `par()` limit (`ERROR: More than 99 function calls to par()`); every measurement then reports only `produced no value`. Emitted as an `error` classified from the log, and as a `warning` before ngspice runs when the emitted deck holds more than 99 `par(` calls. Workaround: expose the current as a node voltage through a 1 ohm CCVS and `FIND v(node)`, or capture the sweep with `options.waveforms`. |
 | `no_such_vector`   | ngspice's own `Error: no such vector as ...` — emitted *alongside* `measurement` when the missing signal's name never resolved to a vector at all (issue #2521). See "Saved signal set (`save all`)" above for what this can and cannot tell you. |
 | `step_failed`      | An `analysis_steps[]` step's analysis produced no plot of its own (it failed, or the run ended before it) — read from `klt`'s own step markers in the log, never inferred from measurements. The step's own measurements are reported `value: null`/`status: "error"` under this one diagnostic (issue #2482). See "Several solves per corner" above. |
 | `derived_input_unavailable` | A measurement computed from other results (a derived measurement, or a step `expr` reading an earlier step) was **not graded** because at least one of its inputs produced no value in this corner (issue #2482). Distinguishes "an input was missing" from a derived expression that itself failed, which is an ordinary `measurement` diagnostic. |
 | `save_all_supersedes` | Issue #5622. The generated `save all` supersedes a restricting `.save` card in the netlist body while `options.waveforms` is on, so `waveform.raw` holds every node rather than the body's restricted set; a card whose only argument is `all`, or a bare `.save`, restricted nothing and does not warn. Request-level (not per-corner), always `severity: "warning"`; emitted in `--dry-run` too. See "Warning when `save all` supersedes a body `.save`" above. |
 | `monte_carlo_instances_offhost` | **Emitted, never selectable.** Issue [#11404](https://github.com/2AMLogic/klayout-tools/issues/11404). Report-level only (top-level `diagnostics[]` of a `--dry-run` report, never on a corner), `severity: "warning"`: the dry run resolved an off-host `backend` (`remote`/`batch`, from `--backend`, the request's `backend` field or `$KLT_SIM_BACKEND`) for a `monte_carlo.instances` request in instance-parameter mode (ihp-sg13g2), which a real run refuses before anything is uploaded. The dry run validated and gated the request as a local run would, so it stays `valid` with the expansion a `local` dry run reports; the entry carries `backend` and a `message` quoting the refusal. See "Per-instance mismatch selection". |
-| `supply_v_near_miss` | Issue [#9463](https://github.com/2AMLogic/klayout-tools/issues/9463). Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: a `corners.supply_v` key names no element among the netlist declarations this host could read while a readable voltage source is a near-miss of it (`clkhi` against `Vclkhi`, whose key is `vclkhi`), and an `.include`/`.lib` reference could not be resolved — so absence could not be proven and the key was not refused as an unknown key (#2894). `key` is the request's own spelling and `candidates` the lower-cased source names, the key-without-its-type-letter match first. Emitted in `--dry-run` too; never changes a status or the exit code. Fix the key (it is the source's full element name) or make the include resolvable so the full check runs. |
+| `supply_v_near_miss` | Issue [#9463](https://github.com/2AMLogic/klayout-tools/issues/9463). Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: a `corners.supply_v` key names no element among the netlist declarations this host could read while a readable voltage source is a near-miss of it (`clkhi` against `Vclkhi`, whose key is `vclkhi`), and an `.include`/`.lib` reference could not be resolved — so absence could not be proven and the key was not refused as an unknown key (#2894). `key` is the request's own spelling and `candidates` the lower-cased source names, the key-without-its-type-letter match first. Emitted in `--dry-run` too; never changes a status or the exit code. In a real run the corners whose `alter` the engine rejects grade `error` under `netlist` instead ([#12014](https://github.com/2AMLogic/klayout-tools/issues/12014)). Fix the key (it is the source's full element name) or make the include resolvable so the full check runs. |
 | `model_option_excluded` | Issue #10314. Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"`: the netlist instantiates a model the resolved `models.pdk` variant's own LVS option selection does not build (a gf180mcuD 2k poly resistor under `poly_res=1k`). One entry per excluded model; `variant`, `model`, `instances`, `option`, `selected`, `required` and the variant-relative `evidence` name the finding and its source (the variant's LVS runner bindings and option-controlled extraction declarations — never a table in `klt`). Read while the request is prepared, so it is in `--dry-run` and the real report on every backend; it never changes a corner's status. An unreadable variant capability emits nothing and asserts nothing. Selecting it in `options.fail_on_diagnostic` fails the request outright (exit `1`, `error.code` of the same name, before any engine or batch dispatch) instead of grading a corner. See "Models the variant's options exclude" above. |
 | `waveform_vectors_missing` | **Emitted, never selectable.** Issues #8317, #10026. The selected `options.waveform_vectors` write produced no `waveform.raw`, and the ngspice log reports an unavailable vector that matches a selector or contains `no writable vector found`. The warning lists the matching selectors when available and the whole selection otherwise. Always `severity: "warning"`. Measurements and `status` are unaffected. See "Exporting a subset" above. |
 | `save_vector_unresolved` | **Emitted, never selectable.** Issue #11331. An explicit `options.save_vectors` entry resolved to no usable samples when the corner's waveform was captured: absent from `waveform.raw`'s variable table, present only as a zero-filled `dims=0` placeholder, or named by a `write` that then refused the whole plot (`no writable vector found`, no rawfile). Always `severity: "warning"`, one diagnostic per form naming its entries, with the native ngspice spellings to check against; attached after the corner is graded and regardless of `options.keep_artifacts`, so measurements and `status` are unaffected. Under `options.waveform_vectors` a missing column is reported only when the selection covers the entry. See "Restricting the saved set" above. |
@@ -17379,6 +20318,8 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `batch_deck_ngspice_init_unrecorded` | Report-level only (top-level `diagnostics[]`, never on a deck unit or a corner), `severity: "warning"` ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): a deck list with `options.ngspice_init` ran on -- or, before launch, is published to run on -- a fleet runner `klt` from `0.10.0` up to, not including, `0.10.8`, which applies the lines but records no `environment.ngspice_init`. Never a refusal. Carries `feature` (`"decks[] options.ngspice_init"`), `runner_klt_version`, `client_klt_version`, `recording_min_runner_version` (`"0.10.8"`) and `source`: `"manifest"`, read from the batch image pointer before launch (a deck-list `--dry-run` report or `--submit-only` payload, with the stderr warning), or `"runner"`, read from the instance's own identity after collection and only when the worker's report carried no init block. On a merged split report one entry names every affected slice in `jobs[]` (`shard_index`, `job_id`, `runner_klt_version`, `source`). See "Request features and minimum runner version". |
 | `batch_runner_request_feature_unverified` | Report-level warning. The batch image identity is unavailable for verifying the mandatory features listed in `features`. Worker-side enforcement still applies. |
 | `batch_runner_request_feature_predated` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"`: under `batch.runner_version_check: "warn"` the request uses fields the fleet runner `klt` predates. Emitted for corner and deck-list `batch` reports alike — a blocking run, `--dry-run` or `--submit-only`, one job or sharded — and each of those documents carries `diagnostics[]` only when an entry was lifted ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)); see "Request-feature capability check". |
+| `batch_runner_lacks_engine_version_minimum` | Report-level only, `severity: "warning"`, under either `batch.runner_version_check` ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)): the request's `engine_version` pin is a minimum (`">=MAJOR"` / `">=MAJOR.MINOR"`) and at least one published candidate image runs a released `klt` known to predate the form: below `first_supporting_release`, or, while that is `null` (not yet recorded), `0.10.13` or older. `images[]` lists every old or unknown candidate with its `support`; the submission proceeds, and a runner without the form would reject the pin after launch. Same documents as the row above; see "Pinning the simulator version". |
+| `batch_runner_engine_version_minimum_unverified` | Report-level only, `severity: "warning"`, under either `batch.runner_version_check` ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)): the request's `engine_version` pin is a minimum and no published candidate is known to predate the form, but support cannot be verified -- no published identity (a failed pointer read, a separate image profile), an unreadable `klt` version, a release newer than `0.10.13` while no first supporting release is recorded, or a development build whose version does not show its ancestry (`images[]`, each with `support: "unknown"`). Same documents and fields as the row above. |
 | `batch_max_workers_mismatch` | Deck-list `batch` reports only, `severity: "warning"`, under `environment.remote.pool_diagnostic` (never on a unit; [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243)): the worker ran the list on a pool (`observed`) other than the requested `options.max_workers` (`requested`). Evidence only; see "Deck-list jobs and the fleet's whole-job ceiling". |
 | `batch_capacity_not_honoured` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10282](https://github.com/2AMLogic/klayout-tools/issues/10282)): a collected `batch` job selected `on-demand` capacity (`batch.capacity`) but its `status.json` observed it on Spot (`spot: true` or `lifecycle: "spot"`). One entry per report, for a corner sweep or a deck list, one job or sharded; `jobs[]` names each affected job with its `job_id`, `index` (its position in `fleet[]` or `shards[]`, `null` for a single job), `capacity` and the observed `lifecycle` / `spot`. Evidence only and unavailable to `options.fail_on_diagnostic`. See "On-demand capacity". |
 | `resume_models_lib_mixed` | **Emitted, never selectable.** Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10653](https://github.com/2AMLogic/klayout-tools/issues/10653)): a `batch` `--resume` report combines corners that ran under two or more `models.lib` files the workers read from their own PDK, typically a corner reused from an interrupted run beside one dispatched after the runner image changed. The message groups the corners by library hash; `environment.resume.models_lib_reuse` lists every corner by library. Never changes a status or the exit code, and the reused corners are not rerun. Absent when every corner ran under one library, when none loads `models.lib`, and on any other backend. See "A `batch` resume says which `models.lib` its corners ran under". |
@@ -17388,6 +20329,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `mismatch_scale_unreached_family` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5486](https://github.com/2AMLogic/klayout-tools/issues/5486)): `monte_carlo.mismatch_scale` on a scanned family (sg13g2) scales only the MOS mismatch sigmas, and the run also selected a `*_mismatch` section for another device family the netlist instantiates — `families`/`sections` name them. Their magnitudes are unscaled, so the run is not a clean control for them; select that family's plain (non-`_mismatch`) section via `corners.process` to switch it off instead. Absent for a switch family (sky130, gf180mcu) and when only `mos_*_mismatch` sections are selected. |
 | `mc_no_spread` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#9441](https://github.com/2AMLogic/klayout-tools/issues/9441)): `monte_carlo.vary` is `"mismatch"` or `"both"` and every sample of the named measurements is identical within each population (each `by_corner[]` row), so their `stddev` is `0` because nothing varied — typically the deck's model-level mismatch switch (`sw_stat_mismatch` on gf180mcu) stayed at its off default because no `mismatch_scale` was declared. `measurements` lists them (rollup order) and `mismatch_switch` is the family's switch (`null` for a family without one). Absent for `vary: "process"`, without a `monte_carlo` block, when any `by_corner[]` population of a measurement spreads (the pooled block is judged only when there are no rows), and when no population has `n >= 2` trusted samples. Never changes a status or the exit code. See "Monte Carlo statistics". |
 | `mc_frozen_stat_param` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#9655](https://github.com/2AMLogic/klayout-tools/issues/9655)): a static check, made once before any corner is dispatched and only when the request carries a `monte_carlo` block. The model-library closure the decks' `.lib <file> <section>` cards pull in (`models.lib` and the per-corner library refs, following `.include` and `.lib`) holds a `gauss(...)` or `agauss(...)` call with fewer than three top-level, comma-separated arguments — typically a PDK `*_stat` card that dropped the comma before its third argument (`gauss(p_norm, 0.0235  num_sigmas)`). ngspice accepts that two-argument form and evaluates it to the nominal value in every sample, so the parameter is never randomised, its contribution is missing from every reported sigma, and the status still reads `pass`. `calls[]` names every such call in the order the library walk meets them: `file` (`$PDK_ROOT/<relative>` inside the PDK, checkout-relative inside the request's checkout, else the basename — never a host directory), `line` (1-based physical line), `param` (the name the call is the value of, `null` when none), `function` (`gauss` or `agauss`) and `args` (the argument count); `message` spells out the first five. It reads arguments, not sampled values: a three-argument call whose deviation resolves to `0` is `mc_no_spread`'s to report, not this code's. Only the sections the request selects are read, a library this host cannot read contributes nothing, the request's own netlist is not scanned, a call that several selected sections reach is reported once, and the walk keeps the budget the `monte_carlo.instances` declaration scan has (128 files, 16 `.include`/`.lib` levels deep), so a call in a file past it is not seen. Never changes a status or the exit code; also present on `--dry-run`, which reads the same inputs. Absent without a `monte_carlo` block, so a plain run's report is unchanged. Additive: `schema_version` is unchanged. The cards are named, not fixed. See "Monte Carlo statistics". |
+| `res_mismatch_offset` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#11914](https://github.com/2AMLogic/klayout-tools/issues/11914)): a static check, made once before any corner is dispatched, with or without a `monte_carlo` block. A resistor mismatch model this run reads applies `r3_cmc` sigma counts (`sw_mman` not the literal `0`) and draws one or more of `nsmm_rsh`/`nsmm_w`/`nsmm_l` with `gauss`/`agauss` around a non-zero mean, so those resistors are centred off the nominal `res_<corner>` value: IHP-Open-PDK v0.3.0 behind every `res_*_mismatch` section, not v.0.4.0 (see [the offset caveat](#sg13g2-resistor-mismatch-offset)). `elements[]` names each element line once: `file` (spelled as for `mc_frozen_stat_param`, never a host directory), `line` (1-based physical line the element starts on), `subckt` (`null` outside one), `terms` (the off-centre parameters) and `mean` (the first one's mean, in sigma). Read from the `res_*_mismatch` sections the corners select (`models.lib` and the per-corner library refs), from the netlist and `models.param_file` with their includes, and from their own `.lib` cards naming such a section; no other section is walked, so a project section that pulls in `res_*_mismatch` itself is not followed, and neither are `decks` requests. A library this host cannot read contributes nothing, and a mean that is not a plain number is not judged. It says nothing about which instances the netlist holds. Never changes a status, an exit code, a simulation input or a measured value; also present on `--dry-run`. Additive: `schema_version` is unchanged. |
 | `process_leg_check` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#5385](https://github.com/2AMLogic/klayout-tools/issues/5385)): two or more `corners.process` legs returned bit-identical values for every finite measurement at each supply/temperature, so they may not have been applied; `legs` lists the identical groups. Absent with one leg or when legs differ. The text output also prints a per-corner value table under each measurement (JSON already carries it in `corners[].measurements[]`). |
 | `batch_convergence_all_failed` | Report-level only (top-level `diagnostics[]`, never on a corner), `severity: "warning"` ([#6720](https://github.com/2AMLogic/klayout-tools/issues/6720)): every unit (at least two) of a `batch` run errored with `singular_matrix` or `nonconvergence`. The message quotes the worker-reported fields to compare against a `--backend local` run and names the one-corner canary; additive `unit_count` and `workers[]` (one per job or `fleet[]` shard: `fleet_index`, `capture`, `engine_build_comparison`, `ngspice_init` as `{source, sha256}`, `omp_num_threads`, `threads_per_worker`) carry the same values as the worker reported them, `null` where the report has no worker capture, never the client's values. Absent when any unit is ok, on any other backend and for other codes. A valid `options.fail_on_diagnostic` code, but a no-op (it never sits on a corner, so it matches none), like its report-level siblings. See "Transient convergence differs between local and batch". |
 | `batch_poll_timeout` | The corner's result was never observed: `batch.poll_timeout_s` elapsed with the job still non-terminal, or the job never published a `status.json` within 1800s (the message says it never started). The job may still be running on the fleet — this is what the client knows, not a claim the run failed. |
@@ -17397,6 +20339,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `inconclusive` | **Emitted, never selectable.** The marker this command attaches to a corner it graded `status: "inconclusive"` because `options.fail_on_diagnostic` named a code the corner emitted (issue #2492) — the message names those code(s), so the report says *why* a corner whose numbers look fine is not being reported as a pass. `severity: "warning"`. See "Grading a recovered diagnostic as inconclusive" below. |
 | `implausible_solution` | **Emitted, never selectable.** A measurement was graded `inconclusive` because its value fell outside its declared `options.node_voltage_bounds`/`measurements[].plausible_range` (issue #2493); see "Plausibility bounds" above. `severity: "warning"`, never `"error"`. |
 | `margin_ambiguous` | **Emitted, never selectable.** A third route to `status: "inconclusive"` (issue #3088): a `measurements[].transfer` or `measurements[].tian` margin metric met its limit but the AC band cannot support a pass (`ambiguity[]` in the entry's `transfer.margins` / `tian.margins`); see "Margins at every crossing". `severity: "warning"`, never `"error"`. |
+| `measurement_unevaluated` | **Emitted, never selectable.** A fourth route to `status: "inconclusive"` ([#11903](https://github.com/2AMLogic/klayout-tools/issues/11903)): an `optional` measurement that declared `on_absent: "inconclusive"` produced no value at this corner, so its `limits` were never evaluated; the message names the measurement(s). The entry itself stays `status: "absent"` with its `info` `measurement_absent` diagnostic, and no other measurement on the corner is distrusted. `severity: "warning"`, never `"error"`. See "Absence that must not read as a pass". |
 | `values_artifact_failed` | **Emitted, never selectable.** With `options.keep_artifacts`, the corner's `values.json` could not be written, so `artifacts.values` is `null` ([#11324](https://github.com/2AMLogic/klayout-tools/issues/11324)). The message carries the operating system error. `severity: "warning"`; measurements and `status` are unaffected. See "Values artifact" above. |
 | `engine_log_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, the corner reported no log or its reported log was absent from this job's collected files ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)). Added by the client after collection, so it never reaches `options.fail_on_diagnostic` matching. `severity: "info"`, never regrades the corner; additive `job_id` names the job (one per shard) whose `outputs/` prefix to inspect. Not emitted for a unit that never started an engine. See "Getting the per-corner deck and ngspice log through klt". |
 
@@ -17409,12 +20352,13 @@ matches a declared `name` (e.g. `"Vout"`) against the log's folded name
 The response still echoes the caller's own original `name` spelling — only
 the internal lookup is case-folded.
 
-The last three rows explain why a corner was graded `inconclusive`.
+The last four rows explain why a corner was graded `inconclusive`.
 `implausible_solution` and `margin_ambiguous` describe measurements that
 are already inconclusive when corner grading begins. Grading adds
 `inconclusive` when a selectable diagnostic matches
-`options.fail_on_diagnostic`. The three markers appear separately in
-`diagnostic_counts.by_code`.
+`options.fail_on_diagnostic`, and `measurement_unevaluated` when an
+`optional` measurement that declared `on_absent: "inconclusive"` was absent.
+The four markers appear separately in `diagnostic_counts.by_code`.
 
 The recovery, retry and waveform records marked **Emitted, never selectable**
 arrive after the corner's status is settled (`dc_homotopy_recovery`,
@@ -17791,6 +20735,70 @@ It waives only "nothing was checked": a corner `error` (including
 is computed client-side after the corners are collected, so the option
 behaves the same on the `batch` and `remote` backends.
 
+### Summarised coverage for large sample sets (`options.summarise_coverage`, [#11820](https://github.com/2AMLogic/klayout-tools/issues/11820))
+
+The `coverage` block lists one `checked` identity per corner x measurement x
+applied bound (`limit:[corner_index, corner_id, name, key]`). A Monte Carlo
+run reports each sample as its own corner, so an `n: 1000` request of one
+corner with 30 two-sided measurements emits 60,000 identities — a 3 MB
+block, several times the rest of the report's metadata. A harness that keeps
+the envelope as committed evidence can fold those rows with
+`options.summarise_coverage: true` (boolean, default `false`):
+
+```json
+{ "monte_carlo": {"n": 1000, "seed": 20260801, "vary": "mismatch"},
+  "options": {"summarise_coverage": true} }
+```
+
+Every per-corner row is replaced by one **group** row per `(measurement,
+bound, outcome)` — the aggregate identities the
+[coverage contract](../coverage-contract.md#summarised-sample-groups-issue-11820)
+already allows — and the block gains a `summary` object with the unit totals
+the groups stand for:
+
+| Unsummarised | Summarised | Meaning |
+|---|---|---|
+| `limit:[k,"tt/1.80V/27C/mc0","vout","max"]` (one per sample) | `limit_group:["vout","max"]` in `checked` | the bound was applied at **at least one** sample |
+| the same id in `skipped` with a `reason` (one per sample) | `{"id": "limit_group:[\"vout\",\"max\",\"not_reached\"]", "reason": "not_reached", "count": 39}` | 39 samples did not check it, for that reason |
+| `measurement:[k,"…","vout"]/observation`, `…/limits` | `measurement_group:["vout"]/observation`, `measurement_group:["vout","characterization_without_limits"]/limits` | a no-limit characterisation, folded the same way |
+| `corner:[k,"…"]/waveform_capture` | `corner_group:[]/waveform_capture` | a capture-only run |
+
+A checked group carries no count (the common contract allows `count` only on
+`skipped`/`inapplicable` records), so `summary.checked_units`,
+`summary.skipped_units` and `summary.inapplicable_units` hold the totals —
+exactly `checked.length`, `skipped.length` and `inapplicable.length` of the
+unsummarised block for the same run. A skip record's identity ends in its
+reason so two reasons on one group stay distinct. Grid-wide rows (a `derive`
+group's `derived_limit:…`, a `probit_sigma` grid bound, the empty-matrix
+skip) are never per-corner and pass through unchanged. For the n=1000 run
+above the block is ~2 kB whatever `n` is: only the digit count of
+`corners_simulated` and `summary.checked_units` tracks the sample count.
+
+What does **not** change between the forms: `status`, the exit code,
+`nothing_checked`, `nothing_checked_reasons`, `known`, `corners_simulated`,
+`measurements_declared`, `measurements_with_limits`, `unrecognized_limit_keys`
+— the common rollup rule reads the same `checked`/`skipped`/`inapplicable`
+*shape*, so a run with every sample errored is still `not_checked`/`error`
+with its reasons, and a run with some samples unchecked is still
+`pass_partial`. `klt signoff` credits a bound from a summarised block only
+when its group is in `checked`, no sample skipped it **and** every reported
+corner's own measurement was graded `pass`/`fail` (a group alone proves only
+one sample). `klt sim-merge` accepts
+summarised shards and keeps the form when every shard has it (a mixed set
+falls back to per-corner rows); `--regrade` rebuilds its own block and
+`--check` compares like with like. `environment.remote.corner_ids` is left
+as is: it is ~24 kB at n=1000, it is the evidence the `--resume`
+model-library comparison lists per library
+([rule](#resume-models-lib-reuse)), and `corners[]` itself is far larger.
+Any corner request may set the option; a request that does not is unchanged,
+and a non-boolean value is a request error (exit 1). Deck-list (`decks`) and
+command-list (`commands`) requests build no per-corner block: they neither
+read nor validate it. The `summary` counts are described as non-negative
+integers in [`coverage.schema.json`](../schemas/coverage.schema.json).
+`klt sim-merge` carries `capture_only` into the merged block, and refuses
+(`inconsistent_shards`) shards that disagree on it. `klt sim-reassess` keeps
+the source report's form.
+
 ### Complex-valued (`ac`/`sp`) rawfiles
 
 An `ac`/`sp` rawfile declares `Flags: complex` in its header, and ngspice
@@ -17834,7 +20842,10 @@ a corner's own artifact-directory slug (e.g. `ss/1.620V/125C` →
 non-alphanumeric characters collapsed to `_` (e.g. `v(out)` → `v_out`).
 
 Every written file is listed in the response's top-level `plots` field and
-in each corner's own `artifacts.plots`:
+in each corner's own `artifacts.plots` (each path as `--plot` spelled the
+directory; under `--portable-paths`, relative to the report's `outdir`, or
+`null` if the report names a checkout-relative `outdir` and the plot is
+outside the checkout):
 
 ```json
 {
@@ -17854,7 +20865,8 @@ missed.
 
 **On a measurement miss, the miss report names the plot.** Every entry in
 the top-level `measurements[]` rollup gets a `plot` field (a path, or
-`null` when no rendered plot matches that measurement's own signal) —
+`null` when no rendered plot matches that measurement's own signal or its
+location is withheld under `--portable-paths`) —
 present only when `--plot` was used, pointing at the SVG for that
 measurement's own `worst_case` corner:
 
@@ -18183,11 +21195,17 @@ constant — which is why a device's reported `vth_v` differs between channel
 types and between W/L bins on the same PDK.
 
 Rails are identified from the request, not guessed: the keys of
-`corners.supply_v` name the source elements `klt sim` `alter`s, so each
-one's positive terminal is a declared supply rail; ground is `0` plus the
-conventional spellings (`gnd`, `vss`, …) and anything a 0 V source ties to
-them. A testbench's own stimulus source (`Vin in 0 DC 0.9`) is deliberately
-*not* promoted to a rail. `op_lint.rails.supply`/`.ground` override both.
+`corners.supply_v` name the source elements `klt sim` `alter`s (the full
+element name, type letter included), so each one's positive terminal against
+ground (the other terminal for a negative value) is a declared supply rail.
+The linted corner's value is the one that counts, so a `DC 0` placeholder that
+`alter` overrides is a rail, not a ground tie. Conventional supply names
+(`vdd`, `vcc`, `vpwr`, …) are rails too. Ground is `0` plus the conventional
+spellings (`gnd`, `vss`, …) and anything a 0 V source ties to them. A
+testbench's own stimulus source (`Vin in 0 DC 0.9`) is *not* promoted to a
+rail unless it is itself a `supply_v` key, and a source that only
+`corners.variants` sets never is. `op_lint.rails.supply`/`.ground` add to
+these; a node that is both counts as ground.
 
 The **structural** checks (`drain_tied_to_rail`, `gate_shorted_to_source`,
 `bulk_not_tied`, `missing_node`, `floating_node`) need no simulator, so they
@@ -18377,20 +21395,20 @@ the *response* echoes back.
 | `monte_carlo.window_scope` | string          | `"pooled"` (default) or `"per_corner"`: which `mean ± k*stddev` window gates status. `"per_corner"` fails a measurement if any `by_corner[]` window fails and adds `failing_corners` to its `monte_carlo` block; see "Pooled vs. per corner". |
 | `analysis`               | object            | `kind` (e.g. `"op"`, `"dc"`, `"ac"`, `"tran"`) and `args`, the engine-syntax analysis-card arguments. One analysis per corner. `"op"` is a valid `kind`, but see `measurements[]` below — it cannot be paired with a `.meas op` card; measure an operating-point quantity with `measurements[].expr` instead. Required unless the request declares `analysis_steps` instead; declaring both is an application error (exit 1). |
 | `analysis_steps[]`       | array\<object\>   | Issue #2482. Additive alternative to `analysis`: an ordered, non-empty sequence of named solves run inside each corner's one deck — each step `{name, analysis: {kind, args}, alter?, reset?, measurements?}` (`alter` values are a finite number, or `{"pwl": [t0, v0, ...]}` for a `pwl`-declared source). With it, the top-level `measurements[]` are **derived** `expr`s over `<step>.<measurement>` results. ngspice only (refused for `engine: "xyce"`); refuses `options.waveforms`/`--plot`. See "Several solves per corner (`analysis_steps[]`)" above for the full rules. |
-| `measurements[]`         | array\<object\>   | Each entry requires a `name` (stable response key) and **exactly one measurement form**. Declaring two or more forms, or none, is an application error (exit 1). See [Measurements that are not `.meas` cards](#measurements-that-are-not-meas-cards-measurementsexpr) and the form-specific sections that follow for accepted forms and their fields. Optional fields include `unit`, `optional` (issue #2925 — boolean, default `false`; `true` grades a value-less result `status: "absent"` instead of `error`, `spice`/`expr` on the scalar `analysis` only — see [Optional measurements](#optional-measurements-measurementsoptional)), `limits` (`min`/`max`, either optional; each a number or a supply-relative object — a string or boolean bound is refused up front, issue #10228, see [Measurement limits](#measurement-limits)), `k_sigma` (per-measurement override of `monte_carlo.k_sigma`), `population_limits` (issue #6967 — `{[max_k_sigma], [min_k_sigma], [quantization_variance]}` with at least one of the two bounds, a ceiling and a strict floor (issue #11153) on each `by_corner[]` population's `k·σ` dispersion with worst-corner aggregation; requires `monte_carlo` and a resolvable `k_sigma`; see [Population limits](#monte-carlo-statistics) under "Monte Carlo statistics"), and `plausible_range` (issue #2493 — `min`/`max`, either optional but at least one required; per-measurement plausibility bound, unscoped by `unit`; overrides `options.node_voltage_bounds` when both apply), and `spec_row` (issue #3778 — non-empty string, the spec row this measurement grades, echoed on the rollup entry only when declared; `klt signoff` item 5 derives a citation's row coverage from it, see `docs/cli/signoff.md` "Derived coverage". Same meaning as `spec_row` in `klt pex` delta rows). Optional `on_unreached` (issue #3108 — `"error"` (default) or `"null"`, `spice` only; see [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached)). No `limits` -> reported, never fails; no `plausible_range` (and no applicable `options.node_voltage_bounds`) -> plausibility check never runs, exactly as before this issue. `spice`'s declared analysis type must be one ngspice's own `.MEASURE` implements (`dc`/`ac`/`tran`/`sp`) — there is no `.MEASURE OP`; a `.meas op` card is rejected up front (`SimError`), regardless of the request's own `analysis.kind`. `expr` must reduce to a single real scalar, must be one line, must have a name matching `[A-Za-z_][A-Za-z0-9_]*` unique across `measurements[]`, and is refused for `engine: "xyce"`. An entry may also be a **template**: write `{case}` where a copy's own names go and declare the scopes under `options.measurement_cases`, and `klt sim` expands the entry into one ordinary measurement per case before any of the rules above run — see [Measurement templates over a case list](#measurement-templates-over-a-case-list-optionsmeasurement_cases-issue-5731). |
+| `measurements[]`         | array\<object\>   | Each entry requires a `name` (stable response key) and **exactly one measurement form**. Declaring two or more forms, or none, is an application error (exit 1). See [Measurements that are not `.meas` cards](#measurements-that-are-not-meas-cards-measurementsexpr) and the form-specific sections that follow for accepted forms and their fields. Optional fields include `unit`, `optional` (issue #2925 — boolean, default `false`; `true` grades a value-less result `status: "absent"` instead of `error`, `spice`/`expr` on the scalar `analysis` only — see [Optional measurements](#optional-measurements-measurementsoptional)), `limits` (`min`/`max`, either optional; each a number or a supply-relative object — a string or boolean bound is refused up front, issue #10228, see [Measurement limits](#measurement-limits)), `k_sigma` (per-measurement override of `monte_carlo.k_sigma`), `population_limits` (issue #6967 — `{[max_k_sigma], [min_k_sigma], [quantization_variance]}` with at least one of the two bounds, a ceiling and a strict floor (issue #11153) on each `by_corner[]` population's `k·σ` dispersion with worst-corner aggregation; requires `monte_carlo` and a resolvable `k_sigma`; see [Population limits](#monte-carlo-statistics) under "Monte Carlo statistics"), and `plausible_range` (issue #2493 — `min`/`max`, either optional but at least one required; per-measurement plausibility bound, unscoped by `unit`; overrides `options.node_voltage_bounds` when both apply), and `spec_row` (issue #3778 — non-empty string, the spec row this measurement grades, echoed on the rollup entry only when declared; `klt signoff` item 5 derives a citation's row coverage from it, see `docs/cli/signoff.md` "Derived coverage". Same meaning as `spec_row` in `klt pex` delta rows). Optional `on_unreached` (issue #3108 — `"error"` (default) or `"null"`, `spice` only; see [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached)). Optional `on_absent` (issue #11903 — `"absent"` (default) or `"inconclusive"`, only on a measurement that declares `optional: true`; the opt-in grades a corner whose opted-in measurement is absent `inconclusive` and rolls that measurement up `inconclusive`, leaving every other entry unchanged; see [Absence that must not read as a pass](#absence-that-must-not-read-as-a-pass-measurementson_absent)). No `limits` -> reported, never fails; no `plausible_range` (and no applicable `options.node_voltage_bounds`) -> plausibility check never runs, exactly as before this issue. `spice`'s declared analysis type must be one ngspice's own `.MEASURE` implements (`dc`/`ac`/`tran`/`sp`) — there is no `.MEASURE OP`; a `.meas op` card is rejected up front (`SimError`), regardless of the request's own `analysis.kind`. `expr` must reduce to a single real scalar, must be one line, must have a name matching `[A-Za-z_][A-Za-z0-9_]*` unique across `measurements[]`, and is refused for `engine: "xyce"`. An entry may also be a **template**: write `{case}` where a copy's own names go and declare the scopes under `options.measurement_cases`, and `klt sim` expands the entry into one ordinary measurement per case before any of the rules above run — see [Measurement templates over a case list](#measurement-templates-over-a-case-list-optionsmeasurement_cases-issue-5731). |
 | `options.node_voltage_bounds` | object       | Issue #2493. Run-wide plausibility default (`min`/`max`, either optional but at least one required) — see "Plausibility bounds" above. **Voltage-scoped**: only auto-applies to a measurement declaring `unit: "V"` that has no own `plausible_range`. Omit for no default (today's behaviour, unchanged). |
 | `options.timeout_s`      | number            | Per-corner wall-clock budget. Must be finite. Defaults to `120`. Exceeding it kills the process and yields an `error`-status corner.                                                    |
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
 | `options.waveforms`      | boolean           | Capture the optional waveform artifact (see above). Defaults to `false`.                                                                                               |
 | `options.max_workers`    | integer           | Worker-pool size for the `local-parallel` backend; ignored by `local`. Must be a positive integer. Defaults to a conservative estimate derived from the local CPU count (see "Execution backends" above). Overridable with the `--max-workers` CLI flag, and capped by the host's `KLT_SIM_MAX_WORKERS` when set (a larger value is clamped, not refused). |
 | `options.mem_per_worker_mb` | number         | Per-worker memory footprint in MiB (positive). When set, the `local-parallel` pool is lowered to what fits the running host's available memory less 2 GiB headroom (never raised); unset changes nothing. Corner and deck-list requests alike. Forwarded unevaluated to `remote`/`batch` workers. On `batch`, also the demand of the pre-submit instance-memory assessment (`options.max_workers` × this value, against the fleet's admitted instance types; refused under `job_ceiling_check: "enforce"`, else warned). See "Memory cap" and "Batch: pre-submit instance-memory assessment" under "Execution backends". |
-| `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when more than one worker runs concurrently, otherwise the ambient environment. Corner and deck-list requests alike; a deck unit gets the pin as the first line of the `.spiceinit` klt writes in its directory. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
+| `options.threads_per_worker` | integer       | OpenMP threads each ngspice worker may use (`OMP_NUM_THREADS`). Positive integer. Defaults to `1` when multiple workers run concurrently or the executing host's one-minute load average exceeds its logical CPU count. Otherwise a lone worker inherits the ambient settings. Corner and deck-list requests share this rule. A deck unit gets the pin as the first line of its generated `.spiceinit`. `engine: "ngspice"` only; validated but accepted-and-ignored for `"xyce"` (neither `OMP_NUM_THREADS` nor the `.spiceinit` pin is applied). See "Threads per worker" under "Execution backends". |
 | `options.wall_clock_budget_s` | number       | Overall wall-clock budget in seconds for the whole sweep. Must be a positive, finite number. Defaults to unbounded (today's behaviour). Overridable with the `--budget-s` CLI flag. See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.resume`         | boolean           | Resume from a matching on-disk checkpoint under `--outdir`, skipping corners already completed by a prior interrupted run of this same request. Defaults to `false`. Overridable with the `--resume` CLI flag. Not supported with `backend: "remote"` (application error, exit 1). See "Wall-clock budget, orphan safety, and resume" above. |
 | `options.fail_fast_probe` | boolean          | Two-pass fail-fast probe (issue #1694): run a bounded calibration `tran` slice on the grid's first corner before dispatching any real corner, and abort the whole grid if the measured rate implies `options.timeout_s` cannot plausibly cover the full analysis window. Defaults to `false`. Overridable with the `--fail-fast-probe` CLI flag. Only applies to `kind: "tran"` analyses on the `local`/`local-parallel` backends. See "Timeout-budget preflight" above. |
 | `options.fail_on_diagnostic` | array\<string\> | Issue #2492. Diagnostic `code`s whose presence makes a corner `status: "inconclusive"` rather than `pass`/`fail` — matched on the code *before* the recovered-stepping severity downgrade, so it is how a caller says they do not trust a solve that needed gmin/source stepping to converge. Defaults to unset/`[]` (no behavior change: every count, status and statistic is exactly as before). An unrecognized code is an application error (exit 1), and so is any code marked **Emitted, never selectable** in the classification table above (issue #8552); a valid code this run never emits is a no-op. Repeatable `--fail-on-diagnostic <code>` CLI flag overrides it. See "Grading a recovered diagnostic as inconclusive" above. |
 | `options.osdi_preload`   | array\<string or {pdk_relative}\>   | Issue #2513. Compiled OSDI (Verilog-A) shared libraries to load with `pre_osdi`, emitted in declared order at the top of the generated `.control` block. `$VAR`/`~` expand; relative paths resolve against the request file's directory. Each must exist (checked before any corner runs; exit 1 otherwise). Refused for `backend: "remote"`/`"batch"` unless `options.stage_model_inputs` is `true` — except runner-resolved entries (literal `$PDK_ROOT/<rel>` or under `models.pdk_root`, issue #3819), which are forwarded unchecked — and always for `engine: "xyce"`. Defaults to unset (no `pre_osdi` lines — the deck is unchanged). See "OSDI (Verilog-A) model preload" above. |
-| `options.stage_model_inputs` | boolean       | Issue #2668. For `backend: "remote"`/`"batch"`, upload `models.lib`, per-section corner libraries and `options.osdi_preload` binaries — with their full `.include`/file-bearing `.lib` closure — and point the worker request at the staged copies. Defaults to `false` (models resolve on the runner image, unchanged). A non-boolean is an application error (exit 1); no effect on `local`/`local-parallel`. See "Staging the request's model inputs" above. |
+| `options.stage_model_inputs` | boolean       | Issue #2668. For `backend: "remote"`/`"batch"`, upload `models.lib`, per-section corner libraries and `options.osdi_preload` binaries — with their full `.include`/file-bearing `.lib` closure — and point the worker request at the staged copies. String `$PDK_ROOT/<rel>` (or `${PDK_ROOT}/<rel>`) and under-`models.pdk_root` OSDI entries are **not** staged: the runner resolves them, and klt names each one (issue #11825); use the `{"pdk_relative": …}` object to stage the file. Defaults to `false` (models resolve on the runner image, unchanged). A non-boolean is an application error (exit 1); no effect on `local`/`local-parallel`. See "Staging the request's model inputs" above. |
 | `options.pdk_revision`   | string            | Issue #5325. Caller-asserted PDK revision/stamp for a run with `options.stage_model_inputs` on an off-host backend; echoed as `environment.pdk_revision_asserted` (`{value, scope: "caller-asserted"}`), separate from the worker-observed `worker_environment.pdk`. The value is **validated on every run** — a non-string, empty or whitespace-only value is an application error (exit 1) whatever the backend and whether or not staging is on — but it is only *echoed* by a run that actually stages model inputs off-host; on any other run (staging off, or a `local`/`local-parallel` backend) a valid value is **accepted and ignored**, exactly as `options.stage_model_inputs` itself is a no-op on-host, and the report carries no `pdk_revision_asserted` field. Unset: no field. Issue #5593: on the `batch` backend, a declared value additionally yields the advisory `environment.pdk_revision_comparison` (see "Staging the request's model inputs" above) whenever a worker stamp is readable — matched by `stamp_sha256`, the `SOURCES` revision token or the `open_pdks <token>` revision line carrying it when it is the whole value (issue #10978), `mismatch` otherwise, `not_comparable` without a readable stamp; it never changes the run's outcome. |
 | `options.ngspice_binary` | string            | Issue #2423. Explicit `ngspice` binary name or path, overriding `$KLT_NGSPICE_BINARY` and the bare `ngspice` name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. Only read for `engine: "ngspice"` (the default) — see "Which ngspice binary is run" above. |
 | `options.save_mode`      | string            | Issue #2732. `"all"` (default; omitted means the same) keeps the generated `save all`; `"netlist"` suppresses it so the netlist's own `.save` cards decide the resident vector set, and the caller owns measurement/waveform coverage. Any other value (including `null`) is an application error (exit 1); an explicit value is refused for `engine: "xyce"`. Off-host workers must include this implementation. See "Opting out: `options.save_mode`" above. |
@@ -18401,6 +21419,7 @@ the *response* echoes back.
 | `options.initial_conditions` | array\<object\> | Issue #3881. Transient start states, same `[{match, values}]` rules as `options.nodeset`, rendered as file-scope `.ic v(node)=volts` cards plus `uic` on the `tran` command; echoed as `initial_conditions` on each affected corner report. Requires a single `tran` analysis; refused for `engine: "xyce"`; an off-host worker that does not echo the maps fails with `initial_conditions_unsupported_worker`. Unset or `[]`: no change. See "Transient start states" above. |
 | `options.measurement_cases` | array\<string\> | Issue #5731. Case scopes for templated `measurements[]` entries: every `{case}` occurrence in a templated entry's `name`/`spice`/`expr` is substituted with each scope in turn, expanding it into one ordinary measurement per case, each result carrying a `case` provenance field. Non-empty, unique strings matching `[A-Za-z0-9_]+`; a placeholder in any other field, a case list with no templated entry, a placeholder with no case list, and templated entries combined with `analysis_steps[]` are all request errors (exit 1) naming the offending field. Resolved client-side before dispatch — the forwarded document carries only the expanded plain measurements, so a `remote`/`batch` runner needs no new capability. Unset: no change. See "Measurement templates over a case list" above. |
 | `options.ngspice_init`   | array\<string\>   | Issue #2520. Lines materialized as a `.spiceinit` file inside each corner's own artifact directory (`cwd=` for that corner's `ngspice` invocation), most commonly `["set ngbehavior=hsa"]` to select a compatibility mode for vendor decks written in HSPICE style. Defaults to unset — no `.spiceinit` is written (no behavior change). `engine: "ngspice"` only; accepted-and-ignored for `"xyce"`. See "ngspice's working directory, and `.spiceinit` compatibility mode" above. |
+| `options.prune_staged_includes` | boolean | Issue #11730. Deck-list requests only, `local`/`local-parallel` only. Defaults to `false`. With `true`, each unit's staged include closure copies (`.include`/`.inc` and `.lib <file> <section>` targets and the `pre_osdi` file -- the names in `units[].include_sha256`) are removed from `<outdir>/<id>/` once its engine is gone, on every status; the deck, `inputs[]`, streams, `unit.json`, declared outputs and the source files stay, and `--resume` still skips the unit. Refused by name on `remote`/`batch` (`--dry-run` included), which bring the closure copies back unchanged. See "Request fields" under "Pre-composed decks". |
 | *(CLI-only)* `--plot <dir>` | string         | No request-document equivalent (like `trajectory --plot`) — writes one waveform SVG per non-sweep signal per corner to `<dir>`, forcing `options.waveforms`/`keep_artifacts` on for this run. See "Waveform plots" above. |
 | `mismatch_sensitivity`   | object            | Optional (issue #10179). Deterministic per-instance mismatch slopes for one scalar `tran` measurement: `measurement` (a `measurements[].name`) and `probes[]` of `{instance, parameter: "delvto"\|"mulu0", step?}`. Each PVT point runs `1 + 2 × len(probes)` units with random variation off, and the report gains a top-level `mismatch_sensitivity` object with signed slopes, model-resolved sigmas and a per-point quadrature budget. gf180mcu, ngspice, local backends only. See "Deterministic per-instance mismatch slopes". |
 | `expect_netlist_identity` | string           | Optional (issue #3074). The `environment.netlist_identity` stamp of the record this run is compared against. When present and different from the identity computed for this request, `klt sim` refuses before simulating (application error, exit 1) with a message naming both stamps. Absent or matching changes nothing. Also refused if the identity cannot be computed (see `netlist_identity_error`). |
@@ -18586,7 +21605,7 @@ carries a non-null `monte_carlo` block and a `/mc<sample_index>`-suffixed
 | `coverage`      | object          | What this `status` was actually graded over (issue #1996) — always present, purely additive. See "`coverage`" below. |
 | `environment`   | object          | Reproducibility block: engine name/version, `engine_host` (issue #3110 — `"local"` or `"worker"`; for off-host runs `ngspice_binary` and `engine_build` are the worker's observed path and build or `null`, and the submitter's build probe is `client_engine_build` (issue #5566; its binary path is not recorded, issue #9187); see "Which machine ran it" above), `ngspice_binary` (issue #2423 — the absolute path of the `ngspice` executable that produced this sweep's corners, as resolved from `options.ngspice_binary` / `$KLT_NGSPICE_BINARY` / `ngspice` on `$PATH` — or, under `--portable-paths` on a `local`/`local-parallel` run, that path's basename, issue #10937; always present-but-nullable, `null` for `engine: "xyce"` — see "Which ngspice binary is run" above), `models_lib` (the resolved model library as `{path, scope}`, issue #1274 — `{"path": null, "scope": "external"}` for the usual out-of-repo PDK, `"absent"` when nothing made one necessary — either no process axis at all, or a `corners.process` bundle whose every section named its own `lib` (issue #2522); never an absolute path) + its SHA-256, netlist SHA-256 plus `netlist_sha256_scope` (issue #5569 — `"staged"` when the digest was captured before this run dispatched any work, `"client-at-collection"` for `--attach` or a collection-only batch `--resume`; see "Netlist digest scope" below), and (for a single batch job or a collection-only run with a resolved closure) `netlist_closure_scope` (issue #8400 — how the client established the include closure for that run; see "Netlist digest scope" below), and (when the request declares them) `osdi_preload` (issue #2513 — one `{name, path, scope, sha256}` per preloaded `.osdi`, in load order; see "OSDI (Verilog-A) model preload" above), `corner_section_libs` (issue #2522 — one `{name, path, scope, sha256}` per distinct per-section corner library a `corners.process` bundle named, in first-appearance order; see "Per-section corner libraries" above), `staged_model_inputs` (issue #2668 — only when `options.stage_model_inputs` staged model files for an off-host backend: one `{name, field, kind, sha256, source_sha256, rewritten[, transform]}` per file the worker received; `pdk_revision_asserted` (issue #5325 — `{value, scope: "caller-asserted"}`, only with `options.pdk_revision`), plus `pdk_revision_comparison` (issue #5593 — the advisory result of checking that value against each worker-observed stamp on the `batch` backend: `{status, worker_stamp}` with `match`/`mismatch`/`not_comparable` semantics, per-`fleet[]` under sharding; never fails the run); `models_lib_sha256_scope` (`"client"` off-host, `"local"` otherwise) qualifies `models_lib_sha256`; see "Staging the request's model inputs" above), `netlist_source`/`monte_carlo` (`{n, seed, vary}` echoed from the request, plus `seed_scope`/`seed_mode`/`quantiles`/`k_sigma`/`mismatch_scale` (with `mismatch_param` for a switch family, or `mismatch_params` — name -> value written — for a scanned one, issue #5486) when declared, `family_mismatch` when `vary` includes `"mismatch"`, and `unseeded_sources`/`unseeded_sources_note`/`unseeded_sources_not_scanned` when the netlist declares `trnoise`/`trrandom` sources the seed does not govern (issue #2963) — see "Monte Carlo sampling" above), `transient_noise` (`{engine, sources[{name, kind}], intrinsic_device_noise, intrinsic_resistor_noise, reproducibility_note}` (issue #5772 — the note states, per kind found, what is and is not replayable; present on every qualifying run, with or without a `monte_carlo` block) plus `seed` (issue #5772 — the effective `options.transient_noise_seed`, echoed when declared) and `sources_not_scanned` when part of the include closure was unscannable, only when an ngspice transient's netlist declares `trnoise`/`trrandom` sources, issue #2985 — see "Transient noise coverage" above), `device_multiplier` (issues #5779/#6684 — the device-multiplier lint's `findings` for instance cards of the netlist and its scanned `.include` closure (warning-only, never a failing exit; a closure-file finding carries `file`), plus `note` when the netlist's own instances name a subcircuit absent from the scanned closure and `unevaluated` for their non-numeric `m=`/`mult=` values, and `not_scanned` when part of the closure was unscannable; only when there is something to disclose — see "Device multiplier warnings" above), `budget` (when `options.wall_clock_budget_s` was declared), `orphaned: true` (only when the always-on parent-death check actually fired), and `resume` (when `options.resume` was requested — `resume.checkpoint_path` is the same `{path, scope}` shape as `netlist`, issue #1261) — see "Wall-clock budget, orphan safety, and resume" above. Also carries `timeout_preflight_warning` (string, issue #1686) when the coarse pre-grid `options.timeout_s` sanity check has something to say about a `tran` analysis's declared step/window — advisory only, never blocks the sweep, and absent for the common case — and `fail_fast_probe` (object, issue #1694) when `options.fail_fast_probe`/`--fail-fast-probe` opted in and the calibration probe ran and came back conclusive (present whether or not it aborted the grid); see "Timeout-budget preflight" above for both fields' shapes. |
 | `provenance`    | object          | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` is best-effort from `models.pdk` (else `null`), and carries the additional `ambiguous_sources` key when the resolved variant was installed more than once on this host (issue #2564 — see "Model library resolution" above); `deck` pins the resolved model library (`name` = its filename, `content_hash` = `sha256:` digest) when a process axis resolved one, else `null`. `input` (issue #2039) pins the netlist under test — `{content_hash, role: "netlist"}` — always present, deliberately duplicating `environment.netlist_sha256` (equal by construction since issue #5569: both cite the same pre-dispatch capture, so a mid-run file edit cannot make them disagree) so `klt signoff --manifest`'s generic `provenance.input.content_hash` staleness gate and role-scoped cross-check can see a `klt sim` report the same way it already sees `klt lvs` (issue #1969 precedent); the `netlist` role means signoff never compares it against a `layout`-role hash from a `drc`/`lvs` report in the same bundle — but `klt lvs`'s pre-extracted (`layout.netlist`) request shape, `klt place-and-route`, and `klt sta`'s `verilog` request are *also* `netlist`-role (see [`docs/json-contract.md`](../json-contract.md)'s `role` table), so a bundle pairing `klt sim` with one of those **is** compared, and is refused unless both pin the same netlist file. That is the intended binding for a post-layout simulation of an extracted netlist; a schematic-level `klt sim` (this verb's usual mode) should not be bundled with a `netlist`-role `lvs`/`place-and-route`/`sta` citation of a different design stage. Complements the sim-specific `environment` block, which hashes the same library alongside the netlist. |
-| `measurements`  | array\<object\> | The optional grid-statistic entry carries `statistic: "probit_sigma"` and has no per-draw observation (see “Noise sigma from binary decisions at two stimuli”). For sampled measurements, the rollup across corners carries `name`, `unit`, `limits`, aggregate `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` when an `optional` measurement had no value at every corner — issue #2925 — and `"inconclusive"` when one of the contributing corners was graded so, or when this measurement's own value fell outside its plausibility bound — issues #2492/#2493, precedence `error > inconclusive > fail > pass`), and `worst_case` (the worst corner and its margin; still scanned over every corner, distrusted ones included, so an inconclusive rollup stays debuggable). **For a measurement with no `limits`, `worst_case` is not an extreme** (every margin is `null`, so it names the first non-absent corner); use `min`/`max`. Additive (issue #5221): every entry carries `min` and `max`, each `{corner_id, value}` over the corners with a **finite** numeric value (absent/errored corners skipped, as are booleans, NaN and +/-infinity -- issue #5580; ties resolve to the first corner in expansion order), or `null` when no corner has one. `klt sim-merge` output carries them too (shared rollup). Additive/optional (issue #2482): the same `step`/`derived_from` provenance fields as the per-corner entries, for an `analysis_steps[]` request. Additive/optional (issue #2493): also carries `plausible_range` when this measurement declared (or inherited from `options.node_voltage_bounds`) one. Additive/optional (issue #5731): the same `case` provenance field as the per-corner entries, for a measurement expanded from a `{case}` template (`options.measurement_cases`). Additive/optional (issue #7184): an entry declared with `derive` is reduced across corners, carries a `derive` block (`{from, axis, reduce, group_by, reference?, divisor?, expected_axis_values, groups[]}`), and its `worst_case.corner_id` repeats the binding group's `group_id` — see "Cross-corner derived measurement" above. A measurement that ran under `monte_carlo` additionally carries a `monte_carlo` statistics block (`{n, errored, inconclusive, mean, stddev, min, max, quantiles, sigma_window, by_corner}`) — see "Monte Carlo statistics" above. Additive/optional (issue #1723): only present when `--plot` was used, each entry also carries `plot` — the SVG path for that measurement's own signal at its `worst_case` corner, or `null` if no rendered plot matches. See "Waveform plots" above. |
+| `measurements`  | array\<object\> | The optional grid-statistic entry carries `statistic: "probit_sigma"` and has no per-draw observation (see “Noise sigma from binary decisions at two stimuli”). For sampled measurements, the rollup across corners carries `name`, `unit`, `limits`, aggregate `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` when an `optional` measurement had no value at every corner — issue #2925 — and `"inconclusive"` when one of the contributing corners was graded so, when this measurement's own value fell outside its plausibility bound — issues #2492/#2493 — or when it declares `on_absent: "inconclusive"` and was absent at a corner — issue #11903, in which case a corner that is `inconclusive` *only* from that opt-in lends its grade to no other measurement; precedence `error > inconclusive > fail > pass`), and `worst_case` (the worst corner and its margin; still scanned over every corner, distrusted ones included, so an inconclusive rollup stays debuggable). **For a measurement with no `limits`, `worst_case` is not an extreme** (every margin is `null`, so it names the first non-absent corner); use `min`/`max`. Additive (issue #5221): every entry carries `min` and `max`, each `{corner_id, value}` over the corners with a **finite** numeric value (absent/errored corners skipped, as are booleans, NaN and +/-infinity -- issue #5580; ties resolve to the first corner in expansion order), or `null` when no corner has one. `klt sim-merge` output carries them too (shared rollup). Additive/optional (issue #2482): the same `step`/`derived_from` provenance fields as the per-corner entries, for an `analysis_steps[]` request. Additive/optional (issue #2493): also carries `plausible_range` when this measurement declared (or inherited from `options.node_voltage_bounds`) one. Additive/optional (issue #5731): the same `case` provenance field as the per-corner entries, for a measurement expanded from a `{case}` template (`options.measurement_cases`). Additive/optional (issue #7184): an entry declared with `derive` is reduced across corners, carries a `derive` block (`{from, axis, reduce, group_by, reference?, divisor?, expected_axis_values, groups[]}`), and its `worst_case.corner_id` repeats the binding group's `group_id` — see "Cross-corner derived measurement" above. A measurement that ran under `monte_carlo` additionally carries a `monte_carlo` statistics block (`{n, errored, inconclusive, mean, stddev, min, max, quantiles, sigma_window, by_corner}`) — see "Monte Carlo statistics" above. Additive/optional (issue #1723): only present when `--plot` was used, each entry also carries `plot` — the SVG path for that measurement's own signal at its `worst_case` corner, or `null` if no rendered plot matches. See "Waveform plots" above. |
 | `corners`       | array\<object\> | One entry per expanded corner, always `corner_count` entries, in the deterministic expansion order.             |
 | `mismatch_sensitivity` | object    | Additive/optional (issue #10179): only present when the request carries `mismatch_sensitivity` — per probe the instance, input, step, units and model-resolved sigma; per PVT point the nominal reading, each signed central-difference slope with its contribution, and the quadrature `sigma_total` (`null`, with `complete: false`, when a requested term is missing). See "Deterministic per-instance mismatch slopes". |
 | `plots`         | array\<object\> | Additive/optional (issue #1723): only present when `--plot` was used — every SVG actually written, as `{corner_id, signal, path}`, in corner/signal order. See "Waveform plots" above. |
@@ -18610,7 +21629,7 @@ fields, which stay exactly as documented above. Always present.
 | `sim__corner__passed_count`     | `passed`       | Number of corners that passed; `aggregator: "sum"`, `higher_is_better: true` in the registry.                  |
 | `sim__corner__failed_count`     | `failed`       | Number of corners that failed; `aggregator: "sum"`, `higher_is_better: false`, `critical: true` in the registry. |
 | `sim__corner__errored_count`    | `errored`      | Number of corners that errored; `aggregator: "sum"`, `higher_is_better: false`, `critical: true` in the registry. |
-| `sim__corner__inconclusive_count` | `inconclusive` | Issue #2492. Number of corners graded inconclusive by `options.fail_on_diagnostic`; `aggregator: "sum"`, `higher_is_better: false`, `critical: true` in the registry — for the same reason `errored` is critical: no trustworthy result exists for those corners. Always `0` for a request that does not opt in, so an existing `klt signoff` bundle is unaffected. |
+| `sim__corner__inconclusive_count` | `inconclusive` | Number of corners graded inconclusive by `options.fail_on_diagnostic` (issue #2492), a measurement plausibility check, an ambiguous margin, or an absent `on_absent: "inconclusive"` measurement (issue #11903). The registry sets `aggregator: "sum"`, `higher_is_better: false`, and `critical: true`. |
 
 **`measurements[].name` stays permanently out of scope for this registry.**
 Each measurement's `name` (e.g. `"vout"`, `"gain_db"`) is defined by the
@@ -18637,11 +21656,12 @@ corner-sweep rollup fields above are declared.
 | `noise_representation` | string | Additive (issue #3006), `noise` corners only: `"power"` when the rawfile's integrated-noise plot is squared (`Integrated Noise - V^2 or A^2`, `voltage^2` variables — ngspice `sqrnoise` set), else `"amplitude"`. Omitted for other analyses and when no rawfile was parsed (needs `options.waveforms`/`keep_artifacts`). No `schema_version` bump. |
 | `engine_killed_by_signal` | string \| null | Additive (issue #2848): the signal name (e.g. `"SIGKILL"`) when the engine process was killed by a signal the harness did not send; such a corner also carries an `engine_killed` error diagnostic. `null` otherwise, including on a harness `timeout`. |
 | `memory_kill`    | object           | Additive/optional (issue #8357): present only when `engine_killed_by_signal` is `"SIGKILL"` and a basis applied. Every record includes `basis`, `workers` and `host_memory_bytes`. Either basis includes `mem_per_worker_mb` when the request declares `options.mem_per_worker_mb`. Only `kernel_oom_counter` includes `oom_kill_delta`, the observed increase in the host cgroup's `oom_kill` count. The `declared_footprint_exceeds_host` basis records a probable memory kill when `workers x mem_per_worker_mb` exceeds `host_memory_bytes`. `workers` is the pool width (`environment.max_workers`); `host_memory_bytes` is `MemAvailable` (fallback `MemTotal`) as read when the pool was bound, `null` when unreadable. Neither basis names a victim unit or an RSS. See "Memory-kill classification" under "Execution backends". |
-| `measurements[]` | array\<object\>  | `name`, `value` (number, or `null` when unextractable), `unit`, `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` for an `optional` measurement with no value — issue #2925, `value`/`margin` `null`, info diagnostic `measurement_absent` — and `"inconclusive"` when this value fell outside its declared plausibility bound — issue #2493), `margin` (`null` on that `"inconclusive"` path — `limits` never ran). An `options.fail_on_diagnostic` disqualification (issue #2492) leaves each measurement's own `status` alone — it applies to the whole corner — so a `pass` measurement inside an `inconclusive` corner is expected, and is exactly what the corner's marker diagnostic explains. Additive/optional (issue #2482, `analysis_steps[]` requests only): a step-scoped entry also carries `step` (its source step's name; its `name` is `<step>.<measurement>`), and any entry computed from other results carries `derived_from` (the `name`s of its inputs, in first-reference order). Absent for every scalar-`analysis` request. Additive/optional (issue #5731): a measurement expanded from a `{case}` template (`options.measurement_cases`) carries `case` (its scope string) on every result entry; absent for every request that declares neither the option nor a placeholder. Additive/optional (issue #2868): an entry declared with `crossings` carries `value` = the crossing count and a `crossings` object `{times, edges, truncated}` (see "Threshold-crossing time series" above); absent on every other entry and when no series was extracted. Additive/optional (issue #2947): an entry declared with `cycle_mean` carries `value` = the cycle-aligned mean and a `cycle_mean` object `{t_start, t_end, cycles_used}` (see "Cycle-aligned mean" above); absent on every other entry and when no mean was computed. Additive/optional (issue #3033): an entry declared with `energy` carries `value` = the net energy (J) and an `energy` object `{net, gross, recovered, charge, from, to}` (see "Source energy over a transient window" above); absent on every other entry and when nothing was extracted. |
+| `measurements[]` | array\<object\>  | `name`, `value` (number, or `null` when unextractable), `unit`, `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` for an `optional` measurement with no value — issue #2925, `value`/`margin` `null`, info diagnostic `measurement_absent`; the entry stays `absent` under `on_absent: "inconclusive"` too, while the corner grades `inconclusive` — issue #11903 — and `"inconclusive"` when this value fell outside its declared plausibility bound — issue #2493), `margin` (`null` on that `"inconclusive"` path — `limits` never ran). An `options.fail_on_diagnostic` disqualification (issue #2492) leaves each measurement's own `status` alone — it applies to the whole corner — so a `pass` measurement inside an `inconclusive` corner is expected, and is exactly what the corner's marker diagnostic explains. Additive/optional (issue #2482, `analysis_steps[]` requests only): a step-scoped entry also carries `step` (its source step's name; its `name` is `<step>.<measurement>`), and any entry computed from other results carries `derived_from` (the `name`s of its inputs, in first-reference order). Absent for every scalar-`analysis` request. Additive/optional (issue #5731): a measurement expanded from a `{case}` template (`options.measurement_cases`) carries `case` (its scope string) on every result entry; absent for every request that declares neither the option nor a placeholder. Additive/optional (issue #2868): an entry declared with `crossings` carries `value` = the crossing count and a `crossings` object `{times, edges, truncated}` (see "Threshold-crossing time series" above); absent on every other entry and when no series was extracted. Additive/optional (issue #2947): an entry declared with `cycle_mean` carries `value` = the cycle-aligned mean and a `cycle_mean` object `{t_start, t_end, cycles_used}` (see "Cycle-aligned mean" above); absent on every other entry and when no mean was computed. Additive/optional (issue #3033): an entry declared with `energy` carries `value` = the net energy (J) and an `energy` object `{net, gross, recovered, charge, from, to}` (see "Source energy over a transient window" above); absent on every other entry and when nothing was extracted. |
 | `steps`          | array\<object\>  | Additive/optional (issue #2482): present only on a corner of an `analysis_steps[]` request that was dispatched to the engine — one `{name, kind, status}` per declared step, in declaration order, `status` `"ok"` when that step's analysis produced its own plot and `"error"` otherwise (it failed, or the run was killed before reaching it). Absent for scalar-`analysis` requests and for corners that never started (`budget_exceeded`, `orphaned`, …). |
 | `diagnostics`    | array\<object\>  | `{ "severity": "error"\|"warning"\|"info", "code": "...", "message": "..." }` — see the classification table above. `"warning"` occurs for a recovered `singular_matrix`/`nonconvergence` (does not affect `status`) and for the two grading markers, `inconclusive` and `implausible_solution` (issues #2492/#2493) — neither marker *causes* the status by itself; each records which of the two reasons graded this corner `inconclusive`. `waveform_too_large` (issue #3211) and `noise_mechanism_incomplete` (issue #5553) are also always warnings. `dc_homotopy_recovery` records a completed DC stepping method at `"info"` severity. A few codes carry additional code-specific fields beside these three (additive, no `schema_version` bump): `timeout_budget_unreachable`'s `reached_s`/`fraction`, `timestep_too_small`'s `time_s`/`timestep_s`/`node` (issue #2918). Empty for a clean run. |
-| `artifacts`      | object           | `{"log": ..., "raw": ..., "waveform": ..., "deck": ...}`, each an absolute path or `null`. All `null` unless `options.keep_artifacts` is true; `raw`/`waveform` additionally require `options.waveforms`. `deck` is the exact per-corner ngspice deck synthesized for this corner (`.lib`/`.temp`/`alter` lines included) -- the file ngspice actually consumed, not a hash of the unexpanded source netlist (see `environment.netlist_sha256` for that). Raw log text is **never** inlined into the JSON. Additive/optional (issue #5622): `raw_bytes` (integer, the rawfile's size in bytes) is present only when a rawfile was kept. Additive/optional (issue #1723): also carries `plots` (array of `{signal, path}`) when `--plot` was used and this corner's waveform rendered at least one signal. Additive/optional (issue #7866): `waveform_spectrum` (path to `waveform_spectrum.raw.json`, the per-frequency `Noise Spectral Density Curves` plot) on a `noise` corner whose rawfile was kept (`options.waveforms` + `options.keep_artifacts`); `null` when it was not produced, absent for every other corner -- see "Noise spectrum: `artifacts.waveform_spectrum`". |
+| `artifacts`      | object           | `{"log": ..., "raw": ..., "waveform": ..., "deck": ...}`, each an absolute path or `null` (under `--portable-paths`, a path relative to the report's `outdir`, [#10968](https://github.com/2AMLogic/klayout-tools/issues/10968) — see `--portable-paths` above). All `null` unless `options.keep_artifacts` is true; `raw`/`waveform` additionally require `options.waveforms`. `deck` is the exact per-corner ngspice deck synthesized for this corner (`.lib`/`.temp`/`alter` lines included) -- the file ngspice actually consumed, not a hash of the unexpanded source netlist (see `environment.netlist_sha256` for that). Raw log text is **never** inlined into the JSON. Additive/optional (issue #5622): `raw_bytes` (integer, the rawfile's size in bytes) is present only when a rawfile was kept. Additive/optional (issue #1723): also carries `plots` (array of `{signal, path}`) when `--plot` was used and this corner's waveform rendered at least one signal. Additive/optional (issue #7866): `waveform_spectrum` (path to `waveform_spectrum.raw.json`, the per-frequency `Noise Spectral Density Curves` plot) on a `noise` corner whose rawfile was kept (`options.waveforms` + `options.keep_artifacts`); `null` when it was not produced, absent for every other corner -- see "Noise spectrum: `artifacts.waveform_spectrum`". |
 | `monte_carlo`    | object \| null   | `null` unless this corner is a Monte Carlo sample, else `{sample_index, seed, process_seed, mismatch_seed}` (plus `seed_scope`/`seed_mode`/`mismatch_scale` when the request declared them) — this sample's index and its derived seed components (`seed` is the combined value written as `.options seed=` in the generated deck). See "Monte Carlo sampling" above for the seed contract and the scope of the negative control (it does not cover decks that draw mismatch from ngspice's own RNG). |
+| `job_id`         | string           | Additive ([#11576](https://github.com/2AMLogic/klayout-tools/issues/11576)), `backend: "batch"` only: the fleet job this corner's report came from -- the one that ran it, or the one whose failure (`batch_job_failed`), timeout (`batch_job_timeout`, `batch_poll_timeout`, `batch_job_interrupted`) or harness stop it reports. On a split run it is the per-corner attribution: once the run completes `batch-shards.json` is gone and `environment.remote` names jobs at run level alone (`fleet[]`, `job_ids`), and `fleet[]` position is not a corner's shard (a `--resume` lists harvested shards first). A failed or timed-out row the client wrote names the job only when the job is known to have been sent that unit and to have launched (on a bare `--attach` with no shard-map row, from its submit receipt). Absent -- never `null`, never a sibling's job -- on a corner no job returned a report for: a lost shard (`lost_shard`), one never launched, one held back for capacity or refused for credentials; and on every other backend. An unsplit batch job's corners all carry that job's `environment.remote.job_id`. Rides unchanged in `checkpoint.json`, `batch-complete.json` and a `--resume` / `--attach` report, so a corner reused from an earlier run keeps the job that ran it even when that job is absent from the final `fleet[]`; a completion record written before the field is reused with it absent. No `schema_version` bump. |
 
 ### `coverage`
 
@@ -18665,6 +21685,11 @@ unavailable measurement values, null bounds, and unrecognized limit keys
 are explicit skips. Only `min` and `max` are applied. A typo such as
 `{"maximum": 1.8}` cannot count as an applied bound. Partial valid bounds
 and skipped bounds remain distinguishable by identity.
+
+By default the block is per corner, so a large Monte Carlo run's grows with
+every sample; `options.summarise_coverage` folds it into sample groups
+without changing anything below — see
+[Summarised coverage for large sample sets](#summarised-coverage-for-large-sample-sets-optionssummarise_coverage-11820).
 
 `klt signoff` does not count an envelope with `measurements_declared > 0` and
 `measurements_with_limits == 0` as passing corner-verification evidence
@@ -18785,7 +21810,7 @@ Full policy, library exceptions and platform scope:
 | `1`  | Failed to run at all — bad/malformed request, unresolvable netlist or model library, unsupported engine, unknown backend. |
 | `2`  | Usage error (missing argument, bad `--format` value) — from argparse. A missing request is reported through the [error envelope](../json-contract.md#exit-codes) instead. |
 | `3`  | Ran successfully; at least one measurement failed a limit (aggregate `status: "fail"`), every corner produced a usable result. Includes a declared Monte Carlo `mean ± k*sigma` window falling outside the limits, even when every individual sample passed. Cannot arise for a deck-list request (no graded measurements). |
-| `4`  | No actual measurement/bound was checked (`status: "not_checked"`), at least one corner errored (aggregate `status: "error"`), or at least one corner was graded `"inconclusive"` (aggregate `status: "inconclusive"` — `options.fail_on_diagnostic` named a code the solve emitted, issue #2492, or a measured value fell outside a declared `options.node_voltage_bounds`/`measurements[].plausible_range`, issue #2493; see "Grading a recovered diagnostic as inconclusive" and "Plausibility bounds" above) — the sweep is incomplete or untrustworthy. Also covers a corner that never ran because `options.wall_clock_budget_s` was exceeded, the launching process exited, or `options.fail_fast_probe` aborted the grid (`budget_exceeded`/`orphaned`/`timeout_budget_unreachable` diagnostics) — those corners are `"error"` too, not silently omitted; see "Wall-clock budget, orphan safety, and resume" and "Timeout-budget preflight" above. For a **deck-list request**: at least one unit errored or timed out — per-unit exit codes, streams, and missing-output lists say which and why. |
+| `4`  | No actual measurement/bound was checked (`status: "not_checked"`), at least one corner errored (aggregate `status: "error"`), or at least one corner was graded `"inconclusive"` (aggregate `status: "inconclusive"` — `options.fail_on_diagnostic` named a code the solve emitted, issue #2492, a measured value fell outside a declared `options.node_voltage_bounds`/`measurements[].plausible_range`, issue #2493, or an `optional` measurement that declared `on_absent: "inconclusive"` was absent, issue #11903; see "Grading a recovered diagnostic as inconclusive", "Plausibility bounds" and "Absence that must not read as a pass" above) — the sweep is incomplete or untrustworthy. Also covers a corner that never ran because `options.wall_clock_budget_s` was exceeded, the launching process exited, or `options.fail_fast_probe` aborted the grid (`budget_exceeded`/`orphaned`/`timeout_budget_unreachable` diagnostics) — those corners are `"error"` too, not silently omitted; see "Wall-clock budget, orphan safety, and resume" and "Timeout-budget preflight" above. For a **deck-list request**: at least one unit errored or timed out — per-unit exit codes, streams, and missing-output lists say which and why. |
 
 Under `--op-lint` the same four codes keep the same *meanings* against that
 mode's own verdict: `0` ran with no `error`-severity finding (a

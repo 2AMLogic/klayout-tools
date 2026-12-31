@@ -20,12 +20,16 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterator, Sequence
+from typing import Any
 
+from . import env_provenance
+from ._provenance import content_hash
 from ._spice_text import strip_spice_inline_comment
 from ._spice_tokens import spice_nodes, split_spice_tokens
 from ._text import read_text
 from .pex_asap7 import netlist_adaptation_for_deck
 from .pex_errors import PexError
+from .spice_flatten import SpiceFlattenError, flatten_spice
 
 #: A `.include`/`.inc` directive line, ngspice's two spellings, either
 #: quoted or bare -- matches `pex._find_dut_include`'s "thin testbench" swap
@@ -33,6 +37,18 @@ from .pex_errors import PexError
 INCLUDE_RE = re.compile(
     r"^(?P<prefix>\s*\.(?:include|inc)\s+)(?P<target>.+?)\s*$", re.IGNORECASE
 )
+
+
+def require_single_dut(dut_paths: Sequence[str]) -> None:
+    """Every testbench in one run must ``.include`` the same schematic DUT."""
+    if len(set(dut_paths)) > 1:
+        raise PexError(
+            "testbenches reference different schematic DUT netlists "
+            f"({sorted(set(dut_paths))!r}) -- klt pex expects every "
+            "testbench in one run to `.include` the same block's schematic "
+            "netlist, so a single reference_netlist can be reported"
+        )
+
 
 #: A file-level ``.lib <path> <section>`` card (the path form, not a
 #: ``.lib <section>`` section header inside a library file).
@@ -220,3 +236,87 @@ def adapted_schematic_netlist(
             absolutize_includes(adapted, os.path.dirname(os.path.abspath(netlist_path)))
         )
     return adapted_path
+
+
+#: File name of the flattened schematic DUT ``--flatten-schematic`` writes
+#: under the run's artifact root (issue #2889).
+FLATTENED_SCHEMATIC_NAME = "schematic-dut.flat.spice"
+
+
+def flatten_schematic_dut(
+    reference_netlist_path: str,
+    *,
+    work_dir: str,
+    top: str,
+    repo_root: str | None,
+    wrap_pins: Sequence[str] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Flatten the schematic DUT ``reference_netlist_path`` to PDK leaf
+    devices (issue #2889, ``klt pex --flatten-schematic``) and write it to
+    ``<work_dir>/schematic-dut.flat.spice``.
+
+    Returns ``(flattened path, schematic_flatten report block)``. Every
+    locally defined subcircuit is inlined; ``top`` (the cell `klt extract`
+    wrapped its output in) is always kept as a `.subckt` definition so the
+    testbench's own `X...` line still binds. `X` targets with no local
+    definition are PDK leaf devices -- SPICE text alone cannot tell them
+    from a missing user subcircuit -- and are listed as
+    ``external_subckts`` for the caller to audit. See
+    :mod:`klayout_tools.spice_flatten` for the full rule set.
+
+    A flattener failure (cycle, `X`-call pin-count mismatch, a card it
+    cannot rename safely, unbalanced `.subckt`/`.ends`) is a
+    :class:`PexError` with ``code="schematic_flatten_<reason>"`` -- never a
+    partially flattened netlist.
+
+    A *fragment* DUT (no ``.subckt <top>``) is wrapped in one whose pins are
+    ``wrap_pins`` -- the extracted netlist's own header order (issue #4625);
+    ``schematic_flatten["wrapper"]`` then lists those pins (else ``None``).
+    """
+    text = read_text(reference_netlist_path)
+    if text is None:
+        raise PexError(
+            "--flatten-schematic: schematic DUT could not be read: "
+            f"{reference_netlist_path}",
+            code="schematic_flatten_malformed",
+        )
+    try:
+        result = flatten_spice(
+            text,
+            top=top,
+            wrap_pins=wrap_pins,
+            banner=(
+                "flattened by klt pex --flatten-schematic from "
+                f"{os.path.basename(reference_netlist_path)} (issue #2889)"
+            ),
+        )
+    except SpiceFlattenError as exc:
+        raise PexError(
+            "--flatten-schematic: cannot flatten schematic DUT "
+            f"{reference_netlist_path}: {exc}",
+            code=f"schematic_flatten_{exc.code}",
+        ) from exc
+
+    flat_path = os.path.join(work_dir, FLATTENED_SCHEMATIC_NAME)
+    with open(flat_path, "w", encoding="utf-8") as handle:
+        handle.write(
+            absolutize_includes(
+                result.text, os.path.dirname(os.path.abspath(reference_netlist_path))
+            )
+        )
+    return flat_path, {
+        "netlist": env_provenance.repo_relative_path(
+            flat_path or None, repo_root=repo_root
+        ),
+        "netlist_sha256": content_hash(flat_path),
+        "subckts": result.roots,
+        "inlined_instances": result.inlined_instances,
+        "inlined_subckts": result.inlined_subckts,
+        "external_subckts": result.external_subckts,
+        "already_flat": result.inlined_instances == 0,
+        "wrapper": (
+            {"synthesized": True, "pins": result.wrapper_pins}
+            if result.wrapper_pins is not None
+            else None
+        ),
+    }

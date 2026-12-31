@@ -10,213 +10,38 @@ means neither is still running.
 from __future__ import annotations
 
 import errno
+import inspect
 import json
 import os
 import signal
 import subprocess
-import sys
 import threading
 import time
-from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from helpers.batch_aws_shim import SCRIPT as _AWS
-from helpers.batch_status_fakes import NO_INSTANCES
+from helpers import batch_launch_harness as harness
+from helpers.batch_launch_harness import (
+    GRACE_S,
+    WAIT_S,
+    _assert_launchers_end,
+    _assert_no_later_launch,
+    _Client,
+    _Fleet,
+    _is_gone,
+    _launchers_up,
+    _proc_state,
+    _run,
+    _wait_for,
+)
 from klayout_tools import sim_batch_launch_process as launch_process
 from klayout_tools import sim_batch_launch_supervisor as supervisor
 from klayout_tools.sim_batch_observer import launch_phase
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
 
-#: What a test waits, at most, for a process to appear or go away.
-WAIT_S = 30.0
-#: The grace the tests' clients give a launcher between SIGTERM and SIGKILL.
-GRACE_S = 2.0
-
-_LAUNCHER = """#!/usr/bin/env bash
-if [ "$1" = status ]; then cat "$FAKE_DIR/inventory.json"; exit; fi
-job=""
-while [ $# -gt 0 ]; do [ "$1" = --job ] && job="$2"; shift; done
-echo "$job" >> "$FAKE_DIR/launches"
-case "${FAKE_MODE:-hang}" in
-    ok) echo "out $job"; echo "err $job" >&2; exit 0 ;;
-    orphan*)  # a child that closes both capture streams and outlives its leader
-        [ "$FAKE_MODE" = orphan-stubborn ] && trap '' TERM
-        sleep 300 </dev/null >/dev/null 2>&1 &
-        echo $$ $! > "$FAKE_DIR/pids.$job"
-        exit 0 ;;
-    flood) head -c 300000 /dev/zero | tr '\\0' x; exit 0 ;;
-    refuse)
-        echo "error: no capacity in any of the 30 pools after 3 attempt(s) -- this" \\
-            "is the capacity-refusal case, and it is now visible instead of silent" >&2
-        exit 75 ;;
-    stubborn) trap '' TERM ;;
-    *) trap 'echo released; echo "$job" >> "$FAKE_DIR/exit-traps"' EXIT ;;
-esac
-( sleep 300 ) &
-echo $$ $! > "$FAKE_DIR/tmp.$$" && mv "$FAKE_DIR/tmp.$$" "$FAKE_DIR/pids.$job"
-wait
-"""
-
-_CLIENT = """
-import sys, threading
-from klayout_tools import sim_batch, sim_batch_launch_process
-sim_batch_launch_process.TERM_GRACE_S = float(sys.argv[1])
-sim_batch._SPAWN_SEMAPHORE = threading.BoundedSemaphore(2)
-from klayout_tools.cli import main
-sys.exit(main(sys.argv[2:]))
-"""
-
-
-class _Fleet:
-    """The fake fleet under one temporary directory."""
-
-    def __init__(self, root: Path) -> None:
-        self.root = root
-        (root / "bin").mkdir()
-        self.script = self._executable(root / "batch-fleet-provision.sh", _LAUNCHER)
-        self._executable(root / "bin" / "aws", _AWS)
-        (root / "inventory.json").write_text(NO_INSTANCES)
-
-    @staticmethod
-    def _executable(path: Path, text: str) -> str:
-        path.write_text(text)
-        path.chmod(0o755)
-        return str(path)
-
-    def env(self, mode: str) -> dict[str, str]:
-        env = {
-            key: value
-            for key, value in os.environ.items()
-            if not key.startswith("KLT_")
-        }
-        env["PATH"] = f"{self.root / 'bin'}{os.pathsep}{env['PATH']}"
-        env["FAKE_DIR"] = str(self.root)
-        env["FAKE_MODE"] = mode
-        return env
-
-    def argv(self, job_id: str = "job-1") -> list[str]:
-        return [self.script, "launch", "--job", job_id, "--apply"]
-
-    def launches(self) -> list[str]:
-        log = self.root / "launches"
-        return log.read_text().split() if log.exists() else []
-
-    def running(self) -> dict[str, list[int]]:
-        """Job id -> the pids its launcher recorded (itself, its grandchild)."""
-        return {
-            path.name.removeprefix("pids."): [int(p) for p in path.read_text().split()]
-            for path in self.root.glob("pids.*")
-        }
-
-    def exit_traps(self) -> list[str]:
-        log = self.root / "exit-traps"
-        return sorted(log.read_text().split()) if log.exists() else []
-
-    def request(self, name: str = "request", **extra) -> str:
-        (self.root / "body.spice").write_text("Vdd vdd 0 DC 1\nR1 vdd 0 1k\n")
-        request = {
-            "netlist": "body.spice",
-            "analysis": {"kind": "tran", "args": "1n 1u"},
-            "models": {"pdk": "sky130A"},
-            "backend": "batch",
-            "batch": {
-                "bucket": "klt-test-bucket",
-                "region": "us-east-1",
-                "provision_script_path": self.script,
-                "poll_interval_s": 0.1,
-                "runner_version_check": "warn",
-            },
-        }
-        for key, value in extra.items():
-            if key == "batch":
-                request["batch"].update(value)
-            else:
-                request[key] = value
-        path = self.root / f"{name}.json"
-        path.write_text(json.dumps(request))
-        return str(path)
-
-
-@pytest.fixture
-def fleet(tmp_path):
-    fake = _Fleet(tmp_path)
-    yield fake
-    for pids in fake.running().values():  # a failed test must not leak sleepers
-        for pid in pids:
-            if not _is_gone(pid):
-                os.kill(pid, signal.SIGKILL)
-
-
-def _wait_for(condition, what: str) -> None:
-    deadline = time.monotonic() + WAIT_S
-    while not condition():
-        assert time.monotonic() < deadline, f"timed out waiting for {what}"
-        time.sleep(0.05)
-
-
-def _is_gone(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    try:  # a zombie still answers signal 0, but is not running
-        stat = Path(f"/proc/{pid}/stat").read_text()
-    except OSError:
-        return False
-    return stat.rsplit(")", 1)[1].split()[0] == "Z"
-
-
-def _assert_launchers_end(fleet: _Fleet) -> None:
-    recorded = fleet.running()
-    assert recorded, "no launcher recorded its pids"
-    for job_id, pids in recorded.items():
-        for pid in pids:
-            _wait_for(lambda p=pid: _is_gone(p), f"process {pid} of {job_id}")
-
-
-class _Client:
-    """A real ``klt sim`` process in a process group of its own."""
-
-    def __init__(
-        self, fleet: _Fleet, args: list[str], *, mode: str = "hang", grace=GRACE_S
-    ) -> None:
-        self.stdout = fleet.root / "client.out"
-        self.stderr = fleet.root / "client.err"
-        with self.stdout.open("w") as out, self.stderr.open("w") as err:
-            self.process = subprocess.Popen(
-                [sys.executable, "-c", _CLIENT, str(grace), "sim", *args],
-                cwd=fleet.root,
-                env=fleet.env(mode),
-                stdout=out,
-                stderr=err,
-                start_new_session=True,
-            )
-
-    def running_until(self, condition, what: str) -> None:
-        def ready() -> bool:
-            assert self.process.poll() is None, self.stderr.read_text()
-            return condition()
-
-        _wait_for(ready, what)
-
-    def finish(self) -> tuple[int, str, str]:
-        try:
-            code = self.process.wait(timeout=WAIT_S)
-        finally:
-            if self.process.poll() is None:
-                self.process.kill()
-        return code, self.stdout.read_text(), self.stderr.read_text()
-
-
-def _launchers_up(client: _Client, fleet: _Fleet, count: int) -> None:
-    client.running_until(lambda: len(fleet.running()) == count, f"{count} launcher(s)")
-
-
-def _assert_no_later_launch(fleet: _Fleet, before: list[str]) -> None:
-    time.sleep(0.5)
-    assert fleet.launches() == before
+fleet, lifeline = harness.fleet, harness.lifeline  # its fixtures
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
@@ -230,7 +55,7 @@ def test_signalled_single_job_client_ends_its_launcher(fleet, signum):
     [job_id] = fleet.launches()
     assert code == 1, err
     assert "batch_client_interrupted" in out + err
-    assert job_id in err
+    assert job_id in err and "may or may not have launched" in err
     assert "Traceback" not in err
     _assert_launchers_end(fleet)
     # SIGTERM came first, so the launcher's own exit handler ran.
@@ -264,25 +89,12 @@ def test_launcher_ignoring_sigterm_is_killed_after_the_grace(fleet):
     _assert_launchers_end(fleet)
 
 
-def test_interrupt_during_capacity_backoff_launches_nothing_more(fleet):
-    args = [fleet.request(), "--backend", "batch", "--format", "json"]
-    client = _Client(fleet, [*args, "--wait-for-capacity", "600"], mode="refuse")
-    client.running_until(
-        lambda: "waiting for capacity" in client.stderr.read_text(), "a refusal"
-    )
-    client.process.send_signal(signal.SIGTERM)
-    code, out, err = client.finish()
-
-    assert code == 1, err
-    assert "batch_client_interrupted" in out + err
-    assert fleet.launches()[0] in err
-    assert "Traceback" not in err
-    _assert_no_later_launch(fleet, fleet.launches())
-
-
-def test_interrupted_sharded_run_ends_every_launcher(fleet):
+@pytest.mark.parametrize("report_only", [False, True], ids=["paid", "report-only"])
+def test_interrupted_sharded_run_ends_every_launcher(fleet, report_only):
     request = fleet.request(
-        corners={"temperature_c": [-40, 27, 125]}, remote={"hosts": 3}
+        corners={"temperature_c": [-40, 27, 125]},
+        remote={"hosts": 3},
+        batch={"max_launch_attempts": 2} if report_only else {},
     )
     out_dir = str(fleet.root / "out")
     client = _Client(fleet, [request, "-o", out_dir, "--format", "json"])
@@ -302,8 +114,17 @@ def test_interrupted_sharded_run_ends_every_launcher(fleet):
     _assert_no_later_launch(fleet, launched)
     shard_map = json.loads((fleet.root / "out" / "batch-shards.json").read_text())
     states = [shard["state"] for shard in shard_map["shards"]]
-    # The queued shard is still known to be unlaunched, so --resume launches it.
-    assert sorted(states) == ["launching", "launching", "submitted"]
+    if report_only:
+        for job_id in launched:
+            assert any(
+                job_id in line and "no launch is outstanding" in line.lower()
+                for line in err.splitlines()
+            )
+        assert "may or may not have launched" not in err
+        assert states == ["submitted"] * 3
+    else:
+        # Only the queued shard is known to be unlaunched.
+        assert sorted(states) == ["launching", "launching", "submitted"]
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
@@ -338,8 +159,183 @@ def test_interrupted_submit_only_names_the_job(fleet):
     _assert_launchers_end(fleet)
 
 
-def _run(fleet: _Fleet, mode: str, timeout_s: float = 30.0):
-    return launch_process.run(fleet.argv(), timeout_s, fleet.env(mode))
+@pytest.mark.parametrize("launched", [True, False])
+def test_a_frozen_client_outlives_its_wait_is_ended_and_reported(fleet, launched):
+    client = _Client(fleet, [fleet.request(), "--backend", "batch", "--format", "json"])
+    if launched:
+        _launchers_up(client, fleet, 1)
+    client.process.send_signal(signal.SIGSTOP)  # frozen: it never ends a launcher
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        client.finish(timeout_s=0.5)
+
+    report = str(caught.value)
+    assert "timed out after 0.5 seconds" in report
+    assert f"client pid {client.process.pid} running (T)" in report
+    assert "client reaped with code -9" in report
+    assert client.process.returncode == -signal.SIGKILL
+    if not launched:
+        assert "no launcher recorded its pids" in report
+        return
+    [job_id] = fleet.launches()
+    [launcher, sleeper] = fleet.running()[job_id]
+    assert f"{job_id}: pid {launcher} running" in report
+    assert f"pid {sleeper} running" in report
+    assert f"submitting to s3://<bucket>/jobs/{job_id}" in report
+    assert "every recorded launcher is gone" in report
+    assert all(_is_gone(pid) for pid in (launcher, sleeper))
+
+
+def test_an_unreadable_client_stream_leaves_the_timeout_as_it_was(fleet):
+    client = _Client(fleet, [fleet.request(), "--backend", "batch", "--format", "json"])
+    _launchers_up(client, fleet, 1)
+    client.process.send_signal(signal.SIGSTOP)
+    client.stderr = fleet.root  # a directory: the capture cannot be read
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        client.finish(timeout_s=0.5)
+
+    assert (
+        type(caught.value) is subprocess.TimeoutExpired
+        and caught.value.__cause__ is None
+    )
+    assert "timed out after 0.5 seconds" in str(caught.value)
+    assert "launchers at the deadline" not in str(caught.value)
+    assert client.process.returncode == -signal.SIGKILL
+    _assert_launchers_end(fleet)
+
+
+_NO_PID = 999_999_999  # above any pid_max, so it names no process
+
+
+def _stalled_report(fleet, monkeypatch, readings: list[str]) -> str:
+    """The report on a stalled client with one recorded launcher pid, which
+    reads ``readings`` in turn and ``gone`` from then on."""
+    script, real = iter(readings), harness._proc_state
+    monkeypatch.setattr(
+        harness,
+        "_proc_state",
+        lambda pid: next(script, "gone") if pid == _NO_PID else real(pid),
+    )
+    (fleet.root / "pids.job-1").write_text(str(_NO_PID))
+    client = _Client.__new__(_Client)  # a stand-in: no ``klt sim`` behind it
+    client.fleet = fleet
+    client.stdout = client.stderr = fleet.root / "client.out"
+    client.stdout.touch()
+    client.process = subprocess.Popen(["sleep", "300"], start_new_session=True)
+    with pytest.raises(subprocess.TimeoutExpired) as caught:
+        client.finish(timeout_s=0.0)
+    return str(caught.value)
+
+
+# Wherever among the readings the launcher's exit lands, it is waited for,
+# though the client's own wait was zero, and never listed as left over.
+@pytest.mark.parametrize("alive_readings", range(1, 7))
+def test_an_exiting_launcher_is_waited_for_not_listed_as_left(
+    fleet, monkeypatch, alive_readings
+):
+    readings = ["running (R)"] * alive_readings
+    report = _stalled_report(fleet, monkeypatch, readings)
+
+    assert report.endswith(
+        "client reaped with code -9;\nevery recorded launcher is gone"
+    )
+
+
+def test_a_launcher_outlasting_the_wait_is_named_with_its_state(fleet, monkeypatch):
+    monkeypatch.setattr(harness, "WAIT_S", 0.0)
+    # One reading at the deadline and one after SIGKILL: a second one there to
+    # describe the pid would answer ``gone``.
+    report = _stalled_report(fleet, monkeypatch, ["running (D)"] * 2)
+
+    assert report.endswith(f"client reaped with code -9;\npid {_NO_PID} running (D)")
+
+
+def test_launcher_progress_names_each_pid_or_why_it_cannot(fleet):
+    live = subprocess.Popen(["sleep", "300"])
+    dead = subprocess.Popen(["true"])
+    _wait_for(lambda: _proc_state(dead.pid) == "zombie", "the exited process")
+    (fleet.root / "pids.job-1").write_text(f"{live.pid} {dead.pid}")
+    [line] = fleet.progress()
+    assert line.startswith(f"job-1: pid {live.pid} running (")
+    assert line.endswith(f", pid {dead.pid} zombie")
+    live.kill()
+    live.wait()
+    dead.wait()
+    assert fleet.progress() == [f"job-1: pid {live.pid} gone, pid {dead.pid} gone"]
+    (fleet.root / "pids.job-1").write_text("half wr")
+    assert fleet.progress() == [
+        "launcher state unavailable: invalid literal for int() with base 10: 'half'"
+    ]
+
+
+# The launcher was not read as gone, and has exited by the time it is killed.
+def test_fleet_teardown_kills_past_a_pid_gone_at_the_kill(tmp_path, monkeypatch):
+    teardown = inspect.unwrap(harness.fleet)(tmp_path)
+    fake = next(teardown)
+    sleeper = subprocess.Popen(["sleep", "300"])
+    (fake.root / "pids.job-1").write_text(f"{_NO_PID} {sleeper.pid}")
+    monkeypatch.setattr(harness, "_proc_state", lambda pid: "unknown")
+    try:
+        assert next(teardown, None) is None
+        assert sleeper.wait(timeout=WAIT_S) == -signal.SIGKILL
+    finally:
+        sleeper.kill()
+        sleeper.wait()
+
+
+def test_fleet_teardown_lets_a_permission_error_through(tmp_path, monkeypatch):
+    def refuse(pid, signum):
+        raise PermissionError(errno.EPERM, "not ours")
+
+    teardown = inspect.unwrap(harness.fleet)(tmp_path)
+    (next(teardown).root / "pids.job-1").write_text(str(_NO_PID))
+    monkeypatch.setattr(harness, "os", SimpleNamespace(kill=refuse))
+    with pytest.raises(PermissionError):
+        next(teardown)
+
+
+def _stub_probes(monkeypatch, signal_0: list, stat) -> None:
+    """Make signal 0 raise ``signal_0`` in turn (``None``: it answers) and the
+    ``/proc`` read return ``stat``, or raise it."""
+    answers = iter(signal_0)
+
+    def kill(pid, signum):
+        error = next(answers)
+        if error is not None:
+            raise error
+
+    def read_text():
+        if isinstance(stat, str):
+            return stat
+        raise stat
+
+    monkeypatch.setattr(harness, "os", SimpleNamespace(kill=kill))
+    monkeypatch.setattr(
+        harness, "Path", lambda path: SimpleNamespace(read_text=read_text)
+    )
+
+
+# ``/proc/<pid>/stat`` fails with ENOENT once reaped, ESRCH if opened just before.
+@pytest.mark.parametrize("read_error", [FileNotFoundError, ProcessLookupError])
+@pytest.mark.parametrize(
+    "second_answer, state",
+    [(ProcessLookupError, "gone"), (None, "unknown"), (PermissionError, "unknown")],
+)
+def test_a_failed_stat_read_asks_the_process_again(
+    monkeypatch, read_error, second_answer, state
+):
+    _stub_probes(monkeypatch, [None, second_answer], read_error)
+
+    assert _proc_state(_NO_PID) == state
+
+
+@pytest.mark.parametrize(
+    "kernel_state, state",
+    [("X", "gone"), ("Z", "zombie"), ("S", "running (S)")],
+)
+def test_proc_state_reads_the_kernel_state(monkeypatch, kernel_state, state):
+    _stub_probes(monkeypatch, [None], f"1 (a) b) {kernel_state} 0")
+
+    assert _proc_state(_NO_PID) == state
 
 
 @pytest.mark.parametrize(
@@ -387,23 +383,6 @@ def test_a_launcher_never_started_leaves_its_phase_unlaunched():
 # --------------------------------------------------------------------------- #
 # The supervisor itself, run in this process
 # --------------------------------------------------------------------------- #
-
-
-@pytest.fixture
-def lifeline(fleet, monkeypatch):
-    """A lifeline pipe for an in-process supervisor, and the fake fleet's
-    environment for the launcher it starts. ``close`` cuts the lifeline."""
-    for key, value in fleet.env("hang").items():
-        monkeypatch.setenv(key, value)
-    handled = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-    previous = {signum: signal.getsignal(signum) for signum in handled}
-    read_fd, write_fd = os.pipe()
-    write = os.fdopen(write_fd, "wb", buffering=0)
-    yield read_fd, write.close
-    write.close()
-    os.close(read_fd)
-    for signum, handler in previous.items():
-        signal.signal(signum, handler)
 
 
 def _when_up(fleet: _Fleet, action) -> threading.Thread:

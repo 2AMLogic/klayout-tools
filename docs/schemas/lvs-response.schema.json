@@ -11,7 +11,8 @@
     "device_parameter_coverage",
     "mismatch_count", "error_count", "category_counts", "category_error_counts",
     "counts", "device_classes", "environment", "provenance", "mismatches",
-    "mismatches_omitted", "net_correspondence"
+    "mismatches_omitted", "net_correspondence", "net_correspondence_omitted",
+    "net_correspondence_count"
   ],
   "properties": {
     "schema_version": {"type": "integer", "const": 3},
@@ -76,7 +77,7 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records source_cards, device_bulk, ideal_passives, or net_ties. `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given. An ideal_passives entry may drop a card (issue #11087). --check --rerun re-applies that drop and recomputes its reference.ideal_passive_dropped warning. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316) and stages gate-level-verilog as converted SPICE for the runset (issue #11284). For SG13G2, it applies ideal_passives (bindings and drops) before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records deck, source_cards, device_bulk, ideal_passives, or net_ties. `deck` is the request's reference.deck, which selects how the reference reader classes devices; --check --rerun restores it (not recorded by the klayout-runset engine, whose runset reads the reference itself). `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given. An ideal_passives entry may drop a card (issue #11087). --check --rerun re-applies that drop and recomputes its reference.ideal_passive_dropped warning. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316) and stages gate-level-verilog as converted SPICE for the runset (issue #11284). For SG13G2, it applies ideal_passives (bindings and drops) before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
@@ -125,6 +126,7 @@
           "required": ["form"],
           "not": {"required": ["gate_level_verilog"]},
           "anyOf": [
+            {"required": ["deck"]},
             {"required": ["source_cards"]},
             {"required": ["device_bulk"]},
             {"required": ["ideal_passives"]},
@@ -132,6 +134,7 @@
           ],
           "properties": {
             "form": {"const": "plain-element"},
+            "deck": {"type": "string"},
             "source_cards": {"$ref": "#/$defs/source_card_policy"},
             "device_bulk": {"$ref": "#/$defs/device_bulk"},
             "ideal_passives": {"$ref": "#/$defs/ideal_passives"},
@@ -143,7 +146,7 @@
     },
     "hints": {
       "type": "object",
-      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets (issue #9731) and/or hints.layout_short_nets.nets (issue #11557): the request's own net groups, echoed verbatim. The echo --check --rerun replays -- it re-applies the short_nets groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back, and re-asserts the layout_short_nets groups as tap-device ties of the extracted layout, recomputing their hints.layout_short_nets_applied warnings. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
+      "description": "Issue #9731. klayout-runset engine only, and only when the request declared hints.short_nets.nets (issue #9731) and/or hints.layout_short_nets (nets, issue #11557; taps, issue #12166): the request's own net groups and tap selectors, echoed verbatim. The echo --check --rerun replays -- it re-applies the short_nets groups to the reference text and recomputes reference_conversion.net_ties, which it never reads back, and re-asserts the layout_short_nets groups and selectors as tap-device ties of the extracted layout, recomputing their hints.layout_short_nets_applied warnings. Omitted on every other request and on the klayout and netgen engines, so those reports are byte-identical to before.",
       "anyOf": [
         {"required": ["short_nets"]},
         {"required": ["layout_short_nets"]}
@@ -163,12 +166,28 @@
         },
         "layout_short_nets": {
           "type": "object",
-          "required": ["nets"],
+          "anyOf": [
+            {"required": ["nets"]},
+            {"required": ["taps"]}
+          ],
           "properties": {
             "nets": {
               "type": "array",
               "minItems": 1,
               "items": {"type": "array", "minItems": 2, "items": {"type": "string", "minLength": 1}}
+            },
+            "taps": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["rail", "device_class"],
+                "properties": {
+                  "rail": {"type": "string", "minLength": 1},
+                  "device_class": {"type": "string", "minLength": 1}
+                },
+                "additionalProperties": false
+              }
             }
           },
           "additionalProperties": false
@@ -206,10 +225,10 @@
     "body_verification": {"$ref": "#/$defs/body_verification"},
     "top_level_pin_anchoring": {
       "type": "object",
-      "description": "Issue #8197. The effective top-level pin anchoring state of this compare, beside (never folded into) status. options.anchor_top_level_pins stays the request echo (null when omitted); read this block for whether anchoring ran.",
+      "description": "Issue #8197. The effective top-level pin anchoring state of this compare, beside (never folded into) status. options.anchor_top_level_pins stays the request echo (null when omitted); read this block for whether anchoring ran. Since issue #11984 the klayout-runset engine carries the block on every report too: enabled is options.anchor_top_level_pins as given (false when omitted) and anchored_pin_count the top-level pins its comparison wrapper bound with same_nets! before the foundry compare.",
       "required": ["enabled", "anchored_pin_count"],
       "properties": {
-        "enabled": {"type": "boolean", "description": "True when top-level pin names were asserted as compare anchors: options.anchor_top_level_pins's resolved value (its form-dependent default when omitted -- on for reference.form gate-level-verilog, off otherwise). Always false on the netgen engine."},
+        "enabled": {"type": "boolean", "description": "True when top-level pin names were asserted as compare anchors: options.anchor_top_level_pins's resolved value (its form-dependent default when omitted -- on for reference.form gate-level-verilog, off otherwise). On the klayout-runset engine the option as given, no default. Always false on the netgen engine."},
         "anchored_pin_count": {"type": "integer", "minimum": 0, "description": "Pin names asserted on the comparer for the reported pass -- the same number as the topology.top_level_pins_anchored entry's details.pin_count when that entry is present; 0 when enabled but no pin name is declared on both sides."}
       },
       "additionalProperties": true
@@ -232,7 +251,7 @@
     },
     "device_parameter_coverage": {
       "type": ["array", "null"],
-      "description": "Per resistor/capacitor class parameter coverage; null for the netgen engine.",
+      "description": "Parameter comparison scope per participating resistor, capacitor, diode or MOS class. Null for the netgen engine.",
       "items": {"$ref": "#/$defs/device_parameter_coverage_entry"}
     },
     "reference_parameter_coverage": {
@@ -284,7 +303,7 @@
     },
     "warnings": {
       "type": "array", "items": {"type": "string"},
-      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
+      "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #11715: a non-null `layout.label_layers` override for a `metal<i>` role whose conductor (the deck's `metals[i]`) draws no shape anywhere under the selected top cell adds one entry naming the role, the override layer/datatype and the absent conductor -- the override reads no net name; quiet when the conductor is drawn (including only in sub-cells), when the role is overridden with null, or when no override is given. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
     },
     "pin_set_difference": {
       "type": "object",
@@ -313,8 +332,17 @@
     },
     "net_correspondence": {
       "type": "array",
-      "description": "Layout-to-reference net pairing; always [] for the netgen engine.",
+      "description": "Layout-to-reference net pairing; always [] for the netgen engine, and [] when net_correspondence_omitted is true (the rows were dropped, not absent).",
       "items": {"$ref": "#/$defs/net_correspondence_entry"}
+    },
+    "net_correspondence_omitted": {
+      "type": "boolean",
+      "description": "Issue #11147. Always present; true when this run was produced with --omit-net-correspondence / request.omit_net_correspondence, in which case net_correspondence is [] while net_correspondence_count says how many rows were dropped. status, counts and power_connectivity keep their full-run values either way. false otherwise: the list is complete."
+    },
+    "net_correspondence_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Issue #11147. Always present: the number of net_correspondence rows the compare produced -- len(net_correspondence) when net_correspondence_omitted is false, the number of dropped rows when it is true (0 for the netgen engine, which records none)."
     },
     "device_correspondence": {
       "type": ["array", "null"],
@@ -501,7 +529,7 @@
     },
     "runset_provenance": {
       "type": "object",
-      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (the deck included, unmodified, behind klt's comparison wrapper: issue #8560's abstract-cell name-binding overlay, issue #11557's layout-tie overlay, or both). A name-binding run adds abstract_cell_name_binding. content_hash is always the foundry deck's own.",
+      "description": "klayout-runset engine only: provenance.runset. comparison_mode names what produced the verdict -- 'foundry_runset' (the deck as installed, the default) or 'foundry_runset_plus_overlay' (the deck included, unmodified, behind klt's comparison wrapper: issue #8560's abstract-cell name-binding overlay, issue #11557's layout-tie overlay, issue #11984's top-level pin anchors, or any of them together). A name-binding run adds abstract_cell_name_binding; the anchored pins are the report's top_level_pin_anchoring block and topology.top_level_pins_anchored entries. content_hash is always the foundry deck's own.",
       "properties": {
         "comparison_mode": {"enum": ["foundry_runset", "foundry_runset_plus_overlay"]},
         "abstract_cell_name_binding": {
@@ -998,7 +1026,7 @@
       "required": ["class", "device_kind", "layout_devices", "reference_devices", "compared", "not_compared"],
       "properties": {
         "class": {"type": "string"},
-        "device_kind": {"enum": ["resistor", "capacitor", "mos"]},
+        "device_kind": {"enum": ["resistor", "capacitor", "diode", "mos"]},
         "layout_devices": {"type": "integer", "minimum": 0},
         "reference_devices": {"type": "integer", "minimum": 0},
         "compared": {"type": "array", "items": {"type": "string"}},
@@ -1009,8 +1037,16 @@
             "required": ["parameter", "reason"],
             "properties": {
               "parameter": {"type": "string"},
-              "reason": {"enum": ["secondary", "placeholder_value", "compare_parameters", "deck"]}
+              "reason": {"enum": ["secondary", "placeholder_value", "compare_parameters", "deck", "varies_by_layout_class"]},
+              "by_layout_class": {
+                "type": "object",
+                "minProperties": 2,
+                "description": "For varies_by_layout_class (the parameter is not guaranteed compared for any device of the group), each layout diode class grouped by device_class_pairs maps to its configured scope. The value not_declared means the class has no definition for this parameter.",
+                "additionalProperties": {"enum": ["compared", "secondary", "placeholder_value", "compare_parameters", "deck", "not_declared"]}
+              }
             },
+            "if": {"properties": {"reason": {"const": "varies_by_layout_class"}}},
+            "then": {"required": ["by_layout_class"]},
             "additionalProperties": true
           }
         },
@@ -1063,7 +1099,7 @@
         },
         "property": {
           "type": ["object", "null"],
-          "description": "device.property / device.parameter_tolerated. Values are numbers from the klayout engine and strings from the netgen engine.",
+          "description": "device.property / device.parameter_tolerated / device.parameter_tile_matched. Values are numbers from the klayout engine and strings from the netgen engine.",
           "required": ["name", "layout", "reference"],
           "properties": {
             "name": {"type": "string"},
@@ -1074,7 +1110,7 @@
         },
         "details": {
           "type": ["object", "null"],
-          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.net_anchors_derived {method, pairs, pair_count, pairs_truncated, skipped_occupied_count, ambiguous_class_count, unmatched_class_count, rounds}, topology.anonymous_net_names_ignored {layout_net_count, reference_net_count, shared_name_count}, compare.retry_inconclusive {reason}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
+          "description": "Category-specific data (e.g. device.class_arity terminals, device.bulk_reconciled, netgen {raw}, net.supply_fragmented {supply, fragment_count}, pin.short {ports, labels}, topology.top_level_pins_anchored {pins, pin_count, pins_truncated, skipped_repeated_label_pins?, repeated_label_pin_families?}, topology.net_anchors_derived {method, pairs, pair_count, pairs_truncated, skipped_occupied_count, ambiguous_class_count, unmatched_class_count, rounds}, topology.anonymous_net_names_ignored {layout_net_count, reference_net_count, shared_name_count}, compare.retry_inconclusive {reason}, topology.dangling_output_ambiguous {cell_type, instance_count, layout_instances, reference_instances} or {net_event_count}). Shape varies by category and is additive.",
           "additionalProperties": true
         },
         "circuit": {"$ref": "#/$defs/name_pair"},

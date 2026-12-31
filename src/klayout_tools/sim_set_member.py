@@ -1,9 +1,8 @@
 """One member of ``klt sim --batch-set``: how its report reads into its entry,
 what each of its ``run`` calls is issued with, what its entry records when an
-attempt raised, the member's two bounded retries, and the text rendering of
-an entry and of the aggregate. Split out of :mod:`klayout_tools.sim_set` to
-keep that module under the file-size ceiling, as
-:mod:`klayout_tools.sim_set_runtime` is.
+attempt raised and the member's two bounded retries. Split out of
+:mod:`klayout_tools.sim_set` to keep that module under the file-size ceiling,
+as :mod:`klayout_tools.sim_set_runtime` is.
 
 ``--retry-interrupted`` (issue #9310) answers a member whose Spot instance
 the fleet reclaimed mid-run: its poll gives up after ``batch.interrupted_grace_s``
@@ -19,7 +18,9 @@ refused for capacity: one whose ``run`` raised ``batch_no_capacity`` /
 ``--wait-for-capacity`` budget -- the same refusal, seen by the set's scan
 before the launch gave up. Either way the member's own worker cancels the
 job left queued (the fleet must confirm a queued-only withdrawal), then submits
-the unfinished units again, up to N more times with doubling backoff.
+the unfinished units again, up to N more times with doubling backoff. A member
+that stops waiting for good names on stderr the job it leaves on the fleet
+(:mod:`klayout_tools.sim_batch_staged`, issue #11334).
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from .sim_batch_contract import (
 from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
 from .sim_batch_refusal import shell_arg, sim_launch_error
+from .sim_batch_staged import _escaped, _ids, announce_staged_jobs
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
@@ -94,9 +96,10 @@ def collected_fields(
     """The fields of an entry whose member's ``run`` returned ``report``:
     its status and exit code, the job ids it names and any outstanding jobs,
     the path of the report
-    written for it (relative to ``portable_base`` under ``--portable-paths``),
-    and -- only when true -- ``interrupted``, for a member the client
-    stopped."""
+    written for it (relative to ``portable_base`` under ``--portable-paths``)
+    and, only when they apply, ``refused_codes``, the capacity refusals its
+    units still report (issue #12109: the entry has no ``error`` to carry
+    them), and ``interrupted``, for a member the client stopped."""
     ids = list(dict.fromkeys([*job_ids(report, shards), *outstanding]))
     fields: dict[str, Any] = {
         "status": report["status"],
@@ -108,6 +111,8 @@ def collected_fields(
         else report_path,
         "shards": shards,
     }
+    if refused := sorted(CAPACITY_CODES & _diagnostic_codes(report)):
+        fields["refused_codes"] = refused
     if client_interrupted(report):
         fields["interrupted"] = True
     return fields
@@ -202,22 +207,6 @@ def _diagnostic_codes(report: dict[str, Any]) -> set[str | None]:
     }
 
 
-def _escaped(value: object) -> str:
-    """``value`` with each control character as a visible escape, for a text
-    row or notice that names a string from outside ``klt`` (issue #10741): a
-    member file name, a job id or state the fleet reported, an error message.
-    Imported on use: the ``cli`` package imports this module."""
-    from .cli._stdout_encoding import escaped
-
-    return escaped(value)
-
-
-def _ids(job_ids: list[str]) -> str:
-    """Job ids as a notice lists them, each fitted as :func:`_escaped` does
-    (issue #10770): they are the fleet's strings, not ``klt``'s own."""
-    return _escaped(", ".join(job_ids))
-
-
 def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
     """One stderr line per resume (stdout carries the JSON report)."""
     print_diagnostic(
@@ -295,7 +284,12 @@ def run_with_capacity_retries(
     cancel: Callable[[str, str], Any],
     sleep: Callable[[float], None],
 ) -> dict[str, Any]:
-    """Retry a launch refusal or a report that confirms the scheduler's stall."""
+    """Retry a launch refusal or a report that confirms the scheduler's stall.
+
+    A member that ends here on a capacity code, raised or reported, names on
+    stderr the job it leaves on the fleet (issue #11334): the final one it
+    staged and did not withdraw, as far as this client observed still queued.
+    The line prints when the member ends, whatever its siblings are doing."""
     capacity_retry = False
     previous_report = None
     while True:
@@ -308,14 +302,13 @@ def run_with_capacity_retries(
                 path, tracker, limit, "launch_refusal", cancel, budget_s
             )
             if number is None:
+                _announce_staged_jobs(path, tracker, exc.code, raised=True)
                 raise
             code = exc.code
         else:
-            if (
-                not limit
-                or client_interrupted(report)
-                or (report_code := _reported_stall_code(report)) is None
-            ):
+            report_code = _reported_stall_code(report)
+            if not limit or client_interrupted(report) or report_code is None:
+                _announce_staged_jobs(path, tracker, report_code)
                 return report
             code = report_code
             signal: RetrySignal = (
@@ -327,6 +320,7 @@ def run_with_capacity_retries(
             if number is None or not pending:
                 if signal == "poll_timeout":
                     _raise_exhausted_stall(path, tracker, limit, budget_s)
+                _announce_staged_jobs(path, tracker, code)
                 return report
             previous_report = _partial_report(report)
 
@@ -334,6 +328,15 @@ def run_with_capacity_retries(
         _announce_capacity_retry(path, pending, code, budget_s, number, limit, backoff)
         sleep(backoff)
         capacity_retry = True
+
+
+def _announce_staged_jobs(
+    path: str, tracker: _ShardTracker, code: str | None, *, raised: bool = False
+) -> None:
+    if code in CAPACITY_CODES:
+        tracker.refresh_allocations()
+        _, jobs = tracker.unfinished_snapshot()
+        announce_staged_jobs(path, jobs, refusal=code if raised else None)
 
 
 def _raise_exhausted_stall(
@@ -459,40 +462,3 @@ def _announce_capacity_retry(
         f"klt sim: {_escaped(path)}: {reason}; {cancel}re-submitting the member "
         f"(retry {used} of {limit}) in {backoff_s:g}s"
     )
-
-
-def shard_text_lines(entry: dict[str, Any]) -> list[str]:
-    """Text-mode per-shard summary lines for one request entry."""
-    return [
-        f"    shard {_escaped(sh['job_id'])}: {_escaped(sh['last_state'])}  "
-        f"interrupted_observations={sh['interrupted_observations']}"
-        + (f" ({_escaped(sh['error']['message'])})" if "error" in sh else "")
-        for sh in entry.get("shards") or ()
-    ]
-
-
-def print_set_text(report: dict) -> None:
-    if report.get("dry_run"):
-        print("dry run: every member passed preflight; nothing was submitted")
-    print(
-        f"status: {report['status']}  requests: {report['request_count']}  "
-        f"submitted: {report['submitted']}  refused: {report['refused']}  "
-        f"max_in_flight: {report['max_in_flight']}"
-    )
-    for entry in report["requests"]:
-        line = f"  {_escaped(entry['request'])}  [{entry['status']}]"
-        if entry["job_ids"]:
-            line += f"  job={_escaped(','.join(entry['job_ids']))}"
-        error = entry["error"]
-        if error:
-            code, message = error["code"] or "error", error["message"]
-            line += f"  {_escaped(code)}: {_escaped(message)}"
-        if entry.get("interrupted_retries"):
-            line += f"  interrupted_retries={entry['interrupted_retries']}"
-        if entry.get("capacity_retries"):
-            line += f"  capacity_retries={entry['capacity_retries']}"
-        print("\n".join([line, *shard_text_lines(entry)]))
-        if plan := entry.get("plan"):
-            print(f"    {plan['unit_count']} unit(s) in {plan['shard_count']} shard(s)")
-            for warning in plan["warnings"]:
-                print(f"    warning: {_escaped(warning)}")

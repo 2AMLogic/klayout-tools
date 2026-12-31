@@ -18,7 +18,7 @@ whose population is a *derived* layer is not aliased: ``DF.4d_LV`` checks
 NCOMP (COMP inside Nplus), which ``nwell.enclosing.comp.1`` approximates with
 all of COMP, so it stays listed, as ``ct.1`` does for sky130. So does every
 rule the deck approximates with a looser threshold or without the native
-context (``V1.2b``'s 4x4 via array, ``V1.3c``'s end-of-line, ``CO.6a``).
+context (``V1.2b``'s 4x4 via array, ``V1.3c``'s end-of-line).
 """
 
 from __future__ import annotations
@@ -43,4 +43,9 @@ NATIVE_ALIASES: dict[str, str] = {
     # ``poly2.rb``: interconnect width outside PLFUSE, 0.18 um, on the 3.3V
     # poly2 population. ``poly2.width.1`` checks 0.18 um on all Poly2.
     "PL.1_LV": "poly2.width.1",
+    # ``poly2.rb``: field Poly2 to related COMP, the same statement and value
+    # as ``PL.5a`` (unrelated COMP), which ``poly2.separation.comp{,.mv}.1``
+    # cite.
+    "PL.5b_LV": "poly2.separation.comp.1",
+    "PL.5b_MV": "poly2.separation.comp.mv.1",
 }

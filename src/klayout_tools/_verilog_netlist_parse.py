@@ -43,7 +43,7 @@ _DIRECTION_KEYWORDS = ("input", "output", "inout")
 
 _DIRECTION_STMT_RE = re.compile(
     r"^(?P<direction>" + "|".join(_DIRECTION_KEYWORDS) + r")\b\s*"
-    r"(?:reg\b\s*)?"
+    r"(?:reg\b\s*)?(?:signed\b\s*)?"
     r"(?:\[\s*(?P<msb>-?\d+)\s*:\s*(?P<lsb>-?\d+)\s*\]\s*)?"
     r"(?P<names>.*)$",
     re.S,
@@ -76,7 +76,9 @@ class _Instance:
 
 
 @dataclass
-class _Module:
+class GateLevelModule:
+    """Gate-level module wiring before resolving continuous assignments."""
+
     name: str
     #: Fully bit-expanded boundary pin names, in declared order (e.g. a
     #: `[15:0] a_in` port becomes `a_in[15]`, `a_in[14]`, ..., `a_in[0]`).
@@ -86,6 +88,12 @@ class _Module:
     #: `{<alias>: <target net>}` from a simple `assign <alias> = <target>;`
     #: statement -- resolved (transitively) before nets are written.
     aliases: dict[str, str]
+    #: `{<declared net>: <its bits, MSB-first>}` (a scalar's own name).
+    net_widths: dict[str, list[str]] = field(default_factory=dict)
+
+    def resolve(self, net: str) -> str:
+        """``net`` followed through :attr:`aliases`, escaping kept."""
+        return _resolve_alias(net, self.aliases)
 
 
 def _parse_header(statement: str) -> tuple[str, list[str]]:
@@ -272,7 +280,7 @@ def _binding_drivers(
 
 def _parse_module_chunk(
     chunk: str, *, cell_inputs: dict[str, set[str]] | None = None
-) -> _Module:
+) -> GateLevelModule:
     statements = _split_top_level(chunk, seps=";")
     if not statements:
         raise VerilogNetlistError("empty module body (no 'module' declaration found)")
@@ -327,7 +335,13 @@ def _parse_module_chunk(
         else None
     )
     aliases = _module_aliases(assign_statements, net_widths, drivers)
-    return _Module(name, ports, port_directions, instances, aliases)
+    return GateLevelModule(name, ports, port_directions, instances, aliases, net_widths)
+
+
+def raw_module_wiring(chunk: str) -> GateLevelModule:
+    """One comment-stripped ``module`` chunk (no ``endmodule``) with its net
+    names as written: no SPICE-style flattening, so no name clash to raise."""
+    return _parse_module_chunk(chunk)
 
 
 def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
@@ -335,11 +349,25 @@ def parse_gate_level_verilog(text: str) -> list[ParsedVerilogModule]:
     return _parse_with_names(text)[0]
 
 
-def gate_level_port_directions(text: str) -> list[str]:
-    """The direction (``""`` if undeclared) of each port bit of the one module
-    in ``text``, in :func:`parse_gate_level_verilog`'s ``ports`` order."""
-    module = _parse_module_chunk(split_verilog_modules(text)[0])
-    return [module.port_directions.get(port, "") for port in module.ports]
+def _module_chunks(text: str) -> list[str]:
+    chunks = split_verilog_modules(text)
+    trailing = chunks.pop()
+    if trailing.strip():
+        raise VerilogNetlistError(
+            f"unexpected content after the last 'endmodule': {trailing.strip()[:80]!r}"
+        )
+    if not chunks:
+        raise VerilogNetlistError("no 'module' ... 'endmodule' block found")
+    return chunks
+
+
+def flat_gate_level_wiring(text: str) -> tuple[GateLevelModule, ParsedVerilogModule]:
+    """A single module's directed assignments and its alias-resolved wiring."""
+    chunks = _module_chunks(text)
+    if len(chunks) != 1:
+        raise VerilogNetlistError(f"expected one flat module, found {len(chunks)}")
+    module = _parse_module_chunk(chunks[0])
+    return module, _resolved_module(module, for_spice=False)
 
 
 def gate_level_assignments(
@@ -373,55 +401,26 @@ def gate_level_assignments(
 def _parse_with_names(
     text: str, *, for_spice: bool = False
 ) -> tuple[list[ParsedVerilogModule], dict[str, str]]:
-    """Parse gate-level Verilog ``text`` into a list of module descriptions,
-    one per ``module``/``endmodule`` block, in file order.
+    """Return modules in source order and their emitted-name mapping.
 
-    Each entry is a :class:`ParsedVerilogModule` -- ``{"name": str, "ports":
-    list[str], "instances": list[ParsedVerilogInstance], "port_aliases":
-    dict[str, str]}``, each instance ``{"cell": str, "name": str,
-    "connections": dict[str, str | list[str]], "connectionless": bool}`` --
-    plain JSON-serialisable primitives (the ``TypedDict``s only name the
-    shapes; at runtime they are the plain ``dict`` they always were),
-    mirroring every other
-    pure-library function in this repo. ``ports`` is already bit-expanded (a
-    ``[15:0]`` bus port becomes 16 individual entries); ``connections``
-    values are already alias-resolved (a preceding ``assign`` is transparent
-    to every consumer of this data). A ``connections`` value is one net name
-    for a scalar connection, or -- for a multi-bit connection onto a vector
-    port (a concatenation, a range slice, a sized constant wider than one
-    bit, or a whole declared bus; issue #2657) -- the MSB-first list of
-    per-bit net names, bound to the port's real per-bit pins only later, by
-    :func:`convert_gate_level_verilog`. A plain ``assign`` between two
-    declared buses aliases bit for bit, so ``port_aliases`` keys are then
-    the bit-expanded port names. ``connectionless`` (issue #8291) is ``True``
-    for an instance with an empty connection list (``u();``), which leaves
-    ``connections`` empty exactly as ``u(.A())`` does.
-    ``port_aliases`` (issue #2021, see :func:`_port_aliases`) is
-    ``{<port>: <canonical net>}`` for every declared port whose only
-    Verilog-level connection is an ``assign`` -- empty for every module that
-    has none, which is most of them.
+    Ports are bit-expanded. Connections name the resolved net for a scalar
+    or list the resolved nets MSB-first for a vector. The converter binds
+    those bits to the cell's pins. The port_aliases mapping retains per-bit
+    assignments at the boundary. The connectionless flag distinguishes
+    an empty instance from one with explicitly disconnected pins.
 
-    Raises :class:`VerilogNetlistError` for anything this narrow grammar
-    does not model -- see the module docstring's "Deliberately narrow"
-    section for the exact supported subset.
+    Unsupported Verilog raises VerilogNetlistError.
     """
-    chunks = split_verilog_modules(text)
-    trailing = chunks.pop()
-    if trailing.strip():
-        raise VerilogNetlistError(
-            f"unexpected content after the last 'endmodule': {trailing.strip()[:80]!r}"
-        )
-    if not chunks:
-        raise VerilogNetlistError("no 'module' ... 'endmodule' block found")
-
     modules = [
         _resolved_module(_parse_module_chunk(chunk), for_spice=for_spice)
-        for chunk in chunks
+        for chunk in _module_chunks(text)
     ]
     return modules, apply_module_names(modules)
 
 
-def _resolved_module(module: _Module, *, for_spice: bool) -> ParsedVerilogModule:
+def _resolved_module(
+    module: GateLevelModule, *, for_spice: bool
+) -> ParsedVerilogModule:
     """Resolve aliases before flattening literal names and selects for SPICE."""
     nodes: dict[str, str] = {}
 

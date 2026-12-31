@@ -264,10 +264,11 @@ def power_delivery_part_refusal(
     """Item 11's late refusal over its resolved parts: a malformed coverage
     block on any part first (issue #5643), else its ``lvs`` part's drifted
     reference (issue #9684) -- the same verdict item 4 gives that report --
-    else a drifted layout on its ``lvs`` or ``erc`` part (issues #10181,
-    #10212), the verdict items 2-4 give a report whose layout no longer
-    re-hashes. Both layout-stream kinds are accepted here by construction,
-    so neither needs a kind gate. Like the reference refusal it comes last,
+    else a drifted layout on its ``lvs``, ``erc`` or ``drc`` part (issues
+    #10181, #10212, #11758), the verdict items 2-4 give a report whose layout no
+    longer re-hashes. These layout-stream kinds are accepted here by
+    construction, so none needs a kind gate. Like the reference refusal it comes
+    last,
     so an electrical failure keeps its own reason."""
     malformed = malformed_coverage_part_refusal(by_kind, citation_of)
     if malformed is not None:
@@ -276,7 +277,7 @@ def power_delivery_part_refusal(
     reference = None if lvs is None else _refusal(lvs)
     if reference is not None:
         return reference
-    for part in (lvs, by_kind.get("erc")):
+    for part in (lvs, by_kind.get("erc"), by_kind.get("drc")):
         if part is not None and layout_stream_refusal(part):
             return _REASON_STALE_EVIDENCE, {}
     return None

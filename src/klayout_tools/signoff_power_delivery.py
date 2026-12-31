@@ -13,7 +13,8 @@ rendering the item's final report entry (:func:`_build_power_delivery_item`,
 via :func:`_grade_power_delivery`). The supply-pairing test itself lives in
 :mod:`.signoff_power_delivery_supply_pairing` (issue #9563), the LEF-port
 location test in :mod:`.signoff_power_delivery_port_location` (issue
-#10897), as the substrate and tie-coverage readers live in theirs.
+#10897), as the substrate, tie-coverage, routed-DEF and spec-hash readers live
+in theirs (issues #5346, #6987, #11569, #12244).
 
 Every name here is private (`_`-prefixed) implementation detail -- none
 appears in ``signoff.py``'s ``__all__``. The single outward call site is
@@ -43,12 +44,22 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+from . import signoff_power_delivery_routed_def as _routed_def
 from ._jsonnum import is_finite_number, is_int
-from ._provenance import content_hash
 from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
-from .signoff_base import SignoffError, _read_json_source
+from .signoff_base import SignoffError
 from .signoff_disclosed_evidence import _lookup_evidence
+from .signoff_erc import _erc_envelope_refusal
 from .signoff_power_delivery_port_location import _ports_touching_lef_rects
+from .signoff_power_delivery_route import (
+    _pdn_branch_reason,
+    _require_route_for_drc,
+    _strap_layers,
+)
+from .signoff_power_delivery_spec_hash import (
+    _erc_supply_spec_hash_reason,
+    _read_erc_supply_spec,
+)
 from .signoff_power_delivery_substrate import (
     REASON_SUBSTRATE_ISOLATION_UNDECIDABLE,
     add_substrate_continuity,
@@ -56,9 +67,9 @@ from .signoff_power_delivery_substrate import (
     substrate_undecidable_gate,
 )
 from .signoff_power_delivery_supply_pairing import (
+    _analog_branch_reason,
     _closed_over_tie_groups,
     _erc_spec_same_net_as,
-    _lvs_reference_carries_supplies,
 )
 from .signoff_power_delivery_tie_coverage import (
     _REASON_TIE_COVERAGE_INCOMPLETE,
@@ -176,6 +187,8 @@ from .signoff_unmet_reasons import (
 #:   reference-side net -- itself or any name in its declared
 #:   ``nets[].same_net_as`` tie group (issue #9563) -- so the supplies were
 #:   not part of the compare.
+#: - the pairing module's `_REASON_LVS_NET_CORRESPONDENCE_OMITTED` -- the
+#:   cited LVS report dropped its rows (issue #11147; documented at the constant).
 #: - :data:`_REASON_LVS_DID_NOT_PASS` -- the ERC half of the item *is*
 #:   complete (every declared supply resolved to its declared island count,
 #:   every declared tie was computed and found, no supply-side finding), and
@@ -189,13 +202,11 @@ from .signoff_unmet_reasons import (
 #:   :func:`_failed_lvs_verdict` for the full distinction). Fix: the LVS
 #:   defect (item 4 is blocked on it too) -- never the ERC spec, which
 #:   already asked and answered.
-_REASON_NO_PDN = "no_pdn"
 _REASON_NO_TAPCELL_MASTER = "no_tapcell_master"
 _REASON_SUPPLY_SPEC_INCOMPLETE = "supply_spec_incomplete"
 _REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE = "supply_spec_disclosed_unexpressible"
 _REASON_SUPPLY_SPEC_DISCLOSED_TOOL_LIMITATION = "supply_spec_disclosed_tool_limitation"
 _REASON_SUPPLY_NOT_CONTINUOUS = "supply_not_continuous"
-_REASON_LVS_SUPPLY_UNPROVEN = "lvs_supply_unproven"
 _REASON_LVS_DID_NOT_PASS = "lvs_did_not_pass"
 #: Issue #4193: the cited set resolved cleanly but lacks the ``erc`` and/or
 #: the ``lvs`` part. Distinct from ``wrong_kind`` ("cite a different
@@ -263,8 +274,10 @@ _POWER_PORT_EDGES: tuple[str, ...] = ("left", "bottom", "right", "top")
 #: :data:`~klayout_tools.signoff._REASON_WRONG_KIND` -- it proves nothing
 #: about power delivery, and
 #: item 11 must never reach ``"met"`` by borrowing an unrelated check's pass.
+#: ``drc`` (issue #11758) is accepted only beside a ``place-and-route`` part,
+#: as evidence for the technology-LEF rules that route skipped.
 _POWER_DELIVERY_KINDS: frozenset[str] = frozenset(
-    {"erc", "lvs", "place-and-route", "socket-check", "lef-abstract"}
+    {"erc", "lvs", "place-and-route", "socket-check", "lef-abstract", "drc"}
 )
 
 #: Citation order of item 11's parts (the leading ``erc`` part first).
@@ -274,60 +287,8 @@ _POWER_DELIVERY_PART_ORDER: tuple[str, ...] = (
     "place-and-route",
     "socket-check",
     "lef-abstract",
+    "drc",
 )
-
-
-def _erc_supply_spec_hash_reason(
-    envelope: dict[str, Any], resolved_path: str
-) -> str | None:
-    """Verify the spec document :func:`_erc_supply_spec` just read against
-    the envelope's own ``provenance.spec.content_hash`` (issue #2049) --
-    ``None`` when they agree (or there is nothing to check against), else
-    the ``_REASON_*`` :func:`_erc_supply_spec` should fail with (issue
-    #2496).
-
-    `klt erc`'s envelope pins the spec document's content at the time it
-    ran, the same ``sha256:``-prefixed way ``provenance.input.content_hash``
-    pins the layout (``erc.py``, issue #2036). :func:`_erc_supply_spec`
-    re-reads that document off disk to recover the declarations the
-    envelope itself does not echo -- so, without this check, editing the
-    spec *after* the run (adding a supply net, flipping a ``kind``, editing
-    a ``ties[]`` entry) silently changes what item 11 is graded on while
-    the cited ``erc_findings``/``erc_coverage`` still describe the old
-    declarations. This re-hashes the document at ``resolved_path`` --
-    exactly the file `klt erc` hashed to produce
-    ``provenance.spec.content_hash`` in the first place -- and compares.
-
-    Returns :data:`~klayout_tools.signoff._REASON_STALE_EVIDENCE` when the
-    document *can* be
-    hashed but disagrees with the recorded pin -- the same reason a
-    manifest-pinned ``content_hash`` mismatch on any other item renders,
-    since both describe "this evidence no longer matches the revision it
-    was recorded against". Returns
-    :data:`~klayout_tools.signoff._REASON_UNVERIFIABLE_PROVENANCE`
-    when there is nothing to compare against: no ``provenance.spec`` block
-    at all (every `klt erc` envelope produced before #2049), or the
-    document could no longer be hashed at all (it existed a moment ago, for
-    :func:`_erc_supply_spec`'s own read, but this second read failed --
-    treated the same "nothing to compare against" way rather than as a
-    confirmed mismatch, since no comparison was actually made). Returns
-    ``None`` -- proceed -- only when a recorded hash is present and matches.
-    """
-    provenance = envelope.get("provenance")
-    spec_provenance = provenance.get("spec") if isinstance(provenance, dict) else None
-    recorded_hash = (
-        spec_provenance.get("content_hash")
-        if isinstance(spec_provenance, dict)
-        else None
-    )
-    if not isinstance(recorded_hash, str) or not recorded_hash:
-        return _REASON_UNVERIFIABLE_PROVENANCE
-    actual_hash = content_hash(resolved_path)
-    if actual_hash is None:
-        return _REASON_UNVERIFIABLE_PROVENANCE
-    if actual_hash != recorded_hash:
-        return _REASON_STALE_EVIDENCE
-    return None
 
 
 def _erc_supply_spec_candidates(spec_path: str, spec: dict[str, Any]) -> list[str]:
@@ -378,7 +339,7 @@ def _erc_supply_spec_document(
     """Read the ERC spec document ``spec_path`` names, trying each path it
     could mean here (:func:`_erc_supply_spec_candidates`) -- ``(document,
     None)`` for the first candidate that both parses as a JSON object *and*
-    still matches the envelope's own ``provenance.spec.content_hash``
+    still matches the envelope's own ``provenance.spec`` hashes
     (:func:`_erc_supply_spec_hash_reason`).
 
     A **hash match decides** which candidate is the cited document, for the
@@ -394,13 +355,11 @@ def _erc_supply_spec_document(
     """
     read_reason: str | None = None
     for candidate in _erc_supply_spec_candidates(spec_path, spec):
-        try:
-            document = _read_json_source(candidate, "erc spec")
-        except SignoffError:
+        read = _read_erc_supply_spec(candidate)
+        if read is None:
             continue
-        if not isinstance(document, dict):
-            continue
-        hash_reason = _erc_supply_spec_hash_reason(envelope, candidate)
+        document, actual_hash = read
+        hash_reason = _erc_supply_spec_hash_reason(envelope, actual_hash, document)
         if hash_reason is None:
             return document, None
         if read_reason is None:
@@ -415,7 +374,7 @@ def _erc_supply_spec(
     (``envelope["spec"]``), and reduce it to the facts T1 item 11 grades
     against -- or ``(None, <reason>)`` when it cannot be read or parsed
     (``reason`` is ``None``), or when it can be read but no longer matches
-    the envelope's own recorded ``provenance.spec.content_hash`` (``reason``
+    the envelope's own recorded ``provenance.spec`` hashes (``reason``
     is :data:`~klayout_tools.signoff._REASON_STALE_EVIDENCE` or
     :data:`~klayout_tools.signoff._REASON_UNVERIFIABLE_PROVENANCE`
     -- see :func:`_erc_supply_spec_hash_reason`, issue #2496).
@@ -478,7 +437,8 @@ def _erc_supply_spec(
     what item 11 grades while the cited findings still describe the old
     declarations. :func:`_erc_supply_spec_hash_reason` re-hashes the
     candidate and compares against ``provenance.spec.content_hash`` (issue
-    #2049) before any declaration below is trusted.
+    #2049), or for a ``_comment``-only edit its ``canonical_content_hash``
+    (issue #12244), before any declaration below is trusted.
 
     Follow-up reconciliation, exactly as for `klt yield`: if `klt erc` later
     echoes its resolved ``nets``/``ties``/``stackup`` declarations in its own
@@ -619,21 +579,6 @@ def _erc_supply_findings(
     return offending
 
 
-def _strap_layers(envelope: dict[str, Any]) -> list[str]:
-    """Every ``power.straps[].layer`` a `klt place-and-route` response
-    reports, in the response's own bottom-to-top order -- ``[]`` when the
-    request carried no ``power`` block (``docs/cli/place-and-route.md``)."""
-    power = envelope.get("power") or {}
-    straps = power.get("straps")
-    if not isinstance(straps, list):
-        return []
-    return [
-        strap["layer"]
-        for strap in straps
-        if isinstance(strap, dict) and isinstance(strap.get("layer"), str)
-    ]
-
-
 def _resolve_power_delivery_parts(
     specs: list[dict[str, Any]],
     repo_root: str | Path | None = None,
@@ -685,49 +630,7 @@ def _resolve_power_delivery_parts(
         if kind in by_kind:
             return None, _REASON_INVALID_EVIDENCE
         by_kind[kind] = resolution
-    return by_kind, None
-
-
-def _pdn_branch_reason(
-    par: dict[str, Any],
-    lvs: dict[str, Any],
-    supply_spec: dict[str, Any],
-) -> str | None:
-    """T1 item 11's **PDN branch** (issue #2025) -- the extra conditions a
-    cited `klt place-and-route` response brings with it. ``None`` when they
-    all hold; otherwise the ``reason`` that does not.
-
-    Three conditions, in the order a reader would debug them: the response
-    itself must pass (a P&R run that errored proves nothing); it must report
-    ``power.pdn: true`` (:data:`_REASON_NO_PDN`) with a
-    ``power.tapcell_master`` named, or ``power.tapless: true`` for a library
-    documented tapless (:data:`_REASON_NO_TAPCELL_MASTER`); and every
-    ``power.straps[].layer`` it reports must be covered by the ERC spec's own
-    stackup (:data:`_REASON_SUPPLY_SPEC_INCOMPLETE` -- an ERC run that never
-    looked at the layers the supply is routed on says nothing about the grid
-    this response built). Finally the LVS half tightens: with a PDN in play
-    the same report's ``power_connectivity.status`` must be ``"match"``, and
-    ``"unchecked"`` does **not** satisfy item 11 even though it satisfies
-    item 4.
-    """
-    from .signoff import _check_passed
-
-    if not _check_passed("place-and-route", par["envelope"]):
-        return _REASON_CHECK_FAILED
-    power = par["envelope"].get("power") or {}
-    if power.get("pdn") is not True:
-        return _REASON_NO_PDN
-    if not power.get("tapcell_master") and power.get("tapless") is not True:
-        return _REASON_NO_TAPCELL_MASTER
-    strap_layers = _strap_layers(par["envelope"])
-    if not strap_layers or any(
-        layer not in supply_spec["stackup"] for layer in strap_layers
-    ):
-        return _REASON_SUPPLY_SPEC_INCOMPLETE
-    power_connectivity = lvs["envelope"].get("power_connectivity") or {}
-    if power_connectivity.get("status") != "match":
-        return _REASON_LVS_SUPPLY_UNPROVEN
-    return None
+    return _require_route_for_drc(by_kind)
 
 
 #: The item-11 reason each of `klt erc`'s *disclosed* ``erc.missing_tie``
@@ -934,11 +837,9 @@ def _resolve_erc_supply_spec(
     unverifiable spec is a different failure than one that was faithfully
     read and simply declares no supply.
     """
-    from .signoff import _critical_metric_detail
-
-    erc_metric_detail = _critical_metric_detail(erc["envelope"])
-    if erc_metric_detail:
-        return None, _REASON_CHECK_FAILED, erc_metric_detail
+    refusal = _erc_envelope_refusal(erc["envelope"])  # issues #2094, #12120
+    if refusal is not None:
+        return None, *refusal
 
     supply_spec, supply_spec_reason = _erc_supply_spec(erc)
     if supply_spec_reason is not None:
@@ -1516,17 +1417,6 @@ def _port_accessibility_verdict(
     )
 
 
-def _par_tapless_field(par: dict[str, Any] | None) -> dict[str, Any]:
-    """``{"tapless": True}`` when the cited ``place-and-route`` part states
-    ``power.tapless`` is ``true`` (issue #4199), else ``{}``; split out of
-    :func:`_grade_power_delivery` to keep its own complexity under the repo's
-    ratchet (issue #2094)."""
-    if par is None:
-        return {}
-    tapless = (par["envelope"].get("power") or {}).get("tapless") is True
-    return {"tapless": True} if tapless else {}
-
-
 @report_artifact_unavailable
 def _grade_power_delivery(
     specs: list[dict[str, Any]],
@@ -1587,9 +1477,10 @@ def _grade_power_delivery(
     (``"unchecked"`` does **not** satisfy item 11, unlike item 4, where it
     means "the question does not apply here"). Without one, the LVS half is
     that the reference carried the supply nets
-    (:func:`_lvs_reference_carries_supplies`) -- which a signal-only
-    ``gate-level-verilog`` reference cannot satisfy, so an RTL-flow digital
-    block cannot reach ``"met"`` by simply omitting its P&R citation.
+    (:func:`_analog_branch_reason`, which a report compacted with ``klt lvs
+    --omit-net-correspondence`` never satisfies: issue #11147) -- which a
+    signal-only ``gate-level-verilog`` reference cannot satisfy, so an RTL-flow
+    digital block cannot reach ``"met"`` by simply omitting its P&R citation.
 
     **A failing LVS citation blocks both branches, and the reason says which
     half is missing** (issue #2495). The ERC half is therefore resolved
@@ -1619,7 +1510,7 @@ def _grade_power_delivery(
     :data:`_REASON_SUPPLY_SPEC_DISCLOSED_UNEXPRESSIBLE`,
     :data:`_REASON_SUPPLY_SPEC_DISCLOSED_TOOL_LIMITATION`,
     :data:`_REASON_SUPPLY_NOT_CONTINUOUS`,
-    :data:`_REASON_LVS_SUPPLY_UNPROVEN`,
+    :data:`_REASON_LVS_SUPPLY_UNPROVEN`, :data:`_REASON_LVS_NET_CORRESPONDENCE_OMITTED`,
     :data:`_REASON_LVS_DID_NOT_PASS`,
     :data:`_REASON_POWER_DELIVERY_PARTS_MISSING`) are reserved for a cited set that
     resolved cleanly and still does not prove power delivery.
@@ -1685,16 +1576,13 @@ def _grade_power_delivery(
         return "unmet", reason, parts_citation, detail
 
     par = by_kind.get("place-and-route")
+    branch_detail: dict[str, Any] = {}
     if par is not None:
-        reason = _pdn_branch_reason(par, lvs, supply_spec)
-    elif _lvs_reference_carries_supplies(
-        lvs["envelope"], supply_spec["supply_nets"], supply_spec["same_net_as"]
-    ):
-        reason = None
+        reason, branch_detail = _pdn_branch_reason(by_kind, supply_spec)
     else:
-        reason = _REASON_LVS_SUPPLY_UNPROVEN
+        reason, branch_detail = _analog_branch_reason(lvs["envelope"], supply_spec)
     if reason is not None:
-        return "unmet", reason, parts_citation, {}
+        return "unmet", reason, parts_citation, branch_detail
 
     # Issue #2839: the port-accessibility half, graded only once everything
     # above is proven and only when the requirement is in force for this
@@ -1775,9 +1663,11 @@ def _grade_power_delivery(
         if disclosed_undeclared_tie_classes
         else {}
     )
-    # Issue #4199: present only when the cited P&R response states the
-    # library is tapless, so a `null` tapcell_master reads as by-design.
-    citation["power_delivery"].update(_par_tapless_field(par))
+    # Issues #4199/#11569: `tapless` and, for a `--from-def` part, its DEF/GDS.
+    citation["power_delivery"].update(_routed_def.pdn_part_citation_fields(par))
+    # Issue #11758: present only for an `ok_partial` route, naming each skipped
+    # rule and how it was resolved, so it never reads as a plain `ok` route.
+    citation["power_delivery"].update(branch_detail)
     # Issue #2839: present only when the port-accessibility half was graded,
     # so a block that does not opt in renders this citation exactly as before.
     citation["power_delivery"].update(

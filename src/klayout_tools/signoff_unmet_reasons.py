@@ -34,6 +34,8 @@ from typing import Any
 #: (human or agent) parsing the report must be able to tell "nobody ever
 #: checked this" apart from "somebody checked this and it failed" without
 #: cross-referencing anything outside the item itself.
+#: Item 11 (see ``signoff_power_delivery``): no power grid is shown.
+_REASON_NO_PDN = "no_pdn"
 _REASON_NO_EVIDENCE = "no_evidence"
 #: Issue #6953: no ``evidence`` entry, but the manifest's ``disclosed_evidence``
 #: map named a readable local artifact produced outside ``klt`` -- still
@@ -94,7 +96,7 @@ _REASON_ENVELOPE_VERSION_SKEW = "envelope_version_skew"
 #: only: :func:`_erc_supply_spec_hash_reason` re-hashes the **spec**
 #: document a cited `klt erc` envelope names (not the layout
 #: ``resolution["content_hash"]`` above covers) and compares it to that
-#: envelope's own ``provenance.spec.content_hash`` (issue #2049) -- a
+#: envelope's own ``provenance.spec`` hashes (issues #2049, #12244) -- a
 #: mismatch renders
 #: :data:`_REASON_STALE_EVIDENCE`, no recorded hash at all (an envelope
 #: produced before #2049) renders this reason. Same two reasons, same
@@ -149,6 +151,10 @@ _REASON_STALE_ARTIFACT = "stale_artifact"
 #: the attested stream, or attest the stream they ran on. ``detail`` names
 #: each conflicting report and both digests. See
 #: :mod:`.signoff_layout_stream`.
+#:
+#: Issue #11758 adds item 11's own route: a ``drc`` part cited to resolve a
+#: route's skipped LEF rules ran on another layout than the ``erc`` part grades
+#: (:mod:`.signoff_power_delivery_route`).
 _REASON_LAYOUT_STREAM_MISMATCH = "layout_stream_mismatch"
 
 #: Issue #2342: the evidence entry carried a ``"pointer"`` (an RFC 6901 JSON

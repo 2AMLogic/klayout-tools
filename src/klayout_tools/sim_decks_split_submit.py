@@ -11,8 +11,8 @@ import os
 import tempfile
 import threading
 from contextlib import ExitStack
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
@@ -20,8 +20,10 @@ from . import (
     sim_batch,
     sim_batch_async,
     sim_batch_launch_process,
+    sim_batch_owner,
     sim_batch_shard_map,
     sim_batch_shards,
+    sim_batch_submit_dispatch,
     sim_batch_submit_record,
     sim_batch_transport,
     sim_decks,
@@ -34,7 +36,7 @@ from . import (
     sim_outdir,
 )
 from .output_lock import hold_output_dir, owns_run
-from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
+from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
@@ -82,6 +84,7 @@ def submit(
     digest = sim_batch_shards.request_sha256(request)
     hint = sim_outdir.deck_submit_hint(artifacts_dir, map_path, digest)
     _ownership.enter_context(hold_output_dir(outdir, hint=hint))
+    _ownership.enter_context(sim_batch_owner.session())
     sim_decks_split_outputs.refuse_report_out(report_out, map_path)
     document = None
     if os.path.lexists(map_path):
@@ -177,7 +180,7 @@ def _prepare(
 ) -> list[_Slice]:
     """Stage, validate and assess every slice -- the blocking run's own
     preflight -- so a bad one refuses before the map is written."""
-    prepared = []
+    prepared: list[_Slice] = []
     for index, ids in enumerate(slices):
         sub = sim_decks_split._slice_request(request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
@@ -188,7 +191,8 @@ def _prepare(
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
         prepared.append(_Slice(index, ids, config, spec, ceiling))
-    return prepared
+    configs = reconcile_engine_minimum(request, [item.config for item in prepared])
+    return [replace(item, config=c) for item, c in zip(prepared, configs, strict=True)]
 
 
 def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:
@@ -255,6 +259,11 @@ def _record(
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
         roots = _verify_inputs(prepared, manifest, staging)
         _verify_location(request, document, prepared[0].config, path)
+        manifest._location.update(
+            sim_decks_shard_map.admit(
+                path, request, document, prepared[0].config, "--submit-only"
+            )
+        )
         uploads = {}
         for item in prepared:
             entry = manifest.prior[str(item.index)]
@@ -306,6 +315,7 @@ def _new_plan(
         prior=prior,
         location={
             **location,
+            **sim_decks_shard_map.admit(path, request, {}, prepared[0].config, "run"),
             **sim_batch_shards.shard_map_request_fields(request),
             "mode": sim_decks.DECK_MODE,
             sim_decks_split.SLICES_KEY: [item.ids for item in prepared],
@@ -337,33 +347,7 @@ def _launch(
         )
         errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
-    failures = []
-    causes = []
-    for entry in manifest._merged_entries():
-        error = errors.get(entry["index"])
-        state = entry["state"]
-        if state in ("launched", "collected") and error is None:
-            continue
-        error = unfinished_shard_cause(error, state, entry["job_id"], manifest.path)
-        reason = "launch outcome unknown" if state == "launching" else state
-        failures.append(
-            f"shard {entry['index']} (job {entry['job_id']}): {reason}"
-            + (f" ({error})" if error else "")
-        )
-        if error is not None:
-            causes.append(error)
-    if failures:
-        # An unknown launch may still start, so it outranks a settled failure:
-        # callers branch on the code and need that job's id.
-        cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
-        raise SimError(
-            "--submit-only: "
-            + "\n".join(failures)
-            + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
-            "to retry eligible shards, or use --attach with --collect-partial.",
-            code=cause.code or "batch_error",
-            carried=(manifest.path,),
-        ) from cause
+    sim_batch_submit_dispatch.refuse_unfinished(manifest, errors, units="decks")
 
 
 def _launch_shard(
@@ -379,7 +363,12 @@ def _launch_shard(
         with sim_batch_transport.scope_sharded_metadata_env():
             if index in uploads:
                 sim_batch.submit_job(
-                    item.config, job_id, item.spec, staged_inputs_root=uploads[index]
+                    item.config,
+                    job_id,
+                    item.spec,
+                    staged_inputs_root=uploads[index],
+                    unit_count=len(item.ids),
+                    shard=(index, manifest.hosts),
                 )
             manifest.mark(index, "submitted")
             _, observed = watch.launch(
@@ -432,7 +421,7 @@ def _receipt(
         "bucket": config0.bucket,
         "region": config0.region,
         "jobs_prefix": config0.jobs_prefix,
-        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": sim_batch_shards.request_sha256(request),
         "unit_count": unit_start,
         "job_ceiling": largest.ceiling,

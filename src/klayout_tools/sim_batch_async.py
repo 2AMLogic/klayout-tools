@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_receipt, sim_batch_submit_record
@@ -43,37 +43,37 @@ from .sim_batch import (
     _aws_argv,
     _prepare_batch_job_spec,
     _read_status,
-    _write_batch_receipt,
     job_uri,
     new_job_id,
     resolve_batch_config,
     submit_job,
 )
-from .sim_batch import (
-    refuse_hosts_over_units as refuse_hosts_over_units,
-)
+from .sim_batch import refuse_hosts_over_units as refuse_hosts_over_units
 from .sim_batch_capacity_watch import launch_single_job
+from .sim_batch_job_identity import status_fields
+from .sim_batch_launch_record import LaunchRecord
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES
 from .sim_batch_shards import (  # noqa: F401
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
     corner_request_sha256,
     refuse_capped_submit,
     request_sha256,
+    shard_attach_scope,
     shard_map_request_fields,
-    shard_scoped_points,
 )
 from .sim_batch_stale import stale_fields
 from .sim_batch_submit_plan import (
     open_submit_manifest,
     receipt_unit_starts,
     recorded_submit_shards,
-    staged_job,
     submit_batch_shards,
 )
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
-from .sim_batch_unstarted import unstarted_fields
+from .sim_batch_unstarted import confirm_unstarted, with_unstarted_fields
+from .sim_batch_upload import staged_job
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_exit_reason
 from .sim_staging import StagedNetlist
@@ -152,9 +152,9 @@ def submit_only(
 
     Bucket, runner-version and whole-job ceiling checks run before any S3
     write. Each job uses the caller's captured netlist snapshot (#8947).
-    A single job writes a best-effort receipt when given ``artifacts_dir``;
-    until then :mod:`sim_batch_submit_record` keeps its id, and stores
-    ``submit_token`` with the job (issue #10745).
+    With ``artifacts_dir``, a single job needs a receipt before launch
+    (#10591). Until then the submit record keeps the job ID. The token is
+    stored with the job (#10745), and receipt completion is best-effort.
     A split from the batch config or hosts writes a shard map and returns
     ``sharded``, ``shards`` and ``manifest_path`` in place of ``job_id``.
     A retry uses the map's recorded plan. The ceiling assessment describes
@@ -227,7 +227,7 @@ def submit_only(
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    with staged_job(spec, artifacts_dir) as upload:
+    with staged_job(spec, artifacts_dir, corner_points) as upload:
         return launch_prepared_job(
             job_id=job_id,
             config=config,
@@ -291,7 +291,7 @@ def _submit_sharded(
         "bucket": config.bucket,
         "region": config.region,
         "jobs_prefix": config.jobs_prefix,
-        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": manifest._location.get("request_sha256")
         or corner_request_sha256(request),
         "unit_count": job_ceiling["unit_count"],
@@ -311,12 +311,12 @@ def launch_prepared_job(
     runner: remote_transport.CommandRunner | None = None,
     submit_extra: dict[str, Any] | None = None,
     launch_extra: dict[str, Any] | None = None,
+    on_capacity_refused: Callable[[str], None] | None = None,
     submit_token: str | None = None,
     before_upload: Callable[[], None] = lambda: None,
 ) -> dict[str, Any]:
-    """Submit a prepared corner or deck job (#3958). The record and payload
-    use the receipt's digest. Keep the record until launch succeeds and the
-    receipt names this job (#10745)."""
+    """Upload a corner or deck job. Keep its submit record until launch succeeds
+    and the receipt names the job (#10591, #10745)."""
     sim_batch_submit_record.check_submit_token(
         submit_token, submit_only=True, dry_run=False
     )
@@ -326,48 +326,47 @@ def launch_prepared_job(
     record = sim_batch_submit_record.write_submit_record(
         artifacts_dir, config, job_id, digest, submit_token
     )
-    stored = sim_batch_submit_record.token_upload_args(submit_token)
-    before_upload()  # every required local write has succeeded
+    launch = dict(launch_extra or {})
+    recorded = None
+    if artifacts_dir is not None:
+        path = os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME)
+        recorded = LaunchRecord.for_submit(
+            path, config, job_id, receipt_identity, launch.pop("on_phase", None)
+        )
+    before_upload()  # the staged inputs and submit record are ready
+    staged_identity = None
     try:
         submit_job(
             config,
             job_id,
             spec,
             runner=runner,
-            job_json_args=stored,
+            unit_count=unit_count,
+            submit_token=submit_token,
             **(submit_extra or {}),
         )
-        observed = launch_single_job(
-            config, job_id, runner=runner, **(launch_extra or {})
-        )
+        staged_identity = {"job_id": job_id, "region": config.region}
+        if recorded is None:
+            launch_single_job(config, job_id, runner=runner, **launch)
+        else:
+            recorded.run(launch_single_job, config, job_id, runner=runner, **launch)
     except BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if artifacts_dir is not None:
-        _write_batch_receipt(
-            os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
-            {
-                "job_id": job_id,
-                "jobs_prefix": config.jobs_prefix,
-                "region": config.region,
-                "profile": getattr(config, "profile", None),
-                "launched_at": launched_at,
-                **receipt_identity,
-                **(
-                    {"allocation_confirmed": True}
-                    if observed is not None and observed.allocated
-                    else {}
-                ),
-                "state": None,
-            },
-        )
+        error = SimError(f"batch backend failed: {exc}", code=exc.code)
+        if staged_identity is not None and exc.code in RETRYABLE_LAUNCH_CODES:
+            prefix = config.jobs_prefix.replace(config.bucket, "<bucket>")
+            error.details = {**staged_identity, "jobs_prefix": prefix}
+            if on_capacity_refused is not None:
+                on_capacity_refused(exc.code)
+        raise error from exc
+    launched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if recorded is not None:
+        recorded.launched()  # never raises: the job is paid for, its id returned
     sim_batch_submit_record.drop_submit_record(record, job_id)
     return {
         "schema_version": ASYNC_SCHEMA_VERSION,
         "status": "submitted",
-        "job_id": job_id,
+        **staged_identity,
         "bucket": config.bucket,
-        "region": config.region,
         "jobs_prefix": config.jobs_prefix,
         "job_uri": job_uri(config, job_id),
         "launched_at": launched_at,
@@ -416,6 +415,7 @@ def read_job_status(
     *,
     runner: remote_transport.CommandRunner | None = None,
     now: datetime | None = None,
+    request_path: str | None = None,
 ) -> dict[str, Any]:
     """One status read for ``job_id``: ``status.json`` fields as JSON.
 
@@ -433,8 +433,10 @@ def read_job_status(
     STALE_AFTER_S`, or for an old ``running`` / ``executing`` record the
     job's own submitted timeout when that is longer (one bounded, best-effort
     ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
-    A job staged with a ``--submit-token`` carries it as ``submit_token``.
-    ``now`` is for tests.
+    Return the request digest, unit count, shard position and submit token
+    when present in the staged object metadata.
+    ``request_path`` is named in the text-only never-started commands; ``now``
+    is for tests.
     """
     _check_job_id(job_id)
     # Resolved at call time so a patched default transport is honoured.
@@ -450,6 +452,7 @@ def read_job_status(
         status, job_head = _read_status_and_head(config, job_id, run)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    status, never_s = confirm_unstarted(config, job_id, status, job_head, now, run)
 
     state = PENDING_STATE if status is None else str(status.get("state") or "")
     document = status or {}
@@ -471,14 +474,11 @@ def read_job_status(
     if state == "failed":
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
-    payload.update(unstarted_fields(job_id, status, job_head, now))
-    payload.update(
-        sim_batch_submit_record.submit_token_field(config, job_id, job_head, run)
-    )
+    payload.update(status_fields(config, job_id, job_head, run))
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance
-    return payload
+    return with_unstarted_fields(payload, config, job_id, never_s, request_path)
 
 
 def _read_status_and_head(

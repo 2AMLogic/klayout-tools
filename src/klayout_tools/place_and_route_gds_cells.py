@@ -20,13 +20,20 @@ LEF-only macro, none does.
 
 from __future__ import annotations
 
+import math
 import os
 import tempfile
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from itertools import chain
 from typing import Any
 
 from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
+from .gen_compose_dbu import DbuReconcileError, assert_scale_fits, dbu_matches
+from .gen_compose_dbu_grid import common_dbu_ratio, off_grid_cells
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_single_pin_nets import _DEF_INSTANCE_NAME_PROPERTY_ID
 
 
 def macro_gds_views(
@@ -76,6 +83,64 @@ def _reserved_cells_drawn(kdb: Any, gds_path: str, reserved: frozenset[str]) -> 
     return sum(1 for cell in cells if cell is not None and not _is_empty(cell))
 
 
+def clear_lef_abstracts(layout: Any, top: Any) -> tuple[frozenset[str], frozenset[str]]:
+    """Replace component abstracts while preserving DEF via and fill hierarchies.
+
+    Return the names of the placed masters and routed vias before library
+    cells enter the layout. Layout copies can change their cell indices.
+    """
+    placed: set[str] = set()
+    routing: set[int] = set()
+    for inst in top.each_inst():
+        if inst.property(_DEF_INSTANCE_NAME_PROPERTY_ID):
+            placed.add(inst.cell.name)
+        else:
+            routing.add(inst.cell_index)
+    for index in tuple(routing):
+        routing.update(layout.cell(index).called_cells())
+
+    vias = set()
+    for cell in layout.each_cell():
+        if cell.cell_index() in routing:
+            if cell.name.startswith("VIA_"):
+                vias.add(cell.name)
+        elif cell.cell_index() != top.cell_index():
+            cell.clear()
+    return frozenset(placed), frozenset(vias)
+
+
+@dataclass
+class PlacedCellSources:
+    """Ownership of the standard-cell masters actually placed by the DEF."""
+
+    masters: frozenset[str]
+    paths: dict[str, str] = field(default_factory=dict)
+
+    def record(self, kdb: Any, layout: Any, path: str) -> frozenset[str]:
+        """Match the original names and drawn geometry on the source grid."""
+        provided = set()
+        for cell in layout.each_cell():
+            name = cell.name
+            if name in self.masters and _draws_area(kdb, cell):
+                if name in self.paths:
+                    raise PlaceAndRouteError(
+                        f"placed master '{name}' is drawn in both "
+                        f"'{self.paths[name]}' and '{path}'"
+                    )
+                self.paths[name] = path
+                provided.add(name)
+        return frozenset(provided)
+
+    def require_complete(self) -> dict[str, str]:
+        missing = self.masters - self.paths.keys()
+        if missing:
+            raise PlaceAndRouteError(
+                "no drawn GDS definition for placed master(s): "
+                + ", ".join(sorted(missing))
+            )
+        return self.paths
+
+
 def _merge_gds_view(
     kdb: Any,
     main_layout: Any,
@@ -84,6 +149,8 @@ def _merge_gds_view(
     provides: frozenset[str] | None = None,
     reserved: frozenset[str] = frozenset(),
     sources: dict[str, str] | None = None,
+    rounded: list[dict[str, Any]] | None = None,
+    external: PlacedCellSources | None = None,
 ) -> None:
     """Merge a GDS view (the standard-cell library GDS, or a macro's own
     declared ``gds``) into ``main_layout``, preserving ``main_layout``'s own
@@ -107,16 +174,33 @@ def _merge_gds_view(
 
     A Magic view is refused (issue #10749) through the shared guarded reader.
 
-    ``provides`` marks a macro view (the standard-cell view, read first,
-    passes none): its cells are first settled against those the stream
-    already defines (:func:`resolve_shared_cells`, issue #11290), so
-    ``Layout.read`` never lays one definition over another.
+    Macro views declare the masters they provide. External cell views
+    discover them from each stream before grid conversion. In both cases
+    :func:`resolve_shared_cells` preserves private child definitions.
+
+    A view finer than ``main_layout`` can draw off its grid, and scaling
+    then rounds it. ``rounded`` gains one entry naming those cells, and
+    those left with no drawn area (issue #12174).
     """
     scratch = kdb.Layout()
     read_layout(scratch, gds_path)
+    if external is not None:
+        provides = external.record(kdb, scratch, gds_path)
+        reserved = reserved | (external.masters - provides)
+    view_dbu = scratch.dbu
+    off_grid: list[Any] = []
+    collapsed: list[Any] = []
     if scratch.dbu != main_layout.dbu:
-        scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
+        if rounded is not None:
+            off_grid = off_grid_view_cells(scratch, main_layout.dbu)
+        if provides is None and off_grid:
+            _check_def_collisions(main_layout, gds_path, off_grid)
+        factor = scratch.dbu / main_layout.dbu
+        _check_view_fits(scratch, factor)
+        drawn = [cell for cell in off_grid if _draws_area(kdb, cell)]
+        scratch.transform(kdb.ICplxTrans(factor))
         scratch.dbu = main_layout.dbu
+        collapsed = [cell for cell in drawn if not _draws_area(kdb, cell)]
     if provides is not None:
         resolve_shared_cells(
             kdb,
@@ -127,6 +211,16 @@ def _merge_gds_view(
             reserved=reserved,
             sources={} if sources is None else sources,
         )
+    if rounded is not None and off_grid:
+        # Read the names now: a shared cell may just have been renamed.
+        rounded.append(
+            {
+                "gds": gds_path,
+                "gds_dbu_um": view_dbu,
+                "cells": [cell.name for cell in off_grid],
+                "collapsed": [cell.name for cell in collapsed],
+            }
+        )
 
     # Temp-file round trip rather than ``Layout.write_bytes``/``read_bytes``:
     # the in-memory byte API is 0.30-only (issue #5768).
@@ -135,6 +229,101 @@ def _merge_gds_view(
         write_layout(scratch, scratch_path, PlaceAndRouteError)
         with native_stdout_to_stderr():
             main_layout.read(scratch_path, kdb.LoadLayoutOptions())
+
+
+def _check_view_fits(layout: Any, factor: float) -> None:
+    """Refuse to scale a view up past the signed 32-bit coordinate range,
+    where KLayout wraps a coordinate without an error. The rounded LEF-grid
+    copy of the view does not bound its source coordinates."""
+    if factor <= 1:
+        return
+    if dbu_matches(factor, round(factor)):
+        factor = round(factor)
+    for top in layout.top_cells():
+        try:
+            assert_scale_fits(layout, top, factor)
+        except DbuReconcileError as exc:
+            raise PlaceAndRouteError(f"the view {exc}") from exc
+
+
+def _draws_area(kdb: Any, cell: Any) -> bool:
+    """Whether ``cell`` or its children draw any polygon area. A box or path
+    scaled to zero width keeps its shape record but draws nothing."""
+    # In floating point: an integer area truncates a sliver's half dbu to 0.
+    return any(
+        polygon.to_dtype(1.0).area() > 0
+        for index in cell.layout().layer_indexes()
+        for polygon in kdb.Region(cell.begin_shapes_rec(index)).each()
+    )
+
+
+def off_grid_view_cells(layout: Any, target_dbu: float) -> list[Any]:
+    """Cells whose stored geometry or label anchors move at ``target_dbu``.
+
+    A validated ratio permits native grid checks. For other DBU pairs, check
+    the scaled values directly, including values close to a grid point.
+    """
+    ratio = common_dbu_ratio(layout.dbu, target_dbu)
+    if ratio is not None:
+        return off_grid_cells(layout, ratio.numerator)
+
+    scale = layout.dbu / target_dbu
+
+    def moves(value: int) -> bool:
+        if not value:
+            return False
+        scaled = abs(value * scale)
+        return not math.isfinite(scaled) or not dbu_matches(scaled, round(scaled))
+
+    return [
+        cell
+        for cell in layout.each_cell()
+        if any(moves(value) for value in _cell_geometry_values(layout, cell))
+    ]
+
+
+def _cell_geometry_values(layout: Any, cell: Any) -> Iterator[int]:
+    import klayout.db as kdb
+
+    for inst in cell.each_inst():
+        for vector in (inst.trans.disp, inst.a, inst.b):
+            yield vector.x
+            yield vector.y
+    for index in layout.layer_indexes():
+        shapes = cell.shapes(index)
+        for polygon in kdb.Region(shapes).each():
+            holes = (polygon.each_point_hole(i) for i in range(polygon.holes()))
+            for point in chain(polygon.each_point_hull(), *holes):
+                yield point.x
+                yield point.y
+        for shape in shapes.each(kdb.Shapes.SPaths | kdb.Shapes.STexts):
+            if shape.is_path():
+                path = shape.path
+                yield path.width
+                yield path.bgn_ext
+                yield path.end_ext
+                for point in path.each_point():
+                    yield point.x
+                    yield point.y
+            else:
+                yield shape.text.x
+                yield shape.text.y
+
+
+def _check_def_collisions(layout: Any, gds_path: str, off_grid: list[Any]) -> None:
+    """Refuse to overlay rounded standard-cell geometry onto DEF geometry.
+
+    The two contributions would then share a definition, so the fine-grid
+    merge could not replace the library contribution without losing repairs.
+    Macro views resolve shared names separately before they are read.
+    """
+    for cell in off_grid:
+        existing = layout.cell(cell.name)
+        if existing is not None and not _is_empty(existing):
+            raise PlaceAndRouteError(
+                f"off-grid cell '{cell.name}' in GDS view '{gds_path}' collides "
+                f"with a cell drawn by the DEF on its {layout.dbu} um grid"
+            )
 
 
 def resolve_shared_cells(

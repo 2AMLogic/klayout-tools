@@ -53,7 +53,8 @@ def let_rhs(signal: str) -> str:
     byte-identical).
 
     The quoting is for this ``let`` only. The ``save`` card and the
-    diagnostics read the request's own spelling: ``sim._required_save_vectors``
-    keeps ``v(q[0])``, which ``save`` takes unquoted.
+    diagnostics read the request's own spelling:
+    ``sim_save_lines.required_save_vectors`` keeps ``v(q[0])``, which ``save``
+    takes unquoted.
     """
     return _VOLTAGE_REF_RE.sub(_requote, signal)

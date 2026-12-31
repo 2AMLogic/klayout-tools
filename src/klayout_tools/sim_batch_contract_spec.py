@@ -14,6 +14,7 @@ from typing import Any
 
 from . import (
     remote_transport,
+    sim_decks_reduce,
     sim_eye,
     sim_mismatch_scale,
     sim_op_check,
@@ -25,6 +26,7 @@ from . import (
     sim_step_resolution,
     sim_stress,
     sim_supply_relative,
+    sim_terminal_voltage,
     sim_transfer_meas,
     sim_transition,
     sim_twoport,
@@ -274,14 +276,8 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
         (0, 9, 3),
         lambda request: sim_post_commands.is_declared(request.get("analysis")),
     ),
-    "stimulus": (
-        (0, 7, 1),
-        lambda request: request.get("stimulus") is not None,
-    ),
-    "dual_injection": (
-        (0, 7, 1),
-        lambda request: _uses_dual_injection(request),
-    ),
+    "stimulus": ((0, 7, 1), lambda r: r.get("stimulus") is not None),
+    "dual_injection": ((0, 7, 1), lambda r: _uses_dual_injection(r)),
     "complex_vectors": (
         (0, 7, 1),
         lambda request: (
@@ -297,44 +293,45 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
         lambda request: sim_twoport.has_noise_request(request.get("analysis")),
     ),
     "mismatch_params": ((0, 9, 3), sim_mismatch_scale.wire_uses_scanned_cards),
-    # No entry for `options.measurement_cases` (issue #5731): the expansion is
-    # resolved client-side -- `sim_measurement_template.expand_request` runs in
-    # `load_request` (which `run_sim` calls, passing the loaded request through
-    # to `_prepare_sim_request`) before any dispatch -- so the forwarded request
-    # document carries only the expanded plain `measurements[]` (the option
-    # key itself is dropped). An older runner sees an ordinary request.
+    "filesource_data": ((0, 10, 15), lambda r: bool(r.get("_staged_data_files"))),
+    "checks.terminal_voltage": ((0, 10, 17), sim_terminal_voltage.is_declared),
+    "decks[].reduce": ((0, 10, 17), sim_decks_reduce.declared),
+    # No entry for `options.measurement_cases` (#5731): `load_request` expands it
+    # (`sim_measurement_template.expand_request`) and drops the key client-side.
 }
 
-#: Registry features a runner must be *known* to support (issue #2924):
-#: refuse missing or unreadable versions even under ``warn``. Otherwise an old
-#: worker could omit a metric or simulate undriven stimulus lines (#2977).
-#: ``dual_injection`` is mandatory because an older runner would ignore
-#: ``analysis.passes`` and run a single AC pass or drop ``tian`` (#3161).
-#: ``complex_vectors`` is mandatory because an older runner would return no
-#: sidecar (#3337). ``twoport`` is mandatory because an older runner would
-#: reject the unknown analysis kind or run a plain AC (#3338).
-#: ``twoport_noise`` is mandatory because an older runner would reject
-#: ``analysis.noise`` or omit ``nf_db`` (#3339). ``corners.params`` is
-#: mandatory because an older runner ignores the axis, running one corner per
-#: process x temperature with ``status: pass`` (#4235). ``post_commands`` is
-#: mandatory because an older runner ignores the field, composing the deck
-#: without ``linearize``/``fft`` and evaluating ``expr`` measurements against
-#: the transient plot with ``status: pass`` (#6080).
-#: Older runners drop mismatch_params and run at nominal sigma even when the
-#: report echoes the requested scale, invalidating the negative control (#5486).
-#: The #5645 five (``corners.options``, ``options.nodeset``,
-#: ``options.initial_conditions``, ``analysis_overrides``,
-#: ``analysis.op_check``) are mandatory because each one's post-run
-#: ``*_unsupported_worker`` echo check already hard-fails the whole request
-#: -- mandatory membership mirrors that severity, moving the identical
-#: refusal from after the grid ran to before anything is launched.
-#: ``lossless supply_v corner_id spelling`` (#5870) hard-fails on a post-run
-#: ``supply_precision_unsupported_worker`` echo. Its unreleased registry version
-#: is ``None``, so only that echo applies until a release pins the pre-launch gate.
-#: ``exclusive_bounds`` stops older workers from passing equality at a strict bound.
+#: Registry features a runner must be *known* to support (issue #2924): refuse missing
+#: or unreadable versions even under ``warn``. Otherwise an old worker could omit a
+#: metric or simulate undriven stimulus lines (#2977). ``dual_injection`` is mandatory
+#: because an older runner would ignore ``analysis.passes`` and run a single AC pass or
+#: drop ``tian`` (#3161). ``complex_vectors`` is mandatory because an older runner
+#: would return no sidecar (#3337). ``twoport`` is mandatory because an older runner
+#: would reject the unknown analysis kind or run a plain AC (#3338). ``twoport_noise``
+#: is mandatory because an older runner would reject ``analysis.noise`` or omit
+#: ``nf_db`` (#3339). ``corners.params`` is mandatory because an older runner ignores
+#: the axis, running one corner per process x temperature with ``status: pass``
+#: (#4235). ``post_commands`` is mandatory because an older runner ignores the field,
+#: composing the deck without ``linearize``/``fft`` and evaluating ``expr``
+#: measurements against the transient plot with ``status: pass`` (#6080). Older runners
+#: drop mismatch_params and run at nominal sigma even when the report echoes the
+#: requested scale, invalidating the negative control (#5486). The #5645 five
+#: (``corners.options``, ``options.nodeset``, ``options.initial_conditions``,
+#: ``analysis_overrides``, ``analysis.op_check``) are mandatory because each one's
+#: post-run ``*_unsupported_worker`` echo check already hard-fails the whole request --
+#: mandatory membership mirrors that severity, moving the identical refusal from after
+#: the grid ran to before anything is launched. ``lossless supply_v corner_id
+#: spelling`` (#5870) hard-fails on a post-run ``supply_precision_unsupported_worker``
+#: echo. Its unreleased registry version is ``None``, so only that echo applies until a
+#: release pins the pre-launch gate. ``exclusive_bounds`` stops older workers from
+#: passing equality at a strict bound; ``filesource_data`` (#11656) stops them
+#: launching without the staged data linked; ``checks.terminal_voltage`` (#12146)
+#: stops them ignoring ``checks``.
 _MANDATORY_RUNNER_FEATURES = frozenset(
     {
         "mismatch_params",
+        "filesource_data",
+        "checks.terminal_voltage",
+        "decks[].reduce",  # #12336: an older worker would skip the reduction
         "_regrade",
         "transfer",
         "snm",

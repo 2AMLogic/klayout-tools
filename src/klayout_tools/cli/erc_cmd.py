@@ -19,15 +19,12 @@ Exit codes (see ``docs/cli/erc.md`` for the full table):
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand.)
 
-The exit code answers the *antenna* question, because ``status`` does (see
-``_EXIT_CODE_BY_STATUS`` below). On a PDK with no antenna-ratio table --
-every PDK but sky130 and ihp-sg13g2 today, any run that omits ``--pdk``, and every
-``--findings-only`` run (issue #2219, which skips the antenna accumulation
-outright) -- that answer is permanently ``4``, however clean the design is.
-A caller that wants only
-the connectivity/structural read reads the payload's own ``erc_status``
-(issue #2179) instead of the exit code; it is ``"clean"``/``"violations"``
-regardless of whether an antenna table exists.
+The exit code follows ``status``, which uses antenna coverage and findings
+(see ``_EXIT_CODE_BY_STATUS`` below). A run without graded antenna levels or
+findings returns ``4``. The built-in tables cover sky130, ihp-sg13g2,
+ihp-sg13cmos5l and gf180mcu. A spec can also supply its own antenna limits.
+``--findings-only`` skips antenna grading (issue #2219) and ``--antenna-only``
+the findings (issue #12120). ``erc_status`` is the connectivity verdict.
 
 ``--check <report>`` (issue #3060) switches ``klt erc`` from running a fresh
 check into *verifying a previously committed* ``--format json`` report still
@@ -56,6 +53,7 @@ from ..erc import (
     run_erc,
     validate_erc_spec,
 )
+from ..erc_antenna_diodes import credit_suffix, diode_note
 from ..erc_pnr import supply_spec_from_pnr
 from ..erc_spec import DISCLOSURE_KIND_UNEXPRESSIBLE
 from ._request_file import RequestFileError, load_request_file
@@ -149,6 +147,7 @@ def run(args: argparse.Namespace) -> int:
             pdk=args.pdk,
             deck=args.deck,
             findings_only=args.findings_only,
+            antenna_only=args.antenna_only,
             omit_antenna_tables=args.omit_antenna_tables,
             compact=args.compact,
             progress=(
@@ -179,6 +178,7 @@ def _run_spec_mode(args: argparse.Namespace) -> int:
         "--pdk": args.pdk is not None,
         "--deck": args.deck is not None,
         "--findings-only": args.findings_only,
+        "--antenna-only": args.antenna_only,
         "--omit-antenna-tables": args.omit_antenna_tables,
         "--compact": args.compact,
         "--rerun": args.rerun,
@@ -324,9 +324,10 @@ def _print_gate_count(report: dict) -> None:
 
 
 def _print_antenna_tables_omitted(report: dict) -> None:
-    """The ``--omit-antenna-tables`` note, printed only when the flag was used,
-    followed by the gate and per-level counts of a ``--pdk`` projection
-    (issue #10216)."""
+    """The ``--antenna-only`` and ``--omit-antenna-tables`` notes, printed only
+    when used, then the counts of a ``--pdk`` projection (issue #10216)."""
+    if report.get("antenna_only"):
+        print("antenna_only: True (--antenna-only; no connectivity rule ran)")
     if report.get("antenna_tables_omitted"):
         print("antenna_tables_omitted: True (--omit-antenna-tables)")
     summary = report.get("antenna_summary")
@@ -343,6 +344,15 @@ def _print_antenna_tables_omitted(report: dict) -> None:
             f"antenna_summary {escaped(level['layer'])}: pass={level['pass']} "
             f"violate={level['violate']} unchecked={level['unchecked']} "
             f"with_conductor={level['gates_with_conductor']} worst_ratio={worst_text}"
+        )
+
+
+def _print_unevaluated_gate_rules(report: dict) -> None:
+    """Name an unevaluated ``--pdk`` gate-layer rule (issue #11774)."""
+    for entry in report.get("antenna_rules_not_evaluated") or []:
+        print(
+            f"antenna rule not evaluated: {entry['rule']} "
+            f"on {escaped(entry['layer'])} ({entry['reason']})"
         )
 
 
@@ -384,12 +394,12 @@ def _print_text(report: dict) -> None:
     print(f"gate_role: {escaped(report['gate_role'])}")
     _print_gate_count(report)
     _print_compact_note(report)
+    _print_unevaluated_gate_rules(report)
 
     for gate in report["gates"]:
         print()
         label = gate["net"] if gate["net"] else gate["gate_id"]
-        # (issue #9453) A declared-supply gate is exempt from grading; say
-        # so on the gate line rather than leaving a bare `unchecked`.
+        # (issue #9453) An exempt gate says why, not just `unchecked`.
         exemption = gate.get("antenna_exemption")
         exempt = (
             f" antenna_exemption={exemption['reason']} "
@@ -400,7 +410,7 @@ def _print_text(report: dict) -> None:
         print(
             f"{gate['gate_id']} ({escaped(label)}): "
             f"gate_area={gate['gate_area_um2']} um^2 "
-            f"antenna_verdict={gate['antenna_verdict']}{exempt}"
+            f"antenna_verdict={gate['antenna_verdict']}{exempt}{diode_note(gate)}"
         )
         for level in gate["levels"]:
             if level["step_area_um2"] is None:
@@ -419,7 +429,7 @@ def _print_text(report: dict) -> None:
                 f"cumulative={level['cumulative_area_um2']} um^2  "
                 f"antenna_ratio={level['antenna_ratio']} "
                 f"(max={level['antenna_ratio_max']}) "
-                f"verdict={level['verdict']}"
+                f"verdict={level['verdict']}{credit_suffix(level)}"
             )
             remedy = level["remedy"]
             if remedy is not None:

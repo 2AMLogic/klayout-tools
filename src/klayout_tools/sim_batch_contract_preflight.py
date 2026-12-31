@@ -30,7 +30,10 @@ from .sim_batch_contract_spec import (
     _request_features,
     _runner_gate_release,
 )
+from .sim_decks_reduce import WORKER_PROBE as _REDUCE_PROBE
 from .sim_errors import SimError
+from .sim_staging_data import WORKER_PROBE
+from .sim_terminal_voltage import WORKER_PROBE as _TERMINAL_VOLTAGE_PROBE
 
 if TYPE_CHECKING:
     pass
@@ -400,6 +403,9 @@ def _mandatory_feature_probe_shell(features: tuple[str, ...]) -> str:
         ("eye_step_or_phase", _EYE_STEP_PROBE),
         ("transition", _TRANSITION_PROBE),
         ("osdi_pdk_relative", _OSDI_PDK_PROBE),
+        ("filesource_data", WORKER_PROBE),
+        ("checks.terminal_voltage", _TERMINAL_VOLTAGE_PROBE),
+        ("decks[].reduce", _REDUCE_PROBE),
     ):
         if name in features:
             floor = _feature_release_key(name)

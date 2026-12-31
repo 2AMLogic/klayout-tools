@@ -24,12 +24,16 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.metadata
+import os
 import re
 import runpy
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 from klayout_tools import wave
 from klayout_tools.wave import WaveError
@@ -170,6 +174,42 @@ def test_wave_extra_pin_tracks_the_crate_version():
         f"klt-wave-native>={version},<{major}.{int(minor) + 1}"
     ]
     assert root["tool"]["uv"]["sources"]["klt-wave-native"] == {"path": "native/wave"}
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="bash is not installed")
+@pytest.mark.parametrize(("crate", "bindings"), [("yield", "pyo3"), ("wave", "bin")])
+def test_native_wheel_plan_matches_python_floor(crate, bindings, monkeypatch, tmp_path):
+    project = _load_toml(REPO_ROOT / "pyproject.toml")["project"]
+    native = _load_toml(REPO_ROOT / "native" / crate / "pyproject.toml")["project"]
+    assert native["requires-python"] == project["requires-python"]
+    floor = project["requires-python"].removeprefix(">=")
+    workflow = REPO_ROOT / ".github" / "workflows" / "publish-native.yml"
+    jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+    plan = jobs["plan"]
+    script = next(step["run"] for step in plan["steps"] if step.get("id") == "plan")
+    output = tmp_path / "output"
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent), prepend=os.pathsep)
+    monkeypatch.setenv("EVENT", "workflow_dispatch")
+    monkeypatch.setenv("INPUT_CRATE", crate)
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    subprocess.run(["bash", "-c", script], cwd=REPO_ROOT, check=True)
+
+    planned = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert planned["bindings"] == bindings
+    abi_tag = floor.replace(".", "")
+    assert planned["maturin_args"] == (
+        f"--features pyo3/abi3-py{abi_tag}" if bindings == "pyo3" else ""
+    )
+    assert plan["outputs"]["maturin_args"] == "${{ steps.plan.outputs.maturin_args }}"
+    build = next(
+        step for step in jobs["build"]["steps"] if step.get("name") == "Build wheel"
+    )
+    assert "${{ needs.plan.outputs.maturin_args }}" in build["with"]["args"]
+
+    matrix = jobs["test-wheel"]["strategy"]["matrix"]["include"]
+    assert {leg["target"] for leg in matrix if leg["python"] == floor} == {
+        leg["target"] for leg in matrix
+    }
 
 
 def test_wave_wheel_ships_the_repository_license():

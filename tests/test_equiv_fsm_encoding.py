@@ -305,7 +305,7 @@ def _context(tmp_path: Path, **extra) -> equiv_seq_stage1._SequentialReportConte
     side = _side([_write(tmp_path / "g.v", _COUNTER_RTL)])
     encoding = extra.get("fsm_encoding")
     return equiv_seq_stage1._SequentialReportContext(
-        inputs=ProofInputs.capture(side, side, encoding.digest if encoding else None),
+        inputs=ProofInputs.capture(side, side, encoding),
         engine="yosys-sequential",
         engine_version=None,
         yosys_binary=None,

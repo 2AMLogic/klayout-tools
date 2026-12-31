@@ -11,8 +11,10 @@ from threading import Event
 import pytest
 
 from helpers.batch_memory_fakes import deck_fleet_read
+from helpers.batch_owner_fakes import answers_heartbeats
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_observer
 from klayout_tools.cli import main
 from test_sim_batch import _CAP_REFUSAL, _fake_clock, _FakeClock, _FakeRunner
 from test_sim_batch_capacity_provenance import _on_clock
@@ -34,8 +36,7 @@ _NO_WAIT = "no capacity wait budget (one attempt)"
 
 
 class _Launcher(_FakeRunner):
-    """Answers each provisioner launch command as ``refuse(job id, attempt)``
-    says: a refusal's stderr, or ``None`` to launch."""
+    """Answers a launch as ``refuse(job id, attempt)`` says: stderr, or ``None``."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -65,6 +66,7 @@ class _Fleet(_MultiFleet):
         self.reported: dict[int, Event] = defaultdict(Event)
         self.settled: dict[int, Event] = defaultdict(Event)
 
+    @answers_heartbeats
     def read(self, argv, timeout_s):
         if argv[1] == "status":
             return fake_completed(json.dumps(inventory()))
@@ -79,8 +81,7 @@ class _Fleet(_MultiFleet):
 
 
 def _fleet(monkeypatch, status: dict | None = None):
-    """A deck fleet that launches for real, on a fake clock; the split path's
-    watch is on that clock. Returns the fleet and the clock."""
+    """A real-launch deck fleet, and the fake clock it and the split watch use."""
     clock = _FakeClock()
     fleet = _Fleet(status)
     install_fake_batch(monkeypatch, fleet)
@@ -277,17 +278,20 @@ def test_a_refusal_with_no_budget_is_one_attempt_and_says_nothing_was_waited(
 def test_two_shards_waiting_at_once_are_named_in_one_line(
     tmp_path, monkeypatch, capsys
 ):
-    """Both slices are refused once, each by a different code. Shard 1's
-    refusal lands once shard 0's is on stderr, and shard 0 launches only once
-    shard 1 is refused too, so the two threads' order is fixed."""
+    """Each slice is refused once, by its own code. Shard 1's refusal lands after
+    shard 0's retry queued at the closed gate (#11975); shard 0 is still named."""
     fleet, clock = _fleet(monkeypatch)
+    running, queued = Event(), Event()
+    on_queued = lambda job, waiting: waiting and queued.set()  # noqa: E731
+    monkeypatch.setattr(sim_batch_observer, "report_launch_queued", on_queued)
 
     def refuse(job, attempt):
         if _staged_ids(fleet.specs[job]) == ["d3", "d4"]:
-            fleet.reported[0].wait(timeout=10)
+            running.set()
+            assert attempt > 1 or queued.wait(timeout=10)
             return _CAP_REFUSAL if attempt == 1 else None
-        if attempt == 2:
-            fleet.reported[1].wait(timeout=10)
+        # Shard 0: refused once shard 1 is running, launches once it is refused.
+        assert (running if attempt == 1 else fleet.reported[1]).wait(timeout=10)
         return _NO_CAPACITY if attempt == 1 else None
 
     fleet.launcher.refuse = refuse
@@ -353,19 +357,18 @@ def test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending(
 ):
     """Only slice 1 is waiting when the refusal blocks its next launch."""
     fleet, clock = _fleet(monkeypatch, status={"state": "failed", "exit_code": "87"})
+    launching, ordered = Event(), []
 
     def collect(config, job_id, local_dir, **kwargs):
-        envelope = {
-            "command": "sim",
-            "code": sb.BATCH_RUNNER_MISMATCH_CODE,
-            "message": "runner too old",
-        }
-        (Path(local_dir) / sb.BATCH_REPORT_FILENAME).write_text(
-            json.dumps({"schema_version": 1, "error": envelope})
-        )
+        # Shard 0's refusal must not land before shard 1 is in its launch.
+        ordered.append(launching.wait(timeout=10))
+        error = dict(command="sim", code=sb.BATCH_RUNNER_MISMATCH_CODE, message="old")
+        report = Path(local_dir) / sb.BATCH_REPORT_FILENAME
+        report.write_text(json.dumps({"schema_version": 1, "error": error}))
 
     def refuse(job, attempt):
         if _staged_ids(fleet.specs[job]) == ["d1"]:
+            launching.set()
             for index in (0, 2, 3):
                 fleet.settled[index].wait(timeout=10)
             return _NO_CAPACITY
@@ -377,6 +380,7 @@ def test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending(
 
     report = _run(tmp_path, request, max_units_per_job=1, capacity_retries=0)
 
+    assert ordered == [True], "shard 0 was refused before shard 1 launched"
     assert [shard["state"] for shard in _shards(report)] == ["failed"] * 4
     assert _capacity_lines(_stderr(capsys)) == [
         _waiting("1 of 4", _waiter(1, _jobs(report)[1])),

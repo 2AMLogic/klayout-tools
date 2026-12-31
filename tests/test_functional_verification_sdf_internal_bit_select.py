@@ -17,8 +17,8 @@ same gate-level parse the run already compiles
 (`_collect_sdf_internal_bus_net_pins`), and `_drop_sdf_zero_delay_internal_
 bus_net_interconnects` removes exactly the all-zero entries under
 `environment.sdf.dropped`'s `zero_delay_internal_bus_net_interconnect`
-class. A non-zero entry on the same net stays in place and still fails the
-run loudly (the #5769 boundary, untouched).
+class. A non-zero entry on the same net is never dropped (the #5769
+boundary) and is refused before the build (issue #11977).
 
 This module carries the classification-level tests; the measured verdicts
 (raw Icarus, the end-to-end cocotb runs) live in the sibling

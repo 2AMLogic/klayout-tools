@@ -19,10 +19,10 @@ from .lvs import (
     _resolve_layout,
     select_circuit,
 )
+from .lvs_checkpoint import PORT_LABELS_STATE
 from .lvs_combine import (
     _combine_circuit_devices_safely,
     _correct_combine_parameters,
-    _flatten_netlist_safely,
     _resolve_combine_devices_per_circuit_targets,
     _unmatched_combine_devices_per_circuit_warnings,
 )
@@ -31,7 +31,13 @@ from .lvs_crash_diagnostics import crash_stage
 from .lvs_extraction_deck import ExtractionDeck, read_extraction_deck
 from .lvs_finfet import apply_finfet_bulk_hierarchy
 from .lvs_finfet_flatten import flatten_layout_netlist
-from .lvs_flatten import resolved_keep, root_selected_circuit
+from .lvs_flatten import (
+    abstraction_selection,
+    flatten_reference,
+    has_gate_level_reference,
+    layout_keep,
+    root_selected_circuit,
+)
 from .lvs_ignore_devices import ignore_devices_warnings
 from .lvs_known_limits import count_unsupported_asap7_instances
 from .lvs_layout_short_nets import apply_layout_short_nets
@@ -47,11 +53,20 @@ from .lvs_stack_normalise import (
     pairs_cover_devices,
 )
 from .lvs_supply import supply_fragmentation_findings
+from .netlist_normalize_scan import spice_name_key
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .lvs_run_options import _LvsRunOptions
+
+
+class LayoutCircuitNames(NamedTuple):
+    """Layout declarations and the subset used by the selected top before flattening."""
+
+    declared: set[str]
+    hierarchy: list[str]  # Selected root first, followed by its transitive callees.
+    cell_selection: dict[str, bool]  # See `lvs_flatten.abstraction_selection`.
 
 
 class _LayoutStage(NamedTuple):
@@ -71,7 +86,7 @@ class _LayoutStage(NamedTuple):
     power_only_pruning_warnings: list[dict[str, Any]]
     gate_level_port_alias_warnings: list[dict[str, Any]]
     combine_per_circuit_warnings: list[dict[str, Any]]
-    layout_circuit_names: set[str]
+    layout_circuit_names: LayoutCircuitNames
     finfet_bulk_records: Any
     layout_known_limit_counts: dict[str, int]
     layout_short_nets_warnings: list[dict[str, Any]]
@@ -98,6 +113,9 @@ class _LayoutStage(NamedTuple):
     #: Issue #11647: what ``options.resume_extract`` did -- ``{}`` when it
     ## was not asked for.
     checkpoint: dict[str, Any]
+    #: Issue #11759: the layout top's nets carrying two or more top-cell
+    #: labels, for `pin.short` (`[]` for every engine but `"klayout"`).
+    port_label_nets: list[dict[str, Any]]
 
 
 @crash_stage("layout resolution")
@@ -127,6 +145,7 @@ def _resolve_layout_stage(
     ignored_device_cells: list[dict[str, Any]] = []
     deck_missing_warnings: list[dict[str, Any]] = []
     checkpoint: dict[str, Any] = {}
+    port_labels: list[dict[str, Any]] = []  # issue #11759, for `pin.short`
     (
         layout_netlist,
         # Issue #2659: the request's own verbatim `layout.file`/
@@ -167,11 +186,13 @@ def _resolve_layout_stage(
         hierarchical=opts.hierarchical,
         resume_extract=opts.resume_extract,
         checkpoint_out=checkpoint,
+        port_labels_out=port_labels,
     )
     if checkpoint.get("resumed"):
         # A retained netlist carries no drawn label and no extractor: as
         # `layout.netlist`, the compare reads no locations back.
         net_locations = None
+        port_labels = checkpoint["record"]["state"][PORT_LABELS_STATE]
     if net_locations is not None:
         net_locations.label_positions = layout_net_label_positions
     extraction_deck = read_extraction_deck(opts.extract_report, layout_hash_source)
@@ -298,67 +319,58 @@ def _resolve_layout_stage(
             if layout_parameter_correction is not None:
                 combine_per_circuit_warnings.append(layout_parameter_correction)
 
-    # Issue #2952: the layout's circuit names are snapshotted before
-    # `flatten_layout` removes the per-macro circuits, so the
-    # `reference.unresolved_subckt_call` scan's same-named-layout-circuit
-    # exemption (a black-box/`--abstract-cells` macro paired by name) holds
-    # whether or not the layout is flattened.
-    layout_circuit_names = {
-        circuit.name.upper() for circuit in layout_netlist.each_circuit()
-    }
     # Issue #4514: the FinFET bulk policy runs per circuit *before* the layout
     # flatten, so rail labels drawn in sub-cells resolve inside their own cell.
     finfet_bulk_records = _apply_finfet_bulk_policy(
         layout_netlist, layout_spec, opts.finfet_layout, opts.finfet_bulk
     )
-    # Issue #6931: census of pinned unsupported ASAP7 masters beneath the
-    # selected top, taken while the netlist still carries its hierarchy --
-    # the FinFET extractor names each circuit after its GDS cell (verified:
-    # `LayoutToNetlist` with a `RecursiveShapeIterator` keeps per-cell
-    # circuits and one subcircuit entry per placement), and the optional
-    # flatten right below is what discards it. Consumed by `note_known_limit`
-    # only on a mismatching FinFET compare; gathered unconditionally because
-    # the walk is O(circuits + subcircuit edges).
+    # Count unsupported ASAP7 masters while their hierarchy is intact (#6931).
+    layout_top = layout_spec.get("top")
     layout_known_limit_counts = count_unsupported_asap7_instances(
-        layout_netlist, layout_spec.get("top")
+        layout_netlist, layout_top
     )
-    # Issue #9246: the selected top's pins whose net touches a subcircuit
-    # pin, read before `flatten_layout` inlines those subcircuits and takes
-    # their pins off the top's nets -- else `pin.open` (#9194) reads a pin
-    # wired only through an abstracted cell as a cut wire. Read only when the
-    # layout will be flattened. With `options.normalize_stacks` the flatten
-    # is deferred to `_stack_normalise`, which runs once this stage has
-    # returned, so the names are read here as `layout_circuit_names` above
-    # is: nothing between here and that flatten wires a top pin to a
-    # subcircuit pin.
-    subcircuit_wired_pins = (
-        _subcircuit_wired_pin_names(
-            select_circuit(layout_netlist, layout_spec.get("top"), "layout")
-        )
+    black_boxes = (
+        layout_keep(layout_netlist, reference_spec, opts.flatten_reference, layout_top)
         if opts.flatten_layout
         else None
     )
-    # Issue #9160: what each abstracted cell's circuit declares, taken before
-    # the flatten below can remove it -- the layout half of what
-    # `_abstract_cell_pin_findings` reads for a cell both flattens removed.
-    # Scoped to the circuits reachable from the compared top, as the compare
-    # is. Under `normalize_stacks` that flatten is `_stack_normalise`'s,
-    # after this stage returns, so this one point precedes it in every mode.
-    layout_declared_cell_pins = _declared_cell_pins(
-        _reachable_circuits(layout_netlist, layout_spec.get("top"), "layout"),
-        layout_abstracted_cells,
+    # Issue #9246: the selected top's pins whose net touches a subcircuit
+    # pin, read before `flatten_layout` inlines those subcircuits -- else
+    # `pin.open` (#9194) reads a pin wired only through an abstracted cell as
+    # a cut wire. Not read when black boxes are kept (a pin bare then is cut).
+    # Under `normalize_stacks` nothing before the deferred flatten rewires them.
+    subcircuit_wired_pins = (
+        _subcircuit_wired_pin_names(
+            select_circuit(layout_netlist, layout_top, "layout")
+        )
+        if opts.flatten_layout
+        and not black_boxes
+        and not (opts.flatten_reference and has_gate_level_reference(reference_spec))
+        else None
+    )
+    # Snapshot the compared cells' pins before either flatten can remove
+    # them, including the deferred flatten under `normalize_stacks` (#9160).
+    reachable = _reachable_circuits(layout_netlist, layout_top, "layout")
+    layout_declared_cell_pins = _declared_cell_pins(reachable, layout_abstracted_cells)
+    # Unresolved SPICE calls check all layout declarations (#2952). Missing
+    # Verilog cells check only the hierarchy being compared (#11995).
+    layout_circuit_names = LayoutCircuitNames(
+        {circuit.name.upper() for circuit in layout_netlist.each_circuit()},
+        [spice_name_key(circuit.name) for circuit in reachable],
+        abstraction_selection(layout_spec, layout_hash_source, opts.flatten_reference),
     )
     # Issue #8191: with `options.normalize_stacks` the flatten waits until the
     # reference has been read, so the normalisation sees both sides' circuits
     # (`_normalise_stacks_and_flatten`, called by `run_lvs`).
     if opts.flatten_layout and not opts.normalize_stacks:
         if "netlist" in layout_spec:
-            root_selected_circuit(layout_netlist, layout_spec.get("top"))
+            root_selected_circuit(layout_netlist, layout_top)
         flatten_layout_netlist(
             layout_netlist,
             opts.finfet_layout,
             flatten_warnings,
-            layout_spec.get("top"),
+            layout_top,
+            black_boxes,
         )
     return _LayoutStage(
         layout_netlist,
@@ -387,6 +399,7 @@ def _resolve_layout_stage(
         deck_missing_warnings,
         extraction_deck,
         checkpoint,
+        port_labels,
     )
 
 
@@ -413,6 +426,9 @@ def _stack_normalise(
     request: Mapping[str, Any],
     opts: _LvsRunOptions,
     flatten_warnings: list[dict[str, Any]],
+    *,
+    reference_subckts: frozenset[str] = frozenset(),
+    cell_selection: Mapping[str, bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Issue #8191: with ``options.normalize_stacks`` both stages leave their
     optional flatten to here, so the reduction sees every circuit pair the
@@ -441,25 +457,34 @@ def _stack_normalise(
         if covered
         else []
     )
+    gate_level = reference_spec.get("form") == "gate-level-verilog"
+    # Capture the compared hierarchy before layout flattening inlines it.
+    layout_hierarchy = [
+        spice_name_key(circuit.name)
+        for circuit in _reachable_circuits(layout_netlist, layout_top, "layout")
+    ]
     if opts.flatten_layout:
         # `layout.netlist` is refused on a FinFET deck, so the
         # `root_selected_circuit` branch of `_resolve_layout_stage` cannot apply.
+        keep = layout_keep(
+            layout_netlist, reference_spec, opts.flatten_reference, layout_top
+        )
         flatten_layout_netlist(
-            layout_netlist, opts.finfet_layout, flatten_warnings, layout_top
+            layout_netlist, opts.finfet_layout, flatten_warnings, layout_top, keep
         )
     if opts.flatten_reference:
-        root_selected_circuit(reference_netlist, reference_spec.get("top"))
-        warning = _flatten_netlist_safely(
+        warning = flatten_reference(
             reference_netlist,
-            "reference",
-            # Issue #9935: the same keep-list the reference stage resolves.
-            keep=resolved_keep(
-                opts.flatten_reference,
-                reference_netlist,
-                layout_netlist,
-                reference_spec.get("form") == "gate-level-verilog",
-            ),
-            top=reference_top,
+            reference_top,
+            opts.flatten_reference,
+            layout_netlist,
+            gate_level=gate_level,
+            supply_nets=opts.supply_nets,
+            reference_subckts=reference_subckts,
+            layout_spec=layout_spec,
+            layout_hierarchy=layout_hierarchy,
+            cell_selection=cell_selection or {},
+            layout_flattened=opts.flatten_layout,
         )
         if warning is not None:
             flatten_warnings.append(warning)

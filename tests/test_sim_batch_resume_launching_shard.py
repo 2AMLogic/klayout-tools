@@ -2,13 +2,12 @@
 (issue #10670).
 
 A launch command the client did not see the end of leaves its shard
-``launching`` in the map. The harvest cleared ``unstarted_waited_at`` once it
-read a state of that job (issue #10613), but the entry kept saying
-``launching``, so a later ``--resume`` that could not read the status waited
-it out as never started and stamped it, and the one after that submitted its
-units again: one duplicate paid job. Once any state is read -- by the harvest
-or by the dispatch's own poll -- the entry is now ``launched``, which every
-``--resume`` polls again and none gives up. Every test here goes through
+``launching`` in the map. Once any state of that job is read -- by the
+harvest, by the dispatch's own poll or by a diagnostic probe -- the entry
+becomes ``launched``, which every ``--resume`` polls again and none replaces
+or launches again. A shard whose status was never read is launched again
+under its own job id, never under a new one (issue #11574); that rule is in
+test_sim_batch_resume_relaunch_shard.py. Every test here goes through
 ``run_sim`` against the fake S3 transport: nothing calls the cloud.
 """
 
@@ -22,10 +21,11 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_resume as sbr
+from klayout_tools import sim_batch_harvest as sbh
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _launches
 from test_sim_batch_resume_running_shard import (
+    THROTTLED,
     UNREADABLE,
     _abandoned,
     _codes,
@@ -35,12 +35,11 @@ from test_sim_batch_resume_running_shard import (
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
-WAITED = sbm.UNSTARTED_WAITED_FIELD
 _UNREADABLE = [UNREADABLE]
 _LAUNCHED = ["launched"] * 4
 #: One resume's reads of the shard when its harvest cannot read the status
 #: at all and the dispatch's own first poll then finds the job ``running``.
-_READ_BY_THE_POLL = [UNREADABLE] * sbr._STATUS_READ_ATTEMPTS + ["running"]
+_READ_BY_THE_POLL = [UNREADABLE] * sbh._STATUS_READ_ATTEMPTS + ["running"]
 
 
 def _entry(fleet, job):
@@ -57,8 +56,8 @@ def _entry(fleet, job):
         ((["running"], _UNREADABLE, _UNREADABLE, _UNREADABLE), [0, 0, 0, 0], _LAUNCHED),
         (
             (_UNREADABLE, ["running"], _UNREADABLE, _UNREADABLE),
-            [0, 0, 0, 0],
-            ["launching", "launched", "launched", "launched"],
+            [1, 0, 0, 0],
+            _LAUNCHED,
         ),
         (
             (_READ_BY_THE_POLL, _UNREADABLE, _UNREADABLE, _UNREADABLE),
@@ -67,23 +66,24 @@ def _entry(fleet, job):
         ),
         (
             (_UNREADABLE, _UNREADABLE, _UNREADABLE, _UNREADABLE),
-            [0, 1, 0, 0],
-            ["launching", None, None, None],
+            [1, 0, 0, 0],
+            _LAUNCHED,
         ),
     ],
     ids=["read-first", "read-second", "read-by-the-poll", "never-read"],
 )
-def test_a_launching_shard_is_not_launched_again_once_its_job_was_read(
+def test_a_launching_shard_is_never_launched_again_once_its_job_was_read(
     tmp_path, monkeypatch, reads, launches, states
 ):
     """Four ``--resume`` runs against a shard left ``launching``, its sibling
     still running throughout. ``reads`` is what each resume reads of the
     shard's status, ``launches`` the paid launches of each and ``states`` the
-    map entry each leaves behind (``None``: its units took a new job). A job
-    whose state was read is ``launched`` from then on and polled by every
-    resume, however its status reads afterwards. One never read is waited out
-    once -- the entry stays ``launching``, stamped ``unstarted_waited_at`` --
-    and submitted again by the next resume alone."""
+    map entry each leaves behind. A job whose state was read is ``launched``
+    from then on and polled by every resume, however its status reads
+    afterwards. One the first resume cannot read is launched again under its
+    own id by that resume alone (#11574) -- never submitted under a new job,
+    so nothing is uploaded again -- and polled by every later one, whatever
+    it reads from then on."""
     fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
     _abandoned(fleet)
     other, late = fleet.job(_unit(0)), fleet.job(_unit(2))
@@ -101,51 +101,50 @@ def test_a_launching_shard_is_not_launched_again_once_its_job_was_read(
 
     assert paid == launches
     assert [entry and entry["state"] for entry in left] == states
-    # Only the shard that was waited out is stamped; one whose state was read
-    # is `launched` with its stamp cleared.
-    assert [bool(entry and entry[WAITED]) for entry in left] == [
-        state == "launching" for state in states
-    ]
+    assert all(entry["job_id"] == late and entry["launched_at"] for entry in left)
+    assert [_launches(fleet.runner)[before][3] if paid[0] else late] == [late]
 
     fleet.scripts = {other: ["done"], late: ["done"]}
     last = fleet.run(resume=True)
 
     assert all(c["status"] == "pass" for c in last["corners"])
     assert len(_launches(fleet.runner)) == before + sum(paid)
-    assert len(fleet.submitted) == 2 + sum(paid)
+    assert len(fleet.submitted) == 2
     assert not fleet.map_path.exists()
 
 
 @pytest.fixture
-def waited_shard(tmp_path, monkeypatch):
-    """A resume waited out the first shard. Its sibling is still running."""
+def unread_shard(tmp_path, monkeypatch):
+    """A resume could not read the first shard's status at all (throttled),
+    so it launched nothing and left the shard ``launching`` (#11574). Its
+    sibling is still running."""
     fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
     _abandoned(fleet)
     job, sibling = fleet.job(_unit(0)), fleet.job(_unit(2))
     fleet.set_launching(job)
-    fleet.scripts = {job: _UNREADABLE, sibling: ["running"]}
-    assert _codes(fleet.run(resume=True)) == {"batch_poll_timeout"}
+    fleet.scripts = {job: [THROTTLED], sibling: ["running"]}
+    assert _codes(fleet.run(resume=True)) == {"lost_shard", "batch_poll_timeout"}
     entry = fleet.entry(job)
-    assert entry["state"] == "launching" and entry[WAITED]
+    assert entry["state"] == "launching" and not entry.get("unstarted_waited_at")
     return fleet, job, sibling
 
 
 def _assert_launch_survives_unreadable_resumes(fleet, job):
     observed = fleet.entry(job)
     assert observed["state"] == "launched"
-    assert observed[WAITED] is None
+    assert not observed.get("unstarted_waited_at")
     assert observed["launched_at"]
     fleet.scripts[job] = _UNREADABLE
     for _ in range(2):
         assert _codes(fleet.run(resume=True)) == {"batch_poll_timeout"}
-        assert fleet.reads[job] > sbr._STATUS_READ_ATTEMPTS  # polled after harvest
+        assert fleet.reads[job] > sbh._STATUS_READ_ATTEMPTS  # polled after harvest
         assert fleet.entry(job)["launched_at"] == observed["launched_at"]
         assert len(_launches(fleet.runner)) == len(fleet.submitted) == 2
 
 
 @pytest.mark.parametrize("failed_collection", ["same-shard", "sibling"])
-def test_observed_launch_survives_failed_harvest(waited_shard, failed_collection):
-    fleet, job, sibling = waited_shard
+def test_observed_launch_survives_failed_harvest(unread_shard, failed_collection):
+    fleet, job, sibling = unread_shard
     fleet.scripts[job] = ["running"]
     terminal = job if failed_collection == "same-shard" else sibling
     fleet.scripts[terminal] = ["done"]
@@ -160,8 +159,10 @@ def test_observed_launch_survives_failed_harvest(waited_shard, failed_collection
     _assert_launch_survives_unreadable_resumes(fleet, job)
 
 
-def test_partial_attach_persists_observed_launch(waited_shard):
-    fleet, job, sibling = waited_shard
+def test_partial_attach_persists_observed_launch(unread_shard):
+    """``--attach --collect-partial`` records the state it reads and launches
+    nothing for a ``launching`` sibling it cannot read."""
+    fleet, job, sibling = unread_shard
     fleet.set_launching(sibling)
     unreadable = fleet.entry(sibling)
     fleet.scripts[sibling] = _UNREADABLE
@@ -192,7 +193,7 @@ def _launching_shard(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("options", "reads"),
     [
-        ({"resume": True}, [*_UNREADABLE * sbr._STATUS_READ_ATTEMPTS, "running"]),
+        ({"resume": True}, [*_UNREADABLE * sbh._STATUS_READ_ATTEMPTS, "running"]),
         ({"resume": True}, ["running", UNREADABLE]),
         ({"attach": True}, ["running"]),
     ],
@@ -215,8 +216,8 @@ def test_a_running_job_is_not_replaced_when_reattaching_fails(
     _assert_launch_survives_unreadable_resumes(fleet, job)
 
 
-def test_failed_lookup_preserves_launch_observed_during_harvest(waited_shard):
-    fleet, job, sibling = waited_shard
+def test_failed_lookup_preserves_launch_observed_during_harvest(unread_shard):
+    fleet, job, sibling = unread_shard
     fleet.scripts[job] = ["done"]
     fleet.runner.queue(f"/{job}/job.json", _throttled())
 
@@ -316,8 +317,12 @@ def test_applied_launch_timeout_records_the_diagnostic_status(
     assert fleet.entry(sibling)["state"] == "collected"
 
 
-def test_failed_replacement_launch_records_its_own_job(waited_shard):
-    fleet, old_job, _sibling = waited_shard
+def test_failed_replacement_launch_records_its_own_job(tmp_path, monkeypatch):
+    """A shard whose job failed is replaced during ``--resume``; when that
+    launch fails before reporting success, the diagnostic probe's read of the
+    job records the replacement as launched, and later resumes poll it."""
+    fleet, old_job, _sibling = _launching_shard(tmp_path, monkeypatch)
+    fleet.scripts[old_job] = ["failed"]
     fleet.default = ["running"]
     fleet.runner.queue(
         "launch --job", fake_completed(returncode=1, stderr="Connection reset")
@@ -366,9 +371,9 @@ def _observe(fleet, observer):
 
 @pytest.mark.parametrize("observer", _OBSERVERS)
 def test_a_transient_map_write_failure_still_records_the_launch(
-    waited_shard, monkeypatch, observer
+    unread_shard, monkeypatch, observer
 ):
-    fleet, job, _sibling = waited_shard
+    fleet, job, _sibling = unread_shard
     fleet.scripts[job] = ["running"]
     _fail_map_writes(monkeypatch, 1)
 
@@ -379,11 +384,11 @@ def test_a_transient_map_write_failure_still_records_the_launch(
 
 @pytest.mark.parametrize("observer", _OBSERVERS)
 def test_a_launch_that_cannot_be_recorded_is_reported(
-    waited_shard, monkeypatch, observer
+    unread_shard, monkeypatch, observer
 ):
     """The map write keeps failing: the run says which job was seen and what
     to do about the map, and launches nothing."""
-    fleet, job, _sibling = waited_shard
+    fleet, job, _sibling = unread_shard
     fleet.scripts[job] = ["running"]
     before = fleet.entry(job)
     _fail_map_writes(monkeypatch, 1000)
@@ -407,10 +412,13 @@ def test_a_launch_that_cannot_be_recorded_is_reported(
 
 @pytest.mark.parametrize("stateless", ["{}", '{"state": ""}', '{"state": null}'])
 @pytest.mark.parametrize("observer", _OBSERVERS)
-def test_a_status_without_a_state_does_not_record_a_launch(
+def test_a_status_without_a_state_is_not_read_as_a_launch(
     tmp_path, monkeypatch, observer, stateless
 ):
-    """Such a shard is still waited out once and then submitted again."""
+    """No observer records a launch from a ``status.json`` with no state:
+    nothing was read. A published status still says the job was launched, so
+    the dispatch's never-launched check records the shard ``launched`` once it
+    sees one (#11574), and no resume launches the job again."""
     fleet, job, _sibling = _launching_shard(tmp_path, monkeypatch)
     answer = fleet._status
     supplied = [stateless]
@@ -426,13 +434,14 @@ def test_a_status_without_a_state_does_not_record_a_launch(
     if observer != "harvest":
         _observe(fleet, observer)
         assert fleet.entry(job)["state"] == "launching"
-        supplied.clear()
         paid = []
         for _ in range(3):
             seen = len(_launches(fleet.runner))
             fleet.run(resume=True)
             paid.append(len(_launches(fleet.runner)) - seen)
-        assert paid == [0, 1, 0]
+        assert paid == [0, 0, 0]
+        assert fleet.entry(job)["job_id"] == job
+        assert fleet.entry(job)["state"] == "launched"
     else:
         published = []
         replace = os.replace
@@ -445,4 +454,7 @@ def test_a_status_without_a_state_does_not_record_a_launch(
         monkeypatch.setattr(os, "replace", record)
         fleet.run(resume=True)
         assert published
-        assert all(e is None or e["state"] == "launching" for e in published)
+        # The harvest's own write records nothing; the dispatch's records
+        # the published status.
+        assert published[0]["state"] == "launching"
+        assert published[-1]["state"] == "launched"

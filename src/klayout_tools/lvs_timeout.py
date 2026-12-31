@@ -228,8 +228,18 @@ def _send_result(conn: Connection, run: Callable[[], bool]) -> None:
 
 
 @contextlib.contextmanager
-def _fork_child(run: Callable[[], None], *, grace_s: float = 0) -> Iterator[Connection]:
-    """Yield a child-exit sentinel, then kill (after any grace) and reap.
+def _fork_child(
+    run: Callable[[], None],
+    *,
+    stop: Callable[[], None] | None = None,
+    grace_s: float = 0,
+) -> Iterator[Connection]:
+    """Yield a child-exit sentinel, then stop, kill (after any grace) and reap.
+
+    ``stop`` asks the child to end. It is part of the child's own exit, so no
+    interrupt can leave the child waited for but never asked (issue #11923).
+    A child that has to be killed takes the process group it leads with it, so
+    what it forked does not outlive it.
 
     Own the pipe before forking so startup failure closes both ends. A raw
     fork also keeps multiprocessing's shutdown hook from joining a compare
@@ -250,9 +260,16 @@ def _fork_child(run: Callable[[], None], *, grace_s: float = 0) -> Iterator[Conn
             exiting.close()
             yield done
         finally:
+            if stop is not None:
+                with contextlib.suppress(OSError):  # it may be gone already
+                    stop()
             if not done.poll(grace_s):
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
+                # The child first, so that it forks nothing more. Only one that
+                # called ``setsid`` leads a group; macOS answers EPERM for a
+                # group of zombies.
+                for kill in (os.kill, os.killpg):
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        kill(pid, signal.SIGKILL)
             with contextlib.suppress(ChildProcessError):  # host may reap SIGCHLD
                 os.waitpid(pid, 0)
 
@@ -322,8 +339,13 @@ def _wait_for_child(
             resources.enter_context(parent_conn)
             resources.enter_context(child_conn)
             supervise = partial(_child, child_conn, parent_conn, os.getpid(), run)
+            # Told, not left to find EOF: another thread's fork may still hold a
+            # copy of this end.
+            stop = partial(parent_conn.send, "stop")
             started = time.monotonic()
-            resources.enter_context(_fork_child(supervise, grace_s=_TERMINATE_GRACE_S))
+            resources.enter_context(
+                _fork_child(supervise, stop=stop, grace_s=_TERMINATE_GRACE_S)
+            )
         except TimeoutError:
             # Pipe creation and fork have no timeout. A deadline here is the caller's.
             raise
@@ -333,12 +355,7 @@ def _wait_for_child(
             ) from exc
 
         child_conn.close()
-        try:
-            _wait_for_result(parent_conn, started, timeout_s, context)
-        finally:
-            # Another thread's fork may still hold a copy of this end.
-            with contextlib.suppress(OSError):
-                parent_conn.send("stop")
+        _wait_for_result(parent_conn, started, timeout_s, context)
 
 
 def _wait_for_result(

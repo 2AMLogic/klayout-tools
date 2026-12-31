@@ -87,6 +87,28 @@ def _bounded_simulator(
     }
     if "binary_sha256" in sim and _capture_engine_digest(request or {}):
         result["binary_sha256"] = normalize_sha256(sim["binary_sha256"])
+        result.update(_bounded_launcher(sim))
+    return result
+
+
+def _bounded_launcher(sim: dict[str, Any]) -> dict[str, str | None]:
+    """The capture's account of what the selected executable is (issue
+    #11664), kept only beside a digest of that executable:
+    ``binary_kind`` is ``"binary"`` or ``"launcher"``, and a launcher's
+    ``launcher_target`` is an absolute path and ``launcher_target_sha256`` a
+    lowercase digest. Anything else -- an older capture, a value that is not
+    one of these -- adds nothing, as if the executable were a plain binary."""
+    kind = sim.get("binary_kind")
+    if kind not in ("binary", "launcher"):
+        return {}
+    result: dict[str, str | None] = {"binary_kind": kind}
+    if kind == "launcher":
+        target = _bounded_str(sim.get("launcher_target"))
+        absolute = target if target and target.startswith("/") else None
+        result["launcher_target"] = absolute
+        result["launcher_target_sha256"] = normalize_sha256(
+            sim.get("launcher_target_sha256")
+        )
     return result
 
 
@@ -200,7 +222,27 @@ def runner_threads_per_worker(report: dict[str, Any] | None) -> int | None:
     )
 
 
+def runner_init_observation(report: dict[str, Any] | None) -> dict[str, Any]:
+    """Distinguish an old worker's absent observation from invalid evidence.
+
+    A legacy adoption can assert missing lines, but must not ignore different
+    lines just because the same observation also has a malformed digest.
+    Only the bounded observation or the fact it was unreadable leaves here.
+    """
+    environment = report.get("environment") if isinstance(report, dict) else None
+    observation: dict[str, Any] = {
+        "ngspice_init": bounded_ngspice_init(environment),
+        "threads_per_worker": bounded_threads_per_worker(environment),
+    }
+    if isinstance(environment, dict):
+        for key in ("ngspice_init", "threads_per_worker"):
+            if environment.get(key) is not None and observation[key] is None:
+                observation[f"{key}_malformed"] = True
+    return observation
+
+
 _DESCRIPTOR_READER = files("klayout_tools").joinpath("_pdk_descriptor_reader.py")
+_LAUNCHER_READER = files("klayout_tools").joinpath("_ngspice_launcher.py")
 _WORKER_CAPTURE_PROGRAM = (
     WORKER_CAPTURE_TEMPLATE.replace("@BAN@", str(WORKER_CAPTURE_BANNER_MAX))
     .replace("@STR@", str(WORKER_CAPTURE_STR_MAX))
@@ -209,6 +251,7 @@ _WORKER_CAPTURE_PROGRAM = (
     .replace("@MODEL_REPORT@", str(WORKER_CAPTURE_MODEL_INPUTS_REPORT_MAX))
     .replace("@STORE_EVIDENCE@", worker_store_evidence_source())
     .replace("@DESCRIPTOR_READER@", _DESCRIPTOR_READER.read_text("utf-8"))
+    .replace("@LAUNCHER_READER@", _LAUNCHER_READER.read_text("utf-8"))
 )
 
 

@@ -1,12 +1,25 @@
-"""Post-run scan of a written synthesize netlist for constructs
-`klt place-and-route`'s own pre-flight will refuse -- surviving bare
-``x``-valued constants (issue #5074) and the behavioural ``reg``/``always``
-rendering of a latch the synthesis library had no cell for (issue #5792) --
-so the caller hears it from the stage that wrote the netlist, not as a raw
-syntax error from a later stage."""
+"""Post-run scans of a written synthesize netlist -- for the constructs
+`klt place-and-route`'s own pre-flight will refuse, so the caller hears it
+from the stage that wrote the netlist rather than as a raw syntax error from
+a later stage (a surviving bare ``x``-valued constant, issue #5074, and the
+behavioural ``reg``/``always`` rendering of a latch the synthesis library had
+no cell for, issue #5792), and since issue #11674 for the open inputs that
+stage refuses too: an instance input port nothing connects, or a net cells
+read and nothing drives (:func:`open_input_scan`, the ``structural`` verdict
+rather than a ``warnings`` entry).
+"""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from typing import Any
+
+from .netlist_connectivity_scan import (
+    CellPins,
+    cell_pins_from_lef,
+    liberty_pin_directions,
+    scan_open_inputs,
+)
 from .netlist_construct_scan import (
     NETLIST_BEHAVIOURAL_LATCH_RE,
     NETLIST_X_CONSTANT_RE,
@@ -141,3 +154,46 @@ def netlist_warnings(
     )
     warnings.update(netlist_behavioural_latch_warning(netlist_text))
     return warnings
+
+
+def open_input_scan(
+    netlist_path: str,
+    liberty_path: str,
+    macros: Sequence[dict[str, Any]],
+    top: str,
+) -> dict[str, list[Any]]:
+    """The open-input findings of the written netlist at ``netlist_path``
+    (issue #11674): :func:`klayout_tools.netlist_connectivity_scan.
+    scan_open_inputs` over the modules under ``top`` -- including its
+    ``undriven_outputs``, which only the genlib path acts on (issue #11964,
+    :func:`klayout_tools.synthesize_genlib_checks.check_undriven_outputs`) --
+    with every cell's pin directions resolved the way this run made the cell
+    visible to Yosys. Standard cells come from the liberty ``dfflibmap``/``abc``
+    mapped against; each declared macro from the validated record's own LEF
+    pin list (``macros[].pins``, supply pins excluded), or from its liberty
+    when it has no LEF (issue #5612). A macro with neither is left for the
+    scan to name in ``unchecked_cells``. The generic target has no standard
+    cell library to read.
+    """
+    try:
+        with open(netlist_path, encoding="utf-8", errors="replace") as handle:
+            netlist_text = handle.read()
+    except OSError:
+        return {
+            "open_input_pins": [],
+            "undriven_nets": [],
+            "unchecked_cells": [],
+            "undriven_outputs": [],
+        }
+    pin_directions = dict(liberty_pin_directions(liberty_path)) if liberty_path else {}
+    for macro in macros:
+        pins: CellPins | None
+        if macro.get("lef") is not None:
+            pins = cell_pins_from_lef(macro.get("pins") or ())
+        elif macro.get("lib") is not None:
+            pins = liberty_pin_directions(macro["lib"]).get(macro["cell"])
+        else:
+            continue
+        if pins is not None:
+            pin_directions[macro["cell"]] = pins
+    return scan_open_inputs(netlist_text, pin_directions=pin_directions, top=top)

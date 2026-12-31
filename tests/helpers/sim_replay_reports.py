@@ -49,6 +49,19 @@ def two_samples(vout=(1.0, 1.1), iq=(2e-6, 3e-6)) -> dict:
     return report(*(sample(i, {"vout": vout[i], "iq": iq[i]}) for i in range(2)))
 
 
+#: ``with_init(report, ABSENT)`` leaves the report without the init block.
+ABSENT = object()
+
+
+def with_init(report: dict, block) -> dict:
+    """``report`` with ``environment.ngspice_init`` set to ``block``."""
+    if block is ABSENT:
+        report["environment"].pop("ngspice_init", None)
+    else:
+        report["environment"]["ngspice_init"] = block
+    return report
+
+
 def write(tmp_path: Path, name: str, payload) -> str:
     path = tmp_path / name
     path.write_text(json.dumps(payload))

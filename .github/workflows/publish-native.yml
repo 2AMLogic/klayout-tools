@@ -75,8 +75,8 @@ jobs:
           # How the crate is packaged, which the build and test legs key on.
           case "$crate" in
             # pyo3 extension: abi3, so one wheel per platform covers every
-            # CPython >= 3.10 (the project's `requires-python`).
-            yield) bindings="pyo3"; maturin_args="--features pyo3/abi3-py310" ;;
+            # CPython >= 3.11 (the project's `requires-python`).
+            yield) bindings="pyo3"; maturin_args="--features pyo3/abi3-py311" ;;
             # Standalone binary (`bindings = "bin"` in native/wave/
             # pyproject.toml): no pyo3 feature to pass, no module to import.
             wave) bindings="bin"; maturin_args="" ;;
@@ -109,11 +109,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # pyo3 crates: abi3, so one wheel per platform covers every CPython >=
-      # 3.10 (the project's `requires-python`), instead of a wheel per
-      # interpreter. The feature is passed here (from the plan job's
-      # `maturin_args`), not in `[tool.maturin]`, so the checkout's
-      # from-source dev build is unchanged; a bin crate passes none.
+      # Apply the plan's abi3 feature only to extension wheel builds. Bin
+      # wheels receive no feature flag, and checkout builds use their own
+      # pyproject.toml settings.
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
@@ -157,9 +155,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux-x86_64, runner: ubuntu-24.04, python: "3.10" }
+          - { target: linux-x86_64, runner: ubuntu-24.04, python: "3.11" }
           - { target: linux-x86_64, runner: ubuntu-24.04, python: "3.13" }
-          - { target: macos-arm64, runner: macos-15, python: "3.10" }
+          - { target: macos-arm64, runner: macos-15, python: "3.11" }
           - { target: macos-arm64, runner: macos-15, python: "3.13" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

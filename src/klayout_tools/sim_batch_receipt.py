@@ -15,7 +15,9 @@ from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
+from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_netlist import check_recorded_closure, resume_blockers
+from .sim_batch_request_identity import receipt_request_sha256, timeout_hint
 from .sim_errors import SimError
 from .sim_include_digest import lifted_target
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
@@ -135,15 +137,6 @@ def request_sha256(request: dict[str, Any]) -> str:
     ).hexdigest()
 
 
-def receipt_request_sha256(request: dict[str, Any]) -> str:
-    """Digest used by single-job corner receipts: submission-only batch
-    fields (``capacity_wait_s``, ...) are excluded so a flag-less ``--attach``
-    of the original request verifies (issue #5194)."""
-    from . import sim_batch_shards
-
-    return sim_batch_shards.receipt_request_sha256(request)
-
-
 def corner_receipt_identity(
     request: dict[str, Any],
     netlist_sha256: str | None,
@@ -162,6 +155,7 @@ def corner_receipt_identity(
         identity["unit_count"] = len(corner_points)
         if (digest := units_digest(corner_points)) is not None:
             identity["units_sha256"] = digest
+            identity["corner_ids"] = [point.corner_id for point in corner_points]
     return identity
 
 
@@ -260,13 +254,11 @@ def bind_allocation_record(
         return
     if shard is None:
         persist = partial(_confirm_receipt, path, job_id)
+        after_run = partial(confirm_finished_allocation, path, job_id, sharded=False)
     else:
         manifest, index = shard
         persist = partial(manifest.mark, index, "allocated", job_id=job_id)
-    record_path = shard[0].path if shard is not None else path
-    after_run = partial(
-        confirm_finished_allocation, record_path, job_id, sharded=shard is not None
-    )
+        after_run = partial(manifest.confirm_finished_allocation, job_id)
     observer.on_allocation_record(config, job_id, AllocationRecord(persist, after_run))
 
 
@@ -320,17 +312,16 @@ def check_attach_receipt(
     """Refuse ``--attach`` with a request other than the one the job was
     submitted from, when the local submit receipt says so. No receipt, an
     unreadable one, or one for a different job id -> proceed, nothing verified.
-
+    Settings a ``--batch-set`` flag writes may differ (issue #11816).
     Returns what the receipt vouched for; ``closure_verified`` is ``False``
-    whenever it records nothing this run can vouch for. A recorded closure
-    that differs in anything this host can read refuses as an edit, since
-    restoring files is the remedy. One that differs only in the nonces of the
-    includes the worker reads for itself (issue #11346; #8697 had refused
-    those) is collected, with them returned as ``unverified``. A receipt that
-    recorded an ``unresolved`` closure still refuses: that nonce can never be
-    satisfied."""
+    whenever it records nothing this run can vouch for. A recorded closure that
+    differs in anything this host can read refuses as an edit (restoring files
+    is the remedy). One differing only in the nonces of the includes the worker
+    reads for itself (issue #11346; #8697 had refused those) is collected, with
+    them returned as ``unverified``. A recorded ``unresolved`` closure still
+    refuses: that nonce can never be satisfied."""
     from . import sim_batch
-    from .sim_batch_resume_receipt import _accepted_digests
+    from .sim_batch_resume_receipt import _accepted_digests, attach_request_sha256
 
     receipt = _read_receipt(artifacts_dir)
     if receipt is None or receipt.get("job_id") != job_id:
@@ -338,13 +329,16 @@ def check_attach_receipt(
     path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
     recorded = receipt.get("request_sha256")
     supplied = receipt_request_sha256(request)
-    if isinstance(recorded, str) and recorded not in _accepted_digests(
-        receipt, request
+    if (
+        isinstance(recorded, str)
+        and recorded not in _accepted_digests(receipt, request)
+        and receipt.get("attach_request_sha256") != attach_request_sha256(request)
     ):
         raise SimError(
             f"--attach {job_id}: the supplied request (sha256 {supplied}) is not "
             f"the request this job was submitted from (receipt {path} records "
-            f"request_sha256 {recorded}); pass the original request file",
+            f"request_sha256 {recorded}); pass the original request file"
+            f"{timeout_hint(receipt, request)}",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     recorded_netlist = receipt.get("netlist_sha256")
@@ -441,7 +435,8 @@ def resumable_job(
         os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
         for_resume=batch_netlist is not None,
     )
-    if receipt is None:
+    # Skip a receipt a retry replaced (#11689) or whose job orphaned every unit.
+    if receipt is None or any(map(receipt.get, (SUPERSEDED_FIELD, "units_orphaned"))):
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):

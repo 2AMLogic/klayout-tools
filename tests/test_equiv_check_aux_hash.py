@@ -1,35 +1,20 @@
-"""`klt equiv --check` re-hashes the input files ``sources`` does not cover
-(issue #9665).
+"""Check that reports pin auxiliary inputs separately from sources (#9665).
 
-``_equiv_input_hash`` hashes only ``gold.sources + gate.sources``, and that
-value was the sole comparison ``--check`` made. A committed ``equivalent``
-report for a gate-level netlist therefore still read ``match`` after its
-liberty was edited -- including an edit that flips the verdict, because a
-gate-level proof is a function of the liberty's ``function`` strings. The
-report now records ``provenance.input.aux_content_hash`` beside
-``content_hash`` whenever a side declares a liberty, and ``--check`` compares
-it.
-
-Three groups:
-
-- **What the report records**, with a stubbed engine: the new key beside an
-  untouched ``content_hash``, and nothing new for a request without a
-  liberty.
-- **What ``--check`` answers**, against hand-committed envelopes -- the shape
-  of a retrieved remote envelope and of a report written by an older ``klt``.
-  No engine is involved.
-- **Real Yosys**: the reproduction itself, on a gate netlist whose liberty
-  cell is edited after the report was committed.
+The stubbed engine tests the report shape. Hand-written envelopes cover
+older and remote reports. Live Yosys verifies that a Liberty function edit
+changes the verdict and is detected by ``--check``.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
 import pytest
 
+from helpers.equiv_aux_hashes import expected_aux_hashes
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv
@@ -98,11 +83,21 @@ def _bare_name_yosys_resolution(monkeypatch):
 @pytest.fixture
 def stubbed_yosys(monkeypatch):
     """A ``subprocess.run`` stand-in that proves every script and leaves the
-    netlist behind, so ``run_equiv`` reaches ``_build_report``."""
+    netlist behind, so ``run_equiv`` reaches ``_build_report``. A script that
+    dumps a design (the pre-proof opaque-instance check, issue #10887) gets a
+    top with no instances."""
 
     def run(cmd, **kwargs):
         if cmd[1:] == ["-V"]:
             return fake_completed(stdout="Yosys 0.67 (git sha1 deadbeef)\n")
+        script = Path(cmd[2]).read_text(encoding="utf-8")
+        design = '{"modules": {"top": {"attributes": {"top": 1}}}}'
+        for dump in re.findall(r"^write_json (\S+)$", script, re.MULTILINE):
+            Path(dump).write_text(design, encoding="utf-8")
+        if "-E" in cmd:
+            Path(cmd[cmd.index("-E") + 1]).write_text(
+                f"output: {cmd[2]}\n", encoding="utf-8"
+            )
         Path(cmd[2]).with_name("equiv_netlist.v").write_text(_NETLIST, encoding="utf-8")
         return fake_completed(stdout=_SAT_SUCCESS_TEXT)
 
@@ -168,6 +163,8 @@ def _input_block(gold: dict, gate: dict, *liberties: Path) -> dict:
         block["aux_content_hash"] = combined_content_hash(
             [str(path) for path in liberties]
         )
+    if liberties:
+        block["aux_hashes"] = expected_aux_hashes(gold, gate)
     return block
 
 
@@ -199,6 +196,7 @@ def test_report_records_the_liberty_digest_beside_an_untouched_content_hash(
         "role",
         "source_hashes",
         "aux_content_hash",
+        "aux_hashes",
     ]
     assert plain["provenance"]["input"] == _input_block(plain_gold, plain_gate)
     liberty_hash = report["provenance"]["input"]["content_hash"]

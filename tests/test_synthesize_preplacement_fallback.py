@@ -5,11 +5,13 @@ is stubbed, as in ``test_synthesize_preplacement_verify_flow.py``. The real
 engines are in ``test_synthesize_preplacement_hierarchy.py``.
 """
 
+import shutil
 from pathlib import Path
 
 import pytest
 
 from klayout_tools import synthesize_preplacement as preplacement
+from klayout_tools import synthesize_preplacement_verify as verify
 from klayout_tools.equiv_errors import EquivError
 from klayout_tools.synthesize_abc_stages import SynthesizeError
 from test_synthesize_preplacement_verify import _AFTER, _BEFORE, _LIBERTY, _edit
@@ -47,19 +49,12 @@ class _Hierarchical(_Flow):
         top = _verilog([top_body, "bank u (.a(a), .b(b), .clk(clk));"])
         self.original.write_text(bank + top)
         flat = [_flattened(line) for line in _BEFORE]
-        self.flat = _verilog(flat)
+        self.repair_input = directory / "top_preplacement.flat.v"
+        self.repair_input.write_text(_verilog(flat))
         export = _verilog([_flattened(line) for line in _AFTER])
         self.candidate.write_text(export)
         self.repeats = dict.fromkeys((1, 2), export)
         self.violators.write_text(self.violators.read_text().replace("u0/X", "u/u0/X"))
-
-    def run_session(self, stage, netlist, *, repair_commands, threads=None):
-        super().run_session(
-            stage, netlist, repair_commands=repair_commands, threads=threads
-        )
-        if stage == "original":
-            path = repair_commands[0].removeprefix("write_verilog ")
-            Path(path).write_text(self.flat)
 
 
 def _flattened(line):
@@ -106,7 +101,7 @@ def test_an_inconclusive_proof_fails_by_default(flow):
     flow.verdict = _INCONCLUSIVE
     with pytest.raises(SynthesizeError, match="did not reach a verdict"):
         flow.run()
-    assert flow.events == ["original", "proof"]
+    assert flow.events == ["reference", "proof"]
 
 
 def test_the_fallback_accepts_the_structural_checks_and_says_so(flow):
@@ -179,6 +174,90 @@ def test_the_fallback_does_not_excuse_a_failed_structural_check(flow):
         flow.run(structural_fallback=True)
 
 
+@pytest.mark.skipif(shutil.which("yosys") is None, reason="requires Yosys")
+@pytest.mark.parametrize("alias", ["intact", "missing", "backwards"])
+def test_fallback_checks_the_mapped_driver_before_publishing(
+    tmp_path, monkeypatch, alias
+):
+    """Both OpenROAD exports can lose the same bit. Only the mapped input keeps it."""
+    liberty = tmp_path / "cells.lib"
+    liberty.write_text(_LIBERTY.rstrip().removesuffix("}") + _MACRO % "macro" + "}")
+    mapped = tmp_path / "top_synth.v"
+    ports = "a, b, clk, io, in_i, z_o"
+    design = [
+        "inout io;",
+        "input [1:0] in_i;",
+        "output [2:0] z_o;",
+        "wire [2:0] bus;",
+        "wire floating, macro_q, n, m;",
+        "macro mem (.D(io), .Q(macro_q));",
+        "and2_1 loads (.A(floating), .B(macro_q), .X());",
+        "assign z_o = bus;",
+    ]
+    mapped.write_text(
+        "module pass(p, q); input [1:0] p; output [2:0] q; "
+        "assign q = {1'b1, p}; endmodule\n"
+        + _verilog([*design, "pass p (.p(in_i), .q(bus));", *_BEFORE], ports)
+    )
+    connection = {
+        "intact": "assign bus[0] = in_i[0];",
+        "missing": "",
+        "backwards": "assign in_i[0] = bus[0];",
+    }[alias]
+    exported = [
+        *design,
+        "assign bus[2] = 1'b1;",
+        "assign bus[1] = in_i[1];",
+        connection,
+    ]
+    after = _verilog([*exported, *_AFTER], ports)
+    candidate = tmp_path / "top_preplacement.pending.v"
+    published = tmp_path / "top_preplacement.v"
+    monkeypatch.setattr(verify, "run_equiv", lambda *args, **kwargs: _INCONCLUSIVE)
+
+    def session(stage, netlist, **kwargs):
+        if stage == "repair":
+            candidate.write_text(after)
+            row = "u0/X 1 2 -1 (VIOLATED)"
+            verify.session_files(tmp_path, stage)[1].write_text(row)
+            return row
+        if stage == "original":
+            # What OpenROAD's unrepaired write_verilog would have written.
+            (tmp_path / "top_preplacement.original.v").write_text(
+                _verilog([*exported, *_BEFORE], ports)
+            )
+        elif stage.startswith("threads"):
+            (tmp_path / f"top_preplacement.{stage}.v").write_text(after)
+        elif stage in ("baseline", "candidate"):
+            verify.session_files(tmp_path, stage)[2].write_text("{}")
+        return None
+
+    monkeypatch.setattr(preplacement, "_session", session)
+
+    def repair():
+        return preplacement.repair_fields(
+            {"enabled": True, "structural_fallback": True},
+            netlist_path=str(mapped),
+            hdl_toplevel="top",
+            liberty_path=str(liberty),
+            lefs=(),
+            clocks=[],
+            macros=[],
+            macro_inputs=[],
+            dont_use=(),
+            repo_root=str(tmp_path),
+        )["preplacement_repair"]
+
+    if alias == "intact":
+        assert repair()["verification"]["equivalence"]["status"] == "inconclusive"
+        assert published.read_text() == after
+    else:
+        message = "changed connections" if alias == "missing" else r"z_o\[0\].*undriven"
+        with pytest.raises(SynthesizeError, match=message):
+            repair()
+        assert not published.exists()
+
+
 # Two hard macros with the same pins and no output function.
 _MACRO = "cell (%s) { pin (D) { direction : input; } pin (Q) { direction : output; } }"
 _ROMS = "\n".join(_MACRO % name for name in ("rom_zero", "rom_one"))
@@ -221,7 +300,7 @@ def test_the_fallback_rejects_a_swapped_macro(tmp_path, monkeypatch):
 
     with pytest.raises(SynthesizeError, match="'mem' went from rom_zero to rom_one"):
         flow.run(structural_fallback=True)
-    assert flow.events == ["original", "proof"]
+    assert flow.events == ["reference", "proof"]
 
 
 @pytest.mark.parametrize(
@@ -249,6 +328,7 @@ def test_the_stage_passes_the_option_and_discloses_an_unproven_export(
 
     monkeypatch.setattr(preplacement, "_session", session)
     monkeypatch.setattr(preplacement, "verify_repair", verify_repair)
+    (tmp_path / "top_synth.v").write_text("module top(); endmodule\n")
 
     stage = preplacement.repair_fields(
         config,

@@ -469,6 +469,7 @@ diffed sky130's compiled deck against ``sky130.lvs``.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 
 from . import (
     CapacitorDevice,
@@ -667,6 +668,25 @@ def _sg13g2_routing_beol_rules() -> Iterator[DrcRule]:
 # rescales this against a layout's own actual dbu at run time.
 NOMINAL_DBU_UM = 0.001
 
+# sg13g2_maximal.drc: NAct = Activ & (nSD | (Activ - (nSD_block | pSD))).
+_NACT_LV = DerivedLayer(
+    base=(1, 0),
+    sized_by_um=0.0,
+    intersect_with=(7, 0),
+    mode="implicit_implant",
+    implicit_exclude=((7, 21), (14, 0)),
+    context_layers=((44, 0),),
+    context="far",  # outside ThickGateOx
+)
+_NACT_HV = replace(
+    _NACT_LV,
+    context="near",
+    context2_layers=((16, 0),),
+    context2="far",  # outside DigiBnd
+)
+_NACT_DIG = replace(_NACT_HV, context2="near")
+
+
 DECK: list[DrcRule] = [
     # --- NWell (issue #3571), rule_decks/feol/5_1_nwell.drc + the maximal
     # deck. Before this the deck had no NWell rule at all, so `31/0` was
@@ -712,13 +732,12 @@ DECK: list[DrcRule] = [
     # sg13cmos5l transcription (#3573/#3645/#3646/#3682); values are this
     # deck's own (sg13g2_tech_default.json NW_c..NW_f1_digibnd), read from its
     # own pinned PDK. Each rule checks a *derived* implanted-Activ region
-    # (`Activ & pSD` / `Activ & nSD`) against NWell, split LV/HV by the
+    # (P+: `Activ & pSD`; N+: the runset's NAct above) against NWell, split LV/HV by the
     # ThickGateOx marker (44/0) and HV/digital by DigiBnd (16/0) through the
     # near/far well-context partition (whole-polygon selection).
     # Approximations versus the upstream operand derivations (none dropped):
-    #   * P+/N+ Activ is the drawn implant overlap; the upstream operand is
-    #     `Activ - nSD_drv` for P+. Activ with neither implant drawn is not
-    #     checked here.
+    #   * P+ Activ uses the drawn pSD overlap; the upstream P+ operand is
+    #     `Activ - nSD_drv`.
     #   * ThickGateOx/DigiBnd scoping selects whole Activ polygons; upstream
     #     clips with a boolean NOT. Only a polygon straddling a marker edge
     #     can differ.
@@ -774,7 +793,8 @@ DECK: list[DrcRule] = [
     DrcRule(
         id="nwell.enclosing.nactiv.1",
         description=(
-            "minimum NWell enclosure of N+ Activ (well tie) outside ThickGateOx"
+            "minimum NWell enclosure of explicit or implicit N+ Activ "
+            "(well tie) outside ThickGateOx"
         ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
@@ -787,19 +807,16 @@ DECK: list[DrcRule] = [
         # empty for this LV operand. N+ Activ wholly outside NWell (an NMOS
         # source/drain) is not an NWell tie and is not flagged; one straddling a well
         # edge is
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="far",
-        ),
+        derived_layer=_NACT_LV,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.e"),
     ),
     DrcRule(
         id="nwell.enclosing.nactiv.hv.1",
-        description="minimum NWell enclosure of N+ Activ (well tie) inside ThickGateOx",
+        description=(
+            "minimum NWell enclosure of explicit or implicit N+ Activ "
+            "(well tie) inside ThickGateOx"
+        ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
         check="enclosed",
@@ -808,55 +825,39 @@ DECK: list[DrcRule] = [
         # NAct_NWellHV_ana.ext_outside(SVaricap.ext_or(schottky_nbl1, schottky_nw1,
         # scr1)).ext_enclosed(NWell, 0.62.um, ...) -> "Min. NWell enclosure of NWell tie
         # surrounded entirely by NWell in N+Activ inside ThickGateOx = 0.62"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="near",
-            context2_layers=((16, 0),),  # DigiBnd
-            context2="far",
-        ),
+        derived_layer=_NACT_HV,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.e1"),
     ),
     DrcRule(
         id="nwell.space.nactiv.1",
-        description="minimum NWell space to external N+ Activ outside ThickGateOx",
+        description=(
+            "minimum NWell space to external N+ Activ "
+            "(explicit or implicit) outside ThickGateOx"
+        ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
         check="separation",
         threshold_dbu=310,  # 0.31 um
         # sg13g2_maximal.drc rule "NW.d": NWell_Nsram.ext_separation(NActLV, 0.31.um,
         # ...) -> "Min. NWell space to external N+Activ not inside ThickGateOx = 0.31"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="far",
-        ),
+        derived_layer=_NACT_LV,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.d"),
     ),
     DrcRule(
         id="nwell.space.nactiv.hv.1",
-        description="minimum NWell space to external N+ Activ inside ThickGateOx",
+        description=(
+            "minimum NWell space to external N+ Activ "
+            "(explicit or implicit) inside ThickGateOx"
+        ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
         check="separation",
         threshold_dbu=620,  # 0.62 um
         # sg13g2_maximal.drc rule "NW.d1": NWell.ext_separation(NActHV_ana, 0.62.um) ->
         # "Min. NWell space to external N+Activ inside ThickGateOx = 0.62"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="near",
-            context2_layers=((16, 0),),  # DigiBnd
-            context2="far",
-        ),
+        derived_layer=_NACT_HV,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.d1"),
     ),
@@ -931,7 +932,7 @@ DECK: list[DrcRule] = [
     DrcRule(
         id="nwell.enclosing.nactiv.dig.1",
         description=(
-            "minimum NWell enclosure of N+ Activ "
+            "minimum NWell enclosure of explicit or implicit N+ Activ "
             "(well tie) inside ThickGateOx and DigiBnd"
         ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
@@ -940,22 +941,15 @@ DECK: list[DrcRule] = [
         threshold_dbu=240,  # 0.24 um
         # sg13g2_maximal.drc rule "NW.e1.dig": NAct_NWellHV_digi.ext_enclosed(NWell,
         # 0.24.um, ...) -> "... inside ThickGateOx inside DigiBnd = 0.24"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="near",
-            context2_layers=((16, 0),),  # DigiBnd
-            context2="near",
-        ),
+        derived_layer=_NACT_DIG,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.e1.dig"),
     ),
     DrcRule(
         id="nwell.space.nactiv.dig.1",
         description=(
-            "minimum NWell space to external N+ Activ inside ThickGateOx and DigiBnd"
+            "minimum NWell space to external N+ Activ "
+            "(explicit or implicit) inside ThickGateOx and DigiBnd"
         ),
         layer=(1, 0),  # Activ.drawing (reporting identity; region is derived)
         other_layer=(31, 0),  # NWell.drawing
@@ -963,15 +957,7 @@ DECK: list[DrcRule] = [
         threshold_dbu=310,  # 0.31 um
         # sg13g2_maximal.drc rule "NW.d1.dig": NWell.ext_separation(NActHV_digi,
         # 0.31.um) -> "... inside ThickGateOx inside DigiBnd = 0.31"
-        derived_layer=DerivedLayer(
-            base=(1, 0),  # Activ
-            sized_by_um=0.0,
-            intersect_with=(7, 0),  # nSD -> N+ Activ
-            context_layers=((44, 0),),  # ThickGateOx
-            context="near",
-            context2_layers=((16, 0),),  # DigiBnd
-            context2="near",
-        ),
+        derived_layer=_NACT_DIG,
         scope="NW",
         provenance=_sg13g2_drc_provenance(_MAXIMAL_RUNSET, "NW.d1.dig"),
     ),
@@ -1977,8 +1963,7 @@ EXTRACTION_DECK = ExtractionDeck(
     # `rfcmim_code.py` PyCell draws that ring at `Box(-3, -3, lu+3, wu+3)`,
     # covering both plates, so intersecting with it reproduces upstream's
     # `.and(rfmim_area)` narrowing on any real instance). That makes the two
-    # entries mutually exclusive by construction -- the same
-    # disambiguation-by-drawn-mask discipline `rppd`/`rhigh` above use.
+    # entries mutually exclusive, as `rppd`/`rhigh` above are, by drawn mask.
     #
     # Capacitance coefficients come from the PDK's own SPICE model cards,
     # not from the LVS deck (which carries none -- `MIMCAPExtractor` reports
@@ -1989,13 +1974,12 @@ EXTRACTION_DECK = ExtractionDeck(
     # (`.LIB cap_typ`; the `cap_wc`/`cap_bc` corners scale it by 0.9/1.1 --
     # the same "nominal/typical corner" convention `PARASITICS` (in
     # `sg13g2_parasitics.py`) and the `rsil`/`rppd`/`rhigh` sheet rhos
-    # above already follow). Both
-    # flavours instantiate the *same* `cmim_core` device (`C1 1 MINUS
-    # cmim_core l=l/sf w=w/sf` in `cap_cmim`; `Cmim 4 5 cmim_core ...` in
-    # `cap_rfcmim`), so they share both coefficients. Cross-checked against
-    # the PDK's own worked example in `custom_reader.lvs` (`C1 PLUS MINUS
-    # cap_cmim w=6.99u l=6.99u m=1 C=74.620f`): a 7x7um plate gives
-    # `49 um^2 * 1.5e-15 + 28 um * 40e-18 = 74.62 fF` exactly.
+    # above already follow). Both flavours instantiate the *same* `cmim_core`
+    # device (`C1 1 MINUS cmim_core l=l/sf w=w/sf` in `cap_cmim`; `Cmim 4 5
+    # cmim_core ...` in `cap_rfcmim`), so they share both coefficients.
+    # Cross-checked against the PDK's worked example in `custom_reader.lvs`
+    # (`C1 PLUS MINUS cap_cmim w=6.99u l=6.99u m=1 C=74.620f`): a 7x7um plate
+    # gives `49 um^2 * 1.5e-15 + 28 um * 40e-18 = 74.62 fF` exactly.
     #
     # Documented approximations, in this deck's usual "known-unmodelled
     # beats silently wrong" style:
@@ -2049,6 +2033,7 @@ EXTRACTION_DECK = ExtractionDeck(
             top_plate_via=(129, 0),  # Vmim.drawing (MIM <-> TopMetal1)
             top_plate_via_metal=(126, 0),  # TopMetal1.drawing
             provenance=_sg13g2_lvs_provenance("cap_extraction.lvs", "cap_cmim"),
+            bottom_plate_shields_landing=True,  # parasitic ground C (#11781)
         ),
         CapacitorDevice(
             name="rfcmim",  # upstream LVS device-class name
@@ -2074,6 +2059,7 @@ EXTRACTION_DECK = ExtractionDeck(
             top_plate_via=(129, 0),  # Vmim.drawing (MIM <-> TopMetal1)
             top_plate_via_metal=(126, 0),  # TopMetal1.drawing
             provenance=_sg13g2_lvs_provenance("cap_extraction.lvs", "rfcmim"),
+            bottom_plate_shields_landing=True,  # as `cap_cmim` above (#11781)
         ),
     ),
     # Drawn MoM (Metal-oxide-Metal) capacitors (issue #1466, found while
@@ -2269,6 +2255,9 @@ EXTRACTION_DECK = ExtractionDeck(
             end_term_ohm_um=9.0,
             width_offset_um=0.01,
             bend_kappa=1.85,  # `rsil_kappa` (sg13g2_tech.json), issue #9428
+            # Issue #11970: v0.3.0's `resistors_mod.lib` puts the offset in the
+            # bend term too; revisit when the PDK pin moves past v0.3.0.
+            bend_width_offset_um=0.01,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rsil"),
         ),
         ResistorDevice(
@@ -2294,14 +2283,12 @@ EXTRACTION_DECK = ExtractionDeck(
             # Issue #2652: pinned IHP-Open-PDK v0.3.0's device symbol
             # `libs.tech/xschem/sg13g2_pr/rppd.sym`'s `value=` attribute
             # (`b=0 m=1`): `70.0e-6/w + 260.0*l/(w + 6.0e-9)` (SI units, w/l
-            # in metres). `end_term_ohm_um` is the `70.0e-6` ohm*m
-            # end/contact coefficient converted to ohm*um (`* 1e6`, since
-            # this engine's `W` device parameter is in micrometres);
-            # `width_offset_um` is the `6.0e-9` m line-width delta converted
-            # the same way.
+            # in metres). `end_term_ohm_um` (`70.0e-6` ohm*m) and
+            # `width_offset_um` (`6.0e-9` m) are converted as for `rsil`.
             end_term_ohm_um=70.0,
             width_offset_um=0.006,
             bend_kappa=1.85,  # `rppd_kappa` (sg13g2_tech.json), issue #9428
+            bend_width_offset_um=0.006,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rppd"),
         ),
         ResistorDevice(
@@ -2337,14 +2324,13 @@ EXTRACTION_DECK = ExtractionDeck(
             # `libs.tech/xschem/sg13g2_pr/rhigh.sym`'s `value=` attribute
             # (`b=0 m=1`): `1.6e-4/w + 1360.0*l/(w - 0.04e-6)` (SI units,
             # w/l in metres -- note the *subtracted* line-width delta,
-            # unlike rsil/rppd's added one). `end_term_ohm_um` is the
-            # `1.6e-4` ohm*m end/contact coefficient converted to ohm*um
-            # (`* 1e6`, since this engine's `W` device parameter is in
-            # micrometres); `width_offset_um` is the `-0.04e-6` m
-            # (negative) line-width delta converted the same way.
+            # unlike rsil/rppd's added one). `end_term_ohm_um` (`1.6e-4`
+            # ohm*m) and `width_offset_um` (`-0.04e-6` m, negative) are
+            # converted as for `rsil`.
             end_term_ohm_um=160.0,
             width_offset_um=-0.04,
             bend_kappa=1.85,  # `rhigh_kappa` (sg13g2_tech.json), issue #9428
+            bend_width_offset_um=-0.04,
             provenance=_sg13g2_lvs_provenance("res_extraction.lvs", "rhigh"),
         ),
         # Drawn metal resistors (issue #1235), transcribed from

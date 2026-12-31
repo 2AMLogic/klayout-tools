@@ -9,13 +9,34 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 POLICY = json.loads((ROOT / "import-boundaries.json").read_text(encoding="utf-8"))
+# The CLI modules are excluded: importing the `klayout_tools.cli` package loads
+# every command, the runner included.
 LEAVES = {
     name.removeprefix("klayout_tools.") for name in POLICY["groups"]["sta"]["modules"]
-} - {"post_route_sta", "post_route_sta_verify", "cli.sta_cmd"}
+} - {
+    "post_route_sta",
+    "post_route_sta_verify",
+    "cli.sta_cmd",
+    "cli.sta_group_stages_text",
+    "cli.sta_net_electrical_text",
+    "cli.sta_power_text",
+    "cli.sta_spef_annotation_text",
+}
 
 # None marks leaves with no validation call in this guard.
 CASES = {
+    "_sta_activity_common": None,
+    "_sta_activity_file": (
+        "load_power_activity",
+        [{"file": {"path": "/dev/null/x.vcd", "scope": "tb"}}, ".", "clk"],
+    ),
+    "_sta_activity_saif": None,
+    "_sta_activity_vcd": None,
     "_sta_artifact_inputs": ("resolve_geometry", ["def", False, "."]),
+    "_sta_boundary": (
+        "validate_input_transitions",
+        [{"input_transition_ns": -1}, "clk"],
+    ),
     "_sta_clock_domains": (
         "validate_virtual_clocks",
         [{"virtual_clocks": [{"name": "ext", "period_ns": 0}]}, ["clk"], []],
@@ -41,6 +62,7 @@ CASES = {
     ),
     "_sta_macro_inputs": None,
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
+    "_sta_net_electrical_tcl": None,
     "_sta_path_selectors": None,
     "_sta_register_ends": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),
@@ -62,7 +84,10 @@ CASES = {
     "_sta_sdc_compare": None,
     "_sta_spef_inputs": ("resolve_spef", [False, "."]),
     "_sta_timing_derate": ("validate_timing_derate", [{"timing_derate": False}]),
-    "_sta_wire_load": None,
+    "_sta_wire_load": (
+        "validate_estimate",
+        [{"wire_load_model": "small"}, False],
+    ),
     # A directory cannot be created beneath a device file.
     "_sta_work_dir": ("resolve_work_dir", [".", "/dev/null/klt-sta"]),
     "post_route_sta_clock_propagation": None,
@@ -77,6 +102,10 @@ CASES = {
     ),
     "post_route_sta_electrical": None,
     "post_route_sta_errors": None,
+    "post_route_sta_group_stages": (
+        "_validate_report_path_group_stages",
+        [{"report_path_group_stages": "yes"}],
+    ),
     "post_route_sta_input_arrivals": None,
     "post_route_sta_instance_paths": (
         "_validate_report_instances",
@@ -85,8 +114,22 @@ CASES = {
     "post_route_sta_io_constraints": None,
     "post_route_sta_limit_census": None,
     "post_route_sta_multicycle": None,
+    "post_route_sta_net_electrical": (
+        "validate_report_nets",
+        [{"report_nets": False}, False],
+    ),
+    "post_route_sta_netlist": None,
+    "post_route_sta_path_class_rows": None,
+    "post_route_sta_path_classes": (
+        "_validate_path_classes",
+        [{"report_path_classes": "yes"}],
+    ),
     "post_route_sta_path_groups": None,
     "post_route_sta_port_check": None,
+    "post_route_sta_port_paths": (
+        "_validate_report_ports",
+        [{"report_ports": False}, "clk"],
+    ),
     "post_route_sta_reg_to_reg": (
         "_validate_report_reg_to_reg",
         [{"report_reg_to_reg": "yes"}],

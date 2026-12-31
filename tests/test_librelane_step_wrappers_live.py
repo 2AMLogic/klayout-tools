@@ -27,12 +27,11 @@ import pytest
 
 from helpers.librelane_corpus import requires_corpus
 from klayout_tools import synthesize
-from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.synthesize import SynthesizeError, run_synthesize
 from test_librelane_step_wrappers import (
     CORPUS,
     GLOBALPLACEMENT,
-    PLACE_PINS_ISSUE,
     YOSYS_SYNTHESIS,
     _case_dir,
     _globalplacement_request,
@@ -249,27 +248,18 @@ def test_live_openroad_floorplan_001_success(tmp_path, monkeypatch, record_prope
 @requires_corpus(CORPUS)
 @_LIVE_OPENROAD
 @pytest.mark.live_openroad
-@pytest.mark.xfail(
-    strict=True,
-    raises=PlaceAndRouteError,
-    reason=PLACE_PINS_ISSUE
-    + ": the place stage's place_pins stops with PPL-0106/PPL-0107 on the "
-    "pre-placed signal pins the published DEF carries",
-)
 def test_live_openroad_globalplacement_001_success(
     tmp_path, monkeypatch, record_property
 ):
     """Upstream's ``OpenROAD.GlobalPlacement`` has no handler: the step
-    succeeds on the published ``inverter.def`` at ``PL_TARGET_DENSITY_PCT=75``."""
+    succeeds on the published ``inverter.def`` at ``PL_TARGET_DENSITY_PCT=75``.
+    The DEF already places both signal pins, so the ``place`` stage has to
+    skip ``place_pins`` (issue #8293)."""
     request = _globalplacement_request(
         tmp_path, record_property, absolute_def_path=True
     )
     request["threads"] = 1
-    try:
-        report = _live_pnr(tmp_path, monkeypatch, request)
-    except PlaceAndRouteError as exc:
-        assert "PPL-0107" in str(exc), str(exc)
-        raise
+    report = _live_pnr(tmp_path, monkeypatch, request)
     assert report["stage_reached"] == "place"
     assert report["applied"]["placement_density"] == 0.75
 
@@ -291,6 +281,9 @@ def test_live_openroad_globalrouting_001_success(
     assert report["stage_reached"] == "route"
     assert report["applied"] == {
         "placement_density": 0.6,
+        # No clock in the request, so neither pass has anything to work from.
+        "timing_driven_placement": False,
+        "resizer_repair": False,
         "route_congestion_iterations": 50,
         "route_allow_congestion": True,
         "antenna_repair_ratio_margin": 0,

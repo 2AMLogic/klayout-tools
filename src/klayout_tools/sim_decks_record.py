@@ -3,6 +3,7 @@ and the resume key a record carries (``unit_input_key``)."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import uuid
@@ -17,6 +18,10 @@ from ._digest import normalize_sha256
 DECK_STDOUT_FILENAME = "stdout.bin"
 DECK_STDERR_FILENAME = "stderr.bin"
 
+#: A deck reducer's own streams (issue #12336), published beside the engine's.
+REDUCER_STDOUT_FILENAME = "reducer_stdout.bin"
+REDUCER_STDERR_FILENAME = "reducer_stderr.bin"
+
 #: Unit-relative completion record (issue #3957): written atomically after a
 #: unit's streams and declared outputs are on disk, and consulted by
 #: ``--resume`` to decide whether a valid result already exists.
@@ -25,6 +30,14 @@ UNIT_RECORD_FILENAME = "unit.json"
 #: Bumped only when the record's own shape changes incompatibly; a record
 #: carrying any other value is "not complete" (the unit re-runs).
 UNIT_RECORD_VERSION = 1
+
+#: Row and ``result`` field of the files the executing host supplied to a unit
+#: (issue #12323): ``{"complete", "sha256"}``, ``null`` when unknown.
+HOST_FILES_FIELD = "host_resolved_files"
+
+#: Record field a ``batch`` client adds beside ``result``: the PDK stamp of
+#: the worker that ran the unit (issue #11978). The runner never writes it.
+WORKER_PDK_FIELD = "worker_pdk"
 
 
 def _host_file_digest(path: str | None) -> str | None:
@@ -82,6 +95,8 @@ def unit_input_key(
         "outputs": sorted(unit.get("outputs", ())),
         "timeout_s": unit["timeout_s"],
     }
+    if "reduce" in unit:  # the reducer's bytes are among ``inputs``
+        key["reduce"] = unit["reduce"]
     paths = unit.get("host_resolved_paths") if hash_host_resolved else None
     if paths:
         key["host_resolved"] = [
@@ -96,7 +111,8 @@ def content_hashes(
 ) -> dict[str, Any]:
     """Project only completion-time evidence. Every declared output has a slot,
     including missing outputs. Version 1 records predating stream digests
-    still carry output and closure hashes. Without a record, all are unknown."""
+    still carry output and closure hashes, and those predating the
+    executing-host files do not know them. Without a record, all are unknown."""
     record = record or {}
     hashes = record.get("output_sha256", {})
     key = record.get("key", {})
@@ -107,6 +123,7 @@ def content_hashes(
         "include_sha256": key.get("includes"),
         "stdout_sha256": result.get("stdout_sha256"),
         "stderr_sha256": result.get("stderr_sha256"),
+        HOST_FILES_FIELD: _host_files(result.get(HOST_FILES_FIELD)),
     }
 
 
@@ -132,14 +149,8 @@ def write_unit_record(
         "result": result,
     }
     result.update(content_hashes(key["outputs"], record))
-    final = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
-    temp = f"{final}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     try:
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(record, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, final)
+        _replace_record(unit_dir, record)
     except (OSError, TypeError, ValueError) as exc:
         diagnostics.append(
             {
@@ -149,10 +160,51 @@ def write_unit_record(
                 "this unit cannot be skipped by --resume",
             }
         )
-        try:
+
+
+def _replace_record(unit_dir: str, record: dict[str, Any]) -> None:
+    """Put ``record`` in place of ``<unit_dir>/unit.json`` whole or not at all."""
+    final = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
+    temp = f"{final}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    try:
+        with open(temp, "w", encoding="utf-8") as handle:
+            json.dump(record, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, final)
+    finally:
+        with contextlib.suppress(OSError):
             os.remove(temp)
-        except OSError:
-            pass
+
+
+def set_worker_pdk(unit_dir: str, stamp: dict[str, str] | None) -> None:
+    """Make :data:`WORKER_PDK_FIELD` of the record under ``unit_dir`` be
+    ``stamp``, ``None`` removing it. Best effort: a unit with no readable
+    record, or one that cannot be rewritten, gets no stamp and so re-runs under
+    a gated ``--resume``."""
+    try:
+        path = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+        if record.get(WORKER_PDK_FIELD) == stamp:
+            return
+        record.pop(WORKER_PDK_FIELD, None)
+        if stamp:
+            record[WORKER_PDK_FIELD] = stamp
+        _replace_record(unit_dir, record)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+
+
+def worker_pdk(unit_dir: str) -> Any:
+    """The :data:`WORKER_PDK_FIELD` of the record under ``unit_dir``, unchecked;
+    ``None`` when there is none to read."""
+    try:
+        path = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle).get(WORKER_PDK_FIELD)
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _valid_closure(hashes: Any) -> bool:
@@ -161,6 +213,40 @@ def _valid_closure(hashes: Any) -> bool:
         value is None or normalize_sha256(value) is not None
         for value in hashes.values()
     )
+
+
+def _host_files(value: Any) -> dict[str, Any] | None:
+    """A runner's :data:`HOST_FILES_FIELD` when it has the documented shape,
+    else ``None``: nothing on the reporting host can supply it."""
+    if not isinstance(value, dict):
+        return None
+    complete, digests = value.get("complete"), value.get("sha256")
+    if not isinstance(complete, bool) or not _valid_closure(digests):
+        return None
+    return {"complete": complete, "sha256": digests}
+
+
+def _streams_intact(result: dict[str, Any], unit_dir: str) -> bool:
+    """Both engine streams are beside the record, and a started reducer's too,
+    each matching its digest when one was recorded."""
+    streams = [
+        (DECK_STDOUT_FILENAME, result, "stdout_sha256"),
+        (DECK_STDERR_FILENAME, result, "stderr_sha256"),
+    ]
+    reduced = result.get("reduce") or {}  # ordinary decks have no block
+    for stream, name in (
+        ("stdout", REDUCER_STDOUT_FILENAME),
+        ("stderr", REDUCER_STDERR_FILENAME),
+    ):
+        if reduced.get(stream) is not None:  # else the reducer never started
+            streams.append((name, reduced, f"{stream}_sha256"))
+    for name, recorded, field in streams:
+        path = os.path.join(unit_dir, name)
+        if not os.path.isfile(path):
+            return False
+        if field in recorded and _provenance.sha256_file(path) != recorded[field]:
+            return False
+    return True
 
 
 def verified_unit_record(
@@ -175,8 +261,9 @@ def verified_unit_record(
     agrees with the tree beside it: the recorded hashes cover exactly the
     reported ``outputs``, those and ``missing_outputs`` partition the unit's
     declared outputs, every hashed output is there with its hash, and both
-    streams exist and match their digests when recorded. Incomplete or
-    inconsistent records are ineligible for resume and recovery."""
+    streams exist and match their digests when recorded -- as do a started
+    reducer's. Incomplete or inconsistent records are ineligible for resume and
+    recovery."""
     try:
         with open(
             os.path.join(unit_dir, UNIT_RECORD_FILENAME), encoding="utf-8"
@@ -202,15 +289,8 @@ def verified_unit_record(
                 or _provenance.sha256_file(os.path.join(unit_dir, relative)) != digest
             ):
                 return None
-        for stream, field in (
-            (DECK_STDOUT_FILENAME, "stdout_sha256"),
-            (DECK_STDERR_FILENAME, "stderr_sha256"),
-        ):
-            path = os.path.join(unit_dir, stream)
-            if not os.path.isfile(path):
-                return None
-            if field in result and _provenance.sha256_file(path) != result[field]:
-                return None
+        if not _streams_intact(result, unit_dir):
+            return None
         fields = content_hashes(unit.get("outputs", ()), record)
         if any(
             name in result and result[name] != value for name, value in fields.items()
@@ -220,3 +300,91 @@ def verified_unit_record(
         return record
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
+
+
+#: The five hash fields of a deck report row, as :func:`content_hashes`
+#: projects them.
+CONTENT_HASH_FIELDS = (
+    "output_sha256",
+    "input_sha256",
+    "include_sha256",
+    "stdout_sha256",
+    "stderr_sha256",
+)
+
+#: Unit diagnostic (``warning``, evidence only) of a row whose hash fields
+#: are ``null`` because the runner reported none and no completion record
+#: vouched for by the collected tree could supply them (issue #11902).
+CONTENT_HASHES_UNAVAILABLE = "content_hashes_unavailable"
+
+
+def fill_missing_row_hashes(
+    report: dict[str, Any] | None,
+    units: list[dict[str, Any]],
+    *,
+    collected_root: str,
+) -> None:
+    """Give every row of a collected ``report`` a :data:`HOST_FILES_FIELD`,
+    ``None`` where the runner reported no well-formed one, and add the five
+    hash fields to every row the worker gave without them: a runner that
+    predates the content hashes
+    (before ``0.10.11``) reports paths alone. ``collected_root`` is the fresh
+    directory holding only what this job's collection downloaded -- never the
+    reusable ``outdir``, where a unit tree an earlier run left (one that could
+    not be removed) would verify against its own files. The row of a unit the
+    request declares takes the digests of its
+    ``<collected_root>/<id>/unit.json`` exactly as
+    :func:`content_hashes` projects them when that record verifies as
+    :func:`verified_unit_record` requires and its ``result`` agrees with the
+    row on every other field both carry -- so a stream digest the record
+    does not carry stays ``None``, and nothing is hashed here beyond what
+    verifying the record reads. Any other such row gets ``None`` throughout
+    plus one ``warning`` diagnostic saying so: the row is never silently
+    unverified. A row that already carries ``output_sha256`` is left alone,
+    and no unit's ``status`` changes. ``report=None`` (a pull that recovers a
+    failed job's trees) has no rows to complete."""
+    plans = {unit["id"]: unit for unit in units}
+    for row in (report or {}).get("units", []):
+        row[HOST_FILES_FIELD] = _host_files(row.get(HOST_FILES_FIELD))
+        if "output_sha256" in row:
+            continue
+        names = [*row.get("outputs", ()), *row.get("missing_outputs", ())]
+        unit = plans.get(row.get("id"))
+        unit_dir = os.path.join(collected_root, unit["id"]) if unit else ""
+        record = verified_unit_record(unit, unit_dir=unit_dir) if unit else None
+        reason = None
+        if unit is None:
+            reason = "the request does not declare this unit"
+        elif record is None:
+            reason = (
+                f"its {UNIT_RECORD_FILENAME} is missing from the collected tree"
+                if not os.path.isfile(os.path.join(unit_dir, UNIT_RECORD_FILENAME))
+                else f"its {UNIT_RECORD_FILENAME} does not verify against the "
+                "collected tree"
+            )
+        else:
+            differing = sorted(
+                field
+                for field in row.keys() & record["result"].keys()
+                if field not in CONTENT_HASH_FIELDS
+                and row[field] != record["result"][field]
+            )
+            if differing:
+                record = None
+                reason = (
+                    f"its {UNIT_RECORD_FILENAME} disagrees with this row on "
+                    f"{', '.join(differing)}"
+                )
+        if record is None:
+            row.update(content_hashes(names))
+            row.setdefault("diagnostics", []).append(
+                {
+                    "severity": "warning",
+                    "code": CONTENT_HASHES_UNAVAILABLE,
+                    "message": f"the runner reported no content hashes and {reason}: "
+                    "output_sha256, input_sha256, include_sha256, stdout_sha256 and "
+                    "stderr_sha256 are null in this row",
+                }
+            )
+        else:
+            row.update(content_hashes(names, record))

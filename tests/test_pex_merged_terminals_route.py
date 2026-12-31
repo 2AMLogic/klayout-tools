@@ -109,23 +109,40 @@ def test_every_gate_of_the_input_net_sits_behind_its_own_leg(tmp_path, fake_klay
     assert "cut_landings" not in model
 
 
-def test_a_runset_that_leaves_the_gate_cluster_apart_maps_nothing_and_reports_why(
+def test_a_runset_that_leaves_the_gate_poly_apart_has_its_gate_reported_as_a_merge(
     tmp_path, fake_klayout
 ):
-    """The default fake keeps the gate metal apart from the poly, so the
-    runset devices' gates sit on a cluster the curated ``A`` never matched:
-    every device disagrees on a matched net, every net keeps the shielding
-    form, and the report names the reason per terminal."""
+    """``join_poly=False``: the runset never connects the gate poly to its
+    contact, so the gate is two clusters there and one net in the curated
+    deck. The correspondence probes the metal-less poly bar on poly
+    (issue #11841): it and the gate metal both hit ``A``, so ``A`` is
+    reported as a merge and gets no cards -- rather than half the gate
+    matching while its devices' gates sit on the other half. The nets whose
+    devices do agree keep their star."""
+    fake_klayout["join_poly"] = False
     report = _merged(tmp_path, fake_klayout)
     corr = report["net_correspondence"]
+    assert corr["disagreements"] == [
+        {
+            "kind": "merge",
+            "curated_net": "A",
+            "cluster_id": 3,
+            "runset_nets": ["\\$5", "\\$6"],
+        }
+    ]
+    assert sorted(row["curated"] for row in corr["series_resistance"]) == [
+        "VGND",
+        "VPWR",
+        "Y",
+        "Y",
+    ]
+    assert {row["topology"] for row in corr["series_resistance"]} == {"star"}
     text = (tmp_path / "leg.spice").read_text()
-    assert {row["topology"] for row in corr["series_resistance"]} == {"shielding"}
-    assert (
-        corr["series_resistance"][0]["unmapped_terminals"][0]["reason"]
-        == "device_mismatch"
+    assert "RA_plt" not in text and "CA_plc" not in text
+    # The device cards still name the cluster the runset put their gates on.
+    assert any(
+        line.startswith("X") and "\\$6" in line.split() for line in text.splitlines()
     )
-    assert "RVGND_plr VGND VGND__kltph" in text
-    assert "X$2 VGND" in text and "_kltt" not in text
 
 
 @pytest.mark.parametrize("pins", [None, frozenset({"Y", "A"})])
@@ -175,3 +192,125 @@ def test_driver_drain_and_receiver_gate_sit_on_distinct_nodes(
     # The ports are the runset's own, or the declared ones in declared order.
     assert (".SUBCKT TOP\n" in text) if pins is None else (".SUBCKT TOP A Y\n" in text)
     assert corr["attached_card_count"] == 21  # 12 legs + 8 ground C + the tie
+
+
+def _make_matched_pair_layout() -> kdb.Layout:
+    """A source-coupled pair of 4 + 4 parallel NMOS units in one row: side A
+    on gate ``INP`` / drain ``OUTP``, side B on ``INN`` / ``OUTN``, every
+    source on ``TAIL``. Gates are tied in poly, which crosses the metal1
+    drain and tail straps."""
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+
+    def draw(role, *box):
+        top.shapes(layout.layer(*role)).insert(kdb.Box(*box))
+
+    def label(text, x, y):
+        top.shapes(layout.layer(_LAYERS.label)).insert(kdb.Text(text, kdb.Trans(x, y)))
+
+    for unit in range(8):
+        dx = 3000 * unit
+        draw(_LAYERS.active, dx, 0, dx + 2000, 1000)
+        draw(_LAYERS.poly, dx + 800, -200, dx + 1200, 2800)
+        for x0 in (dx, dx + 1600):
+            draw(_LAYERS.contact, x0 + 100, 300, x0 + 300, 700)
+            draw(_LAYERS.metal1, x0, 200, x0 + 400, 800)
+        draw(_LAYERS.contact, dx + 900, 1400, dx + 1100, 1600)
+        draw(_LAYERS.metal1, dx + 850, 1350, dx + 1150, 1650)
+        draw(_LAYERS.metal1, dx + 100, -1000, dx + 300, 200)
+        draw(_LAYERS.metal1, dx + 1700, 800, dx + 1900, 2200)
+    draw(_LAYERS.metal1, 100, -1000, 21300, -800)
+    label("TAIL", 200, -900)
+    for dx, gate, drain in ((0, "INP", "OUTP"), (12000, "INN", "OUTN")):
+        draw(_LAYERS.poly, dx + 800, 2600, dx + 10200, 2800)
+        draw(_LAYERS.metal1, dx + 1700, 2000, dx + 10900, 2200)
+        label(gate, dx + 1000, 1500)
+        label(drain, dx + 1800, 2100)
+    return layout
+
+
+def _make_shared_diffusion_pair_layout() -> kdb.Layout:
+    """The same pair as two strips of four fingers sharing diffusion: every
+    other finger reads source and drain mirrored, and the end fingers have
+    junction geometry of their own."""
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+
+    def draw(role, *box):
+        top.shapes(layout.layer(*role)).insert(kdb.Box(*box))
+
+    def label(text, x, y):
+        top.shapes(layout.layer(_LAYERS.label)).insert(kdb.Text(text, kdb.Trans(x, y)))
+
+    for dx, gate, drain in ((0, "INP", "OUTP"), (12000, "INN", "OUTN")):
+        draw(_LAYERS.active, dx, 0, dx + 6800, 1000)
+        for pad in range(5):  # diffusion pads, alternately tail and drain
+            x0 = dx + 1600 * pad
+            draw(_LAYERS.contact, x0 + 100, 300, x0 + 300, 700)
+            draw(_LAYERS.metal1, x0, 200, x0 + 400, 800)
+            low, high = (800, 2200) if pad % 2 else (-1000, 200)
+            draw(_LAYERS.metal1, x0 + 100, low, x0 + 300, high)
+        for finger in range(4):
+            x0 = dx + 1600 * finger + 800
+            draw(_LAYERS.poly, x0, -200, x0 + 400, 2800)
+            draw(_LAYERS.contact, x0 + 100, 1400, x0 + 300, 1600)
+            draw(_LAYERS.metal1, x0 + 50, 1350, x0 + 350, 1650)
+        draw(_LAYERS.poly, dx + 800, 2600, dx + 6000, 2800)
+        draw(_LAYERS.metal1, dx + 1700, 2000, dx + 5100, 2200)
+        label(gate, dx + 1000, 1500)
+        label(drain, dx + 1800, 2100)
+    draw(_LAYERS.metal1, 100, -1000, 18700, -800)
+    label("TAIL", 200, -900)
+    return layout
+
+
+@pytest.mark.parametrize(
+    "layout, group_size",
+    [
+        (_make_matched_pair_layout, 4),
+        # Mirrored fingers differ in a terminal net, so each side is two
+        # groups of two.
+        (_make_shared_diffusion_pair_layout, 2),
+    ],
+)
+def test_a_four_and_four_matched_pair_puts_every_signal_terminal_behind_a_leg(
+    tmp_path, fake_klayout, layout, group_size
+):
+    """Issue #11908's acceptance case over the whole route: the units of one
+    side share every net, so they pair as a group and all twenty-four gate,
+    drain and source terminals get their group's even share of the star."""
+    fake_klayout["join_poly"] = True
+    report = _merged(tmp_path, fake_klayout, layout=layout)
+    text = (tmp_path / "leg.spice").read_text()
+    rows = {
+        row["curated"]: row for row in report["net_correspondence"]["series_resistance"]
+    }
+    devices = {device["name"]: device["nets"] for device in report["devices"]}
+    side_a = {name for name, nets in devices.items() if nets["g"] == "INP"}
+    assert len(devices) == 8 and len(side_a) == 4
+
+    sides = {}
+    for name in ("INP", "INN", "OUTP", "OUTN", "TAIL"):
+        row = rows[name]
+        assert row["topology"] == "star" and row["hub"] == name
+        assert len(row["legs"]) == (8 if name == "TAIL" else 4)
+        assert row["written_resistance_ohm"] == pytest.approx(
+            row["resistance_ohm"], rel=1e-3
+        )
+        assert row["unwritten_resistance_ohm"] == 0.0
+        assert {item["reason"] for item in row["unmapped_terminals"]} <= {
+            "no_curated_terminal"  # the fake's bodies, on the gate nets
+        }
+        for leg in row["legs"]:
+            assert leg["group"]["resistance_rule"] == "even_share"
+            assert len(leg["group"]["runset_devices"]) == group_size
+            sides.setdefault(leg["device"] in side_a, set()).update(
+                leg["group"]["curated_devices"]
+            )
+    # All four curated units of each side, and never one of the other's.
+    assert [len(units) for units in sides.values()] == [4, 4]
+    assert not sides[True] & sides[False]
+    assert len([line for line in text.splitlines() if "_plt" in line]) == 24
+    assert "_plr" not in text
+    for card in _cards(text, "X$"):
+        assert all("__kltt" in node for node in card[1:4])

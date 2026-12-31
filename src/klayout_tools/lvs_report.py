@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from . import env_provenance
 from .lvs_checkpoint import checkpoint_block
 from .lvs_composite_report import environment_block, report_conversion_echo
 from .lvs_derived_anchors import derived_net_anchors_block
@@ -13,6 +14,7 @@ from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_options_echo import options_echo
 from .lvs_reference_parameters import coverage_block
+from .lvs_reference_warning import input_checkout, warn_if_report_omits_reference
 from .lvs_replay import _same_nets_echo
 
 if TYPE_CHECKING:
@@ -45,7 +47,6 @@ def _deck_module_echo(user_deck: Any, repo_root: str | None) -> dict[str, Any]:
     deck module under. ``{}`` for a built-in deck."""
     if user_deck is None:
         return {}
-    from . import env_provenance
 
     return {
         "deck_file": env_provenance.repo_relative_path(
@@ -58,6 +59,7 @@ def assemble_lvs_report(
     *,
     mismatches: Any,
     omit_mismatches: bool = False,
+    omit_net_correspondence: bool = False,
     passive_pairing: dict[str, Any] | None = None,
     status: Any,
     engine: Any,
@@ -101,22 +103,13 @@ def assemble_lvs_report(
     portable_paths: Any,
     request_dir: Any,
     opts: Any,
+    reference_warned: bool = False,
 ) -> dict[str, Any]:
-    """Final stage of :func:`run_lvs` (issue #5162): tally ``mismatches[]``
-    per category, build provenance, assemble the report and apply the
-    ``portable_paths`` rewrite. Pure extraction -- no logic of its own.
+    """Build provenance and the report, then apply the portable path rewrite.
 
-    ``omit_mismatches`` (issue #5610, the ``klt lvs --omit-mismatches`` /
-    ``request.omit_mismatches`` opt-in, mirroring ``klt erc
-    --omit-antenna-tables``) blanks the emitted ``mismatches[]`` to ``[]``
-    so a failing flat compare's report stays small enough to commit
-    verbatim. The tally loop above always runs over the *full* list first,
-    so ``mismatch_count``/``error_count``/``category_counts``/
-    ``category_error_counts`` are byte-identical with and without the flag
-    -- the compare itself is never skipped, only the per-entry echo.
+    Tally mismatches and derive FinFET power connectivity before omitting detail.
     """
     # Deferred: these helpers live in ``lvs`` (which imports this module).
-    from . import env_provenance
     from ._provenance import build_provenance, sha256_file
     from .decks.user_deck import (
         deck_provenance_fixup,
@@ -124,7 +117,6 @@ def assemble_lvs_report(
         registered_deck,
         resolved_deck_source,
     )
-    from .env_provenance_walk import common_repo_root
     from .lvs import (
         SCHEMA_VERSION,
         _constant_nets_echo,
@@ -210,13 +202,11 @@ def assemble_lvs_report(
         **deck_provenance_overrides(layout_deck_name),
     )
     provenance = deck_provenance_fixup(provenance, layout_deck_name)
-    # Issue #9457: the checkout-aware finder also judges each `{path, scope}`
-    # field by git's verdict on that path (a `.git`-less copy of a checkout
-    # under an unrelated repository reports `external`); `common_repo_root`
-    # still picks the one root per report (#5631).
-    repo_root = common_repo_root(
-        [layout_hash_source, reference_netlist_path],
-        find_repo_root=env_provenance.find_checkout_root,
+    # Git's ignore rules or index may have changed since the early check. The
+    # warning and the `reference` envelope below share this checkout's verdict.
+    repo_root = input_checkout(layout_hash_source, reference_netlist_path)
+    warn_if_report_omits_reference(
+        reference_netlist_path, repo_root, already_warned=reference_warned
     )
     provenance.update(extraction_deck_provenance(extraction_deck, repo_root))
     pdk_root = (reference_pdk_info or {}).get("root")
@@ -236,13 +226,8 @@ def assemble_lvs_report(
     report = {
         "schema_version": SCHEMA_VERSION,
         "engine": engine,
-        # Issue #2659: the committable `{path, scope}` shape, built from the
-        # *resolved* layout path (`layout_hash_source` -- the file
-        # `provenance.input.content_hash` below actually hashes), never the
-        # request's own cwd-dependent echo. See `env_provenance.repo_relative_path`.
-        # Issue #4984: `reference` takes the same shape, built from the
-        # resolved path `environment.reference_sha256` hashes.
-        # Issue #5631: one repo root per report, shared by both fields.
+        # Both envelopes name the resolved files pinned by the report's hashes
+        # and share one checkout (#2659, #4984, #5631).
         "layout": env_provenance.repo_relative_path(
             layout_hash_source, repo_root=repo_root
         ),
@@ -398,7 +383,7 @@ def assemble_lvs_report(
             "anchored_pin_count": len(anchored_pins),
         },
         **derived_net_anchors_block(derived_anchors),
-        # Issue #2461: per participating resistor/capacitor device class,
+        # Issue #2461: per participating resistor/capacitor/diode device class,
         # which of its declared parameters this compare actually covered and
         # why each of the others did not -- the gradeable form of the
         # `device.geometry_not_compared` warning (and of the
@@ -473,7 +458,10 @@ def assemble_lvs_report(
         # list, and stays present -- `mismatches` is schema-required); every
         # summary field above was tallied from the full list before this.
         "mismatches": [] if omit_mismatches else mismatches,
-        "net_correspondence": net_correspondence,
+        # Issue #11147: blanked the same way; schema-required, so the key stays.
+        "net_correspondence_omitted": omit_net_correspondence,
+        "net_correspondence_count": len(net_correspondence),
+        "net_correspondence": ([] if omit_net_correspondence else net_correspondence),
         # Issue #10568: `null` (not reported) on the netgen engine.
         "device_correspondence": device_correspondence,
     }

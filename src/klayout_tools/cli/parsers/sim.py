@@ -8,6 +8,8 @@ from typing import Any
 
 from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from ..sim_find_completed import add_store_read_args
+from ..sim_retry_args import add_resume_args
 from ..sim_submit_args import add_submit_only_args
 from .sim_check import add_sim_check_args
 
@@ -69,11 +71,17 @@ def add_sim_parser(
             "with --batch-set, re-submit a request refused for fleet capacity "
             "(batch_no_capacity / batch_concurrency_cap) up to N more times "
             "with doubling backoff (default: 0, off); on a sharded request "
-            "(each --batch-set member too), re-run the shards lost to a "
-            "capacity refusal in up to N more passes once the other shards "
-            "finish, each with a fresh --wait-for-capacity budget (default: "
-            "3; 0 turns it off); other failures are never retried (issues "
-            "#3520, #5567, #9725)"
+            "(each sharded corner --batch-set member too), re-run the shards "
+            "lost to a capacity refusal in up to N more passes once the other "
+            "shards finish, each with a fresh --wait-for-capacity budget "
+            "(default: 3; 0 turns it off). A split deck-list --batch-set "
+            "member has no passes of its own, only the re-submit above. "
+            "Re-submitting a member whose returned report carries the refusal "
+            "(as a split deck list's does), with --resume too, needs a fleet "
+            "provisioner with queued-only withdrawal (cancel-queued); without "
+            "it the member ends after that attempt, keeping finished results "
+            "and job ids. Other failures are never retried (issues #3520, "
+            "#5567, #9725, #12109)"
         ),
     )
     sim_parser.add_argument(
@@ -94,7 +102,8 @@ def add_sim_parser(
     add_wait_for_capacity_arg(
         sim_parser,
         "Also applies with --submit-only (issue #3564). With --batch-set, "
-        "applies to each member. See docs/cli/sim.md.",
+        "applies to each member. Ignored with a notice with --attach and "
+        "--find-completed. See docs/cli/sim.md.",
     )
     sim_parser.add_argument(
         "--job-status",
@@ -116,11 +125,7 @@ def add_sim_parser(
         default=None,
         help="require the batch worker's PDK revision stamp to match",
     )
-    sim_parser.add_argument(
-        "--list-jobs",
-        action="store_true",
-        help="list active fleet instances by job and show available capacity",
-    )
+    add_store_read_args(sim_parser)
     sim_parser.add_argument(
         "--cancel",
         metavar="JOB_ID",
@@ -133,9 +138,10 @@ def add_sim_parser(
             "when given, supplies the bucket/region/profile; without one "
             "they resolve from the KLT_BATCH_* environment and the fleet "
             "batch-fleet.env. The bucket and jobs prefix must match that "
-            "file. --dry-run conflicts with --cancel. A job with nothing "
-            "live to terminate fails with error.code "
-            "batch_cancel_nothing_to_cancel. See docs/cli/sim.md."
+            "file. --dry-run conflicts with --cancel. A refusal saying "
+            "nothing to cancel has error.code "
+            "batch_cancel_nothing_to_cancel; a finished job's refusal has "
+            "none. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(
@@ -198,13 +204,27 @@ def add_sim_parser(
         ),
     )
     sim_parser.add_argument(
+        "--adopt-legacy-fingerprint",
+        dest="adopt_legacy",
+        action="store_true",
+        default=False,
+        help=(
+            "recover a legacy shard map with --resume. Pre-#8390 Monte Carlo "
+            "jobs need matching worker seeds. For eligible blocking maps you "
+            "assert the unrecorded init lines and request settings. With "
+            "--attach <map> --collect-partial, report a digest-backed pre-#8390 "
+            "map without rewriting it. See docs/cli/sim.md."
+        ),
+    )
+    sim_parser.add_argument(
         "--command-approvals",
         dest="command_approvals",
         metavar="FILE",
         default=None,
         help=(
-            "trusted approvals file for a command-list request (`commands`; "
-            "default: $KLT_SIM_COMMAND_APPROVALS). Every step's argv must "
+            "trusted approvals file for a command-list request (`commands`) "
+            "or a deck list's `decks[].reduce` step (default: "
+            "$KLT_SIM_COMMAND_APPROVALS). Every step's or reducer's argv must "
             "match an approval or the request is refused before anything "
             "runs or uploads. See docs/cli/sim.md."
         ),
@@ -295,26 +315,7 @@ def add_sim_parser(
             "requests only. See docs/cli/sim.md."
         ),
     )
-    sim_parser.add_argument(
-        "--resume",
-        dest="resume",
-        action="store_true",
-        default=None,
-        help=(
-            "resume from a matching on-disk checkpoint (--outdir/"
-            "checkpoint.json), skipping corners already completed by a "
-            "prior interrupted run of this same request; overrides the "
-            "request's own `options.resume` when given. For a `decks` "
-            "request, skips each unit whose <outdir>/<id>/unit.json "
-            "completion record still matches and verifies (local, "
-            "local-parallel, batch). On a sharded `batch` run, first "
-            "harvests the retained shard map (batch-shards.json): shards "
-            "whose jobs already finished are collected, and only the "
-            "unlaunched/unfinished/failed ones are submitted again. With "
-            "--batch-set, forwarded to every request the same way. See "
-            "docs/cli/sim.md."
-        ),
-    )
+    add_resume_args(sim_parser)
     sim_parser.add_argument(
         "--dry-run",
         dest="dry_run",
@@ -372,7 +373,7 @@ def add_sim_parser(
         action="store_true",
         help=(
             "omit the client binary path from batch reports, reduce a local report's "
-            "ngspice_binary to a basename and make set member report paths relative"
+            "ngspice_binary to a basename, and make artifact and member paths relative"
         ),
     )
     sim_parser.add_argument(

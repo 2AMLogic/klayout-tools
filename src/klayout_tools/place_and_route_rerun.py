@@ -16,7 +16,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._report_verify import load_committed_report, strip_keys
+from ._report_verify import load_committed_report, strip_keys, strip_path_patterns
+from ._report_verify_exclude import LIST_ITEM
 from .evidence_canonicalize import rerun_result_for
 from .place_and_route_base import PlaceAndRouteError
 
@@ -33,7 +34,12 @@ from .place_and_route_base import PlaceAndRouteError
 #: ``verilog_path``) are *not* dropped: this verb writes them to a fixed
 #: ``.klt/place-and-route/`` directory, so they are stable across re-runs
 #: from the same request and a change in one is real drift.
-RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs"})
+#:
+#: ``odb_content_hash`` (issue #11872) is the byte identity of the database
+#: *this* run wrote, for binding a later ``--eco`` input to it. No output
+#: artifact is compared by content across runs, only by file name
+#: (``odb_path`` below), so the digest is dropped too.
+RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs", "odb_content_hash"})
 
 #: Path-bearing keys of this verb's response -- reduced to their *file
 #: names* on both sides of a ``--rerun`` diff (issue #5863). The directory
@@ -50,7 +56,9 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs"})
 #: (``def_path``/``unrouted_def_path``/``gds_path``/``verilog_path``, at the
 #: top level, under ``power.placed``, and inside every ``corner_runs[]``
 #: entry), ``corner_runs[].output_dir``, ``macros[].lef``/``.lib``, and
-#: ``spef_sta.spef_path``/``.sdf_path``. Message prose that embeds a path
+#: ``spef_sta.spef_path``/``.sdf_path`` and each ``route_checkpoints[]``
+#: entry's ``odb_path``/``drc_report_path`` (issue #11979). Message prose
+#: that embeds a path
 #: (``warnings[]``, ``power.placed.unavailable_reason``) is deliberately not
 #: reduced: it is prose, not a path field, and re-scraping embedded paths
 #: would re-implement the consumer's scrub -- the approach issue #5863
@@ -60,6 +68,7 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "netlist",
         "path",
         "def_path",
+        "odb_path",
         "unrouted_def_path",
         "gds_path",
         "verilog_path",
@@ -70,8 +79,55 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "sdf_path",
         "library_limit_report_path",
         "antenna_report_path",
+        "drc_report_path",
     }
 )
+
+
+#: Run-scoped keys of the pin audit's ``pin_connectivity`` block (issue
+#: #11743), dropped from both sides: wall time, the host's time limit and the
+#: input file sizes. The verdict fields still drift, and a report committed
+#: before these keys existed still compares clean.
+RERUN_PIN_AUDIT_RUN_KEYS: tuple[str, ...] = ("elapsed_s", "time_limit_s", "workload")
+
+
+def drop_pin_audit_run_keys(node: dict[str, Any]) -> None:
+    """``node`` is a report, a corner run or a stage: each echoes the block."""
+    completeness = (node.get("congestion") or {}).get("completeness") or {}
+    audit = completeness.get("pin_connectivity")
+    if isinstance(audit, dict):
+        for key in RERUN_PIN_AUDIT_RUN_KEYS:
+            audit.pop(key, None)
+
+
+#: ``--backend batch``'s per-job values (issue #11718), dropped from both sides
+#: of a ``--rerun`` diff: what names or times one job, where the fleet placed
+#: it, and the submitting client's version (excluded as
+#: ``provenance.klt_version`` is; ``runner_compatibility_warning`` is prose
+#: restating it). The rest of the block stays compared, the runner's version
+#: and compatibility verdict included. Named by path, not by key, so a
+#: same-named field elsewhere in the report is still compared.
+_BATCH_REMOTE_KEYS = (
+    "job_id",
+    "elapsed_seconds",
+    "region",
+    "instance_type",
+    "lifecycle",
+    "spot",
+    "client_klt_version",
+    "runner_compatibility_warning",
+)
+
+#: :data:`_BATCH_REMOTE_KEYS` under both block shapes (single-unit and
+#: multi-corner ``fleet[]``), plus each corner's own ``job_id``.
+RERUN_BATCH_PATHS: frozenset[tuple[str, ...]] = frozenset(
+    (*block, key)
+    for block in (
+        ("environment", "remote"),
+        ("environment", "remote", "fleet", LIST_ITEM),
+    )
+    for key in _BATCH_REMOTE_KEYS
+) | {("corner_runs", LIST_ITEM, "job_id")}
 
 
 def _basename_of_path(path: Any) -> Any:
@@ -137,12 +193,16 @@ def normalize_path_fields(value: Any, keys: frozenset[str]) -> Any:
 def canonicalize_place_and_route_report_for_rerun_diff(
     report: dict[str, Any],
 ) -> dict[str, Any]:
-    """``report`` with :data:`RERUN_BOOKKEEPING_KEYS` removed at every depth
-    and every :data:`RERUN_PATH_FIELD_KEYS` value reduced to its file name
+    """``report`` with :data:`RERUN_BOOKKEEPING_KEYS` removed at every depth,
+    :data:`RERUN_BATCH_PATHS` removed and every
+    :data:`RERUN_PATH_FIELD_KEYS` value reduced to its file name
     (issue #5863) -- the comparison view ``rerun_place_and_route_report``
     diffs, never what it embeds as ``fresh``."""
     comparison = normalize_path_fields(
-        strip_keys(report, RERUN_BOOKKEEPING_KEYS), RERUN_PATH_FIELD_KEYS
+        strip_path_patterns(
+            strip_keys(report, RERUN_BOOKKEEPING_KEYS), RERUN_BATCH_PATHS
+        ),
+        RERUN_PATH_FIELD_KEYS,
     )
     corners = comparison.get("corner_runs")
     units = [comparison]
@@ -159,6 +219,8 @@ def canonicalize_place_and_route_report_for_rerun_diff(
             for stage in stages:
                 if isinstance(stage, dict):
                     stage.pop("threads", None)
+                    drop_pin_audit_run_keys(stage)
+        drop_pin_audit_run_keys(unit)
     return comparison
 
 
@@ -182,7 +244,8 @@ def rerun_place_and_route_report(
     (``provenance.klt_version``/``klayout_version``/``pdk.version`` plus
     ``engine_version``; ``pdk.source``, *how* the PDK was resolved, rides in
     the shared set since issue #5863) and canonicalizing both sides first:
-    :data:`RERUN_BOOKKEEPING_KEYS` are stripped and every
+    :data:`RERUN_BOOKKEEPING_KEYS` and a batch run's
+    :data:`RERUN_BATCH_PATHS` are stripped and every
     :data:`RERUN_PATH_FIELD_KEYS` value is reduced to its file name, so a
     committed report whose output paths were scrubbed repo-relative or to
     `~/`-form (what ``env-provenance lint-envelope`` requires) still diffs

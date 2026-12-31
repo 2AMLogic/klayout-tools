@@ -12,11 +12,13 @@ name: Live klt sta engine checks (every live_openroad-marked test)
 # this lane by construction -- including the `klt place-and-route` replays of
 # LibreLane step cases in `tests/test_librelane_step_wrappers_live.py`
 # (issue #8211), which is why this lane also fetches the pinned LibreLane
-# corpora. This manually-triggered job provisions openroad and the PDK
-# exactly as `equiv-canary.yml` does (minus Yosys, which these tests do not
-# use), and fails if any test fails or is skipped. Trigger from the Actions
-# tab, or `gh workflow run post-route-sta-live.yml`, when `post_route_sta`'s
-# Tcl or SPEF handling changes. See `equiv-canary.yml` for the provisioning
+# corpora. This manually-triggered job provisions openroad, the PDK and the
+# pinned Yosys as `equiv-canary.yml` does -- Yosys because some of these
+# tests run `klt synthesize` to make the netlist they place and route
+# (`tests/test_place_and_route_macro_views_live.py`, issue #12220) -- and
+# fails if any test fails or is skipped. Trigger from the Actions tab, or
+# `gh workflow run post-route-sta-live.yml`, when `post_route_sta`'s Tcl or
+# SPEF handling changes. See `equiv-canary.yml` for the provisioning
 # rationale.
 
 on:
@@ -51,6 +53,38 @@ jobs:
           import klayout.db as kdb
           print('klayout', kdb.Layout().dbu)
           "
+
+      - name: Cache pinned Yosys build
+        id: yosys-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/yosys-0.67
+          key: yosys-0.67-${{ runner.os }}-${{ hashFiles('scripts/install-yosys.sh', 'scripts/_install_common.sh') }}
+
+      - name: Install Yosys build dependencies
+        # Only needed to compile Yosys, so skipped on a cache hit (issue
+        # #4100). The budget mirrors ci.yml's step of the same name; see it
+        # for the rationale. tests/test_ci_apt_install.py asserts it.
+        if: steps.yosys-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 7
+        env:
+          DEBIAN_FRONTEND: noninteractive
+          CI_APT_DEADLINE: "380"
+          CI_APT_PER_CMD_TIMEOUT: "150"
+        run: |
+          scripts/ci-apt-install.sh \
+            cmake bison flex libfl-dev libreadline-dev gawk tcl-dev \
+            libffi-dev pkg-config zlib1g-dev
+
+      - name: Build + install pinned Yosys (cache miss only)
+        if: steps.yosys-cache.outputs.cache-hit != 'true'
+        run: scripts/install-yosys.sh
+
+      - name: Add pinned Yosys to PATH
+        run: echo "$HOME/.cache/yosys-0.67/bin" >>"$GITHUB_PATH"
+
+      - name: Verify Yosys runs headlessly
+        run: yosys -V
 
       - name: Fetch the pinned LibreLane corpora
         # tests/test_librelane_step_wrappers_live.py (issue #8211) replays

@@ -42,6 +42,8 @@ class FakeBucket(_FakeRunner):
         self.stop_at: str | None = None
         #: Called before each upload is applied.
         self.on_upload = lambda: None
+        #: Called with the job id as each paid launch command arrives.
+        self.on_launch = lambda job_id: None
         #: The ``status.json`` body of every job, or ``None`` before one exists.
         self.status: str | None = None
         #: The job id the last upload or launch named.
@@ -53,6 +55,7 @@ class FakeBucket(_FakeRunner):
         if "launch" in argv and "--apply" in argv:
             self.calls.append(list(argv))
             self.touched_job = argv[argv.index("--job") + 1]
+            self.on_launch(self.touched_job)
             self._stop("launch")
             return self.launches.pop(0) if self.launches else fake_completed()
         if "cp" in argv:
@@ -80,8 +83,9 @@ class FakeBucket(_FakeRunner):
         if name == "job.json":
             metadata = {}
             if "--metadata" in argv:
-                pair = argv[argv.index("--metadata") + 1]
-                metadata = dict([pair.split("=", 1)])
+                # One `--metadata`, comma-separated pairs, as the CLI writes it.
+                pairs = argv[argv.index("--metadata") + 1]
+                metadata = dict(pair.split("=", 1) for pair in pairs.split(","))
             body = json.loads(Path(source).read_text())
             self.jobs[job_id] = {"body": body, "metadata": metadata}
         return fake_completed()
@@ -107,7 +111,7 @@ class FakeBucket(_FakeRunner):
         return fake_completed(json.dumps({"Metadata": job["metadata"]}))
 
 
-def install(monkeypatch, bucket: FakeBucket) -> FakeBucket:
+def install(monkeypatch, bucket: _FakeRunner) -> _FakeRunner:
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     _install_fake_batch_transport(monkeypatch, runner=bucket)
     return bucket

@@ -9,7 +9,7 @@ LVS). Here: the job's constants, its error class and :func:`build_job_spec`.
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import (
     _batch_common,
@@ -18,14 +18,17 @@ from . import (
     drc_checkpoint,
     sim_batch,
 )
+from ._batch_tree import BATCH_REQUEST_FILENAME
 from .drc import DrcError
+
+if TYPE_CHECKING:
+    from ._drc_batch_release_input import ReleaseInput
 
 #: ``--backend`` > ``$KLT_DRC_BACKEND`` > ``local``. A dedicated variable, as
 #: for ``klt extract``: a host's blanket sim default must not reroute DRC.
 BACKEND_ENV = "KLT_DRC_BACKEND"
 
 BATCH_TREE_FILENAME = "tree.tar.gz"
-BATCH_REQUEST_FILENAME = "request.json"
 BATCH_JOB_TOOL = "klayout"
 
 
@@ -54,6 +57,7 @@ def build_job_spec(
     client_version: str | None = None,
     version_check: str = "enforce",
     request: dict[str, Any] | None = None,
+    release: ReleaseInput | None = None,
 ) -> sim_batch.BatchJobSpec:
     """The DRC job: runner-version preflight, the request's runner-version
     floors and curated deck-pin check (before the tree is unpacked), extract
@@ -61,16 +65,23 @@ def build_job_spec(
     ``klt drc request.json`` there under ``timeout`` (report to
     ``report.json``, stderr teed to ``stderr.log``, per-rule checkpoint to
     ``drc-checkpoint.ndjson``). Exit 3/4 are verdicts carried by the report
-    and finish the job ``done``; other non-zero exits fail it."""
+    and finish the job ``done``; other non-zero exits fail it. A ``release``
+    layout (issue #12363) is fetched and verified just before ``klt drc``,
+    which then gets what is left of ``timeout_s``."""
     request = request or {}
+    budget = str(int(math.ceil(timeout_s)))
+    fetch = ""
+    if release is not None:
+        fetch, budget = release.fetch_script(int(budget)), '"$kt"'
     command = _batch_common.build_job_command(
         tree_member=BATCH_TREE_FILENAME,
         run=(
             _drc_batch_deck_pin.in_tree_script(request, BATCH_REQUEST_FILENAME)
+            + fetch
             + f'{drc_checkpoint.CHECKPOINT_ENV}="$EDA_OUTPUT_DIR/'
             f'{drc_checkpoint.CHECKPOINT_FILENAME}" '
             f"{BACKEND_ENV}=local timeout --kill-after=30 "
-            f"{int(math.ceil(timeout_s))} "
+            f"{budget} "
             f"klt drc {BATCH_REQUEST_FILENAME} --format json"
         ),
         err_cls=DrcBatchError,

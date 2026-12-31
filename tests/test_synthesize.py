@@ -46,6 +46,7 @@ import shutil
 import subprocess
 import uuid
 import warnings
+from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import patch
 
@@ -57,6 +58,7 @@ from helpers.subprocess_fakes import (
     fake_completed,
     write_yosys_stats,
 )
+from helpers.synthesize_open_input_fixtures import CLEAN_OPEN_INPUTS
 from klayout_tools import env_provenance, synthesize
 from klayout_tools import pdk as pdk_module
 from klayout_tools.cli import main
@@ -64,6 +66,14 @@ from klayout_tools.equiv import EquivError
 from klayout_tools.synthesize import SynthesizeError, load_request, run_synthesize
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+_SKY130_SYNTH_DEFAULTS = (
+    "sky130_fd_sc_hd__lpflow_*",
+    "sky130_fd_sc_hd__probe*",
+    "sky130_fd_sc_hd__dlygate*",
+    "sky130_fd_sc_hd__dlymetal*",
+    "sky130_fd_sc_hd__clkdlybuf*",
+)
 
 _GCD_RTL = """\
 module gcd #(
@@ -880,15 +890,14 @@ def test_run_synthesize_stubbed_success(tmp_path, monkeypatch):
     assert isinstance(report["sta_unavailable_reason"], str)
     assert "klt_statime_native" in report["sta_unavailable_reason"]
 
-    # `structural` (issue #1588) is always present, even with no `Warning: `
-    # lines in the captured log and no latch-shaped cell type in
-    # `_GCD_MODULE_STATS`.
+    # `structural` (issues #1588, #11674) is always present, even with nothing to find.
     assert report["structural"] == {
         "latches": 0,
         "expected_latches": 0,
         "unexpected_latches": 0,
         "comb_loops": 0,
         "multi_driven": 0,
+        **CLEAN_OPEN_INPUTS,
         "has_critical": False,
     }
     assert report["warnings"] == {"total": 0, "by_category": {}, "representatives": []}
@@ -2741,10 +2750,8 @@ def test_generated_script_passes_constr_and_dont_use(tmp_path, monkeypatch):
     assert f"-constr {constr_path}" in abc_line
     assert " -D " not in abc_line
 
-    globs = synthesize._ABC_DONT_USE_GLOBS["sky130_fd_sc_hd"]
-    assert globs, "the sky130 exclusion table entry must not be empty"
-    assert abc_line.count("-dont_use ") == len(globs)
-    for glob in globs:
+    assert abc_line.count("-dont_use ") == len(_SKY130_SYNTH_DEFAULTS)
+    for glob in _SKY130_SYNTH_DEFAULTS:
         assert f"-dont_use {glob}" in abc_line
 
 
@@ -2982,6 +2989,7 @@ _LIBERTY_CELLS = (
     "sky130_fd_sc_hd__o41a_1",
     "sky130_fd_sc_hd__o21a_2",
     "sky130_fd_sc_hd__lpflow_isobufsrc_1",
+    "sky130_fd_sc_hd__clkdlybuf4s50_2",
 )
 
 
@@ -3026,11 +3034,7 @@ def _setup_dont_use_env(tmp_path, monkeypatch, constraints: dict) -> str:
 
 
 def test_request_dont_use_is_additive_with_the_library_table(tmp_path, monkeypatch):
-    """`constraints.dont_use` merges *with* the built-in per-library
-    `_ABC_DONT_USE_GLOBS` entry rather than replacing it: both sets of globs
-    reach ABC as `-dont_use` flags. The two lists exist for different
-    reasons (library-scoped non-logic-cell exclusion vs. the caller's own,
-    typically corner-dependent exclusion), so additive is the default."""
+    """ABC receives both the synthesis defaults and the caller's exclusions."""
     request_path = _setup_dont_use_env(
         tmp_path,
         monkeypatch,
@@ -3041,14 +3045,13 @@ def test_request_dont_use_is_additive_with_the_library_table(tmp_path, monkeypat
     report = run_synthesize(request_path)
     abc_line = _script_abc_line(_abs_path(report["script_path"], tmp_path))
 
-    library_globs = synthesize._ABC_DONT_USE_GLOBS["sky130_fd_sc_hd"]
     for glob in (
-        *library_globs,
+        *_SKY130_SYNTH_DEFAULTS,
         "sky130_fd_sc_hd__o41a_*",
         "sky130_fd_sc_hd__o21a_2",
     ):
         assert f"-dont_use {glob}" in abc_line
-    assert abc_line.count("-dont_use ") == len(library_globs) + 2
+    assert abc_line.count("-dont_use ") == len(_SKY130_SYNTH_DEFAULTS) + 2
 
     exclusions = report["cell_exclusions"]
     assert exclusions["mode"] == "additive"
@@ -3056,9 +3059,9 @@ def test_request_dont_use_is_additive_with_the_library_table(tmp_path, monkeypat
         "sky130_fd_sc_hd__o41a_*",
         "sky130_fd_sc_hd__o21a_2",
     ]
-    assert exclusions["library_defaults"] == list(library_globs)
+    assert exclusions["library_defaults"] == list(_SKY130_SYNTH_DEFAULTS)
     assert exclusions["effective"] == [
-        *library_globs,
+        *_SKY130_SYNTH_DEFAULTS,
         "sky130_fd_sc_hd__o41a_*",
         "sky130_fd_sc_hd__o21a_2",
     ]
@@ -3086,7 +3089,7 @@ def test_request_dont_use_replace_mode_suppresses_the_library_table(
 
     assert abc_line.count("-dont_use ") == 1
     assert "-dont_use sky130_fd_sc_hd__o41a_*" in abc_line
-    for glob in synthesize._ABC_DONT_USE_GLOBS["sky130_fd_sc_hd"]:
+    for glob in _SKY130_SYNTH_DEFAULTS:
         assert f"-dont_use {glob}" not in abc_line
 
     exclusions = report["cell_exclusions"]
@@ -3094,9 +3097,7 @@ def test_request_dont_use_replace_mode_suppresses_the_library_table(
     assert exclusions["effective"] == ["sky130_fd_sc_hd__o41a_*"]
     # The suppressed table is still disclosed, so a committed report says
     # what was *not* excluded as well as what was.
-    assert exclusions["library_defaults"] == list(
-        synthesize._ABC_DONT_USE_GLOBS["sky130_fd_sc_hd"]
-    )
+    assert exclusions["library_defaults"] == list(_SKY130_SYNTH_DEFAULTS)
 
 
 def test_request_dont_use_mode_none_drops_every_exclusion(tmp_path, monkeypatch):
@@ -3117,6 +3118,7 @@ def test_request_dont_use_mode_none_drops_every_exclusion(tmp_path, monkeypatch)
     assert exclusions["mode"] == "none"
     assert exclusions["requested"] == []
     assert exclusions["effective"] == []
+    assert exclusions["library_defaults"] == list(_SKY130_SYNTH_DEFAULTS)
     # Nothing to exclude means the `help abc` capability probe is never even
     # made, so "supported" is honestly unknown rather than a guessed `false`.
     assert exclusions["engine_supports_dont_use"] is None
@@ -3125,15 +3127,13 @@ def test_request_dont_use_mode_none_drops_every_exclusion(tmp_path, monkeypatch)
 def test_cell_exclusions_defaults_to_the_library_table_with_no_request_field(
     tmp_path, monkeypatch
 ):
-    """A request with no `constraints.dont_use` at all keeps exactly the
-    pre-#2382 behaviour, and the new response block reports it: the library
-    table's globs, `requested` empty, `validated` null (nothing to check)."""
+    """The report discloses every synthesis default when the request has no list."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
     _stub_yosys_success(monkeypatch)
 
     exclusions = run_synthesize(request_path)["cell_exclusions"]
 
-    library_globs = list(synthesize._ABC_DONT_USE_GLOBS["sky130_fd_sc_hd"])
+    library_globs = list(_SKY130_SYNTH_DEFAULTS)
     assert exclusions == {
         "mode": "additive",
         "requested": [],
@@ -3164,14 +3164,12 @@ def test_request_dont_use_duplicates_are_collapsed(tmp_path, monkeypatch):
     report = run_synthesize(request_path)
     abc_line = _script_abc_line(_abs_path(report["script_path"], tmp_path))
 
-    library_globs = synthesize._ABC_DONT_USE_GLOBS["sky130_fd_sc_hd"]
-    assert "sky130_fd_sc_hd__lpflow_*" in library_globs
     assert report["cell_exclusions"]["effective"] == [
-        *library_globs,
+        *_SKY130_SYNTH_DEFAULTS,
         "sky130_fd_sc_hd__o41a_*",
     ]
     assert abc_line.count("-dont_use sky130_fd_sc_hd__lpflow_*") == 1
-    assert abc_line.count("-dont_use ") == len(library_globs) + 1
+    assert abc_line.count("-dont_use ") == len(_SKY130_SYNTH_DEFAULTS) + 1
 
 
 def test_request_dont_use_matching_zero_cells_is_an_error(tmp_path, monkeypatch):
@@ -3942,13 +3940,12 @@ def test_run_synthesize_stubbed_success_gf180mcu(tmp_path, monkeypatch):
     )
 
     # Issue #807: this library has an ABC `-constr` table entry (so it gets
-    # sizing + a `timing` number) but deliberately **no** `-dont_use` entry
-    # -- ORFS's own `DONT_USE_CELLS = *_1` for this platform is a P&R
-    # congestion policy, measured here to cost +31% area at synthesis time.
-    # See `_ABC_DONT_USE_GLOBS`'s own docstring.
+    # sizing + a `timing` number) but deliberately no *shared* `-dont_use`
+    # entry (ORFS's `*_1` policy cost +31% area). Its one default exclusion is
+    # synthesis-only: the delay cells (issue #12036).
     abc_line = _script_abc_line(_abs_path(report["script_path"], tmp_path))
     assert "-constr " in abc_line
-    assert "-dont_use" not in abc_line
+    assert "-dont_use gf180mcu_fd_sc_mcu9t5v0__dly*" in abc_line
     assert "gf180mcu_fd_sc_mcu9t5v0" not in synthesize._ABC_DONT_USE_GLOBS
     assert report["timing"]["source"] == "abc_stime"
 
@@ -4835,29 +4832,11 @@ def test_cli_verify_equivalence_not_given_defaults_false(tmp_path, monkeypatch, 
 
 HAVE_YOSYS = shutil.which("yosys") is not None
 
-#: The Yosys build `docs/cli/synthesize.md`'s worked-example numbers were
-#: measured on. Issue #967: originally pinned to "0.68" (matching the
-#: prebuilt oss-cad-suite `0.68+48` build issue #822 measured on), but CI's
-#: own `scripts/install-yosys.sh` pins Yosys **0.67** (an exact, checksum-
-#: verified upstream release tag) -- a mismatch that meant this gate's
-#: exact-number branch never actually ran in CI (silently skipped every
-#: run since #822). Re-pinned to "0.67" (CI's own reproducible, checksum-
-#: verified build) so this exact-number check actually runs in CI on every
-#: push, instead of to an arbitrary contributor's local Yosys major version.
-#:
-#: A first attempt at this fix (issue #967) re-blessed the golden to
-#: `area_um2=3126.7488`, measured against a *locally* built Yosys 0.67
-#: (macOS ARM64/AppleClang). That number does not reproduce on CI: CI's own
-#: Linux x86_64/gcc build of the identical Yosys 0.67 source tag produces
-#: `area_um2=3238.1056` -- the original golden -- confirmed by reading the
-#: value straight out of a CI run's log
-#: (github.com/2AMLogic/klayout-tools/actions/runs/31798823669). Same Yosys
-#: source, same PDK, different build platform: ABC's greedy sizing
-#: heuristics are sensitive to exactly this (hash/iteration-order effects
-#: from the compiler/OS), so "any real, from-source Yosys 0.67 build"
-#: is not actually a safe invariant -- only "CI's own build" is. The golden
-#: below is restored to the original, CI-verified `3238.1056` /
-#: `2485.93 ps`.
+#: CI's pinned Yosys release, built on Linux x86_64 with GCC. ABC sizing
+#: depends on the build platform (#967). With #12063's delay-cell exclusions,
+#: GCD measures 3119.2416 µm² at 2482.53 ps against the CI-pinned sky130
+#: typical-corner Liberty. With only the former two exclusions the same run
+#: measured 3238.1056 µm² at 2485.93 ps.
 _WORKED_EXAMPLE_YOSYS = "0.67"
 
 
@@ -4894,8 +4873,8 @@ def test_integration_real_yosys_gcd_worked_example(tmp_path, monkeypatch):
     section 4, run against a real Yosys binary and a real, host-resolved
     sky130 PDK install.
 
-    The build-independent assertions -- **zero** excluded (`lpflow_*`/
-    `probe*`) cells in `instance_counts_by_type`, and a populated, self-
+    The build-independent assertions -- **zero** cells matching the synthesis
+    defaults in `instance_counts_by_type`, and a populated, self-
     labelling `timing` object -- are the issue #807 acceptance criteria and
     always run. The exact instance/area numbers are asserted only on the
     Yosys build `docs/cli/synthesize.md`'s worked example was measured on,
@@ -4918,14 +4897,12 @@ def test_integration_real_yosys_gcd_worked_example(tmp_path, monkeypatch):
     assert report["memory_mapping"]["modules"] == []
     assert report["blackbox_modules"] == []
 
-    # Issue #807: no power-domain isolation or test-probe cell survives the
-    # `-dont_use` list (the pre-#807 flow mapped 19 of them into this exact
-    # design -- 16 `lpflow_isobufsrc_1` + 3 `lpflow_inputiso1p_1`).
+    # The exclusions cover isolation, test-probe and delay cells (#807, #12063).
     if synthesize._abc_supports_dont_use():
         excluded = {
             cell: count
             for cell, count in report["instance_counts_by_type"].items()
-            if "lpflow" in cell or "probe" in cell
+            if any(fnmatchcase(cell, pattern) for pattern in _SKY130_SYNTH_DEFAULTS)
         }
         assert excluded == {}
 
@@ -4947,7 +4924,7 @@ def test_integration_real_yosys_gcd_worked_example(tmp_path, monkeypatch):
 
     if (report["engine_version"] or "").startswith(_WORKED_EXAMPLE_YOSYS):
         assert report["instance_count"] == 347
-        assert report["area_um2"] == pytest.approx(3238.1056)
+        assert report["area_um2"] == pytest.approx(3119.2416)
         assert report["sequential_area_um2"] == pytest.approx(1251.2)
     else:
         # Issue #967: this golden previously drifted silently -- CI pinned
@@ -7219,6 +7196,12 @@ def test_integration_real_yosys_library_cell_instance_needs_no_stub(
 
     assert report["status"] == "ok"
     assert report["instance_counts_by_type"] == {"sky130_fd_sc_hd__dlygate4sd3_1": 1}
+    (warning,) = [
+        w
+        for w in report["warnings"]["representatives"]
+        if w["category"] == "delay_cell_mapped"
+    ]
+    assert "sky130_fd_sc_hd__dlygate4sd3_1 (1)" in warning["text"]
     assert report["instance_count"] == 1
     assert report["area_um2"] > 0
     assert report["blackbox_modules"] == []

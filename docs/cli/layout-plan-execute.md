@@ -426,6 +426,22 @@ stays a lower bound between neighbours, not just for the first pair. Each group
 that moves gets a `warnings[]` entry naming it and the shift; a PDK family with
 no ongrid rule is left unchanged.
 
+**Rows and abutments are measured from each group's *oriented* bbox** (issue
+#11844). `device_groups[].orientation` is applied about the group's own origin
+*before* `offset_um` translates it — the transform `gen-compose` applies to the
+block's `bbox_um`, `ports[]` and drawn geometry alike — so the edges a
+neighbour has to respect are the oriented ones. The executor lays `rows[]` and
+`abutment[]` out from that same oriented footprint, and `spacing_um`,
+`margin_um`, `gap_um` and `align` therefore hold between the edges the placed
+instances actually have, whatever the orientation (a `rotate_90`/`rotate_270`
+group has its width and height swapped). This matters for any generator whose
+bbox does not sit symmetrically about its origin (the 1x1 `mos_array` runs
+`-0.125..1.215` in x): laid out from the un-oriented report instead, a
+`mirror_x`/`rotate_180` neighbour landed 1.09 µm closer than requested
+(overlapping by 0.09 µm on a 1.0 µm gap) and a `mirror_y`/`rotate_180` one sat
+1.54 µm off its row's bottom edge. Explicit and default clearances, the grid
+snapping above and abutment precedence are unchanged.
+
 ## Placement only (`routing.enabled: false`)
 
 A consumer that routes a block with its own router needs the groups generated
@@ -906,7 +922,7 @@ omitted — exit `0`, same placements):
 | `flavor` | the declared class: `PFET`→`pfet`, `NFET`→`nfet`, `RES_XHIGH_PO`→`xhigh` | `flavor: "pfet"` |
 | `gate_contact` | a gate on a net with two or more terminals, or on a subckt port | `gate_contact: true` |
 | `params.topology` | `device_groups[].topology` | `topology: "array"` |
-| connectivity | each device's `terminals` map in the digest | `RC` → `r1/R0_A`, `c1/C0_BOT`, `p1/U0_G`, `n2/U0_G` |
+| connectivity | each device's `terminals` map in the digest | `RC` → `r1/R0_A`, `c1/C0_TOP`, `p1/U0_G`, `n2/U0_G` |
 
 An explicit `params` value always wins over a derived one and the divergence
 is reported in `warnings[]`, never silently. Device references are

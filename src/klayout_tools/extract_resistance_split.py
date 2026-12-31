@@ -13,8 +13,9 @@ count of squares. ``0.0`` ohm edges (a port overlapping its pieces, a card
 tie) dissipate nothing and belong to neither part.
 
 One injection per non-reference terminal is solved on a factorisation that
-keeps terminal taps and cut endpoints on mixed components; pair currents are
-the difference of two injections, exactly as its resistance is
+keeps the terminal taps and reads the cut endpoints of mixed components
+(:class:`klayout_tools.ir_factor.FactoredNetwork`); pair currents are the
+difference of two injections, exactly as its resistance is
 (:func:`klayout_tools.extract_resistance_graph.terminal_resistance_matrix`).
 """
 
@@ -95,6 +96,8 @@ class ComponentCuts:
         if not self.edges:
             return total, 0.0
         power = math.fsum((x - y) ** 2 for x, y in zip(a, b, strict=True))
+        if not math.isfinite(power):
+            raise OverflowError("non-finite cut dissipation")
         # Power and terminal resistance are obtained independently. Bound
         # roundoff at a pure-cut pair on an otherwise mixed component.
         cut = min(power, max(0.0, total))
@@ -156,6 +159,12 @@ def component_pairs(
         for b in checked(group[k + 1 :]):
             j = position[b]
             r = transfer[a][a] + transfer[b][b] - 2.0 * transfer[a][b]
+            if not math.isfinite(r):
+                # Cancel the common voltage before adding large diagonal terms.
+                shared = transfer[a][b]
+                r = (transfer[a][a] - shared) + (transfer[b][b] - shared)
+                if not math.isfinite(r):
+                    raise OverflowError("non-finite terminal-pair resistance")
             matrix[i][j] = matrix[j][i] = r
             split[i][j] = split[j][i] = cuts.split(r, drops[a], drops[b])
     return True, len(group) - 1

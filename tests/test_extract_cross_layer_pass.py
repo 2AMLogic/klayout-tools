@@ -126,6 +126,19 @@ def test_pass_charges_each_facing_pair_naming_a_critical_net():
     assert cross_pairs == {(1, 2): [["poly", 0]], (1, 3): [["poly", 0]]}
 
 
+def test_pass_measures_the_first_roles_side_of_unequal_facing_edges():
+    """A poly/metal row's operand order is fixed by its roles (poly first),
+    so it keeps measuring that side alone; only the same-layer pass, where
+    extraction order picks the sides, averages the two (issue #12311)."""
+    short = ((4000, 400, 5000, 600),)  # 1 um of BAR's 10 um, 0.2 um away
+    long_poly = _pass({"A": _region(*BAR)}, {"B": _region(*short)}, (POLY_LI1,), {"A"})
+    short_poly = _pass({"A": _region(*short)}, {"B": _region(*BAR)}, (POLY_LI1,), {"A"})
+    # The long side also counts its Euclidean reach past each end of the
+    # short one; the short side is exactly 1 um.
+    assert short_poly[0][1, 2] == pytest.approx(0.05)
+    assert long_poly[0][1, 2] > short_poly[0][1, 2]
+
+
 def test_pass_without_critical_nets_or_rows_is_empty():
     poly, metal = {"A": _region(*BAR)}, {"B": _region(*BAR_ABOVE)}
     assert _pass(poly, metal, (POLY_LI1,), set()) == ({}, {})

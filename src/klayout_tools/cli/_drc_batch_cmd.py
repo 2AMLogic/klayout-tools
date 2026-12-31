@@ -23,10 +23,11 @@ import json
 import os
 from typing import Any
 
+from .. import _drc_batch_release_input as release_input
 from .. import drc_batch
 from .._paths import looks_like_request_document
 from ..drc import REQUEST_SCHEMA, DrcError, load_request_arg
-from . import _drc_deck_output, _drc_portable
+from . import _drc_deck_output, _drc_native, _drc_portable
 from .output import emit_error
 
 #: Batch-only flags and their parser defaults; set under ``--backend local``
@@ -37,6 +38,7 @@ BATCH_ONLY_DEFAULTS: dict[str, Any] = {
     "batch_root": None,
     "batch_include": None,
     "batch_exclude": None,
+    "expect_input_hash": None,
 }
 
 #: Request fields that hold a path, resolved against a request document's
@@ -73,12 +75,15 @@ def maybe_run(args: argparse.Namespace) -> int | None:
             batch_spec = request.pop("batch", None)
             for key in _PATH_FIELDS:
                 value = request.get(key)
+                if key == "file" and release_input.is_reference(value):
+                    continue
                 if isinstance(value, str) and not os.path.isabs(value):
                     request[key] = os.path.join(base_dir, value)
             args = drc_cmd._apply_request(
                 argparse.Namespace(**{**vars(args), "file": json.dumps(request)})
             )
         _drc_deck_output.check_engine(args)  # before anything is submitted
+        _drc_native.check_define_engine(args)
         report = drc_batch.run_drc_batch(
             to_request(args, drc_cmd._REQUEST_FIELD_DESTS),
             os.getcwd(),
@@ -104,6 +109,16 @@ def maybe_run(args: argparse.Namespace) -> int | None:
     return drc_cmd._emit_report(_drc_portable.apply(report, args), args)
 
 
+def refuse_release_input(args: argparse.Namespace) -> None:
+    """Refuse, on the local path, the batch-only layout URL and its pin (issue
+    #12363) -- including from a request document, which only now is read."""
+    if args.expect_input_hash is not None or release_input.is_reference(args.file):
+        raise DrcError(
+            "a layout URL and expect_input_hash require --backend batch; "
+            "download the layout and give its path to run locally"
+        )
+
+
 def _refuse_batch_only_flags(args: argparse.Namespace) -> None:
     flags = getattr(args, "request_argv_flags", None) or {}
     given = sorted(
@@ -123,20 +138,20 @@ def to_request(args: argparse.Namespace, field_dests: dict[str, str]) -> dict[st
         value = getattr(args, dest, None)
         if value is None or value is False:
             continue
-        if field == "deck_vars":
-            value = _deck_var_map(value)
+        if field in ("deck_vars", "deck_defines"):
+            value = _pair_map(value, f"--{dest.replace('_', '-')}")
         elif field == "repeat":
             value = _repeat_int(value)
         request[field] = value
     return request
 
 
-def _deck_var_map(pairs: list[str]) -> dict[str, str]:
+def _pair_map(pairs: list[str], flag: str) -> dict[str, str]:
     mapping: dict[str, str] = {}
     for pair in pairs:
         name, sep, value = pair.partition("=")
         if not sep or not name:
-            raise DrcError(f"--deck-var must be NAME=VALUE (got {pair!r})")
+            raise DrcError(f"{flag} must be NAME=VALUE (got {pair!r})")
         mapping[name] = value
     return mapping
 

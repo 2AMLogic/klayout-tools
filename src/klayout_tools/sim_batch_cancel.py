@@ -126,30 +126,14 @@ def terminal_or_cancelled(job_id: str, status: dict[str, Any]) -> dict[str, Any]
     return status
 
 
-def cancel_job(
-    request: dict[str, Any],
-    job_id: str,
-    *,
-    runner: remote_transport.CommandRunner | None = None,
-) -> dict[str, Any]:
-    """Cancel the batch job ``job_id`` through the fleet's ``cancel`` verb.
-
-    ``request`` supplies only the bucket/region/profile/script resolution
-    (its ``batch`` block, the ``KLT_BATCH_*`` environment, the fleet config),
-    exactly as :func:`sim_batch_async.read_job_status` resolves them; it may
-    be ``{}`` for a request-less ``klt sim --cancel``. Returns the cancel
-    envelope: ``schema_version``, ``job_id``, ``state: "cancelled"``,
-    ``bucket``, ``region``, ``job_uri``, plus ``warnings`` -- the script's
-    stderr lines, bucket redacted -- when it warned. If the script names
-    instances it could not terminate, ``unterminated_instances`` lists their
-    ids in warning order. Raises :class:`SimError` with
-    :data:`sim_batch_async.BATCH_JOB_ID_INVALID_CODE` for a malformed id
-    (before any subprocess), :class:`BatchCancelNothingToCancel` when the
-    fleet reports nothing live to cancel (its ``hint`` set when one status
-    read then sees the job ``pending``, issue #8359), and the script's
-    bucket-redacted stderr for any other failure."""
-    payload, _, _ = cancel_job_with_destination(request, job_id, runner=runner)
-    return payload
+def provisioner_owns_store(config: sim_batch.BatchConfig) -> bool:
+    """Whether ``config``'s job store is the one the provisioner reads. Its
+    cancel verb has no bucket or prefix argument, so it can reach no other."""
+    fleet = sim_batch._read_fleet_config(config.provision_script)
+    return (fleet.get("BATCH_JOB_BUCKET"), fleet.get("BATCH_JOBS_PREFIX")) == (
+        config.bucket,
+        config.jobs_prefix,
+    )
 
 
 def _run_cancel(
@@ -173,13 +157,8 @@ def _run_cancel(
         check_runner=False,
         check_budget_ceiling=False,
     )
-    # The provisioner reads the job store from its own fleet config. Its
-    # cancel verb has no bucket or prefix argument.
-    fleet = sim_batch._read_fleet_config(config.provision_script)
-    if (fleet.get("BATCH_JOB_BUCKET"), fleet.get("BATCH_JOBS_PREFIX")) != (
-        config.bucket,
-        config.jobs_prefix,
-    ):
+    # The provisioner reads the job store from its own fleet config.
+    if not provisioner_owns_store(config):
         raise SimError(
             "cannot cancel: the job store must match BATCH_JOB_BUCKET and "
             "BATCH_JOBS_PREFIX in batch-fleet.env beside the provision script; "
@@ -217,7 +196,25 @@ def cancel_job_with_destination(
     *,
     runner: remote_transport.CommandRunner | None = None,
 ) -> tuple[dict[str, Any], str, str | None]:
-    """Return the cancel envelope and the provisioner's profile and region."""
+    """Cancel ``job_id`` and return (cancel envelope, provisioner profile, region).
+
+    As in :func:`sim_batch_async.read_job_status`, the request's ``batch``
+    block, the ``KLT_BATCH_*`` environment and the fleet config resolve the
+    bucket, region, profile and script. Pass ``{}`` for a request-less cancel.
+
+    The envelope contains ``schema_version``, ``job_id``, ``state`` (set to
+    ``"cancelled"``), ``bucket``, ``region`` and ``job_uri``. If the script warns,
+    ``warnings`` contains its stderr lines with the bucket redacted. If it
+    names instances it could not terminate, ``unterminated_instances`` lists
+    their IDs in warning order.
+
+    A malformed ID raises :class:`SimError` with
+    :data:`sim_batch_async.BATCH_JOB_ID_INVALID_CODE` before any subprocess
+    runs. If the fleet reports nothing live to cancel, it raises
+    :class:`BatchCancelNothingToCancel` with a hint when the status check
+    identifies a pending job. Other script failures raise :class:`SimError`
+    with the bucket redacted from stderr.
+    """
     config, result = _run_cancel(request, job_id, "cancel", runner)
     payload: dict[str, Any] = {
         "schema_version": CANCEL_SCHEMA_VERSION,

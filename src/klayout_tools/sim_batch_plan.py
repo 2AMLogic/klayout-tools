@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn, sim_decks_pool_width, sim_errors
+from . import _warn, sim_batch_pdk, sim_corner_keys, sim_decks_pool_width, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -24,15 +24,17 @@ from .sim_batch import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_capacity import CapacityWait
+from .sim_batch_job_timeout import deck_serial_ceiling_warning
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
+from .sim_decks_timeout import unit_budget_s
 
 
 def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
-    """Fully-serial worst case of a deck list: every unit's own ``timeout_s``,
-    one after another. The single definition shared by the submit path
-    (``sim_decks_batch._prepare_decks_batch``), the attach path and the
-    ``--batch-set`` preflight (issue #5337), so they cannot drift."""
-    return sum(unit["timeout_s"] for unit in units)
+    """Fully-serial worst case of a deck list: every unit's own
+    :func:`unit_budget_s`, one after another. The single definition shared by the
+    submit path (``sim_decks_batch._prepare_decks_batch``), the attach path and
+    the ``--batch-set`` preflight (issue #5337), so they cannot drift."""
+    return sum(unit_budget_s(unit) for unit in units)
 
 
 def deck_job_timeout_s(config: BatchConfig, serial_worst_s: float) -> int:
@@ -67,21 +69,22 @@ def deck_unit_over_bound_warning(
     if bound_s is None:
         return None
     over = sorted(
-        (unit for unit in units if unit["timeout_s"] > bound_s),
-        key=lambda unit: unit["timeout_s"],
+        (unit for unit in units if unit_budget_s(unit) > bound_s),
+        key=unit_budget_s,
         reverse=True,
     )
     if not over:
         return None
     largest = over[0]
-    unit_s = largest["timeout_s"]
+    unit_s = unit_budget_s(largest)
+    reducer = " with its reducer" if "reduce" in largest else ""
     ceiling_s = config.max_job_seconds
     message = (
-        f"decks[] unit {largest['id']!r} states timeout_s {unit_s:g}s, over the "
-        f"stated batch.job_timeout_s of {bound_s:g}s ({len(over)} of {len(units)} "
-        "unit(s) over the bound): a job still running at its bound is killed and "
-        "every unit it holds is reported batch_job_timeout, so a unit budgeted "
-        "above the bound can never use its budget -- "
+        f"decks[] unit {largest['id']!r} states timeout_s {unit_s:g}s{reducer}, "
+        f"over the stated batch.job_timeout_s of {bound_s:g}s ({len(over)} of "
+        f"{len(units)} unit(s) over the bound): a job still running at its bound is "
+        "killed and every unit it holds is reported batch_job_timeout, so a unit "
+        "budgeted above the bound can never use its budget -- "
     )
     if unit_s > ceiling_s:
         message += (
@@ -152,21 +155,8 @@ def plan_batch_job(
             and job_ceiling["exceeds_ceiling"]
             and config.job_timeout_s is None
         ):
-            overhead = job_ceiling["overhead_s"]
-            ceiling = config.max_job_seconds
-            remedy = (
-                f"lower the sum of decks[].timeout_s to at most {ceiling - overhead:g}s"
-                if ceiling > overhead
-                else "the startup overhead alone leaves no time for decks[].timeout_s"
-            )
-            job_ceiling["warning"] = (
-                f"batch job bound {job_ceiling['job_bound_s']:g}s "
-                f"(serial upper bound: sum of decks[].timeout_s {timeout_s:g}s "
-                f"+ {overhead:g}s startup) "
-                f"exceeds the fleet's whole-job ceiling of {ceiling:g}s "
-                f"(max_job_seconds from {config.max_job_seconds_source}). A job still "
-                f"running at the ceiling is killed and reported batch_job_timeout. "
-                f"{remedy}"
+            job_ceiling["warning"] = deck_serial_ceiling_warning(
+                job_ceiling, config, timeout_s
             )
         job_ceiling["image_profile"] = config.image_profile or "sim"
         instance_memory = assess_instance_memory(
@@ -296,22 +286,20 @@ def dry_run_job_ceiling(
     timeout_s: float,
     runner_out: dict[str, Any] | None = None,
     hosts: int = 1,
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     """The batch half of ``klt sim --dry-run`` (issue #5674): the runner
     check (:func:`sim_batch.dry_run_runner_check`) followed by the same
     :func:`plan_batch_job` the submit path runs, so the dry run refuses what
     the submit refuses and the report can carry the assessment. Returns
-    ``(feature_diagnostic, job_ceiling)``; the ceiling is ``None`` when the
-    host has no resolvable batch configuration or the resume checkpoint
-    already covers every unit. The plan is *not* quiet: the warn / serial-bound /
-    split stderr notices are part of the submit behaviour the dry run
-    mirrors (issue #4982), and this path is single-threaded, before any
-    worker starts. ``hosts`` is the resolved ``remote.hosts`` (issue #8011),
-    so a sharded request is assessed by its largest shard, as the
-    ``--batch-set`` preflight and ``--submit-only`` assess it.
+    ``(prelaunch_diagnostics, job_ceiling)``: the config's pre-launch warnings,
+    and ``None`` for a ceiling on a configless host or a fully resumed request.
+    The plan is *not* quiet: its stderr notices are part of the submit
+    behaviour mirrored here (#4982), on one thread, before any worker starts.
+    ``hosts`` is the resolved ``remote.hosts`` (issue #8011): a sharded request
+    is assessed by its largest shard, as ``--batch-set`` and submit assess it.
     """
     config_out: dict[str, BatchConfig] = {}
-    diagnostic = dry_run_runner_check(
+    dry_run_runner_check(
         request,
         corner_count=corner_count,
         timeout_s=timeout_s,
@@ -319,31 +307,33 @@ def dry_run_job_ceiling(
         config_out=config_out,
     )
     config = config_out.get("config")
-    if not corner_count:  # A fully resumed request has no job to assess.
-        return diagnostic, None
+    diagnostics = list(config.prelaunch_diagnostics()) if config else []
     if config is None:
-        refuse_hosts_over_units(hosts, corner_count)
-        return diagnostic, None
-    job_ceiling, _hosts = plan_batch_job(
-        config,
-        unit_count=corner_count,
-        timeout_s=timeout_s,
-        hosts=hosts,
-        request=request,
-    )
-    return diagnostic, job_ceiling
+        if corner_count:  # A fully resumed request has no job to assess.
+            refuse_hosts_over_units(hosts, corner_count)
+        return diagnostics, None
+    job_ceiling = None
+    if corner_count:
+        job_ceiling, _hosts = plan_batch_job(
+            config,
+            unit_count=corner_count,
+            timeout_s=timeout_s,
+            hosts=hosts,
+            request=request,
+        )
+    config.announce_held()
+    return diagnostics, job_ceiling
 
 
 def prelaunch_diagnostics_field(config: BatchConfig) -> dict[str, Any]:
     """The top-level ``diagnostics[]`` member for a document a submit path
     returns before it polls -- a corner ``--submit-only`` payload, one job or
     sharded, or a deck-list ``--dry-run`` report (issue #9040): the config's
-    pre-launch ``warn`` result alone, with the fields a corner dry-run
-    reports. Empty when there is none, so a document with nothing to report
-    keeps its exact shape."""
-    if config.feature_diagnostic is None:
-        return {}
-    return {"diagnostics": [config.feature_diagnostic]}
+    pre-launch ``warn`` results alone, in report order, with the fields a
+    corner dry-run reports. Empty when there is none, so a document with
+    nothing to report keeps its exact shape."""
+    diagnostics = config.prelaunch_diagnostics()
+    return {"diagnostics": list(diagnostics)} if diagnostics else {}
 
 
 def print_dry_run_plan_line(report: dict[str, Any]) -> None:
@@ -371,6 +361,7 @@ def preflight_batch_request(
     *,
     dry_run: bool = False,
     attach_job_id: str | None = None,
+    require_pdk_match: bool | None = None,
     plan_out: dict[str, Any] | None = None,
     **overrides: Any,
 ) -> dict[str, Any]:
@@ -383,7 +374,8 @@ def preflight_batch_request(
     ``remote.hosts`` (its own, or ``--hosts``) sizes the assessed job: its
     largest shard, not the whole request as one job (issue #8011). Dry runs
     and attaches skip the environment default for launch capacity waits.
-    When supplied, ``plan_out`` receives the set member's unit/shard summary."""
+    When supplied, ``plan_out`` receives the set member's unit/shard summary,
+    its ``warnings`` including the runner-resolved OSDI entries (#11825)."""
     from . import sim_commands
     from .sim import (
         _prepare_sim_request,
@@ -392,6 +384,7 @@ def preflight_batch_request(
         with_pdk_root_override,
     )
     from .sim_decks_batch import preflight_deck_member
+    from .sim_osdi_settle import disclose_runner_resolved_osdi
     from .sim_request_overrides import (
         _with_capacity_wait_override,
         _with_max_units_override,
@@ -399,7 +392,10 @@ def preflight_batch_request(
 
     request = load_request(request_path)
     sim_errors.refuse_non_finite_preflight(request)  # issue #10405
+    notices = sim_corner_keys.plan_remote_key_warnings(request, plan_out)
     for_launch = not dry_run and attach_job_id is None
+    request = sim_batch_pdk.apply_request_gate(request, require_pdk_match)
+    sim_batch_pdk.require_expected_stamp(request, None, attach_job_id)
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
         # `run_deck_request` writes the CLI `--max-workers` into
@@ -429,7 +425,7 @@ def preflight_batch_request(
             _resolve_commands_capacity_wait(request)
         commands = request[sim_commands.COMMANDS_FIELD]
         if plan_out is not None and isinstance(commands, list) and commands:
-            plan_out.update(unit_count=len(commands), shard_count=1, warnings=[])
+            plan_out.update(unit_count=len(commands), shard_count=1, warnings=notices)
         return {}
     # Prepare the corner grid from the request already loaded and expanded.
     resolved = _prepare_sim_request(
@@ -468,10 +464,15 @@ def preflight_batch_request(
     )
     if plan_out is not None:
         warning = job_ceiling.get("warning")
+        osdi_notices = disclose_runner_resolved_osdi(
+            resolved.osdi_runner_environment,
+            resolved.stage_model_inputs,
+            dry_run=True,
+        )
         plan_out.update(
             unit_count=len(points),
             shard_count=hosts,
-            warnings=[warning] if warning else [],
+            warnings=notices + ([warning] if warning else []) + osdi_notices,
         )
     return job_ceiling
 

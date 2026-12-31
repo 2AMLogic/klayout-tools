@@ -66,12 +66,16 @@ def add_erc_parser(
         "--pdk",
         help=(
             "PDK antenna-ratio limit table to check each level's "
-            "antenna_ratio against (currently: sky130, ihp-sg13g2, gf180mcu). "
+            "antenna_ratio against (currently: sky130, ihp-sg13g2, "
+            "ihp-sg13cmos5l, gf180mcu). "
             "Only roles the table names are graded: a role it has no limit "
             "for (e.g. sky130 met3 and above) stays 'unchecked' unless the "
             "spec's antenna_limits array supplies one -- see docs/cli/erc.md, "
             "'Sky130 antenna-ratio limits' and 'Caller-supplied antenna "
-            "limits'. Optional -- omit to still report every level's "
+            "limits'. ihp-sg13g2 also credits connected protection "
+            "diffusion (gates[].antenna_diode), and gf180mcu connected "
+            "diode and well area (levels[].diode_credit). "
+            "Optional -- omit to still report every level's "
             "antenna_ratio, graded only where a spec antenna_limits entry "
             "applies and 'unchecked' everywhere else (status 'not_checked', "
             "exit 4, when nothing is graded and erc_findings is empty; any "
@@ -120,6 +124,24 @@ def add_erc_parser(
             "3). Gate on erc_status, as any --pdk-less run already must. "
             "Mutually exclusive with --pdk (a limit table with nothing to "
             "grade) -- passing both exits 1."
+        ),
+    )
+    erc_parser.add_argument(
+        "--antenna-only",
+        action="store_true",
+        help=(
+            "report the antenna half only, the mirror of --findings-only "
+            "(issue #12120): no tie extraction, substrate pass or "
+            "net-connectivity findings, and no other erc_findings rule "
+            "(erc.floating_gate, keepouts, rail_bindings) either. gates[] and "
+            "the antenna coverage are identical to a full run; nets[] and "
+            "devices[] still shape the graph and the supply-net exemption. "
+            "status and the exit code report the antenna verdict alone, so a "
+            "tie or net defect does not change them. The skipped work is "
+            "listed in erc_coverage.skipped (reason 'antenna_only'), "
+            "erc_status is 'not_checked', the report carries antenna_only: "
+            "true, and klt signoff does not count it as a passing erc run. "
+            "Mutually exclusive with --findings-only (exit 1)."
         ),
     )
     erc_parser.add_argument(
@@ -180,7 +202,10 @@ def add_erc_parser(
     erc_input_group.add_argument(
         "--pnr-response",
         metavar="RUN",
-        help="generate a Sky130 HD supply spec from a routed place-and-route response",
+        help=(
+            "generate a supply spec from a routed place-and-route response "
+            "(sky130hd, gf180mcu, IHP SG13 or ASAP7 RVT standard cells)"
+        ),
     )
     erc_input_group.add_argument(
         "--validate-spec",
@@ -193,7 +218,8 @@ def add_erc_parser(
             "with status 'valid', or 1 with the usual field-path error. "
             "Mutually exclusive with 'file' and --check; the layout-only "
             "flags (--output, --top, --pdk, --deck, --findings-only, "
-            "--omit-antenna-tables, --compact, --rerun, --progress) are rejected"
+            "--antenna-only, --omit-antenna-tables, --compact, --rerun, "
+            "--progress) are rejected"
         ),
     )
     erc_parser.add_argument(
@@ -201,7 +227,8 @@ def add_erc_parser(
         action="store_true",
         help=(
             "full mode for --check (issue #3060): re-run ERC from REPORT's "
-            "echoed file/spec/pdk/findings_only (and provenance.deck) and "
+            "echoed file/spec/pdk/findings_only/antenna_only (and "
+            "provenance.deck) and "
             "diff verdict-bearing fields against the committed report, "
             "excluding provenance.klt_version/klayout_version/pdk.version. "
             "--top is not echoed in the report, so it is not replayed. "

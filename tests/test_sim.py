@@ -53,6 +53,7 @@ from klayout_tools import sim_measurement_results as smr
 from klayout_tools import sim_memory_cap as pool_policy
 from klayout_tools import sim_xyce_log as xyce_log
 from klayout_tools.cli import main
+from klayout_tools.sim_alter_scan import AlterNetlistScan
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"
@@ -4165,16 +4166,14 @@ def test_run_sim_unresolvable_ngspice_binary_env_var_raises(tmp_path, monkeypatc
 # --------------------------------------------------------------------------- #
 
 
-def test_preflight_timeout_warning_flags_implausible_budget():
-    # ~1e5 timepoints (1n step, 100u window); even the deliberately generous
-    # 50 timepoints/s floor needs ~2000s, so a 1s budget is obviously
-    # implausible.
+@pytest.mark.parametrize("suffix", ["", " 0", " 0 uic", " 0 0", " 0 -1u", " 0 1e999"])
+def test_preflight_timeout_warning_uses_tstep_without_valid_tmax(suffix):
     warning = sim._preflight_timeout_warning(
-        analysis={"kind": "tran", "args": "1n 100u"}, timeout_s=1
+        analysis={"kind": "tran", "args": "1n 0.1" + suffix}, timeout_s=1
     )
     assert warning is not None
-    assert "options.timeout_s" in warning
-    assert "tran" in warning
+    assert "~1e+08 timepoints (1n step" in warning
+    assert "2e+06s per corner" in warning
 
 
 def test_preflight_timeout_warning_none_for_plausible_budget():
@@ -4195,53 +4194,49 @@ def test_preflight_timeout_warning_none_for_non_tran_analysis():
     assert warning is None
 
 
-def test_preflight_timeout_warning_none_for_unparseable_args():
+@pytest.mark.parametrize("args", ["not-a-number", "bad 0.1 0 1m", "1n bad 0 1m"])
+def test_preflight_timeout_warning_none_for_unparseable_args(args):
     warning = sim._preflight_timeout_warning(
-        analysis={"kind": "tran", "args": "not-a-number"}, timeout_s=1
+        analysis={"kind": "tran", "args": args}, timeout_s=1
     )
     assert warning is None
 
 
-def test_run_sim_stubbed_implausible_timeout_surfaces_preflight_warning(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "args, timeout_s, estimate, runtime",
+    [
+        ("1n 100u", 1, "~1e+05 timepoints (1n step", "2e+03s"),
+        ("1n 1u", 30, None, None),
+        ("1n 0.1 0 1e-3", 10, None, None),
+        ("1n 0.1 0 1e-3", 1, "~100 timepoints (1e-3 maximum step", "2s"),
+        ("1m 0.1 0 100u", 10, "~1e+03 timepoints (100u maximum step", "20s"),
+    ],
+)
+def test_run_sim_timeout_preflight(
+    tmp_path, monkeypatch, args, timeout_s, estimate, runtime
 ):
     _write_body(tmp_path)
     request = _write_request(
         tmp_path,
         {
             "netlist": "body.spice",
-            "analysis": {"kind": "tran", "args": "1n 100u"},
-            "options": {"timeout_s": 1},
+            "analysis": {"kind": "tran", "args": args},
+            "options": {"timeout_s": timeout_s},
         },
     )
     _stub_subprocess_run(monkeypatch)
-
     report = sim.run_sim(str(request))
 
-    warning = report["environment"]["timeout_preflight_warning"]
-    assert "options.timeout_s" in warning
-    # Advisory only -- never blocks the sweep; the stubbed corner still runs
-    # and passes normally.
     assert report["status"] == "not_checked"
-
-
-def test_run_sim_stubbed_plausible_timeout_omits_preflight_warning(
-    tmp_path, monkeypatch
-):
-    _write_body(tmp_path)
-    request = _write_request(
-        tmp_path,
-        {
-            "netlist": "body.spice",
-            "analysis": {"kind": "tran", "args": "1n 1u"},
-            "options": {"timeout_s": 30},
-        },
-    )
-    _stub_subprocess_run(monkeypatch)
-
-    report = sim.run_sim(str(request))
-
-    assert "timeout_preflight_warning" not in report["environment"]
+    (corner,) = report["corners"]
+    assert corner["status"] == "pass"
+    if estimate is None:
+        assert "timeout_preflight_warning" not in report["environment"]
+    else:
+        warning = report["environment"]["timeout_preflight_warning"]
+        assert "options.timeout_s" in warning
+        assert estimate in warning
+        assert f"would need {runtime} per corner" in warning
 
 
 # --------------------------------------------------------------------------- #
@@ -8296,14 +8291,12 @@ def test_run_sim_stubbed_recovered_singular_matrix_reports_pass(tmp_path, monkey
     codes = {d["code"]: d["severity"] for d in corner["diagnostics"]}
     assert codes["singular_matrix"] == "warning"
     assert codes.get("nonconvergence") == "warning"
-    # Issue #2491: the top-level rollup must still count a recovered
-    # warning-severity diagnostic on this otherwise-`pass`ed corner -- the
-    # whole point of the rollup is that a caller reading only `passed`/
-    # `failed`/`errored` cannot see this without it.
+    # Count the stepping warnings and the successful fallback on a passing corner.
     diagnostic_counts = report["diagnostic_counts"]
     assert diagnostic_counts["by_code"]["singular_matrix"] == 1
     assert diagnostic_counts["by_code"]["nonconvergence"] == 1
-    assert diagnostic_counts["by_severity"] == {"warning": 2}
+    assert diagnostic_counts["by_code"]["transient_op_recovery"] == 1
+    assert diagnostic_counts["by_severity"] == {"warning": 2, "info": 1}
     assert diagnostic_counts["corners_with_diagnostics"] == 1
 
 
@@ -8421,7 +8414,8 @@ def test_run_sim_stubbed_diagnostic_counts_every_corner(tmp_path, monkeypatch):
     diagnostic_counts = report["diagnostic_counts"]
     assert diagnostic_counts["by_code"]["singular_matrix"] == 2
     assert diagnostic_counts["by_code"]["nonconvergence"] == 2
-    assert diagnostic_counts["by_severity"] == {"warning": 4}
+    assert diagnostic_counts["by_code"]["transient_op_recovery"] == 2
+    assert diagnostic_counts["by_severity"] == {"warning": 4, "info": 2}
     assert diagnostic_counts["corners_with_diagnostics"] == 2
 
 
@@ -11625,10 +11619,10 @@ def test_run_sim_ngspice_init_honoured_by_the_local_parallel_backend(
 
 
 def test_run_sim_ngspice_init_not_forwarded_to_xyce(tmp_path, monkeypatch):
-    """`.spiceinit` is an ngspice-only lookup -- the `xyce` engine branch of
-    `_prepare_corner_run` never writes one, even when `options.ngspice_init`
-    is set (harmless, but also not silently doing something Xyce has no
-    concept of)."""
+    """Xyce ignores ngspice init lines and inherits its threads even on a busy host."""
+    monkeypatch.setattr(os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(os, "getloadavg", lambda: (8.0, 8.0, 8.0))
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
     _write_body(tmp_path)
     request = _write_request(
         tmp_path,
@@ -11636,14 +11630,12 @@ def test_run_sim_ngspice_init_not_forwarded_to_xyce(tmp_path, monkeypatch):
             "netlist": "body.spice",
             "engine": "xyce",
             "analysis": {"kind": "tran", "args": "1n 1u"},
-            "options": {
-                "keep_artifacts": True,
-                "ngspice_init": ["set ngbehavior=hsa"],
-            },
+            "options": {"keep_artifacts": True, "ngspice_init": ["set ngbehavior=hsa"]},
         },
     )
 
     def fake_run(cmd, capture_output, text, timeout, cwd=None, env=None):
+        assert (env or os.environ)["OMP_NUM_THREADS"] == "8"
         log_path = cmd[cmd.index("-l") + 1]
         with open(log_path, "w", encoding="utf-8") as handle:
             handle.write("Xyce version 7.10.0\n")
@@ -11654,6 +11646,7 @@ def test_run_sim_ngspice_init_not_forwarded_to_xyce(tmp_path, monkeypatch):
     report = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "artifacts"))
 
     (corner,) = report["corners"]
+    assert "threads_per_worker" not in report["environment"]
     corner_dir = os.path.dirname(corner["artifacts"]["log"])
     assert not os.path.isfile(os.path.join(corner_dir, ".spiceinit"))
 
@@ -11795,7 +11788,7 @@ def test_run_sim_osdi_preload_reaches_the_deck_and_the_environment(
     (entry,) = report["environment"]["osdi_preload"]
     assert entry["name"] == "psp103.osdi"
     assert entry["sha256"] == sim.sha256_file(str(osdi))
-    assert set(entry) == {"name", "path", "scope", "sha256"}
+    assert set(entry) == {"name", "path", "scope", "sha256", "build"}
 
 
 def test_run_sim_without_osdi_preload_omits_the_environment_field(
@@ -11912,12 +11905,12 @@ def test_run_sim_runner_resolved_osdi_preload_goes_offhost_unchecked(
     )
 
     report = sim.run_sim(str(request), backend=backend)
-
     assert seen["request_dir"] == str(tmp_path)
     environment = report["environment"]
     assert "osdi_preload" not in environment  # nothing hashed on this host
-    expected = {"entry": entry, "index": 0, "reason": "env_var", "sha256": None}
-    assert environment["osdi_preload_runner_resolved"] == [expected]
+    (row,) = environment["osdi_preload_runner_resolved"]
+    assert row.pop("build")["status"] == "unavailable"
+    assert row == {"entry": entry, "index": 0, "reason": "env_var", "sha256": None}
 
 
 def test_run_sim_osdi_preload_under_models_pdk_root_goes_offhost(tmp_path, monkeypatch):
@@ -11937,9 +11930,9 @@ def test_run_sim_osdi_preload_under_models_pdk_root_goes_offhost(tmp_path, monke
     )
 
     report = sim.run_sim(str(request), backend="batch")
-
-    expected = {"entry": entry, "index": 0, "reason": "pdk_root", "sha256": None}
-    assert report["environment"]["osdi_preload_runner_resolved"] == [expected]
+    (row,) = report["environment"]["osdi_preload_runner_resolved"]
+    assert row.pop("build")["status"] == "unavailable"
+    assert row == {"entry": entry, "index": 0, "reason": "pdk_root", "sha256": None}
 
 
 def test_run_sim_runner_resolved_osdi_keeps_a_host_default_batch_backend(
@@ -13138,7 +13131,7 @@ def test_integration_swept_pwl_supply_reaches_each_supply_value(tmp_path):
 
 def _param_targets(tmp_path, body, keys, name="n.spice"):
     (tmp_path / name).write_text(body)
-    return sim._param_only_targets(str(tmp_path / name), list(keys))
+    return AlterNetlistScan(str(tmp_path / name)).param_only_targets(list(keys))
 
 
 def _validate_supply(tmp_path, body, supply, name="n.spice"):
@@ -13176,8 +13169,7 @@ def test_supply_override_on_param_hints_the_reading_source(tmp_path):
 
 
 def test_supply_override_on_source_or_element_named_like_param_passes(tmp_path):
-    # A DC source key is unchanged; a name declared as both `.param` and an
-    # element is the element.
+    # A DC source key is unchanged; a `.param` + element name is the element.
     _validate_supply(
         tmp_path,
         ".param vdd=1.8 vdd_val=1.8\nVdd vdd 0 DC {vdd}\nR1 vdd 0 1k\n",

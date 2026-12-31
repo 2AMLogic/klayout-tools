@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 from . import env_provenance
 from ._paths import reject_unknown_keys
+from .synthesize_abc_timing import _probe_yosys
+from .synthesize_state import StateOptions
 from .synthesize_timeout import validate_budget
 
 FastMode = Literal["native", "inline"] | None
@@ -60,6 +62,19 @@ class AbcMapping:
     genlib: bool = False
     #: The written genlib's disclosure once staged (``synthesize_genlib``).
     genlib_report: dict[str, Any] | None = None
+    #: Issue #12001: no liberty, so the mapping pass is the gate remap.
+    generic: bool = False
+    #: Issue #11986: flatten the elaborated design before mapping.
+    flatten: bool = False
+    #: Issue #12093: keep every flip-flop, latch and state encoding.
+    preserve_state: bool = False
+    #: Issue #12094: ``"zero"`` ties the written netlist's undriven bits
+    #: (``synthesize_tie_undriven``).
+    tie_undriven: str | None = None
+
+    @property
+    def state(self) -> StateOptions:
+        return StateOptions(self.memory_nordff, self.preserve_state)
 
     def report(self) -> dict[str, Any]:
         script = None
@@ -68,10 +83,11 @@ class AbcMapping:
                 "path": self.script_name,
                 "sha256": hashlib.sha256(self.script_bytes).hexdigest(),
             }
-        reduced_passes = ["synth_internal", "liberty"] if self.fast else []
+        mapping_pass = "generic_gates" if self.generic else "liberty"
+        reduced_passes = ["synth_internal", mapping_pass] if self.fast else []
         if script is not None:
             reduced_passes = ["liberty"]
-        disclosure = {
+        disclosure: dict[str, Any] = {
             "abc_fast": self.fast,
             "abc_script": script,
             "reduced_passes": reduced_passes,
@@ -79,16 +95,35 @@ class AbcMapping:
         # Issue #11130: present only when set, so other reports keep their shape.
         if self.memory_nordff:
             disclosure["memory_nordff"] = True
+        # Issue #11986: the same rule.
+        if self.flatten:
+            disclosure["flatten"] = True
+        if self.preserve_state:
+            disclosure["preserve_state"] = True
         # Issue #11667: likewise -- a report that mapped through `-liberty`
         # is byte-identical to before the option existed.
         if self.genlib:
             disclosure["abc_genlib"] = self.genlib_report or {}
+        if self.tie_undriven:
+            disclosure["tie_undriven"] = self.tie_undriven
         return disclosure
 
     def fast_mode(self, supports_option: Callable[[str], bool]) -> FastMode:
         if not self.fast:
             return None
         return "native" if supports_option("-fast") else "inline"
+
+    def flatten_command(self) -> str | None:
+        """Suppress bookkeeping cells at creation. A type selection on
+        ``$scopeinfo`` also matches instances of a user module with that name.
+        Older flatten passes have neither the bookkeeping cells nor the flag.
+        """
+        if not self.flatten:
+            return None
+        help_text = _probe_yosys(["-p", "help flatten"])
+        if help_text and "-noscopeinfo" not in help_text.split():
+            return "flatten"
+        return "flatten -noscopeinfo"
 
     def stage_script(self, output_dir: str, error_cls: type[Exception]) -> str | None:
         if self.script_bytes is None:
@@ -139,7 +174,16 @@ def resolve_mapping(
         raise error_cls("request.synthesis must be an object")
     reject_unknown_keys(
         spec,
-        ("abc_fast", "abc_script", "abc_timeout_s", "memory_nordff", "abc_genlib"),
+        (
+            "abc_fast",
+            "abc_script",
+            "abc_timeout_s",
+            "memory_nordff",
+            "abc_genlib",
+            "flatten",
+            "preserve_state",
+            "tie_undriven",
+        ),
         request_path,
         "synthesis",
         error_cls,
@@ -154,8 +198,23 @@ def resolve_mapping(
     fast = _flag(spec, "abc_fast", error_cls)
     memory_nordff = _flag(spec, "memory_nordff", error_cls)
     genlib = _flag(spec, "abc_genlib", error_cls)
+    flatten = _flag(spec, "flatten", error_cls)
+    preserve_state = _flag(spec, "preserve_state", error_cls)
+    tie = spec.get("tie_undriven")
+    if "tie_undriven" in spec and tie != "zero":
+        raise error_cls('request.synthesis.tie_undriven must be "zero"')
     if "abc_script" not in spec:
-        return AbcMapping(fast, None, None, timeout_s, memory_nordff, genlib)
+        return AbcMapping(
+            fast,
+            None,
+            None,
+            timeout_s,
+            memory_nordff,
+            genlib,
+            flatten=flatten,
+            preserve_state=preserve_state,
+            tie_undriven=tie,
+        )
     if "abc_fast" in spec:
         raise error_cls(
             "request.synthesis.abc_fast and request.synthesis.abc_script "
@@ -182,7 +241,16 @@ def resolve_mapping(
             f"could not read request.synthesis.abc_script {raw!r}: {exc}"
         ) from exc
     name = os.path.relpath(path, directory)
-    return AbcMapping(False, name, data, timeout_s, memory_nordff)
+    return AbcMapping(
+        False,
+        name,
+        data,
+        timeout_s,
+        memory_nordff,
+        flatten=flatten,
+        preserve_state=preserve_state,
+        tie_undriven=tie,
+    )
 
 
 def _stime_flags(stats_dump: bool) -> str:
@@ -272,14 +340,11 @@ def record_fsm_encoding(
     response.update(items[:at] + [("fsm_encoding_path", field)] + items[at:])
 
 
-def synth_flags(memory_nordff: bool) -> str:
-    """Optional flags every ``synth`` invocation of one run carries.
-
-    ``-nordff`` (issue #11130) stops Yosys's ``memory`` pass merging
-    flip-flops into memory read ports, ROMs inferred from ``case`` tables
-    included, so those registers stay in the netlist as the RTL wrote them.
-    """
-    return " -nordff" if memory_nordff else ""
+def hierarchy_stats_path(directory: str, top: str) -> str:
+    """Where a flattening script writes ``stat -json`` of the design as it
+    stands *before* flattening -- the only record of which modules
+    the design uses (``--order-sensitivity`` permutes each of them)."""
+    return os.path.join(directory, f"{top}_hierarchy_stats.json")
 
 
 def synth_lines(
@@ -288,8 +353,12 @@ def synth_lines(
     encfile: str | None = None,
     *,
     memory_nordff: bool = False,
+    preserve_state: bool = False,
 ) -> list[str]:
-    flags = synth_flags(memory_nordff)
+    """The ``synth`` pass and, on the fast path, the two passes after it.
+    :class:`~klayout_tools.synthesize_state.StateOptions` says what the two
+    flags do; ``preserve_state`` also needs its hide and restore lines."""
+    flags = StateOptions(memory_nordff, preserve_state).synth_flags
     if encfile:
         flags += f" -encfile {encfile}"
     if fast is None:
@@ -356,21 +425,27 @@ def _identity(report: Any) -> dict[str, Any] | None:
             fast = False
         case _:
             return None
-    memory_nordff = report.get("memory_nordff", False)
-    if not isinstance(memory_nordff, bool):
-        return None
     identity = {
         "abc_fast": fast,
         "abc_script_sha256": digest,
         "reduced_passes": passes,
     }
-    # Added only when set: a run without the option compares as it always has.
-    if memory_nordff:
-        identity["memory_nordff"] = True
+    # Added only when set: a run without an option compares as it always has.
+    for key in ("memory_nordff", "preserve_state", "flatten"):
+        value = report.get(key, False)
+        if not isinstance(value, bool):
+            return None
+        if value:
+            identity[key] = True
     # Issue #11667: the genlib path is part of the mapping's identity (its
     # text is re-derived from the Liberty the deck hash already covers).
     if isinstance(report.get("abc_genlib"), dict):
         identity["abc_genlib"] = True
+    # Issue #12094: tie cells change the netlist, so they are identity too.
+    if "tie_undriven" in report:
+        if report["tie_undriven"] != "zero":
+            return None
+        identity["tie_undriven"] = report["tie_undriven"]
     return identity
 
 

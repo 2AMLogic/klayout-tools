@@ -14,6 +14,7 @@ import subprocess
 import pytest
 
 from klayout_tools import post_route_sta
+from klayout_tools import post_route_sta_port_paths as port_paths
 from klayout_tools.post_route_sta_instance_paths import (
     _INSTANCE_PATHS_END,
     _instance_path_lines,
@@ -27,6 +28,7 @@ from klayout_tools.post_route_sta_register_nets import (
     path_pin_note_setup_lines,
     register_net_lines,
 )
+from test_post_route_sta_port_paths import _run_port_tcl
 
 _SCRIPT_KWARGS = {
     "tech_lef": "t.lef",
@@ -286,3 +288,29 @@ def test_fill_touches_only_records_that_declare_the_fields():
     assert record["stages"] == {"stages": [{"pin": "ff/Q", "cell": "dfxtp_1"}]}
     assert other == {"startpoint": "ff/Q", "endpoint": "ff/D"}
     assert fields["count"] == 3
+
+
+#: A clock name spelling both markers of the register-net block. ``report_ports``
+#: prints launch clocks ahead of that block, whose reader finds them anywhere.
+_MARKER_CLOCK = f"ext{REGISTER_NETS_BEGIN}{REGISTER_NETS_END}"
+
+
+@pytest.mark.parametrize(
+    ("launch", "clock"),
+    [
+        (_MARKER_CLOCK, _MARKER_CLOCK),
+        (f"ext{port_paths._PORT_PATHS_END}", f"ext{port_paths._PORT_PATHS_END}"),
+        # Not ASCII: the name survives its trip through hex-encoded UTF-8.
+        (r"clk_\u00b5", "clk_\u00b5"),
+    ],
+    ids=["register-net-markers", "port-marker", "non-ascii"],
+)
+def test_port_block_clock_names_leave_the_shared_stdout_readable(
+    tmp_path, launch, clock
+):
+    stdout = _run_port_tcl(tmp_path, "", launch) + _block("NET\tff_a/Q\tq_a")
+
+    record = post_route_sta._port_paths(stdout, ["p"])["p"]["setup"]
+
+    assert (record["launch_clock"], record["launch_clock_edge"]) == (clock, "rise")
+    assert parse_register_nets(stdout) == {"ff_a/Q": "q_a"}

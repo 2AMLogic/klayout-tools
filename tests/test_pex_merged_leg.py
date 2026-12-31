@@ -101,7 +101,7 @@ def test_writer_uses_cluster_rc_and_only_unambiguous_couplings(tmp_path):
             "net_id": i,
             "resistance_ohm": i,
             "capacitance_ff": 10 * i,
-            "coupled": [{"net": "B", "capacitance_ff": 5}]
+            "coupled": [{"net": "B", "net_id": 15, "capacitance_ff": 5}]
             if label in ("A", "Y")
             else [],
         }
@@ -225,6 +225,10 @@ def test_merged_leg_reads_body_bias_off_its_own_devices(tmp_path, fake_klayout):
     """Issue #11088: the merged route is assessed from the runset's devices,
     never from the curated leg's floating-body array (which does not see
     them), and it names nets as the written netlist spells them."""
+    # The stand-in puts both bodies on the gate poly. Left apart from its
+    # contact, that cluster is one half of the gate net's merge and matches
+    # nothing, so it keeps an anonymous name.
+    fake_klayout["join_poly"] = False
     report = _merged(tmp_path, fake_klayout)
 
     body = _body_bias_report(report)
@@ -241,8 +245,9 @@ def test_merged_leg_reads_body_bias_off_its_own_devices(tmp_path, fake_klayout):
         card = next(
             line for line in text.splitlines() if line.startswith("X" + device["name"])
         )
+        # The report keeps each net's hub; a card may put it on a star leg.
         for net in device["nets"].values():
-            assert net in card.split()
+            assert net in (token.split("__kltt")[0] for token in card.split()[1:-1])
 
 
 def test_only_this_subcircuits_instance_names_force_a_card_suffix(tmp_path):

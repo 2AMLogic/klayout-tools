@@ -12,14 +12,18 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Iterator, Mapping
+from pathlib import Path
 from typing import Any, NamedTuple
 
+from ._jsongz import GZIP_MAGIC
 from ._report_verify import get_path
 from .env_provenance import find_repo_root, repo_relative_path
 from .env_provenance_repo import prime_exclusions
 from .env_provenance_walk import common_repo_root
 from .extract_netlist_write import write_spice_netlist
 from .lvs_base import LvsError
+from .lvs_gzip_input import decompressed
+from .lvs_netgen_includes import anchor_includes, require_plain_includes
 from .lvs_netgen_pins import pin_comparison_script
 from .lvs_portable import explicit_pdk_root
 from .pdk import PdkNotFoundError, find_pdk
@@ -98,10 +102,10 @@ def netgen_source_inputs(
         layout_path=os.path.abspath(layout_hash_source),
         layout_top=layout_spec.get("top") or layout_circuit.name,
         library_paths=tuple(
-            os.path.abspath(entry["path"])
+            str(Path(entry["path"]).absolute())
             for entry in ref_stage.reference_pin_order_sources
         ),
-        reference_path=os.path.abspath(ref_stage.reference_netlist_path),
+        reference_path=str(Path(ref_stage.reference_netlist_path).absolute()),
         reference_top=reference_spec.get("top") or reference_circuit.name,
     )
 
@@ -124,6 +128,13 @@ def prepare_netgen_command(
     if source_inputs is not None:
         empty_verilog = os.path.join(work_dir, "empty.v")
         open(empty_verilog, "w", encoding="utf-8").close()
+        library_paths = [
+            _netgen_readable(path, work_dir, f"library{index}", library=True)
+            for index, path in enumerate(source_inputs.library_paths)
+        ]
+        reference_path = _netgen_readable(
+            source_inputs.reference_path, work_dir, "verilog"
+        )
         layout_top = tcl_word(source_inputs.layout_top)
         ref_top = tcl_word(source_inputs.reference_top)
         lines = [
@@ -133,9 +144,9 @@ def prepare_netgen_command(
             f"set circuit2 [readnet verilog {tcl_word(empty_verilog)}]",
             *(
                 f"readnet spice {tcl_word(lib_path)} $circuit2"
-                for lib_path in source_inputs.library_paths
+                for lib_path in library_paths
             ),
-            f"readnet verilog {tcl_word(source_inputs.reference_path)} $circuit2",
+            f"readnet verilog {tcl_word(reference_path)} $circuit2",
             f"set cell1 [klt_find_cell $circuit1 {layout_top} layout]",
             f"set cell2 [klt_find_cell $circuit2 {ref_top} reference]",
         ]
@@ -159,6 +170,32 @@ def prepare_netgen_command(
     with open(script_path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
     return [binary, "-batch", "source", script_path]
+
+
+def _netgen_readable(
+    path: str, work_dir: str, slot: str, *, library: bool = False
+) -> str:
+    """Stage compressed sources as plain files and check the includes Netgen opens."""
+    try:
+        with open(path, "rb") as handle:
+            compressed = handle.read(len(GZIP_MAGIC)) == GZIP_MAGIC
+            if not compressed and not library:
+                return path
+            handle.seek(0)
+            body = decompressed(handle.read(), path)
+    except OSError as exc:
+        raise LvsError(f"could not read netgen source '{path}': {exc}") from exc
+    if library:
+        require_plain_includes(path, body)
+    if not compressed:
+        return path
+    directory = os.path.join(work_dir, slot)
+    os.makedirs(directory, exist_ok=True)
+    # Netgen names a cell after the file.
+    name = os.path.basename(path).removesuffix(".gz") or "netlist"
+    copy = os.path.join(directory, name)
+    Path(copy).write_bytes(anchor_includes(path, body) if library else body)
+    return copy
 
 
 def _write_netgen_spice(

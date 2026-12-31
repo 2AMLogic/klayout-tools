@@ -20,6 +20,8 @@ module does not grow.
   in the check's ``field``. A scalar ``spef`` adds one top-level
   ``spef_content_hash`` check; a map-form one adds a
   ``corners[<corner>,<axis>].spef_content_hash`` check per cell (issue #9588).
+  A ``constraints.power_activity_file`` adds its digest against each report
+  block's ``power_basis.activity_file.content_hash`` (issue #12032).
 - **Full mode** (:func:`rerun_sta_report`): re-run ``run_sta`` and diff the
   verdict-bearing fields, excluding the version echoes
   (:data:`~._report_verify.VOLATILE_FLOW_PATHS`) and the run-scoped bookkeeping
@@ -47,6 +49,7 @@ from ._report_verify import (
     strip_path_patterns,
 )
 from ._report_verify_exclude import LIST_ITEM
+from ._sta_activity_file import activity_file_checks
 from ._sta_artifact_inputs import StoredInputs
 from .post_route_sta import (
     PostRouteStaError,
@@ -83,12 +86,13 @@ RERUN_BOOKKEEPING_PATHS: frozenset[tuple[str, ...]] = frozenset(
 #: run, so against a report committed from another one (the default
 #: ``.klt/sta/`` included) the location is bookkeeping, not evidence drift. Only
 #: ``path``/``scope`` go: whether an ``sdf`` exists at all, its ``time_unit``,
-#: and a derived LEF's ``filename``/``content_hash`` are still compared.
+#: and a derived LEF's or netlist copy's ``content_hash`` are still compared.
 RELOCATED_OUTPUT_PATHS: frozenset[tuple[str, ...]] = frozenset(
     (*prefix, field)
     for prefix in (
         ("sdf",),
         ("corners", LIST_ITEM, "sdf"),
+        ("engine_netlist",),
         ("provenance", "derived_macro_lefs", LIST_ITEM),
     )
     for field in ("path", "scope")
@@ -107,7 +111,8 @@ def _canonicalize_sta_report_for_rerun_diff(
 
 
 def _sta_provenance_hashes(
-    request_path: str,
+    request: dict[str, Any],
+    request_dir: str,
     stored: StoredInputs,
     *,
     pdk_variant: str | None,
@@ -117,24 +122,20 @@ def _sta_provenance_hashes(
     dict[tuple[str, str | None], str | None],
     dict[str | None, str],
     bool,
-    str,
 ]:
     """Re-derive ``(input_content_hash, {(liberty, interconnect): deck_content_hash},
-    {interconnect: spef_content_hash}, multi_corner, request_sha256)`` for the
-    request at ``request_path`` without invoking OpenROAD, mirroring
+    {interconnect: spef_content_hash}, multi_corner)`` for the loaded request
+    without invoking OpenROAD, mirroring
     :func:`post_route_sta.run_sta`'s own resolution.
 
     The SPEF digests are keyed as :func:`_sta_spef_inputs.attach_hashes` records
     them: ``None`` for a scalar ``spef``, the interconnect corner for a map-form
-    one, empty for a request with no ``spef`` (and for ``verilog`` mode, where
-    ``run_sta`` rejects a ``spef``). ``multi_corner`` is whether the report this
-    request produces has the ``corners[]`` shape (``pdk.corners`` or a map-form
-    ``spef``). An ``artifact:`` input (issue #10185) is fetched and verified
+    one, empty for a request with no ``spef``. ``multi_corner`` indicates a
+    ``corners[]`` report (``pdk.corners`` or a SPEF map). An ``artifact:``
+    input (issue #10185) is fetched and verified
     through ``stored`` and hashed like any other file. Raises
-    :class:`PostRouteStaError` for a request that cannot be read or resolved.
+    :class:`PostRouteStaError` for a request that cannot be resolved.
     """
-    request = load_request(request_path)
-    request_dir = os.path.dirname(os.path.abspath(request_path))
     has_def = "def" in request
     has_verilog = "verilog" in request
     if has_def == has_verilog:
@@ -149,9 +150,7 @@ def _sta_provenance_hashes(
 
     cell_library, requested_corner, requested_corners = _resolve_pdk_selection(request)
     spef = request.get("spef")
-    spef_hashes = (
-        _sta_spef_inputs.request_hashes(spef, request_dir, stored) if has_def else {}
-    )
+    spef_hashes = _sta_spef_inputs.request_hashes(spef, request_dir, stored)
     multi_corner = requested_corners is not None or isinstance(spef, dict)
     axes: list[str | None] = list(spef) if isinstance(spef, dict) and spef else [None]
     names = requested_corners if requested_corners is not None else [requested_corner]
@@ -164,13 +163,7 @@ def _sta_provenance_hashes(
         digest = content_hash(liberty_path)
         for axis in axes:
             deck_hashes[corner, axis] = digest
-    return (
-        content_hash(input_path),
-        deck_hashes,
-        spef_hashes,
-        multi_corner,
-        canonical_json_sha256(request),
-    )
+    return content_hash(input_path), deck_hashes, spef_hashes, multi_corner
 
 
 def _spef_checks(
@@ -232,19 +225,22 @@ def check_sta_report(
     unresolvable request -- never a traceback.
     """
     committed = load_committed_report(report_path, PostRouteStaError)
+    request = load_request(request_path)
+    request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #10185: a stored input is fetched to a temporary directory that is
     # gone again once it has been hashed -- `--check` alone keeps nothing.
     with StoredInputs() as stored:
-        input_hash, deck_hashes, spef_hashes, multi_corner, request_hash = (
-            _sta_provenance_hashes(
-                request_path, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
-            )
+        input_hash, deck_hashes, spef_hashes, multi_corner = _sta_provenance_hashes(
+            request, request_dir, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
         )
+    # Issue #12032: the activity file is an input the request digest does not
+    # cover; empty unless the request names one.
+    activity_checks = activity_file_checks(committed, request, request_dir)
     # Issue #11143: listed last, so every other entry keeps its position.
     request_check = hash_check(
         "provenance.request_sha256",
         get_path(committed, ("provenance", "request_sha256")),
-        request_hash,
+        canonical_json_sha256(request),
     )
     checks = [
         hash_check(
@@ -265,6 +261,7 @@ def check_sta_report(
         )
         if not isinstance(entries, list):
             checks.extend(_spef_checks(committed, {}, deck_hashes, spef_hashes))
+            checks.extend(activity_checks)
             checks.append(request_check)
             return build_check_result(report_path=report_path, checks=checks)
 
@@ -287,6 +284,7 @@ def check_sta_report(
             )
         )
     checks.extend(_spef_checks(committed, by_corner, deck_hashes, spef_hashes))
+    checks.extend(activity_checks)
     checks.append(request_check)
     return build_check_result(report_path=report_path, checks=checks)
 

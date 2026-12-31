@@ -12138,7 +12138,7 @@ def test_normalize_sky130_capacitor_derives_area_perimeter():
     out = normalize_reference_netlist(
         "XC1 c0 c1 sky130_fd_pr__cap_mim_m3_1 w=5u l=5u mf=1\n", deck="sky130"
     )
-    assert out.strip() == "C1 c0 c1 0 sky130_fd_pr__model__cap_mim A=25P P=20U"
+    assert out.strip() == "C1 c1 c0 0 sky130_fd_pr__model__cap_mim A=25P P=20U"
 
 
 def test_normalize_gf180_capacitor_derives_area_perimeter_from_si_metres():
@@ -12192,8 +12192,8 @@ def test_normalize_capacitor_m_expands_to_parallel_cards():
     )
     lines = [ln for ln in out.splitlines() if ln.strip()]
     assert len(lines) == 2
-    assert lines[0].startswith("C1_m0 c0 c1 0 ")
-    assert lines[1].startswith("C1_m1 c0 c1 0 ")
+    assert lines[0].startswith("C1_m0 c1 c0 0 ")
+    assert lines[1].startswith("C1_m1 c1 c0 0 ")
     assert all("A=25P P=20U" in ln for ln in lines)
 
 
@@ -12203,7 +12203,7 @@ def test_normalize_capacitor_m1_unchanged():
             f"XC1 c0 c1 sky130_fd_pr__cap_mim_m3_1 w=5u l=5u{suffix}\n",
             deck="sky130",
         )
-        assert out.strip() == ("C1 c0 c1 0 sky130_fd_pr__model__cap_mim A=25P P=20U")
+        assert out.strip() == ("C1 c1 c0 0 sky130_fd_pr__model__cap_mim A=25P P=20U")
 
 
 @pytest.mark.parametrize("bad", ["0", "1.5", "abc", "-1"])
@@ -12424,7 +12424,7 @@ def test_normalize_sky130_non_identity_capacitor_mapping_unaffected():
     out = normalize_reference_netlist(
         "XC1 c0 c1 sky130_fd_pr__cap_mim_m3_1 w=5u l=5u\n", deck="sky130"
     )
-    assert out.strip() == "C1 c0 c1 0 sky130_fd_pr__model__cap_mim A=25P P=20U"
+    assert out.strip() == "C1 c1 c0 0 sky130_fd_pr__model__cap_mim A=25P P=20U"
 
     binding_map = build_device_binding_map("sky130")
     assert binding_map["sky130_fd_pr__cap_mim_m3_1"].device_class == (
@@ -22960,10 +22960,10 @@ _PH_CAP_LAYOUT = (
     "C2 B C 4e-14 sky130_fd_pr__model__cap_mim A=4e-12 P=8e-06\n"
     ".ends\n"
 )
-_PH_CAP_REFERENCE = (
+_PH_CAP_REFERENCE = (  # Same physical plates as the plain C cards, in c0/c1 order.
     ".subckt cap_net A B C\n"
-    "XC1 A B sky130_fd_pr__cap_mim_m3_1 l=1u w=1u\n"
-    "XC2 B C sky130_fd_pr__cap_mim_m3_1 l=2u w=2u\n"
+    "XC1 B A sky130_fd_pr__cap_mim_m3_1 l=1u w=1u\n"
+    "XC2 C B sky130_fd_pr__cap_mim_m3_1 l=2u w=2u\n"
     ".ends\n"
 )
 
@@ -24521,7 +24521,7 @@ X1 c b e sub stub
     )
 
     assert _unresolved_call_findings(report) == []
-    assert report["status"] == "match"
+    assert report["status"] == "mismatch"  # #12245: the layout never calls `stub`
 
 
 def test_unresolved_call_with_a_same_named_layout_circuit_is_not_reported(tmp_path):
@@ -24557,7 +24557,7 @@ X1 a b macro
     [
         (False, False, "match"),
         (True, True, "match"),
-        (True, False, "mismatch"),
+        (True, False, "match"),  # #12245: the layout keeps its black box
         (False, True, "mismatch"),
     ],
     ids=["neither", "both", "layout-only", "reference-only"],
@@ -25167,8 +25167,7 @@ _LVS_SCHEMA = json.loads(
     ).read_text()
 )
 
-#: Fields present in every non-error report, whatever the variant.
-_LVS_ALWAYS_REQUIRED = [
+_LVS_ALWAYS_REQUIRED = [  # present in every non-error report, whatever the variant
     "schema_version",
     "engine",
     "layout",
@@ -25194,6 +25193,7 @@ _LVS_ALWAYS_REQUIRED = [
     "provenance",
     "mismatches",
     "net_correspondence",
+    *("net_correspondence_omitted", "net_correspondence_count"),
 ]
 
 

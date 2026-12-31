@@ -48,6 +48,13 @@
             "type": "string",
             "description": "Assigned report location for a not_launched member with an allocated job. A later collection may write here."
           },
+          "refused_codes": {
+            "type": "array",
+            "items": { "type": "string" },
+            "minItems": 1,
+            "uniqueItems": true,
+            "description": "Capacity refusal codes the units of the member's returned report still carry, sorted (issue #12109). Present only when there is at least one."
+          },
           "interrupted": { "type": "boolean" },
           "interrupted_retries": {
             "type": "integer",

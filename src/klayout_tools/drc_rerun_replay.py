@@ -3,9 +3,10 @@
 
 The ``--top`` cell (issue #7000), selectors for a ``--rules`` subset (issue
 #2768), abutment ``tile`` context (issue #4226), ``--max-violations`` cap
-(issue #8226), negative control (issue #8217), waivers file (issue #3483)
-and PDK variant the report resolved into ``provenance.pdk`` are all choices
-the *committed report itself* carries, replayed by
+(issue #8226) or ``--max-violations-per-rule`` cap (issue #12294), negative
+control (issue #8217), waivers file (issue #3483) and PDK variant the report
+resolved into ``provenance.pdk`` are all choices the *committed report itself*
+carries, replayed by
 :func:`klayout_tools.drc.rerun_drc_report` so the fresh run reproduces the
 original invocation instead of re-deriving a different one. It also resolves
 the recorded input ``file`` on this host before either engine runs
@@ -42,6 +43,59 @@ def recorded_native_deck_vars(committed: dict[str, Any]) -> dict[str, str] | Non
         if not isinstance(value, str) or "\x00" in name or "\x00" in value:
             raise DrcError("provenance.deck.options must contain string arguments")
     return options
+
+
+def recorded_deck_defines(committed: dict[str, Any]) -> dict[str, str] | None:
+    """The ``--deck-define`` overrides a committed native report ran with
+    (issue #11721), read back off ``provenance.deck.defines.changes`` as the
+    ``{name: to}`` mapping the rerun re-derives the deck from, or ``None``
+    for a report that ran the installed deck as it is.
+
+    A present but malformed block raises :class:`DrcError` rather than
+    replaying the run *without* its overrides, which would surface as drift
+    on rules the committed run never reached.
+    """
+    block = get_path(committed, ("provenance", "deck", "defines"))
+    if block is None:
+        return None
+    changes = block.get("changes") if isinstance(block, dict) else None
+    if (
+        not isinstance(changes, list)
+        or not changes
+        or not all(
+            isinstance(change, dict)
+            and isinstance(change.get("name"), str)
+            and change.get("to") in ("true", "false")
+            for change in changes
+        )
+    ):
+        raise DrcError(
+            "committed report's provenance.deck.defines.changes must be a "
+            "non-empty list of {name, from, to} records to replay the "
+            "recorded --deck-define overrides"
+        )
+    return {change["name"]: change["to"] for change in changes}
+
+
+def recorded_native_options(committed: dict[str, Any]) -> dict[str, Any]:
+    """The native deck options a rerun replays as recorded: the ``-rd`` globals
+    and the ``--deck-define`` overrides a committed report ran with, plus the
+    control's top-cell variable when the control ran with its own value of it
+    (issue #11765): ``negative_control.deck_vars`` holds that one variable.
+    """
+    options: dict[str, Any] = {
+        "deck_vars": recorded_native_deck_vars(committed),
+        "deck_defines": recorded_deck_defines(committed),
+    }
+    changed = get_path(committed, ("negative_control", "deck_vars"))
+    if changed is None:
+        return options
+    if not isinstance(changed, dict) or len(changed) != 1:
+        raise DrcError(
+            "committed report's 'negative_control.deck_vars' must hold exactly "
+            "the one top-cell variable to replay the recorded control"
+        )
+    return {**options, "negative_control_top_var": next(iter(changed))}
 
 
 def _recorded_rule_selectors(committed: dict[str, Any]) -> list[str] | None:
@@ -94,52 +148,69 @@ def _recorded_top(committed: dict[str, Any]) -> str | None:
     return top
 
 
-def _recorded_max_violations(committed: dict[str, Any]) -> int | None:
-    """Recover the ``--max-violations`` cap a truncated report was run with.
+def _recorded_violation_caps(committed: dict[str, Any]) -> dict[str, int | None]:
+    """Recover the ``--max-violations`` or ``--max-violations-per-rule`` cap a
+    truncated report was run with, as the engines' two keyword arguments.
 
-    Both engines record the cap only when it bit (issues #4464/#8215):
-    ``violations_truncated: true`` plus ``violations_serialized == N``, so
-    the serialized count *is* the requested cap, ``0`` included (issue
-    #8226). A report without either field -- uncapped, or capped at or above
-    its own count, which is byte-identical to uncapped -- replays uncapped.
-    A half-present or mistyped pair raises :class:`DrcError` rather than
-    silently replaying uncapped.
+    Both engines record a cap only when it bit (issues #4464/#8215/#12294):
+    ``violations_truncated: true`` plus ``violations_serialized``. A report
+    that also carries ``max_violations_per_rule: N`` was capped per rule at
+    ``N`` (its serialized count is not ``N``); otherwise the serialized count
+    *is* the requested ``--max-violations`` cap, ``0`` included (issue
+    #8226). A report without any of these fields -- uncapped, or with a cap
+    that omitted nothing, which is byte-identical to uncapped -- replays
+    uncapped. A half-present or mistyped set raises :class:`DrcError` rather
+    than silently replaying uncapped.
     """
-    if (
-        "violations_truncated" not in committed
-        and "violations_serialized" not in committed
-    ):
-        return None
+    caps: dict[str, int | None] = {
+        "max_violations": None,
+        "max_violations_per_rule": None,
+    }
+    fields = ("violations_truncated", "violations_serialized")
+    per_rule = "max_violations_per_rule"
+    if not any(key in committed for key in (*fields, per_rule)):
+        return caps
     truncated = committed.get("violations_truncated")
     if truncated is not True:
         raise DrcError(
             "committed report's 'violations_truncated' must be true whenever "
-            "it or 'violations_serialized' is present, to replay the recorded "
-            f"--max-violations cap, got {truncated!r}"
+            "it, 'violations_serialized' or 'max_violations_per_rule' is "
+            "present, to replay the recorded violation cap, got "
+            f"{truncated!r}"
         )
-    cap = committed.get("violations_serialized")
-    if type(cap) is not int or cap < 0:
+    serialized = _recorded_count(committed, "violations_serialized")
+    if per_rule in committed:
+        caps[per_rule] = _recorded_count(committed, per_rule)
+    else:
+        caps["max_violations"] = serialized
+    return caps
+
+
+def _recorded_count(committed: dict[str, Any], key: str) -> int:
+    value = committed.get(key)
+    if type(value) is not int or value < 0:
         raise DrcError(
-            "committed report's 'violations_serialized' must be a non-negative "
-            f"integer to replay the recorded --max-violations cap, got {cap!r}"
+            f"committed report's '{key}' must be a non-negative integer to "
+            f"replay the recorded violation cap, got {value!r}"
         )
-    return cap
+    return value
 
 
 def shared_rerun_kwargs(
     committed: dict[str, Any], report_path: str | None = None
 ) -> dict[str, Any]:
     """The recorded replay options common to both engines' rerun branches:
-    the ``--top`` scope (issue #7000), the ``--max-violations`` cap (issue
-    #8226) and the negative control (issue #8217), unpacked once into
-    ``run_drc`` and ``run_drc_klayout_engine`` alike.
+    the ``--top`` scope (issue #7000), the ``--max-violations`` /
+    ``--max-violations-per-rule`` cap (issues #8226, #12294) and the negative
+    control (issue #8217), unpacked once into ``run_drc`` and
+    ``run_drc_klayout_engine`` alike.
 
     ``report_path`` (the committed report's own location) is where a
     ``portable_paths`` report's ``negative_control.file`` envelope resolves
     (issue #8986)."""
     return {
         "top": _recorded_top(committed),
-        "max_violations": _recorded_max_violations(committed),
+        **_recorded_violation_caps(committed),
         **recorded_negative_control_kwargs(committed, report_path),
     }
 

@@ -35,7 +35,6 @@ UNMODELED_FEOL_RULES: dict[str, tuple[str, ...]] = {
         "DF.4d_LV",
         "DF.4e_LV",
         "DF.5_LV",
-        "DF.6_LV",
         "DF.7_LV",
         "DF.8_LV",
         "DF.9",
@@ -69,17 +68,13 @@ UNMODELED_FEOL_RULES: dict[str, tuple[str, ...]] = {
         "LPW.3",
         "LPW.5",
     ),
-    # `poly2.rb` remainder: gate width, end caps, field-poly space, bent
-    # gates and the V5_Xtor rules; `PL.1_LV` is aliased to
-    # `poly2.width.1`.
+    # `poly2.rb` remainder: gate width, bent gates and the V5_Xtor rules;
+    # `PL.1_LV` is aliased to `poly2.width.1`.
     "poly2.rb": (
         "PL.11",
         "PL.12",
         "PL.1a_LV",
         "PL.2_LV",
-        "PL.4_LV",
-        "PL.5a_LV",
-        "PL.5b_LV",
         "PL.6",
         "PL.7_LV",
         "PL.9",
@@ -161,30 +156,6 @@ UNMODELED_FEOL_RULES: dict[str, tuple[str, ...]] = {
         "NAT.7",
         "NAT.8",
         "NAT.9",
-    ),
-    # `lres.rb`: the Nplus unsalicided Poly2 resistor rules (`LRES.*`).
-    "lres.rb": (
-        "LRES.1",
-        "LRES.2",
-        "LRES.3",
-        "LRES.4",
-        "LRES.5",
-        "LRES.6",
-        "LRES.7",
-        "LRES.9a",
-        "LRES.9b",
-    ),
-    # `pres.rb`: the Pplus unsalicided Poly2 resistor rules (`PRES.*`).
-    "pres.rb": (
-        "PRES.1",
-        "PRES.2",
-        "PRES.3",
-        "PRES.4",
-        "PRES.5",
-        "PRES.6",
-        "PRES.7",
-        "PRES.9a",
-        "PRES.9b",
     ),
     # `mim_a.rb`: MiM capacitor Option A (`MIM.*`). The deck transcribes
     # Option B only (`MIMTM.1`-`MIMTM.3`, `MIMTM.10`).

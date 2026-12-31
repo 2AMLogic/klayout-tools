@@ -50,9 +50,8 @@ def _extract(tmp_path, layout, deck, cell, lef_text, tag="row"):
     return report, str(lef)
 
 
-def _lvs(tmp_path, report, lef, cell, pins, signal, instances, expected, layout=None):
-    """Two-step `klt lvs` on the extracted netlist against a gate-level
-    reference whose fake PDK library declares ``pins`` (``{name: use}``)."""
+def _gate_reference(tmp_path, cell, pins, signal, instances):
+    """Create the signal-only Verilog and its PDK library for the well-pin tests."""
     root = tmp_path / "pdk"
     library = root / "testpdk" / "libs.ref" / "mylib"
     (root / "testpdk" / "libs.tech").mkdir(parents=True, exist_ok=True)
@@ -77,6 +76,17 @@ def _lvs(tmp_path, report, lef, cell, pins, signal, instances, expected, layout=
         f"input {','.join(f'a{i}' for i in range(instances))}; "
         f"output {','.join(f'y{i}' for i in range(instances))}; {body} endmodule\n"
     )
+    return {
+        "netlist": str(reference),
+        "top": "top",
+        "form": "gate-level-verilog",
+        "library": "mylib",
+        "pdk": "testpdk",
+        "pdk_root": str(root),
+    }
+
+
+def _lvs(tmp_path, report, lef, cell, pins, signal, instances, expected, layout=None):
     request = {
         "layout": layout
         or {
@@ -84,14 +94,7 @@ def _lvs(tmp_path, report, lef, cell, pins, signal, instances, expected, layout=
             "top": "top",
             "abstract_cell_lef": [lef],
         },
-        "reference": {
-            "netlist": str(reference),
-            "top": "top",
-            "form": "gate-level-verilog",
-            "library": "mylib",
-            "pdk": "testpdk",
-            "pdk_root": str(root),
-        },
+        "reference": _gate_reference(tmp_path, cell, pins, signal, instances),
         "options": {"power_connectivity": {"expected_nets": expected}},
     }
     return run_lvs(json.dumps(request))["power_connectivity"]

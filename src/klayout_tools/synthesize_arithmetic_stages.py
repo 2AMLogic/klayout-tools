@@ -12,11 +12,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import env_provenance
-from ._verilog_params import chparam_lines, synthesize_source_lines
+from ._verilog_params import (
+    chparam_lines,
+    macro_blackbox_lines,
+    synthesize_source_lines,
+)
 from .arith_gen import ArithGenError, emit_techmap_verilog, generate_adder
 from .synthesize_abc import FastMode
 from .synthesize_abc_stages import run_mapping
 from .synthesize_abc_timing import plan_abc_stats_capture
+from .synthesize_state import DEFAULT_STATE, StateOptions
 
 
 @dataclass(slots=True, kw_only=True)
@@ -32,9 +37,23 @@ class _EngineOptions:
     abc_fast: FastMode = None
     abc_script_path: str | None = None
     abc_timeout_s: float | None = None
-    memory_nordff: bool = False
+    state: StateOptions = DEFAULT_STATE
     #: Issue #11667: the staged genlib every trial maps through, or `None`.
     genlib_path: str | None = None
+    #: Issue #11986: flatten the elaborated design before mapping.
+    flatten_command: str | None = None
+
+    def script_settings(self) -> dict[str, Any]:
+        """The :func:`klayout_tools.synthesize._write_script` arguments the
+        final, trial and variant scripts must all pass unchanged."""
+        return {
+            "abc_timeout_s": self.abc_timeout_s,
+            "abc_fast": self.abc_fast,
+            "abc_script_path": self.abc_script_path,
+            "state": self.state,
+            "flatten_command": self.flatten_command,
+            "genlib_path": self.genlib_path,
+        }
 
     @property
     def target_period_ns(self) -> float | None:
@@ -51,6 +70,8 @@ def _probe_add_widths(
     min_width: int,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
+    liberty_path: str = "",
 ) -> list[int]:
     """Return the sorted, distinct result widths of the ``$add`` cells the
     elaborated design contains, filtered to ``>= min_width``.
@@ -64,6 +85,19 @@ def _probe_add_widths(
     ``techmap`` rule has to match on. The sources are read ``-nowb`` as the
     production script reads them (issue #10949), so an adder inside a
     ``(* whitebox *)`` module is elaborated and seen.
+
+    ``macro_inputs`` (issue #11766, :func:`klayout_tools.synthesize.
+    _macro_blackbox_inputs`' own return value) is read exactly as the mapping
+    script reads it -- after the RTL, before ``hierarchy`` -- because this
+    probe re-elaborates the sources on its own: without the declarations,
+    ``hierarchy -check`` rejects the instance of a declared hard macro and
+    ``arithmetic`` plus ``macros`` cannot be combined at all. ``()`` (every
+    request without ``macros``) emits nothing and leaves the script unchanged.
+
+    ``liberty_path`` (issue #12332) is the run's own cell library, loaded
+    ``-lib`` ahead of the RTL as the mapping script loads it (issue #4205), so
+    RTL that instantiates a library cell by name passes ``hierarchy -check``
+    here too. ``""`` (the generic target) reads no library.
     """
     from .synthesize import SynthesizeError, _run_yosys
 
@@ -76,7 +110,9 @@ def _probe_add_widths(
 
     script_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.ys")
     json_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.json")
-    lines = synthesize_source_lines(resolved_sources, defines, parameters)
+    lines = [f"read_liberty -lib {liberty_path}"] if liberty_path else []
+    lines += synthesize_source_lines(resolved_sources, defines, parameters)
+    lines += macro_blackbox_lines(macro_inputs)
     lines += chparam_lines(parameters or {}, hdl_toplevel)
     lines += [
         f"hierarchy -check -top {hdl_toplevel}",
@@ -303,9 +339,17 @@ def _measure_candidate(
     repo_root: str | None = None,
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
+    macro_inputs: tuple[dict[str, str], ...] = (),
 ) -> dict[str, Any] | None:
     """Measure one architecture in its own directory. An engine failure
     disqualifies this candidate while leaving the other trials eligible.
+
+    ``macro_inputs`` (issue #11766) reaches the trial script through
+    ``_write_script`` exactly as it does the final mapping script, so a trial
+    never fails ``hierarchy -check`` on a declared hard macro -- a failure
+    that would otherwise disqualify every candidate in ``auto`` mode. The
+    trial script is an absolute-path artifact (no ``repo_root``/``pdk_root``),
+    so each macro is spelled the same way as the trial's other inputs.
     """
     from .synthesize import (
         SynthesizeError,
@@ -342,10 +386,7 @@ def _measure_candidate(
         delay_target_ps=engine_options.delay_target_ps,
     )
     scripts = _write_script(
-        abc_timeout_s=engine_options.abc_timeout_s,
-        abc_fast=engine_options.abc_fast,
-        abc_script_path=engine_options.abc_script_path,
-        memory_nordff=engine_options.memory_nordff,
+        **engine_options.script_settings(),
         script_path=script_path,
         sources=resolved_sources,
         hdl_toplevel=hdl_toplevel,
@@ -359,10 +400,10 @@ def _measure_candidate(
         tie_cells=engine_options.tie_cells,
         adder_sources=adder_sources,
         adder_techmap_path=adder_techmap_path,
+        macro_inputs=macro_inputs,
         parameters=parameters,
         defines=defines,
         stats_capture=capture,
-        genlib_path=engine_options.genlib_path,
     )
 
     try:

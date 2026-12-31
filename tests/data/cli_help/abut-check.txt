@@ -1,0 +1,18 @@
+Abut every ordered pair of the given cells (a cell with itself included) side
+by side, mirrored and stacked, run one curated DRC deck, and report violations
+keyed by (cell A, cell B, orientation). At most 2000 cases per run. See
+docs/cli/abut-check.md.
+
+positional arguments:
+  file GDSII or OASIS cell stream(s); each top cell is a cell under test
+
+options:
+  -h, --help show this help message and exit
+  --deck DECK curated DRC deck to run (required)
+  --cell CELL test only this cell (repeatable; need not be a top cell)
+  --orientations ORIENTATIONS comma-separated subset of side, mirror-right, mirror- left, stack-top, stack-bottom (default: all five)
+  --rules ID[,ID...] run only these deck rules (ids or quoted globs), as `klt drc --rules`
+  --engine ENGINE only 'curated' is supported; 'klayout' and 'both' are refused
+  --pdk PDK PDK variant (e.g. sky130A), recorded in provenance.pdk and used to bind the deck. Overrides $PDK
+  --pdk-root PDK_ROOT explicit PDK install root; overrides $PDK_ROOT and the search order
+  --format {text,json} output format (default: text)

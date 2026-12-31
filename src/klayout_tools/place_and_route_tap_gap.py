@@ -14,9 +14,8 @@ On both gf180mcu 5 V libraries the built-in ``tapcell -distance 15`` leaves
 a 28 um gap. ``gf180mcu_fd_sc_mcu9t5v0`` has eight masters wider than it
 (``buf_20``, ``bufz_16``, ``clkbuf_20``, ``invz_12``, ``invz_16``,
 ``oai222_4``, ``oai33_4``, ``sdffrsnq_4``) and ``gf180mcu_fd_sc_mcu7t5v0``
-the same set plus ``sdffsnq_4``. Synthesis maps onto none of them, so
-nothing in the request announces the problem before a stage has been spent
-on it.
+the same set plus ``sdffsnq_4``. A mapped netlist can already contain these
+masters before any repair pass runs.
 
 The gap mirrors OpenROAD's own ``Tapcell::placeTapcells``
 (``openroad/tap/src/tapcell.cpp``, read at ``master`` on 2026-12-24). In
@@ -63,15 +62,18 @@ master is wider than its 27.14 um gap), so an unaffected request's
 
 Deliberately **not** flagged:
 
-- a master with no signal pin -- a ``PIN`` whose ``USE`` is ``POWER``,
+- an uninstantiated master with no signal pin -- a ``PIN`` whose ``USE`` is ``POWER``,
   ``GROUND`` or ``NC``, or absent, which is ``SIGNAL``. Fillers, fill caps,
   tap and endcap cells have none, however wide: no repair pass selects a
   cell without a function, and ``filler_placement`` inserts a fill cell only
   where one fits. ``gf180mcu_fd_sc_mcu9t5v0__fill_64`` and
   ``gf180mcu_fd_sc_mcu9t5v0__fillcap_64`` (35.84 um each) are the widest
   such masters.
-- a master an effective ``set_dont_use`` pattern already excludes (the
-  library defaults plus ``request.library.dont_use``): it is not selectable.
+- a master a ``set_dont_use`` pattern excludes at every step (the library
+  defaults plus ``request.library.dont_use``), unless the input netlist
+  instantiates it. ASAP7's ``HB*`` default lifts only if the run reaches
+  hold repair. A named ``library.cts_buffer`` can also put that master on
+  the clock tree when CTS can run (issue #11927).
 - a master exactly as wide as the gap. It fits.
 - a request with no tap insertion (``request.power`` omitted, or a
   ``library.tapcell`` of ``null``), and any input this cannot read: no
@@ -79,33 +81,32 @@ Deliberately **not** flagged:
   below half the tap width. OpenROAD's own diagnostics stay the authority
   there.
 
-A warning, never a refusal: :func:`tap_gap_risk` is the pure analysis over
-the resolved LEFs, :func:`tap_gap_warning` composes the ``warnings[]``
-string, and :func:`preflight_tap_gap` is the orchestrator's one call -- that
-slice, written to stderr by :func:`announce_tap_gap` before the first stage
-runs so the diagnosis is visible even when the ``place`` stage fails and no
-response is assembled (the ``place_and_route_pin_access`` precedent). Under
-``--format json`` that failure drops the stderr line in favour of the error
-envelope (issue #6935), so a ``DPL-0701`` failure carries the risk in the
-envelope itself as ``error.tap_gap_risk`` (:func:`tap_gap_details`,
-issue #11402).
-
-The module lives outside ``place_and_route.py`` to keep that file at its
-size-ratchet size.
+The pre-flight warns on stderr before the first stage and repeats the
+warning in ``warnings[]`` on success. Under ``--format json`` a ``DPL-0701``
+failure carries the risk in ``error.tap_gap_risk`` (issues #6935 and #11402).
 """
 
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
+from graphlib import TopologicalSorter
 from typing import Any
 
 from . import _warn
-from ._dont_use import effective_patterns, first_matching_glob
+from ._dont_use import (
+    HOLD_REPAIR_ONLY_GLOBS,
+    always_excluded_patterns,
+    first_matching_glob,
+)
+from ._verilog_netlist_cells import gate_level_module_cells
+from ._verilog_netlist_expr import VerilogNetlistError
 from .lef_header import read_lef_header
 from .place_and_route_base import format_warning_line
 from .place_and_route_cell_libraries import _tapcell_masters
 from .place_and_route_power_request import _effective_tapcell_distance
+from .place_and_route_timing_repair import TimingRepairMargins
 
 #: LEF pin ``USE`` values that never carry a signal: the supply rails and
 #: never-wired pins. Any other value, and an absent ``USE`` (LEF's default
@@ -113,6 +114,7 @@ from .place_and_route_power_request import _effective_tapcell_distance
 _NON_SIGNAL_USES = frozenset({"POWER", "GROUND", "NC"})
 
 _WARNING = "tapcell gap warning (issue #10883): "
+_DEFAULT_TIMING = TimingRepairMargins()
 
 
 @dataclass(frozen=True)
@@ -132,6 +134,15 @@ class TapGapRisk:
     #: Every over-wide selectable master as ``(full name, LEF width um)``,
     #: in LEF name order.
     masters: tuple[tuple[str, float], ...]
+    #: Over-wide masters already present as (name, width in um, instance count).
+    instantiated_masters: tuple[tuple[str, float, int], ...] = ()
+    #: A listed hold buffer explicitly selected for CTS, if any.
+    cts_buffer: str | None = None
+
+    @property
+    def dont_use(self) -> list[str]:
+        """The request cannot exclude its own clock buffer."""
+        return [name for name, _ in self.masters if name != self.cts_buffer]
 
 
 def _um(value: float) -> str:
@@ -164,21 +175,89 @@ def _has_signal_pin(macro: dict[str, Any]) -> bool:
     )
 
 
+def _instantiated_masters(
+    wide: list[dict[str, Any]], netlist_path: str | None, top: str | None
+) -> tuple[tuple[str, float, int], ...]:
+    """Count over-wide leaves under the requested top without flattening the design."""
+    if not wide or not netlist_path or not top:
+        return ()
+    try:
+        with open(netlist_path, encoding="utf-8") as handle:
+            children = gate_level_module_cells(handle.read())
+        order = tuple(TopologicalSorter(children).static_order())
+    except (OSError, ValueError, VerilogNetlistError):
+        # Best-effort diagnostic. A read/decode/parse failure or a cyclic
+        # hierarchy (``CycleError`` is a ``ValueError``) leaves the library
+        # advisory intact and the netlist to OpenROAD.
+        return ()
+
+    # Visit parents before their children so every path to a shared module
+    # contributes before its multiplicity is propagated to its own instances.
+    counts = Counter({top: 1})
+    for parent in reversed(order):
+        if parent in counts and children.get(parent):
+            copies = counts.pop(parent)
+            for child, per_parent in children[parent].items():
+                counts[child] += copies * per_parent
+    counts.pop(top, None)  # The top itself is never an instance.
+    return tuple(
+        (macro["name"], macro["width_um"], counts[macro["name"]])
+        for macro in wide
+        if counts[macro["name"]] and (macro["class"] or "CORE").upper() == "CORE"
+    )
+
+
+def _selectable_masters(
+    wide: list[dict[str, Any]],
+    cell_library: str,
+    library: dict[str, Any] | None,
+    target_stage: str,
+    timing_margins: TimingRepairMargins,
+) -> tuple[tuple[tuple[str, float], ...], str | None]:
+    """Apply the repair exclusions and the explicit CTS override independently."""
+    excluded = always_excluded_patterns(
+        cell_library, library, hold_repair=timing_margins.reaches_repair(target_stage)
+    )
+    # CTS can run with resizer repair off. Registered fanout is checked by
+    # OpenROAD at runtime, so the pre-flight must allow for a tree here.
+    cts_enabled = timing_margins.constrained and target_stage in ("cts", "route")
+    clock_buffer = (library or {}).get("cts_buffer") if cts_enabled else None
+    hold_defaults = HOLD_REPAIR_ONLY_GLOBS.get(cell_library, ())
+    masters = []
+    cts_buffer = None
+    for macro in wide:
+        if not _has_signal_pin(macro):
+            continue
+        name = macro["name"]
+        if name == clock_buffer and first_matching_glob(name, hold_defaults):
+            cts_buffer = name
+        elif first_matching_glob(name, excluded):
+            continue
+        masters.append((name, macro["width_um"]))
+    return tuple(masters), cts_buffer
+
+
 def tap_gap_risk(
     cell_library: str,
     library: dict[str, Any] | None,
     power: dict[str, Any] | None,
     cell_lef: str | None,
     tech_lef: str | None,
+    *,
+    netlist_path: str | None = None,
+    hdl_toplevel: str | None = None,
+    target_stage: str = "route",
+    timing_margins: TimingRepairMargins = _DEFAULT_TIMING,
 ) -> TapGapRisk | None:
     """The over-wide masters the resolved ``cell_lef`` evidences under this
-    request's effective tap configuration, or ``None``.
+    request's effective tap configuration, or ``None``. Standalone callers
+    default to a constrained run through route with repair enabled.
 
     ``None`` is also the answer whenever the evidence cannot support a claim:
     no tap insertion (``power`` is ``None`` or the library places no tap
     cells), a tech LEF without ``UNITS``, a tap master with no ``SIZE``, a
-    distance below half the tap width (no pitch), or no selectable master
-    wider than the gap. ``power`` and ``library`` are
+    distance below half the tap width (no pitch), or no instantiated or
+    selectable master wider than the gap. ``power`` and ``library`` are
     the validated ``request.power`` and ``request.library`` blocks, so a
     ``power.tapcell.distance_um`` override, a supplied ``library.tapcell``
     master or pitch and ``library.dont_use`` each apply exactly as the
@@ -205,15 +284,16 @@ def tap_gap_risk(
     if pitch_dbu <= 0:
         return None
     gap_dbu = pitch_dbu - tap_dbu
-    excluded = effective_patterns(cell_library, library)
-    masters = tuple(
-        (macro["name"], macro["width_um"])
+    wide = [
+        macro
         for macro in macros
-        if _has_signal_pin(macro)
-        and first_matching_glob(macro["name"], excluded) is None
-        and (_to_dbu(macro["width_um"], dbu_per_um) or 0) > gap_dbu
+        if (_to_dbu(macro["width_um"], dbu_per_um) or 0) > gap_dbu
+    ]
+    instantiated = _instantiated_masters(wide, netlist_path, hdl_toplevel)
+    masters, cts_buffer = _selectable_masters(
+        wide, cell_library, library, target_stage, timing_margins
     )
-    if not masters:
+    if not masters and not instantiated:
         return None
     # Names the branch _tapcell_masters / _effective_tapcell_distance took;
     # keep the order in step with theirs.
@@ -231,48 +311,67 @@ def tap_gap_risk(
         pitch_um=pitch_dbu / dbu_per_um,
         gap_um=gap_dbu / dbu_per_um,
         masters=masters,
+        instantiated_masters=instantiated,
+        cts_buffer=cts_buffer,
     )
 
 
-def tap_gap_warning(risk: TapGapRisk) -> str:
-    """The ``warnings[]`` string for one :class:`TapGapRisk`: the tap pitch
-    and its source, the gap, the full name of every over-wide master, the
-    consequence, and the two request fields that remove the risk."""
+def _selectable_warning(risk: TapGapRisk) -> str:
     widest_name, widest_um = max(
         risk.masters, key=lambda master: (master[1], master[0])
     )
+    remedy = ""
+    if risk.cts_buffer:
+        remedy = (
+            f"Choose a narrower request.library.cts_buffer instead of {risk.cts_buffer}"
+        )
+    if names := risk.dont_use:
+        remedy += " and add the other masters" if risk.cts_buffer else "Add them"
+        remedy += (
+            f' to request.library.dont_use, e.g. ["{names[0]}", ...], '
+            "so no repair pass selects them"
+        )
     return (
-        f"{_WARNING}request.power fixes tapcell master {risk.tap_master} in "
-        f"every row every {_um(risk.pitch_um)} um (distance_um "
-        f"{_um(risk.distance_um)}, {risk.distance_source}), which leaves a "
-        f"{_um(risk.gap_um)} um gap between tap cells; "
         f"{len(risk.masters)} standard-cell masters of '{risk.cell_library}' "
         "that repair_design, repair_timing and clock_tree_synthesis may still "
         "select are wider than that gap, so they do not fit between two tap "
         "cells: "
         + ", ".join(name for name, _width_um in risk.masters)
-        + f" (widest {widest_name}, {_um(widest_um)} um). Add them to "
-        "request.library.dont_use, e.g. "
-        f'["{risk.masters[0][0]}", ...], so no repair pass selects them, or '
-        "raise request.power.tapcell.distance_um / "
+        + f" (widest {widest_name}, {_um(widest_um)} um). "
+        + remedy
+        + ", or raise request.power.tapcell.distance_um / "
         "request.library.tapcell.distance_um until the gap covers the widest "
         "master; otherwise the place stage can fail with DPL-0701 "
         "(NegotiationLegalizer did not fully converge, cells overlapping the "
-        "tap cells). The run proceeds after this warning"
+        "tap cells)."
     )
 
 
-def tap_gap_warnings(
-    cell_library: str,
-    library: dict[str, Any] | None,
-    power: dict[str, Any] | None,
-    cell_lef: str | None,
-    tech_lef: str | None,
-) -> list[str]:
-    """The zero-or-one-element ``warnings[]`` slice of the tap-gap
-    pre-flight, ``[]`` for an unaffected request."""
-    risk = tap_gap_risk(cell_library, library, power, cell_lef, tech_lef)
-    return [tap_gap_warning(risk)] if risk is not None else []
+def tap_gap_warning(risk: TapGapRisk) -> str:
+    """Describe the risk and remedy for existing instances and future selections."""
+    findings = []
+    if risk.instantiated_masters:
+        instances = ", ".join(
+            f"{name} ({count} {'instance' if count == 1 else 'instances'})"
+            for name, _width_um, count in risk.instantiated_masters
+        )
+        findings.append(
+            f"the input netlist already instantiates {instances}, wider than the gap. "
+            "Repair may remove or replace these instances before legalization. "
+            "If they remain, placement can fail with DPL-0701. Re-synthesize without "
+            "these masters or increase request.power.tapcell.distance_um / "
+            "request.library.tapcell.distance_um to fit them."
+        )
+    if risk.masters:
+        findings.append(_selectable_warning(risk))
+    return (
+        f"{_WARNING}request.power fixes tapcell master {risk.tap_master} in "
+        f"every row every {_um(risk.pitch_um)} um (distance_um "
+        f"{_um(risk.distance_um)}, {risk.distance_source}), which leaves a "
+        f"{_um(risk.gap_um)} um gap between tap cells; "
+        + " ".join(findings)
+        + " The run proceeds after this warning"
+    )
 
 
 def announce_tap_gap(warnings: list[str], corner: str | None = None) -> None:
@@ -303,28 +402,34 @@ def tap_gap_details(risk: TapGapRisk | None) -> dict[str, Any]:
     ``distance_um``, ``distance_source``, ``pitch_um`` and ``gap_um`` as
     :class:`TapGapRisk` holds them; ``masters``, every selectable over-wide
     master as ``{"name", "width_um"}`` in LEF name order; and ``dont_use``,
-    those names, ready to append to ``request.library.dont_use`` -- the
-    remedy. A ``--format text`` run has already printed ``message`` ahead
+    those names except an active CTS buffer, ready to append to
+    ``request.library.dont_use``. When present, ``instantiated_masters``
+    names the existing masters with their widths and instance counts.
+    A ``--format text`` run has already printed ``message`` ahead
     of the error line; under ``--format json`` the same line is dropped
     (issue #6935) and this object is where a caller reads it.
     """
     if risk is None:
         return {}
-    return {
-        "tap_gap_risk": {
-            "message": tap_gap_warning(risk),
-            "cell_library": risk.cell_library,
-            "tap_master": risk.tap_master,
-            "distance_um": risk.distance_um,
-            "distance_source": risk.distance_source,
-            "pitch_um": risk.pitch_um,
-            "gap_um": risk.gap_um,
-            "masters": [
-                {"name": name, "width_um": width_um} for name, width_um in risk.masters
-            ],
-            "dont_use": [name for name, _width_um in risk.masters],
-        }
+    details: dict[str, Any] = {
+        "message": tap_gap_warning(risk),
+        "cell_library": risk.cell_library,
+        "tap_master": risk.tap_master,
+        "distance_um": risk.distance_um,
+        "distance_source": risk.distance_source,
+        "pitch_um": risk.pitch_um,
+        "gap_um": risk.gap_um,
+        "masters": [
+            {"name": name, "width_um": width_um} for name, width_um in risk.masters
+        ],
+        "dont_use": risk.dont_use,
     }
+    if risk.instantiated_masters:
+        details["instantiated_masters"] = [
+            {"name": name, "width_um": width_um, "instance_count": count}
+            for name, width_um, count in risk.instantiated_masters
+        ]
+    return {"tap_gap_risk": details}
 
 
 def preflight_tap_gap(
@@ -334,13 +439,28 @@ def preflight_tap_gap(
     cell_lef: str | None,
     tech_lef: str | None,
     corner: str | None = None,
+    netlist_path: str | None = None,
+    hdl_toplevel: str | None = None,
+    *,
+    target_stage: str = "route",
+    timing_margins: TimingRepairMargins = _DEFAULT_TIMING,
 ) -> tuple[list[str], TapGapRisk | None]:
     """The orchestrator's one call (issue #10883): the tap-gap ``warnings``
     slice for the run, announced to stderr before any stage runs and
     returned for the response's ``warnings`` array, beside the
     :class:`TapGapRisk` it was composed from (``None`` for an unaffected
     request) for :func:`tap_gap_details` on a later ``place`` failure."""
-    risk = tap_gap_risk(cell_library, library, power, cell_lef, tech_lef)
+    risk = tap_gap_risk(
+        cell_library,
+        library,
+        power,
+        cell_lef,
+        tech_lef,
+        netlist_path=netlist_path,
+        hdl_toplevel=hdl_toplevel,
+        target_stage=target_stage,
+        timing_margins=timing_margins,
+    )
     warnings = [tap_gap_warning(risk)] if risk is not None else []
     announce_tap_gap(warnings, corner)
     return warnings, risk

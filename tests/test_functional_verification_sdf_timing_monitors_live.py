@@ -27,9 +27,11 @@ from test_functional_verification_initial_state_sdf import (
 from test_functional_verification_sdf_timing_monitors import (
     _CLEAN_ENTRY,
     _KIND_CASES,
+    _SDF,
     _run,
     _stage,
     _timing,
+    _write,
 )
 
 
@@ -147,6 +149,48 @@ def test_second_instance_in_one_declaration_is_monitored(tmp_path: Path) -> None
     assert report["status"] == "fail"
     (violation,) = _timing(report)["violations"]
     assert (violation["instance"], violation["observed_ns"]) == ("u2", 0.4)
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(
+    ("stimulus", "violation_count"),
+    [("#12.95 D = 1;", 1), ("#5 D = 1;", 0)],
+    ids=["violating", "clean"],
+)
+def test_escaped_instance_with_brackets_is_monitored(
+    tmp_path: Path, stimulus: str, violation_count: int
+) -> None:
+    """Issue #11880: a literal ``\\ff[0] `` is one escaped identifier, not
+    element 0 of an instance ``ff``. Data moving 0.05 ns before the 25 ns
+    edge violates the 0.1 ns setup limit; data moving at 17 ns does not."""
+    request = _stage(tmp_path, path_delay="0.4", stimulus=stimulus)
+    top = tmp_path / "top.v"
+    top.write_text(
+        top.read_text().replace(
+            "dfxr u2(.CLK(CLK), .D(n1)", "dfxr \\ff[0] (.CLK(CLK), .D(D)"
+        )
+    )
+    sdf = tmp_path / "t.sdf"
+    sdf.write_text(
+        sdf.read_text()
+        .replace("(INSTANCE u2)", r"(INSTANCE ff\[0\])")
+        .replace(
+            "(HOLD (posedge D) (posedge CLK) (0.4:0.5:0.6))",
+            "(SETUPHOLD (posedge D) (posedge CLK) (0.1) (0.02))",
+        )
+    )
+    report = _run(request, timing_checks=True)
+    assert report["status"] == ("fail" if violation_count else "pass")
+    block = _timing(report)
+    assert (block["declared"], block["evaluated"], block["violation_count"]) == (
+        1,
+        1,
+        violation_count,
+    )
+    assert [
+        (v["instance"], v["violation"], v["limit_ns"], v["observed_ns"])
+        for v in block["violations"]
+    ] == [(r"ff\[0\]", "setup", 0.1, 0.05)] * violation_count
 
 
 @SKIP_NO_ICARUS
@@ -281,6 +325,106 @@ def test_option_off_writes_no_monitor_and_no_block(tmp_path: Path) -> None:
     assert "timing_checks" not in report["environment"]["sdf"]
     assert not (tmp_path / "out" / f"{TIMING_CHECKS_MODULE}.v").exists()
     assert not (tmp_path / "out" / TIMING_CHECKS_LOG).exists()
+
+
+# --------------------------------------------------------------------------- #
+# Issue #12080: monitors that one clock event triggers together. Icarus keeps
+# each instance's ports apart under ``-ginterconnect``, so those are the checks
+# on one instance's ``CLK``.
+# --------------------------------------------------------------------------- #
+
+_SHARED_FLOPS = 4
+
+
+def _stage_shared_clock(tmp_path: Path, *, width: str, stimulus: str) -> Path:
+    """``_SHARED_FLOPS`` flops on one clock net, each with its own data bit
+    and its own ``SETUP`` and ``WIDTH (negedge CLK)`` check, numbered in
+    instance order. The clock falls at 5, 15, ... ns and rises at 10, 20,
+    ... ns, so with data driven before 10 ns both checks of a flop first
+    compare at that edge. ``stimulus`` drives ``D``; the bench ends 14 ns
+    after it."""
+    request = _stage(tmp_path)
+    flops = range(_SHARED_FLOPS)
+    vector = f"[{_SHARED_FLOPS - 1}:0]"
+    instances = "".join(
+        f"  dfxr u{k}(.CLK(CLK), .D(D[{k}]), .RN(RN), .Q(Q[{k}]));\n" for k in flops
+    )
+    _write(
+        tmp_path / "top.v",
+        "`timescale 1ns/1ps\n"
+        f"module top(input CLK, input {vector} D, input RN, output {vector} Q);\n"
+        f"{instances}endmodule\n",
+    )
+    _write(
+        tmp_path / "tb.v",
+        f"""`timescale 1ns/1ps
+module tb;
+  reg CLK, RN = 1; reg {vector} D = 0; wire {vector} Q;
+  top dut(.CLK(CLK), .D(D), .RN(RN), .Q(Q));
+  initial begin
+    #5 CLK = 0;
+    forever #5 CLK = ~CLK;
+  end
+  initial begin
+    {stimulus}
+    #14 $display("PASS");
+    $finish;
+  end
+endmodule
+""",
+    )
+    cells = "".join(
+        f'  (CELL (CELLTYPE "dfxr") (INSTANCE u{k})\n'
+        "    (TIMINGCHECK (SETUP D (posedge CLK) (0.5))"
+        f" (WIDTH (negedge CLK) ({width}))))\n"
+        for k in flops
+    )
+    _write(tmp_path / "t.sdf", _SDF % ("1ns", cells))
+    return request
+
+
+@SKIP_NO_ICARUS
+def test_checks_sharing_a_clock_edge_each_log_their_own_id(tmp_path: Path) -> None:
+    report = _run(
+        _stage_shared_clock(tmp_path, width="4", stimulus="#2 D = 4'hf;"),
+        timing_checks=True,
+    )
+    block = _timing(report)
+    declared = 2 * _SHARED_FLOPS
+    assert (block["declared"], block["evaluated"], block["violation_count"]) == (
+        declared,
+        declared,
+        0,
+    )
+    assert block["unevaluated"] == {}
+    log = (tmp_path / "out" / TIMING_CHECKS_LOG).read_text().splitlines()
+    ids = [int(line.split()[1]) for line in log if line.startswith("E ")]
+    assert sorted(ids) == list(range(1, declared + 1))
+
+
+@SKIP_NO_ICARUS
+def test_violations_in_one_time_step_keep_their_own_instance(tmp_path: Path) -> None:
+    """Each data bit falls a different time before the 20 ns edge, so every
+    setup violation there has its own separation, and every flop's 5 ns low
+    pulses miss the 6 ns width limit at the edges at 10, 20 and 30 ns."""
+    falls = " ".join(f"#{0.1 if k else 17.6} D[{k}] = 0;" for k in range(_SHARED_FLOPS))
+    report = _run(
+        _stage_shared_clock(tmp_path, width="6", stimulus=f"#2 D = 4'hf; {falls}"),
+        timing_checks=True,
+    )
+    block = _timing(report)
+    assert report["status"] == "fail"
+    assert sorted(
+        (v["instance"], v["violation"], v["observed_ns"], v["time_ns"])
+        for v in block["violations"]
+    ) == sorted(
+        row
+        for k in range(_SHARED_FLOPS)
+        for row in (
+            (f"u{k}", "setup", (_SHARED_FLOPS - k) / 10, 20.0),
+            *((f"u{k}", "width", 5.0, time) for time in (10.0, 20.0, 30.0)),
+        )
+    )
 
 
 # --------------------------------------------------------------------------- #

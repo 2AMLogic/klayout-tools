@@ -32,11 +32,16 @@ class _IncompleteScan(Exception):
     """The staged bytes do not establish the file's dependencies."""
 
 
-def _include_target(line: str, directive: re.Match[str]) -> str:
+def _include_target(
+    line: str, directive: re.Match[str], *, strict: bool = False
+) -> str:
     match = _NETLIST_INCLUDE_RE.match(".include" + line[directive.end() :])
     if match is None:
         raise _IncompleteScan(f"cannot parse include {line.strip()!r}")
-    return _split_include_target(match)[1]
+    quote, target = _split_include_target(match)
+    if strict and quote and not match.group("target").endswith(quote):
+        raise _IncompleteScan("unterminated include filename")
+    return target
 
 
 def _staged_name(target: str) -> str:
@@ -106,14 +111,18 @@ def _join_backslash_lines(lines: Iterator[str]) -> Iterator[str]:
         raise _IncompleteScan("unterminated library continuation")
 
 
-def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[_Call]]:
-    """Index file calls by section after expanding inline includes."""
+def _library_calls(
+    lines: list[str], *, library: bool, strict: bool = False
+) -> dict[str | None, list[_Call]]:
+    """Index file calls after inline expansion, using ngspice's first definition
+    for a strict provenance observation or the union for staged reuse checks."""
     scope: str | None = None
     calls: dict[str | None, list[_Call]] = {None: []}
+    current = calls[None]
     for index, line in enumerate(lines):
         if _LIBRARY.match(line):
             args = spice_lib_tokens(lines, index, library=library)
-            if not args:
+            if not args or (strict and len(args) > 2):
                 raise _IncompleteScan(f"cannot parse library {line.strip()!r}")
             target = args[0][1].group()
             if library and len(args) == 1:
@@ -121,41 +130,77 @@ def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[
                 # inside the selected section. Only .endl closes that section.
                 if scope is None:
                     scope = spice_lib_section(target)
-                    calls.setdefault(scope, [])
+                    # ngspice selects the first definition. The staged reuse
+                    # check conservatively inspects calls in later ones too.
+                    current = (
+                        [] if strict and scope in calls else calls.setdefault(scope, [])
+                    )
             else:
                 section = (
                     spice_lib_section(args[1][1].group()) if len(args) > 1 else None
                 )
                 if target.startswith(("'", '"')):
                     target = target[1:-1]
-                calls[scope].append((target, section))
+                current.append((target, section))
         elif _END.match(line):
             scope = None
+            current = calls[None]
+    if strict and scope is not None:
+        raise _IncompleteScan(f"unterminated section {scope!r}")
     return calls
 
 
-def _inline_library_mode(ngspice_init: Sequence[str]) -> bool:
-    """Read direct .spiceinit settings in the order ngspice executes them."""
+def first_line_has_indented_star(entries: Sequence[str]) -> bool:
+    """Whether a preceding line could change how ngspice reads the first one."""
+    return bool(entries and re.match(r"[ \t\r]+\*", entries[0]))
+
+
+def init_lines(ngspice_init: Sequence[str]) -> Iterator[str]:
+    """The lines of a .spiceinit that ngspice executes.
+
+    Ngspice 47 strips indentation before recognizing comments and the
+    ``*#`` command prefix on every physical line after the first. On the
+    first it passes an indented ``*#set`` to the interpreter literally.
+    """
+    lines = (line for entry in ngspice_init for line in entry.split("\n"))
+    for index, line in enumerate(lines):
+        if index:
+            line = line.lstrip(" \t\r")
+        line = line.removeprefix("*#")
+        if not line.startswith("*"):
+            yield line
+
+
+def init_commands(ngspice_init: Sequence[str]) -> Iterator[str]:
+    """The ``;``-separated commands of the :func:`init_lines`."""
+    for line in init_lines(ngspice_init):
+        yield from _INIT_COMMAND.findall(line)
+
+
+def init_ngbehavior(ngspice_init: Sequence[str]) -> str:
+    """The ``ngbehavior`` the direct .spiceinit settings leave, ``""`` if unset.
+
+    Reads ``set``/``unset`` in the order ngspice executes them; it evaluates
+    no control construct or variable.
+    """
     mode = ""
-    lines = (
-        line
-        for entry in ngspice_init
-        for line in entry.splitlines()
-        if not line.lstrip().startswith("*")
-    )
-    for line in lines:
-        for text in _INIT_COMMAND.findall(line):
-            command = _SET_COMMAND.match(text)
-            if command is None:
-                continue
-            verb, args = command.groups()
-            names = ("ngbehavior", "*") if verb.lower() == "unset" else ("ngbehavior",)
-            # ngspice takes the first assignment to a variable on one set command.
-            for name, value in _INIT_ASSIGNMENT.findall(args):
-                if name.lower() in names:
-                    mode = "" if verb.lower() == "unset" else value
-                    break
-    return _INLINE_LIB_MODE.match(mode) is not None
+    for text in init_commands(ngspice_init):
+        command = _SET_COMMAND.match(text)
+        if command is None:
+            continue
+        verb, args = command.groups()
+        names = ("ngbehavior", "*") if verb.lower() == "unset" else ("ngbehavior",)
+        # ngspice takes the first assignment to a variable on one set command.
+        for name, value in _INIT_ASSIGNMENT.findall(args):
+            if name.lower() in names:
+                mode = "" if verb.lower() == "unset" else value
+                break
+    return mode
+
+
+def _inline_library_mode(ngspice_init: Sequence[str]) -> bool:
+    """Whether those settings make ngspice read ``.lib`` as an inline include."""
+    return _INLINE_LIB_MODE.match(init_ngbehavior(ngspice_init)) is not None
 
 
 def unverified_libraries(
@@ -174,7 +219,26 @@ def unverified_libraries(
     """
     # PSpice and LTspice compatibility read .lib as an inline include,
     # even if the card supplies an argument where a section would normally go.
-    inline_libraries = _inline_library_mode(ngspice_init)
+    modes = {_inline_library_mode(ngspice_init)}
+    if first_line_has_indented_star(ngspice_init):
+        # Staging sees the request. A worker may prepend its thread pin,
+        # which moves the first requested line past ngspice's exception.
+        modes.add(_inline_library_mode(("", *ngspice_init)))
+    unverified: dict[str, None] = {}
+    for inline in sorted(modes):
+        unverified.update(
+            _unverified_in_mode(top, files, include_limit, inline, keyed_includes)
+        )
+    return tuple(unverified)
+
+
+def _unverified_in_mode(
+    top: str,
+    files: dict[str, list[str]],
+    include_limit: int,
+    inline_libraries: bool,
+    keyed_includes: Collection[str],
+) -> dict[str, None]:
     sizes = {name: sum(map(len, lines)) for name, lines in files.items()}
 
     @cache
@@ -213,4 +277,4 @@ def unverified_libraries(
             unverified[f"{name} (cannot verify section {section!r})"] = None
             continue
         pending.extend(reversed(sections[section]))
-    return tuple(unverified)
+    return unverified

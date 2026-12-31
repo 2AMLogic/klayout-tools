@@ -162,20 +162,25 @@ def test_global_route_flags_follow_the_variable_unchanged(tmp_path, monkeypatch)
 def test_congestion_report_path_is_tcl_quoted_as_one_word(tmp_path, monkeypatch):
     """A Tcl-special character in the output path reaches the engine as one
     word: the ``set`` line carries the quoted literal, and ``global_route``
-    reads the decoded path back through the variable."""
-    request_path = _setup_success_env(tmp_path, monkeypatch, outputs={"dir": "out$dir"})
+    reads the decoded path back through the variable. The directory holds
+    braces rather than a ``$``: OpenROAD splices its script argument into
+    Tcl source, so a script under ``out$dir/`` is refused before launch
+    (issue #11679), braces are not."""
+    request_path = _setup_success_env(
+        tmp_path, monkeypatch, outputs={"dir": "out{dir}"}
+    )
     _stub_openroad_success(monkeypatch)
     _stub_merge_def_to_gds(monkeypatch)
     place_and_route.run_place_and_route(request_path)
 
-    (script_path,) = (tmp_path / "out$dir").rglob("pnr_gcd_route.tcl")
+    (script_path,) = (tmp_path / "out{dir}").rglob("pnr_gcd_route.tcl")
     script = script_path.read_text(encoding="utf-8")
 
     assert _set_line(script) == (
-        f"{_SET_LINE}{tmp_path}/out\\$dir/gcd_route_congestion.rpt"
+        f"{_SET_LINE}{tmp_path}/out\\{{dir\\}}/gcd_route_congestion.rpt"
     )
     assert _report_path(script) == str(
-        tmp_path / "out$dir" / "gcd_route_congestion.rpt"
+        tmp_path / "out{dir}" / "gcd_route_congestion.rpt"
     )
     assert _VARIABLE_CALL in script.splitlines()
 
@@ -199,25 +204,28 @@ def test_candidates_block_opens_each_repair_pass_and_only_those(
     assert sum(line.startswith("repair_antennas ") for line in lines) == passes
     for pass_index, open_line in enumerate(opens, start=1):
         # `repair_antennas` is entered behind its flushed boundary (#11564).
-        assert lines[open_line : open_line + 8] == [
-            f'puts "{_ANTENNA_CANDIDATES_BEGIN}"',
-            f'puts "KLT_ANTENNA_REPAIR_PASS pass={pass_index} of {passes}"',
-            "check_antennas -verbose",
-            f'puts "{_ANTENNA_CANDIDATES_END}"',
-            "utl::pop_metrics_stage",
+        assert (
+            lines[open_line + 1]
+            == f'puts "KLT_ANTENNA_REPAIR_PASS pass={pass_index} of {passes}"'
+        )
+        check = lines.index("check_antennas -verbose", open_line)
+        close = lines.index(f'puts "{_ANTENNA_CANDIDATES_END}"', check)
+        assert lines[close + 1] == "utl::pop_metrics_stage"
+        begin = lines.index(
             f'puts "KLT_ROUTE_OP_BEGIN repair_antennas:{pass_index} t=[clock seconds]"',
+            close,
+        )
+        assert lines[begin + 1 : begin + 3] == [
             "flush stdout",
             f"repair_antennas {_DIODE}",
         ]
-        # The reroute follows before anything else of the loop does;
-        # `detailed_route_lines` opens with a `file delete`, and every pass
-        # but the last with a metrics-stage push too.
-        first_engine_command = next(
+        # No other repair or antenna check can come between this repair and its reroute.
+        next_command = next(
             line
-            for line in lines[open_line + 8 :]
+            for line in lines[begin + 3 :]
             if line.startswith(("detailed_route", "repair_antennas", "check_antennas"))
         )
-        assert first_engine_command.startswith("detailed_route ")
+        assert next_command.startswith("detailed_route ")
     if passes == 0:
         assert "repair_antennas" not in script
         assert _ANTENNA_CANDIDATES_END not in script

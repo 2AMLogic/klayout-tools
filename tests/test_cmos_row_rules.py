@@ -94,7 +94,7 @@ def test_rule_distances_round_up_to_whole_dbu(pdk, dbu_um, expected):
     for rule in grid["rules"]:
         rule_um = Fraction(str(rule["value_um"]))
         measured = Fraction(rule["value_dbu"]) * scale
-        if rule["id"] in ("m1.6", "m2.6"):
+        if rule["id"] in ("m1.6", "m2.6", "m1.7", "m2.7", "M1.3", "M2.3"):
             measured *= scale
         assert measured >= rule_um, rule["id"]
     assert grid["wire_width_dbu"] == dict(zip((m1, m2), expected["width"], strict=True))
@@ -110,6 +110,16 @@ def test_rule_distances_round_up_to_whole_dbu(pdk, dbu_um, expected):
     assert [ref(grid, i)["value_dbu"] for i in fam["enclosure_refs"]] == expected[
         "enclosures"
     ]
+
+
+@pytest.mark.parametrize("pdk", FAMILIES)
+def test_minimum_area_is_resolved_per_metal_in_square_dbu(pdk):
+    fam = FAMILIES[pdk]
+    for rule_id, area_um2 in zip(fam["area_ids"], fam["area"], strict=True):
+        rule = ref(build(pdk), rule_id)
+        exact = Fraction(str(area_um2)) / Fraction(1, 1000) ** 2
+        assert rule["value_um"] == area_um2
+        assert Fraction(rule["value_dbu"]) >= exact > rule["value_dbu"] - 1
 
 
 @pytest.mark.parametrize("pdk,dbu_um", [("sky130", 0.007), ("gf180mcu", 0.003)])

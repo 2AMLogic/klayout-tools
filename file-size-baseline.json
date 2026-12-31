@@ -148,10 +148,6 @@
       "lines": 623
     },
     {
-      "path": "src/klayout_tools/_openroad_engine.py",
-      "lines": 627
-    },
-    {
       "path": "src/klayout_tools/_provenance.py",
       "lines": 964
     },
@@ -606,10 +602,6 @@
     {
       "path": "tests/test_design_centering.py",
       "lines": 560
-    },
-    {
-      "path": "tests/test_design_evidence_tiers.py",
-      "lines": 501
     },
     {
       "path": "tests/test_digital_fleet.py",

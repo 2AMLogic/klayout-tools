@@ -124,7 +124,7 @@ def test_ground_plane_image_matches_the_parallel_filament_formula(loop, tmp_path
     """Im Z / omega over a PEC is the bar's mutual inductance with the
     mirrored bar across the plane: the parallel-filament closed form the
     PEEC module documents, M = mu0 l / (2 pi) [asinh(l/d) - sqrt(1 + (d/l)^2)
-    + d/l], up to the axial Riemann sum."""
+    + d/l]."""
     spec = _spec(tmp_path / "pec.json", PEC, [1e9], segment_size_um=2.0)
     report = mom.run_mom(str(loop), spec)
     z = _correction(report["full_wave_sweep"][0])
@@ -146,7 +146,7 @@ def test_ground_plane_image_matches_the_parallel_filament_formula(loop, tmp_path
             * 1e9
         )
         image_nh = -z[p][q].imag / (math.tau * 1e9) * 1e9
-        assert image_nh == pytest.approx(expected_nh, rel=0.01)
+        assert image_nh == pytest.approx(expected_nh, rel=1e-6)
 
 
 def test_a_conductive_wafer_adds_f_squared_loss_to_a_closed_loop(loop, tmp_path):
@@ -198,13 +198,15 @@ def test_the_loop_correction_reproduces_the_recorded_fem_comparison(tmp_path):
     """Pin the MoM values and the measured agreement with the FEM oracle.
 
     The example's own MoM path runs here: the closed-centreline boxes, one
-    pair of opposite sides at a time. Pinning the separately recorded MoM
-    values also detects regressions on observables under study.
+    pair of opposite sides at a time, at the recorded reference segment
+    size. Pinning the separately recorded MoM values also detects
+    regressions on observables under study.
     """
     side = runpy.run_path(str(_RESULTS.with_name("_mom_loop.py")))
     check = json.loads(_RESULTS.read_text())["cross_check"]
+    segment_um = check["mom_segments_um"][-1]
     on, off = (
-        side["run_mom"](tmp_path, sigma, True, 1.0)
+        side["run_mom"](tmp_path, sigma, True, segment_um)
         for sigma in (side["SIGMA_S_PER_M"], 0.0)
     )
     for point, z_on, z_off in zip(check["points"], on, off, strict=True):
@@ -216,14 +218,15 @@ def test_the_loop_correction_reproduces_the_recorded_fem_comparison(tmp_path):
         assert components == pytest.approx(point["klt_mom_delta_ohm"], rel=1e-6)
         for value, fem, limit, exceeds in zip(
             components,
-            point["fem_delta_ohm"],
+            point["fem_reference_ohm"],
             point["tolerance_ohm"],
             point["exceeds_tolerance"],
             strict=True,
         ):
             assert (abs(fem - value) > limit) == exceeds
-    # Only the 10 GHz resistance is outside its estimate (issue #11565).
+    # Only the 10 GHz reactance is outside its estimate; its box sweep has
+    # not settled (issue #11565).
     assert [p["exceeds_tolerance"] for p in check["points"]] == [
         [False, False],
-        [True, False],
+        [False, True],
     ]

@@ -10,6 +10,10 @@ Four modes, all emitting through the shared envelope helpers in
 - ``--pdk-pcell <library>/<cell>`` — instantiate one of those vendor PCells.
 - ``<generator>`` — run one of klt's own built-in generators.
 
+The ``cmos_row`` generator takes a SPICE subcircuit rather than PCell
+parameters and publishes its own ``klt.cmos_row.report/1`` document
+(:mod:`klayout_tools.gen_cmos_row`, ``docs/cli/gen-cmos-row.md``).
+
 Exit codes (see ``docs/cli/gen.md`` for the full table):
     0 - generation succeeded (or a --list*/enumeration succeeded)
     1 - application error: unknown generator, unknown PDK PCell
@@ -28,8 +32,23 @@ own usage errors stay plain text, per ``docs/json-contract.md``'s carve-out.
 """
 
 import argparse
+import os
+import sys
+from contextlib import ExitStack
+from functools import partial
 
-from ..gen import REQUEST_SCHEMA, GenError, generate, list_generators, load_params_arg
+from .._broken_pipe import silence
+from ..cmos_row import RowError
+from ..gen import (
+    REQUEST_SCHEMA,
+    GenError,
+    generate,
+    list_generators,
+    load_params_arg,
+)
+from ..gen_cmos_row import GENERATOR as CMOS_ROW
+from ..gen_cmos_row import RowOutputs, generate_row, list_entry
+from ..gen_params import load_params_source
 from ..pdk_pcell import generate_pdk_pcell, list_pdk_pcells
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
@@ -37,6 +56,9 @@ from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 def run(args: argparse.Namespace) -> int:
     if args.list:
         report = list_generators()
+        report["generators"] = sorted(
+            [*report["generators"], list_entry()], key=lambda g: g["name"]
+        )
         emit_success(report, args.format, _print_list_text)
         return 0
 
@@ -68,6 +90,9 @@ def run(args: argparse.Namespace) -> int:
             exit_code=EXIT_USAGE_ERROR,
         )
 
+    if args.generator == CMOS_ROW:
+        return _run_cmos_row(args)
+
     try:
         params = load_params_arg(args.params)
     except GenError as exc:
@@ -88,6 +113,49 @@ def run(args: argparse.Namespace) -> int:
 
     emit_success(report, args.format, _print_text)
     return 0
+
+
+def _run_cmos_row(args: argparse.Namespace) -> int:
+    """``cmos_row`` mode: a GDS and row report from a SPICE subcircuit.
+
+    It draws from klt's curated rules and reads no PDK install, so
+    ``--pdk-root`` is refused rather than ignored. A row failure carries its
+    documented code as ``error.code``.
+    """
+    if args.pdk_root:
+        return emit_error(
+            "gen",
+            "--pdk-root does not apply to cmos_row, which reads no PDK install",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
+    try:
+        with ExitStack() as files:
+            params, source = load_params_source(args.params, files)
+            generate_row(
+                params,
+                pdk=args.pdk or os.environ.get("PDK"),
+                cell_name=args.cell_name,
+                output=args.output,
+                params_file=args.params if source else None,
+                params_source=source,
+                deliver=partial(_deliver_row, args.format),
+            )
+    except GenError as exc:
+        return emit_error("gen", str(exc), args.format, code="invalid_params")
+    except RowError as exc:
+        return emit_error("gen", str(exc), args.format, code=exc.code)
+    return 0
+
+
+def _deliver_row(format: str, outputs: RowOutputs) -> None:
+    """Print the result while the publication can still be undone. As for every
+    verb, an absent stdout or a reader that has gone is not a failure."""
+    try:
+        emit_success(outputs.report, format, lambda _: _print_row_text(outputs))
+    except OSError as exc:
+        silence(sys.stdout, restore=True)  # else the exit flush fails again
+        raise OSError(exc.errno, exc.strerror, "<stdout>") from exc
 
 
 def _run_pdk_pcell(args: argparse.Namespace) -> int:
@@ -135,6 +203,26 @@ def _print_list_text(report: dict) -> None:
                 f"  {param['name']} ({param['type']}, default={param['default']!r})"
                 f"  {param['description']}"
             )
+
+
+def _print_row_text(outputs: RowOutputs) -> None:
+    report = outputs.report
+    print(f"generator: {CMOS_ROW}")
+    print(f"cell_name: {report['cell']}")
+    print(f"gds_path: {outputs.gds_path}")
+    print(f"report_path: {outputs.report_path}")
+    print(f"pdk: {report['pdk']}")
+    print(f"width_dbu: {report['width_dbu']}  (dbu_um: {report['dbu_um']})")
+    breaks = report["break_counts"]
+    print(f"breaks: n={breaks['n']} p={breaks['p']}")
+    print(f"aligned_pairs: {report['aligned_pair_count']}")
+    print()
+    print("ports:")
+    for port in report["ports"]:
+        print(
+            f"  {port['name']}  edge={port['edge']}  x_dbu={port['x_dbu']}  "
+            f"y_dbu={port['y_dbu']}  layer={port['layer']}"
+        )
 
 
 def _print_pdk_pcell_list_text(report: dict) -> None:

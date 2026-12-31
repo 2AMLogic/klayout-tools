@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .extract_base import MOM_FEED_TOKENS
+from .extract_mom_capacitor_class import mom_capacitor_has_feed, mom_marker_axes
 from .lvs_base import _PARAM_DISPLAY_NAMES, _PARAM_REL_EPSILON, CATEGORY_DEVICE_PROPERTY
+from .lvs_mom_size import marker_extent_details, mom_size_agrees
 
 if TYPE_CHECKING:
     from .lvs_mismatch import ExcludedParameters
@@ -26,6 +29,50 @@ def _values_differ_beyond_float_noise(a_value: float, b_value: float) -> bool:
     :func:`~klayout_tools.lvs_mismatch_tolerance._relative_delta` has it.
     """
     return abs(a_value - b_value) > _PARAM_REL_EPSILON * max(abs(a_value), abs(b_value))
+
+
+def _mom_marker_extent_notes(a: Any, b: Any) -> dict[str, tuple[str, dict[str, Any]]]:
+    """``{<property name>: (<description suffix>, <details>)}`` for the
+    ``w_um``/``l_um`` of a ``cap_cmomi`` layout device ``a`` paired with
+    reference device ``b`` (issue #11789).
+
+    Those values are the recognition marker's extents, not the PCell's
+    ``w``/``l``; this says so and relates the two. Explanation only: the
+    verdict (see ``lvs_mom_size``) and the reported values are untouched.
+    Empty unless the layout marker reads as
+    that PCell's (:func:`~klayout_tools.extract_mom_capacitor_class.mom_marker_axes`).
+    """
+    if not mom_capacitor_has_feed(a.device_class().name.lower()):
+        return {}
+    ids = {p.name: p.id() for p in a.device_class().parameter_definitions()}
+    if not {"W", "L", "FEED"} <= ids.keys():
+        return {}
+    feed = round(a.parameter(ids["FEED"]))
+    axes = mom_marker_axes(feed, {name: a.parameter(ids[name]) for name in ("W", "L")})
+    notes: dict[str, tuple[str, dict[str, Any]]] = {}
+    for name, axis in axes.items():
+        display_name = _PARAM_DISPLAY_NAMES[name]
+        pcell_name = name.lower()
+        relation = f"{display_name} = n*{axis.tile_um:g}"
+        if axis.overhang_um:
+            relation += f" + {axis.overhang_um:g}"
+        note = (
+            "; the layout value is the cap_cmomi recognition marker's extent, "
+            f"not the PCell's '{pcell_name}' (feed={MOM_FEED_TOKENS[feed]}: "
+            f"{relation}, n = {axis.tile_count_formula(pcell_name)}; "
+            f"this layout has n={axis.tiles}"
+        )
+        extent = marker_extent_details(feed, name, axis)
+        reference_value = b.parameter(ids[name])
+        if reference_value > 0:
+            tiles = axis.requested_tiles(reference_value)
+            extent["reference_as_pcell_tiles"] = tiles
+            note += (
+                f", and the reference value read as the PCell's '{pcell_name}' "
+                f"gives n={tiles}"
+            )
+        notes[display_name] = (note + ")", {"marker_extent": extent})
+    return notes
 
 
 def _classify_param_mismatch(
@@ -73,11 +120,13 @@ def _classify_param_mismatch(
         "class": class_name,
     }
     entries: list[dict[str, Any]] = []
+    # Issue #9428: index the other device only by parameters both classes declare.
+    shared = shared_parameter_definitions(a.device_class(), b.device_class()) or ()
+    marker_notes = _mom_marker_extent_notes(a, b) if shared else {}
     # Implies the epsilon test: the bare `!=` the degraded pair was proved on
     # would report the round-trip noise that epsilon exists to swallow.
     differs = _values_differ_beyond_float_noise if degraded_pair else _values_differ
-    # Issue #9428: index the other device only by parameters both classes declare.
-    for param in shared_parameter_definitions(a.device_class(), b.device_class()) or ():
+    for param in shared:
         a_value = a.parameter(param.id())
         b_value = b.parameter(param.id())
         if not _param_pair_is_comparable(
@@ -88,14 +137,20 @@ def _classify_param_mismatch(
             excluded_parameters=excluded_parameters,
         ):
             continue
-        if not differs(a_value, b_value):
+        if not differs(a_value, b_value) or mom_size_agrees(a, b, param.name):
             continue
         display_name = _PARAM_DISPLAY_NAMES.get(param.name, param.name.lower())
+        description = f"matched device parameter '{display_name}' differs"
+        entry_details = details
+        if display_name in marker_notes:
+            note, extent_details = marker_notes[display_name]
+            description += note
+            entry_details = {**(details or {}), **extent_details}
         entries.append(
             _mismatch(
                 CATEGORY_DEVICE_PROPERTY,
                 "error",
-                f"matched device parameter '{display_name}' differs",
+                description,
                 "both",
                 device=device,
                 property_={
@@ -103,7 +158,7 @@ def _classify_param_mismatch(
                     "layout": a_value,
                     "reference": b_value,
                 },
-                details=details,
+                details=entry_details,
             )
         )
     entries = _fold_derived_param_entries(entries)

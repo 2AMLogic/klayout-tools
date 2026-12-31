@@ -26,6 +26,7 @@ def add_mom_parser(
     mom_parser = subparsers.add_parser(
         "mom",
         help="quasi-static capacitance extraction (Method of Moments)",
+        add_help=False,  # MomHelpAction below also reports the solver
         description=(
             "Discretise conductor surfaces from a GDSII/OASIS layout per a "
             "stackup spec, fill the potential-coefficient matrix, and solve "
@@ -35,6 +36,12 @@ def add_mom_parser(
             "docs/cli/mom.md for the spec-file schema, the JSON contract, "
             "and how to build the extension."
         ),
+    )
+    mom_parser.add_argument(
+        "-h",
+        "--help",
+        action=mom_cmd.MomHelpAction,
+        help="show this help message and exit",
     )
     mom_parser.add_argument("file", help="path to a GDSII or OASIS layout file")
     mom_parser.add_argument(

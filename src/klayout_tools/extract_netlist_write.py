@@ -3,8 +3,7 @@
 Moved verbatim out of ``run_extract``: writer/delegate construction, the
 netlist description header, ``netlist.write`` (with scratch-dir cleanup on
 failure), narrow-width substitution notes, pin ties and the hash/finish step.
-Returns ``(reported_netlist_path, netlist_sha256, pin_ties, safe_spice_renames)``
--- the last ``None`` unless ``--safe-spice-names`` (issue #9207) renamed the deck.
+Returns the reported path, digest, pin ties and rename maps for the written deck.
 
 The writer appends its diagnostics to the supplied ``warnings`` list. Every
 persistent deck is screened for case-equivalent node names before it is opened
@@ -30,7 +29,14 @@ from .extract_base import (
 )
 from .extract_detect_block import refuse_case_equivalent_nodes, refuse_case_fold_cards
 from .extract_netlist_target import OutputPathError, _finish_netlist_write
+from .extract_substrate_global import (
+    GlobalPortRenames,
+    global_substrate_nets,
+    tied_pin_ports,
+    unshadow_global_ports_in_file,
+)
 from .extract_top_cell_pins import spice_net_aliases, spice_port_names
+from .parasitics_temperature import netlist_temperature_note
 from .pdk_models import create_model_binding_delegate
 from .spice_safe_names import (
     SafeSpiceRenames,
@@ -180,7 +186,7 @@ def write_flat_netlist(
     circuit: Any,
     deck_name: Any,
     model_bindings: Any,
-    substrate_global_nets: Any,
+    substrate_tied_nets: Any,
     parasitics_report: Any,
     substrate_tie_requested: Any,
     fixed_value_capacitor_note: Any,
@@ -193,10 +199,11 @@ def write_flat_netlist(
     nwell_body_binding_lines: list[str] | None = None,
     safe_spice_names: bool = False,
     coefficient_file: Any = None,
-) -> tuple[Any, Any, Any, SafeSpiceRenames | None]:
+) -> tuple[Any, Any, Any, SafeSpiceRenames | None, GlobalPortRenames]:
     """Write the deck and return ``(reported_netlist_path, netlist_sha256,
-    pin_ties, safe_spice_renames)`` -- the last ``None`` unless ``safe_spice_names``
-    was given (issue #9207). ``physical_nets``: the pre-injection ``nets[]``.
+    pin_ties, safe_spice_renames, global_port_renames)``. ``safe_spice_renames``
+    is ``None`` unless ``safe_spice_names`` was given (issue #9207).
+    ``physical_nets`` is the pre-injection ``nets[]``.
 
     ``coefficient_file`` (issue #11236) is the loaded ``--parasitics-file``,
     whose path and digest the header names so the written R/C cards trace
@@ -205,20 +212,23 @@ def write_flat_netlist(
     # Issue #2761: a FinFET deck gets its own card writer (`L`/`W`/`NFIN`,
     # the PDK reference CDL's parameter set); every other deck keeps the
     # model-binding delegate exactly as before.
-    from .extract_finfet import spice_writer_delegate_for
     from .extract_netlist_spellings import written_node_spellings
     from .extract_pin_order import _apply_pin_order_to_spice
     from .extract_progress import stage
 
+    pin_ties = (pin_renames or {}).get("ties") or []
+    # Issue #11838: `.GLOBAL` only for a tied substrate net that is no port.
+    global_nets = global_substrate_nets(
+        substrate_tied_nets, circuit, tied_pin_ports(pin_renames)
+    )
     # The model-binding delegate records any narrow-width fallback
     # substitution it makes (issue #4575); keep a handle to surface it below.
     model_delegates: list[Any] = []
     writer = kdb.NetlistSpiceWriter(
-        spice_writer_delegate_for(
+        _spice_writer_delegate_for(
             deck_name,
-            _model_delegate_factory(
-                model_bindings, substrate_global_nets, model_delegates
-            ),
+            _model_delegate_factory(model_bindings, global_nets, model_delegates),
+            global_nets,
         )
     )
     writer.use_net_names = True
@@ -233,6 +243,7 @@ def write_flat_netlist(
             "\n* parasitic coefficients from --parasitics-file "
             f"{coefficient_file.comment_name} (sha256 {coefficient_file.sha256})"
         )
+    netlist_description += netlist_temperature_note(parasitics_report, "\n* parasitic ")
     if parasitics_report is not None:
         netlist_description += "\n" + _parasitic_model_header_comment(
             substrate_tie_requested
@@ -240,7 +251,6 @@ def write_flat_netlist(
         netlist_description += "".join(
             "\n* " + note for note in fixed_value_capacitor_note
         )
-    pin_ties = (pin_renames or {}).get("ties") or []
     tied_ports = (
         {pin for tie in pin_ties for pin in tie["tied_pins"]}
         if safe_spice_names
@@ -300,6 +310,8 @@ def write_flat_netlist(
         if net_map is not None
         else None
     )
+    # Issue #11838: a child or stub port must not be spelled like a global.
+    global_port_renames = unshadow_global_ports_in_file(netlist_path)
 
     if deck_names is not None:
         from .extract_deck_net_names import resolve_deck_net_names
@@ -310,7 +322,13 @@ def write_flat_netlist(
         reported_netlist_path, netlist_sha256 = _finish_netlist_write(
             netlist_path, scratch_dir
         )
-    return reported_netlist_path, netlist_sha256, pin_ties, safe_spice_renames
+    return (
+        reported_netlist_path,
+        netlist_sha256,
+        pin_ties,
+        safe_spice_renames,
+        global_port_renames,
+    )
 
 
 def _safe_spice_net_map(
@@ -409,6 +427,34 @@ def _apply_pin_ties_to_spice(
     lines[end:end] = cards
     with open(netlist_path, "w", encoding="utf-8") as handle:
         handle.write("\n".join(lines))
+
+
+def _spice_writer_delegate_for(
+    deck_name: Any, fallback: Callable[[], Any], global_nets: Sequence[str]
+) -> Any:
+    """The SPICE writer delegate for ``deck_name``: a FinFET-card writer for a
+    FinFET deck (no ``--pdk`` binding applies to one), which writes the
+    ``.GLOBAL`` card itself (issue #11838), else ``fallback()`` -- the planar
+    model-binding delegate."""
+    from .extract_finfet import finfet_card, is_finfet_deck_name
+
+    if not is_finfet_deck_name(deck_name):
+        return fallback()
+    import klayout.db as kdb
+
+    class _FinFETSpiceWriterDelegate(kdb.NetlistSpiceWriterDelegate):
+        def write_header(self) -> None:
+            if global_nets:
+                self.emit_line(".GLOBAL " + " ".join(global_nets))
+
+        def write_device(self, device: kdb.Device) -> None:
+            card = finfet_card(device, self.format_name, self.net_to_string)
+            if card is None:
+                super().write_device(device)
+            else:
+                self.emit_line(card)
+
+    return _FinFETSpiceWriterDelegate()
 
 
 def _model_delegate_factory(

@@ -21,6 +21,7 @@
       "type": "object",
       "required": ["schema_version", "file", "deck", "dbu_um", "status", "violation_count", "rule_counts", "violations", "coverage", "provenance"],
       "not": {"required": ["mode"]},
+      "dependentRequired": {"max_violations_per_rule": ["violations_truncated", "violations_serialized"]},
       "properties": {
         "schema_version": {"type": "integer", "const": 3},
         "file": {
@@ -52,8 +53,9 @@
           "properties": {"drc__error__count": {"type": "integer", "minimum": 0}},
           "additionalProperties": true
         },
-        "violations_truncated": {"const": true, "description": "A `--max-violations N` run (either engine; issue #4464 for `--engine klayout`, #8215 for `--engine curated`): present, `true`, when more than N violations were found (after waivers, on the curated engine) so `violations` holds just the first N. Absent on an uncapped or not-exceeded run."},
+        "violations_truncated": {"const": true, "description": "A `--max-violations N` run (either engine; issue #4464 for `--engine klayout`, #8215 for `--engine curated`) or a `--max-violations-per-rule N` run (issue #12294): present, `true`, when the cap omitted markers (after waivers, on the curated engine) so `violations` holds just the first N overall, or the first N of each rule. Absent on an uncapped or not-exceeded run."},
         "violations_serialized": {"type": "integer", "minimum": 0, "description": "Present with `violations_truncated`: `len(violations)`. `violation_count` stays the true total."},
+        "max_violations_per_rule": {"type": "integer", "minimum": 0, "description": "Present only on a `--max-violations-per-rule N` run that omitted markers (issue #12294), always N: `violations` holds the first N entries of each rule, so `violations_serialized` need not equal N."},
         "violations": {"type": "array", "description": "Equals `violation_count` entries unless `violations_truncated`.", "items": {"$ref": "#/$defs/violation"}},
         "coverage": {
           "description": "The shared checked-work records (coverage.schema.json) plus this verb's layer/rule-level fields.",
@@ -65,6 +67,7 @@
         "rule_selection": {"$ref": "#/$defs/rule_selection"},
         "tile": {"$ref": "#/$defs/tile"},
         "engine_deck_errors": {"$ref": "#/$defs/engine_deck_errors"},
+        "deck_execution": {"$ref": "#/$defs/deck_execution"},
         "coverage_assertion": {"$ref": "#/$defs/coverage_assertion"},
         "deck_output": {"$ref": "#/$defs/deck_output"},
         "repeat": {"$ref": "#/$defs/repeat"},
@@ -94,10 +97,11 @@
         }
       },
       "else": {
-        "description": "Curated report: `metrics` is always present; `rule_selection` only for a `--rules` run; the klayout-only fields never appear. `violations_truncated`/`violations_serialized` appear on a `--max-violations N` run that capped the list, as on either engine (#8215).",
+        "description": "Curated report: `metrics` is always present; `rule_selection` only for a `--rules` run; the klayout-only fields never appear. `violations_truncated`/`violations_serialized` (and `max_violations_per_rule`) appear on a run whose violation cap omitted markers, as on either engine (#8215, #12294).",
         "required": ["metrics"],
         "properties": {
           "engine_deck_errors": false,
+          "deck_execution": false,
           "coverage_assertion": false,
           "deck_output": false,
           "repeat": false,
@@ -353,7 +357,7 @@
         "rules_skipped": {"$ref": "#/$defs/strings"},
         "drm_rule_ids": {"description": "Curated engine only (issue #11142). Deck rule id to the official foundry rule id its provenance cites, for every id in rules_checked, rules_skipped and inapplicable. Ids without provenance are omitted. Informational: does not change `status`, the violations or the exit code.", "type": "object", "additionalProperties": {"type": "string"}},
         "implant_warnings": {
-          "description": "SG13G2 selected cells with unimplanted source/drain active under the curated well checks.",
+          "description": "SG13G2/SG13CMOS5L selected cells with unimplanted source/drain active under the curated well checks.",
           "type": "array",
           "items": {
             "type": "object",
@@ -449,6 +453,18 @@
         "omitted": {"$ref": "#/$defs/strings"},
         "deck_rule_count": {"type": "integer", "minimum": 0},
         "subset": {"type": "boolean", "description": "True exactly when `omitted` is non-empty."}
+      },
+      "additionalProperties": true
+    },
+    "deck_execution": {
+      "type": "object",
+      "description": "Execution mode of the packaged ASAP7 deck (issue #12088). Absent for any other deck.",
+      "required": ["mode", "requested_mode"],
+      "properties": {
+        "mode": {"enum": ["flat", "hierarchical"]},
+        "requested_mode": {"type": "string"},
+        "flat_rules": {"$ref": "#/$defs/strings", "description": "Hierarchical runs only: rules evaluated flat."},
+        "fallback_reason": {"type": "string", "description": "Why a hierarchical request ran flat."}
       },
       "additionalProperties": true
     },
@@ -588,6 +604,7 @@
             "mode": {"type": "string"},
             "base": {"type": ["string", "null"]},
             "intersect_with": {"type": ["string", "null"]},
+            "implicit_exclude": {"$ref": "#/$defs/strings", "description": "Masks subtracted from the implicit branch before union with the explicit implant in implicit_implant mode."},
             "sized_by_um": {"type": ["number", "null"]}
           },
           "additionalProperties": true
@@ -635,6 +652,31 @@
             "content_hash": {"type": "string", "pattern": "^sha256:"},
             "released": {"type": "boolean"},
             "options": {"type": "object", "additionalProperties": {"type": "string"}},
+            "defines": {
+              "type": "object",
+              "description": "`--deck-define NAME=VALUE` (issue #11721): a boolean constant the native deck hard-codes was overridden in a scratch copy that `klayout -r` launched instead of the installed deck. `name` and `content_hash` stay the installed deck's; `source_content_hash` equals `content_hash`, `launched_content_hash` is the sha256 of the exact bytes launched, and each `changes[]` entry is one rewrite at its 1-based `line` (`from` the deck's literal, `to` the override). Absent without the flag and on every curated report.",
+              "required": ["source_content_hash", "launched_content_hash", "changes"],
+              "properties": {
+                "source_content_hash": {"type": "string", "pattern": "^sha256:"},
+                "launched_content_hash": {"type": "string", "pattern": "^sha256:"},
+                "changes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "required": ["name", "from", "to", "line"],
+                    "properties": {
+                      "name": {"type": "string"},
+                      "from": {"type": "string", "enum": ["true", "false"]},
+                      "to": {"type": "string", "enum": ["true", "false"]},
+                      "line": {"type": "integer", "minimum": 1}
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
             "options_effective": {
               "type": "object",
               "description": "Settings observed in the gf180mcu native runset's startup log. Each property is present only when observed.",

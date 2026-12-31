@@ -100,24 +100,25 @@ which is also where the ``_LV``/``_MV`` rule-id suffixes come from. Their
 ``provenance`` therefore cites ``comp.drc`` rather than the DRM CSV the
 other ``DF.*``-family entries cite.
 
-Their **end-of-line** companions (``CO.6a``/``CO.6b``, ``Vn.3c``/``Vn.4b``)
-are deliberately **not** transcribed (disclosed in
-``coverage.unmodeled_rules``, issue #3968): each conditions a
-0.06um margin on a narrow-metal (< 0.34um) end-of-line predicate, expressed
-in the PDK deck via ``first_edges``/``second_edges``/``extended_in``
-edge-set operations that :class:`~klayout_tools.decks.DrcRule`'s
-(layer, other_layer, check, threshold) vocabulary cannot express at all --
-the same class of gap as sky130's untranscribed holes-area rules
-(``m1.7``/``m2.7``/``m3.7``/``m4.7``/``m5.7``), and left for a follow-on
-that extends the vocabulary rather than approximated with a wrong
-threshold.
+The **end-of-line** companions (``Vn.3c``/``Vn.4b``) are deliberately
+**not** transcribed (disclosed in ``coverage.unmodeled_rules``, issue #3968):
+each conditions a 0.06um margin on a narrow-metal (< 0.34um) end-of-line
+predicate that :class:`~klayout_tools.decks.DrcRule`'s (layer, other_layer,
+check, threshold) vocabulary could not express when issue #3968 disclosed
+them -- the same class of gap as sky130's untranscribed holes-area rules
+(``m1.7``/``m2.7``/``m3.7``/``m4.7``/``m5.7``). The contact deck's ``CO.6a``
+is that statement on a contact, transcribed since issue #11309 as
+``check="eol_overlap"``; the via ids wait for a follow-on doing the same.
 
 ``Vn.3d``/``Vn.4c`` are **not** end-of-line rules: the conditional via side
 overlap (under 0.04um on one side puts 0.06um on the adjacent sides, at any
 metal width) is transcribed as eight ``check="via_side_overlap"`` rules
 since issue #10348 (:mod:`.gf180mcu_via_side_overlap`). ``CO.7``, the COMP
 contact to gate Poly2 spacing (0.15um), is transcribed since issue #11308
-(:mod:`.gf180mcu_contact`) with a ``DerivedLayer`` on each operand.
+(:mod:`.gf180mcu_contact`) with a ``DerivedLayer`` on each operand; the
+contact deck's ``CO.5a``/``CO.5b`` (butted-diffusion enclosure,
+``check="butted_enclosed"``) and ``CO.6a``/``CO.6b`` (``eol_overlap`` and
+the ``Vn.3d`` statement on ``contact.not(sramcore)``) since issue #11309.
 
 Provenance note (why this deck isn't transcribed from a ``.lydrc`` script
 the way ``sky130.py`` was): the companion KLayout-runnable DRC deck lives in
@@ -518,6 +519,7 @@ from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
 from .gf180mcu_contact import contact_rules
 from .gf180mcu_diodes import DIODES_03V3
 from .gf180mcu_esd_gr import esd_gr_rules
+from .gf180mcu_gate import gate_rules
 from .gf180mcu_inductor import INDUCTOR, INDUCTOR3
 from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
@@ -544,6 +546,7 @@ DRC_RULE_SOURCES = (
     "gf180mcu_contact",
     "gf180mcu_diodes",
     "gf180mcu_esd_gr",
+    "gf180mcu_gate",
     "gf180mcu_inductor",
     "gf180mcu_metal",
     "gf180mcu_metaltop",
@@ -861,9 +864,8 @@ DECK: list[DrcRule] = [
         # "enclosing" check reports (marginal facing-edge enclosure plus the
         # zero-overlap escape term, see `_run_check`'s `outside_region` in
         # `drc.py`), so this transcription is exact, not an approximation.
-        # The end-of-line companions "CO.6a"/"CO.6b" are *not* modeled -- see
-        # the module docstring's end-of-line coverage note (issue #551) and
-        # `_METAL_EOL_UNMODELED_RULES` (issue #3968).
+        # Its end-of-line companions "CO.6a"/"CO.6b" are transcribed since
+        # issue #11309 (`contact_rules`, :mod:`.gf180mcu_contact`).
         provenance=_gf180mcu_klayout_deck_provenance("contact", "CO.6"),
     ),
     DrcRule(
@@ -1096,7 +1098,7 @@ DECK: list[DrcRule] = [
         # (Metal5 as the conductor above Via4).
         provenance=_gf180mcu_klayout_deck_provenance("via", "V4.4a"),
     ),
-    *contact_rules(_gf180mcu_klayout_deck_provenance),  # CO.7
+    *contact_rules(_gf180mcu_klayout_deck_provenance),  # CO.5a/b, CO.6a/b, CO.7
     *via_side_overlap_rules(_gf180mcu_klayout_deck_provenance),  # Vn.3d/Vn.4c
     *metal_rules(_gf180mcu_provenance),
     DrcRule(
@@ -1824,10 +1826,11 @@ def _offgrid_rules() -> list[DrcRule]:
 
 DECK += _offgrid_rules()
 
-# `SB.*` (`sab.rb`, #3001/#9059) and `HRES.*` (`hres.rb`, #11185). What is not
-# transcribed, and why, is in each module.
+# `SB.*` (`sab.rb`, #3001/#9059) and the poly-resistor chapters `HRES.*`, `PRES.*`
+# and `LRES.*` (#11185, #11191). What is not transcribed is in each module.
 DECK += sab_rules(_gf180mcu_klayout_deck_provenance)
 DECK += poly_res_rules(_gf180mcu_klayout_deck_provenance)
+DECK += gate_rules(_gf180mcu_klayout_deck_provenance)  # PL.4, PL.5, DF.6 (#12046)
 
 # ---------------------------------------------------------------------------
 # ESD implant (`ESD.*`) and guard-ring marker (`GR.*`) rules -- `esd.rb`,
@@ -2171,17 +2174,16 @@ _MT_MSLOT_UNMODELED_RULES: tuple[str, ...] = (
     "MT30.8",
 )
 
-#: Metal1-5 wide-metal spacing and the narrow-line end-of-line companions this
-#: deck does not transcribe (issue #3968). `Mn.2b` ("space to wide Metaln",
-#: length and width > 10um) needs a wide-metal predicate and `CO.6a`/`CO.6b`,
-#: `Vn.3c`/`Vn.4b` an end-of-line (narrow metal < 0.34um) predicate, neither
-#: of which `DrcRule`'s vocabulary can express; `Vn.3d`/`Vn.4c` are not
+#: Metal1-5 wide-metal spacing and the via narrow-line end-of-line companions
+#: this deck does not transcribe (issue #3968). `Mn.2b` ("space to wide Metaln",
+#: length and width > 10um) needs a wide-metal predicate `DrcRule`'s vocabulary
+#: cannot express. `Vn.3c`/`Vn.4b` are the end-of-line (narrow metal < 0.34um)
+#: predicate on a via, the `CO.6a` statement with 0.28um sides, left for a
+#: follow-on of `check="eol_overlap"` (#11309); `Vn.3d`/`Vn.4c` are not
 #: end-of-line rules and are transcribed (#10348). Ids are the native runset's
 #: (`M1.2b`...`M5.2b`; via ids are stack-keyed, so no `V5.*` for this 5LM stack).
 #: Remove an id here when its rule is added.
 _METAL_EOL_UNMODELED_RULES: tuple[str, ...] = (
-    "CO.6a",
-    "CO.6b",
     "M1.2b",
     "M2.2b",
     "M3.2b",
@@ -2276,9 +2278,7 @@ UNMODELED_RULES: tuple[str, ...] = tuple(
 #
 # What is NOT modelled, and is what this entry now warns about: every other
 # DRC rule above still encodes the 3.3V column only and never reads
-# `Dualgate` -- including DRM rules with an `_MV` column this deck has not
-# transcribed at all yet (`DF.6` COMP extend beyond gate 0.24 vs. 0.40,
-# `PL.5a`/`PL.5b` field poly to COMP 0.10 vs. 0.30).
+# `Dualgate`, including rules with an untranscribed `_MV` column (`PL.1`).
 #
 # What issue #1111 (#552's option 2) additionally closed: `EXTRACTION_DECK`
 # below now declares one `mos_flavours` entry keyed on this same `Dualgate`
@@ -2298,17 +2298,16 @@ UNMODELED_RULES: tuple[str, ...] = tuple(
 UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {
     (55, 0): (
         "Dualgate (55/0) marks gf180mcu's 5V/6V thick-oxide voltage domain. "
-        "This curated deck models it for the DF.1a/DF.3a COMP width/space "
-        "rules, the Dualgate DV.2/DV.5 width/space rules (issue #3791), "
-        "(issue #1111) MOS device recognition/model binding "
-        "(nfet_06v0/pfet_06v0 under --pdk) and (issue #8351) the "
-        "ppolyf_u_{1k,2k,3k}_6p0 poly-resistor selection; the other Dualgate "
-        "DV rules and _MV columns are listed in coverage.unmodeled_rules, and "
-        "every other DRC rule still applies the 3.3V/_LV thresholds regardless "
-        "of Dualgate's presence (e.g. DF.6 COMP extend beyond gate 0.24 vs. "
-        "0.40, PL.5a/PL.5b field poly to COMP 0.10 vs. 0.30 -- all in um, and "
-        "neither transcribed in this deck yet). The DF.13/DF.14 tap-distance rules "
-        "read it as the MV (15 um) selector (comp.tap_distance.{nwell,psub}.mv.1)."
+        "This curated deck models it for the DF.1a/DF.3a COMP width/space rules, "
+        "the PL.4/PL.5a/PL.5b/DF.6 gate Poly2/COMP rules (issue #12046), the "
+        "Dualgate DV.2/DV.5 width/space rules (issue #3791), (issue #1111) MOS "
+        "device recognition/model binding (nfet_06v0/pfet_06v0 under --pdk) and "
+        "(issue #8351) the ppolyf_u_{1k,2k,3k}_6p0 poly-resistor selection; the "
+        "other Dualgate DV rules and _MV columns are listed in "
+        "coverage.unmodeled_rules, and every other DRC rule still applies the "
+        "3.3V/_LV thresholds regardless of Dualgate's presence (e.g. PL.1 Poly2 "
+        "width 0.18 vs. 0.20 um). The DF.13/DF.14 tap-distance rules read it as "
+        "the MV (15 um) selector (comp.tap_distance.{nwell,psub}.mv.1)."
     ),
 }
 

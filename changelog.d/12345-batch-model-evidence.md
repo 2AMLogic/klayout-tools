@@ -1,0 +1,1 @@
+- Batch simulation reports identify jobs whose runner omitted bundle section evidence or model-library dependency hashes (#12345).

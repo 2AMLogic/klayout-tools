@@ -35,7 +35,7 @@ The `characterize` verb turns one standard cell's SPICE netlist — or a batch o
 
 ### chip
 
-The `chip` verb assembles a chip in stages from three JSON documents (a die file, an I/O library description and a request); `check` is the first stage shipped, and today it validates a [`klt.io_library/1`](schemas/io-library.schema.json) I/O library description against the LEF, Liberty and GDS of its source (issue #11567; contract: [design/chip-assembly.md](design/chip-assembly.md) sections 3.2, 5 and 6.1).
+The `chip` verb assembles a chip in stages from three JSON documents (a die file, an I/O library description and a request); two stages have shipped. `check` validates a [`klt.io_library/1`](schemas/io-library.schema.json) I/O library description against the LEF, Liberty and GDS of its source (issue #11567), and `ring` builds the pad ring from a die file and a chip request (issue #11568). Contract: [design/chip-assembly.md](design/chip-assembly.md) sections 3, 4, 5, 6.1 and 6.2.
 
 - **chip_cmd** (`cli/chip_cmd.py`): CLI adapter — exit codes, the shared envelope, `-o`, the shipped-name shortcut
 - **chip_check** (`chip_check.py`): the stage — resolves the document (a path or a shipped library name), runs the loader, wraps the result in the design note's stage envelope with the shared `provenance` block
@@ -46,6 +46,17 @@ The `chip` verb assembles a chip in stages from three JSON documents (a die file
 - **io_library_stream** (`io_library_stream.py`): the metal-and-vias-only `LayoutToNetlist` extraction behind `feeds`/`joins`, on the PDK's curated stackup and layer map
 - **io_library_cells** (`io_library_cells.py`): the LEF-side checks per cell — macro, rail pin `USE`, bond landing, core terminals and their core-edge access, modes, feed rail, breaker rails
 - **io_library_cell_facts** (`io_library_cell_facts.py`): the stream-, Liberty- and GDS-side checks per cell (`feeds`/`joins`, `pad_current`, ESD sub-cells), `load_cell`, and the library-level policy
+- **io_library_shapes** (`io_library_shapes.py`): LEF pin geometry without losing polygon outlines
+- **chip_ring** (`chip_ring.py`): the `ring` stage — loads and pins the documents, runs the steps below in order, writes the artifacts and builds the envelope
+- **chip_model** (`chip_model.py`): exact micron-to-nanometre arithmetic, DEF orientations and the document field checks both loaders share
+- **chip_die** (`chip_die.py`): the `klt.chip.die/1` loader and its consistency findings
+- **chip_request** (`chip_request.py`): the `klt.chip.request/1` validation and the refusal of geometry
+- **chip_assign** (`chip_assign.py`): block-slot selection and the cell of every pad slot
+- **chip_place** (`chip_place.py`): corner and pad placement, and the exact filler and breaker fill of every gap
+- **chip_rails** (`chip_rails.py`): supply domains, where breakers go, and the net of every rail segment
+- **chip_netlist** (`chip_netlist.py`): the ring's Verilog and SPICE
+- **chip_def** (`chip_def.py`): the DEF writer
+- **chip_ring_gds** (`chip_ring_gds.py`): writes the ring stream and checks its rails with `klt seam-check` and `klt ring-check`
 
 ### deck
 
@@ -66,6 +77,7 @@ The `extract` verb extracts SPICE-compatible netlists from layout. Its implement
 - **extract_parasitics** (`extract_parasitics.py`): RC-parasitics measurement and critical-net analysis (geometry-based R/C computation)
 - **extract_parasitics_coupling** (`extract_parasitics_coupling.py`): Net-to-net coupling capacitance for `--parasitics` — vertical-overlap coupling and critical-net-scoped lateral sidewall coupling; a leaf module split out of `extract_parasitics.py` (issue #8256)
 - **extract_parasitics_emit** (`extract_parasitics_emit.py`): SPICE device emitters behind `_inject_parasitics` — the per-net distributed ladder, star, Gamma-shunt and lumped ground C/L branches plus the coupled-pair `cc_*` capacitors; a leaf module split out of `extract_parasitics.py` (issue #8384)
+- **extract_parasitics_neighbours** (`extract_parasitics_neighbours.py`): Box-tree candidate search over per-net regions, shared by the vertical-overlap and cross-layer coupling passes so neither compares every net against every other (issue #12187)
 - **extract_progress** (`extract_progress.py`): Per-stage wall-clock timing (the response's additive `timing` object) and stderr progress/heartbeat for long runs
 - **extract_report** (`extract_report.py`): Netlist-report-description subsystem — shapes an already-resolved `kdb.Circuit`/`kdb.LayoutToNetlist` into the response's `devices[]`/`nets[]` arrays, `device_counts`, and the layer/net warning lists (`merged_net_labels`, `unbiased_pmos_body_nets`, `single_terminal_nets`, `ignored_layers`, `device_recognition_only_layers`, the `parasitics` deck-gap reports)
 - **extract_spef** (`extract_spef.py`): SPEF (Standard Parasitic Exchange Format) export subsystem (identifiers, netgen integration, RC-star node generation)
@@ -79,6 +91,7 @@ The `functional_verification` verb orchestrates cocotb-based testbench execution
 - **functional_verification** (`functional_verification.py`): Core testbench invocation, cocotb orchestration, result collection
 - **functional_verification_sdf** (`functional_verification_sdf.py`): SDF (Standard Delay Format) timing annotation subsystem (DEF→SDF mapping, annotation generation)
 - **functional_verification_sdf_pipeline** (`functional_verification_sdf_pipeline.py`): SDF back-annotation orchestration — pre-run SDF normalization pipeline and DUT wrapper/`$sdf_annotate` shim generation (`prepare_sdf_annotation`), and the post-run diagnostic gate (`verify_sdf_diagnostics`)
+- **functional_verification_sdf_preflight** (`functional_verification_sdf_preflight.py`): pre-build `options.sdf` refusals — inputs that would abort `vvp`, and nonzero `INTERCONNECT` delays Icarus cannot annotate from a fanned-out top-level input bus bit (#11990)
 
 ### gen
 
@@ -86,6 +99,7 @@ The `gen` verb generates circuit layouts from PDK generators and composition rul
 
 - **gen_cmd** (`cli/gen_cmd.py`): CLI interface for generator and slicer invocation, parameter loading
 - **gen** (`gen.py`): Core generator dispatch, instance creation, hierarchy building, layout output
+- **gen_cmos_row** (`gen_cmos_row.py`): `klt gen cmos_row` — runs the `cmos_row*` stages from a SPICE subcircuit and publishes the GDS with its `klt.cmos_row.report/1` document (#11302)
 - **gen_layer_params** (`gen_layer_params.py`): PDK-specific parameter resolution and lookup tables (layer geometries, spacing rules, device parameters per family)
 - **gen_describe** (`gen_describe.py`): Per-family request validation and response description — the `_<family>_validate()` bounds checks and the `_<family>_describe()` functions that turn a built layout into the response envelope's `device_count`/`ports`/`drc_hints` fields; split out of `gen.py` per issue #2347
 
@@ -129,6 +143,7 @@ The `pdk` verb discovers and resolves an installed PDK, and answers queries agai
 The `place_and_route` verb runs placement, global/detail routing, and post-PnR optimization steps.
 
 - **place_and_route_cmd** (`cli/place_and_route_cmd.py`): CLI interface, JSON envelope and request document handling
+- **place_and_route_from_def_text** (`cli/place_and_route_from_def_text.py`): `--format text` rendering of a `--from-def` merge-only report — the merge's inputs and repair results, the PDN facts measured from the DEF and the `--gds` DEF↔GDS correspondence (issues #7721, #11569)
 - **place_and_route** (`place_and_route.py`): Core place-and-route engine coordination (tool invocation, flow control)
 - **place_and_route_request** (`place_and_route_request.py`): Request validation — the pure validators/resolvers for the request document plus `PlaceAndRouteError` (issue #3699); re-exported from `place_and_route`
 - **place_and_route_pdn_presets** (`place_and_route_pdn_presets.py`): Data-only table of named per-platform PDN preset recipes for `request.power.preset` (issue #2123), each transcribed and cited from its platform's own PDN config; re-exported from `place_and_route_request`
@@ -139,6 +154,9 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 - **place_and_route_sta** (`place_and_route_sta.py`): Post-routing static timing analysis integration (timing closure, slew/delay annotation)
 - **place_and_route_stage_output** (`place_and_route_stage_output.py`): Per-stage OpenROAD output interpretation — engine-failure diagnosis and the multicycle request-error check, the antenna-violation count, and the `stages[]` entry built from each stage's `-metrics` dump (issue #8224); re-exported from `place_and_route`
 - **place_and_route_power_audit** (`place_and_route_power_audit.py`): Power-delivery audit of the produced DEF — measured tapcell/endcap/filler counts and PDN `SPECIALNETS` structure behind the response's `power.placed` block and `warnings` (issue #2086)
+- **place_and_route_def_continuity** (`place_and_route_def_continuity.py`): Electrical continuity of one special net in a committed stream — its DEF routing found on the stream, a strap run joined through the net's own via cuts to its rails with no connected piece of the DEF grid split (issue #11569)
+- **place_and_route_def_evidence** (`place_and_route_def_evidence.py`): T1 item-11 evidence for a committed routed stream (`--from-def`) — the `power` block measured from the routed DEF through the DEF audit (grid, strap layers, placed tap master), and the instance-by-instance correspondence showing the DEF describes the `--gds` committed GDS (issue #11569)
+- **erc_strap_supplies** (`erc_strap_supplies.py`): Which special net's strap is on the supply it names (`--erc-spec`) — `klt erc`'s labelled connectivity over the whole committed stream, so a join through cell geometry the DEF does not draw cannot credit a strap to the wrong supply (issue #11569)
 - **place_and_route_blockage_audit** (`place_and_route_blockage_audit.py`): The tap and end-cap instances inside a macro `halo`/`keepout` placement blockage — the additive `power.placed.tapcells_in_blockage`/`endcaps_in_blockage` counts, measured off the produced DEF against the rectangle the floorplan Tcl emitted, and the `warnings` entry a nonzero count raises; the blockage does not bind `tapcell` (issue #10925)
 
 ### signoff
@@ -146,6 +164,7 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage verification.
 
 - **signoff_cmd** (`cli/signoff_cmd.py`): CLI interface, job orchestration, JSON output
+- **signoff_routed_def_text** (`cli/signoff_routed_def_text.py`): `--format text` rendering of what a routed-DEF refusal of T1 item 11 is about (the DEF, the GDS, the missing tie) (issue #11569)
 - **signoff** (`signoff.py`): Core digital RTL-flow grading, multi-stage verification coordination (STA/functional verification per kind)
 - **signoff_envelopes** (`signoff_envelopes.py`): Typed evidence-envelope shapes the ingestion boundary validates against — one `TypedDict` per `_classify` kind, the `_EvidenceEnvelope` union they narrow to, and the `_ENVELOPE_SHAPES`/`_SCALAR_CHECKS`/`_UNION_ORIGINS` lookup tables `signoff_classify`'s validator walks them with (issue #2313). Pure declarations, no runtime logic
 - **signoff_classify** (`signoff_classify.py`): Envelope classification and typed validation — `_classify` detects an ingested envelope's kind through the ordered `_STRUCTURAL_KINDS` predicate table (one `_is_*_shape` per kind) and `_validate_envelope` checks it against that kind's declared shape; imported by `signoff.py`'s `--manifest` grading and by `signoff_attest_item8` so both recognise the same envelopes (issues #2033, #2198; moved out of `signoff.py` in #8165)
@@ -154,6 +173,8 @@ The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage ve
 - **signoff_coverage_redaction** (`signoff_coverage_redaction.py`): the redacted disclosure form for a confidential deck (issue #11001) — the salted per-field digest, the `{count, sha256}` declaration and its grading, the rewrite of every name-carrying citation block into counts and digests, and the text of the redacted lines
 - **signoff_drc_waiver** (`signoff_drc_waiver.py`): the `klt drc --waivers` disclosure of a citation (issue #9549) — the waived marker count, per-rule counts and waiver-file pin quoted onto the same citation, and its text line
 - **signoff_power_delivery** (`signoff_power_delivery.py`): T1 item 11's ("Power delivery (structural)") grading subsystem — reading and hash-verifying a cited `klt erc` supply spec, the LVS and place-and-route halves of the item's two branches, and rendering the item's report entry (issue #2626)
+- **signoff_power_delivery_routed_def** (`signoff_power_delivery_routed_def.py`): item 11's gates on PDN evidence measured from a committed routed DEF (a `klt place-and-route --from-def --gds` citation) — the DEF must have been shown to describe the GDS both cited `erc` and `lvs` parts hashed (`def_gds_mismatch` / `def_gds_unverified`), and a DEF that no longer re-hashes to its recorded content is `stale_evidence` (issue #11569)
+- **signoff_power_delivery_routed_def_grid** (`signoff_power_delivery_routed_def_grid.py`): what item 11 reads of a routed-DEF grid — the measured facts' shape, which declared supplies have a grid of their own (no shared conductor between non-aliases), and whether the ERC stackup covers the drawn strap layers (issue #11569)
 - **signoff_store_pin** (`signoff_store_pin.py`): Store-pinned evidence companions (issue #5963) — resolving a `yield` citation's samples-document hash offline from a committed artifact-store manifest, plus the report-relative companion-path resolvers shared by the yield/erc lookups (issues #2197, #2608; moved out of `signoff.py` for its size-ratchet ceiling)
 
 ### sim

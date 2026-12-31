@@ -8,6 +8,8 @@ import re
 import tempfile
 from typing import Any
 
+from .place_and_route_base import ANTENNA_CLEAN_PASS
+
 # The routing completeness block lives in ``place_and_route_completeness``;
 # its public names stay importable from here for the route script, the flow
 # and the tests that read them.
@@ -96,6 +98,19 @@ def write_route_metrics(
     Replace the inode atomically: a Docker engine may own the readable
     original file even though its containing directory belongs to this user.
     """
+    if (last := metrics.get(ANTENNA_CLEAN_PASS)) is not None:
+        # This routing pass ran inside a pass scope. Publish its routing
+        # counters under the normal final keys, including duplicate histories.
+        # The final, ordinary antenna check supplies its own unqualified keys.
+        prefix = f"route_pass:{last}__"
+        for values in (metrics, metrics.get("klt__repeated_metrics", {})):
+            values.update(
+                {
+                    key.removeprefix(prefix): value
+                    for key, value in values.items()
+                    if key.startswith(prefix + "route__")
+                }
+            )
     metrics["route__drc_errors"] = drc_count
     try:
         with tempfile.TemporaryDirectory(
@@ -236,19 +251,6 @@ def rank_overflow_regions(
     return sorted(records, key=lambda r: -r["overflow"])[:top_n]
 
 
-def parse_congestion_report(
-    report_path: str,
-    macro_boxes: list[dict[str, Any]],
-    top_n: int = OVERFLOW_REGIONS_TOP_N,
-) -> list[dict[str, Any]] | None:
-    """Worst-``top_n`` overflow regions from a ``-congestion_report_file``;
-    ``None`` when the file is absent/unreadable or holds no violation."""
-    records = parse_congestion_report_records(report_path, macro_boxes)
-    if records is None:
-        return None
-    return rank_overflow_regions(records, top_n)
-
-
 def parse_global_route_congestion(stdout: str) -> dict[str, Any] | None:
     """Parse verified CUGR congestion or the first FastRoute GRT-0096 table."""
     if "\nKLT_VERIFIED_GCELL_DETOUR\n" in stdout:
@@ -305,16 +307,20 @@ def parse_placement_routability(stdout: str) -> dict[str, Any]:
     }
 
 
-def detailed_route_convergence(metrics: dict[str, Any]) -> dict[str, Any]:
+def detailed_route_convergence(
+    metrics: dict[str, Any], *, first_pass_ran: bool = True
+) -> dict[str, Any]:
     """Per-iteration violation series of the *first* ``detailed_route`` pass
     (the primary route, before any antenna-repair reroute) from the saved
     metrics. That pass is scoped ``route_pass:0__`` when antenna-repair passes
-    follow it (see :func:`detailed_route_lines`) and unqualified otherwise."""
-    prefix = "route_pass:0__"
-    series = _iteration_series(metrics, prefix)
-    if not series:
-        prefix = ""
-        series = _iteration_series(metrics, prefix)
+    follow it (see :func:`detailed_route_lines`) and unqualified otherwise.
+    ``first_pass_ran`` false (a route stage resumed from a pass-0 checkpoint,
+    issue #11979) drops the unqualified fallback: that series is the last
+    pass's own, not the first's, so the block reports the first pass as
+    unmeasured rather than mislabelling a later pass."""
+    series = _iteration_series(metrics, "route_pass:0__")
+    if not series and first_pass_ran:
+        series = _iteration_series(metrics, "")
     if not series:
         return {
             "first_iteration_drc_violation_count": None,

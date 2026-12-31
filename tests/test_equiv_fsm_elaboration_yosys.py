@@ -29,6 +29,12 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+def _assert_matches(check: dict) -> None:
+    # Only the failed entries: pytest truncates the whole list before them, and
+    # CI cannot be rerun to ask which it was (issues #11935, #12009).
+    assert check["status"] == "match", [c for c in check["checks"] if not c["match"]]
+
+
 @pytest.mark.parametrize(
     "original,relocated,expected,legacy",
     [
@@ -86,6 +92,39 @@ def test_gate_replaced_after_induction_keeps_the_original_start(tmp_path, monkey
         check_equiv_report(str(committed), str(tmp_path / "request.json"))["status"]
         == "drifted"
     )
+
+
+@pytest.mark.parametrize(
+    ("before", "seed", "diagnostic"),
+    [
+        ("equiv_make ", 2_130_706_427, "fsm_reset_mismatch"),
+        ("write_json ", 2_147_483_646, "fsm_reset_inconclusive"),
+    ],
+)
+def test_reset_proof_checks_the_producers_counter(
+    tmp_path, monkeypatch, before, seed, diagnostic
+):
+    analyze = equiv_fsm_reset._analysis_lines
+
+    def seeded(*args):
+        lines = analyze(*args)
+        # Cross the old cutoff during pairing. For the exhausted case only
+        # raise the counter immediately before export so the producer finishes.
+        position = next(i for i, line in enumerate(lines) if line.startswith(before))
+        lines[position:position] = ["read_rtlil <<EOT", f"autoidx {seed}", "EOT"]
+        return lines
+
+    monkeypatch.setattr(equiv_fsm_reset, "_analysis_lines", seeded)
+    report = _report(
+        tmp_path, _no_reset(_COUNTER_RTL, "2'b00"), _no_reset(_RING_RTL, "4'b1000")
+    )
+    _assert_refused(report, diagnostic)
+    if diagnostic == "fsm_reset_inconclusive":
+        assert (
+            "insufficient Yosys auto-name counter space"
+            in report["reset_check"]["reason"]
+        )
+        assert not list(tmp_path.rglob(equiv_fsm_reset.PROOF_SCRIPT))
 
 
 def test_changed_include_invalidates_induction_and_report(tmp_path):
@@ -151,6 +190,73 @@ def test_check_compares_the_flatten_separator_for_a_mapped_proof(tmp_path):
     }
 
 
+def test_check_elaborates_a_declaring_request_as_its_proof_did(tmp_path):
+    # With a declaration the proof reads the opaque-instance check's designs
+    # (issue #10887), so `--check` has to reach the same elaboration hash.
+    include = tmp_path / "impl.vh"
+    include.write_text(_RING_RTL, encoding="utf-8")
+    _report(tmp_path, _COUNTER_RTL, '`include "impl.vh"\n')
+    (tmp_path / "bb.v").write_text(
+        "(* blackbox *) module mac(input a); endmodule\n", encoding="utf-8"
+    )
+    request = tmp_path / "request.json"
+    doc = json.loads(request.read_text(encoding="utf-8"))
+    for side in ("gold", "gate"):
+        doc[side]["blackbox_verilog"] = ["bb.v"]
+    request.write_text(json.dumps(doc), encoding="utf-8")
+
+    report = run_equiv(str(request))
+
+    assert report["status"] == "equivalent"
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report), encoding="utf-8")
+    _assert_matches(check_equiv_report(str(committed), str(request)))
+    _replace_file(include, _ZERO_HOT_RING_RTL)
+    check = check_equiv_report(str(committed), str(request))
+    assert [entry["field"] for entry in check["checks"] if not entry["match"]] == [
+        "provenance.input.elaboration_hash"
+    ]
+
+
+@pytest.mark.parametrize("declaring", [("gold",), ("gold", "gate")], ids=len)
+def test_a_stopped_mapped_report_verifies_until_the_design_changes(tmp_path, declaring):
+    _report(tmp_path, _COUNTER_RTL, _RING_RTL)
+    (tmp_path / "bb.v").write_text(
+        "(* blackbox *) module mac(input a); endmodule\n", encoding="utf-8"
+    )
+    request = tmp_path / "request.json"
+    doc = json.loads(request.read_text(encoding="utf-8"))
+    for side in ("gold", "gate"):
+        doc[side]["blackbox_verilog"] = ["bb.v"]
+    request.write_text(json.dumps(doc), encoding="utf-8")
+    for side in declaring:
+        source = tmp_path / f"{side}.v"
+        _replace_file(
+            source,
+            source.read_text(encoding="utf-8").replace(
+                "endmodule", "  mac u(.a(clk));\nendmodule"
+            ),
+        )
+
+    # Read through an include, which only the elaboration hash covers.
+    include, gold = tmp_path / "impl.vh", tmp_path / "gold.v"
+    include.write_text(gold.read_text(encoding="utf-8"), encoding="utf-8")
+    _replace_file(gold, '`include "impl.vh"\n')
+
+    report = run_equiv(str(request))
+
+    assert report["status"] == "inconclusive"
+    assert set(_codes(report)) == {"opaque_cell_unprovable"}
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report), encoding="utf-8")
+    _assert_matches(check_equiv_report(str(committed), str(request)))
+    _replace_file(include, include.read_text(encoding="utf-8").replace("2'd3", "2'd2"))
+    check = check_equiv_report(str(committed), str(request))
+    assert [entry["field"] for entry in check["checks"] if not entry["match"]] == [
+        "provenance.input.elaboration_hash"
+    ]
+
+
 def test_fallback_cannot_prove_a_replacement_gate(tmp_path, monkeypatch):
     launch = equiv_sequential._run_yosys_subprocess
 
@@ -174,7 +280,7 @@ def test_fallback_cannot_prove_a_replacement_gate(tmp_path, monkeypatch):
 
 def test_reset_planning_spends_its_budget_before_sat(tmp_path, monkeypatch):
     now = 0.0
-    plan = equiv_fsm_reset.plan_proof
+    plan = equiv_fsm_reset.plan_from_analysis
     launch = equiv_sequential._run_yosys_subprocess
 
     def expensive_plan(*args):
@@ -187,7 +293,7 @@ def test_reset_planning_spends_its_budget_before_sat(tmp_path, monkeypatch):
         return launch(script, timeout, binary)
 
     monkeypatch.setattr(equiv_transition_budget, "_clock", lambda: now)
-    monkeypatch.setattr(equiv_fsm_reset, "plan_proof", expensive_plan)
+    monkeypatch.setattr(equiv_fsm_reset, "plan_from_analysis", expensive_plan)
     monkeypatch.setattr(equiv_sequential, "_run_yosys_subprocess", reject_reset_sat)
     report = _report(tmp_path, _COUNTER_RTL, _RING_RTL)
 

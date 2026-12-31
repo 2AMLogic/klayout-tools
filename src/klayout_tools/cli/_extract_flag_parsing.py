@@ -1,7 +1,8 @@
 """The ``klt extract`` argv-value parsers that turn a repeatable flag's
 string encoding into the ``run_extract`` parameter it names:
 ``--hierarchical-cells a,b``, ``--matched-group NAME=I1,I2`` and
-``--resistance-path NET_ID FROM TO``.
+``--resistance-path NET_ID FROM TO``. Also the usage rules for the flags
+that need ``--parasitics`` and for the required ``--deck``.
 
 Moved verbatim out of :mod:`klayout_tools.cli.extract_cmd` (file-size
 ratchet, issue #11236). The request-document form normalizes its structured
@@ -11,7 +12,22 @@ _extract_request`), so both forms run through these parsers unchanged.
 
 from __future__ import annotations
 
+import argparse
+from typing import Any
+
 from ..extract import ExtractError
+from ..extract_runset import RUNSET_ENGINE
+from ..parasitics_file import layer_source_file
+from ..parasitics_temperature import resistance_temperature_from_flags
+
+
+def _require_deck(args: argparse.Namespace) -> None:
+    """``--deck`` is required unless a module, a runset or a coefficient file
+    with layers can supply the deck."""
+    if args.engine != RUNSET_ENGINE and not any(
+        (args.deck, args.deck_file, args.parasitics_file)
+    ):
+        raise ExtractError("argument --deck is required")
 
 
 def _parse_hierarchical_cells(raw: str | None) -> tuple[str, ...]:
@@ -95,3 +111,43 @@ def _parse_resistance_paths(
             ) from None
         queries.append((net_id, source, target))
     return queries
+
+
+def _coefficient_args(args: argparse.Namespace) -> dict[str, Any]:
+    """``run_extract``'s coefficient inputs: ``--parasitics-file`` (issue
+    #11236) and the resistance-temperature pair (issue #12122)."""
+    return {
+        "parasitics_file": args.parasitics_file,
+        "resistance_temperature": resistance_temperature_from_flags(
+            args.resistance_temperature_c, args.resistance_tempco_file
+        ),
+    }
+
+
+def _parasitics_usage_error(args: argparse.Namespace) -> str | None:
+    """The requirement a parasitic-only flag breaks without ``--parasitics``
+    (``--parasitic-variant``, and ``--parasitics-file`` -- issue #11236), or
+    ``None``. The runset engine is left to refuse ``--parasitics-file`` by
+    name itself, whichever other flags are given. Beside ``--deck`` a file
+    declaring ``sub_metals`` changes connectivity, so it applies to a
+    parasitic-free run too (issue #11529)."""
+    if args.parasitics:
+        return None
+    if args.parasitic_variants:
+        return "--parasitic-variant requires --parasitics"
+    temperature = _coefficient_args(args)["resistance_temperature"]
+    if temperature is not None and args.engine != RUNSET_ENGINE:
+        return (
+            "--resistance-temperature-c and --resistance-tempco-file require "
+            "--parasitics"
+        )
+    if (
+        args.parasitics_file
+        and args.engine != RUNSET_ENGINE
+        and (
+            args.deck is None
+            or layer_source_file(args.deck, args.parasitics_file) is None
+        )
+    ):
+        return "--parasitics-file requires --parasitics"
+    return None

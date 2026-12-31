@@ -7,12 +7,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from . import sim_batch_launch_process as launch_process
 from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
 from .sim_batch_contract import (
     BATCH_TERMINAL_STATES,
     BATCH_WAITING_STATES,
+    CANCELLED_STATE,
     BatchError,
 )
+from .sim_batch_launch_seen import CancelledUnlaunched, observed_state
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
@@ -30,8 +33,14 @@ def _attached_job_started(
     *,
     confirm_queued: bool,
     sharded: bool,
+    on_entry: bool,
 ) -> bool | None:
-    """Return None if a retained deck job's allocation remains uncertain."""
+    """Return None if a retained deck job's allocation remains uncertain.
+
+    Raises :class:`CancelledUnlaunched` for a shard job found cancelled
+    ``on_entry``, before this client tried to launch it (#11999). One cancelled
+    later, during this run's own wait, is polled like any other and not
+    submitted again."""
     from . import sim_batch_cancel
     from .sim_batch import _read_status
 
@@ -49,7 +58,16 @@ def _attached_job_started(
             return True
         return None
     if sharded:  # the shard map records that no launch was attempted
-        return _read_status(config, job_id, run) is not None
+        status = _read_status(config, job_id, run)
+        if (
+            on_entry
+            and observed_state(status) == CANCELLED_STATE
+            and sim_batch_launch_record.instance_listed(config, job_id, run) is False
+        ):
+            if hook := sim_batch_observer.observed_state_hook(job_id):
+                hook(CANCELLED_STATE)  # no poll will: a batch set sees it ended
+            raise CancelledUnlaunched(job_id)
+        return status is not None
     return sim_batch_launch_record.status_published(config, job_id, run)
 
 
@@ -77,6 +95,7 @@ class UnlaunchedJob:
         self._notify = notify
         self._client_abort = client_abort
         self._waited = False
+        self._on_entry = True
 
     def _identified(self) -> bool:
         return sim_batch_receipt.attached_allocation_confirmed(
@@ -90,12 +109,14 @@ class UnlaunchedJob:
     def confirm_unstarted(self) -> None:
         """Return only if the fleet shows the job still needs its launch.
         An inconclusive read keeps the submission instead of paying twice."""
+        on_entry, self._on_entry = self._on_entry, False
         started = _attached_job_started(
             self._config,
             self._job_id,
             self._run,
             confirm_queued=self._confirm_queued,
             sharded=self._record[1] is not None,
+            on_entry=on_entry,
         )
         if started or self._identified():
             raise AllocationIdentified
@@ -117,8 +138,10 @@ class UnlaunchedJob:
             self._waited = True
         elif state == "launching":
             # Recheck before recording every launch phase, including after backoff.
-            self.check_allocation()
-            if self._waited:
-                self.confirm_unstarted()
-                self._waited = False
+            # Nothing is recorded yet, so an interrupt need not wait out the reads.
+            with launch_process.signals_held(False):
+                self.check_allocation()
+                if self._waited:
+                    self.confirm_unstarted()
+                    self._waited = False
         self._notify(state)

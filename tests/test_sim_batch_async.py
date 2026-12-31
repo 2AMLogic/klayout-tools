@@ -4,8 +4,9 @@ runner from `test_sim_batch.py`; nothing here reaches `aws` or S3."""
 
 from __future__ import annotations
 
+import contextlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -359,14 +360,14 @@ def test_wait_for_capacity_refused_on_a_non_batch_backend(tmp_path, monkeypatch)
     assert runner.calls == []
 
 
-def test_wait_for_capacity_refused_with_attach(tmp_path, monkeypatch):
+def test_a_bad_wait_for_capacity_is_refused_with_attach(tmp_path, monkeypatch):
     runner = _FakeRunner()
     path = _setup(tmp_path, monkeypatch, runner)
 
-    with pytest.raises(sim.SimError, match="--attach"):
-        sim.run_sim(str(path), attach_job_id="klt-sim-x", capacity_wait_s=10)
+    with pytest.raises(sim.SimError, match="capacity_wait_s"):  # a good one: #12097
+        sim.run_sim(str(path), attach_job_id="klt-sim-x", capacity_wait_s=-1)
 
-    assert runner.calls == []
+    assert not [c for c in runner.calls if "cp" in c or "launch" in c]
 
 
 def test_cli_wait_for_capacity_with_job_status_is_a_usage_error(
@@ -486,7 +487,7 @@ def test_attach_names_a_never_started_job_once_after_the_grace(tmp_path, capsys)
         tmp_path, capsys, unstarted_grace_s=30.0, timeout_s=200.0
     )
 
-    assert err.count("was never started") == 1
+    assert err.count("counts it as never started") == 1
     assert "klt-sim-deadbeef" in err
     assert "batch_concurrency_cap" in err
 
@@ -518,12 +519,12 @@ def test_attach_pending_job_emits_the_note_end_to_end(tmp_path, monkeypatch, cap
 
     sim.run_sim(str(path), attach_job_id=job_id)
 
-    assert "was never started" in capsys.readouterr().err
+    assert "counts it as never started" in capsys.readouterr().err
 
 
 # --- issue #4616: staleness verdict on a frozen non-terminal status ---
 
-_UPDATED_AT = datetime(2026, 9, 18, 0, 5, 0, tzinfo=timezone.utc)
+_UPDATED_AT = datetime(2026, 9, 18, 0, 5, 0, tzinfo=UTC)
 
 
 def _read_at(tmp_path, monkeypatch, status_text, age_s):
@@ -695,23 +696,22 @@ def test_sharded_resubmit_reuses_recorded_job_ids(tmp_path, monkeypatch, state):
         document = json.loads(path.read_text())
         document["shards"] = entries
         path.write_text(json.dumps(document))
-
     monkeypatch.undo()
     runner, _ = _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     monkeypatch.setattr(sb, "submit_job", _spy)
     # The pending shard was killed before its job.json upload.
     monkeypatch.setattr(sb, "job_exists", lambda *_a, **_k: False)
-    _, payload = _submit_shards(tmp_path)
-
-    assert [s["job_id"] for s in payload["shards"]] == first_ids
+    unconfirmed = pytest.raises(sim.SimError, match=f"{first_ids[1]} may still")
+    with unconfirmed if state == "launching" else contextlib.nullcontext():  # 12300
+        _, payload = _submit_shards(tmp_path)
+        assert [s["job_id"] for s in payload["shards"]] == first_ids
     assert sorted(submits) == sorted(set(submits))
     assert len(submits) == 3
     launches = len(runner.argvs_matching("launch", "--apply"))
     # shard 0 launched earlier; shard 1 launched here only if it never started.
     assert launches == (2 if state == "submitted" else 1)
-    document = json.loads(path.read_text())
-    assert [e["job_id"] for e in document["shards"]] == first_ids
+    assert [e["job_id"] for e in json.loads(path.read_text())["shards"]] == first_ids
 
 
 def test_unsharded_submit_only_payload_is_unchanged(tmp_path, monkeypatch):
@@ -730,18 +730,15 @@ def test_attach_shard_map_equals_the_synchronous_sharded_report(tmp_path, monkey
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     request, payload = _submit_shards(tmp_path)
     launches_before = len(runner.argvs_matching("launch"))
-
     corners, _, environment = _attach_shards(
         tmp_path, request, payload["manifest_path"]
     )
-
     assert [c["corner_id"] for c in corners] == [f"tt_1.800_{i}" for i in range(10)]
     assert [f["job_id"] for f in environment["fleet"]] == [
         s["job_id"] for s in payload["shards"]
     ]
     # Attach launches and uploads nothing new.
     assert len(runner.argvs_matching("launch")) == launches_before
-
     sync_corners, _, _ = sb._run_batch(
         corner_points=_corner_points(10),
         netlist_path=str(_write_body(tmp_path)),
@@ -750,7 +747,10 @@ def test_attach_shard_map_equals_the_synchronous_sharded_report(tmp_path, monkey
         request=request,
         **_SHARD_KW,
     )
-    assert corners == sync_corners
+    # Each corner names the job that ran it (#11576); the fresh run minted others.
+    assert [c | {"job_id": None} for c in corners] == [
+        c | {"job_id": None} for c in sync_corners
+    ]
 
 
 def test_attach_shard_map_with_a_different_request_is_refused(tmp_path, monkeypatch):

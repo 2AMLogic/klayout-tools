@@ -21,14 +21,12 @@ the helpers used exclusively by them (``_voltage_flavor_hints``, the
 ``_ring_ports`` lives next door in :mod:`klayout_tools.gen_ring_ports`,
 which also holds the strap-window spacing lookup it insets by and the
 optional guard ring's shared report, ``_optional_guard_ring_report``).
-``_well_island_layer_params`` comes along too: it is the one ``layer_params``
-resolver #1875 had to leave behind, because it calls
-:func:`_well_island_isolation` to reject an unsatisfiable isolation request
+``_well_island_layer_params`` is here too: #1875 had to leave it behind, since
+it calls :func:`_well_island_isolation` to reject an unsatisfiable request
 before any geometry exists.
 
-Shared constants, validation errors, layer parameters and grid helpers come
-from their defining modules. Functions that need the runner's device layout
-calculations import those helpers at call time.
+Shared constants, errors, layer parameters and grid helpers come from their
+defining modules; device layout helpers are imported at call time.
 """
 
 from __future__ import annotations
@@ -55,6 +53,7 @@ from .gen_cap_describe import (  # noqa: F401 -- re-exported
     _cap_array_describe,
     _cap_array_validate,
 )
+from .gen_device_implant import _sd_implant_hints
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_validate`/`_diff_pair_describe` moved to
     # `gen_diff_pair_describe.py` (file-size ratchet); re-exported here so
@@ -81,14 +80,11 @@ from .gen_layer_params import (
     UNIT_MIN_W_UM,
     _bjt_unit_implant_margin_um,
     _contact_gate_extra_offset_um,
-    _device_implant,
-    _device_well_enclosure_um,
     _gate_bottom_endcap_um,
-    _gate_pad_clearance_um,
     _gate_top_endcap_um,
     _metal_res_geometry_min_um,
     _metal_res_layers,
-    _mos_array_well_tap_role_layer,
+    _mos_array_layer_params,
     _reject_deferred_family,
     _res_flavor_min_width_um_floor,
     _res_sab_geometry_um,
@@ -98,6 +94,11 @@ from .gen_layer_params import (
     _tap_pads_wanted,
     mfg_grid_um,
     pdk_family,
+)
+from .gen_mos_array_dummy import (
+    _mos_array_port_cells,
+    _unmarked_dummy_note,
+    _validate_mos_array_dummies,
 )
 from .gen_mos_gate_contacts import gate_contacts_note, validate_gate_contacts
 from .gen_pitch import _pitch_hints_and_warnings
@@ -115,10 +116,15 @@ from .gen_res_serpentine import (
     _res_serpentine_validate,
 )
 from .gen_res_width import _res_narrow_width_warnings
-from .gen_ring_layout import standalone_ring_cut_params, standalone_ring_layout
+from .gen_ring_gap import _drop_covered_tap_port
+from .gen_ring_layout import (
+    _resolved_mos_array_layout,
+    standalone_ring_cut_params,
+    standalone_ring_layout,
+)
 from .gen_ring_ports import _optional_guard_ring_report, _ring_ports
 from .gen_snap import _GRID_DBU_UM, _grid_snapped, _mfg_grid_neighbours
-from .gen_tap_pads import _tap_pad_ports, _tap_pad_um
+from .gen_tap_pads import _esd_clearance_params, _tap_pad_ports
 from .gen_voltage_flavor import _voltage_flavor_hints
 
 
@@ -347,8 +353,7 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
         raise GenError("generator 'mos_array': params.rows must be >= 1")
     if params["cols"] < 1:
         raise GenError("generator 'mos_array': params.cols must be >= 1")
-    if params["dummy"] < 0:
-        raise GenError("generator 'mos_array': params.dummy must be >= 0")
+    _validate_mos_array_dummies(params)
     if params["topology"] not in ("array", "common_centroid"):
         raise GenError(
             "generator 'mos_array': params.topology must be 'array' or "
@@ -395,6 +400,7 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
             pitch_y_um=params["pitch_y_um"],
             share_sd=params["share_sd"],
             mirror=params["mirror"],
+            dummy_rows=params["dummy_rows"],
         )
     )
     _validate_ring_gap(
@@ -405,23 +411,6 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
         inner_w_um,
         inner_h_um,
     )
-
-
-def _sd_implant_hints(
-    family: str, params: dict[str, Any], notes: list[str]
-) -> dict[str, Any]:
-    """Report the same layer and active enclosure used by the drawing PCell."""
-    flavor = params.get("flavor", "nfet")
-    sd_implant_role = "nplus" if flavor == "nfet" else "pplus"
-    layer, margin, _ = _device_implant(family, flavor)
-    present = layer is not None and margin > 0
-    if not present:
-        notes.append(
-            f"family '{family}' declares no S/D implant role "
-            f"('{sd_implant_role}') for flavor '{flavor}' -- no implant "
-            "mask was drawn"
-        )
-    return {"sd_implant_present": present}
 
 
 def _fmt_um(value_um: float) -> str:
@@ -569,86 +558,27 @@ def _mos_series_ports(
     return ports
 
 
-def _mos_array_port_cells(info: dict, dummy_ports: bool) -> list[tuple[str, dict]]:
-    """``(port-name prefix, cell)`` pairs for a mos_array's reported units.
-
-    #2904: opt-in ``dummy_ports`` also reports the dummy units' S/D/G as
-    ``D<k>_*`` (k = row-major, left-to-right order), so ``gen-compose``
-    connectivity can tie them off. Off by default -- ``dummy`` defaults to 1,
-    so reporting them unconditionally would change every default array.
-    """
-    port_cells = [(f"U{c['idx']}", c) for c in info["cells"]]
-    if dummy_ports:
-        ordered = sorted(info["dummy_cells"], key=lambda c: (c["row"], c["col"]))
-        port_cells += [(f"D{k}", c) for k, c in enumerate(ordered)]
-    return port_cells
-
-
 def _mos_array_describe(
     params: dict[str, Any], dbu: float, pdk_info: dict[str, Any]
 ) -> dict[str, Any]:
-    from .gen import _mos_array_layout
-
     family = pdk_family(pdk_info["variant"])
-    # Must match the same gate `_MosArrayPCell.produce_impl` uses (issue
-    # #1473), so the reported `well_box_um`/well-tap port line up with the
-    # geometry actually drawn.
-    draw_well_tap = (
-        params["flavor"] == "pfet"
-        and _role_layer_info(family, "well") is not None
-        and _mos_array_well_tap_role_layer(family) is not None
-    )
-    info = _mos_array_layout(
-        params["w_um"],
-        params["l_um"],
-        params["fingers"],
-        params["rows"],
-        params["cols"],
-        params["dummy"],
-        params["topology"],
-        params["gate_contact"],
-        params["finger_topology"],
-        # Must match the values `_device_layer_params` threads to the PCell: the
-        # gate-pad clearance (issue #1450) moves the reported gate port, and the
-        # #1577 contact-gate offset below every seg/gate centre and the pitch.
-        _gate_pad_clearance_um(family),
-        draw_well_tap,
-        params["add_guard_ring"],
-        params["ring_gap_side"],
-        params["ring_gap_um"],
-        params["ring_gap_offset_um"],
-        params["ring_padding_um"],
-        _contact_gate_extra_offset_um(family),
-        _gate_bottom_endcap_um(family),
-        interior_channel_um=params["interior_channel_um"],
-        mos_cap=params["mos_cap"],
-        pitch_x_um=params["pitch_x_um"],
-        pitch_y_um=params["pitch_y_um"],
-        top_endcap_um=_gate_top_endcap_um(family),
-        well_enclosure_um=_device_well_enclosure_um(family, params),
-        tap_reach_um=_tap_reach_um(family),
-        tap_pad_um=_tap_pad_um(family),
-        share_sd=params["share_sd"],
-        mirror=params["mirror"],
-        dogbone_terminals=params["dogbone_terminals"],
-        gate_contacts=params["gate_contacts"],
-    )
+    layer = _mos_array_layer_params(pdk_info, params)
+    info = _resolved_mos_array_layout(params, layer, tap_reach_um=_tap_reach_um(family))
+    _drop_covered_tap_port(info, layer["mfg_grid_um"], dbu)
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
     poly_pair = PDK_ROLE_LAYERS[family]["poly"]
     metal_layer = {"layer": metal_pair[0], "datatype": metal_pair[1], "name": None}
     poly_layer = {"layer": poly_pair[0], "datatype": poly_pair[1], "name": None}
-    # #492: with `gate_contact` the gate terminal *is* a metal pad, so it is
-    # reported on the metal role exactly like S/D -- the whole point being
-    # that `klt gen-compose`'s router treats it identically. Without it the
-    # gate stays the bare-poly node #210 established.
+    # #492: with `gate_contact` the gate terminal *is* a metal pad, reported on
+    # the metal role so `klt gen-compose`'s router treats it like S/D. Without
+    # it the gate stays the bare-poly node #210 established.
     gate_layer = metal_layer if params["gate_contact"] else poly_layer
 
     # #781: with `finger_topology == "series"` and `fingers > 1` the unit is
     # genuinely `fingers` transistors, so every S/D segment and every gate
-    # finger is reported -- not just the two end segments and the first
-    # gate. `fingers == 1` has no interior segment either way, so it keeps
-    # reporting the plain `U<i>_S`/`U<i>_D`/`U<i>_G` triple, byte-for-byte
+    # finger is reported, not just the end segments and first gate. With
+    # `fingers == 1` it keeps reporting the plain `U<i>_S`/`_D`/`_G` triple,
     # unchanged under both topologies (#777/#780 pinned this).
     series_fingers = (
         params["finger_topology"] == "series"
@@ -799,11 +729,17 @@ def _mos_array_describe(
         for x0, y0, x1, y1 in info["navigable_regions_um"]
     ]
 
-    pitch_hints, pitch_warnings = _pitch_hints_and_warnings(params, info)
+    pitch_hints, warnings = _pitch_hints_and_warnings(params, info)
+    if family == "sg13g2" and params["flavor"] == "pfet":
+        warnings.append(
+            "LU.a requires every portion of P+ active in the NWell to be within "
+            "20 µm of a contacted nSD/NWell tie. Verify reach in the assembled layout."
+        )
 
     share_sd_hints = _share_sd_hints(params, info, notes)
     mirror_hints = _mirror_hints(params, info, notes)
     gate_contacts_note(params, notes)
+    _unmarked_dummy_note(params, info, notes)
 
     return {
         "device_count": device_count,
@@ -825,7 +761,7 @@ def _mos_array_describe(
             if snapped
             else []
         )
-        + pitch_warnings
+        + warnings
         + _mfg_grid_warnings(
             "mos_array",
             family,
@@ -2212,6 +2148,7 @@ def _esd_device_describe(
         _contact_gate_extra_offset_um(family),
         _gate_bottom_endcap_um(family),
         top_endcap_um=_gate_top_endcap_um(family),
+        **_esd_clearance_params(family),
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]

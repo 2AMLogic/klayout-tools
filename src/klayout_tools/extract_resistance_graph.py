@@ -67,7 +67,7 @@ from .extract_graph_mesh import (
     in_plane_resistances,
     net_meshes,
     polygon_sort_key,
-    port_mesh_lines,
+    role_meshes,
     validate_inputs,
 )
 from .extract_resistance_split import (
@@ -248,8 +248,7 @@ def _patch_key(role_name: str, box: kdb.Box) -> tuple[str, int, int, int, int]:
 
 
 class _GraphBuilder:
-    """One construction run; the methods are the numbered steps of the module
-    docstring, kept small so each stays reviewable."""
+    """One construction run; the methods are the module docstring's steps."""
 
     def __init__(
         self,
@@ -342,10 +341,9 @@ class _GraphBuilder:
         """The meshes of every polygon, in :meth:`build_pieces` order."""
         out = []
         for role in self.roles:
-            patches = self._patches(role.name)
             cuts = (role.extra_cut_x, role.extra_cut_y)
-            for polygon in checked(self.polygons[role.name]):
-                out.append(port_mesh_lines(polygon, patches, cuts, self.max_cells))
+            polygons, patches = self.polygons[role.name], self._patches(role.name)
+            out += role_meshes(polygons, patches, cuts, self.max_cells)
         return out
 
     def _decompose(
@@ -594,8 +592,9 @@ def build_resistance_graph(
     max_nodes: int = MAX_GRAPH_NODES,
     max_edges: int = MAX_GRAPH_EDGES,
     max_terminals: int = MAX_GRAPH_TERMINALS,
+    mesh_terminals: int | None = None,
 ) -> ResistanceGraph:
-    """Build the resistor graph for one net. See the module docstring."""
+    """Build one net's resistor graph, graded as for ``mesh_terminals`` if given."""
     terminal_count = sum(1 for port in ports if port.terminal)
     builder = _GraphBuilder(roles, ports, landings, dbu, max_cells)
     if terminal_count > max_terminals:
@@ -609,7 +608,7 @@ def build_resistance_graph(
     if builder.diagnostics:
         return _unsupported(builder.diagnostics)
     over: set[str] = set()
-    for mesh in net_meshes(builder.polygon_meshes(), terminal_count):
+    for mesh in net_meshes(builder.polygon_meshes(), mesh_terminals or terminal_count):
         builder.reset()
         builder.diagnostics += [GraphDiagnostic(*n) for n in mesh.notes(over)]
         graph = _build(builder, mesh.lines, max_nodes, max_edges)
@@ -735,7 +734,8 @@ def terminal_resistance_matrix(
     one ``terminals_disconnected`` diagnostic.
     ``ties`` are ``(terminal, terminal)`` pairs held at one potential;
     unknown names raise :class:`ValueError`. ``dbu`` only adds an
-    ``area_um2`` to the ``floating_component`` detail."""
+    ``area_um2`` to the ``floating_component`` detail. The sheet/cut split's
+    cut ends are ``read``, not kept: kept ends fill in (issue #11173)."""
     names = tuple(name for name, _ in graph.terminals)
     if graph.status != "ok":
         return _no_result("unsupported", (), graph.diagnostics)
@@ -758,13 +758,12 @@ def terminal_resistance_matrix(
     for name in names:
         members.setdefault(grouping["node_component"][node[name]], []).append(name)
     cuts = component_cuts(graph, grouping["node_component"], members)
-    kept = set(node.values())
-    kept.update(n for c in cuts.values() for e in c.edges for n in (e.a, e.b))
     factored = FactoredNetwork(
         node_ids,
         edges,
         grounded=[node[group[0]] for group in members.values()],
-        keep=kept,
+        keep=node.values(),
+        read=[n for c in cuts.values() for e in c.edges for n in (e.a, e.b)],
     )
 
     position = {name: i for i, name in enumerate(names)}

@@ -100,21 +100,15 @@ implemented deliberately rather than rediscovered:
    coverage) is unaffected: the wrapper is only generated when
    ``request.options.sdf`` is present.
 
-8. **The transcript the SDF gate reads can itself be corrupted** (issue
-   #1136). Icarus's C-level diagnostic ``printf``s and cocotb's Python
-   logging share one stdout file descriptor; under a non-tty capture both
-   are commonly fully- rather than line-buffered, so a flush from one lands
-   *mid-line* inside a not-yet-flushed line from the other. The observed
-   splice ate the tail of a benign ``TIMINGCHECK`` warning -- including the
-   substring finding 6's exemption keys on -- and a fully-applied
-   annotation was reported as failed. :func:`_scan_sdf_diagnostics`
-   therefore classifies a line only once it matches
-   :data:`SDF_DIAGNOSTIC_LINE_RE` (the marker *plus* Icarus's own
-   ``<file>:<line>:`` locator); a marker-bearing line without that shape is
-   a splice, not evidence, and counts as neither actionable nor benign. A
-   line that has the shape but embeds a cocotb log header
-   (:data:`SDF_SPLICED_LOG_HEADER_RE`, issue #2996) is the same splice
-   landing after the locator and is dropped likewise.
+8. **An Icarus run's transcript is written unbuffered** (issues #1136,
+   #11810; :func:`_unbuffered_test_kwargs`). ``vvp``'s stdout, its stderr and
+   cocotb's Python share that file. A buffered writer was flushed mid-line
+   and another landed inside the line: a benign ``TIMINGCHECK`` warning read
+   as a failure, or a ``VPI error:`` record went unread.
+   :func:`_scan_sdf_diagnostics` still drops a marker-bearing line without
+   Icarus's ``<file>:<line>:`` shape, or with a cocotb log header inside it
+   (:data:`SDF_SPLICED_LOG_HEADER_RE`, issue #2996) -- a corrupted line is
+   evidence of nothing.
 
 9. **A bit-selected top-level-port ``INTERCONNECT`` entry can poison a
    sibling entry on the same net** (issue #1619, live on Icarus 13.0) --
@@ -191,7 +185,7 @@ time and a missing install is a clear, actionable error -- exactly the
 posture ``klt synthesize`` takes toward a missing ``yosys`` binary. (Until
 issue #2593 the extra also carried a ``python_version < "3.14"`` marker,
 because cocotb 2.0.1 refused to run on 3.14+; cocotb 2.1.0 added 3.14
-support, the marker is gone, and CI now covers 3.10 through 3.14.)
+support, the marker is gone, and CI now covers 3.11 through 3.14.)
 """
 
 from __future__ import annotations
@@ -204,6 +198,7 @@ import subprocess
 import sys
 from typing import Any
 
+from . import _verilog_top
 from ._artifact_envelope import ANCHOR_CWD as ANCHOR_CWD
 from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
@@ -240,6 +235,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     FunctionalVerificationError,
     _CarriedMessageError,
     _InitialStateError,
+    _unbuffered_test_kwargs,
     model_path_delays_in_force,
 )
 from .functional_verification_command import resolve_command, run_command
@@ -283,6 +279,10 @@ from .functional_verification_sdf import (
     _write_sdf_dut_wrapper,  # noqa: F401
 )
 from .functional_verification_sdf_diagnostics import _scan_sdf_diagnostics  # noqa: F401 -- tests reach it as fv._scan_sdf_diagnostics
+from .functional_verification_sdf_input_race import (
+    prepare_sdf_monitors,
+    sdf_monitor_verdicts,
+)
 from .functional_verification_sdf_pipeline import (
     SDF_BENIGN_DIAGNOSTIC_REASONS,  # noqa: F401 -- tests reach it as fv.SDF_BENIGN_DIAGNOSTIC_REASONS
     _sdf_annotate_scope,  # noqa: F401 -- tests reach it as fv._sdf_annotate_scope
@@ -295,11 +295,7 @@ from .functional_verification_sdf_steps import (
     SDF_BUS_PORT_SOURCE_DROPPED_CLASS,  # noqa: F401 -- tests reach it as fv.SDF_BUS_PORT_SOURCE_DROPPED_CLASS
     _sdf_refusal_error,  # noqa: F401 -- tests reach it as fv._sdf_refusal_error
 )
-from .functional_verification_sdf_timing_monitors import prepare_timing_checks
-from .functional_verification_sdf_timing_report import (
-    sdf_timing_checks_verdict,
-    timing_check_runs,
-)
+from .functional_verification_sdf_timing_report import timing_check_runs
 from .functional_verification_sdf_units import (
     _check_sdf_time_units,
     _reject_sdf_option_conflicts,
@@ -310,6 +306,7 @@ from .functional_verification_tools import (
     _check_required_tool,
 )
 from .functional_verification_verilator_python import verilator_build_python
+from .functional_verification_visibility import public_in_effect, resolve_build_args
 from .request_paths import RequestPaths, resolve_request_path
 from .verilog_cell_models import sequential_elements
 
@@ -470,26 +467,11 @@ def _resolve_testbench(
         testbench.get("search_path"), request_dir, module, require_module=require_module
     )
 
-    testcase = testbench.get("testcase")
-    if testcase is not None:
-        if isinstance(testcase, str):
-            if not testcase:
-                raise FunctionalVerificationError(
-                    "request.testbench.testcase must be a non-empty string when given"
-                )
-        elif isinstance(testcase, list):
-            if not testcase or not all(
-                isinstance(entry, str) and entry for entry in testcase
-            ):
-                raise FunctionalVerificationError(
-                    "request.testbench.testcase array entries must be non-empty strings"
-                )
-        else:
-            raise FunctionalVerificationError(
-                "request.testbench.testcase must be a string, an array of "
-                "strings, or null"
-            )
-
+    testcase = _verilog_top.testcase(
+        testbench.get("testcase"),
+        "request.testbench.testcase",
+        FunctionalVerificationError,
+    )
     return module, module_dirs, testcase
 
 
@@ -572,7 +554,7 @@ def _resolve_options(
         )
 
     defines = _resolve_defines(options.get("defines"))
-    build_args = _resolve_build_args(options.get("build_args"))
+    build_args = resolve_build_args(options, engine)
     includes = _resolve_includes(
         options.get("includes"), request_dir, require_dirs=require_include_dirs
     )
@@ -868,19 +850,17 @@ def _write_initial_state_shim(
 
 
 def _resolve_source_defines(
-    options: Any, sources: list[str], request_dir: str
+    options: Any, sources: list[str], request_dir: str, moved: dict | None = None
 ) -> dict[str, dict[str, str | None]]:
     """Validate ``request.options.source_defines`` (issue #3290) and return it
-    keyed by the **resolved absolute path** of the ``request.sources`` entry
-    it names (``{}`` when omitted).
-
-    Each key must name an entry of ``request.sources`` (matched after the same
-    path resolution :func:`_resolve_sources` applies); each value is validated
-    like ``options.defines``. The defines apply to that one source only, via a
-    generated wrapper (:func:`_write_scoped_define_wrappers`), so a vendor
-    hard-macro model can take ``FUNCTIONAL`` while the PDK std-cell sources --
-    and the ``options.sdf`` + global ``FUNCTIONAL`` rejection that protects
-    them -- are untouched.
+    keyed by the **resolved absolute path** of the compiled source it names
+    (``{}`` when omitted). Each key must name a ``request.sources`` entry
+    (resolved as :func:`_resolve_sources` does); ``moved`` carries an entry that
+    ``request.pdk`` folded into a cell model onto that model (#11760). Values
+    are validated like ``options.defines`` and apply to that one source, via a
+    wrapper (:func:`_write_scoped_define_wrappers`), so a hard-macro model can
+    take ``FUNCTIONAL`` while the PDK std-cell sources -- and the
+    ``options.sdf`` + global ``FUNCTIONAL`` rejection -- are untouched.
     """
     raw = (options or {}).get("source_defines") if isinstance(options, dict) else None
     if raw is None:
@@ -899,7 +879,7 @@ def _resolve_source_defines(
         path = os.path.abspath(
             _rpath(key, request_dir, "request.options.source_defines key")
         )
-        if path not in sources:
+        if (path := (moved or {}).get(path, path)) not in sources:
             raise FunctionalVerificationError(
                 f"request.options.source_defines names '{key}', which is not "
                 f"an entry of request.sources"
@@ -920,7 +900,7 @@ def _resolve_source_defines(
                     f"request.options.source_defines[{key!r}][{name!r}] must "
                     f"be a string or null -- got a {type(define_value).__name__}"
                 )
-        resolved[path] = value
+        resolved[path] = {**resolved.get(path, {}), **value}
     return resolved
 
 
@@ -976,26 +956,6 @@ def _write_scoped_define_wrappers(
         if source_dir not in include_dirs:
             include_dirs.append(source_dir)
     return build_sources, include_dirs
-
-
-def _resolve_build_args(build_args: Any) -> list[str]:
-    """Validate the optional ``request.options.build_args`` array and return
-    it unchanged (or ``[]`` when omitted).
-
-    Composed with -- never replacing -- the fixed :data:`COVERAGE_BUILD_ARGS`
-    list when ``options.coverage: true``: the caller appends these *after*
-    the coverage args, so a user-supplied flag can still override a coverage
-    default if the two conflict (see :func:`run_functional_verification`).
-    """
-    if build_args is None:
-        return []
-    if not isinstance(build_args, list) or not all(
-        isinstance(entry, str) and entry for entry in build_args
-    ):
-        raise FunctionalVerificationError(
-            "request.options.build_args must be an array of non-empty strings"
-        )
-    return list(build_args)
 
 
 def _resolve_includes(
@@ -1082,10 +1042,13 @@ def _resolve_parameters(parameters: Any) -> dict[str, Any]:
     return parameters
 
 
-def _resolve_env(env: Any, *, verilog_top: bool = False) -> dict[str, str]:
+def _resolve_env(
+    env: Any, *, verilog_top: bool = False, where: str = "request.env"
+) -> dict[str, str]:
     """Validate the optional ``request.env`` object and return it unchanged
     (or ``{}`` when omitted). ``verilog_top`` rejects a non-empty env: the
-    Verilog-bench path has no cocotb test process to apply it to.
+    Verilog-bench path has no cocotb test process to apply it to. ``where``
+    names the field in errors (a ``testbench.runs[i].env``, issue #11696).
 
     Forwarded to ``Runner.test(extra_env=...)`` so the cocotb test process
     sees each entry in ``os.environ`` (issue #4338). Echoed verbatim as
@@ -1095,20 +1058,20 @@ def _resolve_env(env: Any, *, verilog_top: bool = False) -> dict[str, str]:
         return {}
     if not isinstance(env, dict):
         raise FunctionalVerificationError(
-            "request.env must be a JSON object (string key -> string value)"
+            f"{where} must be a JSON object (string key -> string value)"
         )
 
     for key, value in env.items():
         if not isinstance(key, str) or not key or "=" in key:
             raise FunctionalVerificationError(
-                "request.env keys must be non-empty strings without '='"
+                f"{where} keys must be non-empty strings without '='"
             )
         if not isinstance(value, str):
             raise FunctionalVerificationError(
-                f"request.env[{key!r}] must be a string -- got a {type(value).__name__}"
+                f"{where}[{key!r}] must be a string -- got a {type(value).__name__}"
             )
 
-    _reject_env_pythonpath(env)
+    _reject_env_pythonpath(env, where)
 
     if verilog_top and env:
         raise FunctionalVerificationError(
@@ -1465,7 +1428,7 @@ def _run_test(
             log_file=log_path,
             waves=waves,
             plusargs=plusargs or [],
-            extra_env=extra_env or {},
+            **_unbuffered_test_kwargs(engine, extra_env),
         )
     except (SystemExit, subprocess.CalledProcessError):
         # Expected on a failing regression -- the results file is the truth.
@@ -1697,10 +1660,13 @@ def run_functional_verification(
     defines = {**run_inputs.pdk_defines, **defines}
     _check_verilog_top_sdf(verilog_tb, sdf, request_doc.get("parameters"))
     initial_state = _resolve_initial_state(options, engine, request_dir)
+    runs = resolve_runs(request_doc["testbench"], options)
     parameters = _resolve_parameters(request_doc.get("parameters"))
     env = _resolve_env(request_doc.get("env"), verilog_top=verilog_tb is not None)
     tools = _resolve_requires_tools(request_doc.get("requires_tools"), env)
-    source_defines = _resolve_source_defines(options, sources, request_dir)
+    source_defines = _resolve_source_defines(
+        options, sources, request_dir, run_inputs.moved_sources
+    )
 
     build_dir = os.path.join(output_dir, f"sim_build_{engine}")
     results_xml = os.path.join(output_dir, f"results_{engine}.xml")
@@ -1720,7 +1686,6 @@ def run_functional_verification(
     # Renames (#2897), output concats (#7534), annotated copies (#5769).
     sdf_renamed: list[dict[str, str]] = []
     sdf_output_concat: list[dict[str, Any]] = []
-    sdf_paths: list[str] = []
     sdf_vvp_args: list[str] = []  # after the design: #9917's -sdf-warn
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
@@ -1731,6 +1696,7 @@ def run_functional_verification(
             sources=sources,
             hdl_toplevel=hdl_toplevel,
             verilog_tb=verilog_tb,
+            timescale=timescale if (options or {}).get("timescale") else None,
             parameters=parameters,
             user_build_args=user_build_args,
             output_dir=output_dir,
@@ -1741,11 +1707,10 @@ def run_functional_verification(
         build_hdl_toplevel = prepared.build_hdl_toplevel
         run_inputs.pin_sdf(sdf)
         build_args += prepared.build_args
-        sdf_paths = prepared.sdf_paths
         sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
-        sources, build_args = prepare_timing_checks(
+        sources, build_args = prepare_sdf_monitors(
             sdf, sources, build_args, hdl_toplevel, verilog_tb, output_dir
         )
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
@@ -1773,10 +1738,10 @@ def run_functional_verification(
         sdf["model_path_delays_in_force"] = model_path_delays_in_force(sdf, build_args)
         _check_sdf_time_units(
             sdf,
-            sdf_paths,
+            prepared.sdf_paths,
             sources,
             verilog_tb["dut_instance"] if verilog_tb else hdl_toplevel,
-            timescale[0] if verilog_tb is None else None,
+            timescale if verilog_tb is None else None,
             includes,
             defines,
             user_build_args,
@@ -1829,13 +1794,17 @@ def run_functional_verification(
         log_path=build_log,
         waves=trace_requested,
     )
-    run_specs = _initial_state_run_specs(
+    run_specs = resolve_run_specs(
+        runs,
         initial_state,
-        [*sdf_vvp_args, *plusargs],
+        testcase=testcase,
+        plusargs=plusargs,
+        env=env,
         engine=engine,
         output_dir=output_dir,
         results_xml=results_xml,
         test_log=test_log,
+        vvp_args=sdf_vvp_args,
     )
     for spec in timing_check_runs(sdf, build_dir, run_specs):
         _run_spec_test(
@@ -1845,13 +1814,13 @@ def run_functional_verification(
             module=module,
             module_dirs=module_dirs,
             hdl_toplevel=build_hdl_toplevel,
-            testcase=testcase,
+            testcase=spec.get("testcase", testcase),
             random_seed=random_seed,
             build_dir=build_dir,
             test_dir=output_dir,
             timescale=timescale,
             parameters=parameters,
-            extra_env=env,
+            extra_env=spec.get("env", env),
             waves=trace_requested,
         )
     results_xml = run_specs[0]["results_xml"]
@@ -1868,7 +1837,7 @@ def run_functional_verification(
         sdf_pre_dropped_arcs,
     )
 
-    tests, (passed_count, failed_count, skipped_count), run_reports = (
+    tests, (passed_count, failed_count, skipped_count), run_reports, runs_reports = (
         _collect_run_results(
             run_specs,
             engine=engine,
@@ -1929,11 +1898,13 @@ def run_functional_verification(
                 # Additive (issue #5697): `request.parameters` echo; `{}` when absent.
                 "parameters": parameters,
                 "plusargs": plusargs,  # additive, issue #6906; `[]` when absent
+                "public": public_in_effect(options, user_build_args),  # #11911
                 # Additive (#2998): `null` unless `options.initial_state` was set;
                 # `seeds` the effective seeds (empty for mode "x"), `runs` one per seed.
                 "initial_state": _initial_state_echo(
                     initial_state, initial_state_info, run_reports, repo_root
                 ),
+                "runs": None if runs is None else runs_reports,
                 # `null` identifies an unannotated run (issue #1002).
                 # `annotated: true` means there were no actionable diagnostics.
                 # `partial` flags benign exclusions such as Icarus dropping
@@ -1955,7 +1926,7 @@ def run_functional_verification(
             },
         }
     )
-    sdf_timing_checks_verdict(sdf, report, run_specs, bench=module, repo_root=repo_root)
+    sdf_monitor_verdicts(sdf, report, run_specs, bench=module, repo_root=repo_root)
     with_run_inputs(report, run_inputs)
     report.local_paths = {
         "coverage_info_path": coverage_info_path,
@@ -1992,6 +1963,11 @@ from .functional_verification_mutation_variant import (  # noqa: E402, F401
 )
 from .functional_verification_run_results import (  # noqa: E402
     _collect_run_results,
+)
+from .functional_verification_runs import (  # noqa: E402, F401
+    reject_runs_with_mutations,
+    resolve_run_specs,
+    resolve_runs,
 )
 from .functional_verification_search_path import (  # noqa: E402
     _reject_env_pythonpath,

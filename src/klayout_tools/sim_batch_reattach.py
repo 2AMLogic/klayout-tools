@@ -13,7 +13,10 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import (
+    sim_batch_launch_receipt,
     sim_batch_launch_record,
+    sim_batch_launch_seen,
+    sim_batch_never_launched,
     sim_batch_observer,
     sim_batch_receipt,
 )
@@ -26,10 +29,9 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
-from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
-from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
+from .sim_batch_corner_jobs import AttachEvidence
+from .sim_batch_failure import UNUSABLE_OUTPUT_CODES
 from .sim_batch_runner_version import newly_launched_version_refusal
-from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE
 from .sim_errors import SimError
 from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
@@ -196,7 +198,7 @@ def _interrupted_state_hook(
 
     def _on_state(state: str) -> None:
         if state:  # a status.json with no state says nothing about the job
-            record_observed_launch(manifest, index, job_id, state)
+            sim_batch_launch_seen.record_observed_launch(manifest, index, job_id, state)
         if state == "interrupted":
             manifest.mark_interrupted(index)
 
@@ -214,11 +216,15 @@ def _launch_attached_if_unlaunched(
     admit_dispatch: Callable[..., None] | None = None,
     confirm_queued: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
+    launch_receipt: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
     #3896). A harness status or positive evidence of an allocation already
     identifies a launched job. Returns the launch timestamp and capacity wait
-    (issue #9729), or ``(None, None)`` when no launch was needed."""
+    (issue #9729), or ``(None, None)`` when no launch was needed.
+
+    ``launch_receipt`` (issue #11678) is this job's receipt, which a launch that
+    starts it completes in place and writes (``record_launch``)."""
     from .sim_batch import _run_subprocess, launch_single_job
 
     kwargs = dict(launch_kwargs or {})
@@ -248,6 +254,7 @@ def _launch_attached_if_unlaunched(
         notify("launched")  # keep polling the original job; never launch it again
         return None, None
     launched_at = now()
+    sim_batch_launch_receipt.record_launch(record, launch_receipt, observed)
     notify("launched")
     print_diagnostic(
         f"klt sim: batch job {job_id} had been submitted but never "
@@ -257,19 +264,17 @@ def _launch_attached_if_unlaunched(
 
 
 def _try_reattach_job(
-    attach: Callable[
-        [], tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-    ],
+    attach: Callable[[], _JobResult],
     *,
     job_id: str,
     resubmit_what: str = "the request",
     admit_replacement: Callable[[bool], None] | None = None,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None:
+) -> _JobResult | None:
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
-    be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts, a lookup that does not say what became
-    of the job (:mod:`~.sim_batch_job_lookup`), an unknown launch outcome
+    be collected, it failed, it was cancelled before launch, or it stayed
+    ``interrupted`` past its grace. Client interrupts, an inconclusive lookup
+    (:mod:`~.sim_batch_job_lookup`), an unknown launch outcome
     (``batch_launch_unknown``, issue #10665) and an unconfirmed launch
     reservation propagate, so the caller keeps the recorded job ID, as does a
     failure beside a job last seen at work (issue #10670).
@@ -288,10 +293,10 @@ def _try_reattach_job(
     try:
         result = attach()
     except BatchError as exc:
-        if isinstance(exc, JobStillAtWork) or exc.code not in (
-            BATCH_UNKNOWN_JOB_CODE,
-            BATCH_OUTPUTS_MISSING_CODE,
-            BATCH_REPORT_INVALID_CODE,
+        replaceable = (BATCH_UNKNOWN_JOB_CODE, *UNUSABLE_OUTPUT_CODES)
+        if not isinstance(exc, sim_batch_launch_seen.CancelledUnlaunched) and (
+            isinstance(exc, sim_batch_launch_seen.JobStillAtWork)
+            or exc.code not in replaceable
         ):
             raise
         message = f"cannot re-attach batch job {job_id} ({exc.detail})"
@@ -416,7 +421,7 @@ def _resume_one_job(
             **job_kwargs,
         )
 
-    if sim_batch_launch_record.never_launched(config, resume_job):
+    if sim_batch_never_launched.never_launched(config, resume_job):
         result = sim_batch_launch_record.relaunch(
             os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
             resume_job,
@@ -436,6 +441,7 @@ def attach_recorded_job(
     *,
     config: _ConfigT,
     job_id: str,
+    attach_evidence: AttachEvidence,
     corner_points: list[Any],
     netlist_path: str,
     batch_netlist: BatchNetlist,
@@ -447,7 +453,7 @@ def attach_recorded_job(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """``--attach <job_id>`` on an unsharded request (issue #2978): verify the
+    """``--attach <job_id>`` on a job or shard (issue #2978): verify the
     request against the local submit receipt -- its request digest, top-deck
     digest and, since issue #8400, include-closure key, each before any poll,
     collection or launch -- then collect the job without submitting it.
@@ -480,6 +486,7 @@ def attach_recorded_job(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
             attach=True,
+            attach_evidence=attach_evidence,
             batch_netlist=batch_netlist,
             recorded_submission=mapped_submission(artifacts_dir, job_id),
         )

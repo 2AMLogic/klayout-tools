@@ -25,7 +25,7 @@ from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path
 from .env_provenance_repo import find_checkout_root
 from .env_provenance_walk import common_repo_root
-from .lvs_batch_echo import echo_problems
+from .lvs_batch_echo import echo_problems, net_correspondence_rows
 from .lvs_batch_job import _NO_FALLBACK, LvsBatchError
 from .lvs_composite_report import (
     bind_composite_to_caller,
@@ -150,6 +150,28 @@ def _include_problems(
         if member not in recorded
     )
     return problems
+
+
+def _closure_problems(
+    report: dict[str, Any], pinned: dict[str, Any], staged: dict[str, str]
+) -> list[str]:
+    """A SPICE reference's recorded include closure, against the netlist
+    alone: submission refuses a netlist that reads another file. Required of
+    every SPICE reference; a Verilog one records none."""
+    closure = get_path(report, ("environment", "reference_netlist_closure"))
+    if closure is None and not pinned["spice_reference"]:
+        return []
+    if (
+        isinstance(closure, list)
+        and len(closure) == 1
+        and isinstance(closure[0], dict)
+        and closure[0].get("sha256") == staged[pinned["reference"]]
+    ):
+        return []
+    return [
+        "environment.reference_netlist_closure is not the staged "
+        f"{pinned['reference']} alone"
+    ]
 
 
 def _input_problems(
@@ -289,6 +311,31 @@ def _pin_order_problems(
     return problems
 
 
+def upgrade_legacy_report(
+    report: dict[str, Any], pinned: dict[str, Any]
+) -> dict[str, Any]:
+    """``report`` with the response fields of issue #11147 filled in when the
+    runner predates them. The fleet admits any build of the client's
+    major/minor, and such a runner writes the full list with neither field,
+    which answers a staged request that did not ask for compaction.
+
+    Returned unchanged, so :func:`verify_staged_inputs` refuses it, when
+    compaction was staged, when the report carries either field, or when
+    ``net_correspondence`` is not a list of rows."""
+    if pinned["request_echo"]["fields"]["net_correspondence_omitted"]:
+        return report
+    if report.keys() & {"net_correspondence_omitted", "net_correspondence_count"}:
+        return report
+    rows = net_correspondence_rows(report)
+    if rows is None:
+        return report
+    return {
+        **report,
+        "net_correspondence_omitted": False,
+        "net_correspondence_count": len(rows),
+    }
+
+
 def verify_staged_inputs(
     report: dict[str, Any],
     pinned: dict[str, Any],
@@ -321,6 +368,7 @@ def verify_staged_inputs(
     staged. Each needs a recorded path and digest for ``--check``."""
     problems = [
         *_input_problems(report, pinned, staged),
+        *_closure_problems(report, pinned, staged),
         *_deck_problems(report, pinned),
         *staged_composite_problems(report, pinned, staged),
         *_request_problems(report, pinned, root),
@@ -361,6 +409,23 @@ def _restore_layout_paths(
     return restored
 
 
+def _bind_closure_to_caller(
+    bound: dict[str, Any], reference: str, repo_root: str | None
+) -> None:
+    """Name the caller's netlist in the one-entry include closure
+    (:func:`_closure_problems`) of a SPICE reference."""
+    environment = bound.get("environment")
+    if not isinstance(environment, dict):
+        return
+    closure = environment.get("reference_netlist_closure")
+    if closure:
+        entry = env_provenance.repo_relative_path(reference, repo_root=repo_root)
+        bound["environment"] = {
+            **environment,
+            "reference_netlist_closure": [{**closure[0], **entry}],
+        }
+
+
 def bind_to_caller(
     report: dict[str, Any],
     *,
@@ -396,7 +461,8 @@ def bind_to_caller(
                 conversion["pin_order_files"], None, repo_root
             ),
         }
-    bind_composite_to_caller(bound, reference, repo_root)
+    _bind_closure_to_caller(bound, reference, repo_root)
+    bind_composite_to_caller(bound, repo_root)
     provenance = report.get("provenance")
     if isinstance(provenance, dict) and isinstance(
         provenance.get("pin_order_sources"), list
@@ -415,5 +481,6 @@ __all__ = [
     "bind_to_caller",
     "pinned_members",
     "staged_digests",
+    "upgrade_legacy_report",
     "verify_staged_inputs",
 ]

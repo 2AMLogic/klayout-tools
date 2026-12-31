@@ -229,6 +229,27 @@ def add_lvs_parser(
         ),
     )
     lvs_parser.add_argument(
+        "--omit-net-correspondence",
+        action="store_true",
+        help=(
+            "blank the response's net_correspondence[] array so a matching "
+            "compare's report stays small enough to commit verbatim (issue "
+            "#11147): net_correspondence is [] (the key stays present) "
+            "beside net_correspondence_omitted: true and "
+            "net_correspondence_count, the number of rows dropped, while "
+            "status, counts and power_connectivity keep their full-run "
+            "values -- the compare still runs in full, only the per-row "
+            "echo is dropped. klt extract --net-names-from-lvs refuses "
+            "such a report, and klt signoff's T1 item 11 (analog branch) "
+            "renders lvs_net_correspondence_omitted instead of reading the "
+            "supplies as never paired. The request-document equivalent is "
+            "omit_net_correspondence: true (the flag wins when both are "
+            "given). klt lvs --check verifies such a report as-is, and "
+            "--check --rerun replays the omission from the report's own "
+            "echo"
+        ),
+    )
+    lvs_parser.add_argument(
         "--markers",
         default=None,
         metavar="PATH",
@@ -251,9 +272,14 @@ def add_lvs_parser(
             "where the compare runs: 'local' (this host) or 'batch' (the "
             "batch runner, through the same S3 job contract as `klt extract "
             "--backend batch`). Default: $KLT_LVS_BACKEND, else 'local'. "
-            "Carries the layout.file shape with a gate-level-verilog "
-            "reference on engine 'klayout'; a batch failure is an error (exit "
-            "1), never a fallback to a local run. Not with --check/--rerun. "
+            "Carries the layout.file shape on engine 'klayout' against a "
+            "standalone SPICE reference (reference.form 'plain-element', the "
+            "default, or 'subckt-call'), a gate-level-verilog one, or a "
+            "composite of both. layout.top and reference.top are required; "
+            "reference.library or reference.pin_order_files only when Verilog "
+            "is read. A SPICE netlist must be self-contained (no .include). A "
+            "batch failure is an error (exit 1), never a fallback to a local "
+            "run. Not with --check/--rerun. "
             "See docs/cli/lvs.md's 'Batch backend'"
         ),
     )

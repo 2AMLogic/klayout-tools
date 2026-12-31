@@ -24,14 +24,13 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from . import macros as macro_spec
+from . import sdf_export as _sdf_export
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import (
     run_openroad,
     timing_status,
-    write_sdf_line,
 )
-from ._openroad_io import read_metrics, write_script
+from ._openroad_io import read_metrics, script_stem, stage_script_path, write_script
 from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
 from ._sta_request_diag import SPEF_SKIP_EXEMPT_NET
@@ -57,7 +56,12 @@ from .place_and_route_base import (
     reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_corner_decks import _sweep_macro_libs
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
+from .place_and_route_post_route import (
+    post_route_marked_pass,
+    post_route_step,
+)
 from .place_and_route_script import (
     _design_rule_check_lines,
     _design_rule_constraint_lines,
@@ -65,7 +69,7 @@ from .place_and_route_script import (
     _violation_count_lines,
     _wire_rc_lines,
 )
-from .place_and_route_spef_macros import abstract_cell_kwargs
+from .place_and_route_spef_extract import extract_routed_spef
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
 from .sdf_time_unit import deliver_for_spef_sta as _deliver_sdf_unit
 
@@ -76,20 +80,6 @@ def _write_stage_script(script: str, lines: list[str]) -> None:
 
 def _read_stage_metrics(path: str, stage: str) -> dict[str, Any]:
     return read_metrics(path, label=f"'{stage}' stage", error_cls=PlaceAndRouteError)
-
-
-def _sweep_macro_libs(macros: list[dict[str, Any]] | None, corner: str) -> list[str]:
-    """The ``request.macros[].lib`` paths to read at swept corner ``corner``, in
-    request order (issue #9340) -- ``macro_lib_for_corner``'s own resolution, so a
-    ``lib`` with no entry for it (and no ``default``) is that helper's hard error."""
-    paths: list[str] = []
-    for macro in macros or []:
-        lib = macro_spec.macro_lib_for_corner(
-            {**macro, "cell": macro["cell_name"]}, corner, error_cls=PlaceAndRouteError
-        )
-        if lib is not None:
-            paths.append(lib)
-    return paths
 
 
 def _corner_sweep_script_lines(
@@ -256,6 +246,9 @@ def _spef_sta_script_lines(
     output_delay_ns: float | None = None,
     multicycle: list[dict[str, Any]] | None = None,
     macro_liberty_paths: list[str] | None = None,
+    sdf_markers: tuple[str, str] | None = None,
+    sdf_preset_clear_arcs: bool = False,
+    trailing_lines: list[str] | tuple[str, ...] = (),
 ) -> list[str]:
     """Build the Tcl script for the second, ``post_route_spef``-only
     ``openroad`` invocation (issue #948, Epic #700 Phase 3) -- a fresh
@@ -296,10 +289,11 @@ def _spef_sta_script_lines(
 
     ``sdf_path`` (issue #1002, survey §4.3), when given, appends one
     ``write_sdf`` call **immediately after ``read_spef``** and before any
-    report command -- the ordering §4.3 states explicitly ("after §4.1's
-    ``read_spef``, so the written SDF reflects real routed-parasitic
-    delays"), and the reason this rides in *this* session rather than the
-    primary ``"route"`` stage's own. Two flags are passed deliberately:
+    report command (``sdf_preset_clear_arcs``, #12089: after them all, with
+    those arcs enabled only around it) -- the ordering §4.3 states explicitly
+    ("after §4.1's ``read_spef``, so the written SDF reflects real
+    routed-parasitic delays"), and the reason this rides in *this* session
+    rather than the primary ``"route"`` stage's own. Two flags are passed:
 
     - ``-divider .`` -- SDF hierarchy divider. OpenSTA's own default is
       ``/``, but the consumer of this file is a Verilog simulator whose
@@ -359,11 +353,12 @@ def _spef_sta_script_lines(
         f'puts "{_SPEF_NET_CHECK_END}"',
         f"read_spef {_tcl_literal(spef_path)}",
     ]
-    if sdf_path is not None:
-        lines.append(write_sdf_line(sdf_path))
-    lines += _metrics_report_lines(include_fmax=False, include_power=False)
-    lines += _violation_count_lines()
-    return lines
+    export = [] if sdf_path is None else _sdf_export.export_lines(sdf_path, sdf_markers)
+    reports = _metrics_report_lines(include_fmax=False, include_power=False)
+    reports += [*_violation_count_lines(), *trailing_lines]
+    return lines + _sdf_export.place_export(
+        export, reports, preset_clear_arcs=sdf_preset_clear_arcs
+    )
 
 
 #: Matches a DEF ``PINS`` section's opening line (``PINS <numPins> ;``,
@@ -487,6 +482,7 @@ def _post_route_spef_metrics(
     checkpoint_in: str,
     write_sdf: bool = False,
     sdf_time_unit: str | None = None,
+    sdf_preset_clear_arcs: bool = False,
     trailing_lines: list[str] | tuple[str, ...] = (),
     max_transition_ns: float | None = None,
     max_capacitance_pf: float | None = None,
@@ -501,6 +497,7 @@ def _post_route_spef_metrics(
     macros: list[dict[str, Any]] | None = None,
     pdk_info: dict[str, Any] | None = None,
     cell_lef: str | None = None,
+    library: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``request.post_route_spef``'s own pipeline (issue #948, Epic #700
     Phase 3): extract real per-net R/C from the just-merged routed GDS via
@@ -532,7 +529,8 @@ def _post_route_spef_metrics(
     after ``read_spef``, reported as ``sdf_path`` -- what ``klt
     functional-verification``'s ``options.sdf`` consumes (flags:
     :func:`_spef_sta_script_lines`). ``sdf_time_unit`` (#8332) converts it
-    and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``.
+    and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``;
+    ``sdf_preset_clear_arcs`` (#12089) writes its set/reset arcs non-zero.
     ``trailing_lines`` (#11141) run in that session after every report; the
     two violation counts are ``None`` without a complete report (#11363).
 
@@ -619,117 +617,91 @@ def _post_route_spef_metrics(
     the standard cells in ``cell_lef`` (#9324), and forwards ``pdk_info`` only for
     a macro LEF pin source (#9323); a FinFET deck is refused all three (#10309).
 
-    Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` for an
-    unsupported ``cell_library`` (no known `klt extract --deck`, see
-    :data:`~klayout_tools.place_and_route._EXTRACT_DECK_FOR_CELL_LIBRARY`), a
-    `klt extract --parasitics` failure on the merged GDS (an abstracted
-    standard cell with no resolvable pin included), or a failed second
-    `openroad` invocation -- the "fail loud, never silently skip" posture
-    `place_and_route`'s per-cell-library tables (e.g.
-    :data:`~klayout_tools.place_and_route._CTS_BUFFER_CELLS`) already follow.
+    Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` when no
+    `klt extract --deck` is known (no ``library["extract_deck"]``, #11834, and no
+    :data:`~klayout_tools.place_and_route._EXTRACT_DECK_FOR_CELL_LIBRARY` entry),
+    on a `klt extract --parasitics` failure on the merged GDS (an abstracted
+    standard cell with no resolvable pin included), or on a failed second
+    `openroad` invocation -- the "fail loud, never silently skip" posture of
+    `place_and_route`'s per-cell-library tables.
     """
-    extract_deck = _require_extract_deck_for_cell_library(cell_library)
-
-    # Local import (mirrors `_merge_def_to_gds`'s own local `klayout.db`
-    # import): keeps `extract.py`'s own (heavier) import cost out of every
-    # `place_and_route.py` import that never exercises this opt-in path.
-    from .extract import ExtractError, def_net_instance_pins, run_extract
+    extract_deck = _require_extract_deck_for_cell_library(cell_library, library)
 
     spice_path = os.path.join(output_dir, f"{hdl_toplevel}_route_parasitics.spice")
     spef_path = os.path.join(output_dir, f"{hdl_toplevel}_route.spef")
-    # Issue #961: the DEF's own `PINS` section is the ground truth for real ports
-    # (`None` = no parseable `PINS`, so no `declared_pins` restriction is passed), and
-    # its `NETS` section names each net's real `(instance, pin)` connections (`{}` =
-    # no parseable `NETS`, never `None`) -- the docstring's paragraphs say why.
-    declared_pins = _def_pin_net_names(def_path)
-    net_instance_pins = def_net_instance_pins(def_path)
-    abstract = abstract_cell_kwargs(
-        macros, gds_path, extract_deck, pdk_info, cell_lef=cell_lef
+    extraction = extract_routed_spef(
+        gds_path,
+        extract_deck,
+        def_path=def_path,
+        top=hdl_toplevel,
+        spice_path=spice_path,
+        spef_path=spef_path,
+        declared_pins_of=_def_pin_net_names,
+        macros=macros,
+        pdk_info=pdk_info,
+        cell_lef=cell_lef,
     )
-    try:
-        extraction = run_extract(
-            gds_path,
-            extract_deck,
-            output=spice_path,
-            top=hdl_toplevel,
-            parasitics=True,
-            spef_output=spef_path,
-            # Issue #951: name every routed net from the DEF net name KLayout's LEF/DEF
-            # reader left on its geometry (GDS shape property 1) when
-            # `_merge_def_to_gds` produced this GDS, rather than from text labels --
-            # which the merge only emits for top-level pins. This is what makes the
-            # SPEF's `*D_NET` names the same strings the OpenSTA session below has
-            # linked, and so what makes `read_spef` annotate anything at all.
-            def_net_names=True,
-            # Issue #961: restrict the promoted-pin set (and so the written SPEF's
-            # `*PORTS`/`*P` entries) to the DEF's own declared ports -- see this
-            # function's docstring, "declared_pins" paragraph. `None` is `run_extract`'s
-            # own "no restriction" default, i.e. exactly the pre-#961 behaviour.
-            declared_pins=declared_pins,
-            # Issue #961: real cell-instance `*CONN`/`*RES` correlation --
-            # see this function's docstring, "def_net_connections" paragraph.
-            def_net_connections=net_instance_pins,
-            **abstract,
-        )
-    except ExtractError as exc:
-        raise PlaceAndRouteError(
-            f"request.post_route_spef: klt extract --parasitics failed on "
-            f"the routed GDS '{gds_path}': {exc}"
-        ) from exc
 
     parasitics = extraction["parasitics"]
     net_names = sorted({entry["net"] for entry in parasitics["nets"]})
 
-    script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_route_spef.tcl")
+    script_path = stage_script_path(output_dir, hdl_toplevel, "route_spef")
     metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_route_spef_metrics.json")
     sdf_path = (
         os.path.join(output_dir, f"{hdl_toplevel}_route.sdf") if write_sdf else None
     )
-    lines = _spef_sta_script_lines(
-        checkpoint_in=checkpoint_in,
-        liberty_path=liberty_path,
-        macro_liberty_paths=macro_liberty_paths,
-        clocks=clocks,
-        spef_path=spef_path,
-        net_names=net_names,
-        sdf_path=sdf_path,
-        max_transition_ns=max_transition_ns,
-        max_capacitance_pf=max_capacitance_pf,
-        max_fanout=max_fanout,
-        input_delay_ns=input_delay_ns,
-        output_delay_ns=output_delay_ns,
-        multicycle=multicycle,
-    )
-    _write_stage_script(script_path, [*lines, *trailing_lines])
+    marked = post_route_marked_pass("sdf_write", sdf_path)
+    with post_route_step("spef_sta"), marked as sdf_markers:
+        lines = _spef_sta_script_lines(
+            checkpoint_in=checkpoint_in,
+            liberty_path=liberty_path,
+            macro_liberty_paths=macro_liberty_paths,
+            clocks=clocks,
+            spef_path=spef_path,
+            net_names=net_names,
+            sdf_path=sdf_path,
+            sdf_markers=sdf_markers,
+            sdf_preset_clear_arcs=sdf_preset_clear_arcs,
+            trailing_lines=trailing_lines,
+            max_transition_ns=max_transition_ns,
+            max_capacitance_pf=max_capacitance_pf,
+            max_fanout=max_fanout,
+            input_delay_ns=input_delay_ns,
+            output_delay_ns=output_delay_ns,
+            multicycle=multicycle,
+        )
+        _write_stage_script(script_path, lines)
 
-    completed = run_openroad(
-        script_path,
-        metrics_path,
-        error_cls=PlaceAndRouteError,
-        threads=threads,
-        engine_logs=engine_logs,
-        repo_root=repo_root,
-    )
-    _check_request_errors(completed)
-    with completed.diagnostics(PlaceAndRouteError):
-        if completed.returncode != 0:
-            raise PlaceAndRouteError(_engine_error_message("route_spef_sta", completed))
+        completed = run_openroad(
+            script_path,
+            metrics_path,
+            error_cls=PlaceAndRouteError,
+            threads=threads,
+            engine_logs=engine_logs,
+            repo_root=repo_root,
+        )
+        _check_request_errors(completed)
+        with completed.diagnostics(PlaceAndRouteError):
+            if completed.returncode != 0:
+                raise PlaceAndRouteError(
+                    _engine_error_message("route_spef_sta", completed)
+                )
 
-        # Fail loud rather than reporting a path to a file that is not there
-        # (issue #1002): a `sdf_path` in the response is a promise a downstream
-        # `klt functional-verification --options.sdf` run will consume, and a
-        # missing-but-reported artifact would surface there as a *silent*
-        # zero-delay run (Icarus's `$sdf_annotate` treats an unopenable file as a
-        # non-fatal `SDF WARNING`, `vvp` still exits 0 -- see
-        # `docs/design/sdf-annotate-feasibility-spike.md` §3.3).
-        if sdf_path is not None and not os.path.isfile(sdf_path):
-            raise PlaceAndRouteError(
-                "request.post_route_sdf: the post-route OpenSTA session reported "
-                f"success but wrote no SDF file at '{sdf_path}'"
-            )
+            # Fail loud rather than reporting a path to a file that is not there
+            # (issue #1002): a `sdf_path` in the response is a promise a downstream
+            # `klt functional-verification --options.sdf` run will consume, and a
+            # missing-but-reported artifact would surface there as a *silent*
+            # zero-delay run (Icarus's `$sdf_annotate` treats an unopenable file as a
+            # non-fatal `SDF WARNING`, `vvp` still exits 0 -- see
+            # `docs/design/sdf-annotate-feasibility-spike.md` §3.3).
+            if sdf_path is not None and not os.path.isfile(sdf_path):
+                raise PlaceAndRouteError(
+                    "request.post_route_sdf: the post-route OpenSTA session reported "
+                    f"success but wrote no SDF file at '{sdf_path}'"
+                )
 
-        unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
-        metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
+            unit_fields = _deliver_sdf_unit(sdf_path, sdf_time_unit, PlaceAndRouteError)
+            metrics = _read_stage_metrics(metrics_path, "route_spef_sta")
     setup_violation_count = reported_violation_count(
         completed.stdout, _SETUP_VIOLATIONS_BEGIN, _SETUP_VIOLATIONS_END
     )
@@ -928,7 +900,7 @@ def _run_corner_sweep(
     if not corners:
         return None, None, [], None, None, None, None, None
 
-    script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_route_corners.tcl")
+    script_path = stage_script_path(output_dir, hdl_toplevel, "route_corners")
     metrics_path = os.path.join(
         output_dir, f"{hdl_toplevel}_route_corners_metrics.json"
     )
@@ -1022,7 +994,7 @@ def _run_corner_sweep(
     corner_breakdown = []
     for corner in corners:
         corner_name = corner["name"]
-        stem = f"{hdl_toplevel}_route_corner_{quote(corner_name, safe='')}"
+        stem = f"{script_stem(hdl_toplevel)}_route_corner_{quote(corner_name, safe='')}"
         corner_script_path = os.path.join(output_dir, f"pnr_{stem}.tcl")
         corner_metrics_path = os.path.join(output_dir, f"{stem}_metrics.json")
         corner_lines = _corner_sweep_script_lines(

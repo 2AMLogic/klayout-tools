@@ -19,17 +19,20 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from ._openroad_io import read_metrics
 from ._tcl import tcl_literal
+from ._verilog_params import yosys_filename
+from ._yosys_script import yosys_path_token
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
+from .openroad_verilog import restore_parameter_overrides
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_equiv_declarations import equiv_declarations
-from .synthesize_preplacement_names import hierarchy_separator
+from .synthesize_preplacement_names import SEPARATOR, hierarchy_separator
 from .synthesize_preplacement_netlist import (
     FlatNetlist,
     Library,
@@ -59,14 +62,7 @@ foreach {key mode} {setup max hold min} {
 set worst ""
 set sinks [open $sinks_path r]
 while {[gets $sinks name] >= 0} {
-    set pin [sta::find_pin $name]
-    set cut [string last / $name]
-    if {$pin eq "NULL" && $cut > 0} {
-        # In a flat netlist the brackets of a generate block's instance name
-        # are literal characters, and only an escaped lookup finds them.
-        set instance [string map {[ \\[ ] \\]} [string range $name 0 $cut-1]]
-        set pin [sta::find_pin $instance[string range $name $cut end]]
-    }
+    set pin [preplacement_find_pin $name]
     if {$pin eq "NULL"} { error "cannot resolve sink pin: $name" }
     foreach property {arrival_max_rise arrival_max_fall} {
         set arrival [get_property $pin $property]
@@ -235,8 +231,13 @@ def _repeat_repairs(
     candidate: Path,
     *,
     top: str,
+    overrides: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Repeat the repair at fixed thread counts; every export must match."""
+    """Repeat the repair at fixed thread counts; every export must match.
+
+    Each export gets the parameter ``overrides`` the candidate got, so the
+    recorded digest is the published file's.
+    """
     reference = _digest(candidate)
     for threads in _DETERMINISM_THREADS:
         export = candidate.parent / f"{top}_preplacement.threads{threads}.v"
@@ -246,6 +247,10 @@ def _repeat_repairs(
             repair_commands=repair_commands(export),
             threads=threads,
         )
+        if export.is_file():
+            restore_parameter_overrides(
+                str(export), overrides or {}, error_cls=SynthesizeError
+            )
         if not export.is_file() or _digest(export) != reference:
             raise SynthesizeError(
                 f"preplacement repair is not deterministic: the export at "
@@ -259,11 +264,69 @@ def _repeat_repairs(
     }
 
 
+def _write_flat_netlist(source: Path, top: str, suffix: str, command: str) -> Path:
+    from .synthesize import _run_yosys
+    from .synthesize_script import _write_script_text
+
+    target = source.with_name(f"{top}_preplacement.{suffix}.v")
+    script = target.with_suffix(".ys")
+    lines = [
+        f"read_verilog {yosys_filename(source.name)}",
+        f"hierarchy -top {top}",
+        command,
+        f"write_verilog -noattr -simple-lhs {yosys_path_token(target.name)}",
+    ]
+    _write_script_text(str(script), "\n".join(lines) + "\n")
+    _run_yosys(str(script.resolve()), cwd=str(source.parent))
+    return target
+
+
+def _declared_directions(
+    directory: Path, macro_inputs: list[dict[str, str]]
+) -> dict[str, dict[str, str]]:
+    """``{cell: {port: direction}}`` of the macros declared in Verilog, as
+    Yosys reads them for synthesis (a caller's blackbox or the LEF stub)."""
+    paths = [m["path"] for m in macro_inputs if m["source"] != "liberty"]
+    if not paths:
+        return {}
+    from .synthesize import _run_yosys
+    from .synthesize_script import _write_script_text
+
+    script = directory / "preplacement_macros.ys"
+    target = script.with_suffix(".json")
+    lines = [
+        *(f"read_verilog -lib {yosys_filename(Path(p).resolve())}" for p in paths),
+        f"write_json {yosys_path_token(target.name)}",
+    ]
+    _write_script_text(str(script), "\n".join(lines) + "\n")
+    _run_yosys(str(script.resolve()), cwd=str(directory))
+    try:
+        modules = json.loads(target.read_text(encoding="utf-8"))["modules"]
+    except (OSError, ValueError) as exc:
+        raise SynthesizeError(f"cannot read macro pin directions: {exc}") from exc
+    return {
+        cell: {port: data["direction"] for port, data in module["ports"].items()}
+        for cell, module in modules.items()
+    }
+
+
+def prepare_repair_input(mapped: Path, top: str) -> Path:
+    """Resolve hierarchy before OpenROAD can lose a feedthrough port binding."""
+    from .synthesize import _netlist_is_hierarchical
+
+    if not _netlist_is_hierarchical(str(mapped)):
+        return mapped
+    return _write_flat_netlist(
+        mapped, top, "flat", f"flatten -noscopeinfo -separator {SEPARATOR}"
+    )
+
+
 def verify_repair(
     *,
     run_session: RunSession,
     repair_commands: Callable[[Path], list[str]],
     original: Path,
+    repair_input: Path,
     candidate: Path,
     violators: Path,
     libraries: list[str],
@@ -272,24 +335,24 @@ def verify_repair(
     top: str,
     equiv_timeout_s: float | None,
     structural_fallback: bool = False,
+    overrides: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Run every check on ``candidate``, the unpublished export of ``original``.
+    """Check the unpublished ``candidate`` against the flat reference and prove
+    equivalence against the original, potentially hierarchical mapped netlist.
 
     ``violators`` is the report of the session that found the violations;
     ``repair_commands(path)`` rebuilds that session's repair with a new export
-    path. Cheap comparisons come first so a damaged export fails fast.
+    path, and ``overrides`` are the parameter overrides already restored on
+    ``candidate``. Cheap comparisons come first so a damaged export fails fast.
     """
     # A name shared across the hierarchy makes both flat netlists ambiguous, so
     # it fails before anything compares them.
     separator = hierarchy_separator(original, top, strict=structural_fallback)
     directory = candidate.parent
-    flat = directory / f"{top}_preplacement.original.v"
-    run_session(
-        "original",
-        original,
-        repair_commands=[f"write_verilog {tcl_literal(str(flat))}"],
-    )
-    library = Library(libraries)
+    library = Library(libraries, _declared_directions(directory, macro_inputs))
+    # Keep mixed concatenations of constants and bus slices bit-exact in
+    # the structural reader, without splitting ports in the repair itself.
+    flat = _write_flat_netlist(repair_input, top, "original", "splitnets -ports")
     before, after = (
         read_flat_netlist(flat, library),
         read_flat_netlist(candidate, library),
@@ -321,7 +384,7 @@ def verify_repair(
         before,
         after,
         diff.resizes,
-        _analyse(run_session, "baseline", original, original_sinks),
+        _analyse(run_session, "baseline", repair_input, original_sinks),
         _analyse(run_session, "candidate", candidate, sinks),
     )
     return {
@@ -329,6 +392,11 @@ def verify_repair(
         "equivalence": equivalence,
         "deltas": deltas,
         "determinism": _repeat_repairs(
-            run_session, repair_commands, original, candidate, top=top
+            run_session,
+            repair_commands,
+            repair_input,
+            candidate,
+            top=top,
+            overrides=overrides,
         ),
     }

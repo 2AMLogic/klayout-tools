@@ -1,7 +1,8 @@
 """Clock constraints shared by the P&R stages and post-route timing sessions:
-root clocks, asynchronous clock groups, generated clocks and per-port I/O
-delays. :class:`ClockConstraints` is what every session declares; its request
-validation lives in :mod:`klayout_tools.place_and_route_clock_request`."""
+root clocks, asynchronous clock groups, generated clocks, per-port I/O delays
+and the boundary data constraints. :class:`ClockConstraints` is what every
+session declares; its request validation lives in
+:mod:`klayout_tools.place_and_route_clock_request`."""
 
 from __future__ import annotations
 
@@ -11,10 +12,12 @@ from typing import Any
 from . import _sta_generated_clocks as _generated
 from ._openroad_io_delay import io_delay_lines
 from ._sta_clock_domains import create_clock_options
+from ._sta_clock_uncertainty import clock_uncertainty_block, clock_uncertainty_lines
 from ._sta_io_delay_clock import IoDelayMap
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_boundary import boundary_lines, mapped_port_check_lines
 from .place_and_route_feedback import parse_feedback_paths
 from .place_and_route_io_delays import (
     VIRTUAL_CLOCK_NAME,
@@ -73,9 +76,55 @@ class ClockConstraints:
     #: #10678) in ``klt sta``'s shape, ``None`` when omitted or empty.
     input_delays: IoDelayMap | None = None
     output_delays: IoDelayMap | None = None
+    #: Issue #11785: the given input transitions, driving cells and output
+    #: loads, keyed by request field name; ``None`` when there are none.
+    boundary: dict[str, Any] | None = None
     #: Issue #10681: whether :meth:`declaration_lines` also marks the clocks
     #: propagated, set by :meth:`timed_after` once ``cts`` built a tree.
     propagated: bool = False
+    #: Issue #12204: validated ``constraints.clock_uncertainty_ns`` in ``klt
+    #: sta``'s shape (``{setup_ns, hold_ns}``), ``None`` when omitted.
+    uncertainty: dict[str, float | None] | None = None
+
+    def _uncertainty_target(self) -> tuple[str, dict[str, Any]]:
+        """``(primary clock, the others)`` as ``klt sta``'s own uncertainty
+        helpers name them: every clock :meth:`declaration_lines` creates."""
+        if self.port is None:
+            return VIRTUAL_CLOCK_NAME, {}
+        return self.port, {
+            "clocks": [{"port": port} for port, _, _ in self.secondary],
+            "generated_clocks": self.generated,
+        }
+
+    def uncertainty_lines(self) -> list[str]:
+        """``klt sta``'s ``set_clock_uncertainty`` lines (issue #12204) for
+        every declared clock: the root ports, the generated clocks, or the
+        virtual clock of a port-less run."""
+        primary, extras = self._uncertainty_target()
+        return clock_uncertainty_lines(primary, self.uncertainty, extras)
+
+    def uncertainty_response(self) -> dict[str, Any]:
+        """``{"clock_uncertainty": ...}``, ``klt sta``'s own response block,
+        when the request gave ``clock_uncertainty_ns``; ``{}`` otherwise."""
+        if self.uncertainty is None:
+            return {}
+        primary, extras = self._uncertainty_target()
+        block = clock_uncertainty_block(primary, self.uncertainty, extras)
+        return {"clock_uncertainty": block}
+
+    @property
+    def taints_timing_models(self) -> bool:
+        """Whether a session declaring these would put constraints a parent
+        applies itself into a timing model it writes: the boundary data
+        constraints (issue #11785), which would be baked into the arcs, or a
+        clock uncertainty (issue #12204)."""
+        return bool(self.boundary or self.uncertainty_lines())
+
+    def for_timing_model(self) -> ClockConstraints:
+        """These clocks without the uncertainty (issue #12204):
+        ``write_timing_model`` must not see it, or a parent applying its own
+        to the same clock would count it twice."""
+        return replace(self, uncertainty=None)
 
     @property
     def clock_mode(self) -> str:
@@ -120,7 +169,11 @@ class ClockConstraints:
 
     def declaration_lines(self) -> list[str]:
         if self.port is None:
-            return virtual_clock_lines(self.period_ns, self.duty_pct, _UNIT_PIN_LINE)
+            virtual = virtual_clock_lines(self.period_ns, self.duty_pct, _UNIT_PIN_LINE)
+            if virtual:
+                return [*virtual, *self.uncertainty_lines()]
+            # Boundary values are ns / pF with or without a clock (#11785).
+            return [_UNIT_PIN_LINE] if self.boundary else []
         lines = [_UNIT_PIN_LINE]
         for port, period, duty in self.roots:
             name = _tcl_literal(port)
@@ -145,6 +198,7 @@ class ClockConstraints:
             groups.append(f"-group [get_clocks [list {names}]]")
         if groups:
             lines.append("set_clock_groups -asynchronous " + " ".join(groups))
+        lines += self.uncertainty_lines()
         if self.propagated:
             lines.append("set_propagated_clock [all_clocks]")
         return lines
@@ -152,14 +206,21 @@ class ClockConstraints:
     def delay_lines(
         self, input_delay_ns: float | None, output_delay_ns: float | None
     ) -> list[str]:
+        """Everything a timing session applies at the ports: the port check of
+        any map, the I/O delays, then the boundary data constraints."""
         if self.input_delays is not None or self.output_delays is not None:
-            return port_delay_lines(self, input_delay_ns, output_delay_ns)
-        return _io_delay_lines(
-            self.port,
-            input_delay_ns,
-            output_delay_ns,
-            tuple((port, period) for port, period, _ in self.secondary),
-        )
+            lines = port_delay_lines(self, input_delay_ns, output_delay_ns)
+        else:
+            lines = [
+                *mapped_port_check_lines(self.boundary),
+                *_io_delay_lines(
+                    self.port,
+                    input_delay_ns,
+                    output_delay_ns,
+                    tuple((port, period) for port, period, _ in self.secondary),
+                ),
+            ]
+        return [*lines, *boundary_lines(self.boundary, self.ports)]
 
     def inventory_lines(self) -> list[str]:
         if self.port is None:
@@ -278,7 +339,9 @@ class ClockConstraints:
     def response_inventory(self, stage: dict[str, Any]) -> dict[str, Any]:
         """The top-level clock fields, read off the last completed stage's own
         entry: ``clock_mode``, ``clock_roots``, ``generated_clocks`` and
-        ``timing_coverage``.
+        ``timing_coverage``, with the applied I/O delay maps and boundary
+        fields when the request gave them, and ``clock_uncertainty`` likewise
+        (issue #12204).
         The boolean states that the post-route sweep excludes the unclocked
         registers whenever there are any (issue #10034). A port-less clock
         that declared a duty cycle is echoed as ``virtual_clock`` (issue
@@ -295,7 +358,9 @@ class ClockConstraints:
                 ),
             },
             **self.io_delay_response(),
+            **(self.boundary or {}),
             **self.virtual_clock_response(),
+            **self.uncertainty_response(),
         }
 
     def virtual_clock_response(self) -> dict[str, Any]:

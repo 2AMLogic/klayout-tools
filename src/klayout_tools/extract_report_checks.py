@@ -7,7 +7,7 @@ from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
 from .decks import ExtractionDeck, ParasiticsDeck
-from .decks.parasitics import POLY_ROLE, cross_layer_role_order
+from .decks.parasitics import POLY_ROLE, cross_layer_role_sort_key
 
 if TYPE_CHECKING:
     from .decks.parasitics import CrossLayerRole
@@ -409,13 +409,13 @@ def _describe_parasitics_cross_layer_gaps(
     cross_layer_sidewalls`` curates a row for that role pair; every other
     pair contributes nothing, and nothing else in the JSON says so. The
     list names each uncurated pair among the roles the pass can couple --
-    poly and metal levels that have ground coefficients or appear in a
-    cross-layer row.
+    poly, ``sub_metals`` and metal levels that have ground coefficients or
+    appear in a cross-layer row.
 
     Returns one ``{"role_a", "role_b", "layer_a", "datatype_a", "layer_b",
     "datatype_b"}`` entry per gap, ``role_a``/``role_b`` in canonical order
-    (``"poly"`` first as the lowest conductor, then ascending metal indices,
-    the order :func:`~klayout_tools.decks.parasitics.cross_layer_role_order` defines)
+    (``"poly"``, then ``sub_metals`` names, then ascending metal indices: the
+    order :func:`~klayout_tools.decks.parasitics.cross_layer_role_sort_key` defines)
     and the list sorted the same way. A deck-level statement independent of
     the layout, like its two siblings; empty only when every pair has a
     row, which no built-in deck reaches.
@@ -428,9 +428,13 @@ def _describe_parasitics_cross_layer_gaps(
         )
         if rc is not None or i in cross_roles
     }
-    if parasitics_deck.poly is not None or POLY_ROLE in cross_roles:
+    poly_model = parasitics_deck.poly or parasitics_deck.poly_capacitance
+    if poly_model is not None or POLY_ROLE in cross_roles:
         layers[POLY_ROLE] = deck.poly
-    roles = sorted(layers, key=cross_layer_role_order)
+    for rc, level in zip(parasitics_deck.sub_metals, deck.sub_metals, strict=False):
+        if rc is not None or level.name in cross_roles:
+            layers[level.name] = level.layer
+    roles = sorted(layers, key=cross_layer_role_sort_key)
     curated = {row.roles for row in parasitics_deck.cross_layer_sidewalls}
     return [
         {

@@ -9,6 +9,7 @@ from helpers.subprocess_fakes import _patch_yosys_run
 from klayout_tools import synthesize
 from klayout_tools.synthesize_driving_cell import first_matching_glob
 from test_synthesize import (
+    _SKY130_SYNTH_DEFAULTS,
     _append_liberty_cells,
     _setup_dont_use_env,
     _sky130_liberty_path,
@@ -19,6 +20,7 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 INV = "sky130_fd_sc_hd__inv_1"
 ISOBUF = "sky130_fd_sc_hd__lpflow_isobufsrc_1"
+DELAY_BUF = "sky130_fd_sc_hd__clkdlybuf4s50_2"
 LIBRARY_GLOB = "sky130_fd_sc_hd__lpflow_*"
 
 
@@ -44,6 +46,7 @@ def test_resolved_globs_is_required_keyword():
         (INV, [INV], INV, True),
         (INV, ["*__inv_*"], "*__inv_*", True),
         (ISOBUF, [], LIBRARY_GLOB, True),
+        (DELAY_BUF, [], "sky130_fd_sc_hd__clkdlybuf*", True),
         ("BUFx2_ASAP7_75t_R", ["*BUFx2_*"], "*BUFx2_*", False),
     ],
 )
@@ -77,6 +80,7 @@ def test_rejects_excluded_driver_before_yosys(
     [
         ("replace", [INV], ISOBUF),
         ("none", [], ISOBUF),
+        ("none", [], DELAY_BUF),
         ("additive", ["*__o21a_*"], INV),
     ],
 )
@@ -101,9 +105,8 @@ def test_allows_driver_outside_resolved_exclusions(
         "driving_cell": driver,
         "load_ff": 3,
     }
-    library_globs = synthesize._ABC_DONT_USE_GLOBS["sky130_fd_sc_hd"]
     assert report["cell_exclusions"]["effective"] == (
-        [*library_globs, *patterns] if mode == "additive" else patterns
+        [*_SKY130_SYNTH_DEFAULTS, *patterns] if mode == "additive" else patterns
     )
 
 

@@ -46,7 +46,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import drc_operand, env_provenance, env_provenance_repo
+from . import drc_eol_overlap, drc_operand, env_provenance, env_provenance_repo
 from ._drc_edge_pair_hull import _edge_pair_hull_points
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
@@ -81,7 +81,8 @@ from .decks.unmodeled_notes import unmodeled_coverage
 from .drc_antenna import run_antenna_check as _run_antenna_check
 from .drc_attribution import Attribution, attribute_violation
 from .drc_attribution import attribute_to_instance as _attribute_to_instance  # noqa: F401 -- re-exported
-from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
+from .drc_butted_diffusion import select_not_butted, validate_butted
+from .drc_butted_enclosed import run_butted_enclosed_rule, validate_butted_enclosed
 from .drc_check_kinds import (
     _ANTENNA_CHECKS,
     _AREA_CHECKS,
@@ -97,16 +98,17 @@ from .drc_check_kinds import (
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
-    derived_layer_fields,
-    rule_threshold_fields,
+    BUTTED_ENCLOSED,
+    rule_entry,
 )
 from .drc_coverage_fields import approximated_rule_coverage, drm_rule_id_coverage
-from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
+from .drc_edge_band import run_edge_band_check, validate_edge_band
 from .drc_enclosing_reduction import two_layer_edge_pairs
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
 from .drc_layer_selection import (
+    CONTEXT_SELECTORS,
     _cell_region_or_empty,
-    carve,
+    carve_derived,
     cell_other_region,
     cell_primary_region,
     derived_layer_dependencies,
@@ -116,7 +118,7 @@ from .drc_layer_selection import (
     scope_other,
     select_other_region,
     selection_is_empty,
-    validate_derived_contexts,
+    validate_derived_filters,
     validate_other_derived_layer,
     voltage_warning_layers,
 )
@@ -125,7 +127,7 @@ from .drc_plate_spacing import separate_peer_plates
 from .drc_poly_res import run_poly_res_check
 from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
-from .drc_sg13g2_implant import implant_coverage
+from .drc_sg13g2_implant import implant_coverage, implanted_active
 from .drc_text_exempt import text_exempt
 from .drc_two_mask import run_mask_rule
 from .drc_unmodeled_families import _marker_interacts_in_cell, unmodeled_family_skips
@@ -134,9 +136,8 @@ from .drc_via_side_overlap import (
     _run_enclosing_adjacent_check,
     run_via_side_overlap,
     validate_via_side_overlap,
-    via_side_overlap_fields,
 )
-from .drc_violation_cap import cap_report_violations, source_cell_rollup
+from .drc_violation_cap import cap_report_violations, check_caps, source_cell_rollup
 from .metrics import is_registered
 from .pdk import PdkNotFoundError, find_pdk_for_deck
 
@@ -180,6 +181,7 @@ _DERIVED_LAYER_MODES = {
     "union",
     "gate_endcap",
     "scope_other",
+    "implicit_implant",
 }
 
 # Every `DrcRule.other_layer_selection` value `run_drc()` knows how to apply
@@ -478,8 +480,8 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
     region by intersecting it (``"sized_intersection"``, ``"overlapping"``,
     ``"gate_endcap"``); ``"scope_other"`` (#11285) also reads the raw
     ``layer`` its selected ``other_layer`` shapes are measured against.
-    ``"not_interacting"`` and ``"holes"`` derive from
-    ``base`` alone and are never skipped for an absent marker in the first
+    ``"not_interacting"``, ``"implicit_implant"`` and ``"holes"`` require only
+    ``base`` and are never skipped for an absent marker in the first
     place (see :class:`~klayout_tools.decks.DerivedLayer`). ``"union"`` (#2688)
     contributes *neither* input: its region is empty only when **both** are
     absent, which :func:`_union_inputs_all_absent` answers instead. An
@@ -549,30 +551,27 @@ def _derived_inputs_absent(
       absent. An absent input contributes an empty region instead.
     - Every other mode: an absent ``base`` means the derived region's own
       source shapes are missing -> no violations possible, skip.
-    - An absent second input empties the ``"sized_intersection"``,
-      ``"overlapping"`` and ``"scope_other"`` derivations: nothing to check.
-      ``"not_interacting"`` is the exception: "base polygons that touch no
-      marker" is every base polygon when the marker layer was never drawn,
-      so that rule must still run against the full base region (see
-      ``DerivedLayer``'s docstring) -- the ordinary thin-oxide-only layout,
-      which must stay checked against the unmarked column. ``"holes"`` is
-      the other exception: it never reads a second layer at all
-      (``intersect_with`` is always ``None`` for it), so ``intersect`` being
-      ``None`` is expected, not a missing-layer condition.
+    - An absent second input empties a positive intersection. It leaves
+      ``"not_interacting"`` with every base polygon and ``"implicit_implant"``
+      with its implicit branch. ``"holes"`` uses only the base layer.
     """
     mode = rule.derived_layer.mode
     if mode == "union":
         return base is None and intersect is None
     if base is None or (mode == "scope_other" and layer is None):
         return True
-    return intersect is None and mode not in ("not_interacting", "holes")
+    return intersect is None and mode not in (
+        "not_interacting",
+        "holes",
+        "implicit_implant",
+    )
 
 
 def _derived_region(
     rule: DrcRule,
     base_region: Any,
     intersect_region: Any,
-    dbu: float,
+    cell: Any,
     context_region: Any | None = None,
     context2_region: Any | None = None,
 ) -> Any:
@@ -584,7 +583,8 @@ def _derived_region(
     (``"near"``) or ``not_interacting`` with it (``"far"``). The optional
     second stage (issue #3682, ``context2*``) repeats that on the stage-1
     result, so the two stages AND together."""
-    region = _derived_region_unscoped(rule, base_region, intersect_region, dbu)
+    region = _derived_region_unscoped(rule, base_region, intersect_region, cell)
+    dbu = cell.layout().dbu
     derived = rule.derived_layer
     if derived is None or derived.context is None or context_region is None:
         return region
@@ -601,13 +601,11 @@ def _derived_region(
 def _apply_context(
     region: Any, context_region: Any, sized_by_um: float, mode: str, dbu: float
 ) -> Any:
-    """One near/far whole-polygon partition of ``region`` by ``context_region``
-    oversized by ``sized_by_um``."""
+    """One whole-polygon selection of ``region`` by the oversized ``context_region``:
+    ``"near"`` (touching), ``"far"``, or ``"overlapping"`` (by area, #12046)."""
     size_dbu = round(sized_by_um / dbu)
     ctx = context_region.sized(size_dbu) if size_dbu else context_region
-    if mode == "near":
-        return region.interacting(ctx)
-    return region.not_interacting(ctx)
+    return getattr(region, CONTEXT_SELECTORS[mode])(ctx)
 
 
 def _context_region(
@@ -635,7 +633,7 @@ def _context_region(
 
 
 def _derived_region_unscoped(
-    rule: DrcRule, base_region: Any, intersect_region: Any, dbu: float
+    rule: DrcRule, base_region: Any, intersect_region: Any, cell: Any
 ) -> Any:
     """Build the checked region for a ``derived_layer`` rule (#345, marker-
     scoped modes #1110, ``"holes"`` #1976, ``"union"`` #2688) from its two
@@ -649,16 +647,13 @@ def _derived_region_unscoped(
     """
     derived = rule.derived_layer
     assert derived is not None, "_derived_region requires a derived_layer rule"
-    size_dbu = round(derived.sized_by_um / dbu)
+    if derived.mode == "implicit_implant":
+        return implanted_active(
+            cell, base_region, intersect_region, derived.implicit_exclude
+        )
+    size_dbu = round(derived.sized_by_um / cell.layout().dbu)
     if derived.mode == "holes":
-        # Interior voids of the merged `base` region (#1976) --
-        # `intersect_with`/`sized_by_um` are unused for this mode. Explicit
-        # `.merged()` before `.holes()` documents the requirement even though
-        # `Region.holes()` already applies merged semantics itself -- a hole
-        # formed by several abutting drawn rectangles (the common GDS idiom
-        # for a slotted plate) is only visible once merged. A `base` region
-        # with no holes at all derives an empty region, which is simply
-        # nothing to report -- not an error.
+        # Abutting pieces of a slotted plate enclose a hole once merged (#1976).
         return base_region.merged().holes()
     if derived.mode == "gate_endcap":
         # Endcap probe zones (#2936), e.g. sky130's `poly.8`: the part of
@@ -1044,29 +1039,7 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
     scope_counts: dict[str, int] = {}
     check_counts: dict[str, int] = {}
     for rule in deck:
-        rules.append(
-            {
-                "id": rule.id,
-                "description": rule.description,
-                "check": rule.check,
-                "layer": _fmt_layer(rule.layer),
-                "layer_name": _name(rule.layer),
-                "other_layer": _fmt_layer(rule.other_layer),
-                "other_layer_name": _name(rule.other_layer),
-                "derived_layer": derived_layer_fields(rule.derived_layer, _fmt_layer),
-                "other_derived_layer": derived_layer_fields(
-                    rule.other_derived_layer, _fmt_layer
-                ),
-                "scope": rule.scope or None,
-                **rule_threshold_fields(rule, nominal_dbu_um),
-                **edge_band_fields(rule, nominal_dbu_um),
-                **butted_fields(rule),
-                **via_side_overlap_fields(rule, nominal_dbu_um),
-                **drc_operand.operand_fields(rule, nominal_dbu_um),
-            }
-        )
-        if rule.layer_selection:
-            rules[-1]["layer_selection"] = rule.layer_selection
+        rules.append(rule_entry(rule, _fmt_layer, _name, nominal_dbu_um))
         if rule.scope:
             scope_counts[rule.scope] = scope_counts.get(rule.scope, 0) + 1
         check_counts[rule.check] = check_counts.get(rule.check, 0) + 1
@@ -1521,14 +1494,14 @@ def _cell_check_regions(
             rule,
             base_region,
             _cell_region_or_empty(cell, intersect_index),
-            layout.dbu,
+            cell,
             _context_region(cell, layout, rule),
             _context_region(cell, layout, rule, stage=2),
         )
     else:
         region = cell_primary_region(rule, cell, layer_index)
     if rule.derived_layer is not None:
-        region = carve(region, cell, layout, rule.derived_layer.subtract)
+        region = carve_derived(region, cell, layout, rule.derived_layer)
     if rule.other_derived_layer is not None:
         other_region = derived_other_region(rule, cell, layout)
     else:
@@ -1655,6 +1628,8 @@ def _edge_pairs_for_rule(
         return _run_boundary_check(region, rule, setup.layout.dbu), None
     if rule.via_side_overlap_spec is not None:
         return run_via_side_overlap(setup, rule, region, other_region)
+    if rule.eol_overlap_spec is not None:
+        return drc_eol_overlap.run(setup, rule, region, other_region)
     return _run_check(region, other_region, rule, setup.dbu_scale)
 
 
@@ -1755,6 +1730,8 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     validate_edge_band(rule)
     validate_implant_extension(rule)
     validate_via_side_overlap(rule)
+    drc_eol_overlap.validate(rule)
+    validate_butted_enclosed(rule)
     drc_operand.validate_operand_rule(rule)
 
     # Gates that skip a rule before any layer resolution below -- see
@@ -2074,6 +2051,7 @@ def run_drc(
     negative_control: str | None = None,
     negative_control_categories: list[str] | None = None,
     max_violations: int | None = None,
+    max_violations_per_rule: int | None = None,
 ) -> dict[str, Any]:
     """Run ``deck_name``'s rules against the layout at ``path``.
 
@@ -2090,8 +2068,9 @@ def run_drc(
             "violation_count": <int>,
             "rule_counts": {<rule id>: <int>, ...},
             "metrics": {"drc__error__count": <int>},
-            "violations_truncated": True,  # only when `max_violations` bit (#8215)
+            "violations_truncated": True,  # only when a cap omitted entries (#8215)
             "violations_serialized": <int>,  # only with `violations_truncated`
+            "max_violations_per_rule": <int>,  # only when that cap did (#12294)
             "violations": [
                 {
                     "rule": str, "description": str, "check": str,
@@ -2362,18 +2341,14 @@ def run_drc(
     success the report gains the native engine's ``negative_control`` block;
     it is absent without the flag, so a default report is unchanged.
 
-    ``max_violations`` (issue #8215, ``--max-violations``) caps what is
-    *serialized*, never what is *counted*: the klayout engine's #4464
-    contract, now shared by both engines. Applied last, after every count
-    above was taken over the full post-waiver list, it trims ``violations``
-    to its first ``N`` entries (``0`` = summary-only) while
-    ``violation_count``, ``rule_counts``, ``metrics``, ``status``,
-    ``coverage``, ``source_cell_rollup`` and ``waived``/``waived_*`` keep the
-    true totals; the control run is never capped and ``waived`` is not
-    capped. A capped report gains ``violations_truncated: True`` and
-    ``violations_serialized``; both are absent otherwise, and a run without
-    the flag is byte-identical to before. See
-    :mod:`klayout_tools.drc_violation_cap`.
+    ``max_violations`` (issue #8215, ``--max-violations``) and
+    ``max_violations_per_rule`` (issue #12294,
+    ``--max-violations-per-rule``) cap what is *serialized*, never what is
+    *counted*: applied last, after waivers and every count, they keep the
+    first ``N`` entries of ``violations`` overall or of each rule (``0`` =
+    summary-only). The control run and ``waived`` are never capped, and
+    passing both raises :class:`DrcError`. The report fields a cap adds are
+    documented on :func:`~klayout_tools.drc_violation_cap.cap_violations`.
 
     Raises :class:`DrcError` if the file is missing/unreadable, the deck
     name is unknown, ``top`` names a cell absent from the stream, a rule is
@@ -2387,6 +2362,7 @@ def run_drc(
     # and only markers overlapping the middle instance are reported, so a
     # cell cut at its boundary is judged as placed among identical
     # neighbours. The report gains ``tile``; absent otherwise.
+    check_caps(max_violations, max_violations_per_rule, DrcError)
     tile_pair = parse_tile(tile) if isinstance(tile, str) else tile
     control_result = None
     if negative_control is not None:
@@ -2414,7 +2390,7 @@ def run_drc(
     report = _assemble_report(path, setup, state, waivers_file)
     if control_result is not None:
         report["negative_control"] = control_result
-    return cap_report_violations(report, max_violations)
+    return cap_report_violations(report, max_violations, max_violations_per_rule)
 
 
 def drc_exit_code(report: dict[str, Any]) -> int:
@@ -2489,9 +2465,9 @@ def rerun_drc_report(
     diffing the fresh report against the committed one.
 
     Replays the recorded file and deck using the original engine: the recorded
-    ``top`` cell for both engines (default: all tops for curated, a single top
-    for KLayout), the negative control for both engines (issue #8217, its file
-    resolved as recorded), and rule selectors and tile for curated reruns.
+    ``top`` cell for both engines (default: all tops for curated, a single top for
+    KLayout), the negative control (issue #8217, file as recorded), a native run's
+    ``--deck-define`` overrides (#11721), and a curated rerun's rule selectors and tile.
 
     Diffs the fresh report against the committed one via
     :func:`~klayout_tools.drc_rerun_replay.rerun_result` (a portable committed
@@ -2520,7 +2496,7 @@ def rerun_drc_report(
         _recorded_rule_selectors,
         _recorded_tile,
         _rerun_pdk_selection,
-        recorded_native_deck_vars,
+        recorded_native_options,
         recorded_waivers_file,
         rerun_input_path,
         rerun_result,
@@ -2563,7 +2539,7 @@ def rerun_drc_report(
         native_kwargs = replay_prelude_kwargs(committed, deck)
         if native_kwargs and pdk_variant is None and pdk_root is None:
             eff_root = recorded_pdk_root(committed, deck, eff_variant)
-        native_kwargs["deck_vars"] = recorded_native_deck_vars(committed)
+        native_kwargs.update(recorded_native_options(committed))
         fresh = run_drc_klayout_engine(
             file_path,
             deck,
@@ -2825,7 +2801,10 @@ def _validate_derived_layer(rule: DrcRule) -> None:
             f"rule '{rule.id}': unknown derived_layer mode "
             f"'{derived.mode}' (known: {', '.join(sorted(_DERIVED_LAYER_MODES))})"
         )
-    if derived.mode in ("union", "scope_other") and derived.intersect_with is None:
+    if (
+        derived.mode in ("union", "scope_other", "implicit_implant")
+        and derived.intersect_with is None
+    ):
         raise DrcError(
             f"rule '{rule.id}': mode '{derived.mode}' requires intersect_with"
         )
@@ -2833,7 +2812,7 @@ def _validate_derived_layer(rule: DrcRule) -> None:
         raise DrcError(f"rule '{rule.id}': 'scope_other' mode requires other_layer")
     if derived.mode == "scope_other" and rule.check not in _TWO_LAYER_CHECKS:
         raise DrcError(f"rule '{rule.id}': 'scope_other' requires a two-layer check")
-    validate_derived_contexts(rule.id, derived, "derived_layer")
+    validate_derived_filters(rule.id, derived, "derived_layer")
 
 
 def _validate_other_layer_selection(rule: DrcRule) -> None:
@@ -3206,8 +3185,9 @@ def _run_density_check(region: Any, rule: DrcRule, dbu: float) -> list[Any]:
 
 
 def _dispatch_region_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> bool:
-    """Run a :data:`_REGION_CHECKS` rule (issues #3587, #3607) or a two-mask
-    rule (#10984), recording its outcome in ``state``; ``False`` otherwise.
+    """Run a :data:`_REGION_CHECKS` rule (issues #3587, #3607), a two-mask
+    rule (#10984) or a butted-enclosure rule (#11309), recording its outcome
+    in ``state``; ``False`` otherwise.
 
     A region rule resolves its own layers (named layers other than the
     checked one may be absent) and decides checked-vs-inapplicable itself --
@@ -3220,6 +3200,9 @@ def _dispatch_region_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> 
         return True
     if rule.check in _OPERAND_CHECKS:
         drc_operand.run_operand_rule(rule, setup, state, _record_violation)
+        return True
+    if rule.check == BUTTED_ENCLOSED:
+        run_butted_enclosed_rule(rule, setup, state, _record_violation)
         return True
     if rule.check not in _REGION_CHECKS:
         return False

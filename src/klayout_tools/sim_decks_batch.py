@@ -43,7 +43,9 @@ from . import (
     sim_deck_init_provenance,
     sim_decks,
     sim_decks_pool_width,
+    sim_decks_reduce,
     sim_decks_resume,
+    sim_decks_thread_pin,
     sim_remote,
     sim_staging,
 )
@@ -51,7 +53,9 @@ from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_contract_jobspec import physical_cores_worker_flag
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_refusal import BatchLaunchUnknown
+from .sim_corner_keys import remote_key_warnings
 from .sim_decks import DECKS_FIELD
+from .sim_decks_timeout import unit_budget_s
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
 
@@ -89,7 +93,9 @@ def _deck_batch_command(
     documents for any ``batch`` job; one that states it is forwarded as is,
     and the host and memory caps stay the worker's. The worker records its
     pool in the job's output root, beside the report it may not live to
-    write."""
+    write. A job in scope of the implicit thread pin also carries the step
+    that supplies it to a runner predating it (issue #11748,
+    :func:`sim_decks_thread_pin.job_step`)."""
     return (
         sim_batch._job_stderr_capture_prefix()
         + sim_batch.runner_preflight_script(
@@ -99,9 +105,11 @@ def _deck_batch_command(
             required_features=tuple(sim_batch._request_features(worker_request)),
         )
         + sim_batch._deck_preflight_lines()
+        + sim_decks_thread_pin.job_step(worker_request, version_check)
         + f'{sim_decks_pool_width.POOL_RECORD_DIR_ENV}="$EDA_OUTPUT_DIR" '
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
         "--backend local-parallel --format json"
+        + sim_decks_reduce.job_flag(worker_request)
         + physical_cores_worker_flag(worker_request.get("options"))
         + f' --outdir "$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}"'
         f' > "$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"'
@@ -134,7 +142,7 @@ def balanced_slices(
     serial = sim_batch_plan.deck_serial_worst_s
     if fits(serial(units)):
         return [units]
-    if fits(max(unit["timeout_s"] for unit in units)):
+    if fits(max(map(unit_budget_s, units))):
         # Boundaries move with the job count, so a binary search could skip
         # the first fitting partition when neighboring decks have unequal budgets.
         for jobs in range(2, len(units)):
@@ -165,6 +173,12 @@ def assess_deck_list(
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
     slices = balanced_slices(config, units)
+    config = sim_decks_thread_pin.assess_prelaunch(
+        config,
+        request.get("options") or {},
+        slices,
+        lambda ref: sim_decks_thread_pin.read_file(ref["staged"]),
+    )
     # Ceiling and memory policy are common to all slices. Match the receipt:
     # take the first slice with the greatest job_bound_s. Adding startup slack
     # can make different serial sums tie, and a stated timeout ties every slice.
@@ -178,7 +192,7 @@ def assess_deck_list(
             ),
         )
     )
-    return config, sim_batch_plan.plan_deck_job(
+    job_ceiling = sim_batch_plan.plan_deck_job(
         config,
         largest,
         request=request,
@@ -186,6 +200,8 @@ def assess_deck_list(
         advisory_units=units,
         advisory_slices=slices,
     )
+    config.announce_held()  # every deck refusal has passed
+    return config, job_ceiling
 
 
 def preflight_deck_member(
@@ -205,6 +221,9 @@ def preflight_deck_member(
         request_dir=os.path.dirname(os.path.abspath(request_path)),
         allow_worker_form=False,
     )
+    if check_budget_ceiling:  # not an attach, which collects and runs nothing
+        # The set takes no --command-approvals: the environment governs.
+        sim_decks_reduce.approve(units, None, backend="batch")
     config, largest = assess_deck_list(
         request,
         units,
@@ -214,6 +233,7 @@ def preflight_deck_member(
     )
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))
+        plan_out["warnings"][:0] = remote_key_warnings(request)  # issue #12019
     return largest
 
 
@@ -240,7 +260,7 @@ def describe_deck_units(
     ``job_unit_count`` stays absent, as it does for a corner request."""
     described = sim_batch.assess_job_ceiling(
         unit_count=len(units),
-        per_unit_timeout_s=max(unit["timeout_s"] for unit in units),
+        per_unit_timeout_s=max(map(unit_budget_s, units)),
         config=config,
     )
     fields = ("unit_count", "job_unit_count", "per_unit_timeout_s", "max_units_per_job")
@@ -288,6 +308,13 @@ def _prepare_decks_batch(
     )
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
+    local_paths = {item.staged_name: str(item.local_path) for item in files}
+    config = sim_decks_thread_pin.assess_prelaunch(
+        config,
+        request.get("options") or {},
+        [units],
+        lambda ref: sim_decks_thread_pin.read_file(local_paths[ref["staged"]]),
+    )
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
     expected = sim_decks_resume.tracked_source_digests()
     spec = sim_batch.BatchJobSpec(
@@ -304,6 +331,7 @@ def _prepare_decks_batch(
         max_launch_attempts=config.max_launch_attempts,
         inputs=(
             *(_job_input(item, expected) for item in files),
+            *sim_decks_reduce.job_inputs(units, local_paths),
             sim_batch.BatchJobInput(
                 name=remote_transport.REMOTE_REQUEST_FILENAME,
                 label="request",
@@ -374,7 +402,13 @@ def _run_decks_batch(
             )
             enable_error_report()
             timestamps.client_submitted_at = sim_batch._utc_now()
-            sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
+            sim_batch.submit_job(
+                config,
+                job_id,
+                spec,
+                staged_inputs_root=root,
+                unit_count=len(worker_request[DECKS_FIELD]),
+            )
         observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
         timestamps.client_launched_at = sim_batch._utc_now()
         receipt.mark("launched")
@@ -385,6 +419,7 @@ def _run_decks_batch(
             outdir=outdir,
             timestamps=timestamps,
             prelaunch=config.feature_diagnostic,
+            prelaunch_minimum=config.engine_minimum_diagnostic,
             prelaunch_init=sim_deck_init_provenance.from_config(request, config),
             policy=request,
             capacity_wait=observed,
@@ -433,6 +468,7 @@ def _submit_decks_batch_only(
                 artifacts_dir=outdir,
                 submit_extra={"staged_inputs_root": root},
                 launch_extra={"on_phase": receipt.mark},
+                on_capacity_refused=receipt.capacity_refused,
                 submit_token=submit_token,
             )
     except sim_batch.BatchError as exc:

@@ -60,16 +60,15 @@ See ``docs/cli/characterize.md`` for the request/response contract.
 from __future__ import annotations
 
 import os
-import re
 from functools import partial
 from typing import Any
 
-from . import characterize_leg, liberty_writer
+from . import characterize_attributes, characterize_leg, liberty_writer
 from ._jsonnum import is_finite_number
 from ._paths import load_request_json, resolve_relative
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, sha256_file
-from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
 from .characterize_arcs import DerivedArc, FunctionError, derive_arcs
+from .characterize_capacitance import _resolve_pin_capacitance, header_note, probe_point
 from .characterize_capacity import capacity_shard, with_batch_passthrough
 from .characterize_cards import (
     _POWER_CARDS,
@@ -93,6 +92,13 @@ from .characterize_instances import (
     _leakage_states,
     _rail_nodes,
 )
+from .characterize_netlist import (
+    netlist_lines,
+    resolve_global_nodes,
+    tie_report,
+    warning_report,
+)
+from .characterize_netlist_reader import ModelInputs, read_subckt_terminals
 from .characterize_osdi import resolve_osdi_preload
 from .characterize_pool import run_cells_partitioned
 from .characterize_probe import probe_netlist_cells as _probe_netlist_cells
@@ -131,8 +137,6 @@ _SETTLE_MARGIN_FRACTION = 0.9
 
 #: Default per-corner ngspice timeout (s) for the generated sim request.
 DEFAULT_TIMEOUT_S = 900.0
-
-_SUBCKT_RE = re.compile(r"^\s*\.subckt\s+(\S+)((?:\s+\S+)*)\s*$", re.IGNORECASE)
 
 #: The four NLDM tables, and the measurement-name suffix each is read from.
 _TABLES = (
@@ -235,8 +239,9 @@ def run_characterize(
     # Resolve *every* cell before simulating *any*: a typo in the fifth
     # cell's pin list must not cost the first four cells' simulation time.
     resolved: list[tuple[dict[str, Any], tuple[DerivedArc, ...]]] = []
+    model_inputs = ModelInputs(request.get("models"), corner["process"], request_dir)
     for where, spec in _cell_entries(request, tuple(cells) if cells else None):
-        cell = _resolve_cell_spec(spec, request_dir, where)
+        cell = _resolve_cell_spec(spec, request_dir, where, model_inputs)
         if batch:
             arcs = _resolve_arcs_for(spec.get("arcs"), cell, f"{where}.arcs")
         else:
@@ -330,7 +335,7 @@ def run_characterize(
                 f"could not compare against '{compare_to}': {exc}"
             ) from exc
 
-    return _build_response(
+    report = _build_response(
         grid=grid,
         corner=corner,
         thresholds=thresholds,
@@ -343,6 +348,8 @@ def run_characterize(
         batch=batch,
         failed_cells=failed_cells,
     )
+    report.update(warning_report(cell for cell, _ in resolved))
+    return report
 
 
 def _characterize_cell(
@@ -540,7 +547,10 @@ def _cell_entries(
 
 
 def _resolve_cell_spec(
-    spec: dict[str, Any], request_dir: str, where: str
+    spec: dict[str, Any],
+    request_dir: str,
+    where: str,
+    model_inputs: ModelInputs | None = None,
 ) -> dict[str, Any]:
     name = spec.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -556,7 +566,7 @@ def _resolve_cell_spec(
         raise CharacterizeError(f"cell netlist not found: {netlist_path}")
 
     subckt = spec.get("subckt") or name
-    terminals = _read_subckt_terminals(netlist_path, subckt)
+    terminals = read_subckt_terminals(netlist_path, subckt, CharacterizeError)
 
     pins = _resolve_pins(spec, subckt, where)
     power = _resolve_power_pins(spec, terminals, pins, where)
@@ -564,16 +574,13 @@ def _resolve_cell_spec(
         clock_pin, clock_edge, static_inputs, latch = resolve_sequential(
             spec, pins, where
         )
-    except SequentialSpecError as exc:
-        raise CharacterizeError(str(exc)) from exc
-
-    try:
         constrained_pins = resolve_constrained_pins(spec, pins, clock_pin, where)
         async_pins = resolve_async_pins(
             spec, pins, clock_pin, static_inputs, constrained_pins, where
         )
     except (ConstraintError, SequentialSpecError) as exc:
         raise CharacterizeError(str(exc)) from exc
+    area, footprint = characterize_attributes.resolve(spec, where, CharacterizeError)
 
     declared = {pin["name"] for pin in pins} | set(power.values())
     missing = [terminal for terminal in terminals if terminal not in declared]
@@ -596,6 +603,9 @@ def _resolve_cell_spec(
         "name": name,
         "subckt": subckt,
         "netlist_path": netlist_path,
+        "global_nodes": resolve_global_nodes(
+            netlist_path, subckt, _rail_nodes({"power_pins": power}), model_inputs
+        ),
         "terminals": terminals,
         "pins": pins,
         "power_pins": power,
@@ -603,7 +613,8 @@ def _resolve_cell_spec(
         "output_pins": tuple(
             pin["name"] for pin in pins if pin["direction"] == "output"
         ),
-        "area": spec.get("area"),
+        "area": area,
+        "footprint": footprint,
         "where": where,
         "clock_pin": clock_pin,
         "clock_edge": clock_edge,
@@ -724,41 +735,6 @@ def _resolve_power_pins(
             )
         resolved[extra_key] = extra_value
     return resolved
-
-
-def _read_subckt_terminals(netlist_path: str, subckt: str) -> tuple[str, ...]:
-    """Return ``subckt``'s terminal names, in declaration order.
-
-    The order is load-bearing: a SPICE ``X`` instance line is positional, so
-    the generated testbench binds nodes by the position each terminal appears
-    in here, never by the order the request happens to list pins in."""
-    try:
-        with open(netlist_path, encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
-    except OSError as exc:
-        raise CharacterizeError(f"could not read '{netlist_path}': {exc}") from exc
-
-    for line in fold_spice_continuations(lines):
-        match = _SUBCKT_RE.match(strip_spice_inline_comment(line))
-        if match is None:
-            continue
-        if match.group(1) != subckt:
-            continue
-        terminals = tuple(
-            token
-            for token in match.group(2).split()
-            if "=" not in token and token.lower() != "params:"
-        )
-        if not terminals:
-            raise CharacterizeError(
-                f"subcircuit '{subckt}' in '{netlist_path}' declares no terminals"
-            )
-        return terminals
-    raise CharacterizeError(
-        f"no `.subckt {subckt}` found in '{netlist_path}' -- set "
-        "the cell's `subckt` field if the subcircuit name differs from "
-        "its `name`"
-    )
 
 
 def _resolve_corner(request: dict[str, Any]) -> dict[str, Any]:
@@ -1112,8 +1088,9 @@ def _build_stimulus_plan(
     zero-volt ammeter pair (``Vpd<tag>``/``Vpg<tag>``), so the charge each
     rail delivers to *that* instance over *that* edge is one ``INTEG`` card
     away -- no second simulation campaign, and no cross-talk between the
-    instances sharing the deck. See :func:`_build_power_tables` for how the
-    four charges per point become ``rise_power``/``fall_power``.
+    instances sharing the deck (``.GLOBAL`` nodes: ``characterize_netlist``).
+    :func:`_build_power_tables` turns the four charges into
+    ``rise_power``/``fall_power``.
 
     **Leakage** is measured on ``2**n`` extra, never-switching instances --
     one per input state, supply (and every input held high) through its own
@@ -1154,7 +1131,7 @@ def _build_stimulus_plan(
     # `options.osdi_preload` rides the generated sim request instead (see
     # `_build_sim_request`), which `klt sim` emits as `pre_osdi` lines in the
     # `.control` block it generates itself (issue #2513).
-    lines.append(f".include {cell['netlist_path']}")
+    lines.extend(netlist_lines(cell))
     lines.append(f"Vdd vdd 0 DC {spice_number(vdd)}")
 
     rail_nodes = _rail_nodes(cell)
@@ -1224,8 +1201,9 @@ def _build_stimulus_plan(
                 )
 
     cap_points: list[dict[str, Any]] = []
-    cap_ramp_ns = min(ramps)
-    cap_load_pf = min(grid["output_load_pf"])
+    probe = probe_point(grid)
+    cap_ramp_ns = _ramp_ns(probe["input_transition_ns"], thresholds)
+    cap_load_pf = probe["output_load_pf"]
     # The charge is integrated over the *library's own slew-threshold region*
     # of the applied ramp, not over the whole rail-to-rail edge -- see
     # `_build_pin_capacitance` for why. The stimulus is a known linear ramp,
@@ -1385,26 +1363,16 @@ def _build_sim_request(
 
 
 def _rebase_models(models: dict[str, Any], request_dir: str) -> dict[str, Any]:
-    """Re-anchor a relative ``models.lib`` onto the **characterize** request's
-    own directory.
-
-    ``klt sim`` resolves a relative ``models.lib`` against *its* request
-    file's directory, and this command's generated sim request lives in the
-    output directory, not beside the caller's request -- so a request saying
-    ``"lib": "models.lib"`` would otherwise be looked for under
-    ``.klt/characterize/``. Absolutising here keeps "paths resolve against the
-    request file's own directory" true for every path in a `klt characterize`
-    request, which is the convention every other request-taking verb states.
-    Left untouched when ``pdk``/``pdk_root`` is given: `klt sim` then joins
-    ``lib`` against the resolved PDK variant directory, which has nothing to
-    do with either request's location.
-    """
-    lib = models.get("lib")
-    if not isinstance(lib, str) or not lib.strip():
-        return models
+    """Anchor model files at the caller's request before writing the sim request.
+    PDK-relative paths are resolved against the variant by the simulator."""
     if models.get("pdk") is not None or models.get("pdk_root") is not None:
         return models
-    return {**models, "lib": resolve_relative(lib, request_dir)}
+    rebased = dict(models)
+    for field in ("lib", "param_file"):
+        ref = models.get(field)
+        if isinstance(ref, str) and ref.strip():
+            rebased[field] = resolve_relative(ref, request_dir)
+    return rebased
 
 
 def _extract_measurements(
@@ -1783,6 +1751,7 @@ def _build_library(
         f"Generated by `klt characterize` from {os.path.basename(request_path)}. "
         f"Delay, transition, internal power, and leakage. Single corner "
         f"({corner['name']}); {len(results)} cell(s): {cell_names}."
+        f"{header_note(grid, results)}"
     )
     return liberty_writer.Library(
         name=library_name,
@@ -1796,46 +1765,6 @@ def _build_library(
         thresholds=thresholds,
         comment=comment,
     )
-
-
-def _resolve_pin_capacitance(
-    pin: dict[str, Any], measured: dict[str, dict[str, Any]]
-) -> dict[str, Any]:
-    """Decide what one pin's ``capacitance`` is, and say where it came from.
-
-    Precedence (issue #2512): a caller-declared ``pins[].capacitance_pf``
-    always wins -- overriding a measurement with a known-good number is a
-    legitimate thing to do, and an override that the tool quietly discarded
-    would be worse than no override at all. Otherwise the measured value is
-    used. Output pins have neither.
-
-    The returned dict is both what the emitter reads and what the response
-    reports, so the two can never disagree about which source won.
-    """
-    declared = pin["capacitance_pf"] if pin["direction"] == "input" else None
-    entry = measured.get(pin["name"]) if pin["direction"] == "input" else None
-    measured_pf = entry["capacitance_pf"] if entry else None
-    if declared is not None:
-        source = "declared"
-        effective = declared
-    elif measured_pf is not None:
-        source = "measured"
-        effective = measured_pf
-    else:
-        source = None
-        effective = None
-    return {
-        "capacitance_pf": effective,
-        "capacitance_source": source,
-        "declared_capacitance_pf": declared,
-        "measured_capacitance_pf": measured_pf,
-        "measured_rise_capacitance_pf": (
-            entry["rise_capacitance_pf"] if entry else None
-        ),
-        "measured_fall_capacitance_pf": (
-            entry["fall_capacitance_pf"] if entry else None
-        ),
-    }
 
 
 def _build_liberty_cell(
@@ -1916,6 +1845,7 @@ def _build_liberty_cell(
         pins=tuple(pins),
         state=state.group,
         area=cell["area"],
+        footprint=cell["footprint"],
         cell_leakage_power=leakage["cell_leakage_power_pw"],
         leakage_power=tuple(
             liberty_writer.LeakagePower(when=state["when"], value=state["value_pw"])
@@ -2118,6 +2048,7 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
             "engine": environment.get("engine"),
             "engine_version": environment.get("engine_version"),
             "engine_build": environment.get("engine_build"),
+            **tie_report(cell),
             **{k: environment[k] for k in _CLOSURE_ENV_KEYS if k in environment},
             "window": {
                 "settle_ns": result["plan"]["window"]["rise_start_ns"],
@@ -2191,6 +2122,7 @@ def _build_response(
             "internal_energy": "pJ",
             "leakage_power": "pW",
         },
+        "pin_capacitance_probe": probe_point(grid),
         "arcs": single["arcs"] if single else None,
         "leakage": single["leakage"] if single else None,
         "cells": entries,

@@ -13,7 +13,8 @@ a pair that is equivalent. This stage proves such a pair from the
    ``simplemap`` to a one-bit cell and ``check -assert`` both modules, then
    export them as Yosys JSON (:mod:`klayout_tools.equiv_transition_miter`
    explains why an alias is a shared bit id there).
-2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Two registers
+2. **Map.** (:mod:`klayout_tools.equiv_transition_map`.) Registers are
+   paired as ``request.register_map`` states (issue #12115), and otherwise two
    correspond when a *stable* public name (no auto-generated ``_<n>_``
    hierarchy component) aliases both Q nets -- or, failing that, with every
    ``/`` of a name read as ``.`` (``u_c/q`` is ``u_c.q``, issue #11218), used
@@ -32,19 +33,29 @@ a pair that is equivalent. This stage proves such a pair from the
    members, so a map that needs a join is made on a second export of both
    sides without it, holding the registers as stored. A proof on such a map
    also asserts that no flip-flop input can be ``x``, since its states are
-   taken to be 0 or 1. What is not
-   established, and anything else the map cannot handle, is unsupported and the
-   existing fallback (stage 2) runs unchanged.
-3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
-   and assert case-equality of every primary output bit and every flip-flop
-   input bit (D, C, R, E, ...). ``sat -set-def-inputs -prove-asserts`` then proves
-   them equal for *every* state and input. With matching types, equal inputs
-   preserve the correspondence at the next clock edge, so by induction the
-   designs are equivalent from every corresponding initial state -- the claim
+   taken to be 0 or 1. A register no name pairs -- one stored inverted keeps
+   no name on its Q (issue #12065) -- is paired by simulation
+   (:mod:`klayout_tools.equiv_transition_inversion`), also only as a hint.
+   What is not established, and anything else the map cannot handle, is
+   unsupported and the existing fallback (stage 2) runs unchanged.
+   With ``fsm_encoding`` and ``register_map`` both given, gold's state
+   registers are first re-encoded per the map (issue #12355,
+   :mod:`klayout_tools.equiv_transition_fsm`).
+3. **Prove.** Remove every flip-flop or latch (:mod:`.equiv_transition_latch`),
+   make each pair's Q one shared input and assert case-equality of every output
+   bit and input bit (D, C, R, E) of each. ``sat -set-def-inputs
+   -prove-asserts`` then proves them equal for *every* state and input. With
+   matching types, equal inputs preserve the correspondence at the next clock
+   edge, so by induction the designs are equivalent from every corresponding
+   initial state -- the claim
    stage 1's ``equiv_induct`` makes, established without relying on names.
+   For a pair differing in reset value alone, gate's Q and D are complemented
+   instead, so the same induction preserves ``gate == ~gold``.
    For an uninitialized group the shared bit can take the initial value of
    its sole reader-visible member. Every unread member can then differ from
    the shared bit without affecting outputs or any flip-flop's inputs.
+   A circuit too hard to prove in one query is asked in groups
+   (:mod:`klayout_tools.equiv_transition_groups`, issue #12078).
 
 Soundness: the map is only a *hint*; the SAT proof is the evidence, and a
 wrong or incomplete hint can only fail to prove. A joined group is not a
@@ -52,8 +63,8 @@ hint: it rests on its own duplicate proof, which quantifies over the
 members' states independently. A found model (a state and input where some
 compared bit differs) is **not** a mismatch verdict -- it is
 reported as ``not_proven`` and the bounded stage-2 search decides as before.
-Unsupported state (latches, memories, formal cells), a timeout or a Yosys
-error all fall back the same way. The proof is two-valued like the rest of
+Unsupported state (set/reset latches, memories, formal cells), a timeout or a
+Yosys error all fall back the same way. The proof is two-valued like the rest of
 ``klt equiv``, except that ``x`` constants are modelled (``-set-def-inputs``
 implies undef modelling), so two sides that resolve an ``x`` differently do
 not prove.
@@ -69,21 +80,25 @@ from functools import partial
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
-from ._yosys_script import yosys_path_token
-from .equiv_elaboration import paired_design_lines
+from .equiv_reset_start import check_reset_port
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
-from .equiv_transition_map import duplicate_groups, plan
-from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter
+from .equiv_transition_fsm import Recoder
+from .equiv_transition_groups import progress, proof_summary, prove
+from .equiv_transition_inversion import SimulatedPairing
+from .equiv_transition_latch import input_kind, model_latches
+from .equiv_transition_map import Plan, duplicate_groups, plan
+from .equiv_transition_miter import Sharing, build_miter
 from .equiv_transition_outcome import (
     TransitionOutcome,
-    _block,
     _details,
     _diagnostic,
     _fallback,
     _outcome,
-    classify,
+    proven_block,
+    proven_message,
 )
+from .equiv_transition_scripts import _write_analysis_script, _write_proof_script
 from .equiv_transition_startup import (
     require_defined,
     reset_problem,
@@ -107,57 +122,6 @@ PROOF_SCRIPT = "equiv_seq_transition.ys"
 PROOF_LOG = "equiv_seq_transition.log"
 
 
-def _write_lines(path: str, lines: list[str]) -> None:
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
-
-
-def _write_analysis_script(
-    path: str,
-    *,
-    gold: dict[str, Any],
-    gate: dict[str, Any],
-    port_map: dict[str, str],
-    json_path: str,
-    elaborated_path: str | None = None,
-    coalesce: bool = True,
-) -> None:
-    """Stage 1's own preparation of both sides, then ``simplemap`` (one-bit
-    flip-flop cells), ``check -assert`` (no combinational loop, no conflicting
-    driver, no used-but-undriven wire: a circuit whose functions are not well
-    defined is unsupported, never proven) and the JSON export the mapping is
-    computed from. Every path is absolute, like stage 1's own scripts. The
-    stored analysis also exports the cells before ``simplemap``."""
-
-    lines = paired_design_lines(
-        gold, gate, port_map, elaborated_path, coalesce=coalesce
-    )
-    if not coalesce:
-        lines.append(f"write_json {yosys_path_token(unmapped_path(json_path))}")
-    lines += ["simplemap", "check -assert", f"write_json {yosys_path_token(json_path)}"]
-    _write_lines(path, lines)
-
-
-def _write_proof_script(
-    path: str, *, miter_path: str, sat_timeout_s: int, merge_cells: bool = False
-) -> None:
-    """``-set-def-inputs`` makes every module input -- the shared primary
-    inputs *and* the shared state bits -- a defined Boolean, so the proof
-    covers every state; ``-show-public`` lists the comparison wires so a found
-    model names exactly which bits differ. ``merge_cells`` shares identical
-    combinational cells across the sides first, assertions excepted: without
-    ``opt -noff`` nothing has, and a wide operator then dominates the run."""
-
-    lines = [f"read_json {yosys_path_token(miter_path)}"]
-    if merge_cells:
-        lines.append("opt_merge * t:$assert %d")
-    lines.append(
-        "sat -set-def-inputs -prove-asserts -show-public "
-        f"-timeout {sat_timeout_s} {MODULE}"
-    )
-    _write_lines(path, lines)
-
-
 # --------------------------------------------------------------------------- #
 # Driver
 # --------------------------------------------------------------------------- #
@@ -178,6 +142,18 @@ def _load_analysis(path: str) -> tuple[dict[str, Any], str | None]:
     return document, None
 
 
+def _model(
+    document: dict[str, Any], recoder: Recoder | None, stdout: str, json_path: str
+) -> str | None:
+    """Rewrite the export's latches, then its re-encoded state registers;
+    returns why the pair is unsupported, or ``None``."""
+
+    refusal = model_latches(document)
+    if refusal or recoder is None:
+        return refusal
+    return recoder.apply(document, stdout, json_path)
+
+
 def _analyze(
     *,
     gold: dict[str, Any],
@@ -191,6 +167,7 @@ def _analyze(
     elaborated_path: str | None,
     stored_path: str | None,
     stored: bool = False,
+    recoder: Recoder | None = None,
 ) -> _Outcome:
     """Run the analysis script and load its design export:
     ``("planned", document, elapsed)`` or ``(status, reason, elapsed)``.
@@ -217,6 +194,7 @@ def _analyze(
             json_path=json_path,
             elaborated_path=stored_path if stored else elaborated_path,
             coalesce=not stored,
+            keep_counter=recoder is not None,
         )
     except OSError as exc:
         return "inconclusive", f"could not write the analysis script ({exc})", 0.0
@@ -249,8 +227,8 @@ def _analyze(
     problem = problem or expired
     if problem:
         return "inconclusive", problem, budget.elapsed
-    if reset:
-        return "unsupported", reset, budget.elapsed
+    if refusal := reset or _model(document, recoder, analysis.stdout, json_path):
+        return "unsupported", refusal, budget.elapsed
     return "planned", document, budget.elapsed
 
 
@@ -262,6 +240,8 @@ def _map(
     run_yosys: Callable[..., Any],
     budget: Budget,
     read_stored: Callable[[], _Outcome],
+    register_map: dict[str, str] | None = None,
+    recoder: Recoder | None = None,
 ) -> _Outcome:
     """Map the registers, proving duplicates where one stable name covers
     several flip-flops on a side (issue #11227): ``("planned", plan,
@@ -274,20 +254,34 @@ def _map(
     :func:`_prove` charges an established one. Before the first join,
     ``document`` is replaced by ``read_stored``'s: ``opt -noff`` merges
     registers which may start apart, so a map that needs a join is made,
-    proven and checked on the registers as the designs store them."""
+    proven and checked on the registers as the designs store them. A map with
+    no duplicate to prove is last tried with registers paired by simulation."""
 
     sharing = Sharing()
+    stated: dict[str, Any] = {"register_map": register_map} if register_map else {}
     attempts: Counter[str] = Counter()
     stored = False
     while True:
-        mapped = plan(document, sharing)
-        if not isinstance(mapped, str):
-            problem = startup_problem(mapped)
-            if problem is None:
-                return "planned", mapped._replace(as_stored=stored), budget.elapsed
-            mapped, readings = problem, []
-        else:
-            readings = duplicate_groups(document, sharing)
+        mapped = plan(document, sharing, **stated)
+        readings = (
+            duplicate_groups(document, sharing, **stated)
+            if isinstance(mapped, str)
+            else []
+        )
+        if isinstance(mapped, str) and not readings:  # no duplicate proof left
+            export = os.path.join(output_dir, STORED_JSON if stored else ANALYSIS_JSON)
+            pairer = SimulatedPairing(
+                (recoder and recoder.recoded_path) or export,
+                output_dir=output_dir,
+                yosys_binary=yosys_binary,
+                run_yosys=run_yosys,
+                budget=budget,
+            )
+            mapped = plan(document, sharing, pairer, **stated)
+        problem = mapped if isinstance(mapped, str) else startup_problem(mapped)
+        if problem is None and not isinstance(mapped, str):
+            return "planned", mapped._replace(as_stored=stored), budget.elapsed
+        mapped = str(problem)
         expired = budget.spent("mapping the registers")
         if expired:
             return "inconclusive", expired, budget.elapsed
@@ -328,22 +322,27 @@ def _prove(
     run_yosys: Callable[..., Any],
     budget: Budget,
     paths: dict[str, str | None],
+    recoder: Recoder | None = None,
 ) -> TransitionOutcome:
-    """Write the comparison circuit and script, run ``sat`` and classify its
-    verdict. A circuit with nothing to assert proves nothing, so an empty
-    comparison list is ``unsupported`` before any proof artifact is written.
-    Building and writing the circuit are charged against ``budget``, and the
-    proof run gets only what is left: with none left it does not start.
-    Never raises: every failure is an outcome to fall back from. The proven
-    message names the separator normalisation when it mapped (issue #11218)."""
+    """Write the comparison circuit and script and have :func:`prove` ask
+    ``sat``, in groups if the whole circuit is too much (issue #12078). A
+    circuit with nothing to assert proves nothing, so an empty comparison list
+    is ``unsupported`` before any proof artifact is written. Building and
+    writing the circuit are charged against ``budget``, and the proof runs get
+    only what is left: with none left they do not start. Never raises: every
+    failure is an outcome to fall back from. The proven message names the
+    separator normalisation when it mapped (issue #11218)."""
 
-    gold, gate, pairs, normalised, as_stored = mapped
+    gold, gate, pairs, normalised, as_stored, stated = mapped
     expired = budget.spent("mapping the registers")
     if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
+        details = _details(pairs, None)
+        return _fallback("inconclusive", expired, budget.elapsed, paths, details)
     miter, comparisons = build_miter(gold, gate, pairs)
     if as_stored:
         require_defined(miter, comparisons)
+    if recoder is not None:
+        recoder.restrict(miter, comparisons, pairs)
     expired = budget.spent("building the comparison circuit")
     if not comparisons:
         return _fallback(
@@ -352,82 +351,52 @@ def _prove(
             budget.elapsed,
             paths,
         )
-    if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
-    miter_path = os.path.join(output_dir, MITER_JSON)
-    script_path = os.path.join(output_dir, PROOF_SCRIPT)
-    paths["miter_path"], paths["script_path"] = miter_path, script_path
-    try:
-        with open(miter_path, "w", encoding="utf-8") as handle:
-            json.dump({"creator": "klt equiv transition", "modules": miter}, handle)
-        _write_proof_script(
-            script_path,
-            miter_path=miter_path,
-            sat_timeout_s=max(1, round(budget.remaining)),
-            merge_cells=as_stored,
-        )
-    except OSError as exc:
-        return _fallback(
-            "inconclusive",
-            f"could not write the proof artifacts ({exc})",
-            budget.elapsed,
-            paths,
-        )
-    expired = budget.spent("writing the proof artifacts")
-    if expired:
-        return _fallback("inconclusive", expired, budget.elapsed, paths)
-    proof_timeout = max(round(budget.remaining, 3), 0.001)
-    proof = run_yosys(script_path, proof_timeout, yosys_binary)
-    log_path = os.path.join(output_dir, PROOF_LOG)
-    paths["log_path"] = log_path
-    budget.record_run(proof, log_path)
-    elapsed = budget.elapsed
-    if proof.timed_out:
-        return _fallback(
-            "inconclusive",
-            f"the proof did not complete within {proof_timeout}s (process killed)",
-            elapsed,
-            paths,
-        )
-    if proof.returncode != 0:
-        return _fallback(
-            "inconclusive",
-            yosys_error_message(proof.stdout, proof.stderr, proof.returncode),
-            elapsed,
-            paths,
-        )
-    status, violations, reason = classify(proof.stdout, comparisons)
     compared = {
         "output_bits": sum(c.label.startswith("out.") for c in comparisons),
         "register_input_bits": sum(c.label.startswith("reg.") for c in comparisons),
     }
-    details = _details(pairs, compared)
+    details = _details(pairs, compared) | progress(comparisons, frozenset())
+    if expired:
+        return _fallback("inconclusive", expired, budget.elapsed, paths, details)
+    miter_path = os.path.join(output_dir, MITER_JSON)
+    script_path = os.path.join(output_dir, PROOF_SCRIPT)
+    paths["miter_path"], paths["script_path"] = miter_path, script_path
+
+    def write_script(path: str, circuit_path: str, sat_timeout_s: int) -> None:
+        _write_proof_script(
+            path,
+            miter_path=circuit_path,
+            sat_timeout_s=sat_timeout_s,
+            merge_cells=as_stored,
+        )
+
+    verdict = prove(
+        miter,
+        comparisons,
+        miter_path=miter_path,
+        script_path=script_path,
+        log_path=os.path.join(output_dir, PROOF_LOG),
+        output_dir=output_dir,
+        yosys_binary=yosys_binary,
+        run_yosys=run_yosys,
+        budget=budget,
+        write_script=write_script,
+    )
+    paths["log_path"], elapsed = verdict.log_path, budget.elapsed
+    status, violations, reason = verdict.status, verdict.violations, verdict.reason
+    details |= progress(comparisons, verdict.proven)
     if status == "equivalent":
-        joined = sum(
-            len(left.members) > 1 or len(right.members) > 1 for left, right, _ in pairs
-        )
-        names = "stable RTL names" + (" with '/' read as '.'" if normalised else "")
-        how = (
-            f"mapped one-to-one by {names}"
-            if not joined
-            else f"mapped by {names}, {joined} of them joining flip-flops "
-            f"proven duplicates ({details['registers']['gold']} gold and "
-            f"{details['registers']['gate']} gate flip-flops)"
-        )
-        message = (
-            f"register-transition correspondence proof succeeded: {len(pairs)} "
-            f"register pair(s) {how}; all {compared['output_bits']} primary output "
-            f"bit(s) and {compared['register_input_bits']} flip-flop input bit(s) "
-            "proven equal for every state and input"
-        )
+        message = proven_message(pairs, details, normalised=normalised, stated=stated)
         return _outcome(
             "proven",
             elapsed,
-            _block("proven", details, None, []),
+            proven_block(pairs, details),
             _diagnostic("info", "equiv_transition_proven", message),
             paths,
         )
     reason = undefined_reason(violations) or reason
+    if status == "inconclusive" and verdict.log_path:
+        reason = f"{reason}; {proof_summary(details, input_kind(pairs))}"
     return _fallback(status, reason or "", elapsed, paths, details, violations)
 
 
@@ -442,17 +411,13 @@ def run_transition_check(
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
     elaborated_path: str | None = None,
     stored_path: str | None = None,
+    reset: dict[str, Any] | None = None,
+    register_map: dict[str, str] | None = None,
+    recoder: Recoder | None = None,
 ) -> TransitionOutcome:
-    """Run the register-transition correspondence proof for one pair; never
-    raises, since every failure is an outcome the caller falls back from.
-    ``timeout_s`` is the stage's own budget (#10996): each Yosys run is
-    bounded by what is left of it, and the post-processing between the runs
-    -- the design JSON load, the register map, the duplicate-proof and
-    comparison circuit builds and writes -- is charged against it too, so a
-    large design ends ``inconclusive`` with a report instead of running past
-    the budget. The budget is checked between phases, so one uninterruptible
-    phase can overshoot it. Once a map is established, its block records
-    whether it came from separator normalisation (issue #11218)."""
+    """Try the register-transition proof within its own wall-clock budget.
+    When this check runs first, validate the requested reset against the
+    analyzed ports before a proof can skip stage 1's netlist validation."""
 
     paths: dict[str, str | None] = {
         "miter_path": None,
@@ -472,6 +437,7 @@ def run_transition_check(
         budget=budget,
         elaborated_path=elaborated_path,
         stored_path=stored_path,
+        recoder=recoder,
     )
     status, document, elapsed = analyze()
     if status != "planned":
@@ -483,9 +449,17 @@ def run_transition_check(
         run_yosys=run_yosys,
         budget=budget,
         read_stored=partial(analyze, stored=True),
+        register_map=register_map,
+        recoder=recoder,
     )
     if status != "planned":
         return _fallback(status, mapped, elapsed, paths)
+    if reset is not None:
+        decls = {
+            name: (port["direction"], len(port["bits"]))
+            for name, port in mapped.gold["ports"].items()
+        }
+        check_reset_port(decls, reset)
     outcome = _prove(
         mapped,
         output_dir=output_dir,
@@ -493,6 +467,9 @@ def run_transition_check(
         run_yosys=run_yosys,
         budget=budget,
         paths=paths,
+        recoder=recoder,
     )
     outcome.block["hierarchy_separator_normalised"] = mapped.separator_normalised
+    if recoder is not None:
+        outcome = recoder.finish(outcome, mapped.pairs)
     return outcome

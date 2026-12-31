@@ -25,13 +25,56 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ._verilog_text import mask_verilog_comments_and_strings
 from .functional_verification_base import (
     FunctionalVerificationError,
+)
+from .functional_verification_sdf_module_index import (
+    _VERILOG_MODULE_CHUNK_TEMPLATE,
+    _may_declare,
 )
 from .functional_verification_sdf_rename import _sdf_divider
 
 if TYPE_CHECKING:
     from .verilog_netlist import ParsedVerilogModule
+
+
+#: Two Verilog module-header conventions
+#: :func:`functional_verification_sdf._parse_toplevel_ports` supports: non-ANSI
+#: (``module <name>(<bare port names>);``, directions declared separately in the
+#: body -- what both `klt synthesize`'s Yosys ``write_verilog`` and `klt
+#: place-and-route`'s OpenROAD ``write_verilog`` emit, verified against
+#: ``tests/corpus/statime/gcd_netlist.v``) and ANSI-style (``module
+#: <name>(input wire a, output [7:0] y);``, direction inline per port -- what
+#: the hand-authored SDF integration-test fixtures use). A *mixed* header (some
+#: ports carry an inline direction, others don't -- Verilog's "inherit the
+#: previous port's direction" rule) is rejected rather than guessed at.
+_ANSI_PORT_TOKEN_RE = re.compile(
+    r"^(input|output|inout)\b(?:\s+(?:reg|wire|signed))*\s*(\[[^\]]+\])?\s*"
+    r"([A-Za-z_$][A-Za-z0-9_$]*)$"
+)
+
+
+def _non_ansi_gate_level_chunk(chunk: str, module: str) -> tuple[str, bool] | None:
+    """``(chunk, was_ansi)``: a ``module ... endmodule`` chunk with an all-ANSI
+    header rewritten to the non-ANSI form the gate-level parser reads, else
+    unchanged. ``None`` when the header has no plain port list."""
+    header, _, body = chunk.partition(";")
+    port_list = re.fullmatch(r"module\s+\S+?\s*\(([^()]*)\)\s*", header, re.DOTALL)
+    if port_list is None:
+        return None
+    ansi = [
+        _ANSI_PORT_TOKEN_RE.fullmatch(token.strip())
+        for token in port_list[1].split(",")
+    ]
+    if not all(ansi):
+        return chunk, False
+    ports = [match.groups() for match in ansi if match is not None]
+    names = ", ".join(name for _, _, name in ports)
+    declarations = " ".join(
+        f"{direction} {width or ''} {name};" for direction, width, name in ports
+    )
+    return f"module {module} ({names}); {declarations}\n{body}", True
 
 
 def _parse_sdf_inventory_module(chunk: str) -> list[ParsedVerilogModule]:
@@ -88,17 +131,20 @@ def _find_gate_level_module(
     gate-level grammar (notably an **ANSI-style** module header, which that
     grammar does not model).
     """
-    from .functional_verification_sdf import _VERILOG_MODULE_CHUNK_TEMPLATE
-
     chunk_re = re.compile(
         _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(hdl_toplevel)), re.DOTALL
     )
     for text in source_texts:
-        chunk_match = chunk_re.search(text)
-        if chunk_match is None:
+        # A commented-out declaration is not the module (issue #12086).
+        if not _may_declare(text, hdl_toplevel):
+            continue
+        found = chunk_re.search(mask_verilog_comments_and_strings(text))
+        if found is None:
             continue
         try:
-            modules = parse_module(chunk_match.group(0))
+            # The mask only locates the declaration: the parser reads the
+            # source, whose string operands may be part of an expression.
+            modules = parse_module(text[found.start() : found.end()])
         except Exception:
             # Not parseable as gate-level Verilog (a hand-written RTL top, a
             # construct outside verilog_netlist's narrow grammar) -- no
@@ -210,20 +256,13 @@ def _sdf_unresolvable_cell_instances(
     names: set[str],
     divider: str,
     *,
-    entries: list[tuple[str, int, str]] | None = None,
+    entries: list[tuple[str, int, str]],
 ) -> list[tuple[int, str]]:
     """``(line, instance path)`` for each ``CELL`` that carries
     ``INTERCONNECT`` entries but whose ``INSTANCE`` path starts at no
-    instance in ``names``. ``entries`` is
-    :func:`functional_verification_sdf._sdf_interconnect_entries`' walk of
-    ``text``, for a caller that already holds it."""
-    from .functional_verification_sdf import (
-        _sdf_interconnect_entries,
-        _sdf_split_unescaped,
-    )
+    instance in ``names``."""
+    from .functional_verification_sdf import _sdf_split_unescaped
 
-    if entries is None:
-        entries = _sdf_interconnect_entries(text)
     offenders: dict[str, int] = {}
     for cell_instance, entry_start, _entry in entries:
         if cell_instance in ("", "*") or cell_instance in offenders:
@@ -240,7 +279,7 @@ def _raise_sdf_unresolvable_cell_instances(
     names: set[str],
     divider: str,
     *,
-    entries: list[tuple[str, int, str]] | None = None,
+    entries: list[tuple[str, int, str]],
 ) -> None:
     """Raise over :func:`_sdf_unresolvable_cell_instances`'s offenders (issue
     #5002); a no-op when there are none."""
@@ -259,25 +298,6 @@ def _raise_sdf_unresolvable_cell_instances(
         "the design name -- or regenerate the SDF from the same netlist the "
         "simulation reads"
     )
-
-
-def _reject_sdf_unresolvable_cell_instance(
-    sdf_path: str,
-    source_paths: list[str],
-    hdl_toplevel: str,
-    scope: str | None = None,
-) -> None:
-    """Raise ``FunctionalVerificationError`` when a ``CELL`` with
-    ``INTERCONNECT`` entries is scoped to an instance that is not in the
-    annotation scope's module (issue #5002).
-
-    Conservative like its #3740 sibling: a no-op when the scope module's
-    instance list cannot be derived, when the ``DIVIDER`` is not ``.``/``/``,
-    and for the design's own root cell (empty or ``*`` ``INSTANCE``).
-    """
-    context = _load_sdf_scope_context(sdf_path, source_paths, hdl_toplevel, scope)
-    if context is not None:
-        _raise_sdf_unresolvable_cell_instances(*context)
 
 
 def _reject_sdf_unresolvable_scopes(

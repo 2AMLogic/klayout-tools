@@ -11,11 +11,17 @@ import json
 from typing import Any
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
-#: spot capacity, how many jobs to keep in flight) and never change what a
-#: shard computes. They are left out of :func:`request_sha256` so a sharded
-#: ``--submit-only --wait-for-capacity`` can be collected by an
-#: ``--attach <map>`` that (by design) cannot repeat that flag (issue #4878).
-_SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
+#: spot capacity or for one launch command, how many jobs to keep in flight) and
+#: never change what a shard computes. They are left out of
+#: :func:`request_sha256` so a sharded ``--submit-only --wait-for-capacity`` can
+#: be collected by an ``--attach <map>`` that (by design) cannot repeat that flag
+#: (issue #4878), and a ``--resume`` after a launch timeout can raise
+#: ``launch_timeout_s`` (issue #11162).
+_SUBMISSION_ONLY_BATCH_FIELDS = (
+    "capacity_wait_s",
+    "launch_timeout_s",
+    "max_concurrent_jobs",
+)
 
 
 def _canonical_sha256(document: Any) -> str:
@@ -171,9 +177,60 @@ def differing_request_fields(
     )
 
 
+#: Where a submit receipt and a shard map keep a corner request's submitted
+#: ``options.timeout_s`` (issue #11882). ``--timeout-s`` is folded into that
+#: field before the request is digested, and a later ``--attach`` without the
+#: flag cannot recover the value from a digest.
+SUBMITTED_TIMEOUT_KEY = "submitted_timeout_s"
+
+
+def submitted_timeout(request: dict[str, Any]) -> dict[str, Any]:
+    """The :data:`SUBMITTED_TIMEOUT_KEY` entry to record for ``request``."""
+    value = (request.get("options") or {}).get("timeout_s")
+    if value is None or "decks" in request or "commands" in request:
+        return {}
+    return {SUBMITTED_TIMEOUT_KEY: value}
+
+
+def timeout_hint(record: dict[str, Any], request: dict[str, Any]) -> str:
+    """The clause a request-mismatch refusal appends when ``record`` (a receipt
+    or shard map) holds a timeout ``request`` does not carry, else ``""``.
+
+    ``--timeout-s`` is parsed as a float that must be positive, and ``600.0``
+    digests apart from ``600``: a recorded integer, or a float at or below
+    zero, can only be restored in the request file.
+
+    A shard-map ``--attach`` can also launch a shard the submit left unlaunched,
+    so a map listing one as ``submitted`` says that too."""
+    recorded = record.get(SUBMITTED_TIMEOUT_KEY)
+    current = (request.get("options") or {}).get("timeout_s")
+    if not isinstance(recorded, (int, float)) or (
+        type(current) is type(recorded) and current == recorded
+    ):
+        return ""
+    if isinstance(recorded, float) and recorded > 0:
+        shown = int(recorded) if recorded.is_integer() else recorded
+        hint = f"; submitted with options.timeout_s {shown}: pass --timeout-s {shown}"
+    else:
+        kind = "an integer" if isinstance(recorded, int) else "a value"
+        hint = (
+            f"; submitted with options.timeout_s {recorded}, {kind} "
+            "--timeout-s cannot express: set it in the request file"
+        )
+    rows = record.get("shards") or []  # a shard map's; a receipt has none
+    if any(isinstance(row, dict) and row.get("state") == "submitted" for row in rows):
+        hint += (
+            ". If a shard listed as submitted never started, a plain --attach or "
+            "--resume can launch it even if the submitter heartbeat cannot be read. "
+            "Use --attach --collect-partial to collect without launching"
+        )
+    return hint
+
+
 def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
     """The request identity a shard map records (issue #4878)."""
     return {
         "request_sha256": corner_request_sha256(request),
         "request_sections": request_section_digests(request),
+        **submitted_timeout(request),
     }

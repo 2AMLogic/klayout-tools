@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Any
 
 from .equiv_errors import EquivError
@@ -33,6 +34,7 @@ from .equiv_opaque_ports import (
     signed_ports,
 )
 from .equiv_opaque_sources import VERILOG_ATTRIBUTE
+from .equiv_rtlil_names import resolve_names
 
 #: The one-cell module the planning pass derives the macro under.
 PROBE_MODULE = "__klt_opaque_probe"
@@ -57,7 +59,8 @@ class Interface:
     ports: dict[str, tuple[str, int]]
     #: The top-level interface after applying any request port map.
     top_ports: dict[str, tuple[str, int]]
-    #: ``{parameter: RTLIL value}`` at the instance's parameter values.
+    #: ``{parameter: RTLIL value}`` for every parameter the module declares:
+    #: defaults from ``read_side``, this instance's values after the probe.
     parameters: dict[str, str]
     #: Drive states for each port bit, over the declared width.
     pins: dict[str, tuple[str, ...]]
@@ -76,15 +79,65 @@ class Interface:
     signed_ports: frozenset[str] = frozenset()
 
 
-def probe_source(cell: tuple[str, ...]) -> str:
-    """An RTLIL module holding only ``cell``, unconnected, so ``hierarchy``
-    derives its module from exactly these parameter values."""
-    return "\n".join([f"module \\{PROBE_MODULE}", *cell, "  end", "end", ""])
+def probe_source(*cells: tuple[str, ...]) -> str:
+    """An RTLIL module holding each ``cell`` unconnected, under its instance
+    name, so ``hierarchy`` derives its module from exactly these parameter
+    values (issue #11639: every selected instance in one probe)."""
+    body = [line for cell in cells for line in (*cell, "  end")]
+    return "\n".join([f"module \\{PROBE_MODULE}", *body, "end", ""])
 
 
-def read_side(
-    json_path: str, rtlil_path: str, top: str, instance: str, label: str
-) -> Interface:
+class DesignDump:
+    """The JSON and indexed RTLIL of one planning or parameter-probe snapshot.
+
+    ``two_state`` (issue #12039) is the request's assumption that no cut macro
+    output is ever ``z`` or ``x``, so no released-value path needs checking.
+    """
+
+    def __init__(
+        self, paths: tuple[str, str], label: str, *, two_state: bool = False
+    ) -> None:
+        json_path, self._rtlil_path = paths
+        self.label = label
+        self.two_state = two_state
+        self.modules = load_modules(json_path, label)
+        self._cells: dict[str, dict[str, list[str]]] = {}
+
+    @cached_property
+    def opaque(self) -> frozenset[str]:
+        return frozenset(n for n in self.modules if _blackbox_ports(self.modules, n))
+
+    @cached_property
+    def _rtlil(self) -> dict[str, list[str]]:
+        text = resolve_names(_load_text(self._rtlil_path, self.label))
+        return {
+            name: body.splitlines()
+            for name, body in re.findall(
+                r"^module (\S+)\n(.*?)^end$", text, re.M | re.S
+            )
+        }
+
+    def module_lines(self, name: str) -> list[str]:
+        escaped = name if name.startswith("$") else "\\" + name
+        try:
+            return self._rtlil[escaped]
+        except KeyError as exc:
+            raise EquivError(
+                f"{CUT_FIELD} planning pass dumped no 'module {escaped}'"
+            ) from exc
+
+    def cell_lines(self, module: str, instance: str) -> tuple[str, ...]:
+        if module not in self._cells:
+            self._cells[module] = _rtlil_cells(self.module_lines(module))
+        try:
+            return tuple(self._cells[module]["\\" + instance])
+        except KeyError as exc:
+            raise EquivError(
+                f"{CUT_FIELD} planning pass dumped no cell '{instance}'"
+            ) from exc
+
+
+def read_side(dump: DesignDump, top: str, instance: str) -> Interface:
     """The :class:`Interface` of ``instance`` in one elaborated side, with the
     ports and parameters its module has by default.
 
@@ -93,7 +146,7 @@ def read_side(
     anything but a declared blackbox are both request errors here, where they
     can be named, rather than later inside a proof.
     """
-    modules = _load_modules(json_path, label)
+    modules, label = dump.modules, dump.label
     top_module: Any = modules.get(top)
     cells = top_module.get("cells") if isinstance(top_module, dict) else None
     cell = cells.get(instance) if isinstance(cells, dict) else None
@@ -115,7 +168,7 @@ def read_side(
         )
     for name, other in cells.items():
         kind = other["type"]
-        if kind in modules and _blackbox_ports(modules, kind) is None:
+        if kind in modules and kind not in dump.opaque:
             raise EquivError(
                 f"{CUT_FIELD} '{instance}': {label} still instantiates '{name}' "
                 f"('{kind}') after flattening. The proof requires a flattened top"
@@ -130,17 +183,21 @@ def read_side(
     connections = cell.get("connections", {})
     _refuse_wider(instance, label, module, declared, _widths(connections))
     check_drivers(top_module, instance, ports, connections, label)
-    opaque = frozenset(n for n in modules if _blackbox_ports(modules, n) is not None)
-    feedback = check_released(top_module, instance, ports, opaque, label)
+    opaque = dump.opaque
+    # Only a released output makes feedback something to refuse or match.
+    feedback = (
+        {}
+        if dump.two_state
+        else check_released(top_module, instance, ports, opaque, label)
+    )
     top_ports = top_module.get("ports", {})
     outputs = {
         name: port["bits"]
         for name, port in top_ports.items()
         if port["direction"] != "input"
     }
-    rtlil = _load_text(rtlil_path, label)
-    block = _rtlil_cell(_rtlil_module(rtlil, top), instance)
-    parameters = rtlil_parameters(_rtlil_module(rtlil, module), 2)
+    block = dump.cell_lines(top, instance)
+    parameters = rtlil_parameters(dump.module_lines(module), 2)
     rtlil_parameters(block, 4)  # Refuse real overrides before RTLIL rounds them.
     return Interface(
         module=module,
@@ -159,12 +216,10 @@ def read_side(
     )
 
 
-def read_elaboration(
-    side: Interface, json_path: str, rtlil_path: str, instance: str, label: str
-) -> Interface:
+def read_elaboration(side: Interface, dump: DesignDump, instance: str) -> Interface:
     """``side`` with the ports and parameters of the module the probe derived
     from the instance's parameter values. Every override must be resolved."""
-    modules = _load_modules(json_path, label)
+    modules, label = dump.modules, dump.label
     cell = get_cell(modules, PROBE_MODULE, instance)
     module = str(cell.get("type"))
     ports = _blackbox_ports(modules, module)
@@ -176,9 +231,8 @@ def read_elaboration(
     shapes = port_shapes(ports)
     widths = {name: width for name, (_, width) in shapes.items()}
     _refuse_wider(instance, label, side.module, side.declared, widths)
-    rtlil = _load_text(rtlil_path, label)
-    remaining = _rtlil_cell(_rtlil_module(rtlil, PROBE_MODULE), instance)
-    parameters = rtlil_parameters(_rtlil_module(rtlil, module), 2)
+    remaining = dump.cell_lines(PROBE_MODULE, instance)
+    parameters = rtlil_parameters(dump.module_lines(module), 2)
     # RTLIL prints positive 32-bit signed and unsigned module parameters as
     # the same decimal. -pwires retains the elaborated sign on the wire.
     if parameters.keys() != side.parameters.keys() or len(remaining) > 1:
@@ -209,9 +263,30 @@ def read_elaboration(
 
 def top_ports(path: str, top: str, label: str) -> frozenset[str]:
     """The names of the top-level ports in a design JSON."""
-    module = _load_modules(path, label).get(top)
+    module = load_modules(path, label).get(top)
     ports = module.get("ports") if isinstance(module, dict) else None
     return frozenset(ports if isinstance(ports, dict) else ())
+
+
+def check_port_map(
+    port_map: dict[str, str],
+    originals: dict[str, str],
+    sides: dict[str, dict[str, Any]],
+) -> None:
+    """With a cut, ``port_map`` may only rename top-level ports: renaming a
+    cell would let a missing instance be supplied by another one."""
+    ports = {
+        label: top_ports(originals[label], side["top"], label)
+        for label, side in sides.items()
+    }
+    for gate_name, gold_name in port_map.items():
+        for label, name in (("gate", gate_name), ("gold", gold_name)):
+            if name not in ports[label]:
+                raise EquivError(
+                    f"{CUT_FIELD}: request.port_map names '{name}', which is not "
+                    f"a top-level port of {label} -- with a cut, port_map may "
+                    "only rename top-level ports"
+                )
 
 
 def get_cell(modules: dict[str, Any], module: str, instance: str) -> dict[str, Any]:
@@ -369,7 +444,7 @@ def _load_text(path: str, label: str) -> str:
         ) from exc
 
 
-def _load_modules(path: str, label: str) -> dict[str, Any]:
+def load_modules(path: str, label: str) -> dict[str, Any]:
     """The ``modules`` of a design JSON, ``{}`` for any other shape."""
     try:
         with open(path, encoding="utf-8") as handle:
@@ -383,47 +458,32 @@ def _load_modules(path: str, label: str) -> dict[str, Any]:
     return modules if isinstance(modules, dict) else {}
 
 
-def _rtlil_module(rtlil: str, name: str) -> list[str]:
-    """The body lines of the module ``name`` (its design-JSON spelling) in an
-    RTLIL dump. A module that is not there is an error: reading it as one
-    without parameters would let two sides match unexamined."""
-    header = f"module {name if name.startswith('$') else chr(92) + name}"
-    lines = rtlil.split("\n")
-    if header not in lines:
-        raise EquivError(f"{CUT_FIELD} planning pass dumped no '{header}'")
-    body = lines[lines.index(header) + 1 :]
-    return body[: body.index("end")] if "end" in body else body
-
-
-def _rtlil_cell(module: list[str], instance: str) -> tuple[str, ...]:
-    """The header and ``parameter`` lines of the cell ``instance`` in an RTLIL
-    module body; a cell that is not there is an error, as above."""
+def _rtlil_cells(module: list[str]) -> dict[str, list[str]]:
+    """Index each cell's header and parameter lines within an RTLIL module."""
+    cells: dict[str, list[str]] = {}
     block: list[str] = []
     for line in module:
-        if line.startswith("  cell ") and line.split()[-1] == f"\\{instance}":
+        if line.startswith("  cell "):
+            block = cells[line.split()[-1]] = [line]
+        elif line == "  end":
+            block = []
+        elif block and line.startswith("    parameter "):
             block.append(line)
-        elif block:
-            if line == "  end":
-                break
-            if line.startswith("    parameter "):
-                block.append(line)
-    if not block:
-        raise EquivError(f"{CUT_FIELD} planning pass dumped no cell '{instance}'")
-    return tuple(block)
+    return cells
 
 
 def verify_cut_ports(
-    path: str, top: str, instance: str, label: str, iface: Interface
+    module: dict[str, Any], instance: str, label: str, iface: Interface
 ) -> None:
     """Check every proof port on the optimized design that will be stashed."""
-    module = _load_modules(path, label).get(top, {})
     if instance in module.get("cells", {}):
         raise EquivError(f"{CUT_FIELD} '{instance}': the cell remains on {label}")
-    exposed = port_shapes(module.get("ports", {}))
+    exposed = module.get("ports", {})
     for name, (direction, _) in iface.ports.items():
         pin = f"{instance}.{name}"
         expected = ("output" if direction == "input" else "input", iface.declared[name])
-        if exposed.get(pin) != expected:
+        port = exposed.get(pin, {})
+        if (port.get("direction"), len(port.get("bits", ()))) != expected:
             raise EquivError(
                 f"{CUT_FIELD} '{instance}': {label} lacks the expected "
                 f"{expected[1]}-bit {expected[0]} '{pin}' after the cut"

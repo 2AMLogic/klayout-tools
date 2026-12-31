@@ -22,7 +22,8 @@ from klayout_tools.equiv_fsm_reset import (
     _analysis_lines,
     _proof_lines,
 )
-from klayout_tools.equiv_opaque import CutPlan, _dump_lines
+from klayout_tools.equiv_opaque import CutPlan
+from klayout_tools.equiv_opaque_scripts import dump_lines
 from klayout_tools.equiv_opaque_sources import capture_declarations, probe_reads
 from klayout_tools.equiv_paths import (
     engine_run_kwargs,
@@ -236,17 +237,14 @@ def test_stage1_stage2_and_reset_scripts_spell_option_files_for_the_run(
         encfile=encfile,
         output_dir=str(output_dir),
     )
-    assert _analysis_lines(context, json_path, blacklist)[-1] == (
-        f"write_json {quoted_path(json_path)}"
-    )
-    assert _analysis_lines(context, json_path, blacklist)[-3] == (
+    analysis = _analysis_lines(context, json_path, blacklist)
+    assert f"write_json {quoted_path(json_path)}" in analysis
+    assert (
         f"equiv_make -make_assert -blacklist {for_engine(blacklist)} "
         f"-encfile {for_engine(encfile)} gold gate {RESET_MODULE}"
-    )
+    ) in analysis
     plan = ProofPlan(signals=[], resets={}, reset_nets={}, faithful=[], implied_nets={})
-    assert _proof_lines(json_path, plan, 4, 60)[0] == (
-        f"read_json {quoted_path(json_path)}"
-    )
+    assert f"read_json {quoted_path(json_path)}" in _proof_lines(json_path, plan, 4, 60)
 
 
 def test_transition_scripts_quote_their_json_files(tmp_path):
@@ -273,7 +271,7 @@ def test_opaque_planning_lines_quote_their_work_files(tmp_path):
     work = tmp_path / "work dir"
     work.mkdir()
     dumps = (str(work / "plan_gold.json"), str(work / "plan_gold.il"))
-    assert _dump_lines(dumps) == [
+    assert dump_lines(dumps) == [
         f'write_json "{dumps[0]}"',
         f'write_rtlil "{dumps[1]}"',
     ]

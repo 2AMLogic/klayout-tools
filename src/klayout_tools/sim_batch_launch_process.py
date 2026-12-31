@@ -33,6 +33,7 @@ from typing import Any, ParamSpec, TypeVar
 from ._broken_pipe import print_diagnostic
 from .remote_launcher import _signal_handlers_install, _signal_handlers_restore
 from .sim_batch_contract import BatchClientInterrupted
+from .sim_batch_observer import ignore_phase
 
 #: Seconds a stopped launcher's process group has between SIGTERM and SIGKILL:
 #: 2am's provisioner releases its reservation from an EXIT trap.
@@ -56,7 +57,11 @@ class _StopScope:
 _scope: contextvars.ContextVar[_StopScope | None] = contextvars.ContextVar(
     "klt_sim_batch_stop_scope", default=None
 )
-#: The lifeline write end of each launcher running now.
+#: The job whose upload this thread is making under :func:`stoppable_transfers`.
+_transfer_job: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "klt_sim_batch_transfer_job", default=None
+)
+#: The lifeline write end of each supervised command running now.
 _lifelines: set[io.IOBase] = set()
 
 _Handler = Callable[[int, Any], None]
@@ -72,13 +77,14 @@ class LaunchNotStarted(BatchClientInterrupted):
     not_launched = True
 
 
-def _stop_signum() -> int | None:
+def stop_signum() -> int | None:
+    """The signal that stopped this thread's run, else ``None``."""
     scope = _scope.get()
     return None if scope is None else scope.signum
 
 
 def stop_requested() -> bool:
-    return _stop_signum() is not None
+    return stop_signum() is not None
 
 
 @contextlib.contextmanager
@@ -110,6 +116,18 @@ def scoped(target: Callable[_P, _R]) -> Callable[_P, _R]:
     return _target
 
 
+@contextlib.contextmanager
+def stoppable_transfers(job_id: str) -> Iterator[None]:
+    """Supervise this thread's transfer commands for ``job_id`` like a launcher
+    (on POSIX), so that a stopped run ends an upload part-way through instead of
+    waiting for it (issue #12300)."""
+    token = _transfer_job.set(job_id)
+    try:
+        yield
+    finally:
+        _transfer_job.reset(token)
+
+
 def stop_launchers(signum: int) -> None:
     """Stop every running launcher; the current run starts no other. Safe in
     a signal handler: it takes no lock."""
@@ -122,7 +140,7 @@ def stop_launchers(signum: int) -> None:
 def refuse_if_stopped(job_id: str) -> None:
     """Raise :class:`LaunchNotStarted` once this run has been stopped: the
     check of a queued job before it is uploaded or launched."""
-    if (signum := _stop_signum()) is not None:
+    if (signum := stop_signum()) is not None:
         raise _interrupted(job_id, signum, started=False)
 
 
@@ -170,6 +188,60 @@ def stops_launchers(handler: _Handler) -> _Handler:
     return _handle
 
 
+class _Delivery:
+    """When the signal one :func:`interrupts` block catches is raised."""
+
+    def __init__(self, error: Callable[[int], BatchClientInterrupted]) -> None:
+        self._error = error
+        self._caught = self._holding = False
+        self._pending: int | None = None
+
+    def catch(self, signum: int, _frame: Any) -> None:
+        if not self._caught:
+            self._caught = True
+            self._pending = signum
+            if not self._holding:
+                self._raise_pending()
+
+    @contextlib.contextmanager
+    def holding(self, hold: bool) -> Iterator[None]:
+        before, self._holding = self._holding, hold
+        try:
+            if not hold:
+                self._raise_pending()
+            yield
+        except BatchClientInterrupted:
+            self._pending = None  # the one on its way out reports the signal
+            raise
+        finally:
+            self._holding = before
+            # Also when the block failed some other way: the launchers are
+            # already stopped, so the interrupt wins over that error, which
+            # stays on it as ``__context__``.
+            if not before:
+                self._raise_pending()
+
+    def _raise_pending(self) -> None:
+        signum, self._pending = self._pending, None
+        if signum is not None:
+            raise self._error(signum)
+
+
+#: The delivery of the :func:`interrupts` block the main thread is in.
+_delivery: contextvars.ContextVar[_Delivery | None] = contextvars.ContextVar(
+    "klt_sim_batch_signal_delivery", default=None
+)
+
+
+def signals_held(hold: bool = True) -> contextlib.AbstractContextManager[None]:
+    """Within :func:`interrupts`, raise a caught signal only when this block
+    ends, so that it cannot land part-way through a change of state; launchers
+    are stopped at once either way. ``hold=False`` lifts that inside such a
+    block, for a read that records nothing and can take minutes."""
+    delivery = _delivery.get()
+    return contextlib.nullcontext() if delivery is None else delivery.holding(hold)
+
+
 @contextlib.contextmanager
 def interrupts(describe: Callable[[str], str], job_id: str = "") -> Iterator[None]:
     """In the main thread, turn SIGINT/SIGTERM into a stop of every launcher
@@ -180,22 +252,21 @@ def interrupts(describe: Callable[[str], str], job_id: str = "") -> Iterator[Non
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    raised = False
 
-    def _raise(signum: int, _frame: Any) -> None:
-        nonlocal raised
-        if not raised:
-            raised = True
-            name = signal.Signals(signum).name
-            raise BatchClientInterrupted(describe(name), job_id=job_id, signum=signum)
+    def _error(signum: int) -> BatchClientInterrupted:
+        name = signal.Signals(signum).name
+        return BatchClientInterrupted(describe(name), job_id=job_id, signum=signum)
 
+    delivery = _Delivery(_error)
     previous: dict[int, Any] = {}
     with stop_scope():
-        _signal_handlers_install(previous, stops_launchers(_raise))
+        token = _delivery.set(delivery)
+        _signal_handlers_install(previous, stops_launchers(delivery.catch))
         try:
             yield
         finally:
             _signal_handlers_restore(previous)
+            _delivery.reset(token)
 
 
 def report_interrupt(job_id: str, exc: BaseException) -> None:
@@ -213,20 +284,45 @@ def interrupted_fields() -> dict[str, bool]:
 
 
 def interruptible(launch: Callable[..., Any]) -> Callable[..., Any]:
-    """``launch(config, job_id, ...)`` for ``klt sim``: an interrupt ends the
-    launcher and is reported on stderr with the job id."""
+    """Stop the launcher on interrupt and report recovery for its job ID.
+
+    Once ``launching`` is recorded, only a refusal or a skipped launch
+    rules out a paid attempt reaching the fleet.
+    """
 
     @functools.wraps(launch)
-    def _launch(config: Any, job_id: str, **kwargs: Any) -> Any:
+    def _launch(
+        config: Any,
+        job_id: str,
+        *,
+        on_phase: Callable[[str], None] = ignore_phase,
+        **kwargs: Any,
+    ) -> Any:
+        phase = "submitted"
+
+        def record_phase(state: str) -> None:
+            nonlocal phase
+            # The record and the phase ``describe`` reads change as one step.
+            with signals_held():
+                on_phase(state)
+                phase = state
+                if state == "launching" and stop_requested():
+                    # Stopped before dispatch: put the earlier record back.
+                    on_phase("launch_skipped")
+                    phase = "launch_skipped"
+                    refuse_if_stopped(job_id)
+
         def describe(name: str) -> str:
+            outstanding = phase not in ("submitted", "launch_refused", "launch_skipped")
+            recovery = _recovery(job_id, outstanding=outstanding)
             return (
-                f"client terminated by {name} while launching job {job_id} "
-                f"(region {config.region}); {_recovery(job_id)}"
+                f"client terminated by {name} for job {job_id} "
+                f"(region {config.region}). {recovery}"
             )
 
         try:
             with interrupts(describe, job_id):
-                return launch(config, job_id, **kwargs)
+                return launch(config, job_id, on_phase=record_phase, **kwargs)
         except BatchClientInterrupted as exc:
             report_interrupt(job_id, exc)
             raise
@@ -237,26 +333,34 @@ def interruptible(launch: Callable[..., Any]) -> Callable[..., Any]:
 def run(
     argv: list[str], timeout_s: float, env: dict[str, str] | None
 ) -> subprocess.CompletedProcess[str]:
-    """``subprocess.run`` with captured text, except that a launcher's process
-    group is tied to this process."""
-    if argv[1:3] != ["launch", "--job"] or os.name != "posix":
+    """``subprocess.run`` with captured text, except that the process group of a
+    launcher, or of a :func:`stoppable_transfers` command, is tied to this
+    process."""
+    supervised = argv[1:3] == ["launch", "--job"] or _transfer_job.get() is not None
+    if not supervised or os.name != "posix":
         return subprocess.run(
             argv, capture_output=True, text=True, timeout=timeout_s, env=env
         )
     return _run_launcher(argv, timeout_s, env)
 
 
-def _recovery(job_id: str) -> str:
+def _recovery(job_id: str, *, outstanding: bool) -> str:
+    if not outstanding:
+        return "No launch is outstanding."
     return (
-        "the launcher is stopped. The job may or may not have launched: check "
+        "The launcher is stopped. The job may or may not have launched: check "
         f"klt sim --job-status {job_id}, withdraw it with klt sim --cancel {job_id}"
     )
 
 
-def _interrupted(job_id: str, signum: int, *, started: bool) -> BatchClientInterrupted:
+def _interrupted(
+    job_id: str, signum: int, *, started: bool, paid: bool = True
+) -> BatchClientInterrupted:
     name = signal.Signals(signum).name
     kind = BatchClientInterrupted if started else LaunchNotStarted
-    detail = _recovery(job_id) if started else "its launcher was not started"
+    detail = _recovery(job_id, outstanding=started and paid)
+    if not started:
+        detail = f"its launcher was not started. {detail}"
     return kind(
         f"client terminated by {name}; job {job_id}: {detail}",
         job_id=job_id,
@@ -275,7 +379,7 @@ def _withdrawn(status: io.BufferedIOBase | io.RawIOBase) -> bool:
 def _run_launcher(
     argv: list[str], timeout_s: float, env: dict[str, str] | None
 ) -> subprocess.CompletedProcess[str]:
-    job_id = argv[3]
+    job_id = _transfer_job.get() or argv[3]
     lifeline_read, lifeline_write = os.pipe()
     status_read, status_write = os.pipe()
     with (
@@ -328,8 +432,13 @@ def _run_launcher(
         returncode = int(value)
     else:  # stopped from outside, or the supervisor itself died
         returncode = supervisor.returncode or -signal.SIGTERM
-    if (signum := _stop_signum()) is not None and returncode != 0:
-        raise _interrupted(job_id, signum, started=kind != "not-started")
+    if (signum := stop_signum()) is not None and returncode != 0:
+        raise _interrupted(
+            job_id,
+            signum,
+            started=kind != "not-started",
+            paid="--apply" in argv,
+        )
     return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
 

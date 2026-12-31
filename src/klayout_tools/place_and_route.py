@@ -41,6 +41,7 @@ from typing import Any
 from . import env_provenance_repo, output_lock
 from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_check as _place_and_route_check
+from . import place_and_route_checkpoint_run as _checkpoints  # issue #11979
 from . import place_and_route_fence_audit as _fence_audit  # issue #11303
 from . import place_and_route_fence_release as _fence_release
 from . import place_and_route_lef_warnings as _lef_warnings  # issue #10982
@@ -49,21 +50,25 @@ from . import place_and_route_macro_models as _macro_models
 from . import place_and_route_macro_pg_pins as _pg_pins
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
+from . import place_and_route_open_inputs as _open_inputs  # issue #11674
 from . import place_and_route_power_supplies as _power_supplies
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
 from . import place_and_route_route_overflow as _route_overflow
 from . import place_and_route_split_cuts as _split_cuts  # issue #9239
+from . import place_and_route_stage_script as _stage_script  # issue #11979
 from . import place_and_route_warnings as _pnr_warnings
 from ._dont_use import cell_exclusion_fields
-from ._openroad_io import read_metrics, write_script
+from ._openroad_io import read_metrics, stage_script_path, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
 from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
-from .pdk_sweep_corners import list_sweep_corners
+from .openroad_verilog import engine_netlist
+from .place_and_route_artifacts import _validate_outputs as _validate_outputs
+from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
 from .place_and_route_base import _ANTENNA_VIOLATIONS_END as _ANTENNA_VIOLATIONS_END
 from .place_and_route_base import (
@@ -76,6 +81,8 @@ from .place_and_route_base import (  # noqa: F401 -- compatibility re-exports
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_BEGIN,
     _MAX_TRANSITION_LIBRARY_VIOLATIONS_BEGIN,
     PdnCoreFitError,
+    _extract_deck_for,
+    _require_extract_deck_for_cell_library,
     reported_violation_count,
 )
 from .place_and_route_base import (
@@ -103,9 +110,6 @@ from .place_and_route_base import _SPEF_NET_CHECK_END as _SPEF_NET_CHECK_END
 from .place_and_route_base import _SPEF_NET_CHECK_RE as _SPEF_NET_CHECK_RE
 from .place_and_route_base import STAGE_ORDER as STAGE_ORDER
 from .place_and_route_base import _coverage_declaration as _coverage_declaration
-from .place_and_route_base import (
-    _require_extract_deck_for_cell_library as _require_extract_deck_for_cell_library,
-)
 from .place_and_route_cell_libraries import _ANTENNA_DIODE_CELLS as _ANTENNA_DIODE_CELLS
 from .place_and_route_cell_libraries import _CTS_BUFFER_CELLS as _CTS_BUFFER_CELLS
 from .place_and_route_cell_libraries import _FILLER_CELLS as _FILLER_CELLS
@@ -125,9 +129,12 @@ from .place_and_route_cell_libraries import (
 )
 
 # Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
+from .place_and_route_corner_decks import resolve_run_decks
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
+from .place_and_route_dont_touch import validate_dont_touch
 from .place_and_route_fences import fence_failure_context, final_group_reports
+from .place_and_route_gds_grid import view_rounding_warnings
 
 # The DEF->GDS merge subsystem (issue #1090/#438/#1032/#1029/#1488) lives in
 # `place_and_route_gds_merge.py` (issue #1820 split). `_merge_def_to_gds` is
@@ -146,6 +153,7 @@ from .place_and_route_gds_merge import (
 )
 from .place_and_route_gds_merge import merge_def_to_gds_step as _merge_def_to_gds
 from .place_and_route_hints import antenna_repair_failure
+from .place_and_route_layer_floor import preflight_layer_floor
 from .place_and_route_layer_map import explain_spef_layer_map
 from .place_and_route_layer_map import layer_map_warnings as _layer_map_warnings
 from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
@@ -154,7 +162,6 @@ from .place_and_route_layers import _signal_routing_layers as _signal_routing_la
 from .place_and_route_layers import layer_has_rc as _layer_has_rc
 from .place_and_route_macro_gap_probe import macro_gap_fields
 from .place_and_route_macro_halo import _macro_blockage_regions
-from .place_and_route_macro_lib import check_output_transition_tables
 from .place_and_route_macro_pin_tracks import pin_track_fields
 
 # The joint preflight compares the PDN strap minimum with the requested core.
@@ -166,21 +173,19 @@ from .place_and_route_pin_connectivity import (
     apply_pin_connectivity,
     audit_pin_connectivity,
 )
-from .place_and_route_pins import netlist_top_ports, pin_abutment, read_def_pins
+from .place_and_route_pins import netlist_top_ports
 from .place_and_route_portable import finish_response as _finish_response
+from .place_and_route_post_route import post_route_scope
 
 # The power-delivery audit (issue #2086): reads the DEF this run wrote and
-# reports what was actually *placed* (tapcells/endcaps/fillers, PDN
-# special-net structure), plus the loud `warnings` strings an absent or
-# partial power delivery earns. Kept in its own module for the same reason
-# `place_and_route_sta.py` is -- a self-contained, single-purpose subsystem
-# (DEF text parsing + grading) that does not belong in this file's stage
-# orchestration.
+# reports what was actually *placed* (tapcells/endcaps/fillers, PDN special
+# nets), with loud `warnings` for an absent or partial power delivery.
 from .place_and_route_power_audit import (
     audit_power_delivery as audit_power_delivery,
 )
 from .place_and_route_power_echo import power_response_block
 from .place_and_route_power_pins import _POWER_PIN_PATTERNS as _POWER_PIN_PATTERNS
+from .place_and_route_preplaced_pins import def_pin_fields
 from .place_and_route_reports import (
     build_congestion,
     detailed_route_convergence,
@@ -246,7 +251,6 @@ from .place_and_route_request import (
 from .place_and_route_request_checks import (
     _ALLOWED_REQUEST_KEYS as _ALLOWED_REQUEST_KEYS,
 )
-from .place_and_route_request_checks import _validate_outputs as _validate_outputs
 from .place_and_route_request_checks import (
     _validate_request_level as _validate_request_level,
 )
@@ -296,13 +300,10 @@ from .place_and_route_script import (
 )
 
 # The post-route multi-corner sweep + SPEF-annotated STA subsystem (issues
-# #949/#948/#961) lives in `place_and_route_sta.py` (issue #1808 split). The
-# rest of this module never calls these directly by their own names -- they
-# are re-exported purely so `klayout_tools.place_and_route.<name>` keeps
-# working (the test suite imports several of them by that path from before
-# this split). The redundant `X as X` aliases mark them as intentional
-# re-exports (mirrors `gen_compose.py`'s own re-export block for
-# `gen_compose_routing.py`'s names).
+# #949/#948/#961) lives in `place_and_route_sta.py` (issue #1808 split). Names
+# this module does not call are re-exported so callers (the test suite among
+# them) keep reaching them as `klayout_tools.place_and_route.<name>`; the
+# redundant `X as X` aliases mark those re-exports as intentional.
 from .place_and_route_sta import _def_pin_net_names as _def_pin_net_names
 from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_metrics
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep
@@ -445,8 +446,10 @@ def load_request(
         request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
     )
     validate_threads(request, threads)
-    if "stage_timeout_s" in request:
-        _positive_number(request["stage_timeout_s"], "request.stage_timeout_s")
+    validate_dont_touch(request)  # issue #11745, also `--check`
+    for key in ("stage_timeout_s", "pin_audit_timeout_s"):
+        if key in request:
+            _positive_number(request[key], f"request.{key}")
     _validate_outputs(request, request_path)
     return request
 
@@ -463,22 +466,12 @@ def _validate_pdn_core_fit(
     """Issue #2170: raise when this request's strap geometry cannot fit the
     core its floorplan will produce.
 
-    ``_validate_floorplan`` and ``_validate_power`` each validate their own
-    block in isolation, and both pass on a request whose strap geometry
-    cannot physically fit the floorplan's core -- the platform's own
-    verbatim straps plus a small/utilization-derived core. That pair fails
-    deep inside the "floorplan" stage with ``pdngen``'s own PDN-0185
-    "Insufficient width", which names neither request field. This is the
-    joint check; :func:`run_place_and_route` calls it only after
-    ``_resolve_lef``, because it reads the resolved tech LEF (strap-layer
-    routing direction, manufacturing grid) and cell LEF (standard-cell
-    ``SIZE``, for the utilization method's derived core size). It never
-    rejects a request OpenROAD would have accepted -- see
-    :mod:`klayout_tools.place_and_route_pdn_fit`'s own module docstring.
-
-    Kept out of :func:`run_place_and_route`'s own body so the raise-branch
-    is not one more decision point in that already-baselined function
-    (``complexity-baseline.json``).
+    Each block validates alone, but the pair can fail deep in "floorplan" with
+    ``pdngen``'s PDN-0185, which names neither request field. Runs after
+    ``_resolve_lef``: it reads the tech LEF (strap direction, grid) and cell
+    LEF (``SIZE``, for a utilization-derived core). Never rejects a request
+    OpenROAD would accept (:mod:`klayout_tools.place_and_route_pdn_fit`).
+    Separate to keep a branch out of a ``complexity-baseline.json`` function.
     """
     message = check_pdn_core_fit(
         floorplan=floorplan,
@@ -502,6 +495,7 @@ def run_place_and_route(
     threads: int | str | None = None,
     reuse_outputs_dir: bool = False,
     resume: bool = False,
+    route_checkpoint: int | None = None,
     capacity_wait_s: float | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
@@ -561,6 +555,8 @@ def run_place_and_route(
     stage whose commit record (:mod:`klayout_tools.place_and_route_resume`)
     matches the stage's input hash and whose artifacts are on disk, adding
     ``resume: {"resumed_stages": [...]}`` to the response.
+    ``route_checkpoint`` (``--route-checkpoint <i>``, issue #11979) resumes
+    the ``route`` stage from a pass checkpoint of an earlier run.
 
     **Density-frontier search (issue #11291).** A request carrying
     ``utilization_search`` runs the flow per grid point of requested
@@ -568,6 +564,7 @@ def run_place_and_route(
     publishes the winner's artifacts (:mod:`klayout_tools.place_and_route_search`).
     """
     request = load_request(request_path, threads=threads)
+    _checkpoints.validate_flag(route_checkpoint, resume, request)
     # `resume` (issue #4411) reuses the stage artifacts of an interrupted run
     # in the same directory, so it lifts the populated-`outputs.dir` refusal.
     _own_stage_root(
@@ -607,6 +604,8 @@ def run_place_and_route(
     )
     assert _ownership is not None  # supplied by `owns_run`
     if selected == "batch":
+        if route_checkpoint is not None:
+            raise PlaceAndRouteError(_checkpoints.BATCH_REFUSAL)
         return place_and_route_batch_single.run_batch(
             request_path,
             request,
@@ -637,6 +636,7 @@ def run_place_and_route(
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
         resume=resume,
+        route_checkpoint=route_checkpoint,
     )
 
 
@@ -817,6 +817,7 @@ def _validate_stage_prerequisites(
         )
 
 
+@post_route_scope  # the merge's progress log also covers the steps after it (#11743)
 def _run_single_corner(
     request_path: str,
     request: dict[str, Any],
@@ -826,14 +827,12 @@ def _run_single_corner(
     corner_override: str | None = None,
     output_subdir: str | None = None,
     resume: bool = False,
+    route_checkpoint: int | None = None,
 ) -> dict[str, Any]:
     """One full floorplan-through-``target_stage`` flow for an already-loaded
-    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once,
-    or once per ``pdk.rebuild_corners`` entry).
-
-    The caller owns the output lock. Each rebuild corner gets its own
-    ``output_subdir`` and ``corner_override``.
-    """
+    ``request`` (issue #3507: the unit :func:`run_place_and_route` runs once, or
+    once per ``pdk.rebuild_corners`` entry). The caller owns the output lock;
+    each rebuild corner gets its own ``output_subdir`` and ``corner_override``."""
     request_dir = os.path.dirname(os.path.abspath(request_path))
     # Issue #6764/#9510: every envelope anchors on the request's checkout, not the cwd.
     repo_root, out_root = env_provenance_repo.checkout_roots(request_dir)
@@ -880,38 +879,35 @@ def _run_single_corner(
         strict_lef,
         post_route_spef,
         portable_paths,
-        output_dbu_um,
+        merge_options,
         post_route_sdf,
         multicycle,
-        post_route_sdf_time_unit,
+        post_route_sdf_options,
         timing_margins,
         route_pin_access,
         route_detailed,
         macro_views,
+        dont_touch,
     ) = checks
 
     liberty_path, corner, pdk_info = _resolve_liberty(
         cell_library, requested_corner, variant=pdk_variant, root=pdk_root
     )
     tech_lef, cell_lef = _resolve_lef(cell_library, pdk_info, interconnect_corner)
+    _open_inputs.reject_open_inputs(netlist_path, hdl_toplevel, cell_lef, macros)
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
-    macro_liberty_paths = _sweep_macro_libs(macros, corner)
-    corners = list_sweep_corners(
-        cell_library, pdk_info, PlaceAndRouteError, sweep_corners
+    macro_liberty_paths, corners, repair_corners = resolve_run_decks(
+        checks, pdk_info, corner, liberty_path
     )
-    swept_macro_libs = [
-        path for swept in corners for path in _sweep_macro_libs(macros, swept["name"])
-    ]
-    check_output_transition_tables(macro_liberty_paths + swept_macro_libs)
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
     views = _macro_views.MacroViews(
-        macro_views, output_dir, hdl_toplevel, post_route_spef, corners
+        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks
     )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
@@ -922,20 +918,19 @@ def _run_single_corner(
             error_cls=PlaceAndRouteError,
         )
 
-        # Size the floorplan using the same masters that OpenROAD will load.
+        netlist = engine_netlist(netlist_path, output_dir, error_cls=PlaceAndRouteError)
         cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
             floorplan=floorplan,
             power=power,
             tech_lef=tech_lef,
             cell_lefs=cell_lefs,
-            netlist_path=netlist_path,
+            netlist_path=netlist.path,
             hdl_toplevel=hdl_toplevel,
         )
 
         split_cuts_warnings = _split_cuts.input_warnings(power, tech_lef)
         stage_index = STAGE_ORDER.index(target_stage)
-        stages_to_run = STAGE_ORDER[: stage_index + 1]
 
         _validate_stage_prerequisites(
             stage_index=stage_index,
@@ -947,12 +942,22 @@ def _run_single_corner(
             tech_lef=tech_lef,
         )
 
-    # A DRT-0218 abort produces no report, so announce pin-access risks before routing.
+    # Announce layout risks before DRT-0218 or DPL-0701 can prevent a report.
+    layer_floor = preflight_layer_floor(cell_library, library, corner_override)
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
     tap_gap, tap_gap_risk = preflight_tap_gap(
-        cell_library, library, power, cell_lef, tech_lef, corner_override
+        cell_library,
+        library,
+        power,
+        cell_lef,
+        tech_lef,
+        corner_override,
+        netlist.path,
+        hdl_toplevel,
+        target_stage=target_stage,
+        timing_margins=timing_margins,
     )
 
     placement_routability: dict[str, Any] = {}
@@ -963,82 +968,60 @@ def _run_single_corner(
     resumed_stages: list[str] = []
     released: list[str] = []  # stages run again without the binder (#11303)
     can_resume = resume
-    # Issue #7411: the deduplicated STA-1253/STA-1311 lines accumulated
-    # across the stage loop below, for the response's `warnings` entry.
-    liberty_warning_lines: list[str] = []
+    liberty_warning_lines: list[str] = []  # deduplicated STA-1253/STA-1311 (#7411)
     lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
-    for stage in stages_to_run:
+    compose = _stage_script.script_composer(
+        _stage_script_lines,
+        checks._replace(netlist_path=netlist.path),
+        tech_lef,
+        cell_lef,
+        liberty_path,
+        macro_liberty_paths,
+        views,
+        repair_corners,
+    )
+    route_stage = _checkpoints.RouteStage(output_dir, hdl_toplevel, route_checkpoint)
+
+    for stage in STAGE_ORDER[: stage_index + 1]:
         clocks = clocks.timed_after(stages)  # issue #10681
-        script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
+        script_path = stage_script_path(output_dir, hdl_toplevel, stage)
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
 
-        lines = _stage_script_lines(
-            stage=stage,
-            instance_groups=groups,
-            checkpoint_in=checkpoint_path,
-            checkpoint_out=next_checkpoint,
-            tech_lef=tech_lef,
-            cell_lef=cell_lef,
-            liberty_path=liberty_path,
-            netlist_path=netlist_path,
-            hdl_toplevel=hdl_toplevel,
-            floorplan=floorplan,
-            io_spec=io_spec,
-            macros=macros,
-            power=power,
-            clocks=clocks,
-            max_transition_ns=max_transition_ns,
-            max_capacitance_pf=max_capacitance_pf,
-            max_fanout=max_fanout,
-            input_delay_ns=input_delay_ns,
-            output_delay_ns=output_delay_ns,
-            multicycle=multicycle,
-            timing_margins=timing_margins,
-            power_activity=power_activity,
-            cell_library=cell_library,
-            seed=seed,
-            output_dir=output_dir,
-            route_critical_nets_percentage=route_critical_nets_percentage,
-            placement_density=placement_density,
-            route_congestion_iterations=route_congestion_iterations,
-            route_allow_congestion=route_allow_congestion,
-            route_layers=route_layers,
-            max_antenna_repair_iterations=max_antenna_repair_iterations,
-            antenna_repair_ratio_margin=antenna_repair_ratio_margin,
-            route_pin_access=route_pin_access,
-            route_detailed=route_detailed,
-            macro_liberty_paths=macro_liberty_paths,
-            library=library,
-        )
-        lines += views.stage_lines(stage)  # issue #11141
-        write_script(
-            script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
-        )
+        lines = compose(stage, clocks, checkpoint_path, None)
 
+        files = _resume.input_files(
+            [netlist_path, tech_lef, cell_lef, liberty_path],
+            macro_liberty_paths + repair_corners.input_paths(stage),
+            macros,
+            floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
+        )
+        ids = repair_corners.stage_digests(stage, [liberty_path, *macro_liberty_paths])
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
             request=request,
             script_lines=lines,
-            input_files=_resume.input_files(
-                [netlist_path, tech_lef, cell_lef, liberty_path],
-                macro_liberty_paths,
-                macros,
-                floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
-            ),
+            input_files=files,
+            identities=ids,
         )
         stage_artifacts = _resume.stage_artifacts(
             hdl_toplevel, stage, next_checkpoint, metrics_path, groups
         ) + views.stage_artifacts(stage)
+        resumed = route_stage.prepare(stage, checks, previous_hash, request, files, ids)
+        if resumed is not None:
+            lines = compose(stage, clocks, resumed["odb_path"], route_checkpoint)
+        write_script(
+            script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
+        )
         record = _resume.reuse_or_invalidate(
             output_dir,
             hdl_toplevel,
             stage,
             stage_hash,
             stage_artifacts,
-            attempt=can_resume,
+            attempt=can_resume and resumed is None,
         )
         can_resume = record is not None
         if record is not None:
@@ -1061,51 +1044,59 @@ def _run_single_corner(
         report_path = _route_overflow.clear_congestion_report(
             stage, output_dir, hdl_toplevel
         )
+        route_stage.before_launch(stage)
 
-        completed, script_path, lines = _fence_release.run_stage_releasing(
-            run_stage,
-            stage,
-            released,
-            script_path,
-            metrics_path,
-            script_lines=lines,
-            report_path=report_path,
-            threads=threads,
-            timeout_s=request.get("stage_timeout_s"),
-            engine_logs=engine_logs,
-            repo_root=out_root,
-        )
-        _check_request_errors(completed)
-        with completed.diagnostics(PlaceAndRouteError):
-            _check_detailed_placement(stage, completed, tap_gap_risk)
-            if completed.returncode != 0:
-                repair = antenna_repair_failure(stage, lines, script_path, completed)
-                raise _route_overflow.route_stage_failure(
-                    _engine_error_message(
-                        stage,
-                        completed,
-                        pdk_info=pdk_info,
-                        macros=macros,
-                        pin_access=pin_access,
-                        pin_constraints=(io_spec or {}).get("pin_constraints"),
-                        top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
-                        antenna_repair=repair,
-                    )
-                    + fence_failure_context(stage, groups),
-                    _route_overflow.route_failure_congestion(
-                        stage, completed, output_dir, hdl_toplevel, macros, repair
-                    ),
-                )
-
-            actual_threads = observed_threads(completed.stdout, threads)
-            metrics = read_metrics(
+        failures = _checkpoints.failure_recorded(route_stage, stage)  # issue #11979
+        with failures, repair_corners.unchanged_decks(stage):
+            completed, script_path, lines = _fence_release.run_stage_releasing(
+                run_stage,
+                stage,
+                released,
+                script_path,
                 metrics_path,
-                label=f"'{stage}' stage",
-                error_cls=PlaceAndRouteError,
-                object_pairs_hook=route_metrics_object if stage == "route" else dict,
+                script_lines=lines,
+                report_path=report_path,
+                threads=threads,
+                timeout_s=request.get("stage_timeout_s"),
+                engine_logs=engine_logs,
+                repo_root=out_root,
             )
-            inventory = clocks.stage_inventory(metrics, completed.stdout or "")
-            inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
+            _check_request_errors(completed)
+            with completed.diagnostics(PlaceAndRouteError):
+                _check_detailed_placement(stage, completed, tap_gap_risk)
+                if completed.returncode != 0:
+                    repair = antenna_repair_failure(
+                        stage, lines, script_path, completed
+                    )
+                    raise _route_overflow.route_stage_failure(
+                        _engine_error_message(
+                            stage,
+                            completed,
+                            pdk_info=pdk_info,
+                            macros=macros,
+                            pin_access=pin_access,
+                            pin_constraints=(io_spec or {}).get("pin_constraints"),
+                            top_ports=netlist_top_ports(netlist_path, hdl_toplevel),
+                            antenna_repair=repair,
+                        )
+                        + fence_failure_context(stage, groups),
+                        _route_overflow.route_failure_congestion(
+                            stage, completed, output_dir, hdl_toplevel, macros, repair
+                        ),
+                    )
+
+                actual_threads = observed_threads(completed.stdout, threads)
+                metrics = read_metrics(
+                    metrics_path,
+                    label=f"'{stage}' stage",
+                    error_cls=PlaceAndRouteError,
+                    object_pairs_hook=route_metrics_object
+                    if stage == "route"
+                    else dict,
+                )
+                inventory = clocks.stage_inventory(metrics, completed.stdout or "")
+                inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
+            route_stage.after_stage(stage, metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
@@ -1149,7 +1140,9 @@ def _run_single_corner(
                 global_route=parse_global_route_congestion(completed.stdout),
                 completeness=parse_routing_completeness(completed.stdout),
                 placement=placement_routability,
-                detailed=detailed_route_convergence(metrics),
+                detailed=detailed_route_convergence(  # issue #11979
+                    metrics, first_pass_ran=route_stage.pass_zero_ran(stage)
+                ),
                 overflow=_route_overflow.grt_overflow(output_dir, hdl_toplevel, macros),
             )
             # Issue #10002: a segment through a fully blocked GCell cannot be
@@ -1161,39 +1154,37 @@ def _run_single_corner(
             # just wrote -- `_run_corner_sweep`/`_corner_sweep_script_lines` explain why
             # this is a separate session rather than more Tcl appended above.
             assert io_spec is not None  # required to reach "route" (validated above)
-            (
-                worst_setup_slack_ns,
-                worst_hold_slack_ns,
-                corner_breakdown,
-                # Issue #1709: the design-rule-check verdict measured in that
-                # same sweep invocation -- no extra OpenROAD launch of its own.
-                max_transition_violation_count,
-                max_capacitance_violation_count,
-                # Issue #2357: the same verdict's library-only counterpart --
-                # against whatever the loaded liberty decks declare, before
-                # any caller-stated constraint is applied.
-                max_transition_violation_count_vs_library,
-                max_capacitance_violation_count_vs_library,
-                library_limit_report_path,
-            ) = _run_corner_sweep(
-                threads=threads,
-                engine_logs=engine_logs,
-                checkpoint_in=next_checkpoint,
-                corners=corners,
-                io_spec=io_spec,
-                clocks=clocks,
-                max_transition_ns=max_transition_ns,
-                max_capacitance_pf=max_capacitance_pf,
-                max_fanout=max_fanout,
-                input_delay_ns=input_delay_ns,
-                output_delay_ns=output_delay_ns,
-                multicycle=multicycle,
-                output_dir=output_dir,
-                hdl_toplevel=hdl_toplevel,
-                library=library,
-                macros=macros,
-                repo_root=out_root,
-            )
+            with repair_corners.unchanged_sweep(corners, macros):
+                (
+                    worst_setup_slack_ns,
+                    worst_hold_slack_ns,
+                    corner_breakdown,
+                    # Issues #1709/#2357: the design-rule verdicts, effective then
+                    # library-only, both from that same sweep (see its docstring).
+                    max_transition_violation_count,
+                    max_capacitance_violation_count,
+                    max_transition_violation_count_vs_library,
+                    max_capacitance_violation_count_vs_library,
+                    library_limit_report_path,
+                ) = _run_corner_sweep(
+                    threads=threads,
+                    engine_logs=engine_logs,
+                    checkpoint_in=next_checkpoint,
+                    corners=corners,
+                    io_spec=io_spec,
+                    clocks=clocks,
+                    max_transition_ns=max_transition_ns,
+                    max_capacitance_pf=max_capacitance_pf,
+                    max_fanout=max_fanout,
+                    input_delay_ns=input_delay_ns,
+                    output_delay_ns=output_delay_ns,
+                    multicycle=multicycle,
+                    output_dir=output_dir,
+                    hdl_toplevel=hdl_toplevel,
+                    library=library,
+                    macros=macros,
+                    repo_root=out_root,
+                )
 
         stages.append(
             _extract_stage_metrics(
@@ -1220,6 +1211,7 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
+        stages[-1].update(route_stage.stage_fields(stage))  # issue #11979
         stages[-1].update(inventory, **pin_track_fields(stage, completed, macros))
         stages[-1].update(_power_supplies.finish_stage(stage, completed, power))
         # Issue #11124: the macro pin gap probe is its own OpenROAD run.
@@ -1263,8 +1255,6 @@ def _run_single_corner(
     spef_sta: dict[str, Any] | None = None
     timing_models: list[dict[str, Any]] = []
     layer_map_info: dict[str, Any] | None = None
-    def_net_names_info: dict[str, Any] | None = None
-    min_area_repair_info: dict[str, Any] | None = None
     merge_info: dict[str, Any] = {}
     well_overlap_info: dict[str, Any] | None = None
     gds_dbu_um: float | None = None
@@ -1283,14 +1273,15 @@ def _run_single_corner(
             hdl_toplevel=hdl_toplevel,
             macros=macros,
             out_path=gds_path,
-            output_dbu_um=output_dbu_um,
+            **merge_options,
         )
         check = audit_pin_connectivity(
             def_path,
             gds_path,
             hdl_toplevel,
-            _EXTRACT_DECK_FOR_CELL_LIBRARY.get(cell_library),
+            _extract_deck_for(cell_library, library),
             cell_lef,
+            request.get("pin_audit_timeout_s"),
         )
         route_open = apply_pin_connectivity(stages[-1], check)
         # Issue #10203: advisory -- the physical-only cells' N-well against each
@@ -1303,87 +1294,69 @@ def _run_single_corner(
             "path": merge_info["path"],
             "resolution": merge_info["resolution"],
         }
-        def_net_names_info = merge_info["def_net_names"]
-        min_area_repair_info = merge_info["min_area_repair"]
-        # Extract SPEF from the merged GDS and read it in a fresh timing session.
-        if post_route_spef:
-            with explain_spef_layer_map(layer_map_info):
-                spef_sta = _post_route_spef_metrics(
-                    threads=threads,
-                    engine_logs=engine_logs,
-                    output_dir=output_dir,
-                    hdl_toplevel=hdl_toplevel,
-                    gds_path=gds_path,
-                    def_path=def_path,
-                    cell_library=cell_library,
-                    liberty_path=liberty_path,
-                    macro_liberty_paths=macro_liberty_paths,
-                    clocks=clocks,
-                    max_transition_ns=max_transition_ns,
-                    max_capacitance_pf=max_capacitance_pf,
-                    max_fanout=max_fanout,
-                    input_delay_ns=input_delay_ns,
-                    output_delay_ns=output_delay_ns,
-                    multicycle=multicycle,
-                    checkpoint_in=checkpoint_path,
-                    macros=macros,
-                    pdk_info=pdk_info,
-                    cell_lef=cell_lef,
-                    # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
-                    write_sdf=post_route_sdf,
-                    sdf_time_unit=post_route_sdf_time_unit,
-                    trailing_lines=views.spef_lines(),
-                    repo_root=out_root,
-                )
-        # Issue #11290: one Liberty timing model per swept corner, from the
-        # routed checkpoint and the SPEF just extracted -- after every stage,
-        # so `--resume` regenerates them.
-        assert checkpoint_path is not None and io_spec is not None  # at "route"
-        timing_models = _macro_models.write_timing_models(
-            views,
-            checkpoint_in=checkpoint_path,
-            spef_path=spef_sta["spef_path"] if spef_sta is not None else None,
-            macros=macros,
-            clocks=clocks,
-            io_spec=io_spec,
-            library=library,
-            threads=threads,
-            engine_logs=engine_logs,
-            repo_root=out_root,
-        )
+        model_corners = corners if views.requested else []
+        with repair_corners.post_route_sessions(model_corners, macros):
+            # Extract SPEF from the merged GDS and read it in a fresh timing session.
+            if post_route_spef:
+                with explain_spef_layer_map(layer_map_info):
+                    spef_sta = _post_route_spef_metrics(
+                        threads=threads,
+                        engine_logs=engine_logs,
+                        output_dir=output_dir,
+                        hdl_toplevel=hdl_toplevel,
+                        gds_path=gds_path,
+                        def_path=def_path,
+                        cell_library=cell_library,
+                        library=library,
+                        liberty_path=liberty_path,
+                        macro_liberty_paths=macro_liberty_paths,
+                        clocks=clocks,
+                        max_transition_ns=max_transition_ns,
+                        max_capacitance_pf=max_capacitance_pf,
+                        max_fanout=max_fanout,
+                        input_delay_ns=input_delay_ns,
+                        output_delay_ns=output_delay_ns,
+                        multicycle=multicycle,
+                        checkpoint_in=checkpoint_path,
+                        macros=macros,
+                        pdk_info=pdk_info,
+                        cell_lef=cell_lef,
+                        # Issues #1002/#8332/#12089: that session's `write_sdf`.
+                        write_sdf=post_route_sdf,
+                        **post_route_sdf_options._asdict(),
+                        trailing_lines=views.spef_lines(),
+                        repo_root=out_root,
+                    )
+            # Issue #11290: a Liberty timing model per swept corner, from the routed
+            # checkpoint and extracted SPEF; after the stages, so `--resume` rebuilds.
+            assert checkpoint_path is not None and io_spec is not None  # at "route"
+            timing_models = _macro_models.write_timing_models(
+                views,
+                checkpoint_in=checkpoint_path,
+                spef_path=spef_sta["spef_path"] if spef_sta is not None else None,
+                macros=macros,
+                clocks=clocks,
+                io_spec=io_spec,
+                library=library,
+                run_corner={"name": corner, "path": liberty_path},
+                threads=threads,
+                engine_logs=engine_logs,
+                repo_root=out_root,
+            )
     else:
         def_path = None
 
-    # Additive field (issue #1826): a pre-route DEF, populated only when `target_stage`
-    # itself is `"place"` or `"cts"` -- the same "only when this is the actual, final
-    # target" convention `def_path` above follows (never populated "along the way" to a
-    # later stage a caller didn't actually ask for). Points at the deterministic
-    # `write_def` path each of those two stages' own Tcl already writes unconditionally
-    # (`"place"` since issue #785; `"cts"` newly added by this issue) -- see
-    # `_stage_script_lines`'s own comments for why those paths are safe to recompute
-    # here rather than threaded back out, exactly like `def_path`/the DRC report path
-    # above already do. `null` at `"floorplan"` (no DEF exists yet) and at `"route"`
-    # (the routed `def_path` above is the right artifact there; this field never doubles
-    # up with it). Issue #1826 resolves gap 1 by reusing the DEF
-    # `_stage_script_lines` already writes, instead of adding a from-scratch
-    # netlist-input mode to `klt sta` (issue #1825).
-    unrouted_def_path = (
-        os.path.join(output_dir, f"{hdl_toplevel}.{target_stage}.def")
-        if target_stage in ("place", "cts")
-        else None
-    )
+    unrouted_def = unrouted_def_path(output_dir, hdl_toplevel, target_stage)
 
-    # Additive field (issue #1091): the `power` echo -- what `request.power` drove
-    # and what the row-rail fallback emitted -- is built in
-    # :mod:`klayout_tools.place_and_route_power_echo`; `power.placed` follows here.
+    # Issue #1091: :mod:`klayout_tools.place_and_route_power_echo` builds the
+    # `power` echo (request and row-rail fallback); `power.placed` follows here.
     power_info, row_rail_info = power_response_block(
         power, cell_library, library, target_stage, macros, stages
     )
 
-    # Additive field (issue #2086): what this run's own DEF says was
-    # *actually placed*, as opposed to the configured fields above. A
-    # `request.power`-less run completes with zero tapcells, PDN and fillers;
-    # `power.placed` counts them and `warnings` below says so in the artifact.
+    # Issue #2086: what this run's own DEF says was *actually placed*, unlike the
+    # configured fields above. A `request.power`-less run completes with zero
+    # tapcells, PDN and fillers; `power.placed` counts them and `warnings` says so.
     # See :mod:`klayout_tools.place_and_route_power_audit`.
     #
     # The masters are the *library's*, not `power_info`'s (which are
@@ -1399,7 +1372,7 @@ def _run_single_corner(
     audit_tap_master, audit_endcap_master = _audit_tapcell_masters(
         cell_library, library
     )
-    audited_def_path = def_path or unrouted_def_path
+    audited_def_path = def_path or unrouted_def
     power_info["placed"] = audit_power_delivery(
         def_path=audited_def_path,
         unavailable_reason=(
@@ -1427,21 +1400,24 @@ def _run_single_corner(
     last_stage = stages[-1]
     warnings = _response_warnings(power_info, stages=stages)
     warnings.extend(_antenna_repair_warnings(target_stage, library))
-    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages))
+    warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages, request))
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
+    warnings.extend(view_rounding_warnings(merge_info.get("gds_view_rounding")))
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
     lib_model = views.run_corner_model(target_stage)
     warnings.extend(views.warnings(spef_sta, timing_models, lib_model))
-    warnings.extend([*pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)])
-    # Additive producer (issue #7411): one entry when any stage's Liberty read
-    # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
+    warnings.extend(
+        [*layer_floor, *pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)]
+    )
+    # Issue #7411: one entry when any Liberty read discarded a timing model.
     warnings.extend(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )
     warnings.extend(_lef_warnings.lef_rule_response_warnings(lef_rule_skips))
     warnings.extend(_fence_release.release_warnings(released))  # issue #11303
+    warnings.extend(_checkpoints.resume_warnings(route_checkpoint))  # issue #11979
     lef_rule_coverage = _lef_warnings.lef_rule_coverage(stages, lef_rule_skips)
 
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
@@ -1473,9 +1449,8 @@ def _run_single_corner(
         "engine_version": engine_version,
         "engine_logs": engine_logs,
         "hdl_toplevel": hdl_toplevel,
-        # Additive field (issue #3751): the netlist `provenance.input.content_hash`
-        # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
-        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
+        "netlist": repo_relative_path(netlist_path, repo_root=repo_root),  # #3751
+        **netlist.report_fields(lambda p: repo_relative_path(p, repo_root=out_root)),
         "status": _lef_warnings.lef_rule_status(lef_rule_coverage, failed=route_open),
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
@@ -1484,8 +1459,8 @@ def _run_single_corner(
         # computed under, as in `klt sta`.
         "power_basis": power_basis_block(power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
-        "timing_repair": timing_margins.response_block(target_stage),
-        "applied": checks.applied_fields(),
+        "timing_repair": timing_margins.response_block(target_stage, repair_corners),
+        "applied": checks.applied_fields(liberty_path, last_stage.get("corners")),
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
         "lef_rule_coverage": lef_rule_coverage,  # issue #10982
@@ -1512,27 +1487,15 @@ def _run_single_corner(
             for macro in macros
         ],
         "def_path": def_path,
-        # Additive field (issue #3885): final edge/coordinates of every
-        # top-level pin, read from the DEF above (`null` at "floorplan").
-        "pins": read_def_pins(audited_def_path) if audited_def_path else None,
-        # Additive field (issue #4156): facing-pin abutment check over the
-        # `pins` above for opposite-edge `io.pin_constraints` entries.
-        "pin_abutment": (
-            pin_abutment(
-                (io_spec or {}).get("pin_constraints"),
-                netlist_top_ports(netlist_path, hdl_toplevel),
-                read_def_pins(audited_def_path),
-            )
-            if audited_def_path
-            else None
-        ),
+        # Additive fields (issue #11872): the routed ODB and its digest.
+        **routed_odb_fields(checkpoint_path, target_stage),
+        **def_pin_fields(audited_def_path, io_spec, netlist_path, hdl_toplevel),
         "instance_groups": final_group_reports(
             audited_def_path, groups, PlaceAndRouteError, output_dir, hdl_toplevel
         ),
-        # Additive field (issue #1826): see this function's own comment
-        # above (right before `unrouted_def_path` is computed) for the
-        # "when is this populated" contract.
-        "unrouted_def_path": unrouted_def_path,
+        # Additive field (issue #1826): see `unrouted_def_path`'s docstring
+        # for the "when is this populated" contract.
+        "unrouted_def_path": unrouted_def,
         "gds_path": gds_path,
         # PDK source map and its resolution; null before route (#1029).
         # No map means sequential default layer numbers, not PDK assignments.
@@ -1546,7 +1509,7 @@ def _run_single_corner(
         # undeclared LEF macro/pin, a pin centre not covered by drawn conductor) --
         # those keep the pre-#1488 fallback rather than failing the merge. `null`
         # unless `stage_reached` is `"route"`.
-        "def_net_names": def_net_names_info,
+        "def_net_names": merge_info.get("def_net_names"),
         # Additive field (issue #2139): what the DEF->GDS merge's own post-route
         # minimum-*area* repair pass did, so a caller can tell a routed GDS that
         # genuinely clears the PDK's own `*.area.*` rules from one that merely was
@@ -1556,7 +1519,7 @@ def _run_single_corner(
         # `"skipped"` pass is deliberately NOT reported as clean -- an unmeasured
         # layer and a measured-and-clean one are different answers. `null` unless
         # `stage_reached` is `"route"`, mirroring `layer_map`.
-        "min_area_repair": min_area_repair_info,
+        "min_area_repair": merge_info.get("min_area_repair"),
         # Additive field (issue #4495): what the DEF->GDS merge's ASAP7-only
         # `VIA_*` M1 landing-pad trim did. `status` is `"trimmed"`, `"clean"`
         # or `"skipped"` (with a `reason`; every non-ASAP7 PDK reports
@@ -1572,6 +1535,8 @@ def _run_single_corner(
         # Derived-map pin coverage on conductor; null before route (#5700).
         # Status/layers/reason are documented in docs/cli/place-and-route.md.
         "pin_conductor": merge_info.get("pin_conductor"),
+        # Library cells `gds_path` does not hold exactly (#12174); null before route.
+        "gds_view_rounding": merge_info.get("gds_view_rounding"),
         # Additive field (issue #10203): the physical-only cells' N-well inside each
         # `macros[]` footprint, measured on `gds_path`; null unless `"route"`.
         "physical_only_well_overlap": well_overlap_info,
@@ -1602,9 +1567,11 @@ def _run_single_corner(
         # and `status`/exit codes are unchanged unless its `require_connected_supplies`
         # opt-in (issue #10923) fails the floorplan stage.
         "warnings": warnings,
-        "provenance": {**provenance, **bindings},
+        "provenance": repair_corners.stamp_provenance(
+            {**provenance, **bindings}, target_stage
+        ),
     }
-    _resume.annotate_response(response, resume, resumed_stages)
+    _resume.annotate_response(response, resume, resumed_stages, route_checkpoint)
     return _finish_response(
         response,
         portable=portable_paths,

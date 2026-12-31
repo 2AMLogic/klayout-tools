@@ -203,6 +203,79 @@ of concurrent submits would hit `batch_no_capacity`. Results, Liberty cell order
 the report's `cells` order are unchanged; the first failing cell cancels cells
 not yet started. Other backends stay serial.
 
+### Global substrate nodes in an extracted netlist
+
+All instances in a characterization deck share each `.GLOBAL` node.
+Switching in one instance can couple into the others through a floating
+substrate, distorting leakage, energy and timing. When `klt extract --parasitics`
+omits the substrate from the cell's port list (for example, with an explicit
+`--pins` list), it writes `.GLOBAL vsubs` with a default 1 TΩ DC anchor.
+The same rule covers isolated regions named `vsubs_iso<n>`. See the
+[extraction scope rules](extract.md#substrate-dc-reference-issue-1263-node-scope-issue-1503).
+
+To find which declared globals a cell uses, `characterize` follows instance
+port bindings, `.include`/`.inc` files and the sections selected by
+`.lib <file> <section>`. It also reads the request's
+`models.param_file` and the section of `models.lib` selected by
+`corner.process`, where an instance may get its bias source. Relative
+`models.lib` and `models.param_file` paths resolve from the characterization
+request's directory, or from the PDK variant when the request names a PDK.
+The generated simulation request lives in the output directory, so
+`characterize` resolves these paths before writing it. For `.lib` cards
+inside the netlist, use an absolute file path with ngspice-42.
+The testbench already drives `0`, `gnd` and `vdd`.
+A `.global` card counts wherever the active circuit declares it: the cell
+netlist, `models.param_file` or the selected `models.lib` section.
+
+| The netlist has on the node | What happens |
+|---|---|
+| a voltage source (`V`, `E`, `H`, or `B` with `v=`), or a resistor of at most 1 ohm, leading (directly or through more of the same) to ground or a supply rail | nothing: left as written, nothing reported |
+| only resistors of 1e12 ohm or more to ground (a DC anchor), with nothing but 0 V `V` sources and resistors of at most 1 ohm between the nodes so joined | every generated deck (main sweep, `--split-grid` legs, constraint and async decks) adds `Vklt_gtie<i> <node> 0 DC 0`; the node is listed in `simulation.tied_global_nodes` |
+| a resistor between those thresholds, a resistance that cannot be told, a source other than a 0 V `V` source joining an anchored node, a branch to another net, an uncertain drive, or no DC bias connection | the deck preserves the node's connections and reports the reason in a `floating_global_node` warning in JSON and on stderr |
+
+Resistance thresholds apply to the effective value, the card's value times
+`scale` over `m`. It cannot be told for a model-based or expression-valued
+resistor, a nonzero temperature coefficient, or a resistor inside an `X`
+instance with an `m=` other than 1.
+
+A source whose other end floats, such as a 0 V probe to a sense node, holds
+nothing. The sense node is judged together with the global one. A source with
+an offset or a waveform there (or a controlled source) blocks the tie, because
+grounding one of its sides moves the other. If a switch
+can connect the substrate to a bias rail, its operating state matters.
+`characterize` preserves the switch and reports a `floating_global_node`
+warning. Other devices with uncertain DC drive, conditional sources, ambiguous
+instance bindings and shorts to signal terminals also leave the circuit intact.
+
+On a four-terminal MOSFET, the gate is a load. An NMOS bulk can also load a
+ground substrate. Its presence permits the automatic tie when the only bias
+connections are high-resistance anchors to ground. The selected model cards,
+including geometry bins, identify NMOS devices. A channel terminal on the
+node, a PMOS or unknown bulk, and a discrete diode can each conduct a bias
+current and therefore trigger a warning when no stiff path holds the node.
+An NMOS body junction can also conduct if its channel goes below ground.
+When the cell contains a source that could produce that bias, the classifier
+preserves the substrate connection and names the source in its warning.
+
+Tying gives the same circuit as appending `Vtie vsubs 0 0` to the netlist, so
+a netlist that already does that is unchanged. A node is also left untied, with
+a warning, when an `.include` or `.lib` section could not be read, because the
+unread text may already drive it. An unresolved `X` instance can drive a
+global internally, even if that node does not appear in its port list. Such
+an instance blocks ties on globals observed elsewhere in the active circuit.
+
+For a deliberate resistive tie, such as `klt extract --substrate-tie-ohms 1e4`,
+check that the chosen bias holds across the shared instances before using the
+measured leakage, energy or timing. The warning suggests adding a source
+only when the netlist has no DC bias connection.
+
+With `--keep-going`, warnings include affected cells whose simulation failed.
+
+A substrate net that is a `.SUBCKT` port has no `.GLOBAL` card and is not
+touched by any of this. Name it in `power_pins` under a key with no `v` in it
+(for example `"sub"`), which binds it to ground; an extra `power_pins` key that
+contains `v` binds its terminal to the supply.
+
 ### Input slew: what `index_1` means and what is applied
 
 `index_1` values are Liberty input *transition times*: the time between the
@@ -688,6 +761,24 @@ the vendor value, because the output has fully switched inside the threshold
 window. That is why the probe's operating point is pinned to `index_1[0]` /
 `index_2[0]` and stated here rather than left implicit.
 
+### Where a run states the point
+
+Because the value depends on the grid's **first** input transition and first
+output load, every run says which two it used:
+
+- the response's `pin_capacitance_probe` holds `input_transition_ns` (a Liberty
+  index value, in the same terms as `grid.input_transition_ns`, not the applied
+  ramp) and `output_load_pf`;
+- the `.lib` header comment (both the C-style banner and the library's
+  `comment` attribute) ends with `Input pin capacitance measured at input
+  transition <t> ns, output load <c> pF.`, followed, if any pin declares
+  `capacitance_pf`, by `Declared by the request, not measured: <cell>/<pin>, ...`.
+  The sentence is left out when every input pin is declared.
+
+Two runs' measured capacitances are comparable only when these two values
+match. To check a reduced grid against a full-grid library, keep the full
+grid's first transition and first load as the reduced grid's first entries.
+
 ### Declared values still win
 
 A caller-declared `cell.pins[].capacitance_pf` **overrides** the measurement —
@@ -748,6 +839,11 @@ batch shares the request's one `corner`, `grid`, `thresholds`, `models`, and
   single-cell default names the cell).
 - `--cell NAME` (repeatable) characterizes a subset of the declared cells, in
   request order.
+
+To add cells to a library that is already published, characterize only the new
+cells at the same corner and grid, then combine the two files with
+[`klt liberty merge`](liberty.md#klt-liberty-merge). Neither input is
+re-simulated or modified.
 
 ## OSDI (Verilog-A) model preload
 
@@ -914,7 +1010,11 @@ shape as the request-level one below). The object's fields:
 | `subckt` | string | Subcircuit name, when it differs from `name`. |
 | `pins` | array, **required** | One entry per **signal** terminal. See below. |
 | `power_pins` | object, **required** | `{"vdd": "<terminal>", "gnd": "<terminal>"}` naming which subcircuit terminals are supply rails. Extra keys are allowed for a multi-rail cell and are bound to `vdd`/`0` by whether the key name contains a `v`. |
-| `area` | number | Emitted as the cell's `area` attribute. Omitted from the `.lib` when absent. |
+| `area` | number | Emitted as the cell's `area` attribute; omitted from the `.lib` when absent. Must be a finite, non-negative number — a string, a boolean, NaN/Infinity or a negative value is refused before any simulation runs, naming `cell.area` (or `cells[i].area`). Give it in **µm²** when it is to match the LEF: that is what [`klt liberty check --check-area`](liberty.md#lef-area-comparison---lef---check-area) compares a `MACRO`'s `SIZE` (width × height) against. No area unit is written to the library header. |
+| `footprint` | string | Emitted as the cell's `cell_footprint` attribute when supplied. Use a printable, non-blank string. Quotes and backslashes are escaped in the emitted Liberty. Invalid values fail before simulation and name `cell.footprint` (or `cells[i].footprint`). |
+
+Omit `area` or `footprint` to leave the corresponding Liberty attribute out.
+An explicit JSON `null` for either field fails validation before simulation.
 
 `pins[]` entries:
 
@@ -1100,6 +1200,7 @@ state it measured so the limitation is visible rather than implied.
     "slew_derate_from_library": 1.0
   },
   "units": { "time": "ns", "capacitance": "pF", "internal_energy": "pJ", "leakage_power": "pW" },
+  "pin_capacitance_probe": { "input_transition_ns": 0.02, "output_load_pf": 0.005 },
   "arcs": [
     {
       "output_pin": "Y",
@@ -1195,13 +1296,15 @@ each a full `len(index_1) x len(index_2)` `values` matrix — and so is
 | `grid` | object | The two index axes plus derived counts, summed over every cell: `points` (`len(index_1) * len(index_2)`), `arc_count`, `measurement_count` (timing cards, `points * arc_count * 4` -- unchanged from #2502), `power_measurement_count` (`INTEG` rail-charge cards, `points * arc_count * 4`), `leakage_measurement_count` (one per input state per cell), `capacitance_measurement_count` (two per input pin per cell, one per edge), and `total_measurement_count` (their sum). |
 | `thresholds` | object | Every resolved Liberty threshold, defaults included — the definitions the tables mean. |
 | `units` | object | The units of every value in this response and the `.lib`: `time` `ns`, `capacitance` `pF`, `internal_energy` `pJ`, `leakage_power` `pW`. |
+| `pin_capacitance_probe` | object | `{input_transition_ns, output_load_pf}`: the grid's first values, where every `measured_*capacitance_pf` in the response was measured, in every cell. It does not describe a declared `capacitance_pf` (`capacitance_source: "declared"`). See "Where a run states the point". |
 | `cells` | array | One entry per characterized cell, in request order: `{cell, arcs, leakage, constraints, simulation}` — plus `async_arcs` for a cell that declares `cell.async_pins` (see "Asynchronous set/reset arcs"). `cell`/`arcs`/`leakage`/`simulation` are shaped exactly like the single-cell top-level fields below. **This is the batch-mode data.** |
 | `cell` | object \| null | Single-cell form: `cells[0].cell`. `null` in batch mode (there is no one cell to describe). |
 | `arcs` | array \| null | Single-cell form: `cells[0].arcs`; `null` in batch mode. One entry per characterized arc: `output_pin`, `related_pin`, `timing_sense`, `measured_sense`, `side_inputs` (the full held state, including inputs the function does not reference), and the six tables `cell_rise`/`cell_fall`/`rise_transition`/`fall_transition`/`rise_power`/`fall_power` as `{index_1, index_2, values}` in the library's own units. Same numbers as the `.lib`, so a consumer need not re-parse Liberty to read them. |
 | `leakage` | object \| null | Single-cell form: `cells[0].leakage`; `null` in batch mode. `cell_leakage_power_pw` (the mean over states) and `states[]` of `{when, inputs, value_pw}`, one per input state. |
 | `liberty` | object | `path` (the emitted file — a **plain absolute string**, see below), `sha256` (bare-hex SHA-256 of that file's bytes, via the shared `sha256_file`; re-hash the file to detect an in-place edit after the run — additive, no `schema_version` bump), `library_name`, `cell_count`, `time_unit`, `capacitive_load_unit`, and `roundtrip`. |
 | `liberty.roundtrip` | object | `{engine, status, message, probe_netlist}`. See "Round-trip verification". |
-| `simulation` | object \| null | Single-cell form: `cells[0].simulation`; `null` in batch mode. The generated artifacts (plain absolute strings) plus the `klt sim` corner's own `corner_id`/`status`/`runtime_s`, the engine, its major version, `engine_build` (the full build identity -- version banner and binary sha256 -- copied verbatim from the sim report's `environment.engine_build`, shaped as in [`sim.md`](sim.md); `null` when the report has none, e.g. xyce), the netlist closure (below), and the resolved transient `window`. |
+| `simulation` | object \| null | Single-cell form: `cells[0].simulation`; `null` in batch mode. The generated artifacts (plain absolute strings) plus the `klt sim` corner's own `corner_id`/`status`/`runtime_s`, the engine, its major version, `engine_build` (the full build identity -- version banner and binary sha256 -- copied verbatim from the sim report's `environment.engine_build`, shaped as in [`sim.md`](sim.md); `null` when the report has none, e.g. xyce), the netlist closure (below), the resolved transient `window`, and `tied_global_nodes` (the node names tied to ground by the testbench; **absent** when none was; see "Global substrate nodes in an extracted netlist"). |
+| `warnings` | array | **Absent** when there is nothing to warn about. Entries have the [shared warning shape](../json-contract.md#shared-warning-entry) `{category, count, text}`. The one category is `floating_global_node`: a `.GLOBAL` node was not tied and is not known to be held, so the tables and leakage of the cells that reference it are not verified. `count` is the number of cells; one entry per node and reason. |
 | `comparison` | object \| null | The `--compare-to` report (see "Accuracy against a vendor library"); `null` when not asked for. |
 | `provenance` | object | The shared reproducibility block from [`../json-contract.md`](../json-contract.md). `pdk` is best-effort from `models.pdk`/`pdk_root` (else `null`); `input` pins the **first successful cell's** netlist (`role: "netlist"`) -- the whole batch in the common case of one library-wide SPICE file, but blind to an edit of any later cell's own file. A batch consumer pins each cell through its own `cells[].simulation.netlist_closure` (below) instead. |
 
@@ -1247,7 +1350,8 @@ top-level `cell`/`arcs`/`leakage`/`simulation` are `null` only for a batch
 (`cells`) request -- a request shape that did not exist before #2503, so no
 existing consumer meets the nulls unawares. #2512 adds the five
 `*_capacitance*` pin fields beside `capacitance_pf` and the
-`capacitance_measurement_count` grid entry; `capacitance_pf` itself keeps its
+`capacitance_measurement_count` grid entry; #11919 adds the top-level
+`pin_capacitance_probe` object; `capacitance_pf` itself keeps its
 shape (`number | null`) but is now populated from the measurement when the
 request declares nothing, where #2502/#2503 left it `null`.
 

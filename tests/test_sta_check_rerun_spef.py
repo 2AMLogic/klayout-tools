@@ -17,6 +17,7 @@ from test_post_route_sta import (
     _setup_matrix_env,
     _setup_multi_corner_env,
     _setup_success_env,
+    _setup_verilog_success_env,
     _sha256_of,
     _spef_text,
     _stub_openroad_matrix,
@@ -49,20 +50,23 @@ def _entry(out: dict, field: str) -> dict:
     return entry
 
 
-@pytest.mark.parametrize("shared", [False, True], ids=["one_corner", "shared"])
+@pytest.mark.parametrize(
+    "setup",
+    [_setup_success_env, _setup_verilog_success_env, _setup_multi_corner_env],
+    ids=["def", "verilog", "shared"],
+)
 def test_check_scalar_spef_is_one_entry_and_names_only_itself(
-    tmp_path, monkeypatch, capsys, shared
+    tmp_path, monkeypatch, capsys, setup
 ):
     spef = tmp_path / "top.spef"
     spef.write_text(_spef_text("clk"), encoding="utf-8")
-    if shared:
-        request = _setup_multi_corner_env(tmp_path, monkeypatch, spef="top.spef")
+    request = setup(tmp_path, monkeypatch, spef="top.spef")
+    if setup is _setup_multi_corner_env:
         _stub_openroad_multi_corner(monkeypatch)
         deck = [
             f"corners[{c}].deck.content_hash" for c in ("tt_025C_1v80", "ss_100C_1v60")
         ]
     else:
-        request = _setup_success_env(tmp_path, monkeypatch, spef="top.spef")
         _stub_openroad_success(monkeypatch, spef_check=(1, 1, 1, 1))
         deck = ["provenance.deck.content_hash"]
     report = _commit_report(tmp_path, capsys, request)
@@ -96,10 +100,11 @@ def test_check_scalar_spef_is_one_entry_and_names_only_itself(
     assert _entry(out, "spef_content_hash")["actual"] == _sha256_of(spef)
 
 
+@pytest.mark.parametrize("setup", [_setup_success_env, _setup_verilog_success_env])
 def test_check_map_spef_changed_entry_names_only_that_corner(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, setup
 ):
-    request = _setup_success_env(
+    request = setup(
         tmp_path, monkeypatch, spef={"min": "fast.spef", "max": "slow.spef"}
     )
     fast, slow = tmp_path / "fast.spef", tmp_path / "slow.spef"

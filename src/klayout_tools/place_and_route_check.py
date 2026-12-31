@@ -22,7 +22,16 @@ from ._report_verify import (
     load_committed_report,
 )
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_corner_decks import (
+    reaches_repair_stage,
+    reject_rebuild_combination,
+    repair_corner_names,
+    repair_deck_hashes,
+    requested_repair_corners,
+)
+from .place_and_route_macro_lib import liberty_identity
 from .place_and_route_macro_views import check_entries as macro_view_checks
+from .place_and_route_request import _validate_target_stage
 
 
 def _place_and_route_provenance_hashes(
@@ -32,8 +41,8 @@ def _place_and_route_provenance_hashes(
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     corner: str | None = None,
-) -> tuple[str | None, str | None]:
-    """Re-derive ``(input_content_hash, deck_content_hash)`` for the request
+) -> tuple[str | None, str | None, dict[str, str | None]]:
+    """Re-derive the netlist, nominal deck and repair deck hashes for the request
     at ``request_path`` **without invoking OpenROAD** -- the cheap half of
     :func:`check_place_and_route_report`.
 
@@ -41,7 +50,8 @@ def _place_and_route_provenance_hashes(
     gate-level netlist resolves through the same :func:`_resolve_netlist` and
     is hashed as ``provenance.input`` (role ``netlist``), and the liberty
     resolves through the same :func:`_resolve_liberty` and is hashed as
-    ``provenance.deck``. Raises :class:`PlaceAndRouteError` for a request
+    ``provenance.deck``. Each additional repair deck is re-resolved from the
+    same PDK installation. Raises :class:`PlaceAndRouteError` for a request
     that cannot be read, validated, or resolved -- never a traceback.
     """
     from . import place_and_route  # lazy: place_and_route imports this module
@@ -55,13 +65,35 @@ def _place_and_route_provenance_hashes(
     cell_library = pdk_spec.get("cell_library")
     if not isinstance(cell_library, str) or not cell_library:
         raise PlaceAndRouteError("request.pdk.cell_library is required")
-    liberty_path, _corner, _pdk_info = place_and_route._resolve_liberty(
+    liberty_path, nominal, pdk_info = place_and_route._resolve_liberty(
         cell_library,
         corner if corner is not None else pdk_spec.get("corner"),
         variant=pdk_variant,
         root=pdk_root,
     )
-    return content_hash(netlist_path), content_hash(liberty_path)
+    repair_decks = {}
+    if names := requested_repair_corners(pdk_spec):
+        target_stage = _validate_target_stage(request.get("target_stage", "route"))
+        if reaches_repair_stage(target_stage):
+            extras = repair_corner_names(names, nominal)[1:]
+            repair_decks = repair_deck_hashes(extras, cell_library, pdk_info)
+    # A repair run reports its nominal deck with the files that deck includes.
+    deck_hash = liberty_identity(liberty_path) if names else content_hash(liberty_path)
+    return content_hash(netlist_path), deck_hash, repair_decks
+
+
+def _repair_deck_checks(
+    committed: dict[str, Any], current: dict[str, str | None]
+) -> list[dict[str, Any]]:
+    recorded = get_path(committed, ("provenance", "repair_decks"))
+    if not isinstance(recorded, dict):
+        recorded = {}
+    return [
+        hash_check(
+            f"provenance.repair_decks[{name}]", recorded.get(name), current.get(name)
+        )
+        for name in sorted(recorded.keys() | current.keys())
+    ]
 
 
 def check_place_and_route_report(
@@ -85,6 +117,7 @@ def check_place_and_route_report(
     committed = load_committed_report(report_path, PlaceAndRouteError)
     request = place_and_route.load_request(request_path, threads=threads)
     rebuild_corners = place_and_route._validate_rebuild_corners(request)
+    reject_rebuild_combination(request.get("pdk"))  # a run refuses the pair
     request_dir = os.path.dirname(os.path.abspath(request_path))
     stage_root = place_and_route._stage_root(request_dir, request)
     hdl_toplevel = str(request["hdl_toplevel"])
@@ -98,7 +131,7 @@ def check_place_and_route_report(
         }
         unit_checks = []
         for name in rebuild_corners:
-            input_hash, deck_hash = _place_and_route_provenance_hashes(
+            input_hash, deck_hash, _ = _place_and_route_provenance_hashes(
                 request_path,
                 request,
                 pdk_variant=pdk_variant,
@@ -128,7 +161,7 @@ def check_place_and_route_report(
                 prefix=f"corner_runs[{name}].",
             )
         return build_check_result(report_path=report_path, checks=unit_checks)
-    input_hash, deck_hash = _place_and_route_provenance_hashes(
+    input_hash, deck_hash, repair_decks = _place_and_route_provenance_hashes(
         request_path, request, pdk_variant=pdk_variant, pdk_root=pdk_root
     )
     checks = [
@@ -143,5 +176,6 @@ def check_place_and_route_report(
             deck_hash,
         ),
     ]
+    checks += _repair_deck_checks(committed, repair_decks)
     checks += macro_view_checks(committed, stage_root, hdl_toplevel, request_dir)
     return build_check_result(report_path=report_path, checks=checks)

@@ -2,19 +2,22 @@
 
 from __future__ import annotations
 
-import math
 from types import SimpleNamespace
 from typing import Any
 
 from . import gen_layer_params
 from .gen_layer_params import (
-    PDK_ROLE_LAYERS,
     _ring_implant_margin_um,
-    _ring_layer_params,
     mfg_grid_um,
     pdk_family,
 )
-from .gen_snap import _GRID_DBU_UM, _snap_cut_box_dbu, _snap_square_box_um
+from .gen_layer_tables import _PDK_RING_GAP_CONTACT_ENCLOSURE_UM, PDK_ROLE_LAYERS
+from .gen_ring_gap import (
+    _boxes_overlap,
+    _contacts_clear_of_gap,
+    _stream_edge_um,
+)
+from .gen_snap import _GRID_DBU_UM, _snap_square_box_um
 from .gen_spec import _GeneratorSpec
 from .pdk import resolve_pdk_dbu
 
@@ -22,17 +25,12 @@ from .pdk import resolve_pdk_dbu
 _GF180_IMPLANT_SPACING_UM = 0.40
 
 
-def _guard_ring_gap_contact_enclosure_um(family: str) -> float:
-    """Comp enclosure at the cut face for a standalone guard ring (CO.4)."""
-    return 0.07 if family == "gf180mcu" else 0.0
-
-
 def standalone_ring_cut_params(family: str) -> dict[str, float]:
     """Cut geometry used by the standalone ring PCells and their reports."""
     layer = PDK_ROLE_LAYERS[family]["contact"]
     return {
         "contact_fixed_size_um": gen_layer_params.cut_fixed_size_um(family, layer),
-        "gap_contact_enclosure_um": _guard_ring_gap_contact_enclosure_um(family),
+        "gap_contact_enclosure_um": _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0),
         "mfg_grid_um": mfg_grid_um(family, layer),
     }
 
@@ -55,16 +53,6 @@ def standalone_ring_layout(pcell: Any, dbu: float) -> dict[str, Any]:
         mfg_grid_um=pcell.mfg_grid_um,
         contact_fixed_size_um=pcell.contact_fixed_size_um,
     )
-
-
-def _guard_ring_layer_params(
-    pdk_info: dict[str, Any], params: dict[str, Any]
-) -> dict[str, Any]:
-    layers = _ring_layer_params(pdk_info, params)
-    layers["gap_contact_enclosure_um"] = _guard_ring_gap_contact_enclosure_um(
-        pdk_family(pdk_info["variant"])
-    )
-    return layers
 
 
 def _validate_standalone_ring_implant_gap(
@@ -113,9 +101,10 @@ def _validate_standalone_ring_implant_gap(
         raise GenError(error)
 
 
-def _mos_array_ring_layout(
-    params: dict[str, Any], layer: dict[str, Any]
+def _resolved_mos_array_layout(
+    params: dict[str, Any], layer: dict[str, Any], *, tap_reach_um: float = 0.0
 ) -> dict[str, Any]:
+    """Use the drawing PCell's geometry for port reporting and ring-gap validation."""
     from .gen import _mos_array_layout
 
     draw_well_tap = (
@@ -135,7 +124,7 @@ def _mos_array_ring_layout(
         params["finger_topology"],
         layer["gate_pad_clearance_um"],
         draw_well_tap,
-        True,
+        params["add_guard_ring"],
         params["ring_gap_side"],
         params["ring_gap_um"],
         params["ring_gap_offset_um"],
@@ -150,16 +139,40 @@ def _mos_array_ring_layout(
         params["pitch_y_um"],
         top_endcap_um=layer["top_endcap_um"],
         well_enclosure_um=layer["device_well_enclosure_um"],
-        tap_reach_um=0.0,  # a ring is drawn, so no tap pads (#3648)
+        tap_reach_um=tap_reach_um,
+        tap_pad_um=layer["tap_pad_um"],
         share_sd=params["share_sd"],
         mirror=params["mirror"],
         dogbone_terminals=params["dogbone_terminals"],
         gate_contacts=params["gate_contacts"],
+        dummy_rows=params["dummy_rows"],
+        tap_poly_space_um=layer["tap_poly_space_um"],
     )
 
 
-def _validate_device_ring_implant_gap(
+def _resolve_device_ring(
     spec: _GeneratorSpec, params: dict[str, Any], pdk_info: dict[str, Any]
+) -> None:
+    """Resolve the ring padding once for both the PCell and its port report."""
+    if not params["add_guard_ring"]:
+        return
+    family = pdk_family(pdk_info["variant"])
+    if family == "sg13g2" and params["flavor"] == "pfet":
+        _, margin, _ = gen_layer_params._device_implant(
+            family, params["flavor"], params["voltage_flavor"]
+        )
+        # pSD.d1 needs 0.03 µm after the inner tap edge snaps inward.
+        grid = mfg_grid_um(family, PDK_ROLE_LAYERS[family]["contact"])
+        padding = margin + 0.03 + grid
+        if spec.name == "mos_array":
+            # Array padding starts at the well edge. Pair padding starts at active.
+            padding -= gen_layer_params._device_well_enclosure_um(family, params)
+        params["ring_padding_um"] = max(params["ring_padding_um"], padding)
+    _validate_device_ring_implant_gap(spec, params, pdk_info, family)
+
+
+def _validate_device_ring_implant_gap(
+    spec: _GeneratorSpec, params: dict[str, Any], pdk_info: dict[str, Any], family: str
 ) -> None:
     """Check drawn ring openings on SG13G2 devices and GF180MCU MOS arrays.
 
@@ -178,14 +191,13 @@ def _validate_device_ring_implant_gap(
     )
     from .gen_pcells.diff_pair import _diff_pair_pcell_layout
 
-    family = pdk_family(pdk_info["variant"])
     side = params["ring_gap_side"]
     supported = (family, spec.name) in {
         ("sg13g2", "mos_array"),
         ("sg13g2", "diff_pair"),
         ("gf180mcu", "mos_array"),
     }
-    if not supported or not side or not params["add_guard_ring"]:
+    if not supported or not side:
         return
     layer = spec.layer_params(pdk_info, params)
     if not layer["ring_implant_present"]:
@@ -205,7 +217,7 @@ def _validate_device_ring_implant_gap(
     if spec.name == "diff_pair":
         info = _diff_pair_pcell_layout(SimpleNamespace(**(params | layer)))
     else:
-        info = _mos_array_ring_layout(params, layer)
+        info = _resolved_mos_array_layout(params, layer)
     ring = info["ring"]
     assert ring is not None and ring["gap"] is not None
     ox, oy = info["ring_offset_um"]
@@ -220,15 +232,10 @@ def _validate_device_ring_implant_gap(
     if cut is None:  # the implant spans the entire opening, so there is no notch
         return
     axis = 0 if side in ("N", "S") else 1
-    lo_dbu = round(cut[axis] / pcell_dbu)
-    hi_dbu = round(cut[axis + 2] / pcell_dbu)
-    # ... then rescale each edge onto the output grid, as KLayout does when
-    # it instantiates the PCell into the output layout (half rounds up).
     out_dbu = resolve_pdk_dbu(pdk_info) or spec.dbu
-    scale = pcell_dbu / out_dbu
-    out_lo = math.floor(lo_dbu * scale + 0.5 + 1e-9)
-    out_hi = math.floor(hi_dbu * scale + 0.5 + 1e-9)
-    opening_um = (out_hi - out_lo) * out_dbu
+    lo = _stream_edge_um(cut[axis], pcell_dbu, out_dbu)
+    hi = _stream_edge_um(cut[axis + 2], pcell_dbu, out_dbu)
+    opening_um = hi - lo
     if opening_um + 1e-9 >= required_um:
         return
     raise GenError(
@@ -289,48 +296,6 @@ def _ring_gap_layout(
         "opening_um": gap_um,
         "span_um": span,
     }
-
-
-def _boxes_overlap(
-    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
-) -> bool:
-    """Whether two axis-aligned boxes overlap with non-zero area (a shared
-    edge alone is not an overlap)."""
-    eps = 1e-9
-    return (
-        min(a[2], b[2]) - max(a[0], b[0]) > eps
-        and min(a[3], b[3]) - max(a[1], b[1]) > eps
-    )
-
-
-def _contacts_clear_of_gap(
-    boxes_um: list[tuple[float, float, float, float]],
-    gap: dict[str, Any],
-    enclosure_um: float,
-    dbu: float,
-    mfg_grid_um: float,
-    fixed_cut_um: float,
-) -> list[tuple[float, float, float, float]]:
-    """Keep contacts with sufficient Comp past their final drawn edges."""
-    from .gen import _ring_grid_dbu, _snap_ring_box_um
-
-    snapped_gap = _snap_ring_box_um(gap["box_um"], mfg_grid_um, dbu)
-    left, bottom, right, top = (round(edge / dbu) for edge in snapped_gap)
-    enclosure = round(enclosure_um / dbu)
-    if gap["side"] in ("N", "S"):
-        keepout = (left - enclosure, bottom, right + enclosure, top)
-    else:
-        keepout = (left, bottom - enclosure, right, top + enclosure)
-
-    fixed_dbu = round(fixed_cut_um / dbu)
-    grid_dbu = _ring_grid_dbu(mfg_grid_um, dbu)
-    retained = []
-    for box in boxes_um:
-        x0, y0, x1, y1 = (round(edge / dbu) for edge in box)
-        drawn_box = _snap_cut_box_dbu((x0, y0, x1, y1), fixed_dbu, grid_dbu)
-        if not _boxes_overlap(drawn_box, keepout):
-            retained.append(box)
-    return retained
 
 
 def _ring_layout(

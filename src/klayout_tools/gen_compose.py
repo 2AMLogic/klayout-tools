@@ -34,8 +34,8 @@ Scope (phase 2, this module's current state):
   ``kdb.CellInstArray`` row/column-vector instance covering every tile, never
   ``rows*cols`` separate inserts). Each ``blocks[]`` entry also carries an
   optional ``orientation`` (``"none"`` (default) / ``"mirror_x"`` /
-  ``"mirror_y"`` / ``"rotate_180"``, #1166) applied about that block's own
-  local origin *before* ``offset_um`` translates it -- this is what lets two
+  ``"mirror_y"`` / ``"rotate_90"`` / ``"rotate_180"`` / ``"rotate_270"``) about
+  its own local origin *before* ``offset_um`` translates it -- which lets two
   same-facing blocks (e.g. a CMOS inverter's nfet/pfet pair, both drawn with
   their drain on the same edge) be mirrored to face each other so their
   shared net can route at all; see :func:`_apply_orientation_um` and
@@ -217,6 +217,7 @@ from .gen_compose_base import (
 )
 from .gen_compose_base import (
     _nearest_grid_point_within,
+    _orient_bbox_um,
     _port_probe_position_um,
     parse_direction_deg,
     report_ports,
@@ -263,6 +264,7 @@ from .gen_compose_pin_labels import _label_promoted_pins
 from .gen_compose_pin_labels import promote_composed_ports as promote_composed_ports
 from .gen_compose_plane_change import RouteConflict, _blocking_net_field
 from .gen_compose_port_access import derive_label_ports, parse_ports_from_labels
+from .gen_compose_request_keys import check_option_keys, parse_pdk_request
 
 # The rest of this module never calls these directly -- they are re-exported
 # purely so `klayout_tools.gen_compose.<name>` keeps working (the test suite
@@ -923,26 +925,6 @@ def _require_navigable_regions(value: Any, where: str) -> list[dict[str, float]]
                 "x0_um/y0_um/x1_um/y1_um fields"
             ) from exc
     return regions
-
-
-def _orient_bbox_um(bbox_um: dict[str, float], orientation: str) -> dict[str, float]:
-    """``bbox_um``, transformed by a block's own ``orientation`` (#1166),
-    still pre-translation (in the block's own local frame).
-
-    Every supported orientation is an axis-aligned flip (never a diagonal
-    rotation), so transforming the two opposite corners
-    ``(x0, y0)``/``(x1, y1)`` and re-sorting into ``min``/``max`` is enough
-    to get the new axis-aligned bbox -- e.g. ``"mirror_x"`` negates both
-    corners' ``x``, which swaps which one is now the smaller (``x0``).
-    """
-    x0, y0 = _apply_orientation_um(bbox_um["x0"], bbox_um["y0"], orientation)
-    x1, y1 = _apply_orientation_um(bbox_um["x1"], bbox_um["y1"], orientation)
-    return {
-        "x0": min(x0, x1),
-        "y0": min(y0, y1),
-        "x1": max(x0, x1),
-        "y1": max(y0, y1),
-    }
 
 
 def _block_cell_name_source(block: dict[str, Any]) -> str:
@@ -2361,14 +2343,6 @@ def _check_pin_vs_connectivity(
     return True
 
 
-#: Allowed keys in ``request.pdk`` (spike section 2). Any other key is an
-#: application error rather than a silent fallback -- see #328: a typo such
-#: as ``{"pdk": {"name": "gf180mcuD"}}`` (``name`` being what ``klt gen``'s
-#: own response calls this field) would otherwise be silently treated as
-#: ``request.pdk == {}`` and resolve whatever ``$PDK``/the default search
-#: order picks, with no indication the request's own value was never read.
-_ALLOWED_PDK_KEYS = {"variant", "root"}
-
 #: The value this command reports as its response's own ``generator`` field
 #: (#1189) -- the marker that makes a ``klt gen-compose`` response a valid
 #: ``blocks[].generator_report`` input to *another* ``klt gen-compose`` run,
@@ -2699,9 +2673,10 @@ def compose(
         }
 
     ``pdk``/``connectivity``/``routing``/``options`` are all optional.
-    ``request.pdk`` only accepts ``variant``/``root`` (:data:`_ALLOWED_PDK_KEYS`)
-    -- an unrecognised key (e.g. ``name``) is an application error, not a
-    silent fallback to ``$PDK``/the default search order (#328).
+    ``request.pdk`` only accepts ``variant``/``root`` -- an unrecognised key
+    (e.g. ``name``) is an application error, not a silent fallback to
+    ``$PDK``/the default search order (#328). ``request.options`` is closed the
+    same way, but also takes ``_comment`` (#12004).
     ``connectivity[]`` is always validated (every referenced block ``id``/port
     must exist); it is *routed* only when ``routing`` is given (#1188): with
     ``routing`` absent or ``{}`` this is a **declare-only** request whose nets
@@ -2728,13 +2703,16 @@ def compose(
     further ``compose()`` call (#1189).
 
     Raises :class:`GenComposeError` for an unresolvable PDK, an unrecognised
-    ``request.pdk`` key, a malformed request, an unsupported
-    ``placement.strategy``, a ``connectivity[]`` reference to a nonexistent
-    block ``id``/port, an ``options.output`` that selects Magic output or
-    names a block's stream (issues #10753, #10962), or a GDS read/write failure.
+    ``request.pdk`` or ``request.options`` key, a malformed request, an
+    unsupported ``placement.strategy``, a ``connectivity[]`` reference to a
+    nonexistent block ``id``/port, an ``options.output`` that selects Magic
+    output or names a block's stream (issues #10753, #10962), or a GDS
+    read/write failure.
     """
     if not isinstance(request, dict):
         raise GenComposeError("request must be a JSON object")
+    # Ahead of the compaction and layer-suggestion re-entries.
+    check_option_keys(request.get("options"))
     if _verified_compaction.compaction_requested(
         request.get("options"), GenComposeError
     ):
@@ -2742,16 +2720,7 @@ def compose(
             request, request_dir, interface_labels=interface_labels
         )
 
-    pdk_request = request.get("pdk") or {}
-    if not isinstance(pdk_request, dict):
-        raise GenComposeError("request.pdk must be a JSON object")
-    unknown_pdk_keys = set(pdk_request) - _ALLOWED_PDK_KEYS
-    if unknown_pdk_keys:
-        allowed = ", ".join(sorted(_ALLOWED_PDK_KEYS))
-        raise GenComposeError(
-            "request.pdk has unknown field(s): "
-            f"{', '.join(sorted(unknown_pdk_keys))} -- allowed: {allowed}"
-        )
+    pdk_request = parse_pdk_request(request.get("pdk"))
     try:
         pdk_info = find_pdk(
             variant=pdk_request.get("variant"), root=pdk_request.get("root")
@@ -4132,10 +4101,10 @@ def _write_composed_gds(
     ``dbu_um``, issue #1496), resolved as the PDK's required stream dbu when
     ``required_output_dbu_um`` is given (issue #5721: the family's *declared*
     requirement only, :func:`~klayout_tools.pdk_output_dbu.required_stream_dbu`
-    -- 0.001 for gf180mcu, ``None`` for every family with no declared entry),
-    else the *finest* dbu among all blocks (issue #1514); ``rescale_warnings``
-    is one string per block whose own dbu differed and was rescaled onto it,
-    which :func:`compose` folds into the response's top-level ``warnings``.
+    -- 0.001 for gf180mcu, 0.00025 for asap7 (#12081), ``None`` for every family with no
+    declared entry), else the *finest* dbu among all blocks (issue #1514);
+    ``rescale_warnings`` is one string per block whose own dbu differed and was rescaled
+    onto it, which :func:`compose` folds into the response's top-level ``warnings``.
 
     Each block's GDS is read into its own scratch :class:`kdb.Layout`, its
     reported top cell (``generator_report.cell_name``) is duplicated

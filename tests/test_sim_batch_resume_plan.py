@@ -24,41 +24,34 @@ UNPROBED = object()
 
 
 @pytest.mark.parametrize(
-    ("state", "observed", "waited", "attached"),
+    ("state", "observed", "attached"),
     [
-        ("pending", "running", False, False),
-        ("submitted", None, False, False),
-        ("collected", "running", False, False),
-        ("launching", None, False, True),
-        ("launching", None, True, False),
-        ("launching", "running", True, True),
-        ("launched", None, True, True),
-        ("launched", None, False, True),
-        ("launched", "running", False, True),
-        ("launched", "interrupted", False, True),
-        ("launched", "failed", False, False),
-        ("launched", "done", False, False),
-        ("launched", UNPROBED, False, False),
-        ("launching", UNPROBED, False, False),
-        ("launching", UNPROBED, True, False),
-        (None, None, False, True),
+        ("pending", "running", False),
+        ("submitted", None, False),
+        ("collected", "running", False),
+        ("launching", None, True),
+        ("launching", "running", True),
+        ("launched", None, True),
+        ("launched", "running", True),
+        ("launched", "interrupted", True),
+        ("launched", "failed", False),
+        ("launched", "done", False),
+        ("launched", UNPROBED, False),
+        ("launching", UNPROBED, False),
+        (None, None, True),
     ],
 )
-def test_a_shard_is_kept_while_its_job_may_still_be_running(
-    state, observed, waited, attached
-):
+def test_a_shard_is_kept_while_its_job_may_still_be_running(state, observed, attached):
     """``observed`` is what the harvest read (``None``: unreadable;
-    ``UNPROBED``: it did not read this shard); ``waited`` says a resume
-    already waited the shard out, which counts against a ``launching`` one
-    alone: a ``launched`` job was paid for."""
+    ``UNPROBED``: it did not read this shard). A ``launching`` shard counts
+    like a ``launched`` one: its job is launched again under its own id or
+    polled (#11574), never replaced."""
     entry = {
         "job_id": "klt-sim-prior-0",
         "state": state,
         "units": ["tt_1.800_0"],
         "units_sha256": sb._ids_digest(["tt_1.800_0"]),
     }
-    if waited:
-        entry[sbm.UNSTARTED_WAITED_FIELD] = WAITED
     probed = {} if observed is UNPROBED else {"klt-sim-prior-0": observed}
 
     kept = sbm.attached(entry, probed)
@@ -150,18 +143,21 @@ def test_without_a_probe_record_the_plan_splits_as_it_always_did(tmp_path):
     assert manifest.hosts == 2
 
 
-def test_a_group_a_resume_gave_up_is_not_reused(tmp_path):
+def test_a_group_with_a_wait_stamp_from_an_earlier_client_keeps_its_job(tmp_path):
+    """Before #11574 a ``launching`` shard a resume had waited out
+    (``unstarted_waited_at``) took a new job the next time its status could
+    not be read. The stamp no longer counts: the shard keeps its job."""
     path = tmp_path / sb.BATCH_SHARDS_FILENAME
     points = _prior_map(path, ["collected", "launching"])
     manifest = sb._ShardManifest.open(str(tmp_path), "fp-truncate", 1, resume=True)
-    given_up = {**manifest.prior["1"], sbm.UNSTARTED_WAITED_FIELD: WAITED}
+    stamped = {**manifest.prior["1"], "unstarted_waited_at": WAITED}
 
     reusable, pending = sbm.dispatch_entries(
-        {"1": given_up}, [[points[1]]], {"klt-sim-prior-1": None}
+        {"1": stamped}, [[points[1]]], {"klt-sim-prior-1": None}
     )
 
-    assert reusable == {}
-    assert list(pending) == ["0"] and pending["0"]["job_id"] != "klt-sim-prior-1"
+    assert reusable == {"0": {**stamped, "index": 0, "units": [points[1].corner_id]}}
+    assert pending == {}
 
 
 def test_the_manifest_reads_the_harvests_probe_record_and_drops_it_on_write(tmp_path):
@@ -213,18 +209,26 @@ def test_the_harvest_leaves_its_probe_record_in_the_map(tmp_path, monkeypatch):
     }
 
 
-def test_a_resume_records_that_it_waited_a_shard_out(tmp_path):
-    """Like ``interrupted_at``: stamped without advancing ``state``."""
+def test_a_wait_stamp_from_an_earlier_client_is_cleared_once_launched(tmp_path):
+    """No resume writes ``unstarted_waited_at`` any more, and a stamp an
+    earlier client left goes when the job is seen launched, like the doubt
+    about a timed-out launch."""
     path = tmp_path / sb.BATCH_SHARDS_FILENAME
     _prior_map(path, ["launching"])
+    document = json.loads(path.read_text())
+    document["shards"][0].update(
+        unstarted_waited_at=WAITED, launch_outcome_unknown=True
+    )
+    path.write_text(json.dumps(document))
     manifest = sb._ShardManifest.open(str(tmp_path), "fp-truncate", 1, resume=True)
 
-    manifest.mark_unstarted_waited(0)
-    manifest.mark_unstarted_waited(0)
+    manifest.mark(0, "launched")
 
     (entry,) = json.loads(path.read_text())["shards"]
-    assert (entry["state"], entry["job_id"]) == ("launching", "klt-sim-prior-0")
-    assert entry[sbm.UNSTARTED_WAITED_FIELD]
+    assert (entry["state"], entry["job_id"]) == ("launched", "klt-sim-prior-0")
+    assert entry["unstarted_waited_at"] is None
+    assert entry["launch_outcome_unknown"] is None
+    assert "unstarted_waited_at" not in sbm.pending_entry(0, "klt-sim-new", "d")
 
 
 def test_fleet_shards_without_a_retained_map_splits_as_before():

@@ -63,7 +63,7 @@ from collections.abc import Callable
 from typing import Any
 
 from . import sim_batch, sim_decks
-from .sim_decks_record import verified_unit_record
+from .sim_decks_record import fill_missing_row_hashes, verified_unit_record
 from .sim_errors import ensure_outdir
 
 #: ``environment.remote`` key holding a recovered report's recovery record.
@@ -186,6 +186,21 @@ def recover_failed_job_units(
         units, skip=set(recovered), collected=collected, outdir=outdir
     )
     return recovered, partial, note
+
+
+def install_report_trees(
+    report: dict[str, Any],
+    units: list[dict[str, Any]],
+    *,
+    collected: str,
+    outdir: str,
+) -> None:
+    """Install the unit trees of a job that left a deck report, first
+    completing any row without content hashes from this same download --
+    never from ``outdir``, which earlier runs share (issue #11902)."""
+    source_root = os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME)
+    fill_missing_row_hashes(report, units, collected_root=source_root)
+    sim_decks._install_unit_trees(units, outdir=outdir, source_root=source_root)
 
 
 def recover_interrupted_streams(

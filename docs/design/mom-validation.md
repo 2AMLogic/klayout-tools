@@ -737,9 +737,10 @@ reprint the numbers below.
   above, this one is **not** shape-substituted: it holds exactly for this
   fixture's vacuum background regardless of the bar cross-section or
   separation, so it is the tighter of the two checks in principle (its
-  measured error below is dominated by the solve's own MVP approximations —
-  the equivalent-thin-wire shape substitution and the point-collocation
-  axial fill — not by the oracle).
+  measured error below is the solve's own MVP approximations — the
+  equivalent-thin-wire shape substitution and the finite bar's end effects
+  on `L'` and `C'` — not the oracle; the axial fill has been exact within a
+  run since #11726).
 
 ### 1. Characteristic impedance vs the two-wire-line closed form
 
@@ -749,15 +750,25 @@ deeply quasi-TEM).
 
 | measured `Z0` | two-wire-line oracle | rel. error |
 | -------------- | --------------------- | ---------- |
-| 452.3668 ohm    | 427.7799 ohm           | 5.75%      |
+| 417.8798 ohm    | 427.7799 ohm           | 2.31% low  |
 
-**Stated tolerance**: 10% (measured: 5.75%) — looser than the static
+**Stated tolerance**: 10% (measured: 2.31%) — looser than the static
 loop-inductance check's 5% (`docs/design/mom-validation.md`'s
 "Inductance/resistance" section) because this measurement compounds three
 independent MVP approximations rather than one: the capacitance solve's own
 point-collocation discretisation error, the full-wave solve's
 equivalent-thin-wire shape substitution, and the finite-length/end-effect
 gap between a 500 µm finite bar and the oracle's infinite-line assumption.
+None of the measured 2.31% is axial mesh: at the 5 µm test mesh the loop
+inductance `L11 + L22 − 2 L12` is 0.698371 nH against the finite-wire
+Neumann formula's 0.698390 nH (3e-5; the Rust gate
+`two_wire_loop_inductance_matches_the_finite_wire_formula_at_coarse_cells`),
+which is itself 2.1% under the infinite-line value for 500 µm of line 40 µm
+apart, while the panel solve's `C'` is 2.6% over the infinite-line formula —
+`sqrt(0.979 / 1.026) = 0.977`. Before
+[#11726](https://github.com/2AMLogic/klayout-tools/issues/11726) the same
+mesh gave 452.37 ohm, 5.75% *high*: the midpoint self term's +10% on the
+self inductance happened to cancel the end effect.
 
 ### 2. Propagation constant vs the TEM identity
 
@@ -765,39 +776,79 @@ Same fixture, at 1 GHz (large enough to measure `beta` precisely).
 
 | measured `beta`  | TEM oracle `omega/c0` | rel. error | measured `alpha` |
 | ------------------ | ------------------------ | ---------- | ------------------- |
-| 22.647 rad/m         | 20.958 rad/m               | 8.06%      | 1.7e-9 Np/m (~0)     |
+| 21.001 rad/m         | 20.958 rad/m               | 0.20%      | 1.8e-9 Np/m (~0)     |
 
-**Stated tolerance**: 10% (measured: 8.06%), attenuation asserted `< 0.1%`
+**Stated tolerance**: 10% (measured: 0.20%), attenuation asserted `< 0.1%`
 of the phase constant (effectively lossless, as expected for a vacuum
 background with no loss mechanism modeled). The residual is the same MVP
 approximation budget as §1 above, since `beta` is derived from the same
-measured `Z'`/`C'` pair.
+measured `Z'`/`C'` pair — and mostly cancels there, `beta` going as
+`sqrt(L' * C')` while the two end effects pull `L'` and `C'` opposite ways
+(before #11726 this read 22.647 rad/m, 8.06%).
 
 ### Convergence under axial mesh refinement
 
-Same fixture as §1, four `segment_size_um` refinement levels:
+Same fixture as §1. The gate
+`test_characteristic_impedance_converges_under_segment_refinement` sweeps
+80 → 5 µm; the 160 µm row and the three finer rows are a manual run:
 
-| `segment_size_um` | `Z0`          |
-| -------------------- | --------------- |
-| 40.00                  | 921.567293 ohm  |
-| 20.00                  | 686.121716 ohm  |
-| 10.00                  | 531.408270 ohm  |
-| 5.00                   | 452.366829 ohm  |
+| `segment_size_um` | `Z0`          | from the 0.5 µm value |
+| -------------------- | --------------- | --------------------- |
+| 160.00                 | 380.306929 ohm  | 9.0%                  |
+| 80.00                  | 411.841432 ohm  | 1.45%                 |
+| 40.00                  | 417.438857 ohm  | 0.107%                |
+| 20.00                  | 417.792230 ohm  | 0.022%                |
+| 10.00                  | 417.862536 ohm  | 0.0055%               |
+| 5.00                   | 417.879819 ohm  | 0.0014%               |
+| 2.00                   | 417.884642 ohm  | 0.0002%               |
+| 1.00                   | 417.885330 ohm  |                        |
+| 0.50                   | 417.885502 ohm  |                        |
 
-Successive `|differences|`: `235.445577 -> 154.713446 -> 79.041441` — each
-step strictly smaller than the last (the gate
-`test_characteristic_impedance_converges_under_segment_refinement` asserts,
-mirroring the "A non-converging solver is not accepted" discipline above).
-The refinement has not yet reached the asymptotic regime at
-`segment_size_um = 5.0` (the differences are still shrinking by roughly a
-factor of 2 per halving, not yet the faster falloff a fully-resolved
-point-collocation fill would show) — consistent with §1's oracle comparison
-landing at 5.75% rather than closer to 0%. A materially finer
-`segment_size_um` is not in the test suite (cheap to run manually, but not
-worth the added CI time for a signal the four levels above already
-establish); the remaining gap to the oracle is expected to keep shrinking
-the same way `docs/design/mom-iterative-solver.md`'s own refinement
-discussion frames the tradeoff for the capacitance solve.
+Successive `|differences|` over the gate's five levels: `5.597425 ->
+0.353373 -> 0.070306 -> 0.017283` — each step strictly smaller than the
+last (mirroring the "A non-converging solver is not accepted" discipline
+above). Since #11726 the same-run kernel is the exact static double
+integral, so a wire's self term no longer depends on the cell size (up to
+the retarded phase across a cell, `k * cell`); what the mesh still moves is
+the go-return mutual, 40 µm away, on the
+midpoint rule — second order in `cell / separation`: the loop inductance is
+2.1e-3 off the finite-wire formula at 40 µm cells and 2.8e-5 at 5 µm (the
+Rust gate above). Before it the same sweep read 921.567 → 686.122 →
+531.408 → 452.367 ohm (40 → 5 µm), and this section read the 5.75% gap to
+the oracle as refinement not yet finished; the fill was in fact converging
+8% *above* this model's own limit, the self term overestimated by
+`cell / a` against `2 ln(2 cell / a) − 2`.
+
+### Same-run kernel and the benchmark spiral (#11726)
+
+The overestimate is a property of the midpoint rule alone: for two
+collinear cells of length `delta` on a wire of radius `a` it puts
+`delta^2 / sqrt(a^2 + d^2)` where the static double integral of the reduced
+kernel `1 / sqrt(a^2 + s^2)` has a closed form (`collinear_pair_integral`,
+checked against its diagonal and far-field limits and against Simpson
+quadrature). The exact form is additive over a run's cells, so a straight
+wire reproduces the whole-wire integral `2 (l asinh(l/a) − sqrt(a² + l²) +
+a)` at any cell size (4000 µm wire, 400 → 5 µm cells: 1e-6), and it carries
+the retarded phase of the pair's centre distance. Inter-leg mutuals stay on
+the midpoint rule, so a winding's pitch, not its radius, now sets the cell
+size. On the benchmark spiral of `tests/helpers/mom_winding_fixtures.py`
+(two turns, 660 µm of 2 µm path, 15 µm pitch — the fixture #10061's
+two-port winding result is built on), series `L` at 1 GHz by cell size, the gate
+`test_spiral_series_inductance_is_mesh_converged_at_the_example_meshes`:
+
+| `segment_size_um` | cells | `L`        | from converged |
+| ----------------- | ----- | ---------- | -------------- |
+| 60.0                | 12    | 0.5901 nH  | 2.8%           |
+| 30.0                | 24    | 0.6047 nH  | 0.4%           |
+| 10.0                | 68    | 0.6072 nH  |                |
+| 2.5                 | 264   | 0.6069 nH  |                |
+
+The finding of #11726 was this table reading 3.44 nH and 1.81 nH on its
+first two rows — the self term, not the spiral. The Rust gates in
+`native/mom/src/fullwave/tests/winding.rs` pin the same behaviour on a
+smaller spiral (90 µm side, 10 µm pitch: 3.56 nH at 60 µm cells against
+0.638 nH with the exact kernel) and on the validation U (32 µm cells within
+2.8e-4 of the 0.5 µm value, where 4 µm cells used to be 8.9% off).
 
 ### 3. Series-path winding (issue #2730)
 
@@ -813,9 +864,9 @@ PyPEEC is a *static* oracle and is not used for any full-wave number.
 
 | Check | Measured | Bound |
 |---|---|---|
-| `Im(Z)/ω` at 1 kHz (0.5 µm cells) vs static PEEC `L` (0.271445 nH) | 0.256567 nH, **5.48%** below | 7% |
-| …after the analytic self-term offset (+0.014894 nH) | **0.0058%** | 1% |
-| `Z` at 5 GHz, cells 4 → 2 → 1 → 0.5 µm | 8.7755 → 8.1426 → 8.0630 → 8.0603 `j` Ω | steps 0.633 → 0.0796 → 0.00265 strictly shrinking; last step < 0.5% of `|Z|` (0.033%) |
+| `Im(Z)/ω` at 1 kHz (0.5 µm cells) vs static PEEC `L` (0.271445 nH) | 0.256556 nH, **5.49%** below | 7% |
+| …after the analytic self-term offset (+0.014894 nH) | **0.0017%** | 1% |
+| `Im Z` at 5 GHz, cells 32 → 16 → 8 → 4 → 2 → 1 → 0.5 µm | 8.05767 → 8.05939 → 8.05984 → 8.05993 → 8.05995 → 8.05996 → 8.05996 Ω | 32 µm cells within 5e-4 of the 0.5 µm value (2.8e-4), 16 µm cells within 1e-4 (7e-5); before #11726, 4 µm cells were 8.9% off |
 | L-path vs sum of its two perpendicular legs (Rust) | equal to 1e-9 | exact structure |
 | U-path vs signed-leg reduction `Σ s_i s_j Z_ij` (Rust) | equal to 1e-9 | exact structure |
 | Mutual to a parallel bar vs signed-leg sum (Rust) | equal to 1e-9 | exact structure |
@@ -831,11 +882,15 @@ two solvers. The same offset is present for straight bars, so winding results sh
 be read as thin-wire-kernel numbers: for static-accurate inductance use
 `compute_inductance`.
 
-**Cell size must resolve the wire.** The point-collocation self term
-overestimates by roughly `cell / a` until cells are comparable to the
-equivalent radius (4 µm cells on `a = 1.13 µm`: 8.9% off the converged value;
-1 µm: 0.033%). The default `segment_size_um` is therefore too coarse for a
-narrow winding; choose it near the trace width.
+**Cell size resolves the pitch, not the wire (#11726).** Until #11726 the
+self term was the midpoint rule, which overestimates a cell's self integral
+by `cell / a` against `2 ln(2 cell / a) − 2` until cells are comparable to
+the equivalent radius (4 µm cells on `a = 1.13 µm`: 8.9% off; 1 µm:
+0.033%), so the default `segment_size_um` was too coarse for a narrow
+winding. Same-run pairs now carry the exact static double integral, and
+what the mesh still has to resolve is the separation between coupled runs —
+a winding's pitch — because inter-leg mutuals stay on the midpoint rule
+("Convergence under axial mesh refinement" above).
 
 ## Layered-media Green's function
 
@@ -1143,9 +1198,19 @@ reduces to `R(k) = (k - g) / (k + g)`. Literature only; no ASITIC source or
 derivative was consulted.
 
 The mutual correction of two axial mesh cells of the full-wave solve is
-`j omega mu0 / (4 pi)` times this kernel times their `dl . dl'`,
-the static Neumann kernel of `fullwave.rs` with `exp(-kL)` replaced by the
-correction's spectrum. The kernel is integrated by 16-point Gauss-Legendre on
+`j omega mu0 / (4 pi)` times `(û · v̂) ∫∫ G(ρ(s, t)) ds dt`. Here `û` and
+`v̂` are the unit directions of the cells, and `s` and `t` measure length
+along them. The kernel is the static Neumann kernel of `fullwave.rs` with
+`exp(-kL)` replaced by the correction's spectrum. The fill integrates over
+both cells ([#11944](https://github.com/2AMLogic/klayout-tools/issues/11944)).
+The kernel varies on the image distance `L` of the two heights, which can be
+far shorter than a cell. Cells no longer than a fifth of the distance
+between them take two Gauss points each. Longer ones are integrated after
+the substitution `s = s0 + L sinh(tau)` about the closest approach, one
+integral over the axial separation for parallel cells and two nested ones
+for inclined cells. An integrated kernel is tabulated once per height pair
+and frequency, on eight Chebyshev nodes per 0.75 of `asinh(rho / L)`. The
+kernel is integrated by 16-point Gauss-Legendre on
 one flat panel below the lowest spectral transition, log-spaced panels
 (`ln k` = 1/2) across the layer and skin-depth transitions, then linear
 panels no longer than two decay lengths `1/L_min` and a half-period of
@@ -1170,7 +1235,11 @@ be as short as the height difference of the two points.
 | Perfect conductor under the loop | pure inductance shift | resistance below 1e-3 of it |
 | 3 um epi over a bulk, low frequency | bulk response of the bulk-only stack plus the epi layer's first-order sheet response | 1e-3 for (epi, bulk) = (1e4, 1e2), (1e2, 1e4), (1e3, 1e3), (300, 300) S/m at 1 MHz |
 | Quadrature refinement (every panel halved, integral to 36 lengths) | default grid against refined | 1e-9 over 10 MHz to 100 GHz, `rho` 0 to 5000 um, same and cross layer |
-| Bar over a lossless plane (mesh path) | parallel-filament `M(l, 2h)` | 0.5 % at 10 cells, decreasing at 20 and 40 (bound 2 %) |
+| Bar over a lossless plane (mesh path) | parallel-filament `M(l, 2h)` at 1, 10, 20 and 40 cells | 1e-6 |
+| Cells up to 120 times the image distance (mesh path) | self and offset mutual by the Neumann filament formula, 7.5 to 240 um cells over a lossless plane | 1e-6 |
+| Long cells over the 1e4 S/m wafer (mesh path), image 8 um away | 30 and 60 um cells against a Simpson quadrature of the kernel along the bar, 17 and 37 GHz | 1e-4 (resistance 1e-3) |
+| Cell-pair integral, parallel, inclined and crossing | a fine two-dimensional grid of the image kernel | 1e-4 |
+| Tabulated kernel | the integrated kernel between the nodes, `rho` 0 to 700 um | 1e-5 |
 | Square loop over 1e4 S/m (mesh path) | `dR > 0`, `dX < 0`; `dR(2 MHz) / dR(1 MHz)` | 4 within 0.05 |
 | Same loop, 100 against 300 S/m | loop loss linear in `sigma` | 1 % |
 | Same loop over a lossless plane | zero resistance exactly | exact |
@@ -1187,7 +1256,7 @@ On the `klt mom` path (`tests/test_mom_layered_eddy.py`): a spec without
 dielectric layers carries no `substrate_impedance_*` keys; with a lossless
 grounded stack the correction is a pure image (zero real part, every
 self and parallel mutual negative, perpendicular bars exactly zero, the
-loop inductance reduced) and matches the parallel-filament formula to 1 %
+loop inductance reduced) and matches the parallel-filament formula to 1e-6
 for the self and a 98 um lateral mutual; over a 0.01 ohm cm wafer the
 loop's loss grows by 4 within 5 % from 1 to 2 MHz; a vertical bar and a
 bar inside a conductive layer are refused with the condition named.
@@ -1206,9 +1275,10 @@ quadrature. `examples/em/substrate_eddy/results.json` records the solver
 revision, parameters, mesh sizes, residuals, iterations and impedances.
 
 **Fixture.** A square loop of four 2 x 2 um bars, 100 um outside. The
-bar bottoms are 5 um above the wafer surface, which is 2 um above the top
-of a 3 um epi (er 3.9). The 750 um 0.01 ohm cm (1e4 S/m, er 11.9) wafer
-has a perfect ground plane at its back, with er 3.9 above the loop, at
+3 um epi (er 3.9) sits on the wafer surface. The bar bottoms are 2 um
+above the epi, 5 um above the wafer surface. The 750 um 0.01 ohm cm
+(1e4 S/m, er 11.9) wafer has a perfect ground plane at its back, with
+er 3.9 above the loop, at
 1 GHz and 10 GHz. `klt mom` carries a box's current between the centres of
 its end faces, so each box here ends at the corner-square centres (1 and
 99 um) and the four 98 um centrelines close. The mesh-path checks above use
@@ -1216,8 +1286,11 @@ abutting boxes, whose centrelines stop sqrt(2) um apart at each corner;
 they are not this excitation. Adjacent closed-path boxes overlap, so
 `compare.py` solves each pair of opposite sides separately and adds the two
 signed sums (perpendicular currents do not couple in the correction), on a
-1 um axial mesh (the 5 um default moves it by at most 5e-4 relative). It
-refuses to run a path whose ends do not meet. The FEM prescribes the same
+0.25 um axial mesh. The correction integrates each pair of cells
+([#11944](https://github.com/2AMLogic/klayout-tools/issues/11944)), so the
+mesh does not matter: the 5 um default and the 1 um mesh are within 1e-7
+of it. `compare.py` refuses to run a path whose ends do not meet. The FEM
+prescribes the same
 1 A loop current as a divergence-free volumetric impressed current in the
 bars (lossless background, the reading the kernel gives its endpoints),
 turning at the same corner-square centres, and takes its reaction with the
@@ -1228,15 +1301,16 @@ scales as `1/w^2` and buried the inductive reaction by five orders of
 magnitude, so the corners now route the current exactly (the driver's module
 docs). Each side is compared as conductivity on minus off. The sigma-off
 value is not zero on either side: on `klt mom` it is the image of the loop
-in the ground plane 1500 um down, `-j3.34e-5` and `-j3.34e-4` ohm, and the
-subtraction removes it the same way from both.
+in the ground plane at the back of the wafer, `-j3.34e-5` and `-j3.34e-4` ohm.
+The subtraction removes it the same way from both.
 
-**Mesh and box.** The three coarse boxes use the same cells in their shared
-volume, with 2 µm initial lateral and depth steps. The fine run keeps the
-larger box fixed and starts at 1.5 µm in both directions. The growth ratios
-are 2 laterally and above the loop and 1.9 into the wafer. The nominal
-maximum steps are 64 µm and 80 µm, respectively. Every run uses the same
-750 µm wafer and constrains all tangential edges on the six PEC faces.
+**Mesh and box.** The four coarse boxes use the same cells in their shared
+volume, with 2 µm initial lateral and depth steps; each larger one lands
+its walls on grid planes of the smaller ones. The two fine runs keep the
+496 µm box and start at 1.5 µm and then 1 µm in both directions. The growth
+ratios are 2 laterally and above the loop and 1.9 into the wafer. The
+nominal maximum steps are 64 µm and 80 µm, respectively. Every run uses the
+same 750 µm wafer and constrains all tangential edges on the six PEC faces.
 
 | Run | Lateral half-width, µm | Ceiling, µm | Initial step, µm | Interior dofs |
 | --- | ---: | ---: | ---: | ---: |
@@ -1244,8 +1318,26 @@ maximum steps are 64 µm and 80 µm, respectively. Every run uses the same
 | `box_368_coarse` | 368 | 325 | 2 | 168,748 |
 | `box_496_coarse` | 496 | 389 | 2 | 225,381 |
 | `box_496_fine` | 496 | 389 | 1.5 | 311,936 |
+| `box_624_coarse` | 624 | 517 | 2 | 302,055 |
+| `box_496_finer` | 496 | 389 | 1 | 331,698 |
 
-All 16 solves reached a relative residual of 1e-10 or better. The driver
+`examples/em/substrate_eddy/mesh_axes.json` records every run's grid axes
+from the driver's `--mesh-only` report. The 624 µm box adds two 64 µm
+cells per side and two above the ceiling and changes no cell inside the
+496 µm box. The 1 µm mesh does not refine every cell of the 1.5 µm mesh:
+the initial step only starts the geometric sequences outside the loop, in
+the upper wafer and in the epi. It takes the first lateral cell outside the
+bars and the first cell above them from 1.5 to 1 µm (then 3 → 2, 6 → 4,
+12 → 8, 24 → 16 and 48 → 32 µm), the epi from two 1.5 µm cells to three
+1 µm cells and the wafer's first seven cells by 1.56× (1.43 → 0.92 µm
+at the surface). The loop interior keeps its six cells per half-axis (0.76
+to 24.4 µm), the bar its one 2 µm cell across and two 1 µm cells through
+its thickness, the gap above the epi its two 1 µm cells and the far field
+its 64 µm cells; the last cell before the side walls and the ceiling grows
+from 31.5 to 63 µm. A change between the two meshes measures the error of
+those refined cells only.
+
+All 24 solves reached a relative residual of 1e-10 or better. The driver
 also records the reaction from the Whitney moments as an independent
 check on the reaction extracted from the assembled system.
 
@@ -1257,38 +1349,219 @@ loop flux.
 | Run | GHz | FEM `dR`, Ω | MoM `dR`, Ω | FEM `d(ωL)`, Ω | MoM `d(ωL)`, Ω |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | `box_304_coarse` | 1 | 0.019683 | 0.020661 | -0.003112 | -0.004926 |
-| `box_304_coarse` | 10 | 1.038770 | 1.038199 | -0.676736 | -0.702782 |
+| `box_304_coarse` | 10 | 1.038770 | 1.038178 | -0.676736 | -0.702775 |
 | `box_368_coarse` | 1 | 0.020297 | 0.020661 | -0.003748 | -0.004926 |
-| `box_368_coarse` | 10 | 1.039824 | 1.038199 | -0.687942 | -0.702782 |
+| `box_368_coarse` | 10 | 1.039824 | 1.038178 | -0.687942 | -0.702775 |
 | `box_496_coarse` | 1 | 0.020657 | 0.020661 | -0.004432 | -0.004926 |
-| `box_496_coarse` | 10 | 1.040244 | 1.038199 | -0.696035 | -0.702782 |
+| `box_496_coarse` | 10 | 1.040244 | 1.038178 | -0.696035 | -0.702775 |
 | `box_496_fine` | 1 | 0.020631 | 0.020661 | -0.004429 | -0.004926 |
-| `box_496_fine` | 10 | 1.039446 | 1.038199 | -0.695095 | -0.702782 |
+| `box_496_fine` | 10 | 1.039446 | 1.038178 | -0.695095 | -0.702775 |
+| `box_624_coarse` | 1 | 0.020739 | 0.020661 | -0.004719 | -0.004926 |
+| `box_624_coarse` | 10 | 1.040410 | 1.038178 | -0.699264 | -0.702775 |
+| `box_496_finer` | 1 | 0.020633 | 0.020661 | -0.004432 | -0.004926 |
+| `box_496_finer` | 10 | 1.038595 | 1.038178 | -0.695257 | -0.702775 |
+| `box_496_vacuum_wafer` | 1 | 0.020657 | 0.020661 | -0.004432 | -0.004926 |
+| `box_496_vacuum_wafer` | 10 | 1.039847 | 1.038178 | -0.694928 | -0.702775 |
 
-**Error and tolerance.** For each frequency and each impedance component,
-the error estimate is the sum of the absolute box change from 368 µm to
-496 µm at coarse resolution and the absolute mesh change at the larger box
-size. The last box step measures sensitivity closer to the reference size.
-Each tolerance is smaller than the corresponding conductivity correction.
+The MoM columns are the 0.25 µm segment size. `box_496_vacuum_wafer` is
+`box_496_coarse` with the wafer's relative permittivity at 1; it enters no
+estimate and is read below.
 
-| GHz | Component | Box change, Ω | Mesh change, Ω | FEM − MoM, Ω | Estimated error, Ω | Exceeds estimate |
-| ---: | --- | ---: | ---: | ---: | ---: | --- |
-| 1 | `dR` | +0.000360 | -0.000026 | -0.000030 | 0.000387 | No |
-| 1 | `d(ωL)` | -0.000684 | +0.000004 | +0.000498 | 0.000688 | No |
-| 10 | `dR` | +0.000419 | -0.000797 | +0.001247 | 0.001217 | Yes |
-| 10 | `d(ωL)` | -0.008093 | +0.000940 | +0.007687 | 0.009033 | No |
+**Error and tolerance.** Three refinement sweeps estimate the error of each
+frequency and impedance component: the PEC box (four coarse boxes), the
+mesh (three meshes in the 496 µm box) and the `klt mom` segment size (5, 1,
+0.5 and 0.25 µm). The `klt mom` reference is its 0.25 µm result. The FEM
+reference is the largest box plus the mesh change of the 496 µm box from its
+2 µm mesh to its 1 µm mesh, so that the box and the mesh are refined
+independently and their corrections add. Each term of the estimate is the
+last step of its sweep, in absolute value: for a sweep whose steps shrink by
+at least half, the remaining error is below its last step. Each tolerance is
+smaller than the corresponding conductivity correction.
 
-Three differences fall within their own estimates in this sweep. The
-10 GHz resistance does not: the difference is 1.247 mΩ against an estimate
-of 1.217 mΩ. A separate corrected PEC sweep using 350 µm and 524 µm boxes
-also found an excess for that component. The follow-up tracks its
-sensitivity to box size and mesh resolution. [#11565](https://github.com/2AMLogic/klayout-tools/issues/11565)
+The rule of #11547 took the 368 → 496 µm box step and the 2 → 1.5 µm mesh
+step against the 496 µm box at 1.5 µm, and had no `klt mom` term. This rule
+moves each sweep forward one step, adds that term and moves the reference to
+the largest box. It applies to all four components.
+
+| GHz | Component | Box change, Ω | Mesh change, Ω | `klt mom` change, Ω | FEM reference, Ω | FEM − MoM, Ω | FEM estimate, Ω | Estimate, Ω | Exceeds estimate |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | `dR` | +0.000082 | +0.000003 | +1.3e-13 | 0.020715 | +0.000054 | 0.000084 | 0.000084 | No |
+| 1 | `d(ωL)` | -0.000287 | -0.000003 | +4.5e-14 | -0.004719 | +0.000207 | 0.000290 | 0.000290 | No |
+| 10 | `dR` | +0.000167 | -0.000851 | -6.7e-12 | 1.038762 | +0.000584 | 0.001017 | 0.001017 | No |
+| 10 | `d(ωL)` | -0.003229 | -0.000162 | -1.1e-11 | -0.698486 | +0.004289 | 0.003391 | 0.003391 | Yes |
+
+The FEM estimate leaves out the `klt mom` term. Every signed step of the
+sweeps, in mΩ:
+
+| GHz | Component | Box 304 → 368 | 368 → 496 | 496 → 624 | Mesh 2 → 1.5 | 1.5 → 1 | `klt mom` 5 → 1 | 1 → 0.5 | 0.5 → 0.25 |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | `dR` | +0.614 | +0.360 | +0.082 | -0.026 | +0.003 | -0.0000 | +0.0000 | +0.0000 |
+| 1 | `d(ωL)` | -0.636 | -0.684 | -0.287 | +0.004 | -0.003 | +0.0000 | +0.0000 | +0.0000 |
+| 10 | `dR` | +1.055 | +0.419 | +0.167 | -0.797 | -0.851 | -0.0001 | +0.0000 | -0.0000 |
+| 10 | `d(ωL)` | -11.206 | -8.093 | -3.229 | +0.940 | -0.162 | +0.0000 | -0.0000 | -0.0000 |
+
+At 1 GHz the last step of every sweep is its smallest, and both
+differences are within their estimates. At 10 GHz the resistance, the
+component #11565 opened on, is now within its estimate too: 0.58 mΩ
+against 1.02 mΩ, all of it from the FEM terms. Two facts qualify
+that. The 10 GHz mesh sweep of
+`dR` has not settled: its two steps are -0.80 and -0.85 mΩ, so the estimate
+is one unsettled step, and in the 496 µm box the 1 µm mesh is 0.42 mΩ from
+`klt mom` where the 2 µm mesh was 2.07 mΩ from it. The FEM approaches
+`klt mom` with each mesh refinement; the sweep does not say where it stops.
+And the 10 GHz reactance now exceeds its estimate, 4.29 mΩ against 3.39 mΩ
+(0.6 % of the correction). Under the earlier rule it was within it, 7.69
+against 9.03 mΩ: the difference fell by less than the box step, which is
+now 496 → 624 µm instead of 368 → 496 µm. Its box steps shrink by 0.72 and
+then 0.40, above the one half the last-step rule supposes, so that sweep
+has not settled either. A 752 µm box and a 0.75 µm mesh in the 496 µm box
+are the next steps.
+
+**What was checked before attributing the rest to the kernel.**
+
+- *`klt mom` discretization.* Each pair of cells is integrated
+  ([#11944](https://github.com/2AMLogic/klayout-tools/issues/11944)), so the
+  segment sweep has nothing left to converge: no step from 5 to 0.25 µm
+  exceeds 0.0001 mΩ. When the kernel was sampled at the cell centres the
+  10 GHz `dR` steps were -0.470, -0.015 and -0.004 mΩ.
+- *Corner routing.* The FEM current crosses the inner triangle of each
+  corner square, from the middle of the face it enters to the middle of the
+  face it leaves, where the `klt mom` centrelines meet at the corner-square
+  centre. The loop it encloses is 2 µm² smaller out of 9604 µm². Scaling the
+  `klt mom` loop laterally by `sqrt(1 - 2 / 98²)` at the same height changes
+  its 10 GHz `dR` by −0.247 mΩ and `d(ωL)` by +0.224 mΩ (1 GHz `dR` by
+  −0.006 mΩ). Substituting the scaled MoM loop widens the 10 GHz FEM − MoM
+  resistance gap from +0.584 to +0.831 mΩ. The original +1.247 mΩ gap
+  was about five times the size of the shift. The current +0.584 mΩ gap
+  is 2.36 times its size.
+- *Bar cross-section.* The FEM carries current through a 2 × 2 µm
+  cross-section. The MoM correction integrates along the bar centreline at +6 µm. The
+  vertical round trip to the conducting wafer surface at 0 µm is 12 µm.
+  With conductivity off, the image path to the ground plane at −750 µm and
+  back is 1,512 µm. These lengths exceed the bar dimensions, but the
+  cross-section effect remains unmeasured. An FEM run with
+  `--bar-width-um 1 --bar-thickness-um 1` would probe it while also
+  changing the mesh next to the bars.
+- *Full wave against magneto-quasistatic.* The correction drops the
+  displacement current and retardation; at 10 GHz the wafer's displacement
+  current is `ωε / σ = 6.6e-4` of its conduction current and the retardation
+  phase across a skin depth (50 µm) is 0.04 rad, but the FEM also carries
+  the loop's TM (charge) field, which the correction leaves out as the part
+  that integrates to nothing around a closed loop.
+  `box_496_vacuum_wafer` puts the wafer's relative permittivity at 1 with
+  the same conductivity: at 10 GHz that lowers the FEM `dR` by 0.40 mΩ
+  (1.039847 against 1.040244 Ω) and raises `d(ωL)` by 1.11 mΩ; at 1 GHz
+  nothing moves to a micro-ohm. The correction has the wafer's permittivity
+  nowhere in it, so this is a full-wave effect the FEM carries and the
+  correction does not, of the sign of the remaining 10 GHz `dR` gap and of
+  its size. The run does not separate the polarization current from the TM
+  coupling; a driver option that drops the displacement current would.
 
 `tests/test_mom_layered_eddy.py` pins the recorded MoM values and checks
-which differences exceed the FEM estimates. Replay against the recorded
-FEM runs with `uv run --group mom python examples/em/substrate_eddy/compare.py`.
+which differences exceed the estimates. Replay against the recorded FEM
+runs with `uv run --group mom python examples/em/substrate_eddy/compare.py`.
 Use `--fem --geode-fem-dir <checkout> --out replay.json` to regenerate the
-FEM runs from the recorded solver revision.
+FEM runs from the recorded solver revision; concurrent replays write
+separate outputs, and `--adopt <output>` takes their FEM runs into the
+file being written.
+
+## Two-port winding result
+
+The two-port winding model of
+[#10061](https://github.com/2AMLogic/klayout-tools/issues/10061)
+(`native/mom/src/two_port.rs`; `docs/cli/mom.md`'s "Two-port winding
+result") combines three results validated above — the sweep's retarded
+series impedance, the substrate eddy-current correction and the layered
+shunt admittance — with the winding's DC resistance into a pi network at
+its two terminals. The combination is checked against closed-form limits
+first; its comparison with an independent solver is recorded below and is
+**not yet done**.
+
+### The model
+
+With `Zs = R_dc + Z_fw + Z_sub` between the terminals and half the shunt
+admittance `Y` at each terminal, the pi network's ABCD matrix gives
+`Z = B / D = Zs / (1 + Zs Y / 2)` for the driving-point impedance with port
+2 grounded, and `port_q = Im Z / Re Z`. The self-resonant frequency is the
+first crossing of `Im Z` from positive to non-positive between consecutive
+samples; the Q peak is the largest interior sample of `port_q`.
+
+### Closed-form limits (`native/mom/src/two_port/tests/`)
+
+- **Low-frequency series element.** On the validation U at 1 kHz over a
+  lossless half-space, the series branch is the PEEC leg-by-leg `R_dc` (to
+  1e-9) plus the sweep's own matrix, exactly; `Z` is that branch to within
+  the shunt's `R_dc C / (2 L)` relative reactance change (1.2e-5 on this
+  fixture, asserted at 1e-4), and `port_q` is `omega L / R_dc` to 1e-4.
+- **Reciprocal, symmetric and passive.** `S12 == S21` to 1e-12; with equal
+  reference impedances `S11 == S22`; no eigenvalue of `I - SᴴS` below
+  -1e-12, on a lossless stack and on the `1e4 S/m` wafer. Asymmetric
+  reference impedances change the S-parameters and not `Z`.
+- **A lossless substrate adds no loss.** Over a ground plane alone the
+  substrate term is a pure image (exactly zero resistance, negative
+  reactance), the shunt conductance is exactly zero, and the series
+  resistance is `R_dc` plus the retarded kernel's own radiation resistance
+  and nothing else.
+- **The summary never extrapolates** (synthetic sweeps): the largest
+  interior `port_q` maximum and the first `Im Z` sign change are reported
+  with their brackets; a monotone, flat, two-point or never-inductive sweep
+  reports `null` for what it does not bracket.
+
+### A spiral over a conductive wafer
+
+Fixture (`examples/em/spiral_two_port/`): the two-turn benchmark spiral of
+`tests/helpers/mom_winding_fixtures.py` (660 um of 2 x 2 um path,
+5.8e7 S/m), drawn as boxes at z = 3..5 um in a 5 um oxide (er = 3.9) over
+the `substrate_eddy` wafer (750 um, `1e4 S/m`, er = 11.9, ground plane at
+its back); terminal ports at 50 ohm. Both presets use 20 µm panels and the
+same 12 log-spaced frequencies from 1 to 100 GHz. `coarse` uses 60 µm cells
+(12), and `fine` uses 30 µm cells (24). Both presets limit the cost of
+integrating the lossy stack's kernels per cell or panel pair and per
+frequency.
+
+| preset | Series L at 1 GHz | Q peak | at | bracketed by | SRF | bracketed by |
+| --- | --- | --- | --- | --- | --- | --- |
+| coarse (60 µm cells) | 0.588 nH | 5.36 | 8.11 GHz | 5.34, 12.33 GHz | 35.79 GHz | 28.48, 43.29 GHz |
+| fine (30 µm cells) | 0.602 nH | 5.49 | 8.11 GHz | 5.34, 12.33 GHz | 36.14 GHz | 28.48, 43.29 GHz |
+
+The inductance in the table is `Im Zs / (2πf)` and includes the substrate
+correction. The exact same-run integral from
+[#11726](https://github.com/2AMLogic/klayout-tools/issues/11726) removed the
+large thin-wire self-term error at both meshes. The inter-turn mutual
+still depends on the axial mesh. The substrate eddy correction does not,
+since [#11944](https://github.com/2AMLogic/klayout-tools/issues/11944)
+integrates it over each pair of cells. The shared
+frequency grid isolates the effect of axial refinement on the sampled Q
+peak and interpolated SRF. Establishing convergence of the two-port
+response requires mesh refinement and denser sampling around the peak and
+crossing.
+
+Through `klt mom`, `tests/test_mom_winding_two_port.py` asserts on this
+fixture that every S-parameter is finite, `S12 == S21` and `I - SᴴS` is
+positive semidefinite (tolerance -1e-12); that the series branch is
+`R_dc + Z_sub.re + Z_fw.re` exactly and `Z` is `B / D` of the reported
+parts; that the Q peak is an interior sample above every other and its two
+neighbours; that the first `Im Z` crossing lies between consecutive
+samples with every earlier sample inductive; and, over a lossless ground
+plane, that the substrate adds no loss. The test also checks the coarse
+example's recorded 1 GHz series impedance against a live solve at the
+same settings. The Rust suite runs the same shape checks
+on the axis-aligned U (30 um cells, 8 um panels, 6 points over 1..300 GHz):
+a spiral's cell separations are all distinct, so its eddy kernel is too
+slow for the debug Rust suite.
+
+### The independent solver comparison: pending
+
+#10061's acceptance asks for the Q peak and the SRF against geode-fem on
+matched geometry, materials, boundaries, reference planes, conductor-loss
+model and frequencies. The current `examples/em/spiral_inductor/` numbers
+cannot serve as they are: a loss-tangent substrate with no conductivity, a
+PEC box, an underpass and a copper surface-impedance loss model. A fixture
+with a conductive substrate both solvers can represent, a driver and its
+recorded FEM runs — the `examples/em/substrate_eddy/` pattern — are the
+follow-up PR. Until it lands, the values above are cross-checked only
+against the limits in this section, and any disagreement larger than the
+estimated numerical error will be filed, not absorbed.
 
 ## What is *not* validated here
 
@@ -1308,11 +1581,16 @@ FEM runs from the recorded solver revision.
   and connected, non-branching windings (#2728-#2730) are supported.
   Branching or coax-shield current distribution, curved polygons, and
   closed loops are rejected, not validated.
-- **Winding terminals, ports and S-parameters.** A winding combined with
-  `ports` is rejected; no `Z0`/`gamma`/S-parameters are reported for
-  windings. Winding accuracy is limited to series `Z` (no shunt C or
-  self-resonance), cell size about the trace width, the documented 5.5%
-  thin-wire vs PEEC kernel offset, and `k*length` well below 1.
+- **Winding terminals, ports and S-parameters.** A lone winding with
+  terminal `ports` over a stackup reports the two-port winding result
+  ("Two-port winding result" above): S-parameters, port Q, its peak and the
+  SRF from a pi network at the terminals. That model is validated against
+  closed-form limits only — its independent-solver comparison is pending —
+  and it omits skin effect, a distributed path and any conductor beside the
+  winding. A winding never reports `Z0`/`gamma`, and its sweep alone is
+  series `Z` only. The series sweep needs cells that resolve the pitch
+  between turns (#11726), carries the documented 5.5% thin-wire vs PEEC
+  kernel offset, and applies with `k * length` well below 1.
 - **Skin effect.** Frequency-dependent resistance/capacitance behavior
   remains out of scope.
 - **Substrate eddy currents beyond one fixture.** The independent FEM

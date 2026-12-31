@@ -10,7 +10,7 @@ from __future__ import annotations
 import io
 import os
 import re
-from collections.abc import Iterator, Set
+from collections.abc import Callable, Iterator, Set
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, TextIO
@@ -18,8 +18,17 @@ from typing import Any, TextIO
 from ._provenance import content_hash
 from ._report_verify import get_path, hash_check
 from ._yosys_script import yosys_path_token
-from .equiv_aux import ProofInputs
+from .equiv_aux import (
+    REVISION_ATTEMPTS,
+    DependencyRevision,
+    ProofInputs,
+    input_revision,
+    read_at_one_revision,
+    read_dependencies,
+)
+from .equiv_dir_moves import DirectoryMoves
 from .equiv_errors import EquivError
+from .equiv_opaque_check import OpaqueStop
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
 
 VERILOG_ATTRIBUTE = "klt_opaque_cut_verilog"
@@ -44,6 +53,12 @@ _AST_MODULE = re.compile(r"^    AST_MODULE <[^\n]*> str='(?:\$abstract)?\\([^'\n
 _SCRIPT_TOKEN_RE = re.compile(r'"[^"]*"|\S+')
 _MEMBER = re.compile(
     r"^      AST_(\w+) <[^\n]*> str='\\([^'\n]+)'([^\n]*)\n((?:        [^\n]*\n)*)",
+    re.M,
+)
+# One gate primitive and the more deeply indented lines holding its arguments.
+_PRIMITIVE = re.compile(
+    r"^( +)AST_PRIMITIVE <([^\n]+)> str='(buf|bufif0|bufif1|and|or|xor)'[^\n]*\n"
+    r"((?:\1  [^\n]*\n)*)",
     re.M,
 )
 
@@ -107,6 +122,33 @@ def preprocessed_source(log: Path) -> str:
     except (OSError, UnicodeError) as exc:
         raise EquivError(f"{CUT_FIELD}: cannot read frontend evidence: {exc}") from exc
     return unit.getvalue()
+
+
+def refuse_ambiguous_feedback(logs: list[Path], label: str) -> None:
+    """Require four-state wire evidence before accepting direct macro wiring.
+
+    The frontend can lower a gate primitive to an ordinary connection:
+    ``buf``, ``and``/``or``/``xor`` with one input, and ``bufif0``/``bufif1``
+    with a constant enable. The flattened design then cannot establish
+    whether a path that looks like a wire actually preserves Z.
+    """
+    for log in logs:
+        with log.open(encoding="utf-8") as handle:
+            _capture_unit(handle, None)
+            dump = handle.read()
+        for match in _PRIMITIVE.finditer(dump):
+            indent, where, gate, body = match.groups()
+            # Its own arguments only, not those of a call inside one. Beyond
+            # an output and one input, the gate stays a cell.
+            arguments = re.findall(rf"^{indent}  AST_ARGUMENT ", body, re.M)
+            if gate in ("and", "or", "xor") and len(arguments) > 2:
+                continue
+            raise EquivError(
+                f"{CUT_FIELD}: {label} contains a Verilog {gate} primitive at "
+                f"{where}. Yosys can lower it to a plain wire, although it turns "
+                "a released ('z') value into 'x', so the cut cannot verify "
+                "direct wiring between macro outputs and inputs on this side"
+            )
 
 
 def isolated_cwd(work_dir: str) -> str:
@@ -215,12 +257,14 @@ class PlanningInputs:
 
     A pass with previously unknown inputs is discovery only. Yosys's make
     dependency file names the files actually opened, including transitive
-    Verilog includes and memory images. Later passes must use pinned inputs.
+    Verilog includes and memory images. Later passes must use pinned inputs,
+    and one that read a live file is repeated until its directories held still.
     """
 
     def __init__(
         self, sides: dict[str, dict[str, Any]], work_dir: str, output_dir: str
     ) -> None:
+        self.opaque_stop: OpaqueStop | None = None
         self.work_dir = Path(work_dir)
         self.inputs = ProofInputs.capture(
             sides["gold"], sides["gate"], scratch_dir=output_dir
@@ -235,11 +279,22 @@ class PlanningInputs:
             for paths in fields.values()
             for path in paths
         )
-        self.states = {p: _file_state(p) for p in self.declared}
+        self.pinned = set(self.declared)
+        self.moves = DirectoryMoves()
+        self.revision = self._revision()
+
+    def _revision(self) -> DependencyRevision:
+        root = self.inputs.snapshot.root
+        return input_revision(self.pinned, CUT_FIELD, root, self.moves)
 
     def provenance(self, request_dir: str) -> dict[str, Any]:
         """Pin discovered inputs and the request file selection that led to them."""
         mirror = Path(self.inputs.snapshot.root)
+        external = sorted(self.pinned - self.declared)
+        digests = read_at_one_revision(
+            external,
+            lambda pinned: {path: pinned.digest(str(path)) for path in external},
+        )
         found = [
             {
                 "path": _lookup_path(
@@ -248,10 +303,9 @@ class PlanningInputs:
                     else path,
                     request_dir,
                 ),
-                "content_hash": content_hash(str(path)),
+                "content_hash": digests[path],
             }
-            for path in sorted(self.states)
-            if path not in self.declared
+            for path in external
         ]
         if not found:
             return {}
@@ -262,49 +316,56 @@ class PlanningInputs:
         }
 
     def _external_inputs(self, name: str, tee_log_tokens: Set[str]) -> set[Path]:
-        try:
-            dependency_file = self.work_dir / f"{name}.ys.d"
-            rule = dependency_file.read_text(encoding="utf-8").rstrip("\n")
-        except (OSError, UnicodeError) as exc:
-            raise EquivError(
-                f"{CUT_FIELD}: cannot read Yosys input dependencies: {exc}"
-            ) from exc
-        _, sep, prerequisites = rule.partition(": ")
-        if not sep or not prerequisites or "\n" in rule:
-            raise EquivError(f"{CUT_FIELD}: malformed Yosys input dependencies")
-        # Yosys escapes spaces with a backslash. Dollars and colons are
-        # literal filename characters in its dependency output. Only the
-        # generated tee logs are listed with their script token's quotes.
-        names = {
-            token.replace(r"\ ", " ")
-            for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
-        }
-        deps = {Path(name).absolute() for name in names - tee_log_tokens}
+        deps = read_dependencies(
+            self.work_dir / f"{name}.ys.d", CUT_FIELD, tee_log_tokens
+        )
         return {p for p in deps if p.parent != self.work_dir}
 
     def discover(self, name: str, tee_log_tokens: Set[str]) -> bool:
-        unknown = self._external_inputs(name, tee_log_tokens) - self.states.keys()
+        unknown = self._external_inputs(name, tee_log_tokens) - self.pinned
         self.check_revision()
-        self.states.update((p, _file_state(p)) for p in unknown)
+        self.pinned |= unknown
+        self.revision = self._revision()
         return bool(unknown)
 
-    def verify(self, name: str, tee_log_tokens: Set[str] = frozenset()) -> None:
-        unknown = self._external_inputs(name, tee_log_tokens) - self.states.keys()
-        if unknown:
+    def read(
+        self,
+        name: str,
+        run: Callable[[], None],
+        tee_log_tokens: Set[str] = frozenset(),
+    ) -> None:
+        """Repeat the budgeted read until it sees only pinned inputs at one revision."""
+        for _ in range(REVISION_ATTEMPTS):
+            run()
+            if self.verify(name, tee_log_tokens):
+                return
+        raise EquivError(
+            f"{CUT_FIELD}: input directories changed during planning; "
+            "rerun with stable inputs"
+        )
+
+    def verify(self, name: str, tee_log_tokens: Set[str]) -> bool:
+        """Refuse a new or changed input. ``False`` if the pass read a live
+        file and a directory moved since the last one, so it cannot be used."""
+        opened = self._external_inputs(name, tee_log_tokens)
+        if unknown := opened - self.pinned:
             raise EquivError(
                 f"{CUT_FIELD}: Yosys opened a new input during validation: "
                 f"{min(unknown)}"
             )
-        self.check_revision()
+        previous, self.revision = self.revision, self.check_revision()
+        return opened <= self.declared or self.revision.directories_held_since(previous)
 
-    def check_revision(self) -> None:
+    def check_revision(self) -> DependencyRevision:
         self.inputs.verified_hashes()
-        for path, state in self.states.items():
-            if _file_state(path) != state:
+        current = self._revision()
+        for path, state in current.files.items():
+            if self.revision.files[path] != state:
                 raise EquivError(
-                    f"{CUT_FIELD}: input '{path}' changed during planning; "
-                    "rerun with stable inputs"
+                    f"{CUT_FIELD}: input '{self.inputs.snapshot.restore(path)}' "
+                    "changed during planning; rerun with stable inputs"
                 )
+        return current
 
 
 def _root_files(sides: dict[str, dict[str, Any]]) -> dict[str, dict[str, list[str]]]:
@@ -386,11 +447,3 @@ def recorded_input_checks(
             }
         )
     return checks
-
-
-def _file_state(path: Path) -> tuple[int, ...]:
-    try:
-        stat = path.stat()
-    except OSError as exc:
-        raise EquivError(f"{CUT_FIELD}: cannot verify input '{path}': {exc}") from exc
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns

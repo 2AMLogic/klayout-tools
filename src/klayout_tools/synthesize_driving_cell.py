@@ -1,8 +1,10 @@
 """Resolve standard-cell exclusions for synthesis and place-and-route, and
 carry ``latch_map``'s Liberty side: the latch-polarity check (issue #9215,
-with the ``invert_enable`` opt-in of issue #9411), the pin checks (issue
-#9245), and the ``techmap`` rule file (issue #4458). The single-control
-keys of issue #11072 build on the key tables and checks here in
+with the ``invert_enable`` opt-in of issue #9411) and the pin checks (issue
+#9245). The key tables and Liberty readers here serve the plain
+``positive``/``negative`` keys and the single-control keys of issue #11072
+alike; the single-control checks, the ``techmap`` rule file (issue #4458)
+and the control-pin ties of issue #11883 live in
 :mod:`klayout_tools.synthesize_latch_map`."""
 
 import os
@@ -33,8 +35,9 @@ from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 #:   ``abc -dont_use`` supports them ("supports simple glob patterns in the
 #:   cell name", ``help abc``) and because they stay correct if a future
 #:   open_pdks release adds another ``lpflow_``/``probe`` cell.
-#: - ``gf180mcu_fd_sc_mcu9t5v0`` -> **deliberately absent**, and this is the
-#:   one place this table does not simply mirror ORFS. That platform's
+#: - ``gf180mcu_fd_sc_mcu9t5v0`` -> **deliberately absent** (its delay cells
+#:   are excluded by ``synthesize_cell_exclusions.SYNTH_ONLY_DONT_USE_GLOBS``),
+#:   and this is the one place this table does not mirror ORFS. That platform's
 #:   ``DONT_USE_CELLS = *_1`` (``platforms/gf180/config.mk``) excludes every
 #:   *minimum-drive* cell in the library -- 62 of the installed
 #:   ``gf180mcu_fd_sc_mcu9t5v0__tt_025C_5v00.lib``'s 229 cells -- which is a
@@ -55,19 +58,12 @@ from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 #:   ``synthesize.py``'s :data:`_ABC_CONSTR_INPUTS`; a caller wanting ORFS's
 #:   P&R-oriented exclusion can be served
 #:   later by an explicit request field, measured on its own terms.
-#: - ``sg13g2_stdcell`` (issue #1784) -> the five literal cell names IHP's
-#:   own LibreLane platform config names as its
-#:   ``SYNTH_EXCLUDED_CELL_FILE``
-#:   (``libs.tech/librelane/sg13g2_stdcell/synth_exclude.cells``,
-#:   IHP-Open-PDK v0.3.0): ``sg13g2_lgcp_1``, ``sg13g2_sighold``,
-#:   ``sg13g2_slgcp_1``, ``sg13g2_sdfbbp_1``, ``sg13g2_dfrbp_2`` -- clock-
-#:   gate/scan/sign-hold sequential cells this PDK's own flow keeps out of
-#:   mapping, the same "keep non-logic/special-purpose cells out of the
-#:   netlist" intent as the sky130hd entry above (not a drive-strength
-#:   policy like gf180mcu's deliberately-omitted one). ``abc -dont_use``'s
-#:   glob support degrades gracefully to an exact match for a pattern with
-#:   no wildcard, so these plain cell names are passed through unchanged
-#:   rather than turned into an invented glob.
+#: - ``sg13g2_stdcell`` (issue #1784) and ``sg13cmos5l_stdcell`` (issue
+#:   #11776) -> the five literal cell names (clock-gate/scan/sign-hold cells)
+#:   in IHP's own LibreLane ``synth_exclude.cells`` for each library -- the
+#:   sky130hd entry's intent, not gf180mcu's omitted drive-strength policy.
+#:   ``abc -dont_use`` matches a pattern with no wildcard exactly. Paths and
+#:   revisions: ``docs/cli/synthesize.md``, "IHP library data provenance".
 #:
 #: A ``cell_library`` with no entry gets no ``-dont_use`` flags at all --
 #: this command's pre-#807 behaviour -- rather than a guessed exclusion.
@@ -82,6 +78,13 @@ ABC_DONT_USE_GLOBS: dict[str, tuple[str, ...]] = {
         "sg13g2_slgcp_1",
         "sg13g2_sdfbbp_1",
         "sg13g2_dfrbp_2",
+    ),
+    "sg13cmos5l_stdcell": (
+        "sg13cmos5l_lgcp_1",
+        "sg13cmos5l_sighold",
+        "sg13cmos5l_slgcp_1",
+        "sg13cmos5l_sdfbbp_1",
+        "sg13cmos5l_dfrbp_2",
     ),
 }
 
@@ -427,54 +430,6 @@ def _latch_map_pin_error(
             "latch_map.q must name an output pin (expected direction 'output')"
         )
     return None
-
-
-def _enable_wiring(key: str, entry: dict[str, Any]) -> tuple[list[str], str]:
-    """``(lines, connection)`` for a rule's enable, the cell's enable-pin
-    connection last. An entry with ``invert_enable`` (issue #9411) names a
-    library latch of the opposite enable polarity, so its rule feeds the
-    primitive's ``E`` through a Yosys ``$_NOT_`` before the cell's enable
-    pin; the later ``abc -liberty`` pass maps that gate onto a library
-    inverter (verified live against gf180mcu: ``$_DLATCH_N_`` + ``latq_1``
-    leaves ``latq_1`` with ``E`` driven by a ``clkinv_1`` of the original
-    enable). Without the flag there are no lines and the direct connection,
-    so the pre-#9411 rule is unchanged. The wire and cell names avoid the
-    ``_TECHMAP_`` prefix, which ``techmap`` reserves for its own
-    directives."""
-    if entry.get("invert_enable") is not True:
-        return [], f".{entry['enable']}(E)"
-    return [
-        f"  // request.latch_map.{key}.invert_enable (issue #9411): the",
-        "  // library latch has the opposite enable polarity, so E is",
-        "  // inverted; abc -liberty maps $_NOT_ onto a library inverter.",
-        "  wire enable_inv;",
-        "  \\$_NOT_ enable_inverter (.A(E), .Y(enable_inv));",
-    ], f".{entry['enable']}(enable_inv)"
-
-
-def latch_map_techmap_text(latch_map: dict[str, dict[str, Any]]) -> str:
-    """The Yosys ``techmap`` rule file for ``latch_map`` (issue #4458): one
-    module per mapped polarity, instantiating the library latch in place of
-    the ``$_DLATCH_*_`` primitive (ports ``E``/``D``/``Q``), its enable
-    wired by :func:`_enable_wiring`. Only the plain ``positive``/``negative``
-    keys are written here, and a map using only those yields the pre-#11072
-    text byte for byte; the single-control keys' rules follow it
-    (:mod:`klayout_tools.synthesize_latch_map`)."""
-    chunks = ["// Generated by klt synthesize from request.latch_map (issue #4458)\n"]
-    for polarity, primitive in LATCH_MAP_POLARITIES.items():
-        entry = latch_map.get(polarity)
-        if entry is None:
-            continue
-        lines = [f"module \\{primitive} (input E, input D, output Q);"]
-        wiring, enable = _enable_wiring(polarity, entry)
-        lines += wiring
-        lines += [
-            f"  {entry['cell']} _TECHMAP_REPLACE_ ({enable}, "
-            f".{entry['data']}(D), .{entry['q']}(Q));",
-            "endmodule",
-        ]
-        chunks.append("\n".join(lines) + "\n")
-    return "\n".join(chunks)
 
 
 def resolve_dont_use_globs(

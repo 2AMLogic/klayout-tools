@@ -155,6 +155,7 @@ from .pdk_models import (
     ModelBindingError,
     build_device_binding_map,
     build_subckt_to_class_map,
+    capacitor_terminals,
     flavoured_mos_class_name,
     format_um,
     format_um2,
@@ -208,21 +209,6 @@ _MOS_EXCLUDED_MULTIPLICITY_PARAMS = ("nf", "m", "mult")
 #: The multiplicity parameter :func:`_reject_multiplicity` never rejects for a
 #: capacitor call -- :func:`_convert_capacitor_card` expands ``m`` (issue #4318).
 _CAPACITOR_EXCLUDED_MULTIPLICITY_PARAMS = ("m",)
-
-#: Terminal count of the curated capacitor primitive, used the same way
-#: :data:`_MOS_TERMINALS` is for MOS -- a hard, named error on a mismatched
-#: node count rather than a confusing downstream failure. Not validated for
-#: resistor: a real curated resistor subcircuit is legitimately either
-#: 2-terminal (``r0 r1``) or 3-terminal (bulk-tied ``r0 r1 b`` -- sky130's
-#: ``res_high_po``/``res_xhigh_po``, see ``pdk_models.py``'s module
-#: docstring), and which applies is not encoded in this module's
-#: deck-object-free static tables. Bipolar accepts the three-terminal
-#: vertical-PNP shape *and*, since issue #2862, the four-terminal
-#: (``c b e s``) substrate-terminal shape -- both are plain
-#: ``DeviceClassBJT{3,4}Transistor`` cards -- so its accepted count is
-#: spelled out in :func:`_convert_bipolar_card` rather than in a single
-#: constant.
-_CAPACITOR_TERMINALS = 2
 
 #: SPICE's own ``PARAMS:`` keyword -- the optional separator between an ``X``
 #: card's positional tokens (nodes + subcircuit name) and its ``key=value``
@@ -714,7 +700,7 @@ def _convert_x_card(
     device_map_names: frozenset[str] = frozenset(),
     geometry_style: str | None = None,
     placeholder_value_classes: dict[str, str] | None = None,
-    custom_device_classes: Mapping[str, str] | None = None,
+    custom_device_classes: Collection[str] | None = None,
     param_scopes: ParamScopes | None = None,
     subckt_scope: str = "",
     resistor_values: Mapping[str, Callable[[float, float], float]] | None = None,
@@ -764,11 +750,8 @@ def _convert_x_card(
     of such a class gets its real value instead of the ``0`` placeholder and
     is not recorded in ``placeholder_value_classes``.
 
-    ``custom_device_classes`` (issue #2327) is ``deck``'s
-    :func:`~klayout_tools.netlist_capacitor_recovery.custom_device_classes_for_deck`
-    table -- ``{<UPPER-CASED class name>: <canonical name>}`` for every custom
-    (``kdb.GenericDeviceExtractor``-recognised) device class the deck declares,
-    today exactly its ``mom_capacitors``. An ``X`` card naming one of those is
+    ``custom_device_classes`` contains the upper-case MoM and labelled MOS
+    capacitor names supplied by the deck's X-card reader. A call to one is
     **passed through untouched**, because such a class has no plain-element
     SPICE element letter to convert *to*: the round-tripped ``X ... PARAMS:``
     card is already the form ``klt lvs``'s own reader recognises, via
@@ -1170,9 +1153,8 @@ def _convert_geometry_card(
 
     Geometry is carried only when the call actually supplies
     it (the subcircuit's own default otherwise applies); a real curated
-    resistor subcircuit is legitimately 2- or 3-terminal (see
-    :data:`_CAPACITOR_TERMINALS`'s docstring note), so the terminal count is
-    not validated here -- nodes pass through positionally, unchanged.
+    resistor subcircuit can have two or three terminals, so its nodes
+    pass through positionally.
     """
     _reject_multiplicity(instance, subckt_name, params)
     resolved = _resolve_call_geometry(
@@ -1221,12 +1203,15 @@ def _convert_capacitor_card(
     stay per copy. ``mf`` equal to ``m`` is the same multiplier (issue #4951); other
     ``mf``/``nf``/``mult`` greater than 1 are still rejected.
     """
-    if len(nodes) != _CAPACITOR_TERMINALS:
+    terminals = capacitor_terminals(subckt_name)
+    if len(nodes) != len(terminals):
         raise NormalizeError(
             f"device '{instance}' (subcircuit '{subckt_name}'): expected "
-            f"{_CAPACITOR_TERMINALS} terminals (A B), found {len(nodes)} "
-            f"({' '.join(nodes) or '<none>'})"
+            f"{len(terminals)} terminals ({' '.join(terminals)}), "
+            f"found {len(nodes)} ({' '.join(nodes) or '<none>'})"
         )
+    if terminals == ("B", "A"):
+        nodes = nodes[::-1]  # The plain C card and its digest use extraction order A B.
     multiplier = _resolve_positive_int(
         instance,
         subckt_name,
@@ -1490,7 +1475,7 @@ def _passes_through_unconverted(
     subckt_name: str,
     params: dict[str, str],
     subckt_to_binding: dict[str, DeviceLookup] | None,
-    custom_device_classes: Mapping[str, str] | None = None,
+    custom_device_classes: Collection[str] | None = None,
 ) -> bool:
     """Whether :func:`_convert_x_card` must leave this ``X`` card exactly as
     written -- the passthrough-vs-convert-or-raise decision, factored out of
@@ -1591,12 +1576,12 @@ def _resolve_binding(
 def _instance_name(name_token: str, kind: str = "mos") -> str:
     """Turn a subckt-call instance token into a plain element name.
 
-    Idiomatically a device instance is emitted as e.g. ``XM1`` -- the ``X``
-    subcircuit-call letter plus the device's own natural element name -- so
-    dropping the leading ``X`` recovers ``M1``. When the remainder does not
-    already start with the target kind's element letter (e.g. ``X5`` for a
-    MOS device), that letter is prepended (``M5``) so the result is always a
-    valid plain-element line. ``kind`` selects the letter (issue #1130:
+    Idiomatically a device instance is emitted as e.g. ``XM1``, so dropping
+    the leading ``X`` recovers ``M1``; otherwise the element letter is
+    prepended (``X5`` as a MOS gives ``M5``). A remainder that is *only* that
+    letter is no name: KLayout reads a bare ``R`` card's first node as its name
+    and drops the terminal, so ``XR`` gives ``RXR`` (``RR`` is ``XRR``'s,
+    issue #11888). ``kind`` selects the letter (issue #1130:
     ``"R"``/``"C"``/``"Q"`` for resistor/capacitor/bipolar, ``"M"`` -- the
     original #280 default -- for MOS).
     """
@@ -1613,7 +1598,7 @@ def _instance_name(name_token: str, kind: str = "mos") -> str:
     if not rest:
         return name_token  # malformed; leave as-is for the reader to reject
     if rest[0].upper() == letter:
-        return rest
+        return rest if len(rest) > 1 else f"{letter}{name_token}"
     return f"{letter}{rest}"
 
 
@@ -1790,29 +1775,14 @@ def build_subckt_map(
     return resolved or None, device_map_names
 
 
-def _resolve_custom_device_classes(deck: str | None) -> dict[str, str]:
-    """``deck``'s custom (``kdb.GenericDeviceExtractor``-recognised) device
-    classes as ``{<UPPER-CASED class name>: <canonical name>}`` -- the table
-    :func:`_convert_x_card` passes a round-tripped ``X ... PARAMS:`` card
-    through on (issue #2327), ``{}`` when no ``deck`` was given.
+def _resolve_custom_device_classes(deck: str | None) -> Collection[str]:
+    """Names of the deck-backed X cards the normalizer passes to the reader.
 
-    Resolved exactly the way ``lvs.py``'s own ``_resolve_layout`` /
-    ``read_reference_netlist`` already resolve it for the *reading* side
-    (:func:`~klayout_tools.decks.get_extraction_deck` +
-    :func:`~klayout_tools.netlist_capacitor_recovery.custom_device_classes_for_deck`)
-    -- never a second, independent table -- so a card this module passes
-    through is exactly a card that reader recognises as a device.
-
-    Best-effort by design: an unresolvable ``deck`` name is swallowed here
-    and yields ``{}``, because :func:`build_subckt_map` already owns raising
-    the authoritative :class:`NormalizeError` for a bad ``deck`` (the same
-    division of labour ``read_reference_netlist`` documents). Imported
-    lazily -- ``klayout_tools.decks`` pulls in the extraction stack, which
-    this otherwise dependency-light text transform should not require at
-    import time.
+    Resolve the reader's lookup lazily. An unresolvable deck is diagnosed
+    by build_subckt_map, which owns deck validation for the normalizer.
     """
     if not deck:
-        return {}
+        return ()
     from .decks import (
         InvalidDeckOptionError,
         UnknownExtractionDeckError,
@@ -1823,8 +1793,8 @@ def _resolve_custom_device_classes(deck: str | None) -> dict[str, str]:
     try:
         resolved = get_extraction_deck(deck)
     except (UnknownExtractionDeckError, InvalidDeckOptionError):
-        return {}
-    return custom_device_classes_for_deck(resolved)
+        return ()
+    return custom_device_classes_for_deck(resolved).keys()
 
 
 def _deck_resistor_values(

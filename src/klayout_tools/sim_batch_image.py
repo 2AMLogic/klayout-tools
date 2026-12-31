@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._jsonnum import is_finite_number
 from .pdk_families import pdk_variant_family
+from .sim_batch_contract import BATCH_IMAGE_PROFILE_CODE
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -80,6 +81,36 @@ def separate_image_profile(pdk: str | None) -> bool:
     whose runner the default pointer does not describe: its identity is
     unknown by design, not through a failed read."""
     return pdk is not None and pdk.startswith("ihp-sg13cmos5l")
+
+
+def require_profile_carries_pdk(request: dict[str, Any], outcome: str) -> None:
+    """Refuse ``image_profile: "simlong"`` for SG13CMOS5L (issue #12105): that
+    profile runs on the ``sim`` image, and naming it overrides the PDK route to
+    the CMOS5L image. Reads only the request, never the image pointer."""
+    pdk = str((request.get("models") or {}).get("pdk") or "")
+    profile = (request.get("batch") or {}).get("image_profile")
+    if profile != "simlong" or pdk_variant_family(pdk) != "sg13cmos5l":
+        return
+    remedy = "omit request.batch.image_profile or set it to 'sim'"
+    if not separate_image_profile(pdk):
+        remedy += ", and set models.pdk to 'ihp-sg13cmos5l'"
+    raise SimError(
+        "backend 'batch': request.batch.image_profile 'simlong' cannot run "
+        f"models.pdk {pdk!r} -- {outcome}. 'simlong' runs on the 'sim' image, "
+        f"which does not carry SG13CMOS5L; {remedy} (SG13CMOS5L has no "
+        "long-running profile)",
+        code=BATCH_IMAGE_PROFILE_CODE,
+    )
+
+
+def unshipped_variant_remedy(pdk: str) -> str:
+    """Suggest the separate image's variant for the bare CMOS5L family name."""
+    if pdk == "sg13cmos5l":
+        return (
+            "use models.pdk: 'ihp-sg13cmos5l' (SG13CMOS5L runs on a separate "
+            "image profile, which that list does not describe)"
+        )
+    return "use one of those variants as models.pdk"
 
 
 #: Seconds one attempt to read the pointer gets (issue #11336). The AWS CLI

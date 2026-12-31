@@ -94,7 +94,7 @@ an agent needs instead:
 ## Status
 
 Early alpha — [released on PyPI](https://pypi.org/project/klayout-tools/)
-(the badge above always shows the current release); `main` has 77 verbs
+(the badge above always shows the current release); `main` has 80 verbs
 (see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
@@ -194,6 +194,8 @@ klt ring-check design.gds --layers '[[22,0],[34,0]]'  # guard/tap ring is a clos
 klt seam-check row.gds --tiling TILE --layer 68/20 --band 0,0,30,2  # abutting cells tile and the rail is continuous across seams
 klt keepout-check design.gds --forbidden '[[67,20]]' --margin 10 --cells SPIRAL  # nothing on the forbidden layers within a margin of a cell
 klt fill design.gds --pdk sky130 --layers '[[68,20]]' --boundary prBoundary --spacing 0.5 -o filled.gds  # density fill on the PDK fill layers (not a sign-off density check)
+klt fill routed.gds --pdk ihp-sg13g2 --boundary prBoundary -o filled.gds  # IHP preset: every routing metal, each with its own filler rules
+klt abut-check inv.gds nand2.gds --deck sky130  # DRC every ordered pair of cells abutted, mirrored and stacked; violations keyed by (A, B, orientation)
 klt array-check column.gds --cell BIT --pitch 2.72 --count 8  # unit-cell placements abut at the pitch; add --mirror-axis x --at 10 --layers '[[68,20]]' for layer-wise symmetry
 klt tap-distance design.gds --subject '65/20' --taps '65/44' --max-distance-um 15  # every diffusion point within a Euclidean distance of a tap
 klt components design.gds --conductors '[{"name":"m1","layer":[68,20]}]'  # connected components, no deck
@@ -208,7 +210,8 @@ klt pdk find --pdk sky130A               # locate an installed PDK, JSON out
 klt render design.gds                    # per-layer PNGs, headless
 klt sim request.json                     # SPICE PVT corner sweep (ngspice), JSON out
 klt size request.json                    # gm/Id sizing (single device or coupled diff-pair+mirror+tail), ngspice-scored
-klt sim-replay a.json b.json --tolerance 0  # two MC sim reports -> do they replay sample by sample (same seeds, same values)
+klt sim-replay a.json b.json --tolerance 0  # two MC sim reports -> do they replay sample by sample (same seeds, same ngspice init settings, same values)
+klt sim-reassess request.json report.json --on-unreached-null tsettle  # re-grade an archived sim report after a .meas on_unreached policy change, offline
 klt yield mc.json --limits spec.json     # MC sample set + spec limits -> yield estimate with CIs, Cpk, sample-size verdict (Rust core)
 klt yield-samples mc.json --negative-control bad.json --format json  # two MC sim reports -> yield sample set carrying a negative control
 klt yield-csv trials.csv --group-by metric --value result --format json  # per-draw MC CSV -> yield sample set (hash-citable)
@@ -221,6 +224,7 @@ klt kb search bandgap                    # query the circuit-design knowledge ba
 klt gen resistor_strip --pdk sky130A     # generate a parametrized cell (headless PCell)
 klt draw --params shapes.json -o out.gds # write a primitive stream (no rule checking)
 klt netlist block.sch -o block.spice     # xschem schematic -> SPICE netlist, headless (always -x, SIGKILL-bounded); --check gates a committed netlist against drift; --render out.svg draws the sheet, no display
+klt device-limits block.spice --pdk ihp-sg13g2   # device sizes outside the PDK per-device limits (SG13G2 MIM.f/MIM.g), before layout
 klt extract design.gds --deck sky130     # layout -> schematic-equivalent netlist
 klt pex design.gds request.json --deck sky130  # extracted (parasitic-annotated) netlist + schematic-vs-extracted delta report
 klt mom design.gds stackup.json          # quasi-static capacitance matrix (Method of Moments, Rust core)
@@ -231,6 +235,7 @@ klt place-and-route request.json         # netlist -> placed+routed DEF/GDS (Ope
 klt sta request.json                     # standalone timing/power analysis of an already-routed DEF (OpenSTA), no re-implementation
 klt characterize request.json            # standard cell(s) + one PVT corner + a slew x load grid -> NLDM Liberty (.lib) delay/transition/power/leakage model (ngspice)
 klt liberty check inv.lib --lef inv.lef  # validate a standalone Liberty (.lib) file, no PDK or OpenROAD; JSON out
+klt liberty merge a.lib b.lib -o ab.lib --format json  # combine compatible NLDM libraries into a new .lib without re-simulating; JSON out
 klt power routed.gds power.json          # routed power/ground nets -> resistive network + static IR-drop map
 klt erc routed.gds erc.json --pdk sky130 # per-gate connectivity model + antenna-ratio verdict + core ERC findings (floating gate, unconnected/shorted net, missing tie)
 klt functional-verification verify.json  # cocotb regression (Icarus/Verilator) -> pass/fail + coverage
@@ -260,7 +265,7 @@ klt version --format json                # which build is this: version, commit,
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
 shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
 the one on [PyPI](https://pypi.org/project/klayout-tools/) (the badge above
-shows its version); `main` has 77 verbs, and the from-source install above
+shows its version); `main` has 80 verbs, and the from-source install above
 tracks `main`, so it may be ahead of the release.
 
 ## Development
@@ -277,8 +282,8 @@ uv run --extra dev pytest           # tests
 npm run check:ci                    # lint + tests — the same gate CI runs
 ```
 
-`.github/workflows/ci.yml` runs `ruff check` plus `pytest` on Python 3.10 and
-3.12 for every pull request, and on 3.10–3.14 in the merge queue and once a
+`.github/workflows/ci.yml` runs `ruff check` plus `pytest` on Python 3.11 and
+3.12 for every pull request, and on 3.11–3.14 in the merge queue and once a
 day on `main`, so a red check is the signal that a PR is not mergeable.
 
 ## GitHub Action

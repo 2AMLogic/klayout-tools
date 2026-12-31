@@ -12,12 +12,17 @@ from . import (
     _batch_common,
     sim_batch,
     sim_batch_init_lines,
+    sim_batch_owner,
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
     sim_batch_shard_nonce,
+    sim_batch_unrun_signal,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
+from .sim_batch_errored_retry import MAX_ATTEMPTS
 from .sim_batch_launch_seen import observed_state, record_observed_launch
+from .sim_batch_refusal import refuse_retired_map
 from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     _canonical_sha256,
     corner_request_sha256,
@@ -29,6 +34,7 @@ from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     request_sha256,
     resume_request_sha256,
     shard_map_request_fields,
+    timeout_hint,
     without_submission_only,
 )
 from .sim_batch_shard_fingerprint import RunFingerprint, mismatch_error
@@ -76,19 +82,28 @@ def prepare_unsharded_checkpoint(
 ) -> None:
     """Keep reusable corners of a partial job. A full checkpoint can survive
     interrupted cleanup and lacks the job's terminal state. In that case
-    send the whole grid through ordinary receipt matching and collection."""
+    send the whole grid through ordinary receipt matching and collection.
+
+    A unit whose ``--retry-errored`` attempts are spent (#11689) is never
+    dropped: dispatching it again would bill it past the bound."""
+    attempts = getattr(checkpoint, "retried_units", None) or {}
+    spent = {unit for unit, count in attempts.items() if count >= MAX_ATTEMPTS}
     if completed and all(point.corner_id in completed for point in corner_points):
+        if spent:
+            return
         completed.clear()
         checkpoint.completed.clear()
         checkpoint.worker_models_lib.clear()
+        checkpoint.worker_ngspice_init.clear()
         checkpoint.engine_version = None
         return
     # A partial checkpoint does not record the limits its corners ran under.
     for unit, corner in list(completed.items()):
-        if stopped_by_limit(corner):
+        if unit not in spent and stopped_by_limit(corner):
             del completed[unit]
             checkpoint.completed.pop(unit, None)
             checkpoint.worker_models_lib.pop(unit, None)
+            checkpoint.worker_ngspice_init.pop(unit, None)
 
 
 def shard_map_mismatch(
@@ -125,36 +140,58 @@ def shard_map_mismatch(
         else "re-run with exactly the request file, overrides (--max-units-per-job, "
         "--budget-s, --max-workers, --pdk-root) and environment used at --submit-only"
     )
-    return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
+    return (
+        f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
+        f"{timeout_hint(document, request)}"
+    )
 
 
-def shard_points_for_job(
-    artifacts_dir: str, job_id: str, corner_points: list[Any]
-) -> list[Any] | None:
-    """The points of ``corner_points`` one shard job of a sharded submit ran,
-    read from the shard map in ``artifacts_dir`` (issue #4878); ``None`` when
-    no map there lists ``job_id`` (a plain single-job attach).
+def shard_attach_scope(
+    resolved: Any, attach_job_id: str | None
+) -> tuple[list[Any], AttachEvidence]:
+    """Points for a bare attach and what can be shown about its job.
 
-    The row's digest-checked ``units`` name them, in the job's order; a resumed
-    map's jobs need not be slices of the request. A row of an older map records
-    only their digest, which is matched against the ``hosts`` balanced slices."""
+    A resumed map may list uneven shards. Use the matched job's validated
+    units, reconstructing from the old partition only for a legacy entry.
+    Without a map row the job's receipt answers (:func:`receipt_scope`).
+    """
+    points = resolved.corner_points
+    if (
+        resolved.backend != "batch"
+        or attach_job_id is None
+        or attach_job_id.endswith(".json")
+        or resolved.artifacts_dir is None
+    ):
+        return points, AttachEvidence()
+    path = os.path.join(resolved.artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     try:
-        path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
-        hosts = int(document["hosts"])
-        entry = next(e for e in document["shards"] if e.get("job_id") == job_id)
-        wanted = entry["units_sha256"]
-        units = sim_batch_shard_map.recorded_units(entry)
+        entry = next(
+            row
+            for row in document["shards"]
+            if isinstance(row, dict) and row.get("job_id") == attach_job_id
+        )
     except (OSError, ValueError, KeyError, TypeError, StopIteration):
-        return None
-    by_id = {point.corner_id: point for point in corner_points}
-    if units and all(unit in by_id for unit in units):
-        return [by_id[unit] for unit in units]
-    for points in sim_batch._shard_corner_points(corner_points, hosts):
-        if points and sim_batch._units_digest(points) == wanted:
-            return points
-    return None
+        return receipt_scope(resolved.artifacts_dir, points, attach_job_id)
+    if "units" not in entry:
+        try:
+            hosts = min(int(document["hosts"]), len(points))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            hosts = 0
+        if hosts > 0:
+            sim_batch_shard_map.recover_legacy_units([entry], points, hosts)
+    by_id = {point.corner_id: point for point in points}
+    scoped = sim_batch_shard_map._entry_points(entry, by_id, set())
+    if scoped is None:
+        raise SimError(
+            f"--attach {attach_job_id}: cannot recover the shard's units from {path}",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    launched = entry.get("state") in ("launched", "collected") or (
+        entry.get("allocation_confirmed") is True
+    )
+    return scoped, AttachEvidence(launched=launched)
 
 
 def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:
@@ -173,23 +210,6 @@ def unlisted_shard_hint(artifacts_dir: str, job_id: str) -> str | None:
         "a split request, pass the -o directory of the submitting run, whose "
         f"shard map names the units that shard ran (or `--attach <that dir>/{name}`)"
     )
-
-
-def shard_scoped_points(resolved: Any, attach_job_id: str | None) -> list[Any]:
-    """``resolved.corner_points`` narrowed to one shard's slice when
-    ``--attach`` names a shard job of a sharded submit: a bare shard job
-    returns only its own corners, so the echo is compared against that slice
-    (issue #4878). Otherwise unchanged."""
-    points = resolved.corner_points
-    if (
-        resolved.backend != "batch"
-        or attach_job_id is None
-        or attach_job_id.endswith(".json")
-        or resolved.artifacts_dir is None
-    ):
-        return points
-    shard = shard_points_for_job(resolved.artifacts_dir, attach_job_id, points)
-    return points if shard is None else shard
 
 
 def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> None:
@@ -350,33 +370,51 @@ def attach_shard(fleet: Any, shard_points: list[Any], index: int) -> Any:
         )
     if fleet.collect_partial:
         gate_partial_shard(fleet, index, prior)
+    unlaunched = prior.get("state") == "submitted"
+    if unlaunched:
+        hold_for_submitter(fleet, index, str(prior["job_id"]))
     attached = fleet._run_job(
         shard_points,
         str(prior["job_id"]),
         attach=True,
         index=index,
-        launch_if_unlaunched=prior.get("state") == "submitted",
+        launch_if_unlaunched=unlaunched,
         launching=prior.get("state") == "launching",
     )
     sim_batch._mark_collected(manifest, index, attached)
     return sim_batch._mark_resumed(attached, True)
 
 
+def hold_for_submitter(fleet: Any, index: int, job_id: str) -> None:
+    """Leave an unlaunched shard to a live submitter (issue #12049): raise, as
+    :func:`gate_partial_shard` does, instead of launching it a second time."""
+    if (reason := sim_batch_owner.hold_back(fleet.manifest.path)) is None:
+        return
+    fleet.unfinished[index] = {"index": index, "job_id": job_id, "state": "unlaunched"}
+    raise sim_batch.BatchError(
+        f"--attach: shard {index} (job {job_id}) is not launched yet and {reason}; "
+        "not launching it",
+        code=sim_batch_owner.LIVE_CODE,
+    )
+
+
 def warn_unlaunched(manifest: Any, hosts: int) -> None:
     """Tell the caller about shards left submitted but never launched, and how
-    to launch them (issue #3896)."""
+    to launch them (issue #3896): ``--resume``, or a plain ``--attach`` of the
+    map when ``--resume`` refuses it (issue #12042)."""
     if manifest is None or not manifest.unlaunched():
         return
     print_diagnostic(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
-        f"submitted but never launched. For verifiable inputs, rerun with "
-        f"--resume and the same outdir to launch them (shard map: {manifest.path})"
+        "submitted but never launched. "
+        f"{sim_batch_unrun_signal.unlaunched_remedy(manifest.path)}"
     )
 
 
 def attach_batch_shards(
     *,
     manifest_path: str,
+    recovery_check: Callable[[], None] | None = None,
     config: sim_batch.BatchConfig,
     corner_points: list[sim_batch.CornerPoint],
     netlist_path: str,
@@ -388,6 +426,7 @@ def attach_batch_shards(
     request_dir: str | None,
     shard_fingerprint: ShardFingerprint | None,
     collect_partial: bool = False,
+    adopt_legacy_fingerprint: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """``--attach <shard map>`` (issue #4620): wait for every shard a
     sharded ``--submit-only`` recorded and merge them exactly as the blocking
@@ -395,7 +434,9 @@ def attach_batch_shards(
     fingerprint; only the PDK requirement changing is tolerated, issue
     #10900, or only the nonces keyed on worker-resolved includes, #11581 --
     then every collected shard reports those entries unverified); a shard
-    whose job is gone is reported lost, never resubmitted."""
+    whose job is gone is reported lost, never resubmitted. A pre-#8390 map is
+    read without being written under ``--collect-partial
+    --adopt-legacy-fingerprint`` (issue #11555)."""
     check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
@@ -403,6 +444,7 @@ def attach_batch_shards(
         hosts = int(document["hosts"])
         stored = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        refuse_retired_map(manifest_path, exc, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
         raise SimError(
             sim_batch_shard_fingerprint.unreadable_message(
                 manifest_path, exc, attach=True
@@ -418,8 +460,12 @@ def attach_batch_shards(
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     sim_batch_init_lines.refuse_map("--attach", manifest_path, document, request)
-    fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
-        manifest_path, document, request, shard_fingerprint
+    fingerprint, legacy = sim_batch_shard_fingerprint.attach_admitted(
+        manifest_path,
+        document,
+        request,
+        shard_fingerprint,
+        requested=adopt_legacy_fingerprint,
     )
     try:
         corners, engine_version, environment = sim_batch._run_batch_fleet(
@@ -437,7 +483,10 @@ def attach_batch_shards(
             shard_fingerprint=fingerprint or stored,
             resume=True,
             attach_only=True,
+            recovery_check=recovery_check,
             collect_partial=collect_partial,
+            legacy_adoption=legacy,
+            read_only=adopt_legacy_fingerprint and collect_partial,
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

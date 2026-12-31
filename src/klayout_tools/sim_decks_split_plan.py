@@ -10,7 +10,10 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_async,
+    sim_batch_observer,
+    sim_batch_owner,
     sim_batch_plan,
+    sim_batch_receipt,
     sim_batch_shard_map,
     sim_batch_shards,
     sim_decks_batch,
@@ -21,6 +24,7 @@ from . import (
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
+from .sim_batch_prelaunch import reconcile_engine_minimum
 from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY, slice_request
 from .sim_errors import SimError
 from .sim_report_destination import protect_recovery_files
@@ -40,6 +44,13 @@ def plan_slices(
         check_runner=False,
     )
     return sim_decks_batch.balanced_slices(config, units)
+
+
+def _has_reservation(row: dict[str, Any]) -> bool:
+    # Even a pending upload can publish job.json before losing its acknowledgement.
+    return row["state"] in ("pending", "submitted") and not (
+        sim_batch_observer.is_retired_job(row["job_id"])
+    )
 
 
 @dataclass
@@ -101,7 +112,7 @@ class RecordedJobs:
         """Keep recorded groups when skipping units would rebalance the shards."""
         by_id = {u["id"]: u for u in pending}
         if not self.matches or not any(
-            e.get("state") in ("pending", "submitted")
+            _has_reservation(e)
             and set(self.document[SLICES_KEY][e["index"]]) <= by_id.keys()
             for e in self.document["shards"]
         ):
@@ -128,7 +139,7 @@ class RecordedJobs:
     def warn_superseded(self, dispatch: dict[str, list[str]]) -> None:
         for row in self.document["shards"]:
             old = row["job_id"]
-            if row["state"] not in ("pending", "submitted") or old in dispatch:
+            if old in dispatch or not _has_reservation(row):
                 continue
             ids = set(self.document[SLICES_KEY][row["index"]])
             replacements = [
@@ -163,18 +174,32 @@ class DeckJob:
         manifest: sim_decks_shard_map.DeckShardManifest,
         timestamps: sim_decks_batch.ClientTimestamps,
     ) -> None:
-        if self.upload_root is None or self.spec is None:
+        if self.spec is None:
+            return
+        if self.upload_root is None:
+            sim_batch_observer.notify_attached(
+                self.config,
+                self.job_id,
+                staged=True,
+                allocated=sim_batch_receipt.shard_confirms_allocation(
+                    (manifest, self.index), self.job_id
+                ),
+            )
             return
         self.submitted_at = timestamps.client_submitted_at = sim_batch._utc_now()
         sim_batch.submit_job(
-            self.config, self.job_id, self.spec, staged_inputs_root=self.upload_root
+            self.config,
+            self.job_id,
+            self.spec,
+            staged_inputs_root=self.upload_root,
+            unit_count=len(self.ids),
+            shard=(self.index, manifest.hosts),
         )
         manifest.mark(self.index, "submitted")
         self.upload_root = None
 
     def can_reuse(self, old: dict[str, Any]) -> bool:
-        # An upload can publish job.json before its acknowledgement is lost.
-        if old.get("state") not in ("pending", "submitted"):
+        if not _has_reservation(old):
             return False
         digest = old.get("inputs_sha256")
         if digest is not None and digest != self.inputs_sha256:
@@ -203,7 +228,7 @@ def _stage_jobs(
 ) -> list[DeckJob]:
     from . import sim_decks
 
-    prepared = []
+    prepared: list[DeckJob] = []
     for index, ids in enumerate(groups):
         sub = slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
@@ -224,7 +249,9 @@ def _stage_jobs(
                 upload_root=root,
             )
         )
-
+    configs = reconcile_engine_minimum(pending_request, [j.config for j in prepared])
+    for job, config in zip(prepared, configs, strict=True):
+        job.config = config
     return prepared
 
 
@@ -324,6 +351,13 @@ def prepare(
         prior=prior,
         location={
             **sim_decks_shard_map.job_location(prepared[0].config),
+            **sim_decks_shard_map.admit(
+                path,
+                request,
+                recorded.document if recorded else {},
+                prepared[0].config,
+                "--resume" if recorded else "run",
+            ),
             **sim_batch_shards.shard_map_request_fields(request),
             "mode": sim_decks.DECK_MODE,
             SLICES_KEY: map_groups,
@@ -361,13 +395,19 @@ def run_pending(
     when a resume left nothing to run), or as one job per slice when the
     split cap cuts them (issue #5378). ``capacity_wait_flag`` reaches every
     launch's report (issue #9944)."""
-    from . import sim_batch_observer, sim_decks, sim_decks_split
+    from . import sim_decks, sim_decks_split
 
     recorded = None
     follow: list[sim_decks_jobs.RecordedJob] = []
     occupied = 0
-    if resume and sim_batch_observer.current_job_observer() is None:
+    # A set resume uses the same fleet-checked reservations as a standalone
+    # resume. A partial-report retry already withdrew its unfinished shards.
+    if resume and sim_batch_observer.capacity_retry_report() is None:
         recorded = RecordedJobs.read(request, outdir)
+    if recorded and pending and sim_batch_owner.RECORD_KEY in recorded.document:
+        # Refuse beside a live submitter before anything is probed or launched.
+        path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
+        sim_decks_shard_map.admit(path, request, recorded.document)
     if resume and pending:
         follow, pending = sim_decks_reattach.plan(
             request, pending, request_dir=request_dir, outdir=outdir

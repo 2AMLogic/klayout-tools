@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv, equiv_opaque
-from klayout_tools.equiv_opaque_interface import read_side
+from klayout_tools.equiv_opaque_interface import DesignDump, read_side
 from test_equiv_opaque_cut import (
     _BASE_PORTS,
     _SEQ,
@@ -244,7 +244,7 @@ def test_a_parameter_dump_that_cannot_be_read_is_refused(tmp_path, rtlil, messag
     dump = _write(tmp_path / "plan.il", rtlil)
 
     with pytest.raises(equiv.EquivError, match=message):
-        read_side(plan, dump, "seq", "u_sram", "gold")
+        read_side(DesignDump((plan, dump), "gold"), "seq", "u_sram")
 
 
 @needs_yosys

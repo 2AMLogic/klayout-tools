@@ -26,27 +26,9 @@ also stays in ``sim.py`` since it maps ``"local"``/``"local-parallel"`` to
 functions that stay there too -- only ``"remote"`` resolves to a name
 re-exported from this module.
 
-Dependency surface is intentionally narrow: this module calls out to a
-handful of names defined in ``sim.py`` (``SimError``,
-``_corner_points_to_wire``, ``_shard_corner_points``, ``RemoteLauncher``),
-imported *inside* the handful of functions that use them (the same
-deferred-import discipline ``lvs_mismatch.py``/``gen_compose_routing.py``
-use to depend on their own parent module) rather than at module scope, so
-this module never has a load-time dependency back on ``sim.py`` -- only
-``sim.py`` depends on this module at import time. ``_shard_corner_points``
-and ``RemoteLauncher`` are *also* looked up this way even though this module
-defines/imports them itself (the same "own same-name function" case
-``gen_compose_routing.py``'s docstring calls out for
-``_endpoint_stub_widen_um``) -- the test suite monkeypatches both by their
-``klayout_tools.sim`` re-export (predating this split), and only a call
-routed back through ``sim`` at call time still observes that patch.
-``TYPE_CHECKING`` imports ``CornerPoint``, ``_Checkpoint``, and
-``RemoteLauncher`` from their defining modules for type annotations.
-``sim.py`` in turn imports this
-module's entry points back (module scope, no cycle -- this module never
-imports ``sim`` at its own module scope) to preserve
-``klayout_tools.sim.<name>`` as a working import path for the names
-still referenced through ``sim``.
+Imports from `sim` are deferred to avoid cycles and to honor overrides of
+the public simulation entry points. Transport and staging remain shared with
+the batch backend through their own modules.
 """
 
 from __future__ import annotations
@@ -61,6 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import remote_fleet, remote_transport, sim_derive, sim_staging, sim_steps
 from .remote_launcher import RemoteLaunchError
+from .sim_artifact_paths import report_entries
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_mismatch_gate import worker_request
@@ -301,6 +284,10 @@ def _await_shards(
                 lost_reasons[index] = reason
 
 
+class ShardPersistenceError(SimError):
+    """A required client-side write failed. Stop the fleet before accepting results."""
+
+
 def _collect_shard(
     future: Any,
     index: int,
@@ -310,6 +297,8 @@ def _collect_shard(
     try:
         results[index] = future.result()
         lost_reasons[index] = None
+    except ShardPersistenceError:
+        raise
     except Exception as exc:  # - "shard never returned"
         lost_reasons[index] = str(exc)
 
@@ -1042,19 +1031,16 @@ def _default_remote_run_timeout_s(
 def _rewrite_remote_artifact_paths(
     corners: list[dict[str, Any]], *, remote_root: str, local_root: str
 ) -> None:
-    """Rewrite each corner's ``artifacts.*`` paths from the remote host's
-    filesystem (where the pulled report JSON was generated) to the local
-    path :func:`remote_transport.pull_artifacts` just copied them to.
+    """Point a corner's ``artifacts.*`` and ``passes[].raw`` paths at the
+    caller's copies from :func:`remote_transport.pull_artifacts`.
 
-    The response's ``artifacts`` block always describes paths on the caller's
-    own machine (local, local-parallel and remote alike), so a raw remote
-    path would be meaningless there. Only path-valued entries are rewritten;
-    non-path metadata (``raw_bytes``, issue #5622) passes through untouched.
+    Only path strings are rewritten. Metadata such as ``raw_bytes`` is kept.
     """
     for corner in corners:
         artifacts = corner.get("artifacts") or {}
-        for key, value in list(artifacts.items()):
-            if not isinstance(value, str) or not value:
-                continue
-            relative = os.path.relpath(value, remote_root)
-            artifacts[key] = os.path.join(local_root, relative)
+        slots = [(artifacts, key) for key in artifacts]
+        slots.extend((entry, "raw") for entry in report_entries(corner.get("passes")))
+        for entry, key in slots:
+            if isinstance(value := entry.get(key), str) and value:
+                relative = os.path.relpath(value, remote_root)
+                entry[key] = os.path.join(local_root, relative)

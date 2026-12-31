@@ -73,8 +73,7 @@ true`` the request's own model inputs are shipped too, through
   section no corner selects cannot move it. A later corner meeting the same
   directive must resolve it to the same file, or staging refuses by name;
   sections no corner selects are read last, so the closure still ships whole.
-- ``.osdi`` binaries are uploaded byte-for-byte, never parsed, and keep
-  their declared preload order.
+- ``.osdi`` binaries are uploaded byte-for-byte, never parsed, in preload order.
 - The rewritten worker request carries the internal
   :data:`STAGED_MODEL_INPUTS_FIELD` marker, which tells the executing
   host's ``run_sim`` to resolve those (now job-relative) references against
@@ -82,8 +81,8 @@ true`` the request's own model inputs are shipped too, through
   -- ``models.pdk`` itself stays in the request, because it still selects
   the image (``remote``'s AMI, ``batch``'s ``pdk_variant``).
 
-The whole closure -- netlist includes plus model inputs -- is bounded by
-:data:`MAX_STAGED_MODEL_FILES`/:data:`MAX_STAGED_MODEL_BYTES`.
+The whole closure -- netlist includes, ``filesource`` data files and model
+inputs -- is bounded by :data:`MAX_STAGED_MODEL_FILES`/:data:`MAX_STAGED_MODEL_BYTES`.
 """
 
 from __future__ import annotations
@@ -225,11 +224,10 @@ class StagedModelAsset:
     ``field`` is the request field the file was reached from (the file's
     own field for a declared input, the declaring field for a dependency);
     ``kind`` is ``"library"`` (a declared ``.lib`` source), ``"osdi"`` (an
-    ``options.osdi_preload`` binary) or ``"dependency"`` (reached through a
-    library's ``.include``/``.lib``). ``sha256`` hashes the bytes the worker
-    actually receives -- the rewritten text when ``rewritten`` is true, the
-    source file's own bytes otherwise; ``source_sha256`` always hashes the
-    original source bytes (equal to ``sha256`` when ``rewritten`` is false).
+    ``options.osdi_preload`` binary), ``"osdi_manifest"`` (its projected sidecar)
+    or ``"dependency"`` (reached through a library's ``.include``/``.lib``).
+    ``sha256`` hashes the bytes the worker receives, ``source_sha256`` the
+    original ones: unknown for an unreadable or oversized OSDI manifest.
     """
 
     name: str
@@ -238,7 +236,7 @@ class StagedModelAsset:
     source_path: str
     sha256: str
     rewritten: bool
-    source_sha256: str = ""
+    source_sha256: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return staged_asset_json(self)
@@ -657,6 +655,7 @@ def _resolve_declared_lib(
 def _osdi_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
     """``options.osdi_preload`` entries, resolved like ``sim`` resolves them
     (request-relative), in preload order."""
+    from .sim_osdi_manifest import loaded_path
     from .sim_osdi_pin import resolve_request_osdi
 
     options = request.get("options") or {}
@@ -668,7 +667,7 @@ def _osdi_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
     roots = []
     for index in range(len(options.get("osdi_preload") or [])):
         if index not in skip:
-            path = os.path.abspath(next(resolved))
+            path = loaded_path(next(resolved))
             roots.append(
                 _ModelRoot(f"options.osdi_preload[{index}]", "osdi", path, path)
             )
@@ -747,6 +746,7 @@ class _Stager(_DirectiveRewriter):
     local_libraries = False
     resolve_host = False
     ngspice_init: Sequence[str] = ()
+    data_bytes = 0  # sim_staging_data: charged only to MAX_STAGED_DATA_BYTES
 
     def __init__(self, *, reserved_names: Sequence[str], roots: Sequence[str]) -> None:
         self.used_names: set[str] = set(reserved_names)

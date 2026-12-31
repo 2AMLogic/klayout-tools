@@ -14,6 +14,7 @@ from .._drc_parser_args import (
     add_rule_listing_args,
     add_timeout_and_batch_args,
 )
+from .abut_check import add_abut_check_parser
 
 
 def add_drc_parser(
@@ -25,7 +26,8 @@ def add_drc_parser(
     _require_one_input: Callable[..., Any],
     _REQUEST_ARGV_FLAG_EXCLUDE: tuple[str, ...],
 ) -> None:
-    """Register the ``drc`` verb: run a headless DRC deck against a layout."""
+    """Register ``drc`` (run a headless DRC deck against a layout) and its
+    pairwise-abutment sibling ``abut-check``."""
     drc_parser = subparsers.add_parser(
         "drc",
         help="run a headless DRC deck against a GDSII/OASIS stream",
@@ -151,6 +153,30 @@ def add_drc_parser(
         ),
     )
     drc_parser.add_argument(
+        "--deck-define",
+        dest="deck_define",
+        action="append",
+        metavar="NAME=VALUE",
+        default=None,
+        help=(
+            "override a boolean constant the native deck hard-codes instead "
+            "of reading as a -rd global (--engine klayout or both; an error "
+            "under --engine curated). Repeatable -- pass once per name. "
+            "VALUE is true or false. klt launches a scratch copy of the deck "
+            "with that one NAME = true|false line rewritten; the installed "
+            "deck is not modified. Refused before any launch unless the deck "
+            "is a single file that assigns NAME exactly once as a lone "
+            "boolean constant -- sky130A's sky130A_mr.drc sets FEOL in both "
+            "branches of an if, so for it pass --deck-var feol=true instead. "
+            "provenance.deck keeps the installed deck's content_hash and "
+            "records the launched copy's hash and the exact change under "
+            "'defines'. Example: --pdk sky130A --deck-define FEOL=true runs "
+            "sky130A.lydrc's FEOL section, which ships disabled. Request "
+            "field: deck_defines. See docs/cli/drc.md, 'Engine' -> 'klayout' "
+            "-> 'Overriding a deck constant'."
+        ),
+    )
+    drc_parser.add_argument(
         "--allow-deck-errors",
         dest="allow_deck_errors",
         action="store_true",
@@ -190,6 +216,18 @@ def add_drc_parser(
         help=(
             "comma-separated rule categories the --negative-control "
             "fixture must additionally produce (requires --negative-control)."
+        ),
+    )
+    drc_parser.add_argument(
+        "--negative-control-top-var",
+        dest="negative_control_top_var",
+        metavar="NAME",
+        default=None,
+        help=(
+            "name of the --deck-var that holds the top cell (--engine "
+            "klayout/both only): the --negative-control run gets the "
+            "fixture's own top cell in that variable, all other deck vars "
+            "unchanged. See docs/cli/drc.md, 'Negative control'."
         ),
     )
     drc_parser.add_argument(
@@ -379,6 +417,21 @@ def add_drc_parser(
         ),
     )
     drc_parser.add_argument(
+        "--max-violations-per-rule",
+        dest="max_violations_per_rule",
+        metavar="N",
+        type=int,
+        default=None,
+        help=(
+            "issue #12294: serialize at most N `violations[]` entries of each "
+            "rule (the first N in the report's sort order), so one dominant "
+            "rule cannot hide another's locations; 0 = summary-only. Counts "
+            "and `status` keep the true totals; a capped report records N in "
+            "`max_violations_per_rule`. --engine curated or klayout; not with "
+            "--max-violations. Default: unlimited. See docs/cli/drc.md"
+        ),
+    )
+    drc_parser.add_argument(
         "--portable-paths",
         action="store_true",
         help=(
@@ -412,3 +465,4 @@ def add_drc_parser(
             exclusive=("list_rules", "list_rule_categories"),
         ),
     )
+    add_abut_check_parser(subparsers, _add_pdk_args, _add_format_arg)

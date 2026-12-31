@@ -1,0 +1,1 @@
+- `klt equiv` can now prove a mapped register pair when one flip-flop has an asynchronous set or reset tied inactive. The transition report identifies the side, register and inactive pin, including for complemented storage (#12354).

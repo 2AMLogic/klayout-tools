@@ -50,6 +50,10 @@ from .place_and_route_asap7 import RVT_LIBRARIES, RVT_LIBRARY_DEFAULTS
 from .place_and_route_base import STAGE_ORDER
 from .place_and_route_base import PlaceAndRouteError as PlaceAndRouteError
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_extract_deck import (
+    check_extract_deck_matches_table,
+    validate_extract_deck_name,
+)
 from .place_and_route_hints import NETLIST_HINT
 from .place_and_route_layers import (
     _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK,
@@ -62,6 +66,7 @@ from .place_and_route_layers import (
 )
 from .place_and_route_macro_halo import validate_macro_margin
 from .place_and_route_macro_pg_pins import macro_pg_record
+from .place_and_route_macro_ports import check_port_geometry, macro_pin_fields
 from .place_and_route_pdn_presets import (
     _PDN_PRESETS as _PDN_PRESETS,
 )
@@ -75,6 +80,7 @@ from .place_and_route_power_request import (
     _validate_tapcell as _validate_tapcell,
 )
 from .place_and_route_row_cut_halo import validate_row_cut_halo
+from .place_and_route_wire_rc import _with_layer_rc
 
 #: Valid ``request.macros[].orientation`` values -- OpenROAD's own
 #: orientation vocabulary (the same set ``place_macro``/``place_cell``
@@ -267,24 +273,9 @@ def _validate_io(
             "request.io.layer_h/layer_v must both be non-empty strings"
         )
 
-    # Issue #2473: a top-level pin placed on a layer the router is never
-    # allowed to route signals on is only *geometrically* placed -- OpenROAD
-    # writes the DEF `PINS` port rectangle to that layer's LEF `PIN`/`LEFPIN`
-    # purpose and reaches the cell pin from above through a via, leaving no
-    # conductor of that layer under the port. The run still succeeds, the GDS
-    # is DRC-clean, and `klt lvs` still reports "match" (its structural
-    # comparer does not need pins) -- but `klt extract` sees no net there, so
-    # most declared top-level pins silently do not exist in the extracted
-    # netlist. Rejected here, at request time, rather than after a full
-    # route: this is the cheapest point in the whole chain at which the
-    # mistake is knowable.
-    #
-    # Deliberately narrow: only a layer this library's own routing stack
-    # declares but its signal-routing *range* excludes is rejected. A name
-    # the stack does not know at all (a typo, a layer from another PDK) is
-    # left to OpenROAD's own loud error, and an unverified `cell_library`
-    # (absent from either reference table) skips the check entirely -- so no
-    # request that worked before can be rejected on a guess.
+    # Issue #2473: a pin outside the signal routing range can have pin-purpose
+    # geometry but no underlying conductor in the routed GDS. Reject known
+    # out-of-range layers here and let OpenROAD diagnose unknown layer names.
     routable = _signal_routing_layers(cell_library, library)
     if routable is not None:
         stack = _ROUTING_LAYER_STACK[cell_library]
@@ -308,7 +299,7 @@ def _validate_io(
     pin_constraints = _validate_pin_constraints(io_spec.get("pin_constraints"))
     if pin_constraints:
         result["pin_constraints"] = pin_constraints
-    return result
+    return {**result, **macro_pin_fields(io_spec)}
 
 
 def _validate_instance_groups(raw: Any, stage: str = "route") -> list[dict[str, Any]]:
@@ -424,6 +415,7 @@ def _validate_macros(
     netlist_path: str | None = None,
     *,
     pdk_root: PdkRootSource = None,
+    macro_pins: list[dict[str, str]] | None = None,
 ) -> list[dict[str, Any]]:
     """Validate optional ``request.macros`` placement entries (issues #438/#2635).
 
@@ -439,7 +431,14 @@ def _validate_macros(
         raise PlaceAndRouteError("request.macros must be a list")
 
     validated = [
-        _validate_macro_entry(macro, i, request_dir, netlist_path, pdk_root=pdk_root)
+        _validate_macro_entry(
+            macro,
+            i,
+            request_dir,
+            netlist_path,
+            pdk_root=pdk_root,
+            macro_pins=macro_pins,
+        )
         for i, macro in enumerate(macros)
     ]
 
@@ -458,9 +457,9 @@ def _validate_macro_entry(
     netlist_path: str | None,
     *,
     pdk_root: PdkRootSource = None,
+    macro_pins: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Validate one ``request.macros[i]`` entry and return its validated
-    record; see :func:`_validate_macros` for the entry shape."""
+    """Validate and normalize one ``request.macros[i]`` entry."""
     label = f"request.macros[{i}]"
     if not isinstance(macro, dict):
         raise PlaceAndRouteError(f"{label} must be an object")
@@ -490,6 +489,7 @@ def _validate_macro_entry(
     no_port_pin_names = sorted(
         pin["name"] for pin in macro_record["pins"] if not pin["has_port"]
     )
+    check_port_geometry(macro_pins or [], instance, no_port_pin_names)
     if no_port_pin_names and netlist_path is not None:
         _reject_wired_port_less_pins(
             index=i,
@@ -527,7 +527,6 @@ def _validate_macro_entry(
             error_cls=PlaceAndRouteError,
             pdk_root=pdk_root,
         ),
-        # Issue #2635.
         "lib": macro_spec.resolve_macro_lib(
             macro,
             label=label,
@@ -538,7 +537,6 @@ def _validate_macro_entry(
         "halo": validate_macro_margin(
             macro.get("halo"), label=label, error_cls=PlaceAndRouteError
         ),
-        # Issue #5313: placement-only keep-out, independent of `halo`.
         "keepout": validate_macro_margin(
             macro.get("keepout"),
             label=label,
@@ -547,6 +545,9 @@ def _validate_macro_entry(
         ),
         "width_um": macro_record.get("width_um"),
         "height_um": macro_record.get("height_um"),
+        "has_signal_pins": any(
+            pin["use"] not in {"POWER", "GROUND", "NC"} for pin in macro_record["pins"]
+        ),
         # Issues #2635, #11122: supply pins, their layers, `pg_pin_stubs`.
         **macro_pg_record(
             lef_path,
@@ -952,16 +953,8 @@ def _validate_library_filler(raw: Any) -> tuple[str, ...]:
     return tuple(_library_name(item, f"{where}[{i}]") for i, item in enumerate(raw))
 
 
-def _validate_library_cts_buffer(buf: Any) -> str:
-    if not isinstance(buf, str) or not buf.strip():
-        raise PlaceAndRouteError(
-            "request.library.cts_buffer must be a non-empty string"
-        )
-    return buf
-
-
 _LIBRARY_VALIDATORS: dict[str, Callable[[Any], Any]] = {
-    "cts_buffer": _validate_library_cts_buffer,
+    "cts_buffer": partial(_library_name, where="request.library.cts_buffer"),
     "dont_use": partial(validate_patterns, error_cls=PlaceAndRouteError),
     "power_pins": _validate_library_power_pins,
     "wire_rc": _validate_library_wire_rc,
@@ -969,13 +962,14 @@ _LIBRARY_VALIDATORS: dict[str, Callable[[Any], Any]] = {
     "antenna_diode": _validate_library_antenna_diode,
     "tapcell": _validate_library_tapcell,
     "filler": _validate_library_filler,
+    "extract_deck": validate_extract_deck_name,
 }
 
 
 def _validate_library(library: Any, cell_library: str = "") -> dict[str, Any] | None:
     """Normalize effective library inputs for stage Tcl, STA and the power audit."""
     if library is None and cell_library not in RVT_LIBRARIES:
-        return None
+        return _with_layer_rc(None, cell_library)
     raw = _library_object(
         {} if library is None else library,
         "request.library",
@@ -983,11 +977,9 @@ def _validate_library(library: Any, cell_library: str = "") -> dict[str, Any] | 
     )
     if cell_library in RVT_LIBRARIES:
         raw = RVT_LIBRARY_DEFAULTS | raw
-    return {
-        key: validate(raw[key])
-        for key, validate in _LIBRARY_VALIDATORS.items()
-        if key in raw
-    }
+    inputs = {k: check(raw[k]) for k, check in _LIBRARY_VALIDATORS.items() if k in raw}
+    check_extract_deck_matches_table(cell_library, inputs.get("extract_deck"))
+    return _with_layer_rc(inputs, cell_library)
 
 
 def _validate_seed(seed: Any) -> int:
@@ -997,7 +989,6 @@ def _validate_seed(seed: Any) -> int:
 
 
 def _validate_target_stage(target_stage: Any) -> str:
-
     if target_stage not in STAGE_ORDER:
         raise PlaceAndRouteError(
             "request.target_stage must be one of: " + ", ".join(STAGE_ORDER)

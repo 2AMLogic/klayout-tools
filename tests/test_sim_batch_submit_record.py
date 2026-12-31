@@ -32,7 +32,13 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_submit_record as sbr
 from klayout_tools.cli import main
-from test_sim_batch import FAKE_BUCKET, _batch_request, _sim_report, _status
+from test_sim_batch import (
+    FAKE_BUCKET,
+    _batch_request,
+    _provision_script,
+    _sim_report,
+    _status,
+)
 
 _RECORD_FIELDS = {
     "schema_version",
@@ -113,13 +119,17 @@ def test_a_stopped_submit_leaves_a_record_naming_its_job(
     assert record["request_sha256"] == digest
     assert record["started_at"].endswith("Z")
     receipt_path = tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME
-    if case is deck_case and stop_at == "launch":
-        # Deck resume needs its own receipt before the paid command (#10669).
+    if stop_at == "launch":
+        # Stopped at the paid command: the job is on record first (#10591,
+        # #10669), whether a corner request or a deck list.
         receipt = json.loads(receipt_path.read_text())
-        assert receipt["launch_state"] == "launching"
         assert receipt["job_id"] == record["job_id"]
         assert receipt["request_sha256"] == digest
-        assert receipt["deck_inputs"] and receipt["location"]
+        if case is deck_case:
+            assert receipt["launch_state"] == "launching"
+            assert receipt["deck_inputs"] and receipt["location"]
+        else:
+            assert receipt["state"] == "launching"
     else:
         assert not receipt_path.exists()
     # As with the receipt: a bucket name embeds the cloud account id.
@@ -147,6 +157,10 @@ def test_the_record_survives_a_stop_in_the_capacity_wait(
     [record] = records(tmp_path / "out")
     [staged] = bucket.jobs
     assert record["job_id"] == staged
+    if case is deck_case:
+        receipt = json.loads((tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).read_text())
+        assert receipt["launch_state"] == "submitted"
+        assert "launch_refusal" not in receipt
 
 
 def test_a_deck_submit_uses_the_default_output_directory(tmp_path, bucket):
@@ -180,16 +194,26 @@ def test_the_record_is_on_disk_before_the_first_s3_write(tmp_path, bucket, case)
 
 @pytest.mark.parametrize("case", CASES)
 def test_a_completed_submit_leaves_only_its_receipt(tmp_path, bucket, case):
-    result = _submit(case(tmp_path), tmp_path / "out")
+    prefix = f"archive/{FAKE_BUCKET}/jobs"
+    batch = {
+        "bucket": FAKE_BUCKET,
+        "jobs_prefix": prefix,
+        "provision_script_path": str(_provision_script(tmp_path)),
+    }
+    result = _submit(case(tmp_path, batch=batch), tmp_path / "out")
 
     assert records(tmp_path / "out") == []
     receipt = json.loads((tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).read_text())
     assert receipt["job_id"] == result["job_id"]
+    assert receipt["jobs_prefix"] == result["jobs_prefix"] == prefix
     expected = {"job_id", "jobs_prefix", "region", "profile", "launched_at", "state"}
     expected |= {"request_sha256"}
     if case is corner_case:
+        # Recorded before the paid launch (#10591), as the blocking path's is.
+        expected |= {"launch_started_at"}
         expected |= {"netlist_sha256", "netlist_closure", "unit_count", "units_sha256"}
-        expected |= {"units_request_sha256"}
+        expected |= {"attach_request_sha256", "corner_ids", "units_request_sha256"}
+        assert len(receipt["corner_ids"]) == receipt["unit_count"]
     else:
         expected |= {"deck_inputs", "location"}
     assert set(receipt) == expected
@@ -221,9 +245,12 @@ def test_a_refused_launch_keeps_the_record_of_the_staged_job(tmp_path, bucket, c
     assert record["job_id"] == staged
 
 
-def test_a_retry_into_the_same_directory_keeps_the_earlier_record(tmp_path, bucket):
+@pytest.mark.parametrize("case", CASES)
+def test_a_retry_into_the_same_directory_keeps_the_earlier_record(
+    tmp_path, bucket, case
+):
     bucket.launches = [no_capacity()]
-    path = corner_case(tmp_path)
+    path = case(tmp_path)
     with pytest.raises(sim.SimError):
         _submit(path, tmp_path / "out")
     [refused] = bucket.jobs
@@ -231,15 +258,24 @@ def test_a_retry_into_the_same_directory_keeps_the_earlier_record(tmp_path, buck
     result = _submit(path, tmp_path / "out")
 
     assert result["job_id"] != refused
+    receipt = json.loads((tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).read_text())
+    assert receipt["job_id"] == result["job_id"] and receipt["launched_at"]
+    assert "launch_refusal" not in receipt
     assert [r["job_id"] for r in records(tmp_path / "out")] == [refused]
 
 
-def test_a_deck_receipt_failure_keeps_the_record_and_prevents_launch(tmp_path, bucket):
+@pytest.mark.parametrize("case", CASES)
+def test_a_receipt_that_cannot_be_written_keeps_the_record_and_prevents_launch(
+    tmp_path, bucket, case
+):
+    """Without a receipt a later ``--resume`` would launch a second job, so
+    the launch is refused: for a corner request (#10591) as for a deck list
+    (#10669). The record stays as the trace of the staged job."""
     out = tmp_path / "out"
     (out / sb.BATCH_RECEIPT_FILENAME).mkdir(parents=True)
 
     with pytest.raises(sim.SimError) as err:
-        _submit(deck_case(tmp_path), out, submit_token="staged")
+        _submit(case(tmp_path), out, submit_token="staged")
 
     assert err.value.code == "batch_receipt_unwritable"
     [staged] = bucket.jobs
@@ -247,18 +283,6 @@ def test_a_deck_receipt_failure_keeps_the_record_and_prevents_launch(tmp_path, b
     assert record["job_id"] == staged
     assert record["submit_token"] == "staged"
     assert not bucket.argvs_matching("launch", "--apply")
-
-
-def test_the_record_stays_when_the_receipt_could_not_be_written(
-    tmp_path, monkeypatch, bucket, capsys
-):
-    """The receipt is best-effort; without it the record is the only trace."""
-    (tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).mkdir(parents=True)
-
-    result = _submit(corner_case(tmp_path), tmp_path / "out")
-
-    assert "could not write batch receipt" in capsys.readouterr().err
-    assert [r["job_id"] for r in records(tmp_path / "out")] == [result["job_id"]]
 
 
 def test_a_record_that_cannot_be_removed_is_a_warning(

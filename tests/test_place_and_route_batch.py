@@ -50,19 +50,18 @@ def _status(state: str, exit_code: str = "0", detail: str = "") -> str:
 
 
 class _FakeRunner:
-    """Stands in for `aws` and the launch script: keeps every uploaded file
-    per job, answers `status.json` and `outputs/` reads per corner."""
+    """Fake AWS transport with real uploads and scripted downloads."""
 
-    def __init__(self, keep_dir: Path, deck_hash: dict[str, str]) -> None:
+    def __init__(
+        self, keep_dir: Path, deck_hash: dict[str, str], nominal_corner: str
+    ) -> None:
         self.calls: list[list[str]] = []
         self.keep_dir = keep_dir
         self.deck_hash = deck_hash
-        #: job id -> corner, learned from the uploaded unit request.
+        self.nominal_corner = nominal_corner
         self.corner_of: dict[str, str] = {}
-        #: corner -> (status document, outputs); default is a clean success.
         self.status: dict[str, str] = {}
         self.outputs: dict[str, dict[str, str]] = {}
-        #: Substrings of an argv whose first match fails once.
         self.fail_once: dict[str, object] = {}
         self.launched: list[str] = []
 
@@ -123,7 +122,7 @@ class _FakeRunner:
         shutil.copyfile(source, kept)
         if rest == "inputs/request.json":
             unit = json.loads(kept.read_text(encoding="utf-8"))
-            self.corner_of[job_id] = unit["pdk"]["corner"]
+            self.corner_of[job_id] = unit["pdk"].get("corner") or self.nominal_corner
 
     def _download(self, source: str, destination: str) -> object:
         if source.endswith("/status.json"):
@@ -164,7 +163,8 @@ def fake(tmp_path, monkeypatch) -> _FakeRunner:
             "sky130_fd_sc_hd", corner, variant=None, root=None
         )
         deck_hash[corner] = _provenance.content_hash(liberty)
-    runner = _FakeRunner(keep, deck_hash)
+    _, nominal_corner, _ = place_and_route._resolve_liberty("sky130_fd_sc_hd", None)
+    runner = _FakeRunner(keep, deck_hash, nominal_corner)
     monkeypatch.setattr(sim_batch, "_run_subprocess", runner)
 
     def _no_openroad(cmd, **kwargs):

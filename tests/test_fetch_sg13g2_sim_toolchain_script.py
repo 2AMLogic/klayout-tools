@@ -32,9 +32,20 @@ def installation(tmp_path):
     va.mkdir(parents=True)
     osdi = tech / "ngspice/osdi"
     osdi.mkdir(parents=True)
+    # Like the PDK helper: native unless asked for generic, no `set -e`, and
+    # a trailing `echo` that hides a failed compile.
     _executable(
         va / "openvaf-compile-va.sh",
-        '#!/bin/sh\necho compile >> "$EVENTS"\ntouch "$MODEL"\n',
+        """#!/bin/sh
+target=native
+for arg in "$@"; do
+  case $arg in
+    --compile-model-generic) target=generic ;;
+  esac
+done
+openvaf-r "$target" "$MODEL"
+echo done
+""",
     )
     tools = tmp_path / "tools"
     tools.mkdir()
@@ -53,7 +64,7 @@ esac
     # deck a fresh .cir path on BSD test hosts as well.
     _executable(
         tools / "mktemp",
-        '#!/bin/sh\n[ "$1" = "--suffix=.cir" ] || exit 1\n'
+        '#!/bin/sh\n[ "$1" = "--suffix=.cir" ] || exec /usr/bin/mktemp "$@"\n'
         'dir=$(/usr/bin/mktemp -d "$TMPDIR/verify.XXXXXX") || exit 1\n'
         'touch "$dir/deck.cir" && echo "$dir/deck.cir"\n',
     )
@@ -70,9 +81,12 @@ esac
         "MODEL": str(osdi / "example.osdi"),
     }
 
-    def run():
+    def run(*args):
         return subprocess.run(
-            ["bash", str(scripts / SCRIPT)], env=env, capture_output=True, text=True
+            ["bash", str(scripts / SCRIPT), *args],
+            env=env,
+            capture_output=True,
+            text=True,
         )
 
     return run, compiler_prefix, osdi, events, tag
@@ -84,6 +98,26 @@ def _cache_compiler(prefix, tag, body):
     _executable(binary, body)
     (prefix / ".installed-version").write_text(tag + "\n")
     return binary
+
+
+# Answers the startup probe, then "compiles" by writing the CPU target into the
+# model; fails instead while `<prefix>/fail` exists.
+COMPILER = """#!/bin/sh
+[ "$1" = --version ] && { echo probe >> "$EVENTS"; exit 0; }
+[ -e "${0%/bin/*}/fail" ] && exit 1
+echo "compile $1" >> "$EVENTS"
+echo "$1" > "$2"
+"""
+
+
+def _stamp(tag):
+    return f"{tag} target_cpu=generic\n"
+
+
+def _take_events(events):
+    lines = events.read_text().splitlines()
+    events.write_text("")
+    return lines
 
 
 def test_unstartable_compiler_preserves_loader_error_and_stops(installation):
@@ -104,20 +138,19 @@ def test_unstartable_compiler_preserves_loader_error_and_stops(installation):
 
 def test_startable_compiler_is_probed_before_models_are_built(installation):
     run, prefix, osdi, events, tag = installation
-    _cache_compiler(
-        prefix, tag, '#!/bin/sh\n[ "$1" = --version ] && echo probe >> "$EVENTS"\n'
-    )
+    _cache_compiler(prefix, tag, COMPILER)
 
     result = run()
 
     assert result.returncode == 0, result.stderr
-    assert events.read_text().splitlines() == ["probe", "compile", "verify"]
-    assert (osdi / ".compiled-version").read_text().strip() == tag
+    assert events.read_text().splitlines() == ["probe", "compile generic", "verify"]
+    assert (osdi / "example.osdi").read_text() == "generic\n"
+    assert (osdi / ".compiled-version").read_text() == _stamp(tag)
 
 
 def test_cached_models_are_verified_without_a_compiler(installation):
     run, prefix, osdi, events, tag = installation
-    (osdi / ".compiled-version").write_text(tag + "\n")
+    (osdi / ".compiled-version").write_text(_stamp(tag))
     (osdi / "example.osdi").touch()
 
     result = run()
@@ -125,3 +158,68 @@ def test_cached_models_are_verified_without_a_compiler(installation):
     assert result.returncode == 0, result.stderr
     assert not prefix.exists()
     assert events.read_text().splitlines() == ["verify"]
+
+
+def test_legacy_native_models_are_rebuilt_until_successful_then_reused(installation):
+    run, prefix, osdi, events, tag = installation
+    _cache_compiler(prefix, tag, COMPILER)
+    model = osdi / "example.osdi"
+    model.write_text("native\n")
+    marker = osdi / ".compiled-version"
+    marker.write_text(tag + "\n")
+    (prefix / "fail").touch()
+
+    for _ in range(2):
+        result = run()
+
+        assert result.returncode != 0
+        assert _take_events(events) == ["probe"]
+        assert not marker.exists()
+
+    (prefix / "fail").unlink()
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert _take_events(events) == ["probe", "compile generic", "verify"]
+    assert model.read_text() == "generic\n"
+    assert marker.read_text() == _stamp(tag)
+
+    result = run()
+
+    assert result.returncode == 0, result.stderr
+    assert _take_events(events) == ["verify"]
+
+
+def test_failed_forced_rebuild_is_retried(installation):
+    run, prefix, osdi, events, tag = installation
+    _cache_compiler(prefix, tag, COMPILER)
+    assert run().returncode == 0
+    # --force refetches the compiler too: hand the cached stub back as the download.
+    with (prefix.parent / "scripts/_install_common.sh").open("a") as helpers:
+        helpers.write(
+            'fetch_and_verify() { tar -czf "$3" '
+            '-C "$OPENVAF_R_INSTALL_PREFIX/bin" openvaf-r; }\n'
+        )
+    (prefix / "fail").touch()
+
+    assert run("--force").returncode != 0
+    assert not (osdi / ".compiled-version").exists()
+
+    (prefix / "fail").unlink()
+    _take_events(events)
+    assert run().returncode == 0
+    assert _take_events(events) == ["probe", "compile generic", "verify"]
+
+
+def test_helper_without_a_generic_option_is_refused(installation):
+    run, prefix, osdi, events, tag = installation
+    _cache_compiler(prefix, tag, COMPILER)
+    helper = osdi.parents[1] / "verilog-a/openvaf-compile-va.sh"
+    helper.write_text('#!/bin/sh\nopenvaf-r native "$MODEL"\n')
+
+    result = run()
+
+    assert result.returncode != 0
+    assert "has no --compile-model-generic option" in result.stderr
+    assert events.read_text().splitlines() == ["probe"]
+    assert not (osdi / ".compiled-version").exists()

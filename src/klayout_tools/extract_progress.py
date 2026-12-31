@@ -47,7 +47,8 @@ _active: ContextVar[StageTimer | None] = ContextVar("klt_extract_timer", default
 # Publish the stage name, start and count as one immutable snapshot so the
 # heartbeat can read them together while the extraction thread advances.
 _Count = tuple[int, int, str]
-_Stage = tuple[str, float, _Count | None]
+# Name, start, count, and the phase that count belongs to (issue #12168).
+_Stage = tuple[str, float, _Count | None, str | None]
 # Opening a stage saves the enclosing snapshot and its accumulated child time.
 _Saved = tuple[_Stage | None, float]
 
@@ -112,11 +113,12 @@ class StageTimer:
         return time.monotonic() - self._t0
 
     @staticmethod
-    def _count_suffix(count: _Count | None) -> str:
+    def _count_suffix(count: _Count | None, phase: str | None = None) -> str:
+        suffix = "" if phase is None else f" -- phase {phase}"
         if count is None:
-            return ""
+            return suffix
         done, total, unit = count
-        return f" -- {done}/{total} {unit}"
+        return f"{suffix} -- {done}/{total} {unit}"
 
     def _heartbeat_line(self) -> str | None:
         """The ``still running`` line for the open stage, or None if none is open.
@@ -127,13 +129,13 @@ class StageTimer:
         current = self._current
         if current is None:
             return None
-        name, started, count = current
+        name, started, count, phase = current
         now = time.monotonic()
         detail = self._detail
         return (
             f"{name} still running "
             f"({now - started:.0f}s in stage, "
-            f"{now - self._t0:.0f}s total){self._count_suffix(count)}"
+            f"{now - self._t0:.0f}s total){self._count_suffix(count, phase)}"
             f"{'' if detail is None else f' -- {detail}'}"
         )
 
@@ -238,7 +240,7 @@ class StageTimer:
     def _open(self, name: str, note: str | None, count: _Count | None) -> _Saved:
         with self._lock:
             saved = (self._current, self._child_seconds)
-            self._current = (name, time.monotonic(), count)
+            self._current = (name, time.monotonic(), count, None)
             self._child_seconds = 0.0
             if self._narrate_stages:
                 suffix = f" -- {note}" if note else ""
@@ -250,7 +252,7 @@ class StageTimer:
         previous, previous_child = saved
         with self._lock:
             assert self._current is not None
-            name, started, count = self._current
+            name, started, count, phase = self._current
             took = time.monotonic() - started
             # Exclusive time: a nested stage's seconds belong to the nested
             # stage alone, so sum(stages) never exceeds the wall total.
@@ -262,7 +264,7 @@ class StageTimer:
             if self._narrate_stages:
                 self._emit(
                     f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
-                    f"{self._count_suffix(count)}"
+                    f"{self._count_suffix(count if phase is None else None)}"
                 )
 
     @contextlib.contextmanager
@@ -301,11 +303,12 @@ class StageTimer:
 
         The stage's next heartbeat line and its narrated ``finished`` line end
         with ``-- done/total unit``. Prints nothing itself, so a loop can call
-        it once per item without a line per item (issue #10075).
+        it once per item without a line per item (issue #10075). In a stage
+        with a :meth:`stage_phase` the count is the phase's: heartbeats only.
         """
         if self._current is not None:
-            name, started, _ = self._current
-            self._current = (name, started, (done, total, unit))
+            name, started, _, phase = self._current
+            self._current = (name, started, (done, total, unit), phase)
             # The forked heartbeat reads the count at its next line, so a
             # loop's per-item calls reach it a few times a second at most.
             if self._stall is None:
@@ -313,7 +316,24 @@ class StageTimer:
             now = time.monotonic()
             if now - self._count_published >= 0.25:
                 self._count_published = now
-                self._publish({"count": self._current[2]})
+                self._publish({"count": self._current[2], "phase": phase})
+
+    def stage_phase(self, phase: str) -> None:
+        """Name the part of the open stage now running (issue #12168).
+
+        Drops the count, so one phase's fraction never reads as a later one's.
+        """
+        if self._current is not None:
+            name, started = self._current[:2]
+            self._current = (name, started, None, phase)
+            self._publish({"count": None, "phase": phase})
+
+    def stage_took(self, seconds: float) -> None:
+        """Have the open stage report ``seconds`` when it closes, for work
+        another process timed and this one only watched (issue #11743)."""
+        if self._current is not None:
+            name, _, count, phase = self._current
+            self._current = (name, time.monotonic() - seconds, count, phase)
 
     def note(self, note: str) -> None:
         """Print one line ``<stage> <note>`` about the open stage.

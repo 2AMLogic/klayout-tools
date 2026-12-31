@@ -8,6 +8,9 @@ import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from .extract_label_scope import strip_dangling_label_override_warnings
+from .extract_unread_labels import restore_original_label_warnings
+
 # `\$<n>` -- the escaped spelling `spice_safe_net_name` gives every anonymous
 # net (issue #1162) wherever a net name enters the JSON report
 # (`nets[].name`, `devices[].nets[...]`, `parasitics.nets[].net`/`hub_net`,
@@ -245,7 +248,13 @@ def _canonicalize_extract_report_for_rerun_diff(
     survives both the ``net_id`` strip (a different field) and the name
     rewrite (canonicalization is a pure relabeling, not a value change), so
     :func:`~klayout_tools._report_verify.diff_verdict_fields` still reports
-    it.
+    it. The one ``warnings[]`` entry removed is the issue #11715 diagnostic
+    for a ``label_layers`` override whose conductor the layout never draws:
+    it postdates every report that carries such an override, and whether it
+    fires is fixed by the ``file`` digest, the ``label_layers`` echo and the
+    deck, which the diff still compares. The issue #11864 label diagnostics
+    are undone the same way (see
+    :func:`~klayout_tools.extract_unread_labels.restore_original_label_warnings`).
 
     Shared by evidence comparison, normalized hashing and the two dicts
     :func:`klayout_tools.extract.rerun_extract_report` diffs --
@@ -255,7 +264,11 @@ def _canonicalize_extract_report_for_rerun_diff(
     """
     name_map = _anonymous_net_name_map(report)
     spice_map = _spice_name_map(report, name_map)
-    normalized = _strip_net_id_and_rewrite_names(report, name_map, spice_map)
+    normalized = restore_original_label_warnings(
+        strip_dangling_label_override_warnings(
+            _strip_net_id_and_rewrite_names(report, name_map, spice_map)
+        )
+    )
     _canonicalize_safe_spice_names(
         normalized.get("safe_spice_names"), name_map, spice_map
     )
@@ -276,6 +289,7 @@ def _canonicalize_extract_report_for_rerun_diff(
     if isinstance(parasitics, dict):
         _canonicalize_set_statistics(parasitics.get("set_statistics"))
         _canonicalize_unmodelled_overlaps(parasitics)
+        _canonicalize_mom_cap_metal(parasitics)
         parasitics_nets = parasitics.get("nets")
         if isinstance(parasitics_nets, list):
             parasitics["nets"] = sorted(
@@ -362,6 +376,18 @@ def _canonicalize_unmodelled_overlaps(parasitics: dict[str, Any]) -> None:
                 else ("",)
             ),
         )
+
+
+def _canonicalize_mom_cap_metal(parasitics: dict[str, Any]) -> None:
+    """Drop a ``null`` ``mom_capacitor_metal``, so a report predating the key
+    (issue #11794) compares equal to a fresh run with nothing to report, and
+    re-sort a populated block's ``nets[]`` by its rewritten names, for the
+    reason :func:`_canonicalize_unmodelled_overlaps` gives."""
+    block = parasitics.get("mom_capacitor_metal")
+    if block is None:
+        parasitics.pop("mom_capacitor_metal", None)
+    elif isinstance(block, dict) and isinstance(block.get("nets"), list):
+        block["nets"] = sorted(block["nets"], key=lambda entry: str(entry.get("net")))
 
 
 def _canonicalize_set_statistics(statistics: Any) -> None:

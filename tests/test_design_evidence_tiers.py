@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -237,15 +238,6 @@ def test_wheel_build_bundles_the_doc_inside_the_package():
     # Mechanical check that packaging config and the resolution above cannot
     # drift: pyproject must force-include the canonical doc at exactly the
     # package-relative path `_PACKAGED_DOC_PATH` resolves to.
-    #
-    # `tomllib` is stdlib only from 3.11 (PEP 680) and this project supports
-    # 3.10, so scope the import to this one test rather than the module: a
-    # module-level import would make the whole file uncollectable on 3.10 and
-    # take every other test here (including the #1050 regression tests) with
-    # it. Deliberately not worth a `tomli` backport dependency -- the drift
-    # guard running on 3.11+ is enough to catch a config/code mismatch.
-    tomllib = pytest.importorskip("tomllib")
-
     pyproject = tomllib.loads(
         (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
     )

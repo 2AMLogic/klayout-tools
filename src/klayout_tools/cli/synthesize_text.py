@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from ..env_provenance import render_path_field
+from ..netlist_connectivity_scan import FINDINGS_TEXT_MAX, describe_finding
 from .output import render_table
 
 
@@ -25,6 +26,16 @@ def print_unused_sources(report: dict) -> None:
     if not unused:
         return
     print(f"sources_unused: {', '.join(render_path_field(entry) for entry in unused)}")
+
+
+def print_target(target: dict | None) -> None:
+    """Render the generic target's ``target`` block (issue #12001) -- nothing
+    for a run against a standard-cell library, which has none."""
+    if target is None:
+        return
+    print(f"target: {target['cell_library']} (gates: {' '.join(target['gate_set'])})")
+    if target["cells_outside_gate_set"]:
+        print(f"  outside gate set: {', '.join(target['cells_outside_gate_set'])}")
 
 
 def print_sensitivity(block: dict | None) -> None:
@@ -131,3 +142,30 @@ def _cell(value: object) -> str:
     if isinstance(value, float):
         return f"{value:.4f}"
     return str(value)
+
+
+def print_structural(structural: dict) -> None:
+    """The ``structural:`` summary line, then (issue #11674) the open-input
+    counts, each finding up to ``FINDINGS_TEXT_MAX`` and ``(+N more)``, and
+    the cell types the scan could not check."""
+    print()
+    print(
+        f"structural: has_critical={structural['has_critical']} "
+        f"latches={structural['latches']} "
+        f"(expected={structural['expected_latches']}, "
+        f"unexpected={structural['unexpected_latches']}) "
+        f"comb_loops={structural['comb_loops']} "
+        f"multi_driven={structural['multi_driven']} "
+        f"open_input_pins={structural['open_input_pins']} "
+        f"undriven_nets={structural['undriven_nets']}"
+    )
+    findings = structural["open_inputs"]
+    for finding in findings[:FINDINGS_TEXT_MAX]:
+        print(f"  {describe_finding(finding)}")
+    if len(findings) > FINDINGS_TEXT_MAX:
+        print(f"  (+{len(findings) - FINDINGS_TEXT_MAX} more)")
+    if structural["unchecked_cells"]:
+        print(
+            "  unchecked cells (pin directions not found, so neither checked "
+            f"nor trusted): {', '.join(structural['unchecked_cells'])}"
+        )

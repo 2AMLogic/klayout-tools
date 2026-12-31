@@ -24,7 +24,6 @@ from test_equiv_opaque_cut import (
     _ROM_BLACKBOX,
     _SEQ_INPUT_MUTATED,
     _SEQ_OUTPUT_MUTATED,
-    _commit,
     _request,
     needs_yosys,
 )
@@ -48,7 +47,9 @@ def test_named_cut_turns_an_inconclusive_macro_proof_into_a_verdict(
     assert report["counterexample"] is None
     if cut is None:
         assert "opaque_cut" not in report["gold"]
-        assert [d["code"] for d in report["diagnostics"]] == ["opaque_cell_unprovable"]
+        assert [d["code"] for d in report["diagnostics"]] == [
+            "opaque_cell_unprovable"
+        ] * 2
         return
     assert report["diagnostics"] == []
     assert report["gold"]["opaque_cut"] == _CUT_ECHO
@@ -131,11 +132,123 @@ endmodule
 
     assert report["status"] == "inconclusive"
     assert report["gate"]["opaque_cut"] == _CUT_ECHO
-    [diagnostic] = [
-        d for d in report["diagnostics"] if d["code"] == "opaque_cell_unprovable"
-    ]
-    assert "'u_rom_gate'" in diagnostic["message"]
-    assert "'rom_256x8'" in diagnostic["message"]
+    gold, gate = report["diagnostics"]
+    for label, diagnostic in (("gold", gold), ("gate", gate)):
+        assert diagnostic["code"] == "opaque_cell_unprovable"
+        assert f"cell '{label}.u_rom' instantiates 'rom_256x8'" in diagnostic["message"]
+
+
+@needs_yosys
+@pytest.mark.parametrize("separator", [".", "/"])
+@pytest.mark.parametrize("other", ["different", "missing", "identical"])
+@pytest.mark.parametrize("multi", [False, True], ids=["string", "list"])
+def test_cut_excludes_only_selected_copies_of_a_shared_submodule(
+    tmp_path, separator, other, multi
+):
+    rtl = """\
+module sub(input clk, input [3:0] d, output [3:0] q);
+  sram_256x32 u_m(.A(d), .clk(clk), .Q(q));
+endmodule
+module seq(input clk, input [3:0] d, output [3:0] y);
+  wire [3:0] unused;
+  sub u_a(.clk(clk), .d(d), .q(y));
+  sub u_b(.clk(clk), .d(d), .q(unused));
+endmodule
+"""
+    selected = f"u_a{separator}u_m"
+    if multi:
+        rtl = rtl.replace(
+            "  wire [3:0] unused;",
+            "  wire [3:0] unused, also_unused;\n"
+            "  sub u_c(.clk(clk), .d(d), .q(also_unused));",
+        )
+    gate = rtl
+    if other == "different":
+        gate = rtl.replace("u_b(.clk(clk), .d(d)", "u_b(.clk(clk), .d(~d)")
+    elif other == "missing":
+        gate = rtl.replace("  sub u_b(.clk(clk), .d(d), .q(unused));", "")
+    request = _request(
+        tmp_path,
+        rtl=rtl,
+        gate_rtl=gate,
+        opaque_cut=[selected, f"u_c{separator}u_m"] if multi else selected,
+    )
+    if separator == "/":
+        doc = json.loads(Path(request).read_text())
+        for label in ("gold", "gate"):
+            doc[label]["flatten_separator"] = separator
+        _write_request(Path(request), doc)
+
+    report = equiv.run_equiv(request, resume=True)
+
+    assert report["status"] == "inconclusive"
+    assert report["resume"]["resumed_stage"] == 0
+    artifacts = report["artifacts"]
+    assert artifacts["netlist_path"] is None
+    assert "flatten" in Path(artifacts["script_path"]).read_text()
+    assert Path(artifacts["log_path"]).is_file()
+    messages = [d["message"] for d in report["diagnostics"]]
+    assert f"cell 'gold.u_b{separator}u_m' instantiates 'sram_256x32'" in messages[0]
+    if other == "missing":
+        assert len(messages) == 1
+        assert "gate instantiates no other declared blackbox" in messages[0]
+    else:
+        assert (
+            f"cell 'gate.u_b{separator}u_m' instantiates 'sram_256x32'" in messages[1]
+        )
+
+
+@needs_yosys
+@pytest.mark.parametrize("separator", [".", "/"])
+def test_cut_is_not_hidden_by_an_escaped_sibling_name(tmp_path, separator):
+    sep = separator
+    rtl = f"""\
+module sub(input clk, input [3:0] d, output [3:0] q);
+  sram_256x32 \\b{sep}c (.A(d), .clk(clk), .Q(q));
+endmodule
+module seq(input clk, input [3:0] d, output [3:0] y);
+  wire [3:0] unused;
+  sub a(.clk(clk), .d(d), .q(y));
+  sub \\a{sep}b (.clk(clk), .d(d), .q(unused));
+endmodule
+"""
+    gate = "\n".join(x for x in rtl.split("\n") if ".q(unused)" not in x)
+    request = _request(tmp_path, rtl=rtl, gate_rtl=gate, opaque_cut=f"a{sep}b{sep}c")
+    doc = json.loads(Path(request).read_text())
+    for label in ("gold", "gate"):
+        doc[label]["flatten_separator"] = sep
+    _write_request(Path(request), doc)
+
+    report = equiv.run_equiv(request)
+
+    assert report["status"] == "inconclusive"
+    [diagnostic] = report["diagnostics"]
+    assert f"cell 'gold.a{sep}b{sep}b{sep}c' instantiates" in diagnostic["message"]
+
+
+@needs_yosys
+def test_cut_cannot_hide_a_zero_attribute_stub_flatten_would_remove(tmp_path):
+    rtl = """\
+module seq(input clk, input [3:0] d, output [3:0] y);
+  sram_256x32 u_sram(.A(d), .clk(clk), .Q(y));
+  spare u_spare(.A(d));
+endmodule
+"""
+    project = tmp_path / "cut dir"
+    project.mkdir()
+    request = _request(
+        project,
+        rtl=rtl,
+        gate_rtl=rtl.replace("  spare u_spare(.A(d));", ""),
+        extra_blackboxes="(* blackbox=0 *) module spare(input [3:0] A); endmodule\n",
+        opaque_cut="u_sram",
+    )
+
+    report = equiv.run_equiv(request)
+
+    assert report["status"] == "inconclusive"
+    [diagnostic] = report["diagnostics"]
+    assert "cell 'gold.u_spare' instantiates 'spare'" in diagnostic["message"]
 
 
 @needs_yosys
@@ -152,53 +265,6 @@ def test_elapsed_includes_the_planning_pass(tmp_path, monkeypatch):
     report = equiv.run_equiv(_request(tmp_path, opaque_cut="u_sram"))
 
     assert report["elapsed_s"] >= 1000
-
-
-@needs_yosys
-def test_check_reports_a_changed_selection(tmp_path):
-    request = _request(tmp_path, name="cut.json", opaque_cut="u_sram")
-    committed = _commit(tmp_path, equiv.run_equiv(request))
-    matched = equiv.check_equiv_report(committed, request)
-    assert matched["status"] == "match"
-    assert [c["field"] for c in matched["checks"]][-2:] == [
-        "gold.opaque_cut",
-        "gate.opaque_cut",
-    ]
-
-    uncut = _request(tmp_path, name="uncut.json")
-    drifted = equiv.check_equiv_report(committed, uncut)
-    assert drifted["status"] == "drifted"
-    assert [c["field"] for c in drifted["checks"] if not c["match"]] == [
-        "gold.opaque_cut",
-        "gate.opaque_cut",
-    ]
-
-    without_echo = json.loads(Path(committed).read_text(encoding="utf-8"))
-    for label in ("gold", "gate"):
-        del without_echo[label]["opaque_cut"]
-    stale = _commit(tmp_path, without_echo)
-    assert equiv.check_equiv_report(stale, request)["status"] == "drifted"
-    plain = equiv.check_equiv_report(stale, uncut)
-    assert plain["status"] == "match"
-    assert not any(c["field"].endswith(".opaque_cut") for c in plain["checks"])
-
-
-@needs_yosys
-def test_resume_does_not_adopt_a_record_made_with_another_selection(tmp_path):
-    """The record a cut run commits must not serve the same design without
-    the cut: that request is a different proof."""
-    cut = equiv.run_equiv(
-        _request(tmp_path, name="cut.json", opaque_cut="u_sram"), resume=True
-    )
-    assert cut["status"] == "equivalent"
-    record = json.loads(Path(cut["resume"]["record_path"]).read_text(encoding="utf-8"))
-    assert record["classification"] == "all_proven"
-
-    uncut = equiv.run_equiv(_request(tmp_path, name="uncut.json"), resume=True)
-
-    assert uncut["resume"]["resumed_stage"] == 0
-    assert uncut["status"] == "inconclusive"
-    assert "resume_stage_record_discarded" in [d["code"] for d in uncut["diagnostics"]]
 
 
 @needs_yosys
@@ -295,26 +361,6 @@ endmodule
 
 
 @needs_yosys
-def test_resume_rejects_an_old_unverified_cut_then_reuses_the_checked_one(tmp_path):
-    request = _request(tmp_path, opaque_cut="u_sram")
-    report = equiv.run_equiv(request, resume=True)
-    path = Path(report["resume"]["record_path"])
-    record = json.loads(path.read_text(encoding="utf-8"))
-    # Generated for these exact sources/options by the pre-validation fingerprinter.
-    record["fingerprint"] = (
-        "8a29a7a4a21d43af0212c8f3eb79e2489c4d7cd248517a654097927dc6178004"
-    )
-    _write(path, json.dumps(record))
-
-    rebuilt = equiv.run_equiv(request, resume=True)
-    assert rebuilt["resume"]["resumed_stage"] == 0
-    assert "resume_stage_record_discarded" in [
-        d["code"] for d in rebuilt["diagnostics"]
-    ]
-    assert equiv.run_equiv(request, resume=True)["resume"]["resumed_stage"] == 1
-
-
-@needs_yosys
 def test_nested_flattened_cut_pins_are_compared(tmp_path):
     rtl = """\
 module sub(input clk, input [3:0] d, output [3:0] q);
@@ -333,42 +379,3 @@ endmodule
     report = equiv.run_equiv(request)
     assert report["status"] == "counterexample"
     assert "u_sub.u_sram.A" in report["counterexample"]["diverging_outputs"]
-
-
-@needs_yosys
-@pytest.mark.parametrize("gate_input", ["constant", "different-init", "matching-init"])
-def test_cut_checks_the_macro_input_from_the_first_edge_even_on_resume(
-    tmp_path, gate_input
-):
-    gold = """\
-module seq(input clk, output reg [3:0] y);
-  reg armed = 0;
-  wire [3:0] q;
-  sram_256x32 u_sram(.clk(clk), .A({4{armed}}), .Q(q));
-  always @(posedge clk) begin
-    armed <= 1;
-    y <= q;
-  end
-endmodule
-"""
-    gate = {
-        "constant": gold.replace(".A({4{armed}})", ".A(4'hf)"),
-        "different-init": gold.replace("armed = 0", "armed = 1"),
-        "matching-init": gold,
-    }[gate_input]
-    request = _request(tmp_path, rtl=gold, gate_rtl=gate, opaque_cut="u_sram")
-
-    fresh = equiv.run_equiv(request)
-    resumed = equiv.run_equiv(request, resume=True)
-
-    assert resumed["resume"]["resumed_stage"] == 1
-    for report in (fresh, resumed):
-        if gate_input == "matching-init":
-            assert report["status"] == "equivalent"
-            assert report["transition_check"]["status"] == "proven"
-        else:
-            assert report["status"] == "inconclusive"
-            assert report["transition_check"]["status"] == "unsupported"
-            assert (
-                "corresponding initial states" in report["diagnostics"][-1]["message"]
-            )

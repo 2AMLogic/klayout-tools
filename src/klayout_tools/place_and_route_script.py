@@ -13,10 +13,14 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from ._dont_use import effective_patterns
+from ._dont_use import dont_use_lines as _dont_use_lines
+from ._dont_use import hold_repair_exclusions
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
+from .place_and_route_antenna import _antenna_diode_absent as _antenna_diode_absent
+from .place_and_route_antenna import _repair_iterations as _repair_iterations
+from .place_and_route_antenna import _route_diode_cell as _route_diode_cell
 from .place_and_route_antenna import antenna_check_lines
 from .place_and_route_base import (
     _GLOBAL_PLACEMENT_DENSITY,
@@ -31,7 +35,6 @@ from .place_and_route_base import (
     PlaceAndRouteError,
 )
 from .place_and_route_cell_libraries import (
-    _ANTENNA_DIODE_CELLS,
     _CTS_BUFFER_CELLS,
     _FILLER_CELLS,
     _ROW_RAIL_STRAP,
@@ -42,6 +45,7 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
 from .place_and_route_clock import _io_delay_lines as _io_delay_lines
+from .place_and_route_corner_decks import NO_REPAIR_CORNERS, RepairCorners
 from .place_and_route_detailed_route import (
     DetailedRouteSettings,
     detailed_route_pass_lines,
@@ -58,6 +62,7 @@ from .place_and_route_layers import (
     _pdn_routing_stack,
     _required_signal_layer_range,
 )
+from .place_and_route_link import link_design_lines
 from .place_and_route_macro_gaps import pin_net_dump_lines
 from .place_and_route_macro_halo import _filler_blockage_lines
 from .place_and_route_macro_halo import (
@@ -65,6 +70,7 @@ from .place_and_route_macro_halo import (
 )
 from .place_and_route_macro_pg_pins import stub_lines
 from .place_and_route_macro_pin_tracks import pin_track_probe_lines
+from .place_and_route_macro_ports import macro_placement_lines
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import (
     _pdn_instances_arg,
@@ -82,9 +88,11 @@ from .place_and_route_stage_root import route_guides_path
 from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
+    global_placement_line,
     resizer_pass_lines,
     run_is_unconstrained,
 )
+from .place_and_route_wire_rc import _layer_rc_lines, _wire_rc_lines
 
 # --------------------------------------------------------------------------- #
 # Tcl script generation
@@ -340,22 +348,6 @@ def _power_physical_only_masters(
     return masters + list(_filler_masters(cell_library, library))
 
 
-def _wire_rc_lines(
-    io_spec: dict[str, Any], library: dict[str, Any] | None
-) -> list[str]:
-    """``set_wire_rc`` line(s): the caller's ``request.library.wire_rc``
-    (issue #4086) as explicit signal/clock RC, else the tech-LEF layer RC
-    of ``io.layer_v`` exactly as before."""
-    if library is not None and "wire_rc" in library:
-        resistance, capacitance = library["wire_rc"]
-        return [
-            f"set_wire_rc -{kind} -resistance {resistance:g} "
-            f"-capacitance {capacitance:g}"
-            for kind in ("signal", "clock")
-        ]
-    return [f"set_wire_rc -layer {io_spec['layer_v']}"]
-
-
 def _power_delivery_lines(
     power: dict[str, Any],
     cell_library: str,
@@ -605,45 +597,6 @@ def _row_rail_lines(cell_library: str) -> list[str]:
     ]
 
 
-def _dont_use_lines(
-    cell_library: str, library: dict[str, Any] | None = None
-) -> list[str]:
-    """Brace-quote the patterns so Tcl passes them unchanged to OpenROAD."""
-    return [
-        f"set_dont_use {{{glob}}}" for glob in effective_patterns(cell_library, library)
-    ]
-
-
-def _antenna_diode_absent(library: dict[str, Any] | None) -> bool:
-    """True when the request states ``library.antenna_diode: null`` (#4274)."""
-    return library is not None and library.get("antenna_diode", ()) is None
-
-
-def _route_diode_cell(cell_library: str, library: dict[str, Any] | None) -> str | None:
-    """The antenna-repair diode master, or ``None`` when the library has none."""
-    if _antenna_diode_absent(library):
-        return None
-    if library is not None and "antenna_diode" in library:
-        return library["antenna_diode"][0]
-
-    return _ANTENNA_DIODE_CELLS[cell_library][0]
-
-
-def _repair_iterations(diode_cell: str | None, requested: int) -> int:
-    """Antenna-repair iterations to emit: 0 when there is no diode to insert."""
-    return 0 if diode_cell is None else requested
-
-
-def _global_placement_call(
-    density: float | None, default_density: float, seed: int, *, unconstrained: bool
-) -> str:
-    """Build the placement command using the requested or default density."""
-    used = default_density if density is None else density
-    timing = "" if unconstrained else " -timing_driven"
-    flags = f"-routability_driven{timing} -random_seed {seed}"
-    return f"global_placement -density {used} {flags}"
-
-
 def _stage_script_lines(
     *,
     stage: str,
@@ -684,7 +637,12 @@ def _stage_script_lines(
     multicycle: list[dict[str, Any]] | None = None,
     timing_margins: TimingRepairMargins | None = None,
     antenna_repair_ratio_margin: int = 0,
+    route_from_pass: int | None = None,
+    repair_corners: RepairCorners = NO_REPAIR_CORNERS,
 ) -> list[str]:
+    """One stage's Tcl; ``route_from_pass`` (issue #11979) resumes the route
+    stage from a pass checkpoint: ``checkpoint_in`` is that checkpoint, so the
+    row rail, ``global_route`` and the passes up to it do not run."""
     from ._power_activity import power_activity_lines
 
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
@@ -711,10 +669,7 @@ def _stage_script_lines(
         ]
         macro_lefs = dict.fromkeys(macro["lef"] for macro in macros)
         lines += [f"read_lef {_tcl_literal(path)}" for path in macro_lefs]
-        lines += [
-            f"read_verilog {_tcl_literal(netlist_path)}",
-            f"link_design {_tcl_literal(hdl_toplevel)}",
-        ]
+        lines += link_design_lines(netlist_path, hdl_toplevel)
         lines += clocks.declaration_lines()
         lines += _design_rule_constraint_lines(
             max_transition_ns, max_capacitance_pf, max_fanout
@@ -722,14 +677,7 @@ def _stage_script_lines(
         lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
         lines += multicycle_lines(multicycle, mode="validate")
         lines += _floorplan_init_lines(floorplan)
-        # Fix the caller's macro locations after linking and floorplan initialization.
-        # Brace-quote literal names for the later glob/list site (#4701, #4715).
-        lines += [
-            f"place_macro -macro_name {{{macro['instance']}}} "
-            f"-location {{{macro['x_um']} {macro['y_um']}}} "
-            f"-orientation {macro['orientation']} -exact"
-            for macro in macros
-        ]
+        lines += macro_placement_lines(macros, io_spec)
         # Issue #2635: `request.macros[].halo` -- a hard placement blockage
         # over each halo'd macro's footprint plus its margin. After
         # `place_macro` (the footprint is only meaningful once the macro has
@@ -748,14 +696,13 @@ def _stage_script_lines(
         return lines + pin_track_probe_lines(macros)
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
-    lines = [
-        f"read_db {_tcl_literal(checkpoint_in)}",  # issue #5708
-        f"read_liberty {_tcl_literal(liberty_path)}",
-    ]
-    lines += macro_liberty_lines
+    lines = [f"read_db {_tcl_literal(checkpoint_in)}"]  # issue #5708
+    liberty_lines = [f"read_liberty {_tcl_literal(liberty_path)}", *macro_liberty_lines]
+    lines += repair_corners.load_lines(stage, liberty_lines)
     # Issue #2378: `set_dont_use` must come after liberty is loaded and before
     # the first resizer-driven step, and is re-emitted in each OpenROAD process.
     lines += _dont_use_lines(cell_library, library)
+    hold = hold_repair_exclusions(cell_library, library)  # lifted for hold repair
     lines += clocks.declaration_lines()
     lines += _design_rule_constraint_lines(
         max_transition_ns, max_capacitance_pf, max_fanout
@@ -772,14 +719,15 @@ def _stage_script_lines(
         lines += place_pins_lines(io_spec, floorplan, netlist_path, hdl_toplevel)
         lines += [
             *_wire_rc_lines(io_spec, library),
-            _global_placement_call(
+            global_placement_line(
                 placement_density,
                 _GLOBAL_PLACEMENT_DENSITY,
                 seed,
-                unconstrained=unconstrained,
+                unconstrained,
+                timing_margins,
             ),
             "estimate_parasitics -placement",
-            *resizer_pass_lines(unconstrained, timing_margins),
+            *resizer_pass_lines(unconstrained, timing_margins, hold),
             *audit.before_legalization,
             "detailed_placement",
         ]
@@ -799,6 +747,7 @@ def _stage_script_lines(
             hdl_toplevel,
             timing_margins,
             fence=audit,
+            hold=hold,
         )
     else:  # stage == "route"
         routing_range = _required_signal_layer_range(cell_library, library)
@@ -823,17 +772,19 @@ def _stage_script_lines(
         # related call in this module) and why it is deliberately scoped to
         # `cell_library`s with a verified :data:`_ROW_RAIL_STRAP` entry only.
         row_rail_active = power is None and cell_library in _ROW_RAIL_STRAP
-        if row_rail_active:
+        if row_rail_active and route_from_pass is None:
             lines += _row_rail_lines(cell_library)
+        lines += _layer_rc_lines(library)
         lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
         lines += pin_net_dump_lines(macros, output_dir, hdl_toplevel)  # issue #10486
-        lines += _global_route_lines(
-            output_dir,
-            hdl_toplevel,
-            route_critical_nets_percentage,
-            route_congestion_iterations,
-            route_allow_congestion,
-        )
+        if route_from_pass is None:
+            lines += _global_route_lines(
+                output_dir,
+                hdl_toplevel,
+                route_critical_nets_percentage,
+                route_congestion_iterations,
+                route_allow_congestion,
+            )
         lines += detailed_route_pass_lines(
             output_dir,
             hdl_toplevel,
@@ -843,6 +794,7 @@ def _stage_script_lines(
             ratio_margin=antenna_repair_ratio_margin,
             pin_access=route_pin_access,
             detailed=route_detailed,
+            first_pass=0 if route_from_pass is None else route_from_pass + 1,
         )
         # Issue #11364: then the as-built guides `--eco` reads back with a DEF.
         lines += finish_detour_lines(max_antenna_repair_iterations) + [
@@ -1003,4 +955,4 @@ def _stage_script_lines(
         place_def_path = os.path.join(output_dir, f"{hdl_toplevel}.place.def")
         lines += [f"write_def {_tcl_literal(place_def_path)}"]  # issue #5708
     lines += [f"write_db {_tcl_literal(checkpoint_out)}"]  # issue #5708
-    return lines
+    return repair_corners.adapt_lines(stage, lines)

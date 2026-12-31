@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from itertools import permutations
 
+from .place_and_route_via_index import (
+    FixedContacts,
+    TipMetal,
+    merged_grid,
+    via_cell_indices,
+)
 from .place_and_route_via_tip import (
     _SHORT_MAX_NM,
     _TIP_RULES,
     _edge_classes,
     _nm_to_dbu_ceil,
     _placed_pads,
+)
+from .place_and_route_via_tip_edges import (
+    _cut_edge_strips,
+    _facing_span,
+    _on_pad_side,
+    _wire_end,
 )
 
 #: Granularity of the search for the smallest retraction of a facing wire tip.
@@ -21,12 +34,12 @@ _RETRACT_REACH_NM = 36.0
 _M1_MIN_AREA_NM2 = 504.0
 
 
-def _landing_edges(kdb, top, metal, cut):
+def _landing_edges(kdb, top, metal, cut, via_indices):
     """Index complete sides of rectangular VIA_* pads enclosing a V1 cut."""
     edges = {}
     for inst in top.each_inst():
         via = inst.cell
-        if not via.name.startswith("VIA_") or via.shapes(cut).is_empty():
+        if inst.cell_index not in via_indices or via.shapes(cut).is_empty():
             continue
         cuts = kdb.Region(via.shapes(cut))
         for pad in kdb.Region(via.shapes(metal)).merged().each():
@@ -45,10 +58,11 @@ def _landing_edges(kdb, top, metal, cut):
     return edges
 
 
-def _extend(kdb, box, vertical, target, bias):
+def _extend(kdb, box, vertical, target, bias, lef_step=1):
     length = box.height() if vertical else box.width()
     extra = target - length
-    low = (extra // 2, 0, extra)[bias]
+    # A centred extension moves the low end by whole tech LEF dbu (#12174).
+    low = (extra // (2 * lef_step) * lef_step, 0, extra)[bias]
     high = extra - low
     if vertical:
         return kdb.Box(box.left, box.bottom - low, box.right, box.top + high)
@@ -101,26 +115,6 @@ def _m1_spacing_created(kdb, before, after, dbu, around):
     return created
 
 
-def _wire_end(edge, depth):
-    """The minimum-width strip inside a Manhattan polygon's facing edge.
-
-    KLayout orients polygon boundaries with metal to their right.
-    """
-    dx, dy = edge.p2.x - edge.p1.x, edge.p2.y - edge.p1.y
-    across_x = depth if dy > 0 else -depth if dy < 0 else 0
-    across_y = -depth if dx > 0 else depth if dx < 0 else 0
-    face = edge.bbox()
-    return face + face.moved(across_x, across_y)
-
-
-def _facing_span(kdb, edge, pad):
-    """Clip a Manhattan wire edge to the part opposite the pad."""
-    x, y = edge.p1.x, edge.p1.y
-    if x == edge.p2.x:
-        return edge.clipped(kdb.Box(x, pad.bottom, x, pad.top))
-    return edge.clipped(kdb.Box(pad.left, y, pad.right, y))
-
-
 def _partial_landing_sides(kdb, landings):
     """Index the recessed sides of single-cut landings with a cut-flush side."""
     cut_flush_pads = {pad for pad, flush in landings.values() if flush}
@@ -137,7 +131,7 @@ def _notch_wire(kdb, pair, partial_sides, pad_sides, nearby, dbu):
     projection = _facing_span(kdb, wire, narrow.bbox())
     if projection is None or projection.length() != narrow.length():
         return None
-    if not (kdb.Edges(wire) & pad_sides).is_empty():
+    if _on_pad_side(kdb, wire, pad_sides):
         return None
     strip = _wire_end(wire, _nm_to_dbu_ceil(18, dbu))
     conductor = nearby.interacting(kdb.Region(strip))
@@ -170,7 +164,7 @@ def _trial_sources(kdb, pair, landings, pad_sides, nearby, dbu, mode):
     # S.2 grows only the landing. Another pad further along the long wire
     # cannot affect this edit. When the wire can grow, check its whole face.
     face = _facing_span(kdb, wire_edge, landing[0]) if mode == "s2" else wire_edge
-    if face is None or not (kdb.Edges(face) & pad_sides).is_empty():
+    if face is None or _on_pad_side(kdb, face, pad_sides):
         return
     yield (landing[0],), True
     if mode == "s2":
@@ -183,14 +177,14 @@ def _trial_sources(kdb, pair, landings, pad_sides, nearby, dbu, mode):
 
 
 def _try_extensions(
-    kdb, source, mixed, vertical, target, nearby, protected, dbu, window
+    kdb, source, mixed, vertical, target, nearby, protected, dbu, window, lef_step=1
 ):
     biases = [(bias,) * len(source) for bias in range(3)]
     if mixed and len(source) == 2:
         biases.extend(permutations(range(3), 2))
     for directions in biases:
         boxes = [
-            _extend(kdb, box, vertical, target, direction)
+            _extend(kdb, box, vertical, target, direction, lef_step)
             for box, direction in zip(source, directions, strict=True)
         ]
         if any(nearby.interacting(kdb.Region(box)).count() != 1 for box in boxes):
@@ -207,23 +201,28 @@ def _try_extensions(
 
 
 def _repair_pair(
-    kdb, pair, landings, partial_sides, pad_sides, metal, protected, dbu, mode
+    kdb, pair, landings, partial_sides, pad_sides, metal, protected, dbu, mode, lef_step
 ):
     full_side = pair.first.bbox() in landings or pair.second.bbox() in landings
-    if not full_side and mode != "s5":
+    # S.3 is the other way round: neither edge is a pad side, one is what a pad
+    # left of a longer edge.
+    if mode != "s5" and full_side == (mode == "s3"):
         return None
     if not pair.first.is_parallel(pair.second):
         return None
-    target = _nm_to_dbu_ceil(_SHORT_MAX_NM, dbu)
+    # Drawn lengths are whole tech LEF dbu, whatever the layout is held at.
+    target = _nm_to_dbu_ceil(_SHORT_MAX_NM, dbu * lef_step) * lef_step
     window = kdb.Region(pair.bbox().enlarged(2 * target))
     search = window.bbox().enlarged(target)
-    candidates = kdb.Region([shape.polygon for shape in metal.each_touching(search)])
+    candidates = kdb.Region(metal.items(search))
     nearby = candidates.interacting(kdb.Region(search))
     boundary = set(nearby.edges().each())
     if pair.first not in boundary or pair.second not in boundary:
         return None
     vertical = pair.first.p1.x == pair.first.p2.x
-    if full_side:
+    if mode == "s3":
+        trials = _cut_edge_strips(kdb, pair, pad_sides, boundary, dbu)
+    elif full_side:
         trials = _trial_sources(kdb, pair, landings, pad_sides, nearby, dbu, mode)
     else:
         wire = _notch_wire(kdb, pair, partial_sides, pad_sides, nearby, dbu)
@@ -232,7 +231,16 @@ def _repair_pair(
         trials = [((wire,), True)]
     for source, mixed in trials:
         added = _try_extensions(
-            kdb, source, mixed, vertical, target, nearby, protected, dbu, window
+            kdb,
+            source,
+            mixed,
+            vertical,
+            target,
+            nearby,
+            protected,
+            dbu,
+            window,
+            lef_step,
         )
         if added is not None:
             return added, mixed
@@ -241,29 +249,22 @@ def _repair_pair(
 
 def _merge_repair(kdb, metal, extra):
     # A conductor outside the edit's bounds cannot join the added metal.
-    affected = list(metal.each_touching(extra.bbox()))
-    updated = kdb.Region([shape.polygon for shape in affected]) + extra
-    for shape in affected:
-        metal.erase(shape)
-    metal.insert(updated.merged())
+    affected = metal.touching(extra.bbox())
+    updated = kdb.Region([polygon for _, polygon in affected]) + extra
+    for key, _ in affected:
+        metal.remove(key)
+    for polygon in updated.merged().each():
+        metal.insert(polygon.bbox(), polygon)
 
 
 def _protected_contacts(kdb, layout, top, cut_index):
     """Reject added metal meeting a cut, passive marker or M1 pin label."""
-    masks = kdb.Region(top.begin_shapes_rec(cut_index))
-    for layer in (18, 112, 113):
-        index = layout.find_layer(layer, 0)
-        if index is not None:
-            masks += kdb.Region(top.begin_shapes_rec(index))
-    label_index = layout.find_layer(19, 251)
+    contacts = FixedContacts(kdb, layout, top, cut_index)
 
     def protected(added):
-        if not added.interacting(masks).is_empty():
-            return True
-        if label_index is None:
-            return False
-        labels = kdb.Texts(top.begin_shapes_rec_touching(label_index, added.bbox()))
-        return not labels.interacting(added).is_empty()
+        box = added.bbox()
+        masks = contacts.cuts(box) + contacts.markers(box)
+        return not added.interacting(masks).is_empty() or contacts.labelled(added)
 
     return protected
 
@@ -275,43 +276,54 @@ def _wire_pair(kdb, pair, landings, pad_sides):
     if on_landing[0] == on_landing[1]:
         return False
     wire = pair.second if on_landing[0] else pair.first
-    return (kdb.Edges(wire) & pad_sides).is_empty()
+    return not _on_pad_side(kdb, wire, pad_sides)
 
 
-def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None):
+def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused, lef_step, via_indices):
+    """``(pad pairs, pad-wire pairs, cut edges)`` repaired."""
     # The merge supplies routing layers only. Require a physical ASAP7 V1
     # layer and respect an explicit cut mapping when the caller supplies one.
     if lef_to_gds.get("M1") != (19, 0) or lef_to_gds.get("V1", (21, 0)) != (21, 0):
-        return 0, 0
+        return 0, 0, 0
     metal_index, cut_index = layout.find_layer(19, 0), layout.find_layer(21, 0)
     if metal_index is None or cut_index is None:
-        return 0, 0
+        return 0, 0, 0
     metal = kdb.Region(top.begin_shapes_rec(metal_index)).merged()
     classes = _edge_classes(metal.edges(), layout.dbu)
     narrow, tip = classes["narrow"], classes["tip"]
+    cut_pairs = tip.space_check(
+        _nm_to_dbu_ceil(27, layout.dbu), True, kdb.Edges.Projection
+    )
     spacing = _nm_to_dbu_ceil(31, layout.dbu)
     narrow_pairs = narrow.space_check(spacing, True, kdb.Edges.Projection)
     tip_pairs = tip.separation_check(narrow, spacing, True, kdb.Edges.Projection)
     side_pairs = classes["short"].separation_check(
         classes["long"], _nm_to_dbu_ceil(25, layout.dbu), True, kdb.Edges.Projection
     )
-    if narrow_pairs.is_empty() and tip_pairs.is_empty() and side_pairs.is_empty():
-        return 0, 0
-    landings = _landing_edges(kdb, top, metal_index, cut_index)
+    # S.4/S.5 first: a pad edge shared by an S.4/S.5 pair and an S.2 pair is
+    # repaired once, and the S.2 pair is then already resolved.
+    queue = (
+        (narrow_pairs, "s4"),
+        (tip_pairs, "s5"),
+        (side_pairs, "s2"),
+        (cut_pairs, "s3"),
+    )
+    if all(pairs.is_empty() for pairs, _ in queue):
+        return 0, 0, 0
+    indices = via_cell_indices(layout, top, via_indices)
+    landings = _landing_edges(kdb, top, metal_index, cut_index, indices)
     if not landings:
-        return 0, 0
+        return 0, 0, 0
     # Even an ineligible landing (e.g. nested, V0-only or multi-cut) is via
     # metal and cannot supply the routed-wire face of a mixed repair.
-    pad_sides = _placed_pads(kdb, layout, top, metal_index).edges()
+    pad_sides = kdb.Shapes()
+    pad_sides.insert(_placed_pads(kdb, top, metal_index, indices).edges())
     protected = _protected_contacts(kdb, layout, top, cut_index)
     partial_sides = _partial_landing_sides(kdb, landings)
     # Keep the full merged conductor polygons available for later boundary checks.
-    indexed_metal = kdb.Shapes()
-    indexed_metal.insert(metal)
-    pad_count = wire_count = 0
-    # S.4/S.5 first: a pad edge shared by an S.4/S.5 pair and an S.2 pair is
-    # repaired once, and the S.2 pair is then already resolved.
-    for pairs, mode in ((narrow_pairs, "s4"), (tip_pairs, "s5"), (side_pairs, "s2")):
+    indexed_metal = merged_grid(metal, layout.dbu)
+    repaired = Counter()
+    for pairs, mode in queue:
         for pair in sorted(pairs.each(), key=lambda item: item.bbox()):
             result = _repair_pair(
                 kdb,
@@ -323,31 +335,41 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None):
                 protected,
                 layout.dbu,
                 mode,
+                lef_step,
             )
             if result is not None:
                 extra, mixed = result
                 top.shapes(metal_index).insert(extra)
                 _merge_repair(kdb, indexed_metal, extra)
-                if mixed:
-                    wire_count += 1
-                else:
-                    pad_count += 1
+                repaired["edge" if mode == "s3" else "wire" if mixed else "pad"] += 1
             elif refused is not None and _wire_pair(kdb, pair, landings, pad_sides):
                 refused.append(pair)
-    return pad_count, wire_count
+    return repaired["pad"], repaired["wire"], repaired["edge"]
 
 
 def repair_m1_landing_pairs(
-    kdb, layout, top, lef_to_gds, *, report=None, refused=None
+    kdb,
+    layout,
+    top,
+    lef_to_gds,
+    *,
+    report=None,
+    refused=None,
+    lef_step=1,
+    via_indices=None,
 ) -> int:
-    """Return the pad–pad count and expose the separate pad–wire count in the report.
+    """Return the pad–pad count; ``report`` takes the separate pad–wire and
+    pad-cut edge counts.
 
     ``refused`` collects the landing–wire tip pairs left unresolved, for
     :func:`repair_m1_landing_wire_tips`.
     """
-    pads, wires = _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused)
+    pads, wires, cut_edges = _repair_m1_pairs(
+        kdb, layout, top, lef_to_gds, refused, lef_step, via_indices
+    )
     if report is not None:
         report["m1_landing_pad_wire_pairs_extended"] = wires
+        report["m1_landing_cut_edges_extended"] = cut_edges
     return pads
 
 
@@ -370,7 +392,7 @@ def _tip_threshold(kdb, landing, wire, dbu):
     return None
 
 
-def _dangling(kdb, top, metal_index, conductor, strip, nearby, protected):
+def _dangling(kdb, metal, conductor, strip, nearby, protected):
     """Whether ``strip`` lies entirely in the one conductor ``conductor`` and
     meets no cut, passive marker, M1 pin label, library-cell M1 or other
     conductor. A larger strip at the same end fails each of these too."""
@@ -379,8 +401,7 @@ def _dangling(kdb, top, metal_index, conductor, strip, nearby, protected):
         return False
     if nearby.interacting(region).count() != 1:
         return False
-    touching = top.begin_shapes_rec_touching(metal_index, strip)
-    return not any(item.cell_index() != top.cell_index() for item in touching.each())
+    return not metal.placed_touching(strip)
 
 
 def _whole_tip(kdb, conductor, strip, dbu):
@@ -391,22 +412,7 @@ def _whole_tip(kdb, conductor, strip, dbu):
     return rest.count() == 1 and rest.area() >= _M1_MIN_AREA_NM2 * 1e-6 / dbu**2
 
 
-def _retract(kdb, top, metal_index, strip):
-    """Cut ``strip`` out of the top cell's own M1 shapes, keeping each one's
-    properties (the reader stamps net names there)."""
-    shapes = top.shapes(metal_index)
-    for shape in list(shapes.each_overlapping(strip)):
-        rest = kdb.Region(shape.polygon) - kdb.Region(strip)
-        prop_id = shape.prop_id
-        shape.delete()
-        for polygon in rest.each():
-            piece = shapes.insert(polygon.bbox() if polygon.is_box() else polygon)
-            piece.prop_id = prop_id
-
-
-def _retract_wire_tip(
-    kdb, top, metal_index, landing, wire, gap, nearby, window, protected, dbu
-):
+def _retract_wire_tip(kdb, metal, landing, wire, gap, nearby, window, protected, dbu):
     """Cut the smallest free tip off the wire ending at ``wire`` that leaves
     the local M1 spacing clear, starting at the deck's own threshold for the
     pair and stepping by ``_RETRACT_STEP_NM`` up to ``_RETRACT_REACH_NM``
@@ -427,12 +433,12 @@ def _retract_wire_tip(
     )
     for depth in range(max(step, need - gap), need - gap + reach + 1, step):
         strip = _wire_end(wire, depth)
-        if not _dangling(kdb, top, metal_index, facing, strip, nearby, protected):
+        if not _dangling(kdb, metal, facing, strip, nearby, protected):
             return False
         if not _whole_tip(kdb, facing, strip, dbu):
             continue
         if _m1_spacing_clear(kdb, (nearby - kdb.Region(strip)).merged(), dbu, window):
-            _retract(kdb, top, metal_index, strip)
+            metal.retract(strip)
             return True
     return False
 
@@ -463,6 +469,7 @@ def repair_m1_landing_wire_tips(kdb, layout, top, pairs, landings) -> int:
         edge.bbox() for _, pad in landings for edge in kdb.Region(pad).edges().each()
     }
     protected = _protected_contacts(kdb, layout, top, cut_index)
+    metal = TipMetal(kdb, layout, top, metal_index)
     target = _nm_to_dbu_ceil(_SHORT_MAX_NM, dbu)
     reach = _nm_to_dbu_ceil(_RETRACT_REACH_NM, dbu)
     retracted = 0
@@ -475,9 +482,9 @@ def repair_m1_landing_wire_tips(kdb, layout, top, pairs, landings) -> int:
         )
         window = kdb.Region(pair.bbox().enlarged(2 * target + reach))
         search = window.bbox().enlarged(target)
-        nearby = kdb.Region(top.begin_shapes_rec_touching(metal_index, search)).merged()
+        nearby = metal.nearby(search)
         gap = pair.bbox().width() if wire.p1.x == wire.p2.x else pair.bbox().height()
         retracted += _retract_wire_tip(
-            kdb, top, metal_index, landing, wire, gap, nearby, window, protected, dbu
+            kdb, metal, landing, wire, gap, nearby, window, protected, dbu
         )
     return retracted

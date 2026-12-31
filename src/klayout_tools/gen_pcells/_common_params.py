@@ -34,6 +34,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from ..gen_npc import declare_npc_params
+
 
 class DynamicPCellAttrs:
     """Static-typing mixin for the factories' ``kdb.PCellDeclarationHelper``
@@ -115,7 +117,7 @@ def declare_cut_and_metal_params(pcell: Any, kdb: Any) -> None:
 
 
 def declare_ring_gap_contact_enclosure(pcell: Any) -> None:
-    """Declare the standalone ring's required Comp enclosure at a cut face."""
+    """Declare the ring's required Comp enclosure at a cut face."""
     pcell.param(
         "gap_contact_enclosure_um",
         pcell.TypeDouble,
@@ -270,13 +272,30 @@ def declare_mos_stack_params(pcell: Any, kdb: Any) -> None:
     )
 
 
+def declare_tap_clearance_param(pcell: Any) -> None:
+    """Declare ``tap_poly_space_um`` (issue #12046).
+
+    Append newer params after it because KLayout replays values by position.
+    """
+    pcell.param(
+        "tap_poly_space_um",
+        pcell.TypeDouble,
+        "Harness-resolved least Poly2 to ring/tap-pad space "
+        "(see _PDK_TAP_POLY_SPACE_UM)",
+        default=0.0,
+        hidden=True,
+    )
+
+
 def declare_mos_array_extra_params(pcell: Any, kdb: Any) -> None:
     """Declare the harness-resolved extras the two MOS array generators
     (``mos_array``, ``diff_pair``) add beyond :func:`declare_mos_stack_params`:
     the source/drain implant box knobs (issue #1577), the gate-pad
-    clearance floor, and the npc plumbing. ``esd_device`` declares its own
-    singular-wording ``sd_implant_present``/``sd_implant_margin_um`` and
-    has no ``sd_implant_min_space_um``/``gate_pad_clearance_um``/npc params."""
+    clearance floor, and the npc plumbing (:func:`.gen_npc.declare_npc_params`,
+    shared with ``res_array`` and ``esd_device`` since #11397). ``esd_device``
+    declares its own singular-wording ``sd_implant_present``/
+    ``sd_implant_margin_um`` and has no
+    ``sd_implant_min_space_um``/``gate_pad_clearance_um`` params."""
     pcell.param(
         "sd_implant_present",
         pcell.TypeBoolean,
@@ -311,37 +330,7 @@ def declare_mos_array_extra_params(pcell: Any, kdb: Any) -> None:
         default=0.0,
         hidden=True,
     )
-    pcell.param(
-        "npc_layer",
-        pcell.TypeLayer,
-        "npc drawing layer (only used when npc_present)",
-        default=kdb.LayerInfo(0, 0),
-        hidden=True,
-    )
-    pcell.param(
-        "npc_present",
-        pcell.TypeBoolean,
-        "Whether npc_layer is a real layer this PDK family needs "
-        "over each poly-contact licon",
-        default=False,
-        hidden=True,
-    )
-    pcell.param(
-        "npc_margin_um",
-        pcell.TypeDouble,
-        "Harness-resolved margin npc grows beyond each poly-contact "
-        "licon (only used when npc_present)",
-        default=0.0,
-        hidden=True,
-    )
-    pcell.param(
-        "npc_min_space_um",
-        pcell.TypeDouble,
-        "Harness-resolved minimum npc spacing; closer shapes merge "
-        "(only used when npc_present)",
-        default=0.0,
-        hidden=True,
-    )
+    declare_npc_params(pcell, kdb)
 
 
 def declare_voltage_flavor_mark_params(pcell: Any, kdb: Any) -> None:

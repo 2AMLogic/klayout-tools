@@ -45,8 +45,8 @@ other way would be a cycle.
 ``lvs``/``equiv`` caveat: ``klt lvs --check … --rerun`` additionally
 tolerates fields the *committed* report never carried (``lvs.py``'s
 pair-dependent exclusions, issues #1952/#2692), and so does ``klt equiv``
-for the ``coverage`` block and ``provenance.input.source_hashes`` a report
-committed before #11252 lacks (``equiv_rerun.RERUN_TOLERATED_ABSENT_PATHS``).
+for the additive evidence fields an older report lacks
+(``equiv_rerun.RERUN_TOLERATED_ABSENT_PATHS``).
 That tolerance is a property of a *pair* of reports and cannot be expressed
 on one, so the canonical ``lvs`` and ``equiv`` views apply only the static
 set -- see ``docs/cli/evidence.md``.
@@ -202,8 +202,8 @@ def rerun_result_for(
     and :func:`canonicalize` provably see the same view. ``extra_exclude``
     carries the *pair-dependent* additions verbs make (``klt lvs`` excludes
     fields the committed report never carried, issues #1952/#2692; ``klt
-    equiv`` the ``coverage`` block and ``source_hashes`` a report committed
-    before #11252 lacks, via ``equiv_rerun.tolerated_absent_paths``)
+    equiv`` the additive evidence fields an older report lacks, via
+    ``equiv_rerun.tolerated_absent_paths``)
     -- deliberately a caller-supplied argument rather than a registry
     entry, because it is a function of the pair being diffed and so has no
     single-report counterpart. ``fresh_view_exclude`` is the other such

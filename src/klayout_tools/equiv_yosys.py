@@ -9,7 +9,8 @@ directly instead of back through the ``equiv`` facade, which is what broke the
 ``equiv`` <-> ``equiv_sequential`` import cycle. Behaviour and JSON output are
 unchanged; ``equiv.py`` re-exports every name moved here.
 
-Within the ``equiv`` group it imports the error, flatten and path helpers.
+Within the ``equiv`` group it imports the error, flatten, gold-``x`` policy
+and path helpers.
 """
 
 from __future__ import annotations
@@ -33,20 +34,21 @@ from ._verilog_params import (
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
+from .equiv_gold_x import bits_differ, miter_proof_lines
+from .equiv_liberty_ff import liberty_logic_reads
 
-#: Environment-variable overrides for this module's three wrapped engine
-#: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
-#: ``lvs_netgen.py``'s ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
-#: the matching ``request.<name>_binary`` field and before the bare name on
-#: ``PATH``. ``request.<name>_binary`` rather than an ``options.<name>_binary``
-#: sub-object: unlike ``klt lvs``'s ``options`` block, every other
-#: ``klt equiv`` request field (``engine``, ``timeout_s``, ``sim_backend``,
-#: ``induction_depth``) already sits directly on the request document, so
-#: these three match that existing convention instead of introducing a new
-#: nesting shape this module has never had.
+#: Environment-variable override for the wrapped Yosys binary (issue #2423, the
+#: port of ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
+#: ``request.yosys_binary`` and before the bare name on ``PATH``. The request
+#: field sits directly on the document, like every other ``klt equiv`` field,
+#: not in an ``options`` sub-object as ``klt lvs`` has it.
 _YOSYS_BINARY_ENV_VAR = "KLT_YOSYS_BINARY"
 
 OPAQUE_CUT_READY = "equiv_opaque_cut_ready"
+
+#: Aborts a proof at an instance of any module Yosys treats as a black box,
+#: however declared (#10911): ``=*`` includes boxed modules, ``*`` does not.
+INSTANCE_GUARD = "select -assert-none =* * %d %C * %i"
 
 #: Unlike ``netgen``/``netgen-lvs`` (issue #2373), there is no known
 #: distro-name collision for any of these three -- a single bare name each.
@@ -157,12 +159,12 @@ def _run_yosys_subprocess(
         stdout = completed.stdout or ""
         stderr = completed.stderr or ""
         returncode = completed.returncode
-    except subprocess.TimeoutExpired:
-        # Mirrors `sim.py`'s `_run_corner`: a killed process's partial
-        # output is not trusted -- the run is classified purely on
-        # `timed_out`, never on whatever text happened to be captured
-        # before the kill.
+    except subprocess.TimeoutExpired as exc:
+        # TimeoutExpired carries bytes even in text mode, possibly ending
+        # mid-character. Keep the output for the log; only timed_out decides.
         timed_out = True
+        stdout = (exc.stdout or b"").decode("utf-8", errors="replace")
+        stderr = (exc.stderr or b"").decode("utf-8", errors="replace")
     except OSError as exc:
         raise EquivError(f"could not launch yosys: {exc}") from exc
     return _YosysRunResult(
@@ -201,19 +203,18 @@ def _engine_liberty_path(path: str) -> str:
     return yosys_filename(engine_liberty_target(path))
 
 
-def _side_read_lines(side: dict[str, Any]) -> list[str]:
-    """Read this side's sources, declarations and parameters in proof order."""
+def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
+    """Read this side's sources, declarations and parameters in proof order.
+
+    ``marker`` tags declared modules for the opaque-instance check.
+    """
+    mark = f" -setattr {marker}" if marker else ""
     lines: list[str] = []
-    if side.get("liberty"):
-        # No `-lib`: turns each cell's liberty `function` string into
-        # real logic (a plain module `flatten` can inline), not an
-        # opaque blackbox -- see `_resolve_side`'s `liberty` docs.
-        # `-ignore_miss_func` skips any cell lacking a `function` spec
-        # (e.g. a pure sequential cell) rather than erroring the whole
-        # liberty read; such a cell surfaces instead as a missing-submodule
-        # `hierarchy` error if the netlist actually instantiates it.
-        liberty = _engine_liberty_path(side["liberty"])
-        lines.append(f"read_liberty -ignore_miss_func {liberty}")
+    if path := side.get("liberty"):
+        # Import functional cell logic that `flatten` can inline. Cells with
+        # missing functions are skipped and `hierarchy` only reports them
+        # when the netlist instantiates them.
+        lines += liberty_logic_reads(path, _engine_liberty_path(path))
     lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
@@ -222,12 +223,15 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
     # (`liberty`'s own reading, so both sides expand it identically);
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
     # would reject as a re-definition. A macro stays an opaque `-lib` module.
-    if side.get("liberty_fallback"):
-        fallback = _engine_liberty_path(side["liberty_fallback"])
-        lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += equiv_stub_lines(side)
+    if path := side.get("liberty_fallback"):
+        lines += liberty_logic_reads(
+            path, _engine_liberty_path(path), ignore_redef=True
+        )
     lines += [
-        f"read_liberty -lib {_engine_liberty_path(path)}"
+        line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
+    ]
+    lines += [
+        f"read_liberty -lib{mark} {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())
     ]
     # Issue #3466: optional top-level parameter overrides.
@@ -253,7 +257,8 @@ def _side_prep_lines(
     extra_opt: bool = False,
     coalesce: bool = True,
 ) -> list[str]:
-    """Elaborate one side, or load the already validated opaque-cut design.
+    """Elaborate one side, or load the design already validated for the
+    opaque cut or inspected by the opaque-instance check.
 
     The sequential stages map memories and normalize combinational logic with
     `opt -noff`; the combinational engine keeps its narrower dead-code-only
@@ -271,9 +276,12 @@ def _side_prep_lines(
             f"read_rtlil {yosys_path_token(cut.design if coalesce else cut.stored)}"
         ]
     else:
-        lines = _side_read_lines(side)
-        # Module-qualified overrides defer elaboration until hierarchy (#9770).
-        lines += [f"hierarchy -check -top {side['top']}", "proc"]
+        if design := side.get("checked_design"):
+            lines = [f"read_rtlil {yosys_filename(design)}"]
+        else:
+            lines = _side_read_lines(side)
+            # Module-qualified overrides defer elaboration until hierarchy (#9770).
+            lines += [f"hierarchy -check -top {side['top']}", "proc", INSTANCE_GUARD]
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs
@@ -302,6 +310,7 @@ def _write_script(
     port_map: dict[str, str],
     netlist_path: str,
     sat_timeout_s: int,
+    gold_x_miter_path: str | None = None,
 ) -> None:
     """Generate the ``.ys`` equivalence-check script.
 
@@ -316,6 +325,9 @@ def _write_script(
     counterexample-confirmation testbench, see :func:`confirm_counterexample`);
     build a ``miter -equiv`` circuit with an assertion that the two never
     diverge; and ask ``sat -prove-asserts`` to prove or refute it.
+
+    ``gold_x_miter_path`` selects ``request.ignore_gold_x`` (#11742): see
+    :func:`~klayout_tools.equiv_gold_x.miter_proof_lines`.
 
     Every path embedded in the script is absolute, so the script runs
     correctly regardless of the invoking process's own working directory.
@@ -332,10 +344,7 @@ def _write_script(
         + " ".join(f"gold/t:{glob} gate/t:{glob}" for glob in _SEQUENTIAL_CELL_GLOBS)
     )
     lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
-    lines.append("miter -equiv -make_assert -make_outputs -flatten gold gate miter")
-    lines.append("flatten miter")
-    lines.append("hierarchy -top miter")
-    lines.append(f"sat -prove-asserts -show-ports -timeout {sat_timeout_s} miter")
+    lines += miter_proof_lines(sat_timeout_s, gold_x_miter_path)
 
     try:
         with open(script_path, "w", encoding="utf-8") as handle:
@@ -444,10 +453,14 @@ def _decode_bin(bin_str: str) -> int | None:
     return None
 
 
-def _build_counterexample(signals: dict[str, str]) -> dict[str, Any]:
+def _build_counterexample(
+    signals: dict[str, str], ignore_gold_x: bool = False
+) -> dict[str, Any]:
     """Turn the parsed miter signal table into the documented
     ``counterexample`` shape: ``inputs``/``gold_outputs``/``gate_outputs``
-    (each ``{name: {bin, width, value}}``) plus ``diverging_outputs``.
+    (each ``{name: {bin, width, value}}``) plus ``diverging_outputs``, which
+    under ``ignore_gold_x`` counts only bits the model holds defined on the
+    gold side.
     """
     inputs: dict[str, Any] = {}
     gold_outputs: dict[str, Any] = {}
@@ -464,11 +477,12 @@ def _build_counterexample(signals: dict[str, str]) -> dict[str, Any]:
         # "trigger" (and any other miter-internal signal) is intentionally
         # ignored -- it is not part of either module's own interface.
 
+    differs = bits_differ if ignore_gold_x else str.__ne__
     diverging = sorted(
         name
         for name in gold_outputs
         if name in gate_outputs
-        and gold_outputs[name]["bin"] != gate_outputs[name]["bin"]
+        and differs(gold_outputs[name]["bin"], gate_outputs[name]["bin"])
     )
 
     return {

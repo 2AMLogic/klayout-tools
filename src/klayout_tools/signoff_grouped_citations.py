@@ -292,6 +292,9 @@ def print_power_delivery(citation: dict) -> None:
     one -- "which drawn geometry is the tap, or which conductor is the net"
     and "where the substrate is" are different claims, and the second is
     the weaker of the two.
+
+    The last line (issue #11758) says the route was ``ok_partial`` and names
+    each skipped LEF rule with the foundry rules that resolved it.
     """
     power_delivery = citation.get("power_delivery")
     if not power_delivery:
@@ -302,6 +305,17 @@ def print_power_delivery(citation: dict) -> None:
         f"pdn={'yes' if power_delivery['pdn'] else 'no (no P&R cited)'}, "
         f"power_connectivity={power_delivery['power_connectivity_status']}"
     )
+    routed_def = power_delivery.get("routed_def")
+    if routed_def:
+        # Issue #11569: the PDN facts were measured from a committed routed
+        # DEF, not echoed from a `klt`-driven run -- the line names the two
+        # artifacts they were tied to, so the weaker provenance is readable
+        # beside the verdict it carries rather than only in the JSON.
+        print_report_line(
+            f"        pdn measured from routed DEF {routed_def['def_path']}, "
+            f"describing GDS {routed_def['gds_path']} "
+            f"({routed_def['gds_content_hash']})"
+        )
     asserted = power_delivery.get("ties_checked_by_assertion") or []
     if asserted:
         print_report_line(
@@ -321,6 +335,14 @@ def print_power_delivery(citation: dict) -> None:
             f"or a box-selected class): {len(well_asserted)} "
             f"({', '.join(well_asserted)})"
         )
+    skips = power_delivery.get("lef_rule_skips")
+    if skips:
+        rules = "; ".join(
+            f"{rule['layer']} {rule['property']} "
+            f"(checked by {', '.join(rule['foundry_rules'])})"
+            for rule in skips["skipped_rules"]
+        )
+        print_report_line(f"        route ok_partial, skipped LEF rules: {rules}")
 
 
 def print_group_coverage(item: dict) -> None:

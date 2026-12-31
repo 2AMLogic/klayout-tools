@@ -14,6 +14,7 @@ from klayout_tools import (
     post_route_sta_electrical,
     post_route_sta_instance_paths,
     post_route_sta_path_groups,
+    post_route_sta_port_paths,
     post_route_sta_stages,
 )
 from klayout_tools._sta_request_diag import (
@@ -63,6 +64,14 @@ def test_extract_block_repeated_markers_take_first_begin_and_first_end_after_it(
     assert extract_block(f"{BEGIN}a{BEGIN}b{END}", BEGIN, END) == f"a{BEGIN}b"
 
 
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_extract_block_whole_lines_preserves_records_containing_markers(newline):
+    row = f"pin{END}/CLK"
+    text = newline.join([f"pin{BEGIN}/CLK", BEGIN, row, END])
+    assert extract_block(text, BEGIN, END, whole_lines=True) == newline + row + newline
+    assert extract_block(text.removesuffix(END), BEGIN, END, whole_lines=True) is None
+
+
 def _spef_block(body: str) -> str:
     return f"noise\n{SPEF_MISSING_NETS_BEGIN}\n{body}{SPEF_MISSING_NETS_END}\nmore"
 
@@ -92,6 +101,7 @@ def test_parse_spef_missing_nets_no_markers_is_empty_list():
         post_route_sta_electrical,
         post_route_sta_instance_paths,
         post_route_sta_path_groups,
+        post_route_sta_port_paths,
         post_route_sta_stages,
     ],
     ids=lambda m: m.__name__.rsplit(".", 1)[-1],

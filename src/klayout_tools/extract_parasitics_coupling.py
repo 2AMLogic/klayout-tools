@@ -10,11 +10,14 @@ from the ground pass but each net's raw per-level ``Region`` and identity
 check). :func:`compute_coupling` is the entry point; each pass's docstring
 carries its model.
 
-A leaf by design -- it imports only ``klayout.db``, the deck types and
-``spice_safe_net_name``, never ``extract_parasitics`` or ``extract``, so it
-adds no internal import edge (pinned by ``tests/test_extract_base_imports.py``)
--- and, like the rest of the parasitics subsystem, a **private implementation
-module, not part of the public API**.
+It imports only ``klayout.db``, the deck types, ``spice_safe_net_name``, the
+candidate search of :mod:`klayout_tools.extract_parasitics_neighbours`, the
+progress phases of :mod:`klayout_tools.extract_progress_phases` and the
+capacitor plate rules of :mod:`klayout_tools.extract_cap_top_plate`, never
+``extract_parasitics`` or ``extract`` (pinned by
+``tests/test_extract_base_imports.py``) -- and, like the rest of the
+parasitics subsystem, is a **private implementation module, not part of the
+public API**.
 """
 
 from __future__ import annotations
@@ -23,26 +26,26 @@ from operator import itemgetter
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import spice_safe_net_name
+from .extract_cap_top_plate import (
+    add_shielded_landing_deductions,
+    capacitor_plate_masks,
+)
+from .extract_parasitics_neighbours import neighbour_index
+from .extract_progress_phases import phase, phase_counter
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     import klayout.db as kdb
 
-    from .decks import ParasiticsDeck
+    from .decks import ExtractionDeck, ParasiticsDeck
 
 
 def _bbox_overlap(a: kdb.Box, b: kdb.Box) -> bool:
-    """Cheap bounding-box prefilter for the vertical-overlap coupling pass
-    (issue #760): wraps ``kdb.Box.overlaps`` so the (expensive, C++-side)
-    actual ``Region & Region`` boolean below only runs for net-pairs whose
-    per-level bounding boxes genuinely intersect. On a routed block the vast
-    majority of net-pairs on two adjacent levels do not share any XY
-    footprint at all, so this alone turns an ``O(n*m)`` candidate space into
-    a small fraction actually reaching the boolean AND -- no halo/neighbour
-    search structure needed, matching the roadmap's own cost estimate
-    (`docs/design/extract-fidelity-roadmap.md` Stage 2a: "no halo search, no
-    neighbour-search structure")."""
+    """Whether a candidate pair's per-level net bounding boxes intersect, the
+    last cheap test before the (expensive, C++-side) ``Region & Region``
+    boolean. It runs once per candidate the box-tree query returns, not once
+    per net pair (issue #12187)."""
     return a.overlaps(b)
 
 
@@ -52,37 +55,6 @@ def _net_pair_key(id_a: int, id_b: int) -> tuple[int, int]:
     the same accumulator entry. Keyed by net id, never by name: two
     distinct nets can share one layout label (issue #9516)."""
     return (id_a, id_b) if id_a <= id_b else (id_b, id_a)
-
-
-def _capacitor_plate_masks(
-    circuit: kdb.Circuit,
-    capacitor_top_regions: dict[str, kdb.Region] | None,
-) -> dict[frozenset[int], kdb.Region]:
-    """``masks[frozenset({id_a, id_b})]`` (net cluster ids) is the union of the
-    top-plate marker regions of every recognised capacitor device in
-    ``circuit`` whose two plate terminals are exactly those two nets (issue
-    #3021). ``None``/empty ``capacitor_top_regions`` yields ``{}``.
-    """
-    import klayout.db as kdb
-
-    masks: dict[frozenset[int], kdb.Region] = {}
-    if not capacitor_top_regions:
-        return masks
-    for cap_device in circuit.each_device():
-        marker = capacitor_top_regions.get(cap_device.device_class().name)
-        if marker is None or marker.is_empty():
-            continue
-        # Keyed by `cluster_id`, not by `Net` wrapper: `net_for_terminal` is
-        # not guaranteed to hand back the same Python object
-        # `circuit.each_net()` did.
-        plate_ids = {
-            net.cluster_id
-            for net in (cap_device.net_for_terminal(t) for t in (0, 1))
-            if net is not None
-        }
-        if len(plate_ids) == 2:
-            masks.setdefault(frozenset(plate_ids), kdb.Region()).insert(marker)
-    return masks
 
 
 def _minus_capacitor_mask(overlap: kdb.Region, mask: kdb.Region | None) -> kdb.Region:
@@ -102,6 +74,7 @@ def _accumulate_level_pair(
     deduction_regions: dict[tuple[kdb.Net, int], kdb.Region],
     coupling_ff: dict[tuple[int, int], float],
     coupling_levels: dict[tuple[int, int], set[tuple[int, int]]],
+    tick: Callable[[], None],
 ) -> None:
     """Fold every coupling net pair of the adjacent level pair ``(i, i+1)``,
     whose curated ``metal_overlaps[i]`` is ``coef``, into the three
@@ -111,10 +84,16 @@ def _accumulate_level_pair(
     upper_items = [
         (net_b, net_ids[net_b], region_b) for net_b, region_b in upper_nets.items()
     ]
+    # Only an upper net with a polygon near one of the lower net's can overlap
+    # it, so ask a box tree instead of walking every upper net (issue #12187).
+    # Positions come back ascending: the accumulators are filled in the order
+    # the full walk filled them, so every float sum is unchanged.
+    near = neighbour_index([region_b for _net, _id, region_b in upper_items])
     for net_a, region_a in lower_nets.items():
         bbox_a = region_a.bbox()
         id_a = net_ids[net_a]
-        for net_b, id_b, region_b in upper_items:
+        for position in near(region_a, 0):
+            net_b, id_b, region_b = upper_items[position]
             if net_a is net_b:
                 # Same-net overlap (a via stack) is excluded by
                 # construction: coupling is only ever between two
@@ -147,6 +126,7 @@ def _accumulate_level_pair(
             key = _net_pair_key(id_a, id_b)
             coupling_ff[key] = coupling_ff.get(key, 0.0) + overlap_area_um2 * coef
             coupling_levels.setdefault(key, set()).add((i, i + 1))
+        tick()  # one lower-level net done, whatever it overlapped
 
 
 def compute_vertical_coupling(
@@ -165,16 +145,17 @@ def compute_vertical_coupling(
     metal levels ``(i, i+1)`` with a curated ``parasitics_deck.metal_overlaps``
     coefficient, and each pair of *distinct* nets with geometry on that pair
     of levels, the area of ``net_a``'s shapes on level ``i`` intersected with
-    ``net_b``'s shapes on level ``i+1`` (a plain ``Region & Region`` boolean,
-    KLayout's own already-registered per-net regions -- no halo/neighbour
-    search) becomes a coupling capacitance ``overlap_area_um2 *
-    metal_overlaps[i]`` between ``net_a`` and ``net_b``, subtracted from
-    *both* nets' ground area term on their own respective level (``net_a``'s
-    on level ``i``, ``net_b``'s on level ``i+1``) -- charge is *moved*, never
-    duplicated. Same-net overlap (a via stack tying one net's own two levels
-    together) is excluded by construction: coupling is only ever computed
-    between two *distinct* nets, so a net's own via stack contributes nothing
-    here (it is ordinary connectivity, already merged into one net upstream).
+    ``net_b``'s shapes on level ``i+1`` (a plain ``Region & Region`` boolean
+    on KLayout's own already-registered per-net regions, run only for the
+    pairs a box-tree query returns -- no halo) becomes a coupling capacitance
+    ``overlap_area_um2 * metal_overlaps[i]`` between ``net_a`` and ``net_b``,
+    subtracted from *both* nets' ground area term on their own respective level
+    (``net_a``'s on level ``i``, ``net_b``'s on level ``i+1``) -- charge is
+    *moved*, never duplicated. Same-net overlap (a via stack tying one net's
+    own two levels together) is excluded by construction: coupling is only ever
+    computed between two *distinct* nets, so a net's own via stack contributes
+    nothing here (it is ordinary connectivity, already merged into one net
+    upstream).
 
     The per-level deduction is the **geometric union** of every partner's
     overlap region with that net on that level, not the sum of their areas:
@@ -194,9 +175,9 @@ def compute_vertical_coupling(
     of the plate overlap lying under that marker is cut from ``overlap``
     *before* it becomes coupling or a ground deduction: the device's own
     ``area_cap_f_um2`` already is the capacitance there. The masked area is
-    simply never claimed by a partner, so it stays on both nets' ground term
-    exactly as if no coupling existed there (charge is not destroyed); only
-    the overlap outside the marker (unit gaps, plate margins) remains as
+    simply never claimed by a partner, so this pass leaves it on both nets'
+    ground term (:func:`compute_coupling` then removes a shielded landing);
+    only the overlap outside the marker (unit gaps, plate margins) remains as
     parallel parasitic coupling. A pair that is not a capacitor's plate pair
     is never masked, even under the marker. ``None`` (the default) masks
     nothing, byte-identical to the pre-#3021 behaviour.
@@ -213,34 +194,36 @@ def compute_vertical_coupling(
     measured net's raw region on level ``i`` and ``net_ids`` its cluster id
     (``Net.cluster_id``, :func:`klayout_tools.extract_parasitics`'s
     ``net_id``), so the nested pair loops never re-derive it."""
-    capacitor_masks = _capacitor_plate_masks(circuit, capacitor_top_regions)
+    capacitor_masks = capacitor_plate_masks(circuit, capacitor_top_regions)
     deduction_regions: dict[tuple[kdb.Net, int], kdb.Region] = {}
     coupling_ff: dict[tuple[int, int], float] = {}
     coupling_levels: dict[tuple[int, int], set[tuple[int, int]]] = {}
     num_metals = len(parasitics_deck.metals)
+    levels: list[tuple[int, float]] = []
     for i in range(num_metals - 1):
         coef = (
             parasitics_deck.metal_overlaps[i]
             if i < len(parasitics_deck.metal_overlaps)
             else None
         )
-        if coef is None:
-            continue
-        lower_nets = metal_regions[i]
-        upper_nets = metal_regions[i + 1]
-        if not lower_nets or not upper_nets:
-            continue
+        if coef is not None and metal_regions[i] and metal_regions[i + 1]:
+            levels.append((i, coef))
+    # One count across the level pairs, so it never restarts within the phase.
+    total = sum(len(metal_regions[i]) for i, _coef in levels)
+    tick = phase_counter("vertical_coupling", total, unit="net-levels")
+    for i, coef in levels:
         _accumulate_level_pair(
             i,
             coef,
-            lower_nets,
-            upper_nets,
+            metal_regions[i],
+            metal_regions[i + 1],
             net_ids,
             capacitor_masks,
             dbu,
             deduction_regions,
             coupling_ff,
             coupling_levels,
+            tick,
         )
     return deduction_regions, coupling_ff, coupling_levels
 
@@ -253,12 +236,20 @@ def _lateral_facing_length_um(
     halo_bbox: kdb.Box,
     lookback_dbu: int,
     dbu: float,
+    *,
+    first_side_only: bool = False,
 ) -> float | None:
     """The facing-edge length in micrometres between two same-level regions
     within ``lookback_dbu`` of each other (``halo_bbox`` is ``region_a``'s
     bounding box already enlarged by it), or ``None`` when the pair is
     excluded (the same net -- the vertical pass's own edge case; two nets
-    sharing a label are a genuine pair, issue #9516) or faces nothing."""
+    sharing a label are a genuine pair, issue #9516) or faces nothing.
+
+    The length is the mean of each region's own facing length: unequal edges
+    give the two sides different lengths, and which same-layer net is
+    ``net_a`` follows extraction order (issue #12311). ``first_side_only``
+    measures ``region_a``'s alone, for the cross-layer rows, whose operand
+    order is fixed by their roles."""
     if net_a is net_b:
         # Same edge case the vertical pass excludes (a via
         # stack tying one net's own geometry together is
@@ -266,10 +257,13 @@ def _lateral_facing_length_um(
         return None
     if not halo_bbox.overlaps(region_b.bbox()):
         return None
-    edge_pairs = region_a.separation_check(region_b, lookback_dbu)
-    if edge_pairs.is_empty():
-        return None
-    facing_length_um = edge_pairs.first_edges().length() * dbu
+    length = region_a.separation_check(region_b, lookback_dbu).first_edges().length()
+    if not first_side_only:
+        # A second check, not the first one's `second_edges`: KLayout's
+        # shielding is not symmetric under an operand swap.
+        reverse = region_b.separation_check(region_a, lookback_dbu)
+        length += reverse.first_edges().length()
+    facing_length_um = length * dbu / (1 if first_side_only else 2)
     if facing_length_um <= 0.0:
         return None
     return facing_length_um
@@ -338,9 +332,9 @@ def compute_lateral_coupling(
     byte-identical to the pre-#976 behaviour. This restriction is
     deliberate, not a shortcut of convenience: a full-layout lateral pass is
     the roadmap's own "medium cost" Stage 2b (a real neighbour-search cost
-    across every same-layer pair on a routed block, not the cheap
-    bounding-box-prefiltered ``Region & Region`` boolean vertical overlap
-    uses -- see the roadmap's Stage 2b cost estimate). Scoping the search to
+    across every same-layer pair on a routed block, not the zero-halo
+    ``Region & Region`` boolean vertical overlap uses -- see the roadmap's
+    Stage 2b cost estimate). Scoping the search to
     a caller-declared "nets that matter" set (Epic #709 Phase 2's own
     framing: high-impedance nodes, a SAR ADC's CDAC top plate, a PLL loop
     filter) keeps this increment's cost bounded to exactly the nets a caller
@@ -352,9 +346,10 @@ def compute_lateral_coupling(
     ``parasitics_deck.metal_sidewall_lookback_um[i]`` lookback distance, and
     each qualifying pair of *distinct* nets with geometry on that level,
     ``net_a``'s region and ``net_b``'s region are checked with KLayout's own
-    ``Region.separation_check`` at that lookback distance; the summed length
-    of the facing edge pairs it reports (``EdgePairs.first_edges().length()``)
-    becomes a coupling capacitance between the two nets (``facing_length_um
+    ``Region.separation_check`` at that lookback distance, once each way; the
+    mean of the two nets' summed facing-edge lengths
+    (``EdgePairs.first_edges().length()``) becomes a coupling capacitance
+    between the two nets (``facing_length_um
     * metal_sidewalls[i]``). Unlike the vertical pass, **this charge is not
     deducted from either net's substrate fringe term** -- a known
     simplification (magic's own fringe-shielding model needs its
@@ -470,20 +465,28 @@ def compute_coupling(
     net_ids: Mapping[kdb.Net, int],
     critical_nets: frozenset[str] | None = None,
     capacitor_top_regions: dict[str, kdb.Region] | None = None,
+    deck: ExtractionDeck | None = None,
+    extra_deductions: Mapping[tuple[kdb.Net, int], kdb.Region] | None = None,
 ) -> tuple[dict[tuple[kdb.Net, int], float], list[dict[str, Any]]]:
-    """Both coupling passes over the ground pass's per-net geometry, as
-    ``(deduction_um2, coupled_pairs)``: the per-``(net, level)`` area claimed
-    by vertical coupling, for the caller's Pass 3 to subtract from that
-    level's ground area term, and :func:`merge_coupled_pairs`' list.
-    ``net_ids`` maps each measured net to its cluster id -- the key every
-    pair is keyed by (issue #9516); ``net_names`` is read only by the
-    lateral pass's ``critical_nets`` check and the pair entries' names."""
+    """Return the area to deduct per (net, level) and the net-ID keyed pairs.
+    Deductions include shielded capacitor landings and poly overlap from
+    ``extra_deductions``. Only the lateral pass is scoped by ``critical_nets``."""
     deduction_regions, coupling_ff, coupling_levels = compute_vertical_coupling(
         metal_regions, net_ids, parasitics_deck, dbu, circuit, capacitor_top_regions
     )
+    phase("shielded_landings")
+    add_shielded_landing_deductions(
+        deduction_regions, circuit, deck, capacitor_top_regions, metal_regions, net_ids
+    )
+    import klayout.db as kdb
+
+    for ded_key, region in (extra_deductions or {}).items():
+        deduction_regions.setdefault(ded_key, kdb.Region()).insert(region)
+    phase("lateral_coupling")
     lateral_coupling_ff, lateral_coupling_levels = compute_lateral_coupling(
         metal_regions, net_ids, net_names, parasitics_deck, dbu, critical_nets
     )
+    phase("coupling_merge")
     names_by_id = {net_ids[net]: name for net, name in net_names.items()}
     return (
         collapse_deductions_um2(deduction_regions, dbu),

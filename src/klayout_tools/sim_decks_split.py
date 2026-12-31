@@ -40,7 +40,7 @@ from .sim_decks_shard_map import (
     annotate,
     launch_facts,
 )
-from .sim_decks_shard_map import load as _load_shard_map
+from .sim_decks_shard_map import load_attached as _load_shard_map
 from .sim_decks_shard_map import slice_request as _slice_request
 from .sim_decks_shard_map import units_digest as units_digest
 from .sim_decks_split_failure import (
@@ -105,7 +105,7 @@ def merge_reports(
         "shard_map": shard_map,
         "shards": shards,
         **sim_decks_pool.split_pool_diagnostic(reports),
-        **(extra_remote or {}),
+        **sim_decks_collect.with_submitter(extra_remote),
     }
     return {
         **base,
@@ -183,8 +183,7 @@ def _run_prepared(
     refusal = RunnerVersionRefusal()
     interrupted = Event()
     watch = sim_batch._CapacityWatch(len(prepared))
-    # Ends a backoff or poll wait once a handled signal stops the run (issue
-    # #11158). Its event is never set: a bare KeyboardInterrupt drains collectors.
+    # A handled signal ends backoff/poll waits (#11158). Ctrl-C drains collectors.
     watch.sleep = sim_batch._abortable_sleep(Event())
     followed = sum(job.follow is not None for job in prepared)
     slots = sim_decks_reattach.JobSlots(config0.max_concurrent_jobs, followed, occupied)
@@ -270,6 +269,7 @@ def _run_prepared(
                 worker,
                 outdir=outdir,
                 prelaunch=config.feature_diagnostic,
+                prelaunch_minimum=config.engine_minimum_diagnostic,
                 prelaunch_init=sim_deck_init_provenance.from_config(request, config),
                 policy=request,
                 capacity_wait=observed,

@@ -10,7 +10,7 @@ import json
 import os
 import threading
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import (
@@ -223,10 +223,8 @@ def publish_before_launch(path: str, document: dict[str, Any]) -> None:
 
 
 class JobReceipt:
-    """The submit receipt of a deck list that runs as one job, kept from
-    before the launch so a client that dies in between still leaves the job
-    id. ``launch_state`` follows a shard map entry's ``state``; the receipt's
-    own ``state`` stays ``null`` until the job's outcome was collected."""
+    """Keep a deck job's ID before launch. Its launch phase is separate from
+    the fleet's terminal ``state``, recorded after collection."""
 
     def __init__(
         self,
@@ -254,25 +252,27 @@ class JobReceipt:
         sim_batch_receipt.bind_allocation_record(config, job_id, self.path, None)
 
     def mark(self, phase: str) -> None:
-        """Record a launch phase, as :meth:`_ShardManifest.mark` does. The
-        record of ``launching`` has to be written for the launch to happen."""
+        """Record each launch phase. The paid command requires a durable ID."""
         updated = sim_batch_shard_map.advance_entry(self._entry, phase)
         if updated is None:
             return
         self._entry = updated
         launch = {key: updated[key] for key in _LAUNCH_FIELDS if key in updated}
-        document = {**self._document, **launch, "launch_state": updated["state"]}
+        self._document.update(launch_state=updated["state"], **launch)
         if phase == "launching":
-            publish_before_launch(self.path, document)
+            publish_before_launch(self.path, self._document)
         else:
-            sim_batch._write_batch_receipt(self.path, document)
+            sim_batch._write_batch_receipt(self.path, self._document)
+
+    def capacity_refused(self, code: str) -> None:
+        """Mark a final capacity refusal even if it preceded the paid command."""
+        refusal = {"code": code, "withdrawn": False}
+        self._document.update(launch_state="submitted", launch_refusal=refusal)
+        sim_batch._write_batch_receipt(self.path, self._document)
 
 
 def settle_receipt(outdir: str, job_id: str, report: dict[str, Any]) -> None:
-    """Record the terminal state ``report`` was collected in, in the receipt
-    under ``outdir`` when it is this job's, and among the earlier jobs: a later
-    ``--resume`` then submits the decks that failed instead of collecting the
-    same failure again."""
+    """Mark the job settled in its records so resume can retry failed decks."""
     state = (report["environment"].get("remote") or {}).get("state")
     if state not in sim_batch.BATCH_TERMINAL_STATES:
         return
@@ -285,7 +285,7 @@ def settle_receipt(outdir: str, job_id: str, report: dict[str, Any]) -> None:
             {
                 **receipt,
                 "state": state,
-                "completed_at": datetime.now(timezone.utc).isoformat(),
+                "completed_at": datetime.now(UTC).isoformat(),
             },
         )
     path = os.path.join(outdir, EARLIER_JOBS_FILENAME)

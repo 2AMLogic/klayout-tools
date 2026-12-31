@@ -61,8 +61,9 @@ _EQUIV_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_FLOW_PATHS | {
     ("counterexample", "simulation", "vvp_binary"),
 }
 
-#: Report paths issue #11252 added: the ``coverage`` block and the per-file
-#: ``provenance.input.source_hashes``. A report committed before it never
+#: Additive report paths: issue #11252's ``coverage`` block and per-file
+#: ``provenance.input.source_hashes``, and issue #12330's per-file
+#: ``provenance.input.aux_hashes``. A report committed before them never
 #: carried them, so there ``rerun_equiv_report_with`` excludes each one the
 #: committed report lacks -- the pair-dependent ``extra_exclude``
 #: ``rerun_lvs_report`` applies to the request-echo fields it grew (issues
@@ -73,6 +74,7 @@ _EQUIV_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_FLOW_PATHS | {
 RERUN_TOLERATED_ABSENT_PATHS: tuple[tuple[str, ...], ...] = (
     ("coverage",),
     ("provenance", "input", "source_hashes"),
+    ("provenance", "input", "aux_hashes"),
 )
 
 
@@ -100,7 +102,17 @@ def _carries(report: Mapping[str, Any], path: tuple[str, ...]) -> bool:
 
 def tolerated_absent_paths(committed: Mapping[str, Any]) -> frozenset[tuple[str, ...]]:
     """The :data:`RERUN_TOLERATED_ABSENT_PATHS` entries ``committed`` does
-    not carry -- ``rerun_equiv_report_with``'s ``extra_exclude``."""
-    return frozenset(
+    not carry -- ``rerun_equiv_report_with``'s ``extra_exclude``. Also
+    tolerate additive fields from issues #12065 and #12078 when an older
+    report has a ``transition_check`` block that lacks them."""
+    absent = {
         path for path in RERUN_TOLERATED_ABSENT_PATHS if not _carries(committed, path)
-    )
+    }
+    block = committed.get("transition_check")
+    if isinstance(block, Mapping):
+        absent |= {
+            ("transition_check", key)
+            for key in ("proven", "unproven", "complemented_registers")
+            if key not in block
+        }
+    return frozenset(absent)

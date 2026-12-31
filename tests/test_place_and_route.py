@@ -434,8 +434,9 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 38
+    assert len(_ALLOWED_REQUEST_KEYS) == 44
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
+    request["dont_touch"] = {}  # shape-checked at load time (#11745)
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
     path = _write_request(tmp_path / "request.json", request)
@@ -443,7 +444,6 @@ def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
 
 
 def test_cli_unknown_key_exits_one_and_writes_nothing(tmp_path, capsys):
-
     path = _write_request(tmp_path / "request.json", _base_request(bogus_field=1))
     report = _write(tmp_path / "report.json", "{}")
     for extra in ([], ["--check", report]):
@@ -2099,7 +2099,7 @@ _WRITE_DB_RE = re.compile(rf"^write_db {_TCL_PATH_WORD}$")
 _WRITE_DEF_RE = re.compile(rf"^write_def {_TCL_PATH_WORD}$")
 # write_verilog can append a -remove_cells list after its path.
 _WRITE_VERILOG_RE = re.compile(rf"^write_verilog {_TCL_PATH_WORD}(?: |$)")
-_OUTPUT_DRC_RE = re.compile(r"^detailed_route -output_drc (\S+) -output_maze")
+_OUTPUT_DRC_RE = re.compile(rf"^detailed_route -output_drc {_TCL_PATH_WORD} ")
 
 
 def _script_lines(script_path: str) -> list[str]:
@@ -2109,7 +2109,7 @@ def _script_lines(script_path: str) -> list[str]:
 
 def _decode_tcl_path(word: str) -> str:
     """Apply the backslash substitutions used by tcl_literal in one pass."""
-    controls = {"n": "\n", "r": "\r", "t": "\t"}
+    controls = {"n": "\n", "r": "\r", "t": "\t", "v": "\v", "f": "\f"}
     return re.sub(r"\\(.)", lambda m: controls.get(m[1], m[1]), word)
 
 
@@ -2141,7 +2141,7 @@ def _script_output_drc_path(script_path: str) -> str | None:
     for line in reversed(_script_lines(script_path)):
         match = _OUTPUT_DRC_RE.match(line)
         if match:
-            return match.group(1)
+            return _decode_tcl_path(match[1])
     return None
 
 
@@ -4108,11 +4108,9 @@ def test_spef_sta_script_omits_write_sdf_unless_requested():
 
 
 def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
-    """Survey section 4.3's own sequencing: the SDF must be written *after*
-    section 4.1's `read_spef`, so its delays reflect the real extracted
-    routed parasitics rather than the `estimate_parasitics -global_routing`
-    estimate -- and before any report command, so nothing can sit between the
-    parasitics and the delays derived from them."""
+    """Survey 4.3's sequencing: the SDF must be written *after* 4.1's
+    `read_spef`, so its delays reflect the extracted routed parasitics, not the
+    global-routing estimate, and before any report. #11743's marker is between."""
     lines = place_and_route._spef_sta_script_lines(
         checkpoint_in="/tmp/x.odb",
         liberty_path="/tmp/x.lib",
@@ -4121,11 +4119,13 @@ def test_spef_sta_script_writes_sdf_immediately_after_read_spef():
         spef_path="/tmp/x.spef",
         net_names=["_019_"],
         sdf_path="/tmp/gcd_route.sdf",
+        sdf_markers=("/tmp/m/started", "/tmp/m/finished"),
     )
     write_index = next(
         index for index, line in enumerate(lines) if line.startswith("write_sdf")
     )
-    assert lines[write_index - 1] == "read_spef /tmp/x.spef"
+    assert lines[write_index - 2] == "read_spef /tmp/x.spef"
+    assert lines[write_index - 1] == "catch {close [open /tmp/m/started w]}"
     # `-divider .` (a Verilog simulator's hierarchy separator, not OpenSTA's
     # own `/` default) and `-include_typ` (Icarus's default `-T typ` selects
     # the triplet's typ member, which OpenSTA leaves empty by default) are
@@ -7301,6 +7301,18 @@ def test_route_critical_nets_percentage_rejects_invalid_values(
         run_place_and_route(request_path)
 
 
+def _congestion_applied(density, iterations, allow_congestion) -> dict:
+    return {
+        "placement_density": density,
+        "timing_driven_placement": True,
+        "resizer_repair": True,
+        "route_congestion_iterations": iterations,
+        "route_allow_congestion": allow_congestion,
+        "antenna_repair_ratio_margin": 0,
+        "signal_layers": "met1-met5",
+    } | {"route_detailed_iterations": None, "route_disable_via_gen": False}
+
+
 def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch):
     """Issue #4716: omitted fields leave the generated Tcl unchanged."""
     request_path = _setup_success_env(tmp_path, monkeypatch)
@@ -7314,13 +7326,7 @@ def test_congestion_and_density_knobs_default_to_prior_tcl(tmp_path, monkeypatch
         line.startswith("global_placement -density 0.6 ") for line in place_lines
     )
     assert "global_route -verbose" in route_lines
-    assert report["applied"] == {
-        "placement_density": 0.6,
-        "route_congestion_iterations": None,
-        "route_allow_congestion": False,
-        "antenna_repair_ratio_margin": 0,
-        "signal_layers": "met1-met5",
-    } | {"route_detailed_iterations": None, "route_disable_via_gen": False}
+    assert report["applied"] == _congestion_applied(0.6, None, False)
 
 
 def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypatch):
@@ -7344,13 +7350,7 @@ def test_congestion_and_density_knobs_emitted_when_requested(tmp_path, monkeypat
         "global_route -verbose -congestion_iterations 60 -allow_congestion"
         in route_lines
     )
-    assert report["applied"] == {
-        "placement_density": 0.45,
-        "route_congestion_iterations": 60,
-        "route_allow_congestion": True,
-        "antenna_repair_ratio_margin": 0,
-        "signal_layers": "met1-met5",
-    } | {"route_detailed_iterations": None, "route_disable_via_gen": False}
+    assert report["applied"] == _congestion_applied(0.45, 60, True)
 
 
 @pytest.mark.parametrize(
@@ -8259,7 +8259,7 @@ def test_resolve_layer_map_returns_none_when_no_klayout_asset(tmp_path):
     assert resolution == "none"
 
 
-def test_merge_def_to_gds_success(tmp_path):
+def _tiny_sky130_merge_inputs(tmp_path):
     root = tmp_path / "install"
     cell_name = "testcell"
     tech_lef = tmp_path / "tech.tlef"
@@ -8274,18 +8274,21 @@ def test_merge_def_to_gds_success(tmp_path):
     def_path = tmp_path / "design.def"
     _write_tiny_def(def_path, design_name="top", cell_name=cell_name)
 
-    out_path = tmp_path / "out.gds"
+    return {
+        "def_path": str(def_path),
+        "tech_lef": str(tech_lef),
+        "cell_lef": str(cell_lef),
+        "pdk_info": _fake_pdk_info(root),
+        "cell_library": "sky130_fd_sc_hd",
+        "hdl_toplevel": "top",
+        "macros": [],
+    }
 
-    result_info = place_and_route._merge_def_to_gds(
-        def_path=str(def_path),
-        tech_lef=str(tech_lef),
-        cell_lef=str(cell_lef),
-        pdk_info=_fake_pdk_info(root),
-        cell_library="sky130_fd_sc_hd",
-        hdl_toplevel="top",
-        macros=[],
-        out_path=str(out_path),
-    )
+
+def test_merge_def_to_gds_success(tmp_path):
+    inputs = _tiny_sky130_merge_inputs(tmp_path)
+    out_path = tmp_path / "out.gds"
+    result_info = place_and_route._merge_def_to_gds(**inputs, out_path=str(out_path))
 
     assert out_path.is_file()
     result = kdb.Layout()
@@ -8293,16 +8296,17 @@ def test_merge_def_to_gds_success(tmp_path):
     assert result.top_cell().name == "top"
     # `_fake_pdk_info`'s `assets.klayout` is `None` -- no map file to find.
     assert result_info == {
+        # Issue #12350: per-master sources are tracked for external cell views
+        # and macros only; an installed library is read whole.
+        "master_gds": {},
         "output_dbu_um": 0.001,
         "path": None,
         "resolution": "none",
         # This DEF declares no `NETS` section, so the #1488 marker pass is idle.
         "def_net_names": {"single_pin_markers": 0, "unresolved_single_pin_nets": []},
-        # Issue #2139: no layer map resolved here either, so the merged
-        # GDS's routed-net layers cannot be matched against the deck's own
-        # `*.area.*` rules -- a named skip, never a silent clean (see
-        # `tests/test_place_and_route_min_area.py` for the pass against a
-        # fixture that *does* carry a layer map).
+        # Issue #2139: no layer map here, so routed-net layers cannot be matched
+        # to the deck's `*.area.*` rules -- a named skip, never a silent clean
+        # (`test_place_and_route_min_area.py` covers a fixture with a map).
         "min_area_repair": {
             "status": "skipped",
             "reason": (
@@ -8324,6 +8328,7 @@ def test_merge_def_to_gds_success(tmp_path):
             "reason": "no layer map resolved",
             "layers": [],
         },
+        "gds_view_rounding": {"status": "exact", "grid_um": 0.001, "views": []},
     }
 
 
@@ -8337,20 +8342,7 @@ def test_merge_def_to_gds_is_byte_reproducible_across_runs(tmp_path):
     be flaky -- passing by accident if both runs land within the same
     wall-clock second. The fix removes the wall-clock dependency entirely,
     so this stays reliable either way."""
-    root = tmp_path / "install"
-    cell_name = "testcell"
-    tech_lef = tmp_path / "tech.tlef"
-    cell_lef = tmp_path / "cells.lef"
-    _write_tiny_tech_lef(tech_lef)
-    _write_tiny_cell_lef(cell_lef, cell_name)
-
-    gds_dir = root / "sky130A" / "libs.ref" / "sky130_fd_sc_hd" / "gds"
-    gds_dir.mkdir(parents=True)
-    _write_matching_cell_gds(gds_dir / "sky130_fd_sc_hd.gds", cell_name)
-
-    def_path = tmp_path / "design.def"
-    _write_tiny_def(def_path, design_name="top", cell_name=cell_name)
-
+    inputs = _tiny_sky130_merge_inputs(tmp_path)
     out_path_1 = tmp_path / "out1.gds"
     out_path_2 = tmp_path / "out2.gds"
 
@@ -8361,16 +8353,7 @@ def test_merge_def_to_gds_is_byte_reproducible_across_runs(tmp_path):
             # whole-second BGNLIB/BGNSTR fields) fails reliably, not
             # just when the runs straddle a second boundary.
             time.sleep(1.1)
-        place_and_route._merge_def_to_gds(
-            def_path=str(def_path),
-            tech_lef=str(tech_lef),
-            cell_lef=str(cell_lef),
-            pdk_info=_fake_pdk_info(root),
-            cell_library="sky130_fd_sc_hd",
-            hdl_toplevel="top",
-            macros=[],
-            out_path=str(out_path),
-        )
+        place_and_route._merge_def_to_gds(**inputs, out_path=str(out_path))
 
     assert out_path_1.read_bytes() == out_path_2.read_bytes()
 
@@ -8418,6 +8401,7 @@ def test_merge_def_to_gds_applies_family_fallback_layer_map_for_gf180mcu(tmp_pat
 
     assert out_path.is_file()
     assert result_info == {
+        "master_gds": {},
         "output_dbu_um": 0.001,
         "path": str(map_path),
         "resolution": "family",
@@ -8442,6 +8426,7 @@ def test_merge_def_to_gds_applies_family_fallback_layer_map_for_gf180mcu(tmp_pat
         "m4_grid_repair": _skipped_m4_grid_repair("gf180mcuC"),
         # Issue #5700: no dual-purpose (split NET / PIN) layer in this map.
         "pin_conductor": {"status": "unchanged", "layers": []},
+        "gds_view_rounding": {"status": "exact", "grid_um": 0.001, "views": []},
     }
 
 

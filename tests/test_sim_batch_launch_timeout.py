@@ -205,8 +205,10 @@ def test_batch_set_exposes_unknown_job_without_spending_a_retry(
         )
         == 1
     )
-    (member,) = json.loads(capsys.readouterr().out)["requests"]
+    captured = capsys.readouterr()
+    (member,) = json.loads(captured.out)["requests"]
     (apply,) = runner.argvs_matching("--apply")
+    assert "left submitted" not in captured.err
     assert member["error"]["code"] == "batch_launch_unknown"
     assert member["error"]["job_id"] == apply[3]
     assert f"--attach {apply[3]}" in member["error"]["message"]
@@ -219,6 +221,7 @@ def test_shared_launch_error_has_no_sim_attach_advice(tmp_path):
         sb.launch_job(_config(tmp_path), "drc-job", runner=runner)
     assert raised.value.code == "batch_launch_unknown"
     assert "drc-job may still start" in str(raised.value)
+    assert "testbench" not in str(raised.value)
     assert "--attach" not in str(raised.value)
 
 
@@ -367,7 +370,9 @@ def test_corner_shard_recovery_command_collects_from_the_map(
     assert error["job_id"] == "klt-sim-second"
     assert "--job-status klt-sim-second" in error["message"]
     assert "--cancel klt-sim-second" in error["message"]
-    command = shlex.split(re.search(r"collect with `([^`]+)`", error["message"])[1])
+    command = shlex.split(
+        re.search(r"available work with `([^`]+)`", error["message"])[1]
+    )
     assert command[:2] == ["klt", "sim"]
     manifest = outdir / "batch-shards.json"
     assert command[command.index("--attach") + 1] == str(manifest)

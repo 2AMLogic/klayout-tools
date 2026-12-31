@@ -21,6 +21,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import spice_safe_net_name
+from .extract_progress_phases import phase
 from .substrate_resistance import tap_contacts_from_region
 
 if TYPE_CHECKING:
@@ -55,6 +56,7 @@ def annotate_substrate_globals(
     """
     if circuit is None:
         return
+    phase("substrate_globals")
     nets = {net.cluster_id: net for net in circuit.each_net()}
     for entry in ground_nets:
         net = nets[entry["net_id"]]
@@ -85,7 +87,8 @@ def attach_substrate_globals(
     }
     joined = []
     for row in report["nets"]:
-        row["substrate_globals"] = by_id[row["net_id"]]
+        # Coupled substrate references have no ground-R/C measurement.
+        row["substrate_globals"] = by_id.get(row["net_id"], [])
         if row["substrate_globals"]:
             joined.append(f"'{row['net']}' ({', '.join(row['substrate_globals'])})")
     if not joined:

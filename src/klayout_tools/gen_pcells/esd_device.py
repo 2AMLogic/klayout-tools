@@ -16,11 +16,14 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     import klayout.db as kdb
 
+from ..gen_npc import declare_npc_params
 from ._common_params import (
     DynamicPCellAttrs,
     declare_cut_and_metal_params,
     declare_mos_stack_params,
+    declare_ring_gap_contact_enclosure,
     declare_ring_implant_params,
+    declare_tap_clearance_param,
 )
 from ._ring_frame_params import declare_ring_gap_params
 
@@ -136,6 +139,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         GUARD_RING_DEFAULT_PADDING_UM,
         WELL_ENCLOSURE_MARGIN_UM,
         _clamp_cut_boxes,
+        _draw_pcell_npc,
         _esd_device_layout,
         _insert_boxes,
     )
@@ -189,8 +193,13 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         finger_width_um: float
         fingers: int
         gate_contact: bool
+        gate_pad_clearance_um: float
         l_um: float
         metal_layer: kdb.LayerInfo
+        npc_layer: kdb.LayerInfo
+        npc_margin_um: float
+        npc_min_space_um: float
+        npc_present: bool
         poly_layer: kdb.LayerInfo
         ring_gap_offset_um: float
         ring_gap_side: str
@@ -203,6 +212,8 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         sd_implant_margin_um: float
         sd_implant_present: bool
         tap_layer: kdb.LayerInfo
+        tap_poly_space_um: float
+        gap_contact_enclosure_um: float
         top_endcap_um: float
 
         def __init__(self) -> None:
@@ -311,6 +322,20 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
             declare_ring_implant_params(self, kdb)
+            # Appended last so no existing parameter moves: the npc a
+            # `gate_contact` poly licon needs (issue #11397).
+            declare_npc_params(self, kdb)
+            # KLayout replays saved values by position: append (#12046).
+            self.param(
+                "gate_pad_clearance_um",
+                self.TypeDouble,
+                "Harness-resolved gate-pad stand-off from the diffusion "
+                "(see _PDK_ESD_GATE_PAD_CLEARANCE_UM)",
+                default=0.0,
+                hidden=True,
+            )
+            declare_tap_clearance_param(self)
+            declare_ring_gap_contact_enclosure(self)
 
         def display_text_impl(self) -> str:
             return (
@@ -339,6 +364,8 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.sd_implant_margin_um if self.sd_implant_present else 0.0,
                 top_endcap_um=self.top_endcap_um,
                 voltage_flavor_mark_margin_um=_voltage_flavor_margin(self),
+                gate_pad_clearance_um=self.gate_pad_clearance_um,
+                tap_poly_space_um=self.tap_poly_space_um,
             )
             unit_boxes = info["unit"]["boxes_um"]
             for role, li in (
@@ -387,6 +414,7 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                     li_contact,
                     dbu,
                     info,
+                    gap_contact_enclosure_um=self.gap_contact_enclosure_um or None,
                 )
 
             # Issue #2585: clamp every cut on a fixed-size cut/via layer down
@@ -398,5 +426,8 @@ def _build_esd_device_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 self.contact_fixed_size_um,
                 self.mfg_grid_um,
             )
+            # Issue #11397: cap the `gate_contact` stack's poly licons with
+            # npc. After the clamp, so it is the drawn cut that is enclosed.
+            _draw_pcell_npc(self, li_contact, li_poly, dbu)
 
     return {"esd_device": _EsdDevicePCell}

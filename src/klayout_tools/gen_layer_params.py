@@ -27,6 +27,21 @@ from .gen_cap_bank import (
     cap_bank_geometry,
     cap_bank_pcell_params,
 )
+from .gen_cap_level import (
+    _check_cap_stack_supported,
+    cap_level_floors,
+    cap_level_layers,
+    check_cap_level_supported,
+)
+from .gen_cap_unit import cap_top_contact_array
+
+# Unit-device implant/well resolvers (#12103); re-exported here.
+from .gen_device_implant import (  # noqa: F401
+    _device_implant,
+    _device_well_enclosure_um,
+    _sd_implant_margin_um,
+    _sd_implant_min_space_um,
+)
 from .gen_diff_pair_describe import (  # noqa: F401 -- re-exported
     # `_diff_pair_layer_params` moved to `gen_diff_pair_describe.py`
     # (file-size ratchet); re-exported here so `gen`'s
@@ -42,6 +57,7 @@ from .gen_layer_tables import (  # noqa: F401
     _PDK_CAP_GEOMETRY_MIN_UM,
     _PDK_CAP_PARALLEL_UNIT_RANGE_UM,
     _PDK_CAP_STACK_GEOMETRY_UM,
+    _PDK_RING_GAP_CONTACT_ENCLOSURE_UM,
     CAP_BOTTOM_PLATE_MARGIN_UM,
     CAP_PARALLEL_VIA_EDGE_INSET_UM,
     CAP_TOP_ESCAPE_CLEARANCE_UM,
@@ -59,6 +75,7 @@ from .gen_layer_tables import (  # noqa: F401
     SD_PAD_GATE_GAP_MIN_UM,
     UNIT_MIN_W_UM,
 )
+from .gen_npc import npc_layer_params
 from .gen_res_head import (
     _res_body_masks,  # noqa: F401 -- re-exported
     _res_end_contact_um,
@@ -79,6 +96,7 @@ from .gen_res_sab import (
     _res_sab_end_extension_um,
     _res_sab_geometry_um,
 )
+from .gen_tap_pads import _esd_clearance_params, _ring_clearance_params
 from .pdk_families import pdk_variant_family
 
 #: Per-PDK-family clearance (um) the unit device's gate-poly landing pad
@@ -92,9 +110,9 @@ from .pdk_families import pdk_variant_family
 #: abuts the diffusion at ``y == w_um``, which puts the overhang's own
 #: underside edge (an edge with no active area beneath it, unlike the channel
 #: portion of the gate) facing unrelated ``active`` at *zero* lateral
-#: distance. sky130's and gf180mcu's curated decks transcribe no
-#: poly-to-unrelated-active spacing rule at all, so that has always been --
-#: and remains -- legal there; sg13g2's does, and flags it.
+#: distance. sky130's curated deck transcribes no poly-to-unrelated-active
+#: spacing rule at all, so that remains legal there; sg13g2's (and, since
+#: #12046, gf180mcu's) does, and flags it.
 #:
 #: A family absent from this table gets ``0.0`` (see
 #: :func:`_gate_pad_clearance_um`), i.e. the pre-#1450 geometry byte-for-byte:
@@ -126,9 +144,9 @@ from .pdk_families import pdk_variant_family
 #: - ``gf180mcu`` (issue #1577): 0.35um, above gf180mcu's own real signoff
 #:   deck's ``PL.5a_LV``/``PL.5b_LV`` ("Space from field Poly2 to
 #:   unrelated/related COMP", 0.1um each) *and* their ``_MV`` (``Dualgate``
-#:   -enclosed, medium-voltage) counterparts (0.3um each) -- none of the four
-#:   transcribed by this repo's curated ``gf180mcu`` deck, see
-#:   ``klayout_tools.decks.gf180mcu``. The clearance is structural geometry
+#:   -enclosed, medium-voltage) counterparts (0.3um each) -- checked by this
+#:   repo's curated ``gf180mcu`` deck since issue #12046
+#:   (``poly2.separation.comp.1``/``.mv.1``). The clearance is structural geometry
 #:   (the gate landing pad's own stand-off from the diffusion edge, see
 #:   :func:`_mos_unit_layout`), not conditioned on ``params.voltage_flavor``,
 #:   so it must clear the larger of the two thresholds unconditionally: a
@@ -142,15 +160,10 @@ from .pdk_families import pdk_variant_family
 #:   its own side edges face *unrelated* ``Comp`` (the same diffusion, just
 #:   outside the pad's own narrower footprint) at zero lateral distance:
 #:   exactly the failure mode this table's own docstring already describes
-#:   for sg13g2, just never verified against gf180mcu's real deck until
-#:   #1577 (this repo's curated deck transcribes no poly-to-unrelated-active
-#:   spacing rule for gf180mcu at all, so the gap was invisible to ``klt drc
-#:   --deck gf180mcu``). Moving gf180mcu off its pre-#1577 ``0.0`` is a
-#:   deliberate, real geometry change (the landing pad -- and therefore the
-#:   reported ``U<i>_G`` port -- moves further off the diffusion edge),
-#:   unlike every other value in this module that stays byte-for-byte
-#:   pinned; see ``docs/cli/gen.md``'s ``mos_array`` gf180mcu note for the
-#:   full before/after.
+#:   for sg13g2, unverified against gf180mcu's real deck until #1577. Moving
+#:   gf180mcu off its pre-#1577 ``0.0`` is a real geometry change (the pad,
+#:   and so the ``U<i>_G`` port, moves further off the diffusion); see
+#:   ``docs/cli/gen.md``'s ``mos_array`` gf180mcu note for the before/after.
 _PDK_GATE_PAD_ACTIVE_CLEARANCE_UM: dict[str, float] = {
     "sky130": 0.15,  # poly.4 (poly to unrelated diff) is 0.075um; poly.8 endcap 0.13um
     "sg13g2": 0.1,  # Gat.d (GatPoly space to Activ) is 0.07um
@@ -218,11 +231,8 @@ def _contact_gate_extra_offset_um(family: str) -> float:
 #:   issue #1577), not merely inferred from the two rules' stated
 #:   thresholds.
 #:
-#: A family absent from this table gets ``0.0`` (see
-#: :func:`_gate_bottom_endcap_um`): sg13g2's/sg13cmos5l's curated
-#: decks transcribe neither rule (sky130's gained its own endcap rule, so it
-#: has an entry above, issue #2936), so every existing caller there keeps
-#: byte-for-byte identical geometry.
+#: The shared fallback is zero. IHP MOS arrays resolve both gate endcaps in
+#: :func:`_mos_array_layer_params` for the maximal deck's Gat.c rule.
 _PDK_GATE_BOTTOM_ENDCAP_UM: dict[str, float] = {
     "gf180mcu": 0.25,  # PL.4_LV (0.22um) / DF.6_LV (0.24um)
     # poly.8 (0.13um, issue #2936), with margin; the curated deck's
@@ -254,67 +264,6 @@ def _gate_top_endcap_um(family: str) -> float:
     :data:`_PDK_GATE_TOP_ENDCAP_UM`), or ``0.0`` for a family that declares
     none -- byte-for-byte unchanged geometry there."""
     return _PDK_GATE_TOP_ENDCAP_UM.get(family, 0.0)
-
-
-#: Margin (um) :func:`_mos_unit_layout`/:func:`_mos_unit_strapped_layout`
-#: grow a source/drain implant box beyond the unit device's own ``active``
-#: box, on every side, when the resolved PDK family needs one (see
-#: :func:`_device_layer_params`'s ``sd_implant_layer``/``sd_implant_present``
-#: -- the family's ``"nplus"``/``"pplus"`` role, selected by ``flavor``).
-#:
-#: GF180mcu DF.12 requires an implant over every Comp body. The implant must
-#: enclose the full-height gate by 0.23 µm (NP.5a/PP.5a) and extend past
-#: Comp by 0.16 µm (NP.5b/PP.5b). The 0.25 µm margin clears both (#1577).
-#: SG13G2 PFET arrays resolve their device-specific pSD in :func:`_device_implant`.
-_PDK_SD_IMPLANT_MARGIN_UM: dict[str, float] = {
-    "gf180mcu": 0.25,  # NP.5a/PP.5a (gate overlap) are 0.23um
-    # sky130 (issue #2934): n/psdm.5a, "min. n/psdm enclosure diff except
-    # butting edge", 0.125um (sky130A.lydrc, PDK c6d73a35).
-    "sky130": 0.125,
-}
-
-
-#: Minimum same-layer spacing (um) between two separate source/drain implant
-#: shapes, for a family whose implant boxes can land closer than that
-#: between adjacent unit devices (issue #2934): sky130's ``nsdm.2``/``psdm.2``
-#: is 0.38um, while the per-unit boxes (diff + 0.125um margin) sit only
-#: ~0.15um apart in a ``mos_array``/``diff_pair`` row. Gaps below this are
-#: closed (the shapes merge) in :func:`~klayout_tools.gen._close_implant_gaps`.
-#: A family absent from this table is left untouched (``0.0``).
-_PDK_SD_IMPLANT_MIN_SPACE_UM: dict[str, float] = {
-    "sky130": 0.38,  # nsdm.2/psdm.2 (sky130A_mr.drc)
-}
-
-
-def _device_implant(family: str, flavor: str) -> tuple[Any, float, float]:
-    """Drawing layer, active enclosure and inter-island spacing, in µm."""
-    if family == "sg13g2" and flavor == "pfet":
-        import klayout.db as kdb
-
-        return kdb.LayerInfo(14, 0), 0.18, 0.31  # pSD.c and pSD.b
-    role = "nplus" if flavor == "nfet" else "pplus"
-    return (
-        _role_layer_info(family, role),
-        _sd_implant_margin_um(family),
-        _sd_implant_min_space_um(family),
-    )
-
-
-def _device_well_enclosure_um(family: str, params: dict[str, Any]) -> float:
-    if family == "sg13g2" and params.get("flavor") == "pfet":
-        return 0.62 if params.get("voltage_flavor") == "hv" else 0.31  # NW.c1 / NW.c
-    return WELL_ENCLOSURE_MARGIN_UM
-
-
-def _sd_implant_min_space_um(family: str) -> float:
-    return _PDK_SD_IMPLANT_MIN_SPACE_UM.get(family, 0.0)
-
-
-def _sd_implant_margin_um(family: str) -> float:
-    """Return ``family``'s source/drain implant margin (see
-    :data:`_PDK_SD_IMPLANT_MARGIN_UM`), or ``0.0`` for a family that declares
-    none -- byte-for-byte unchanged geometry there (no implant drawn)."""
-    return _PDK_SD_IMPLANT_MARGIN_UM.get(family, 0.0)
 
 
 #: Margin (um) a tap/collector *ring*'s own implant
@@ -363,17 +312,6 @@ _PDK_RING_IMPLANT_MARGIN_UM: dict[str, float] = {
 #: ``nsdm``/``psdm`` around it and ``difftap.10``/``n/psdm.8`` tie the
 #: implant type to the well underneath (issue #2934).
 _DISTINCT_TAP_IMPLANT_FAMILIES = frozenset({"sky130"})
-
-
-#: Margin (um) the ``npc`` box grows beyond each poly-contact licon (issue
-#: #2934): 0.1um, sky130 rule ``licon.15`` from the PDK's ``sky130A.lydrc``
-#: (``sky130A.tech``'s cifoutput grows only 0.095um; ``sky130A_mr.drc`` has
-#: no such rule). A family absent here draws no ``npc``.
-_PDK_NPC_MARGIN_UM: dict[str, float] = {"sky130": 0.1}
-
-#: ``npc.2`` same-layer spacing (um); closer ``npc`` shapes are merged
-#: (``sky130A_mr.drc`` marks it "should be manually merged").
-_PDK_NPC_MIN_SPACE_UM: dict[str, float] = {"sky130": 0.27}
 
 
 def _bjt_unit_implant_margin_um(family: str) -> float:
@@ -457,11 +395,8 @@ def _ring_implant_margin_um(family: str) -> float:
 #: ``gate_contact``/``fingers`` beyond that default grows the landing pad's
 #: own footprint further and is not verified against this fixed margin.
 #:
-#: A family absent from this table falls back to :data:`WELL_ENCLOSURE_MARGIN_UM`
-#: (see :func:`_voltage_flavor_mark_margin_um`) -- sky130/sg13g2/sg13cmos5l's
-#: own ``voltage_flavor`` markers (``esd_mark``'s ``Dualgate``/``ThickGateOx``
-#: reuse, and gf180mcu's own pre-#1577 marker) never needed a bigger box, so
-#: every existing caller there keeps byte-for-byte identical geometry.
+#: The shared fallback is :data:`WELL_ENCLOSURE_MARGIN_UM`. IHP MOS arrays
+#: resolve the ThickGateOx enclosure separately in :func:`_mos_array_layer_params`.
 _PDK_VOLTAGE_FLAVOR_MARK_MARGIN_UM: dict[str, float] = {
     "gf180mcu": 1.2,  # DV.8 (Dualgate enclose Poly2) is 0.4um past a
     # landing pad whose own top overhang (_PDK_GATE_PAD_ACTIVE_CLEARANCE_UM's
@@ -478,13 +413,8 @@ def _voltage_flavor_mark_margin_um(family: str) -> float:
     return _PDK_VOLTAGE_FLAVOR_MARK_MARGIN_UM.get(family, WELL_ENCLOSURE_MARGIN_UM)
 
 
-#: Per-family nwell enclosure margin (um) of the n-tap guard ring
-#: (:data:`WELL_ENCLOSURE_MARGIN_UM` for a family absent here, byte-for-byte).
-#:
-#: ``sky130`` only (issue #3115): the PDK's ``difftap.10`` (nwell overlap of
-#: n-tap) is 0.18um -- the curated deck's ``tap.enclosed.nwell.1`` (#9037);
-#: 0.2um clears it with headroom.
-#:
+#: Per-family LV nwell enclosure margin (um) of the n-tap guard ring.
+#: Sky130 difftap.10 (``tap.enclosed.nwell.1``) requires 0.18 um (#3115).
 #: ``sg13g2`` and ``sg13cmos5l`` (issue #4426): IHP ``NW.e`` (NWell enclosure
 #: of N+ Activ well tie, deck rule ``nwell.enclosing.nactiv.1``) is 0.24um in
 #: both decks; 0.25um matches ``WELL_TAP_ENCLOSURE_MARGIN_UM`` (issue #3573).
@@ -495,9 +425,10 @@ _PDK_RING_WELL_MARGIN_UM: dict[str, float] = {
 }
 
 
-def _ring_well_margin_um(family: str) -> float:
-    """Return ``family``'s n-tap ring nwell enclosure margin (see
-    :data:`_PDK_RING_WELL_MARGIN_UM`), or :data:`WELL_ENCLOSURE_MARGIN_UM`."""
+def _ring_well_margin_um(family: str, voltage_flavor: str = "") -> float:
+    """NWell enclosure of the n-tap ring, including the SG13G2 ThickGateOx column."""
+    if family == "sg13g2" and voltage_flavor == "hv":
+        return 0.63  # NW.e1: 0.62 um plus the same grid headroom as NW.e
     return _PDK_RING_WELL_MARGIN_UM.get(family, WELL_ENCLOSURE_MARGIN_UM)
 
 
@@ -1778,16 +1709,9 @@ def _device_layer_params(
     unit-device drawing (via :func:`_diff_pair_layer_params`) and so inherits
     the resolved clearance with no separate lookup needed.
 
-    Also resolves three more geometry/layer knobs, all issue #1577, all
-    ``0.0``/absent on every family except gf180mcu (whose real signoff deck
-    needs each -- see each constant's own docstring for the exact rule ids):
-    ``contact_gate_offset_um`` (:func:`_contact_gate_extra_offset_um`, a
-    contact-to-gate spacing floor), ``bottom_endcap_um``
-    (:func:`_gate_bottom_endcap_um`, a gate-stripe bottom-edge endcap
-    extension), and ``sd_implant_layer``/``sd_implant_present``/
-    ``sd_implant_margin_um`` (a source/drain implant covering the unit's
-    ``active`` box, selected by ``params.flavor`` between the family's
-    ``"nplus"``/``"pplus"`` roles -- see :func:`_sd_implant_margin_um`)."""
+    The device also receives the family's contact-to-gate offset, bottom and top
+    gate endcaps, and the source/drain implant layer, enclosure and spacing
+    resolved by :func:`_device_implant` for its polarity and voltage class."""
     import klayout.db as kdb
 
     family = pdk_family(pdk_info["variant"])
@@ -1815,9 +1739,9 @@ def _device_layer_params(
             "flavor='nfet'"
         )
     flavor = params.get("flavor", "nfet")
-    sd_implant, sd_implant_margin, sd_implant_space = _device_implant(family, flavor)
-    npc = _role_layer_info(family, "npc")
-    npc_margin = _PDK_NPC_MARGIN_UM.get(family, 0.0)
+    sd_implant, sd_implant_margin, sd_implant_space = _device_implant(
+        family, flavor, voltage_flavor
+    )
     # MOS capacitor (issue #3283): the marker layer must resolve and `w_um`
     # must clear the deck's own COMP min-width rule for the selected oxide,
     # else the request fails here rather than drawing an unmarked or
@@ -1861,6 +1785,7 @@ def _device_layer_params(
         **flavor_params,
         "voltage_flavor_mark_margin_um": _voltage_flavor_mark_margin_um(family),
         "gate_pad_clearance_um": _gate_pad_clearance_um(family),
+        **_ring_clearance_params(family),
         "contact_gate_offset_um": _contact_gate_extra_offset_um(family),
         "bottom_endcap_um": _gate_bottom_endcap_um(family),
         "top_endcap_um": _gate_top_endcap_um(family),
@@ -1869,10 +1794,7 @@ def _device_layer_params(
         ),
         "sd_implant_present": sd_implant is not None and sd_implant_margin > 0,
         "sd_implant_margin_um": sd_implant_margin if sd_implant is not None else 0.0,
-        "npc_layer": npc if npc is not None else kdb.LayerInfo(0, 0),
-        "npc_present": npc is not None and npc_margin > 0,
-        "npc_margin_um": npc_margin if npc is not None else 0.0,
-        "npc_min_space_um": _PDK_NPC_MIN_SPACE_UM.get(family, 0.0),
+        **npc_layer_params(family),
         "device_well_enclosure_um": _device_well_enclosure_um(family, params),
         "sd_implant_min_space_um": sd_implant_space,
     }
@@ -1883,8 +1805,8 @@ def _device_layer_params(
     return layer_params
 
 
-def _res_contact_fixed_size_um(family: str) -> float:
-    """Fixed side of an ordinary square poly-resistor contact, in µm."""
+def _square_contact_fixed_size_um(family: str) -> float:
+    """Fixed side of an ordinary square contact, in µm."""
     if family == "sg13cmos5l":
         # Its maximal deck selects Cont_SQ at exactly 0.16 x 0.16 µm.
         # Larger areas are contact bars with separate width and length rules.
@@ -1911,7 +1833,10 @@ def _resistor_layer_params(
     *widest* flavour in the table needs, with the tail slots of a narrower
     flavour left absent (:func:`~.gen_res_head._res_flavor_slot_params`).
     Absence follows the `well_present`/`bjt_mark_present` precedent (the
-    generator omits that layer entirely).
+    generator omits that layer entirely). The poly-body path also resolves
+    the ``npc`` cap of its end contacts (:func:`.gen_npc.npc_layer_params`,
+    sky130 ``licon.15``, issue #11397); a ``metal_level`` request resolves
+    none, its "contact" being a via on metal.
 
     Also resolves ``dummy_layer``/``dummy_present`` (issue #491), the same
     optional PDK dummy-device marker :func:`_device_layer_params` resolves --
@@ -1997,13 +1922,14 @@ def _resistor_layer_params(
         "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
         "contact_fixed_size_um": 0.0
         if end_w_um > 0.0
-        else _res_contact_fixed_size_um(family),
+        else _square_contact_fixed_size_um(family),
         "end_contact_w_um": end_w_um,
         "end_contact_h_um": end_h_um,
         "metal_layer": _role_layer_info(family, "metal"),
         "res_mark_layer": mark if mark is not None else kdb.LayerInfo(0, 0),
         "res_mark_present": mark is not None,
         "res_poly_heads_only": family in _PDK_RES_POLY_HEADS_ONLY,
+        **npc_layer_params(family),
         **dummy_params,
     }
     # Issues #2449/#9799/#3000/#10214: where each mask sits on the unit.
@@ -2066,23 +1992,6 @@ def _cap_family_layers(family: str) -> dict[str, tuple[int, int] | None]:
     }
 
 
-def _check_cap_stack_supported(family: str, params: dict[str, Any]) -> None:
-    """Reject ``stack=2`` on a family it is not verified on, or without
-    ``connect="parallel"`` (issue #3332). A no-op for ``stack=1``."""
-    if params.get("stack", 1) != 2:
-        return
-    if family not in _PDK_CAP_STACK_GEOMETRY_UM:
-        raise GenError(
-            "generator 'cap_array': params.stack=2 is only supported on "
-            f"{', '.join(sorted(_PDK_CAP_STACK_GEOMETRY_UM))}, not on PDK "
-            f"family '{family}'"
-        )
-    if params.get("connect", "independent") != "parallel":
-        raise GenError(
-            "generator 'cap_array': params.stack=2 requires connect='parallel'"
-        )
-
-
 def _cap_array_layer_params(
     pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -2101,9 +2010,8 @@ def _cap_array_layer_params(
     Also resolves, all of them harness-computed from the resolved family and
     never request-facing (each declared ``hidden=True``, issue #6757):
 
-    - the :data:`_CAP_GEOMETRY_MIN_KEYS` geometry floors (issues #1455/#1555,
-      see :func:`_cap_geometry_min_um`) -- ``0.0`` each for a family that
-      overrides nothing, leaving the generic geometry untouched;
+    - the :data:`_CAP_GEOMETRY_MIN_KEYS` floors (:func:`_cap_geometry_min_um`,
+      ``0.0`` = generic) and ``cap_top_contact_array`` (issue #11782);
     - :data:`_MAX_CAP_TOP_PLATE_REQUIRES` ``cap_top_requires_<i>_layer``/
       ``cap_top_requires_<i>_present`` slot pairs (issue #1555), the extra
       masks that must cover the top plate for this family's own MiM device
@@ -2111,15 +2019,16 @@ def _cap_array_layer_params(
       ``res_array``'s own ``res_flavor_<i>_*`` slots, with a family needing
       fewer masks leaving its tail slots absent;
     - the separate-plate bank's ``cap_bank_*`` floors and ``cap_bank_present``
-      (issue #8882), resolved from the variant for ``connect="parallel"``,
-      inactive defaults otherwise."""
+      (#8882), from the variant for ``connect="parallel"``, else inactive."""
     import klayout.db as kdb
 
     family = pdk_family(pdk_info["variant"])
     variant = pdk_info["variant"]
     _check_cap_stack_supported(family, params)
     _check_cap_parallel_supported(variant, family, params)
-    layers = _cap_family_layers(family)
+    base_layers = _cap_family_layers(family)
+    check_cap_level_supported(family, params)
+    layers = cap_level_layers(family, params, base_layers)
     top_via = layers["cap_top_via"]
     top_via_metal = layers["cap_top_via_metal"]
     top_requires = _cap_top_plate_requires(family)
@@ -2137,7 +2046,8 @@ def _cap_array_layer_params(
             else kdb.LayerInfo(0, 0)
         ),
         "cap_top_via_metal_present": top_via_metal is not None,
-        **_cap_geometry_min_um(family),
+        **cap_level_floors(family, params, _cap_geometry_min_um(family)),
+        "cap_top_contact_array": cap_top_contact_array(family),
     }
     stack_geometry = _PDK_CAP_STACK_GEOMETRY_UM.get(family)
     for name in ("cap2_top_plate", "cap2_top_via", "cap2_top_via_metal"):
@@ -2266,8 +2176,10 @@ def _ring_layer_params(
     else:
         well_tie = well is not None and params.get("flavor") == "pfet"
     ring_implant = _ring_tap_implant_layer(family, well_tie)
-    # Issue #6025: `guard_ring`'s own optional `voltage_flavor` marker over
-    # its well tie (`diff_pair`/`mos_array` already resolve theirs).
+    gap_enclosure = _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0)
+    if family == "sg13g2" and generator_name in ("mos_array", "diff_pair"):
+        gap_enclosure = 0.07  # Cnt.c: Activ enclosure at each cut face.
+    # The standalone ring resolves its own voltage marker (#6025).
     flavor_params = (
         _voltage_flavor_layer_params(family, params.get("voltage_flavor", ""))
         if generator_name == "guard_ring"
@@ -2277,6 +2189,7 @@ def _ring_layer_params(
         **flavor_params,
         "tap_layer": _role_layer_info(family, "tap"),
         "contact_layer": _role_layer_info(family, "contact"),
+        "gap_contact_enclosure_um": gap_enclosure,
         "mfg_grid_um": mfg_grid_um(family, PDK_ROLE_LAYERS[family].get("contact")),
         "contact_fixed_size_um": cut_fixed_size_um(
             family, PDK_ROLE_LAYERS[family].get("contact")
@@ -2284,7 +2197,9 @@ def _ring_layer_params(
         "metal_layer": _role_layer_info(family, "metal"),
         "well_layer": well if well is not None else kdb.LayerInfo(0, 0),
         "well_present": well is not None,
-        "ring_well_margin_um": _ring_well_margin_um(family),
+        "ring_well_margin_um": _ring_well_margin_um(
+            family, params.get("voltage_flavor", "")
+        ),
         "ring_implant_layer": (
             ring_implant if ring_implant is not None else kdb.LayerInfo(0, 0)
         ),
@@ -2302,23 +2217,12 @@ def _ring_layer_params(
 def _mos_array_layer_params(
     pdk_info: dict[str, Any], params: dict[str, Any]
 ) -> dict[str, Any]:
-    """``mos_array`` composes a unit-device array's own layer roles
-    (:func:`_device_layer_params`) and, only when ``params.add_guard_ring``
-    is actually requested, ``guard_ring``'s ring role
-    (:func:`_ring_layer_params`, issue #1493).
+    """Resolve the MOS array's device geometry, contacts and optional ring.
 
-    This is deliberately *conditional*, unlike :func:`_diff_pair_layer_params`/
-    :func:`_esd_device_layer_params` (which always resolve the ring role,
-    since a ring is those generators' own primary composition and both are
-    listed in :data:`_GENERATOR_FAMILY_DEFERRED` outright for a family with
-    no ``"tap"`` role). ``mos_array``'s guard ring is opt-in and defaults to
-    off: resolving the ring role unconditionally would regress every
-    existing no-ring ``mos_array`` request on such a family (e.g.
-    ``sg13cmos5l``, which has no ``"tap"`` role but carries passing
-    ``mos_array`` coverage predating this issue). ``tap_layer`` falls back to
-    ``kdb.LayerInfo(0, 0)`` when the ring role is not resolved -- unused by
-    ``produce_impl`` unless ``add_guard_ring`` is set, mirroring every other
-    ``*_layer``-without-a-``*_present``-gate default in this module."""
+    Families with a tap-distance rule also need the ring layers for standalone
+    tap pads. Otherwise resolve those layers only for an explicitly requested
+    ring, so ringless arrays work on SG13CMOS5L, which has no tap layer.
+    """
     import klayout.db as kdb
 
     layer_params = _device_layer_params(pdk_info, params)
@@ -2331,6 +2235,17 @@ def _mos_array_layer_params(
         )
     else:
         layer_params.setdefault("tap_layer", kdb.LayerInfo(0, 0))
+    if family in ("sg13g2", "sg13cmos5l"):
+        # Gat.c needs full-width poly beyond both channel edges. This also
+        # removes the flush poly/active edge seen as zero extension by Act.c.
+        layer_params.update(
+            bottom_endcap_um=0.18,
+            top_endcap_um=0.18,
+            contact_fixed_size_um=_square_contact_fixed_size_um(family),
+        )
+        if params.get("voltage_flavor") == "hv":
+            # TGO.a, ThickGateOx over Activ.
+            layer_params["voltage_flavor_mark_margin_um"] = 0.27
     return apply_mos_array_mv_ring_margins(layer_params, family, params)
 
 
@@ -2536,6 +2451,7 @@ def _esd_device_layer_params(
         ),
         "metal_layer": _role_layer_info(family, "metal"),
         "tap_layer": _role_layer_info(family, "tap"),
+        "gap_contact_enclosure_um": _PDK_RING_GAP_CONTACT_ENCLOSURE_UM.get(family, 0.0),
         "esd_mark_layer": esd_mark if esd_mark is not None else kdb.LayerInfo(0, 0),
         "esd_mark_present": esd_mark is not None,
         "salicide_block_layer": (
@@ -2543,6 +2459,7 @@ def _esd_device_layer_params(
         ),
         "salicide_block_present": salicide_block is not None,
         "contact_gate_offset_um": _contact_gate_extra_offset_um(family),
+        **_esd_clearance_params(family),
         "bottom_endcap_um": _gate_bottom_endcap_um(family),
         "top_endcap_um": _gate_top_endcap_um(family),
         "sd_implant_layer": (
@@ -2550,6 +2467,7 @@ def _esd_device_layer_params(
         ),
         "sd_implant_present": sd_implant is not None and sd_implant_margin > 0,
         "sd_implant_margin_um": sd_implant_margin if sd_implant is not None else 0.0,
+        **npc_layer_params(family),
         "ring_implant_layer": (
             ring_implant if ring_implant is not None else kdb.LayerInfo(0, 0)
         ),

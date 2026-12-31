@@ -17,9 +17,9 @@ def add_chip_parser(
     _add_pdk_args: Callable[..., Any],
     _add_format_arg: Callable[..., Any],
 ) -> None:
-    """Register ``klt chip`` with its ``check`` stage.
+    """Register ``klt chip`` with its ``check`` and ``ring`` stages.
 
-    One stage ships today; the ring, interface, assemble, signoff and run
+    Two stages ship today; the interface, assemble, signoff and run
     stages of ``docs/design/chip-assembly.md`` section 2 register here as
     they land, each as its own leaf so ``klt mcp serve`` derives one tool per
     stage.
@@ -31,7 +31,8 @@ def add_chip_parser(
             "Chip assembly in stages, each separately falsifiable and "
             "returning its own result envelope (docs/design/chip-assembly.md). "
             "`check` validates an I/O library description against the LEF, "
-            "Liberty and GDS of its source. " + _DOC
+            "Liberty and GDS of its source; `ring` builds the pad ring of a "
+            "chip request. " + _DOC
         ),
     )
     chip_sub = chip.add_subparsers(dest="chip_command", metavar="<stage>")
@@ -66,6 +67,32 @@ def add_chip_parser(
     )
     _add_format_arg(check)
     check.set_defaults(func=chip_cmd.run_check)
+
+    ring = chip_sub.add_parser(
+        "ring",
+        help="build the pad ring of a klt.chip.request/1: GDS, DEF and netlist",
+        description=(
+            "Place the I/O library cells of a chip request on the die's pad "
+            "slots, fill every gap and break the rails at power-domain "
+            "boundaries; write <name>_padring.gds, <name>.def, "
+            "<name>_padring.v, <name>_padring.spice and ring.json, then verify "
+            "the rails with the seam-check and ring-check engines. Exit 3 when "
+            "any claim fails. " + _DOC
+        ),
+    )
+    ring.add_argument(
+        "request", metavar="REQUEST", help="path to a klt.chip.request/1 JSON file"
+    )
+    _add_pdk_args(ring)
+    ring.add_argument(
+        "-o",
+        "--output",
+        default="out",
+        metavar="DIR",
+        help="directory the artifacts and ring.json go to (default: out)",
+    )
+    _add_format_arg(ring)
+    ring.set_defaults(func=chip_cmd.run_ring)
 
 
 __all__ = ["add_chip_parser"]

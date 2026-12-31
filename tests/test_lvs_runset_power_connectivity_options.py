@@ -28,7 +28,9 @@ from klayout_tools.lvs_power import (
     _parse_power_connectivity,
     _stub_gate_level_power_connectivity,
 )
-from klayout_tools.signoff_power_delivery import _lvs_reference_carries_supplies
+from klayout_tools.signoff_power_delivery_supply_pairing import (
+    _lvs_reference_carries_supplies,
+)
 
 tmp_path = lvs_tmp_repo.tmp_path  # pytest collects the fixture by module-level name
 fake_klayout = base.fake_klayout  # pytest collects the fixture by module-level name
@@ -294,7 +296,8 @@ def test_unsupported_option_error_names_power_connectivity(tmp_path, fake_klayou
     assert str(refused.value) == (
         "options.combine_devices is not supported by engine 'klayout-runset' "
         "(supported: runset_timeout_s, klayout_binary, "
-        "abstract_cell_name_binding, power_connectivity, keep_extracted)"
+        "abstract_cell_name_binding, power_connectivity, anchor_top_level_pins, "
+        "keep_extracted)"
     )
 
 

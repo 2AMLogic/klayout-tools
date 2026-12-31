@@ -40,13 +40,11 @@ def add_sta_parser(
             "exclusive: `def` -- an already-routed (or pre-route) DEF -- or, "
             "DEF-free, `verilog` -- a structural gate-level netlist (e.g. `klt "
             "synthesize`'s own `netlist_path`) linked with "
-            "`read_lef`/`read_verilog`/`link_design` and timed against liberty + "
-            "`constraints.clock_port`/`clock_period_ns` alone, with no placement or "
-            "routing of any kind and OpenSTA's own ideal wire-load estimate (optional "
-            "`constraints.wire_load_model`/`wire_load_mode`); its response is "
-            'labelled `geometry_source: "netlist_estimate"` rather than `def` mode\'s '
-            '`"routed"`, so an estimate is never mistaken for a post-route number '
-            "(issue #1825). Unlike `klt place-and-route`, this command never places, "
+            "`read_lef`/`read_verilog`/`link_design`. In netlist mode a matching "
+            "`spef` annotates the linked nets and pins. Without a SPEF, optional "
+            "`constraints.wire_load_model`/`wire_load_mode` select a Liberty wire-load "
+            'estimate. Both report `geometry_source: "netlist_estimate"` and use ideal '
+            "clocks. Unlike `klt place-and-route`, this command never places, "
             "routes, or runs CTS -- there is no `target_stage`; the geometry handed "
             "in is the one and only geometry analysed. This is what makes correct "
             "corner characterization possible: analysing one fixed piece of geometry "
@@ -457,6 +455,19 @@ def add_place_and_route_parser(
             "the populated outputs.dir refusal; adds a `resume` response "
             "block. Not combinable with --check or pdk.rebuild_corners. "
             "See docs/cli/place-and-route.md, 'Resuming an interrupted run'"
+        ),
+    )
+    place_and_route_parser.add_argument(
+        "--route-checkpoint",
+        dest="route_checkpoint",
+        metavar="PASS",
+        type=int,
+        default=None,
+        help=(
+            "with --resume on the local backend, finish the route stage from "
+            "detailed_route pass PASS (0 is the initial route). A failed run "
+            "lists saved passes in error.route_checkpoints. For examples, see "
+            "docs/cli/place-and-route.md"
         ),
     )
     _add_flow_verify_args(

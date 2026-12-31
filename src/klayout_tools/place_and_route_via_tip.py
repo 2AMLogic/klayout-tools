@@ -12,10 +12,11 @@ deck (``klt drc --engine klayout --deck-file``) reports hundreds of
 tip-spacing violations against the very geometry the router inserted -- the
 disagreement issue #4495 asks this stage to surface.
 
-The sibling landing repair can remove redundant pads, shrink protrusions, and
+The sibling landing repair can remove redundant pads, shrink protrusions,
 lengthen facing M1 edges at a pair of placed landings or between a
-cut-flush landing and a wire. This checker measures the resulting geometry,
-including residual wire tips and unsafe landing pairs. It only reads geometry.
+cut-flush landing and a wire, and lengthen an edge a pad cut to a tip. This
+checker measures the resulting geometry, including residual wire tips and
+unsafe landing pairs. It only reads geometry.
 
 What it measures
 ----------------
@@ -109,9 +110,9 @@ import math
 from typing import Any
 
 from .pdk_families import pdk_variant_family
+from .place_and_route_via_index import via_cell_indices
 
 _ASAP7_FAMILY = "asap7"
-_VIA_PREFIX = "VIA_"
 
 #: Routing layers the deck states the length-conditioned tip-spacing family
 #: for (``decks/asap7.drc``, Table 3.12.1: "rules stated for M1 apply to M2
@@ -204,23 +205,19 @@ def _edge_classes(edges: Any, dbu_um: float) -> dict[str, Any]:
     }
 
 
-def _placed_pads(kdb: Any, layout: Any, top_cell: Any, layer_index: int) -> Any:
+def _placed_pads(
+    kdb: Any, top_cell: Any, layer_index: int, via_indices: set[int]
+) -> Any:
     """Every ``VIA_*`` cell's shapes on ``layer_index``, in top-cell
     coordinates -- the router-inserted landing geometry this pass attributes
     violations to. Pads nested inside another cell are included too, via the
     recursive shape iterator restricted to those cells."""
-    via_indices = [
-        c.cell_index()
-        for c in layout.each_cell()
-        if c.name.startswith(_VIA_PREFIX) and c.cell_index() != top_cell.cell_index()
-    ]
     if not via_indices:
         return None
     pads = kdb.Region()
     it = top_cell.begin_shapes_rec(layer_index)
     it.unselect_all_cells()
-    for index in via_indices:
-        it.select_cells([index])
+    it.select_cells(sorted(via_indices))
     pads.insert(it)
     return pads.merged()
 
@@ -288,6 +285,7 @@ def check_via_pad_tips(
     variant: str,
     lef_to_gds: dict[str, tuple[int, int]],
     drcfill_regions: dict[str, Any] | None = None,
+    via_indices: set[int] | None = None,
 ) -> dict[str, Any]:
     """Count the deck's ``M1``-``M3`` tip-spacing violations in the merged
     layout, and how many of them touch a ``VIA_*`` landing pad or a
@@ -318,6 +316,7 @@ def check_via_pad_tips(
     if pdk_variant_family(variant) != _ASAP7_FAMILY:
         return _report("skipped", f"PDK family of '{variant}' is not ASAP7; no-op")
 
+    indices = via_cell_indices(layout, top_cell, via_indices)
     report = _report("clean")
     checked = 0
     for lef_layer in _TIP_RULE_LEF_LAYERS:
@@ -331,7 +330,7 @@ def check_via_pad_tips(
         merged = kdb.Region(top_cell.begin_shapes_rec(layer_index)).merged()
         if merged.is_empty():
             continue
-        pads = _placed_pads(kdb, layout, top_cell, layer_index)
+        pads = _placed_pads(kdb, top_cell, layer_index, indices)
         fills = None if drcfill_regions is None else drcfill_regions.get(lef_layer)
         report["rules"].extend(
             _check_layer(

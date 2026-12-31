@@ -148,6 +148,11 @@ class JobObserver:
     retired_job: Callable[[str], bool] | None = None
     retry_inputs: RetryInputs | None = None
     on_job_planned: Callable[[str], None] | None = None
+    #: Keep the launch result separate from the job's last observed fleet state.
+    on_launch_error: Callable[[str, str | None], None] | None = None
+    #: Called as ``on_launch_queued(job_id, queued)`` around a wait at this
+    #: process's launch gate (issue #11975).
+    on_launch_queued: Callable[[str, bool], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -316,13 +321,18 @@ def notify_attached(
     receipt_path: str | None = None,
     *,
     allocated: bool = False,
+    staged: bool = False,
 ) -> None:
     """Track a verified existing job before its first status read for stall retries.
 
     Restore confirmation from the shard map or matching receipt before the
-    scheduler can observe the attachment as pending."""
+    scheduler can observe the attachment as pending. A staged reservation
+    that may still need a launch is tracked even with retries disabled."""
     observer = current_job_observer()
-    if observer is not None and observer.on_attached is not None:
+    if observer is None:
+        return
+    record = observer.on_job if staged else observer.on_attached
+    if record is not None:
         from .sim_batch_receipt import receipt_confirms_allocation
 
         if observer.on_launched is not None and (
@@ -333,9 +343,24 @@ def notify_attached(
             )
         ):
             observer.on_launched(job_id, True)
-        observer.on_attached(job_id)
+        record(job_id)
         if observer.on_inventory is not None:
             observer.on_inventory(config, set())
+
+
+def report_launch_error(job_id: str, code: str | None) -> None:
+    """Forward the job's own launch error before the shard reports are merged."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_launch_error is not None:
+        observer.on_launch_error(job_id, code)
+
+
+def report_launch_queued(job_id: str, queued: bool) -> None:
+    """Tell this thread's observer that a launcher command for ``job_id`` is
+    queued at the launch gate, or no longer is."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_launch_queued is not None:
+        observer.on_launch_queued(job_id, queued)
 
 
 def report_launched(job_id: str, allocated: bool) -> None:

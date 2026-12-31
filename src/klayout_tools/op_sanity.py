@@ -97,7 +97,7 @@ import re
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import _spice_number as spice_number
@@ -120,7 +120,9 @@ from .op_sanity_diagnostics import (
     _wiring_findings,
 )
 from .op_sanity_includes import IncludedLine, IncludeState, expand_includes
+from .op_sanity_nodes import bind_ports, map_node
 from .op_sanity_pdk import resolve_lint_pdk
+from .op_sanity_rails import _classify_rails, _rail_supply_v
 from .sim_case_names import validate_request_measurements
 from .sim_corner_point import CornerPoint
 from .sim_corners import expand_corners
@@ -155,20 +157,6 @@ _OP_PARAM_KEYS = {
 #: analog blocks this repo targets (the 5T OTA reference runs a 20 uA tail)
 #: and well above the leakage a genuinely-off BSIM4 device reports.
 _DEFAULT_OFF_CURRENT_A = 1e-9
-
-#: Node names always treated as ground, independent of what the request
-#: declares. ``0`` is SPICE's own global ground; the rest are the
-#: conventional spellings sky130/gf180mcu netlists and this repo's own
-#: extracted netlists use.
-_DEFAULT_GROUND_NODES = frozenset(
-    {"0", "gnd", "gnd!", "gnda", "gndd", "vss", "vssa", "vssd", "vgnd", "vsubs"}
-)
-
-#: Node names treated as the positive supply when the request declares no
-#: ``corners.supply_v`` axis to derive it from (see :func:`_classify_rails`).
-_DEFAULT_SUPPLY_NODES = frozenset(
-    {"vdd", "vdda", "vddd", "vcc", "vcca", "vccd", "vpwr", "vpb"}
-)
 
 #: Case-insensitive substrings mapping a model/subcircuit name to a MOS
 #: channel type. Complements ``sim.py``'s ``_SUBCKT_FAMILY_KEYWORDS`` (which
@@ -278,6 +266,7 @@ class ParsedNetlist:
         "unexpanded",
         "expanded_instances",
         "expansion_truncated",
+        "shared_nodes",
     )
 
     def __init__(self) -> None:
@@ -286,8 +275,8 @@ class ParsedNetlist:
         self.nodes: set[str] = set()
         #: node name -> number of element terminals attached to it
         self.node_degree: dict[str, int] = {}
-        #: independent voltage sources: name (lower-cased, no `V` prefix) ->
-        #: ``(plus_node, minus_node, value_or_None)``
+        #: independent voltage sources: full element name (lower-cased, type
+        #: letter included) -> ``(plus_node, minus_node, value_or_None)``
         self.sources: dict[str, tuple[str, str, float | None]] = {}
         self.params: dict[str, float] = {}
         #: instance names that look like MOS devices but whose channel type
@@ -301,6 +290,7 @@ class ParsedNetlist:
         self.expanded_instances = 0
         #: set once the expansion cap was hit; later subckt calls are skipped
         self.expansion_truncated = False
+        self.shared_nodes: Mapping[str, str] = {}
 
 
 #: ``--op-lint-corner`` sentinel: bias every expanded corner (issue #4650).
@@ -419,7 +409,10 @@ def _split_subckts(
 
 
 def parse_netlist(
-    text: str, model_overrides: dict[str, Any], base_dir: str | None = None
+    text: str,
+    model_overrides: dict[str, Any],
+    base_dir: str | None = None,
+    shared_nodes: Mapping[str, str] | None = None,
 ) -> ParsedNetlist:
     """Parse a ``klt sim``-convention netlist *body* into the structural
     facts the lint needs: MOS instances with their four terminals, every
@@ -438,6 +431,7 @@ def parse_netlist(
     "Netlist convention").
     """
     parsed = ParsedNetlist()
+    parsed.shared_nodes = shared_nodes or {}
     state = IncludeState(base_dir)
 
     body_lines = _logical_lines(text)
@@ -494,13 +488,6 @@ def _collect_params_and_models(
     return model_kinds
 
 
-def _map_node(token: str, prefix: str, node_map: dict[str, str]) -> str:
-    node = token.lower()
-    if not prefix or node == "0":
-        return node
-    return node_map.get(node, f"{prefix.lower()}{node}")
-
-
 def _walk_lines(
     parsed: ParsedNetlist,
     lines: list[str],
@@ -524,7 +511,7 @@ def _walk_lines(
         element = leaf[0].upper()
 
         def mapped(items: list[str]) -> list[str]:
-            return [_map_node(tok, prefix, node_map) for tok in items]
+            return [map_node(tok, prefix, node_map) for tok in items]
 
         if element == "M" and len(tokens) >= 6:
             nodes = mapped(tokens[1:5])
@@ -597,7 +584,7 @@ def _walk_instance(
             model_kinds,
             model_overrides,
             prefix=f"{name}.",
-            node_map=dict(zip(definition.ports, nodes, strict=True)),
+            node_map=bind_ports(definition.ports, nodes, parsed.shared_nodes),
             stack=(*stack, model.lower()),
         )
     elif pdk_style:
@@ -627,7 +614,7 @@ def _walk_passive(
     nodes = mapped(tokens[1 : 1 + count])
     if element == "V" and len(nodes) == 2 and not prefix:
         rest = " ".join(tokens[3:])
-        parsed.sources[leaf[1:].lower()] = (
+        parsed.sources[leaf.lower()] = (
             nodes[0],
             nodes[1],
             _source_value(rest, parsed.params),
@@ -695,72 +682,6 @@ def _source_value(rest: str, params: dict[str, float]) -> float | None:
     if tokens:
         return _parse_number(tokens[0], params)
     return None
-
-
-# --------------------------------------------------------------------------- #
-# Rail classification
-# --------------------------------------------------------------------------- #
-
-
-def _classify_rails(
-    parsed: ParsedNetlist,
-    supply_keys: list[str],
-    overrides: dict[str, Any],
-) -> tuple[set[str], set[str]]:
-    """Ground and positive-supply node sets for this netlist.
-
-    Three sources, in increasing precedence: the conventional node-name
-    spellings (:data:`_DEFAULT_GROUND_NODES`/:data:`_DEFAULT_SUPPLY_NODES`),
-    the request's own ``corners.supply_v`` keys -- which name **source
-    elements** ``klt sim`` ``alter``s, so each one's positive terminal is by
-    construction a declared supply rail -- and an explicit
-    ``op_lint.rails`` override.
-
-    Deliberately narrow: a node is *not* promoted to "supply" merely because
-    some voltage source drives it. A testbench's own stimulus source (``Vin
-    in 0 DC 0.9``) drives a node to a nonzero DC voltage without that node
-    being a rail, and treating it as one would turn every input-driven
-    drain into a false ``drain_tied_to_rail`` finding.
-    """
-    ground = {node for node in _DEFAULT_GROUND_NODES if node in parsed.nodes}
-    ground.add("0")
-    supply = {node for node in _DEFAULT_SUPPLY_NODES if node in parsed.nodes}
-
-    for key in supply_keys:
-        entry = parsed.sources.get(key.lower())
-        if entry is None:
-            continue
-        plus, minus, value = entry
-        if value is not None and value < 0:
-            plus, minus = minus, plus
-        if minus in ground or minus == "0":
-            supply.add(plus)
-
-    _propagate_zero_volt_ground(parsed.sources, ground)
-
-    declared_ground = overrides.get("ground")
-    if isinstance(declared_ground, list):
-        ground |= {str(node).lower() for node in declared_ground}
-    declared_supply = overrides.get("supply")
-    if isinstance(declared_supply, list):
-        supply |= {str(node).lower() for node in declared_supply}
-
-    return ground, supply - ground
-
-
-def _propagate_zero_volt_ground(
-    sources: dict[str, tuple[str, str, float | None]], ground: set[str]
-) -> None:
-    """A source tied across two nodes with a resolvable 0 V value is a
-    short -- the far node is the same rail as the near one (this is how
-    ``Vvsubs vsubs 0 DC 0`` style substrate ties read). Updates ``ground``
-    in place, walking ``sources`` once in declaration order."""
-    for plus, minus, value in sources.values():
-        if value == 0.0:
-            if minus in ground:
-                ground.add(plus)
-            elif plus in ground:
-                ground.add(minus)
 
 
 # --------------------------------------------------------------------------- #
@@ -1146,7 +1067,7 @@ def run_op_sanity(
         raise OpSanityError(str(exc)) from exc
 
     ground, supply = _classify_rails(
-        parsed, sorted(point.supply_v), op_lint.get("rails") or {}
+        parsed, _rail_supply_v(corners_spec, point), op_lint.get("rails") or {}
     )
 
     probe_nodes = sorted(node for node in parsed.nodes if node != "0")

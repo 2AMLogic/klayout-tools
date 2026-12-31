@@ -41,6 +41,7 @@ from klayout_tools import (
     sim_batch_image,
     sim_batch_launch,
     sim_batch_runner_version,
+    sim_batch_submit_dispatch,
     yield_campaign,
 )
 from klayout_tools import _paths as paths_module
@@ -221,6 +222,12 @@ def _no_host_sim_backend_default(monkeypatch):
         sim_batch_runner_version, "warn_unknown_runner", lambda *_: None
     )
     monkeypatch.delenv("KLT_SIM_BACKEND", raising=False)
+    # Those hosts also name a real provision script, which a test whose request
+    # omits `batch.provision_script_path` would silently fall back to: it would
+    # pass there and fail in CI. The tests about the variable set it themselves.
+    monkeypatch.delenv("KLT_BATCH_PROVISION_SCRIPT", raising=False)
+    # Keep implicit ngspice pins independent of concurrent work on this host.
+    monkeypatch.setattr(os, "getloadavg", lambda: (0.0, 0.0, 0.0), raising=False)
     # The same for `klt netlist`'s host default (issue #3182): a host that
     # keeps xschem off itself sets KLT_NETLIST_BACKEND=batch, and a local
     # netlist test must never submit a real batch job.
@@ -230,10 +237,20 @@ def _no_host_sim_backend_default(monkeypatch):
     # and a test that counts a refused launch's attempts must not inherit a
     # retry budget. The tests about the variable set it themselves.
     monkeypatch.delenv("KLT_BATCH_CAPACITY_WAIT_S", raising=False)
-    # The launch gate is process-wide (issue #11274): a shared vCPU budget
-    # refusal in one test must not serialize the concurrent launches of the
-    # next, so every test starts with the gate open.
-    monkeypatch.setattr(sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate())
+    # The launch gate is process-wide (issue #11274): a capacity refusal in
+    # one test must not serialize the concurrent launches of the next, so every
+    # test starts with the gate open. Its launch limit is set above what any
+    # test runs at once, so that no test's concurrency depends on the host's
+    # CPU count (issue #11975); the limit's own tests set it.
+    monkeypatch.setattr(
+        sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate(limit=64)
+    )
+    monkeypatch.delenv(sim_batch_launch.MAX_LAUNCHES_ENV, raising=False)
+    # A corner `--submit-only` walks its shards on as many threads as the host's
+    # launch limit (issue #12300). One here, so which shard a test's fake fleet
+    # fails, and the order it launches in, do not depend on the CPU count; the
+    # concurrent-submit tests restore it.
+    monkeypatch.setattr(sim_batch_submit_dispatch, "dispatch_width", lambda: 1)
     # The headroom readings are process-wide too (issue #11399): a reading one
     # test took must not serve the next, so every test starts with none.
     monkeypatch.setattr(

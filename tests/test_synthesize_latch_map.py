@@ -9,7 +9,7 @@ import re
 
 import pytest
 
-from klayout_tools import synthesize, synthesize_driving_cell
+from klayout_tools import synthesize, synthesize_latch_map
 from klayout_tools.cli import main
 from klayout_tools.equiv import run_equiv
 from klayout_tools.synthesize import SynthesizeError, _write_script
@@ -110,7 +110,7 @@ def test_unknown_cell_is_rejected(tmp_path):
 
 
 def test_techmap_text_maps_only_requested_polarities():
-    text = synthesize_driving_cell.latch_map_techmap_text({"negative": _NEG})
+    text = synthesize_latch_map.latch_map_techmap_text({"negative": _NEG})
     assert "module \\$_DLATCH_N_ (input E, input D, output Q);" in text
     assert "DLATN _TECHMAP_REPLACE_ (.GATE_N(E), .D(D), .Q(Q));" in text
     assert "$_DLATCH_P_" not in text
@@ -298,6 +298,10 @@ def test_cli_accidental_latch_exits_three_on_every_yosys(tmp_path, monkeypatch, 
         "unexpected_latches": 1,
         "comb_loops": 0,
         "multi_driven": 0,
+        "open_input_pins": 0,
+        "undriven_nets": 0,
+        "unchecked_cells": [],
+        "open_inputs": [],
         "has_critical": True,
     }
     counts = report["instance_counts_by_type"]
@@ -353,7 +357,7 @@ def _synthesize(tmp_path, monkeypatch, rtl):
         return handle.read()
 
 
-def _prove(directory, monkeypatch, gate, rtl=_CLOCK_GATE_REGISTER_RTL):
+def _prove(directory, monkeypatch, gate, rtl=_CLOCK_GATE_REGISTER_RTL, **extra):
     """One `klt equiv` request: the RTL gold, the ``gate`` netlist, the
     register-correspondence engine and the PDK's liberty for the netlist."""
     root, variant = _REAL_SKY130_VARIANT
@@ -367,6 +371,7 @@ def _prove(directory, monkeypatch, gate, rtl=_CLOCK_GATE_REGISTER_RTL):
         "gate": {"sources": ["gate.v"], "top": "clk_gate"},
         "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
         "engine": "yosys-sequential",
+        **extra,
     }
     (directory / "equiv.json").write_text(json.dumps(request))
     return run_equiv(str(directory / "equiv.json"))
@@ -442,9 +447,11 @@ def test_integration_clock_gate_equiv_needs_register_names(tmp_path, monkeypatch
     report = _prove(
         tmp_path / "renamed", monkeypatch, renamed, rtl=_CLOCK_GATE_INTERNAL_RTL
     )
+    # The latch is modelled (issue #12095); the renamed register is what no
+    # name pairs.
     assert report["status"] != "equivalent"
     assert report["transition_check"]["status"] == "unsupported"
-    assert "$_DLATCH_N_" in report["transition_check"]["reason"]
+    assert "incomplete register map" in report["transition_check"]["reason"]
 
 
 @requires_engine

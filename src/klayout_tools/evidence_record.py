@@ -28,11 +28,12 @@ import re
 import shutil
 import subprocess
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import env_provenance
 from ._provenance import sha256_file_required
+from .sim_artifact_paths import artifact_base
 
 SCHEMA = "evidence-record/1"
 
@@ -91,7 +92,7 @@ class EvidenceRecordError(Exception):
 
 def mint_record_id(now: datetime, short_sha: str) -> str:
     """``<YYYYMMDD>-<HHMMSS>-<short-sha>`` for a UTC ``now``."""
-    stamp = now.astimezone(timezone.utc).strftime(RECORD_ID_TIME_FORMAT)
+    stamp = now.astimezone(UTC).strftime(RECORD_ID_TIME_FORMAT)
     return f"{stamp}-{short_sha[:RECORD_ID_SHA_LENGTH]}"
 
 
@@ -192,23 +193,43 @@ def derive_pins(result: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _snapshot_artifacts(
-    result: Mapping[str, Any], sidecar: str, sidecar_name: str
+    result: Mapping[str, Any],
+    sidecar: str,
+    sidecar_name: str,
+    request_path: str,
+    root: str,
 ) -> dict[str, Any]:
     """Copy each corner's deck and log beside the record.
 
     The deck comes from ``corners[].artifacts.deck`` (#356) only: a report
     produced without ``options.keep_artifacts`` has none, and the record says
     so rather than snapshotting the source netlist as if it were equivalent.
+    A path the report wrote relative to its ``outdir`` (``--portable-paths``,
+    issue #10968) resolves from the checkout containing ``--request``; one the
+    report cannot place is reported as missing, with the reason.
     """
     corners = result.get("corners")
     entries: list[dict[str, Any]] = []
     missing_deck = missing_log = False
+    unplaced = False
     for corner in corners if isinstance(corners, list) else []:
+        outdir = corner.get("outdir", result.get("outdir"))
         corner_id = str(corner.get("corner_id"))
         artifacts = corner.get("artifacts") or {}
         entry: dict[str, Any] = {"corner_id": corner_id, "deck": None, "log": None}
         for key, filename in (("deck", "corner.cir"), ("log", "log")):
             source = artifacts.get(key)
+            if (
+                isinstance(outdir, Mapping)
+                and isinstance(source, str)
+                and not os.path.isabs(source)
+            ):
+                base = artifact_base(outdir, request_path, root)
+                if base is None:
+                    unplaced = True
+                    source = None
+                else:
+                    source = os.path.join(base, source)
             if source and os.path.isfile(source):
                 dest_dir = os.path.join(sidecar, _sanitize(corner_id))
                 os.makedirs(dest_dir, exist_ok=True)
@@ -229,6 +250,12 @@ def _snapshot_artifacts(
             "one or more corners lack artifacts.deck; re-run with "
             "options.keep_artifacts to snapshot the per-corner deck"
         )
+        if unplaced:
+            reason += (
+                "; this report's artifact paths are relative to an outdir it "
+                'does not name (scope "external"): re-run with the artifacts '
+                "directory inside the checkout"
+            )
     else:
         deck_status = "present"
         reason = None
@@ -304,7 +331,7 @@ def write_record(
     :class:`EvidenceRecordError` (``code="record_exists"``).
     """
     root = os.path.realpath(root)
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
 
     head = _git(root, "rev-parse", "HEAD").strip()
     short_sha = head[:RECORD_ID_SHA_LENGTH]
@@ -339,13 +366,15 @@ def write_record(
     os.makedirs(evidence_dir, exist_ok=True)
     os.mkdir(sidecar)
     try:
-        artifacts = _snapshot_artifacts(result, sidecar, sidecar_name)
+        artifacts = _snapshot_artifacts(
+            result, sidecar, sidecar_name, request_path, root
+        )
         if not os.listdir(sidecar):
             os.rmdir(sidecar)
 
         record: dict[str, Any] = {
             "schema": SCHEMA,
-            "recorded_at": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "recorded_at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "block": block,
             "scope": scope,
             "request_path": request_rel,

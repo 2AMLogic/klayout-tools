@@ -15,6 +15,138 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.17 (2026-12-30)
+
+- **`klt lvs` discloses that a diode's area and perimeter were not compared**
+  (#12000, additive — `schema_version` unchanged). `kdb.DeviceClassDiode`
+  declares `A`/`P` and marks *neither* primary, and `kdb.NetlistComparer`
+  compares primary parameters only, so with default options nothing about a
+  diode is compared on any `reference.form`: a reference card
+  `D1 vsubs c dantenna A=1P P=6U` against a layout whose extracted junction
+  is `A=2P P=6U` reported `status: "match"`, `error_count: 0`, an empty
+  `device_parameter_coverage` and no finding about the class — the one
+  geometry-disclosure gap `device.geometry_not_compared` (issue #2461) did
+  not cover, because the diode was in neither of `lvs_coverage.py`'s
+  class-kind tables. A diode class is now a geometry-disclosure kind beside
+  resistor and capacitor: the run reports `status: "match"` with one
+  `severity: "warning"` `device.geometry_not_compared` entry naming `A` and
+  `P` as NOT verified, and a `device_parameter_coverage` entry with
+  `device_kind: "diode"` (a new value for that field), `compared: []` and
+  both parameters `reason: "secondary"`. The warning's "nothing was
+  compared" sentence now says which of its two causes is true: for a class
+  whose every parameter is secondary (a diode) it says so, instead of
+  pointing at a `device.placeholder_value`/`device.parameter_excluded`
+  entry that does not exist; the wording for a `subckt-call` resistor is
+  unchanged. `options.compare_parameters: {"dantenna": ["A", "P"]}` still
+  compares them and raises no warning for them. Declared diode pairs report
+  the grouped layout classes' scopes under every name of the group. When
+  those scopes differ, KLayout does not guarantee which one applies, so the
+  parameter is not listed as `compared`; `varies_by_layout_class` records
+  each class's configured scope, including `not_declared` when only some
+  members declare the parameter. When two `compare_parameters` keys reach
+  one class and a later one re-enables a parameter, that parameter is no
+  longer reported as excluded, for any device class, and a difference in it
+  is classified as `device.property`. When the two netlists spell unrelated
+  classes alike (a layout `DB` paired away while reference `DB` pairs with
+  another layout class), each keeps its own exclusions, so a scope on one no
+  longer hides or re-reports a parameter of the other. Otherwise resistor,
+  capacitor and MOS coverage and warnings are unchanged. The comparer's
+  verdict never changes.
+
+- **`klt place-and-route` writes asap7 streams at the packaged FinFET deck's
+  `0.00025 µm` dbu by default** (#12081, additive — `schema_version`
+  unchanged). The pinned `asap7_tech.lef` declares `DATABASE MICRONS 1000`,
+  so an ASAP7 route with no `request.output_dbu_um` was written at
+  `0.001 µm` — a stream the packaged `asap7` extraction deck refuses
+  outright (`finfet_dbu_mismatch`) — and `klt extract`, `klt lvs` and the
+  request's own `post_route_spef` all failed until the request set
+  `output_dbu_um: 0.00025`. asap7 now declares its required stream dbu
+  (`0.00025`, `pdk_output_dbu._REQUIRED_STREAM_DBU_UM`), the same family
+  policy gf180mcu's `0.001` already uses: the DEF is still read and every
+  repair pass still runs at the tech LEF's dbu, and the finished stream is
+  refined onto the deck's grid in the `dbu_refine` pass — a lossless x4
+  integer refinement, so on this version the default `gds_path` is
+  byte-identical to the one an explicit `output_dbu_um: 0.00025` writes
+  (the bytes can differ from what an earlier release wrote for that same
+  request). The refinement (this default, and
+  any finer explicit `output_dbu_um`) keeps every cell's name: a master
+  placed in several orientations is no longer split into `<name>$VAR<n>`
+  copies, which `--from-def --gds` read as a DEF/GDS mismatch, and stored
+  paths stay paths. `gds_dbu_um` reports `0.00025` on
+  the route stage and `--from-def`; an explicit `output_dbu_um` still wins
+  (including `0.001`, which keeps writing the LEF-native stream the deck
+  refuses), and a non-integer ratio is still rejected before any repair
+  pass. Because the policy is shared, `klt gen` now writes every asap7
+  stream at `0.00025` even when the install ships a readable tech LEF
+  (before: the LEF's `0.001`, unreadable by the deck), and `klt
+  gen-compose` refines coarser blocks onto `0.00025` for asap7 instead of
+  writing at the finest input block's dbu. Both refinements are refused,
+  with nothing written, when a stored value (including a path centerline
+  point that lies outside the drawn outline) would not fit the signed
+  32-bit coordinate range once scaled, or when a single shape would become
+  wider or taller than `2147483647` dbu, which KLayout can read back as
+  empty. These checks apply to every family's `gen-compose` refinement and
+  to any finer explicit `output_dbu_um`; otherwise gf180mcu and undeclared
+  families are unchanged.
+  See [`docs/cli/place-and-route.md`](docs/cli/place-and-route.md)
+  (`output_dbu_um`) and [`docs/cli/pdk.md`](docs/cli/pdk.md)
+  ("Stream vs. tech-LEF dbu resolution").
+
+## 0.10.16 (2026-12-29)
+
+- **`klt sim-reassess` re-grades an archived `klt sim` report offline after a
+  `.meas` `on_unreached` policy change** (#11395, additive — the `klt sim`
+  report's `schema_version` unchanged). A new verb takes the request that
+  produced a report, the saved report and `--on-unreached-null NAME` (repeatable)
+  for top-level `spice` cards, and re-grades each archived miss under
+  `on_unreached: "null"` by reading the corner's retained ngspice log
+  (`options.keep_artifacts`) with the runtime's own eligibility check; nothing
+  is simulated. The output is the source report with the confirmed misses
+  `not_reached`, every aggregate recomputed, and one additive top-level
+  `reassess` block (`schema_version` 1) naming the source by `content_hash`,
+  the applied policy and each candidate's outcome -- a candidate whose evidence
+  is missing or inconclusive keeps its archived grade with a `reason`. Exits
+  with `klt sim`'s own verdicts (`0`/`3`/`4`), `1` (a request that does not
+  correspond to the report, out-of-scope input) or `2` (usage). The source
+  report and its artifacts are never written, and `--report-out` creates a new
+  file and never replaces one. `klt sim` reports gain an additive
+  `environment.request_identity`, which `sim-reassess` compares with the
+  request it is given, and, for a `corners.process` bundle, an additive
+  `corners[].process_sections` and
+  `corners[].process_section_lib_sha256`. The netlist, model library, parameter file,
+  section library and subckt replacement contents must match too. See
+  [`docs/cli/sim-reassess.md`](docs/cli/sim-reassess.md).
+
+- **`klt sim --backend batch` warns before submitting a minimum
+  `engine_version` pin to a runner that may not know the form** (#11264,
+  additive — `schema_version` unchanged). A `">=MAJOR"` / `">=MAJOR.MINOR"`
+  pin (#11215) is forwarded unchanged, and a runner `klt` built before the
+  form rejects it as an invalid request after launch: the job is paid for, no
+  corner simulates, and the post-run check fails closed with
+  `engine_version_unreported`. The submit now reads the runner identities the batch
+  image pointer already published (no second read) and, under either
+  `batch.runner_version_check`, warns on stderr before any S3 write or
+  launch (under `--format json` the line is deferred until the report, as
+  every warning is; `--dry-run` shows the finding first), naming the published `klt` version, the support boundary and the
+  remedy; the same finding is a top-level `diagnostics[]` entry on the
+  `--dry-run` report, the `--submit-only` payload and the collected report:
+  `batch_runner_lacks_engine_version_minimum` (a candidate image runs a
+  released `klt` known to predate the form) or
+  `batch_runner_engine_version_minimum_unverified` (no published identity, an
+  unreadable version or a development build, whose version does not show its
+  ancestry), each listing the old or unknown
+  candidates under `images[]` with their `support` -- a current candidate
+  does not clear the request, since the fleet chooses the image. The form
+  first shipped in 0.10.14 (`first_supporting_release`), so released runners
+  through 0.10.13 warn. A retry that only
+  launches already-uploaded inputs warns before that launch, and a split deck
+  list describes every image its per-job pointer reads returned. Advisory only:
+  the submission proceeds, the existing refusals come first, and exact pins,
+  unpinned requests, `local` / `remote` runs and `--attach`, `--job-status`
+  and `--job-cancel` are unchanged.
+
+## 0.10.15 (2026-12-28)
+
 - **`klt pex` multi-top mode accepts `--resume`, `--submit-only` and
   `--attach`** (#11583, additive — `schema_version` unchanged). Two or more
   `--top` values no longer refuse the batch-recovery family with

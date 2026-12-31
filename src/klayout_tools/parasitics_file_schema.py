@@ -23,7 +23,6 @@ from .decks import (
     LayerRC,
     ParasiticsDeck,
 )
-from .decks.parasitics import POLY_ROLE, CrossLayerRC, CrossLayerRole
 
 #: Required coefficient keys. The sparse cross-layer table defaults to no rows.
 COEFFICIENT_KEYS = (
@@ -277,53 +276,30 @@ def _diffusion_contacts(value: Any) -> tuple[tuple[str, CutRC], ...]:
     )
 
 
-def _cross_role(where: str, value: Any, n_metals: int) -> CrossLayerRole:
-    if value == POLY_ROLE or (is_int(value) and 0 <= value < n_metals):
-        return value
-    raise ParasiticsFileError(
-        f"{where} must be 'poly' or a metal index from 0 to {n_metals - 1}"
-    )
-
-
-def _cross_layer_sidewalls(value: Any, n_metals: int) -> tuple[CrossLayerRC, ...]:
-    if value is None:
-        return ()
-    if not isinstance(value, list):
-        raise ParasiticsFileError(
-            "cross_layer_sidewalls must be an array of role-pair rows"
-        )
-    rows: dict[tuple[CrossLayerRole, CrossLayerRole], CrossLayerRC] = {}
-    keys = ("role_a", "role_b", "cap_ff_um", "lookback_um")
-    for index, entry in enumerate(value):
-        where = f"cross_layer_sidewalls[{index}]"
-        obj = _object(where, entry)
-        _reject_unknown(where, obj, keys)
-        _require_keys(where, obj, keys)
-        a = _cross_role(f"{where}.role_a", obj["role_a"], n_metals)
-        b = _cross_role(f"{where}.role_b", obj["role_b"], n_metals)
-        if a == b:
-            raise ParasiticsFileError(f"{where}.role_a and role_b must differ")
-        row = CrossLayerRC(
-            a,
-            b,
-            _number(f"{where}.cap_ff_um", obj["cap_ff_um"]),
-            _number(f"{where}.lookback_um", obj["lookback_um"]),
-        )
-        if row.roles in rows:
-            raise ParasiticsFileError(
-                f"{where} is a duplicate of role pair {row.roles!r}"
-            )
-        rows[row.roles] = row
-    return tuple(rows.values())
-
-
 def coefficient_deck(document: Mapping[str, Any], n_metals: int) -> ParasiticsDeck:
     """The :class:`~klayout_tools.decks.ParasiticsDeck` the document's
     coefficient keys describe, for a stack of ``n_metals`` levels."""
+    from .parasitics_file_roles import (  # here: the role module imports this one
+        coupling_rows,
+        gate_rows,
+        sub_metal_levels,
+    )
+
     _reject_unknown(
-        _ROOT, document, (*COEFFICIENT_KEYS, "cross_layer_sidewalls", "layers")
+        _ROOT,
+        document,
+        (
+            *COEFFICIENT_KEYS,
+            "cross_layer_sidewalls",
+            "gate_sidewalls",
+            "sub_metals",
+            "layers",
+            "correspondence_ignore_layers",
+        ),
     )
     _require_keys(_ROOT, document, COEFFICIENT_KEYS)
+    levels, sub_metals = sub_metal_levels(document, n_metals)
+    names = frozenset(level.name for level in levels)
     pairs = n_metals - 1
     metals = tuple(
         _layer_rc(f"metals[{index}]", entry)
@@ -347,9 +323,9 @@ def coefficient_deck(document: Mapping[str, Any], n_metals: int) -> ParasiticsDe
         ),
         metal_sidewalls=tuple(sidewalls),
         metal_sidewall_lookback_um=tuple(lookbacks),
-        cross_layer_sidewalls=_cross_layer_sidewalls(
-            document.get("cross_layer_sidewalls"), n_metals
-        ),
+        cross_layer_sidewalls=coupling_rows(document, names, n_metals),
+        gate_sidewalls=gate_rows(document, names, n_metals),
+        sub_metals=sub_metals,
         cuts=tuple(cut for cut in cuts if cut is not None),
         poly_contact=_cut("poly_contact", document["poly_contact"], index=None),
         diffusion_contacts=_diffusion_contacts(document["diffusion_contacts"]),
@@ -421,36 +397,19 @@ def _label_layers(block: Mapping[str, Any]) -> ExtractionDeck:
     )
 
 
-def _reject_duplicate_layers(deck: ExtractionDeck) -> None:
-    """Two conductor roles on one layer/datatype would silently merge nets."""
-    entries = [("poly", deck.poly), ("contact", deck.contact)]
-    entries += [(f"metals[{i}]", layer) for i, layer in enumerate(deck.metals)]
-    entries += [(f"cuts[{i}]", layer) for i, layer in enumerate(deck.vias)]
-    if deck.active != UNBOUND_LAYER:
-        entries += [("active", deck.active), ("nwell", deck.nwell)]
-    seen: dict[tuple[int, int], str] = {}
-    for role, layer in entries:
-        first = seen.setdefault(layer, role)
-        if first != role:
-            raise ParasiticsFileError(
-                f"layers.{role} duplicates layers.{first} on {layer[0]}/{layer[1]} "
-                "-- each role needs its own layer/datatype"
-            )
-
-
 def layer_deck(block: Mapping[str, Any]) -> ExtractionDeck:
     """The :class:`~klayout_tools.decks.ExtractionDeck` a validated
-    ``layers`` block describes."""
+    ``layers`` block describes; the role module's duplicate-layer check
+    runs on it once the loader has added any ``sub_metals`` levels."""
     deck = _label_layers(block)
     active, nwell = _device_layers(block)
-    deck = replace(deck, active=active, nwell=nwell)
-    _reject_duplicate_layers(deck)
-    return deck
+    return replace(deck, active=active, nwell=nwell)
 
 
 def require_devices(parasitics: ParasiticsDeck, deck: ExtractionDeck) -> None:
-    """``diffusion``/``diffusion_contacts`` measure MOS source/drain
-    geometry, which only exists once ``active``/``nwell`` are bound."""
+    """Require active and well bindings for rows using MOS geometry."""
+    from .decks.extraction_sub_metal import JOINS_DIFFUSION
+
     if deck.active != UNBOUND_LAYER:
         return
     bound = [
@@ -458,13 +417,20 @@ def require_devices(parasitics: ParasiticsDeck, deck: ExtractionDeck) -> None:
         for key, modelled in (
             ("diffusion", parasitics.diffusion is not None),
             ("diffusion_contacts", bool(parasitics.diffusion_contacts)),
+            ("gate_sidewalls", bool(parasitics.gate_sidewalls)),
         )
         if modelled
     ]
+    bound.extend(
+        f"sub_metals[{i}].cuts[{j}].joins"
+        for i, level in enumerate(deck.sub_metals)
+        for j, cut in enumerate(level.cuts)
+        if cut.joins == JOINS_DIFFUSION
+    )
     if bound:
         raise ParasiticsFileError(
-            f"{', '.join(map(repr, bound))} need(s) MOS source/drain geometry: "
-            "bind layers.active and layers.nwell, or write null"
+            f"{', '.join(map(repr, bound))} need(s) MOS source/drain geometry or gates"
+            "; bind layers.active and layers.nwell"
         )
 
 

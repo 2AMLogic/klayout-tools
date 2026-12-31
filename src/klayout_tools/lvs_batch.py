@@ -13,12 +13,13 @@ all :mod:`klayout_tools.sim_batch`'s, and the git-tracked input tree is
 1. **What is uploaded.** One ``tree.tar.gz`` of the git-tracked files under
    the layout's repository (``--batch-root`` to narrow), plus a generated
    ``request.json`` -- the caller's request document, field for field, with
-   every input path made root-relative. The first route carries the shape
-   the issue reported: the inline-extraction ``layout.file`` form (with or
-   without ``layout.abstract_cells``) against a
-   ``reference.form: "gate-level-verilog"`` reference, on the ``klayout``
-   engine. ``layout.netlist``, the other engines and the other reference
-   forms are refused before any S3 write, as are ``reference.pdk_root`` and
+   every input path made root-relative. The route carries the
+   inline-extraction ``layout.file`` form (with or without
+   ``layout.abstract_cells``) on the ``klayout`` engine, against a SPICE,
+   gate-level Verilog or composite reference
+   (:mod:`klayout_tools.lvs_batch_reference`). ``layout.netlist``, the other
+   engines and unknown reference forms are refused before any S3 write, as
+   are ``reference.pdk_root`` and
    ``options.keep_extracted`` (a host path and a host-side output), and
    whatever the local request parser refuses -- it runs on this host first,
    so an unsupported option never costs an upload or a worker
@@ -67,7 +68,7 @@ import os
 import tempfile
 import time
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import (
@@ -91,11 +92,13 @@ from .lvs_batch_job import (
     package,
     stage,
 )
+from .lvs_batch_reference import refuse_included_netlist
 from .lvs_batch_report import (
     BATCH_REPORT_INPUT_MISMATCH_CODE,
     bind_to_caller,
     pinned_members,
     staged_digests,
+    upgrade_legacy_report,
     verify_staged_inputs,
 )
 from .sim_errors import SimError
@@ -230,6 +233,9 @@ def _prepare(
     tarball = os.path.join(scratch, BATCH_TREE_FILENAME)
     build_tarball(tree, runner_request, tarball)
     staged = staged_digests(tarball, pinned_members(pinned), err_cls=LvsBatchError)
+    refuse_included_netlist(
+        tarball, pinned["reference"], runner_request["reference"], LvsBatchError
+    )
     spec = build_job_spec(
         tarball_path=tarball,
         pdk=pdk,
@@ -332,6 +338,7 @@ def collect_report(
         report = _batch_common.rewrite_runner_paths(
             report, runner_roots, submitted.tree.root
         )
+        report = upgrade_legacy_report(report, submitted.pinned)
         verify_staged_inputs(
             report,
             submitted.pinned,
@@ -452,7 +459,7 @@ def submitted_payload(submitted: Submitted) -> dict[str, Any]:
         "region": config.region,
         "jobs_prefix": config.jobs_prefix,
         "job_uri": sim_batch.job_uri(config, job_id),
-        "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "launched_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "request_sha256": hashlib.sha256(encoded).hexdigest(),
         "job_ceiling": submitted.ceiling,
     }

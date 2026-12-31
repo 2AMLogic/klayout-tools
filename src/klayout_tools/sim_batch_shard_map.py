@@ -1,23 +1,25 @@
 """Persist corner shard maps and recover their groups for attach and resume.
 
-A plain run records contiguous request slices. A resumed run keeps the groups
-of jobs that may still be running and splits only the remaining units (#10613).
-Each entry's ``units`` and ``units_sha256`` identify what its job ran.
-"""
+Each entry's ``units`` and ``units_sha256`` identify what its job ran (#10613)."""
 
 from __future__ import annotations
 
 import json
 import os
 from collections.abc import Collection, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
+from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
+from .sim_batch_legacy_fingerprint import ADOPTED_KEY
+from .sim_batch_owner import RECORD_KEY as OWNER_RECORD_KEY
+from .sim_batch_request_identity import SUBMITTED_TIMEOUT_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
-from .sim_batch_shard_nonce import CLOSURE_KEY
+from .sim_batch_shard_nonce import CLOSURE_KEY, WORKER_LIBRARIES_KEY
+from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
 #: shard's probed ``status.json`` state, or ``None`` if unreadable, by job id.
@@ -36,12 +38,12 @@ def replacement_job_ids(document: dict[str, Any]) -> frozenset[str]:
     return frozenset(jobs)
 
 
-#: Entry field a resumed dispatch stamps once it has waited out a ``launching``
-#: shard that never published a ``status.json`` (issue #10613, the bound of
-#: #9100). It keeps its ``job_id`` -- a late ``done`` is still harvested by id --
-#: and a later ``--resume`` that still cannot read it submits the units again;
-#: one that reads any state clears the stamp.
-UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
+#: A field no client writes any more (issue #10613: a resume stamped a
+#: ``launching`` shard it had waited out, and the next one submitted its units
+#: again under a new job id). Since #11574 such a shard is launched again
+#: under its recorded id, so there is nothing to give up; a stamp an earlier
+#: client left is cleared when the job is seen launched.
+LEGACY_UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
 #: A resume poll confirmed continuous interruption through the grace period.
 INTERRUPTED_GRACE_EXPIRED = "interrupted_grace_expired_at"
 
@@ -52,24 +54,15 @@ _NOT_RUNNING = frozenset({"pending", "submitted", "collected"})
 _UNPROBED = object()
 
 
-def given_up(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
-    """Whether a resume already waited out a ``launching`` shard and this
-    one's harvest (``probed``) could not read it either (issue #10613): its
-    units take a new job. Never a ``launched``, timed-out or unread shard."""
-    waited = entry.get("state") == "launching" and entry.get(UNSTARTED_WAITED_FIELD)
-    if not waited or entry.get(OUTCOME_UNKNOWN):
-        return False
-    return probed.get(str(entry["job_id"]), _UNPROBED) is None
-
-
 def attached(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
     """Whether a recorded shard's job may still be running, so a resumed
     dispatch keeps its job id and units and polls it instead of launching them
     again (issue #10613). ``False`` for a shard that never launched or was
     collected, one the harvest did not probe (nothing says the job is alive),
-    one it read terminal, and one a resume gave up. One it could not read
-    counts: re-attaching is what tells a slow job from a missing one."""
-    if entry.get("state") in _NOT_RUNNING or given_up(entry, probed):
+    one it read terminal, and one a retry superseded (#11689). One it could
+    not read counts: re-attaching is what tells a slow job from a missing one,
+    and a ``launching`` one is no exception (issue #11574)."""
+    if entry.get("state") in _NOT_RUNNING or entry.get(SUPERSEDED_FIELD):
         return False
     observed = probed.get(str(entry["job_id"]), _UNPROBED)
     return observed is not _UNPROBED and observed not in sim_batch.BATCH_TERMINAL_STATES
@@ -95,7 +88,7 @@ DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
 
 
 def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
-    """Keep the original location, digests, and fingerprint provenance on rewrite."""
+    """Keep location, digests and the stored fingerprint's own provenance."""
     fields = (
         "jobs_prefix",
         "region",
@@ -103,21 +96,24 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         "bucket_sha256",
         "request_sha256",
         "request_sections",
+        SUBMITTED_TIMEOUT_KEY,
         "pdk_requirement",
         CLOSURE_KEY,
+        WORKER_LIBRARIES_KEY,
         DISPATCH_DIGEST_FIELD,
+        ADOPTED_KEY,
+        sim_batch_init_lines.ADOPTED_KEY,
+        OWNER_RECORD_KEY,
     )
     kept = {key: stored[key] for key in fields if key in stored}
     marker = sim_batch_init_lines.INIT_KEYED
     kept[marker] = stored.get(marker) is True
+    kept[FINGERPRINT_SCHEME_KEY] = stored.get(FINGERPRINT_SCHEME_KEY)
     return kept
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:
-    """The corner ids a shard map entry lists (``units``, issue #5775), or
-    ``None`` unless they are a non-empty list of strings that hashes to the
-    entry's own ``units_sha256`` -- an edited or truncated list is never
-    trusted (issue #8440)."""
+    """Return the recorded corner ids only if they match the shard digest (#8440)."""
     units = entry.get("units")
     if not (
         isinstance(units, list)
@@ -164,14 +160,15 @@ def pending_entry(index: int, job_id: str, digest: str, **extra: Any) -> dict[st
         "launched_at": None,
         "collected_at": None,
         "interrupted_at": None,
-        UNSTARTED_WAITED_FIELD: None,
         **{k: v for k, v in extra.items() if v is not None},
     }
 
 
 def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     """Apply a launch phase to one shard. ``launching`` marks the outcome
-    unknown before paying; success, refusal or a non-timeout failure clears it."""
+    unknown before paying; success, refusal or a non-timeout failure clears it.
+    A second paid attempt on a shard already ``launching`` (#11574) is marked
+    like a first one, from its own start."""
     current = entry.get("state")
     doubt = {OUTCOME_UNKNOWN: None} if entry.get(OUTCOME_UNKNOWN) else {}
     if phase == "launch_unknown":
@@ -189,16 +186,17 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     if phase == "allocated" and entry.get("allocation_confirmed") is not True:
         evidence["allocation_confirmed"] = True
     if state == "launched":
-        stale = (UNSTARTED_WAITED_FIELD, OUTCOME_UNKNOWN)
+        stale = (LEGACY_UNSTARTED_WAITED_FIELD, OUTCOME_UNKNOWN)
         evidence.update({f: None for f in stale if entry.get(f) is not None})
-    if current in order and order.index(current) >= order.index(state):
+    again = phase == "launching" and current == "launching"
+    if not again and current in order and order.index(current) >= order.index(state):
         return {**entry, **evidence} if evidence else None
     unknown = {OUTCOME_UNKNOWN: True} if state == "launching" else {}
     updated = {**entry, "state": state, **evidence, **unknown}
     field = stamps[state]
     # The latest paid attempt: --resume measures its grace from it (#10669).
     if state == "launching" or entry.get(field) is None:
-        updated[field] = datetime.now(timezone.utc).isoformat()
+        updated[field] = datetime.now(UTC).isoformat()
     return updated
 
 
@@ -219,7 +217,7 @@ def stamp_entry(manifest: sim_batch._ShardManifest, index: int, field: str) -> N
             return
         entry = manifest._entries.setdefault(key, dict(entry))
         if entry.get(field) is None:
-            entry[field] = datetime.now(timezone.utc).isoformat()
+            entry[field] = datetime.now(UTC).isoformat()
         manifest._flush_locked()
 
 
@@ -273,7 +271,7 @@ def _kept_entry(
     or replaceable job may move with its group. Its recorded ID stays
     in the map until a replacement is admitted and starts submitting."""
     own = prior.get(key)
-    if own is not None and _records(own, units, digest) and not given_up(own, probed):
+    if own is not None and _records(own, units, digest):
         return key, own
     moved = sorted(
         (
@@ -298,18 +296,18 @@ def dispatch_entries(
     """Plan the whole dispatch, separating reusable jobs from new pending
     jobs. A shard keeps the prior entry that records exactly its units
     (:func:`_kept_entry`), re-indexed to the shard's place; ``probed`` is the
-    harvest's record (issue #10613), which says what was given up and which
-    entries may have moved."""
+    harvest's record (issue #10613), which says which entries may have moved."""
     reusable: dict[str, dict[str, Any]] = {}
     pending: dict[str, dict[str, Any]] = {}
     taken: set[str] = set()
+    live = {k: e for k, e in prior.items() if not e.get(SUPERSEDED_FIELD)}
     for index, points in enumerate(shards):
         if not points:
             continue
         key, units = str(index), [p.corner_id for p in points]
         digest = sim_batch._ids_digest(units)
         kept = _kept_entry(
-            prior, taken, probed or {}, key, units, digest, replacement_jobs
+            live, taken, probed or {}, key, units, digest, replacement_jobs
         )
         if kept is None:
             pending[key] = pending_entry(
@@ -376,17 +374,18 @@ def written_map(
 def map_document(
     manifest: sim_batch._ShardManifest, entries: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, Any]:
-    """The shard map a manifest writes: schema version, resume fingerprint, job
-    location, request identity and shards (:func:`written_map`, from ``entries``
-    when not yet committed). A rewrite never marks an older map (#11270)."""
+    """The shard map a manifest writes (:func:`written_map`, from ``entries``
+    when not yet committed). A rewrite adds no mark (#11270) or scheme (#11555)."""
     if entries is None:
         entries = manifest._entries
     location = dict(manifest._location)
     marked = location.pop(sim_batch_init_lines.INIT_KEYED, True)
+    scheme = location.pop(FINGERPRINT_SCHEME_KEY, FINGERPRINT_SCHEME)
     return {
         "schema_version": 1,
         "fingerprint": manifest._fingerprint,
         **(sim_batch_init_lines.MARKER if marked else {}),
+        **({FINGERPRINT_SCHEME_KEY: scheme} if scheme is not None else {}),
         **location,
         **written_map(
             in_place_entries(manifest.prior, entries, manifest.hosts),

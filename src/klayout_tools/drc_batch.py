@@ -16,8 +16,10 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
    verbatim, built from the caller's request field for field. The layout and
    every input-file field (``deck_file``, ``waivers_file``,
    ``negative_control``, ``expect_rule_categories_file``) must be tracked
-   files under the root; host-path fields (``pdk_root``, ``klayout_binary``,
-   ``keep_deck_artifacts``) are refused before any S3 write, naming the field.
+   files under the root -- except a layout given as a digest-pinned URL, which
+   the job fetches itself (:mod:`._drc_batch_release_input`, issue #12363).
+   Host-path fields (``pdk_root``, ``klayout_binary``, ``keep_deck_artifacts``)
+   are refused before any S3 write, naming the field.
    ``output`` stays a caller-side copy of the collected report, and
    ``portable_paths`` (issue #9007) is applied to it on this host, never
    sent: the extracted tree has no repository, so only the caller can write
@@ -66,15 +68,17 @@ from . import (
     _batch_collect,
     _batch_common,
     _batch_tree,
+    _drc_batch_release_input,
     drc_checkpoint,
     remote_transport,
     sim_batch,
     sim_batch_job_timeout,
 )
+from ._batch_tree import BATCH_REQUEST_FILENAME as BATCH_REQUEST_FILENAME
+from ._batch_tree import write_request_tarball as build_tarball
 from ._broken_pipe import print_diagnostic
 from ._drc_batch_job import (
     BACKEND_ENV,
-    BATCH_REQUEST_FILENAME,
     BATCH_TREE_FILENAME,
     DrcBatchError,
     build_job_spec,
@@ -187,13 +191,9 @@ def package(
             "path on this host, and only the report comes back from the "
             "runner; drop it, or use --backend local"
         )
-    layout = request.get("file")
-    if not isinstance(layout, str) or not layout:
-        raise DrcBatchError("--backend batch requires an input layout file")
-    layout = _abs(layout, base_dir)
-    _batch_tree.require_layout(layout, DrcBatchError)
+    release, anchor, what = _drc_batch_release_input.resolve_layout(request, base_dir)
     root = _batch_tree.resolve_root(
-        layout, batch_root, what="layout", err_cls=DrcBatchError
+        anchor, batch_root, what=what, err_cls=DrcBatchError
     )
     files = _batch_tree.tracked_files(root, err_cls=DrcBatchError)
     selected = _batch_tree.select_files(files, include, exclude)
@@ -203,7 +203,7 @@ def package(
         key: value for key, value in request.items() if key not in CALLER_SIDE_FIELDS
     }
     for key in INPUT_FILE_FIELDS:
-        if request.get(key) is None:
+        if request.get(key) is None or (release and key == "file"):
             continue
         rel = _batch_tree.relative_tracked(
             _abs(request[key], base_dir),
@@ -221,16 +221,7 @@ def package(
     tree = _batch_tree.measure_tree_within_cap(
         root, selected, err_cls=DrcBatchError, max_bytes=max_bytes
     )
-    return tree, runner_request
-
-
-def build_tarball(
-    tree: _batch_tree.TrackedTree, runner_request: dict[str, Any], path: str
-) -> None:
-    """The tracked files plus the generated ``request.json`` member."""
-    _batch_tree.write_request_tarball(
-        tree, runner_request, path, filename=BATCH_REQUEST_FILENAME
-    )
+    return tree, _drc_batch_release_input.runner_request(release, runner_request)
 
 
 def _with_deck_timeout(
@@ -427,6 +418,7 @@ def run_drc_batch(
         enforce=True,
     )
     job_id = _batch_common.make_job_id("drc")
+    release = _drc_batch_release_input.from_request(request)  # issue #12363
 
     with tempfile.TemporaryDirectory(prefix="klt-drc-batch-") as scratch:
         tarball = os.path.join(scratch, BATCH_TREE_FILENAME)
@@ -437,6 +429,7 @@ def run_drc_batch(
             timeout_s=timeout_s,
             version_check=config.runner_version_check,
             request=runner_request,
+            release=release,
         )
         try:
             sim_batch.submit_job(config, job_id, spec, runner=runner, progress=False)
@@ -471,6 +464,7 @@ def run_drc_batch(
             "job_ceiling": ceiling,
             "stderr_tail": _batch_collect.remote_stderr_tail(collected),
         }
+        _drc_batch_release_input.record(release, report, remote, job_id)
     environment = report.get("environment")
     report["environment"] = {
         **(environment if isinstance(environment, dict) else {}),

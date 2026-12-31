@@ -1,27 +1,10 @@
 """``klt place-and-route --backend batch`` without holding the session open
 (issue #9761): ``--submit-only``, ``--job-status`` and ``--attach``.
 
-A single-unit batch run (:mod:`klayout_tools.place_and_route_batch_single`)
-submits the whole flow as one fleet job, but the submitting ``klt`` then polls
-until the job ends -- hours for a large route -- so a session that ends first
-never collects the runner's ``.klt/place-and-route/``. Three entry points split
-that run the way ``klt sim`` and ``klt pex`` split theirs:
-
-* :func:`submit_only` -- the same preflight, upload and launch as the blocking
-  run, then write ``.klt/place-and-route/par-submit.json`` and return.
-* :func:`job_status` -- one ``status.json`` read by job id
-  (:func:`klayout_tools.sim_batch_async.read_job_status`).
-* :func:`attach` -- poll the job in the manifest and collect its report and
-  artifacts as a blocking run would.
-
-The manifest records the job identity, the flow-defining request digest and
-the submitter's Liberty deck hash. Attach uses the saved hash and rejects a
-different request or fleet configuration.
-
-Refused with ``par_async_unsupported``, before anything is uploaded: a
-multi-corner ``pdk.rebuild_corners``, ``--resume``, ``request.outputs.dir``,
-and any run that resolves to the local backend. OpenROAD is never started on
-this host.
+The submit manifest records the job, fleet profile, timeout, request digest
+and Liberty deck hashes for collection on another host. A multi-corner
+``pdk.rebuild_corners``, ``--resume``, ``request.outputs.dir`` or a local
+backend raises ``par_async_unsupported`` before upload.
 """
 
 from __future__ import annotations
@@ -34,24 +17,28 @@ import re
 import tempfile
 import time
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from . import output_lock, remote_transport, sim_batch, sim_batch_async
+from ._jsonnum import is_finite_number
 from .place_and_route import (
     PlaceAndRouteError,
     _own_stage_root,
     _validate_rebuild_corners,
     load_request,
 )
-from .place_and_route_batch_job import resolve_fleet_config, with_capacity_wait_override
+from .place_and_route_batch_job import (
+    PAR_IMAGE_PROFILES,
+    resolve_fleet_config,
+    with_capacity_wait_override,
+)
 from .sim_errors import SimError
 
 #: File name of the submit manifest, written under ``.klt/place-and-route/``.
 MANIFEST_NAME = "par-submit.json"
 
-#: Schema of the manifest and of the ``submitted`` payload. New documents, so
-#: they start at 1 (as :data:`klayout_tools.sim_batch_async.ASYNC_SCHEMA_VERSION`).
+#: Schema of the manifest and of the ``submitted`` payload.
 ASYNC_SCHEMA_VERSION = 1
 
 #: ``error.code`` values this module sets itself.
@@ -148,7 +135,7 @@ def request_digest(unit: dict[str, Any]) -> str:
 
 
 def _utc_now() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _write_manifest(path: str, manifest: dict[str, Any]) -> None:
@@ -194,23 +181,45 @@ def read_manifest(path: str) -> dict[str, Any]:
         raise invalid(f"is not JSON: {exc}") from exc
     if not isinstance(manifest, dict):
         raise invalid("is not a JSON object")
+    # Manifests predating profile selection always launched on heavy.
+    manifest.setdefault("image_profile", "heavy")
+    if reason := _manifest_error(manifest):
+        raise invalid(reason)
+    return manifest
+
+
+def _valid_deck_hash(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and re.fullmatch(r"sha256:[0-9a-f]{64}", value) is not None
+    )
+
+
+def _manifest_error(manifest: dict[str, Any]) -> str | None:
     if manifest.get("schema_version") != ASYNC_SCHEMA_VERSION:
-        raise invalid(
+        return (
             f"has schema_version {manifest.get('schema_version')!r} "
             f"(this klt reads {ASYNC_SCHEMA_VERSION})"
         )
     for field in _MANIFEST_STRING_FIELDS:
         if not isinstance(manifest.get(field), str) or not manifest[field]:
-            raise invalid(f"has no `{field}`")
+            return f"has no `{field}`"
+    if manifest["image_profile"] not in PAR_IMAGE_PROFILES:
+        return "has an invalid `image_profile`"
+    timeout = manifest.get("job_timeout_s")
+    if timeout is not None and (not is_finite_number(timeout) or timeout <= 0):
+        return "has an invalid `job_timeout_s`"
     deck_hash = manifest.get("deck_content_hash")
-    if deck_hash is not None and (
-        not isinstance(deck_hash, str)
-        or not re.fullmatch(r"sha256:[0-9a-f]{64}", deck_hash)
+    if deck_hash is not None and not _valid_deck_hash(deck_hash):
+        return "has an invalid `deck_content_hash`"
+    repair = manifest.get("repair_deck_hashes", {})
+    if not isinstance(repair, dict) or not all(
+        name and _valid_deck_hash(digest) for name, digest in repair.items()
     ):
-        raise invalid("has an invalid `deck_content_hash`")
+        return "has invalid `repair_deck_hashes`"
     if not _JOB_ID_RE.match(manifest["job_id"]):
-        raise invalid(f"names an invalid job id {manifest['job_id']!r}")
-    return manifest
+        return f"names an invalid job id {manifest['job_id']!r}"
+    return None
 
 
 def _check_manifest_matches(
@@ -231,7 +240,7 @@ def _check_manifest_matches(
             "job was submitted from; `batch` and `threads` may differ",
             code=MANIFEST_MISMATCH_CODE,
         )
-    for field in ("bucket", "region", "jobs_prefix"):
+    for field in ("bucket", "region", "jobs_prefix", "image_profile"):
         if manifest[field] != getattr(config, field):
             raise PlaceAndRouteError(
                 f"--attach: job {manifest['job_id']} was submitted to {field} "
@@ -240,11 +249,6 @@ def _check_manifest_matches(
                 "or KLT_BATCH_* values the submit used",
                 code=MANIFEST_MISMATCH_CODE,
             )
-
-
-# --------------------------------------------------------------------------- #
-# The three entry points
-# --------------------------------------------------------------------------- #
 
 
 def submit_only(
@@ -259,10 +263,7 @@ def submit_only(
 ) -> dict[str, Any]:
     """Upload and launch the whole flow as one job, write the manifest and
     return the ``status: "submitted"`` payload at once."""
-    # Deferred: `place_and_route_batch_single` imports `place_and_route_batch`,
-    # which loads the `klayout_tools.sim` orchestrator. Importing it at module
-    # scope would undo the `sim_errors` split for the light `--job-status` path
-    # (tests/test_import_isolation.py).
+    # Defer the sim orchestrator import on the light --job-status path.
     from . import place_and_route_batch_single as _single
 
     with tempfile.TemporaryDirectory(prefix="klt-par-batch-") as scratch:
@@ -288,6 +289,8 @@ def submit_only(
         {
             "schema_version": ASYNC_SCHEMA_VERSION,
             "job_id": job_id,
+            "image_profile": config.image_profile,
+            "job_timeout_s": config.job_timeout_s,
             "bucket": config.bucket,
             "region": config.region,
             "jobs_prefix": config.jobs_prefix,
@@ -295,6 +298,7 @@ def submit_only(
             "request": os.path.basename(request_path),
             "request_sha256": digest,
             "deck_content_hash": submitted.deck_content_hash,
+            "repair_deck_hashes": submitted.repair_deck_hashes,
             "hdl_toplevel": request.get("hdl_toplevel"),
             "target_stage": request.get("target_stage", "route"),
         },
@@ -326,13 +330,16 @@ def attach(
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Wait for the manifest's job, install its artifacts and return its report."""
-    # Deferred for the same reason as in `submit_only`: both modules reach
-    # `klayout_tools.sim` through `place_and_route_batch`.
+    # Deferred for the same reason as in `submit_only`.
     from . import place_and_route_batch as _par_batch
     from . import place_and_route_batch_single as _single
 
     manifest = read_manifest(manifest_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
+    batch = {"image_profile": manifest["image_profile"]}
+    if manifest.get("job_timeout_s") is not None:
+        batch["job_timeout_s"] = manifest["job_timeout_s"]
+    request = {**request, "batch": {**batch, **(request.get("batch") or {})}}
     config = resolve_fleet_config(
         request,
         pdk_variant,
@@ -341,22 +348,17 @@ def attach(
     )
     unit = _single.single_unit_request(request, corner, request_dir)
     _check_manifest_matches(manifest, manifest_path, unit, config)
-    if "deck_content_hash" in manifest:
-        deck_hash = manifest["deck_content_hash"]
-    else:
-        # Older manifests have no submit-time deck identity.
-        deck_hash = _par_batch._local_deck_hash(
-            unit["pdk"]["cell_library"],
-            unit["pdk"].get("corner"),
-            pdk_variant,
-            pdk_root=pdk_root,
-        )
+    nominal, repair = _single.unit_deck_hashes(
+        unit, pdk_variant, pdk_root, manifest=manifest
+    )
     with tempfile.TemporaryDirectory(prefix="klt-par-batch-") as scratch:
         return _single.collect_single(
             config,
             manifest["job_id"],
             request_dir=request_dir,
-            deck_content_hash=deck_hash,
+            deck_content_hash=nominal,
+            repair_deck_hashes=repair,
+            unit=unit,
             scratch=scratch,
             runner=runner,
             sleep=sleep,
@@ -374,7 +376,7 @@ def job_status(
     The request supplies only the bucket/region/profile resolution; nothing is
     submitted, launched or collected."""
     batch = request.get("batch")
-    # `image_profile` is this verb's own vocabulary (`heavy`); the shared
+    # `image_profile` is this verb's own vocabulary; the shared
     # status read validates against `klt sim`'s and would refuse it. A status
     # read launches nothing, so the field has no meaning here.
     synthetic: dict[str, Any] = {

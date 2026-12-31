@@ -26,6 +26,11 @@ from ._provenance import content_hash
 from .extract import SPICE_GLOBAL_GROUND_NODE
 from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_runset_flags import RUNSET_ENGINE
+from .extract_substrate_global import (
+    GlobalPortRenames,
+    substrate_node_scope,
+    with_deck_nodes,
+)
 from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
 #: ``parasitics.integrity`` counters that are sums across extractions
@@ -118,10 +123,11 @@ def _combine_parasitics(blocks: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         block["substrate_dc_tie"] for block in blocks if block.get("substrate_dc_tie")
     ]
     if ties:
-        combined["substrate_dc_tie"] = {
-            **ties[0],
-            "nets": [net for tie in ties for net in tie["nets"]],
-        }
+        tied = [net for tie in ties for net in tie["nets"]]
+        combined["substrate_dc_tie"] = {**ties[0], "nets": tied}
+        if any("scope" in net for net in tied):
+            # Issue #11838: the tops can differ, so not the first top's value.
+            combined["substrate_dc_tie"]["node_scope"] = substrate_node_scope(tied)
     summaries = [
         block["integrity"]
         for block in blocks
@@ -144,6 +150,7 @@ def _combine_extract_reports(
     *,
     netlist_path: str,
     netlist_sha256: str | None,
+    port_renames: GlobalPortRenames | None = None,
 ) -> dict[str, Any]:
     """One synthetic ``run_extract`` report describing the *combined*
     extracted netlist a multi-top run simulated (issue #5494).
@@ -176,7 +183,8 @@ def _combine_extract_reports(
       clean first top and a flagged second top must not combine to a clean
       top-level field -- the combined netlist really is missing the second
       top's devices, and that limit disclosure is the field's whole job.
-    - ``parasitics`` is :func:`_combine_parasitics`.
+    - ``parasitics`` is :func:`_combine_parasitics`, after ``port_renames``
+      (per top) marks the ties whose deck node differs from their net name.
     - Everything else -- the flag echoes (``label_layers``,
       ``device_models``, ``rename_declared_pins``, ``pin_ties``, ``pdk``) and
       ``provenance`` -- is the first top's. Those are this run's own inputs,
@@ -204,9 +212,14 @@ def _combine_extract_reports(
         unsupported.extend(report.get("unsupported_devices") or [])
     if any("unsupported_devices" in report for report in reports):
         combined["unsupported_devices"] = unsupported
-    combined["parasitics"] = _combine_parasitics(
-        [report.get("parasitics") or {} for report in reports]
-    )
+    blocks = [report.get("parasitics") or {} for report in reports]
+    if port_renames:
+        combined["global_port_renames"] = port_renames
+        blocks = [
+            with_deck_nodes(block, port_renames.get(report["top"].lower(), {}))
+            for report, block in zip(reports, blocks, strict=True)
+        ]
+    combined["parasitics"] = _combine_parasitics(blocks)
     if any(report.get("engine") == RUNSET_ENGINE for report in reports):
         combined[_COMBINED_BODY_BIAS] = _combine_body_bias(
             [_body_bias_report(report) for report in reports]
@@ -361,14 +374,14 @@ def _extraction_block(
         # (verbatim per-net payloads, `parasitics.nets[]` order). See
         # `_parasitic_integrity_report`.
         "parasitic_integrity": _parasitic_integrity_report(parasitics),
-        # Additive field (issue #11236): the `--parasitics-file` the
-        # coefficients came from (`{name, path, sha256}`), present only
-        # when the flag was given.
-        **(
-            {"coefficient_file": parasitics["coefficient_file"]}
-            if "coefficient_file" in parasitics
-            else {}
-        ),
+        # Additive fields, each present only when its flags were given: the
+        # `--parasitics-file` the coefficients came from (issue #11236) and
+        # the temperature the resistances were evaluated at (issue #12122).
+        **{
+            key: parasitics[key]
+            for key in ("coefficient_file", "resistance_temperature")
+            if key in parasitics
+        },
         # Additive field (issue #3056): echoes `--parasitic-variant`
         # back so a variant run is attributable -- present only when
         # the flag was given, byte-identical to before otherwise.
@@ -397,6 +410,7 @@ def _device_only_result_fields(
     device_only_parity: dict[str, Any] | None,
     *,
     repo_root: Any,
+    published_path: str | None = None,
 ) -> dict[str, Any]:
     """Additive report fields (issue #3298), present only under
     ``--device-only-leg`` so a run without it is byte-identical to before.
@@ -406,8 +420,9 @@ def _device_only_result_fields(
         return {}
     return {
         "device_only_netlist": env_provenance.repo_relative_path(
-            device_only_netlist_path or None, repo_root=repo_root
+            published_path or device_only_netlist_path, repo_root=repo_root
         ),
+        # The hash is of the run's own file: a published copy can be shared.
         "device_only_netlist_sha256": content_hash(device_only_netlist_path),
         **(device_only_parity or {}),
     }

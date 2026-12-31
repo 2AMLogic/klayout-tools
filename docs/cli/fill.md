@@ -1,11 +1,12 @@
 # `klt fill`
 
-Insert density **fill** shapes on a PDK's fill layers, or on the layers a rules
-file maps for any other process. Writes a new layout; the input is never
-modified.
+Insert density **fill** shapes on a PDK's fill layers (sky130, gf180mcu), with
+a built-in [IHP preset](#ihp-presets), or on the layers a rules file maps for any
+other process. Writes a new layout; the input is never modified.
 
 ```
-klt fill <file> (--pdk sky130|gf180mcu --layers <json> | --rules <rules.json>)
+klt fill <file> (--pdk sky130|gf180mcu --layers <json> |
+                 --pdk ihp-sg13g2|ihp-sg13cmos5l | --rules <rules.json>)
           (--boundary prBoundary | --extent x0,y0,x1,y1) -o <out>
           [--exclude <json>] [--target-density f] [--window um] [--fill-size um]
           [--fill-gap um] [--top <cell>] [--format text|json]
@@ -17,6 +18,8 @@ Exactly one of `--pdk` and `--rules` is required.
 is refused, as it is in every verb.
 
 ## Built-in PDK
+
+sky130 and gf180mcu. The IHP variants have [their own section](#ihp-presets).
 
 ```
 klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | --extent x0,y0,x1,y1)
@@ -66,6 +69,122 @@ new file whose directory is spelled in other letter case.
 An `-o` whose own name selects Magic output is refused first, with the
 [Magic output](#magic-output) message, even when it is `<file>`.
 
+## IHP presets
+
+```
+klt fill <file> --pdk ihp-sg13g2|ihp-sg13cmos5l (--boundary prBoundary | --extent x0,y0,x1,y1) -o <out>
+         [--layers <json>] [--exclude <json>] [--window um] [--top <cell>] [--format text|json]
+```
+
+For IHP-Open-PDK, one command fills every routing metal with that layer's own
+rules. No spacing, size or density value is needed:
+
+```bash
+klt fill routed.gds --pdk ihp-sg13g2 --boundary prBoundary -o filled.gds
+```
+
+| `--pdk` | Metals filled (GDS layer, fill on datatype 22) |
+|---|---|
+| `ihp-sg13g2` | Metal1 (8), Metal2 (10), Metal3 (30), Metal4 (50), Metal5 (67), TopMetal1 (126), TopMetal2 (134) |
+| `ihp-sg13cmos5l` | Metal1 (8), Metal2 (10), Metal3 (30), Metal4 (50), TopMetal1 (126) |
+
+`--layers` narrows the run to some of them. Naming a metal the variant does not
+have (Metal5 or TopMetal2 on `ihp-sg13cmos5l`) exits `1` with the layer's
+name. `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are
+refused: for other values, write a [rules file](#rules-file).
+
+### Values
+
+From IHP-Open-PDK at commit `e73adb40`:
+`<variant>/libs.tech/klayout/tech/drc/rule_decks/<process>_tech_default.json`
+(keys such as `MFil_c`) and `<variant>/libs.doc/doc/` layout rules (ids such as
+`MFil.c`). Lengths in um.
+
+| | Metal1-5 | TopMetal1-2 | Rules |
+|---|---|---|---|
+| fill to drawn metal (datatype 0) | 0.42 | 3.0 | `MFil.c`, `TM1Fil.c`, `TM2Fil.c` |
+| fill to existing and newly placed filler (datatype 22) | 0.6 | 3.0 | JSON `MFil_b` (the layout rules allow 0.42), `TM1Fil.b`, `TM2Fil.b` |
+| fill rectangles `x, y`, in the order tried | 5x2, 2x5, 2x2, 1x1 | 5x10, 10x5, 5x5 | first: JSON `*_size_x`/`_y`; all within widths `MFil.a1`/`a2`, `TM*Fil.a`/`a1` |
+| to `TRANS` (26/0) | 1.0 | 4.9 | `MFil.d`, `TM1Fil.d`, `TM2Fil.d` |
+| global density, min / max | 0.35 / 0.60 | 0.25 / 0.70 | `M1.j`/`k`, `Mn.j`/`k`, `TM1.c`/`d`, `TM2.c`/`d` |
+
+The `sg13cmos5l` layout rules list no `MFil.d` or `TM1Fil.d`; its JSON carries
+the values, and the preset applies them to any `TRANS` shape.
+
+Fill also stays out of these, with no added distance because the PDK gives
+none: `NoMetFiller` (160/0), each layer's `nofill` (datatype 23) and `slit`
+(24) shapes, and `IND` (27/0, "by default no filler generation" in the layout
+rules).
+
+### Boundary
+
+`--boundary prBoundary` takes the `189/0` shapes (what the PDK's density deck
+measures the chip by). Without any, it takes the `189/4` shapes **drawn in the
+top cell itself**, which is where `klt place-and-route` streams out the die
+area; the cell outlines the standard cells carry on `189/4` do not count.
+`--extent` works as elsewhere.
+
+### Density
+
+Every density a preset enforces or reports, per window and global, counts
+drawing and filler minus the layer's `slit` shapes. With
+`--boundary prBoundary`, the global density numerator is that metal across the
+selected top-cell hierarchy. Metal outside the boundary counts. The
+denominator is the selected boundary's area. With `--extent`, both the
+measurement and the placement are confined to the requested rectangle. A
+boundary that has no area on the layout's database grid is refused.
+
+1. Each `--window` (default 100 um) aims for its layer's minimum density.
+   A tile must fit under both the window and whole-chip maximums.
+2. If the global minimum is still unmet, the preset adds fill in windows with
+   spare capacity under the same maximums. A blocked window can therefore
+   miss its own goal while the chip meets the global rule.
+
+New filler vertices lie on the 5 nm manufacturing grid (PDK rule
+`geometry/3_1_offgrid.drc`). To reach narrow channels, the smallest rectangle
+is also tried at half-pitch offsets in x, y and both, aligned to that grid.
+All sites are checked for clearance before placement.
+
+Each layer reports its global density before and after fill.
+
+```json
+"global_density": {"before": 0.093828, "after": 0.3503, "min": 0.35,
+                   "max": 0.6, "min_reached": true, "max_exceeded": false}
+```
+
+`min_reached` and `max_exceeded` use the unrounded global density.
+With a `189/0` chip boundary these are the PDK deck's metal density limits.
+When using the `189/4` fallback or `--extent`, the deck can measure a
+different area. In the absence of `189/0` it takes `EdgeSeal.boundary`
+(`39/4`) or the full layout extent.
+
+`misses` lists windows outside the layer's limits, including a window whose
+goal the whole-chip maximum prevented it from reaching. Text output adds a
+`global:` line per layer and `miss: <layer> global min|max` for a missed
+global limit.
+
+The rest of the report is that of a [rules file](#json) run, with `"pdk"` set
+and no `rules` or `patterns` key.
+
+### Limits of the presets
+
+- **Not sign-off.** Run the PDK's `density.drc` and filler decks on the result.
+  `klt drc --deck sg13g2` does not model the filler rules.
+- **Metals only.** `Activ` and `GatPoly` fill are not added, so `density.drc`
+  still reports their rules (for example `AFil.g`).
+- A layer whose routing leaves too little room stays under the minimum, and
+  says so in `global_density`.
+- The PDK's local rule `MFil.h`/`k` (25%-75% over any 800 um window) is not
+  checked as such. The default windows are stricter wherever they reach their
+  goal; a window in `misses` is worth checking with the deck.
+- The layout database unit must be able to represent the preset tile sizes
+  on the manufacturing grid. A coarser database unit can increase the gap
+  between new tiles to the next representable spacing.
+- Fill is not timing- or coupling-aware, and no slits are added to wide drawn
+  metal (`Slt.*`).
+- Run time grows with the area and the number of layers: expect minutes for a
+  block around 1 mm square. `--layers` fills some layers only.
+
 ## Rules file
 
 ```
@@ -109,6 +228,10 @@ applies them as given. A small file:
 | `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes. An item may be `{"layer": [l, d], "spacing_um": f}` to keep fill `f` away as well |
 | `spacing_to` | no | `{"layer/datatype": f}`, the distances to keep from neighbouring drawing layers (below) |
 | `min_density`, `max_density` | no | density targets per window, each in `(0, 1]`, with minimum ≤ maximum |
+| `min_window_um`, `min_step_um` | no | the minimum's window in um, and how far it moves between checks; default `--window`, unstepped ([below](#a-window-per-limit)) |
+| `max_window_um`, `max_step_um` | no | the same for the maximum |
+| `exempt_layers` | no | marker layers, `[[layer, datatype], ...]`; a window that touches their shapes is held to no limit ([below](#exempt-regions)) |
+| `sum_min_density` | no | `{"layers": [[layer, datatype], ...], "min": f}`: a minimum on the summed density of those layers and this one ([below](#a-minimum-over-a-sum-of-layers)) |
 | `enclosed_by` | no | groups of other layers' fill this entry's fill must lie inside, by a margin ([below](#enclosure)) |
 
 - A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
@@ -119,7 +242,8 @@ applies them as given. A small file:
   fill near dense design can be thinner or shorter than fill in open areas.
   A later rectangle keeps `fill_gap_um` from the fill already chosen on each
   axis and never overlaps it, shares the lattice origin, and counts toward the
-  same `min_density` / `max_density` totals. Every listed rectangle must fit
+  same `min_density` / `max_density` totals, and toward `sum_min_density`. Every
+  listed rectangle must fit
   `grid_um` with its gap. One rectangle, however written, behaves as a single
   size does.
 - Beside a sloped edge, a rectangle's clearance is decided exactly from the
@@ -142,7 +266,8 @@ applies them as given. A small file:
   site.
 - Each fill destination belongs to a single `layers` entry or pattern level.
   Other entries and levels cannot name that destination as their
-  `fill_layer`, `layer` or in `exclude_layers`. Each reads the input geometry,
+  `fill_layer`, `layer` or in `exclude_layers`, `exempt_layers` or
+  `sum_min_density`. Each reads the input geometry,
   so sharing destinations could exceed a density limit or place fill too close
   to a shape added by another entry. Two references are allowed. A `layers`
   entry can name another `layers` entry's `fill_layer` in an
@@ -159,7 +284,8 @@ applies them as given. A small file:
   ([below](#patterns)).
 - `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are refused
   with `--rules`: each would apply to every layer, where the file gives each
-  layer its own. `--window` (default 100 um) stays a command-line value.
+  layer its own. `--window` (default 100 um) stays a command-line value: it
+  is the window of every limit the file does not give its own.
 
 ### Keep-out distances and neighbour spacing
 
@@ -192,8 +318,10 @@ the other, the fill of both keeps the distance, whichever entry the file
 lists first; when both name each other, the larger distance applies. A
 `spacing_to` key may not be the entry's own `layer` (`spacing_um` is for
 that). These distances only limit where fill goes: a neighbour's shapes are
-not added to the entry's density, and each `misses` entry still counts the
-entry's own layers alone.
+not added to the entry's density, and a `min` or `max` miss still counts the
+entry's own layers alone. Only
+[`sum_min_density`](#a-minimum-over-a-sum-of-layers) adds other layers, the
+ones it names.
 
 ### Two fill layers
 
@@ -295,8 +423,10 @@ must sit under fill on the metal levels above and below it is written as:
   limits all still apply. A rectangle refused by enclosure adds no density,
   so a window left below `min_density` is reported in `misses` as before.
 - The fill run takes the first entry in file order whose enclosure producers
-  have been filled. A `spacing_to` distance applies to new fill in this
-  placement order. The report's rows follow the file order.
+  have been filled, taking entries with a
+  [summed minimum](#a-minimum-over-a-sum-of-layers) after the other ready
+  ones. A `spacing_to` distance applies to new fill in this placement order.
+  The report's rows follow the file order.
 - `--layers` must include every entry a selected entry names; a selection
   that leaves one out exits `1` and writes nothing. A selection that leaves
   out the dependent fills the producer on its own, as any other entry.
@@ -309,17 +439,135 @@ must sit under fill on the metal levels above and below it is written as:
 
 ### Minimum and maximum density
 
-With `min_density` a window is filled until it reaches the minimum; with
-`max_density` never past the maximum; with neither, every free tile is used.
-A tile that crosses a window edge counts its clipped area in **every** window
-it overlaps, so a maximum is never exceeded by added fill, whatever the tile
-size. Drawn areas are taken from the shapes as drawn, without rounding to
-database units: half a square unit of a sloped shape counts, and overlapping
-shapes, window sides and a sloped boundary cut it exactly where they cross.
-A window already above the maximum from its drawn shapes gets no fill and is
-reported. After filling, each window still below the minimum, or above the
-maximum, is listed in that layer's `misses` with the limit missed. A pattern's
-levels keep the same window semantics ([below](#patterns)).
+With `min_density`, fill stops when the minimum is reached. With
+`max_density`, each tile must fit under the cap in every held window it
+overlaps. A tile that crosses a window edge counts its clipped area in
+**every** window it overlaps, so a maximum is never exceeded by added fill,
+whatever the tile size. A window already above the cap from its drawn shapes
+gets no additional fill and is reported. With no limits, every free tile is
+used.
+
+Drawn areas are taken from the shapes as drawn, without rounding to database
+units: half a square unit of a sloped shape counts, and overlapping shapes,
+window sides and a sloped boundary cut it exactly where they cross. After
+filling, `misses` lists each window still below its minimum or above its
+maximum, with the limit it missed and its density.
+
+A pattern's levels take `min_density` / `max_density` only, and are always
+checked over the `--window` tiling ([below](#patterns)).
+
+### A window per limit
+
+The two limits need not be checked over the same window: a process may ask
+for 20 % in any 50 um window and for at most 60 % in any 20 um window, each
+moved in steps. `min_window_um` / `max_window_um` set each limit's window and
+`min_step_um` / `max_step_um` how far it moves between checks:
+
+```json
+{
+  "layers": [
+    {
+      "layer": [2, 0],
+      "fill_layer": [2, 4],
+      "spacing_um": 0.10,
+      "fill_size_um": [0.20, 2.00],
+      "fill_gap_um": 0.20,
+      "grid_um": [0.40, 2.20],
+      "min_density": 0.20,
+      "min_window_um": 50,
+      "min_step_um": 10,
+      "max_density": 0.60,
+      "max_window_um": 20
+    }
+  ]
+}
+```
+
+- A limit without its own window uses `--window`, and a window without a step
+  does not move: its windows tile the boundary without overlapping, as
+  before. The keys are additive, and a file without them behaves as it did.
+- Windows are squares that start at the boundary's lower-left corner: one
+  lies at `x0 + i*step, y0 + j*step` for every `i` and `j` from zero up. With
+  a step below the window they overlap, and every one of them is checked. The
+  last row and column overhang the boundary and are clipped to it, as
+  `--window`'s own remainder windows are: a window that overhangs is checked
+  over the part inside the boundary, so a 5 um sliver at the edge is held to
+  the limits as a 5 um window.
+- A step above its window would leave points that no window covers, and exits
+  `1`: in the file, or at run time when the window is `--window`.
+- A tile counts its clipped area in every window of every limit it lies in,
+  the minimum's as much as the maximum's. It goes in only if no maximum
+  window would be passed. With a minimum, the tile must also serve a
+  window still below its target.
+- `misses` is additive, one entry per window and limit it fails. Where the
+  limits share their windows it follows the windows, a window's minimum
+  before its maximum; a maximum with windows of its own follows, over those.
+  In the text output every `miss:` line of an entry ends with the `window` size and
+  `step` it was judged in, as applied: rounded to the layout's database
+  unit. `window_um:` is still `--window`, the windows
+  `density_before` / `density_after` are measured over: every window of that
+  tiling, whatever windows the limits use.
+
+### Exempt regions
+
+`exclude_layers` keeps this entry's fill out of a marker's shapes.
+`exempt_layers` is for the limits instead: a window that touches one of their
+shapes is held to none of the entry's limits, its own minimum, its maximum
+and its summed minimum, and is never listed as a miss. Fill may still go
+there if the entry has only a maximum or if the tile also serves a minimum
+in a window that is not exempt. Touching
+means sharing any point, an area, an edge or a corner: a window that abuts
+the marker is exempt. The entry needs a density limit for it.
+
+The markers are read from the input. An entry may name its own `fill_layer`
+here, and then fill that is already in the input exempts the windows it
+touches, while the fill this run adds does not: a window still short after the
+run is a miss, and a second run on that output finds it exempt.
+
+### A minimum over a sum of layers
+
+A level may need a minimum on two layers together. `sum_min_density` states
+it on the entry that receives the extra fill:
+
+```json
+{
+  "layers": [
+    {
+      "layer": [2, 0],
+      "fill_layer": [2, 4],
+      "spacing_um": 0.10,
+      "fill_size_um": [0.20, 2.00],
+      "fill_gap_um": 0.20,
+      "sum_min_density": {"layers": [[1, 0]], "min": 0.30}
+    }
+  ]
+}
+```
+
+- The sum adds per-layer areas. In each minimum window it is this entry's
+  drawing and fill, plus the coverage of each named drawing layer: its
+  drawing and the fill on every destination that an entry or a pattern level
+  maps it to. Within a drawing level, overlapping shapes on the drawing layer
+  and those destinations count once. A layer without a rule contributes its
+  drawing alone. An area covered by two drawing levels counts toward both.
+- The extra fill goes on this entry's own `fill_layer`, under its own
+  spacing, keep-out layers and maximum. If it names two destinations, the
+  usual alternating-column assignment applies.
+- Enclosure producers run before their dependents. Among entries ready to
+  run, those without a summed minimum go first. Ties follow file order.
+  [Patterns](#patterns) are placed after the entries, except that they go
+  ahead of the first entry with a summed minimum. Placement counts all fill
+  added so far. The report measures the summed minimum after every entry and
+  pattern has placed its fill.
+- The sum is checked over the entry's minimum windows, with its
+  `exempt_layers`. A window below it is a miss with `missed` `sum_min`, whose
+  `density_after` is the summed density.
+- `--layers` narrowing that leaves out a named layer's entry or pattern
+  changes what the sum sees: that layer then counts its drawing and the fill
+  already in the input, and no fill is added by what was left out.
+- The named layers may not include this entry's own `layer` or `fill_layer`
+  (both are in the sum already) or another entry's or level's `fill_layer`,
+  and each is named once.
 
 ### Patterns
 
@@ -429,10 +677,14 @@ shapes per fill layer, keyed by `"l/d"`), `spacing_um`, `fill_size_um` `[w, l]`
 fill, in the order listed, with its `fill_shape_count`), `fill_gap_um`
 `[gx, gy]`, `grid_um` (`[x, y]` or `null`), `exclude_layers`,
 `exclude_spacing_um` (per keep-out marker), `spacing_to` (per neighbouring
-layer), `min_density` and `max_density` (`null` when unset), `enclosed_by` (one
+layer), `min_density` and `max_density` (`null` when unset), the window and
+step of each limit (`min_window_um`, `min_step_um`, `max_window_um`,
+`max_step_um`: the entry's own, else `--window` stepping by its own size),
+`exempt_layers`, `sum_min_density` (`null` when unset), `enclosed_by` (one
 `{fill_layer, drawn_layers, margin_um}` object per group, `[]` without one)
-and `misses`. Both `fill_counts` and `fill_sizes_used` counts sum to the
-layer's `fill_shape_count`:
+and `misses`. The window and step keys hold the requested values. Each miss
+reports the values applied to that check. Both `fill_counts` and
+`fill_sizes_used` counts sum to the layer's `fill_shape_count`:
 
 ```json
 {
@@ -453,27 +705,43 @@ layer's `fill_shape_count`:
   "spacing_to": {"20/0": 0.3},
   "min_density": 0.2,
   "max_density": 0.3,
+  "min_window_um": 5.0,
+  "min_step_um": 5.0,
+  "max_window_um": 5.0,
+  "max_step_um": 5.0,
+  "exempt_layers": [],
+  "sum_min_density": null,
   "enclosed_by": [],
   "misses": [
     {"window_um": {"left": 0.0, "bottom": 0.0, "right": 5.0, "top": 5.0,
                    "width": 5.0, "height": 5.0},
+     "applied_window_um": 5.0, "applied_step_um": 5.0,
      "missed": "min", "density_after": 0.0},
     {"window_um": {"left": 5.0, "bottom": 5.0, "right": 10.0, "top": 10.0,
                    "width": 5.0, "height": 5.0},
+     "applied_window_um": 5.0, "applied_step_um": 5.0,
      "missed": "max", "density_after": 0.36}
   ]
 }
 ```
 
-`misses` lists one entry per window, in the tiling's order: `window_um` (the
-window, in micrometres), `missed` (`min` or `max`) and the window's
-`density_after`. `target_reached` is `null` for a layer with neither limit,
-else `false` when it has a miss. For a rule with two fill layers `fill_layer`
-is the list of both names instead of the one string, and `fill_counts` has
-an entry for each ([above](#two-fill-layers)). With `enclosed_by`, each
-group is reported as it was given: `fill_layer` and `drawn_layers` as
-`layer/datatype` strings and `margin_um`; for example
-`{"fill_layer": "1/4", "drawn_layers": ["1/0"], "margin_um": 0.07}`.
+`misses` lists one entry per window and limit it fails, tiling by tiling:
+where limits share their windows they follow the windows, a window's
+minimums (`min`, then `sum_min`) before its maximum (`max`); a maximum with
+windows of its own follows, over those. Each entry has `window_um` (the
+window, in micrometres, clipped where it overhangs the boundary),
+`applied_window_um` and `applied_step_um` (the window size and step of the
+check, rounded to the database unit), `missed`
+and the window's `density_after`, which is the summed density for `sum_min`.
+Windows that touch an `exempt_layers` shape are never listed.
+`target_reached` is `null` for a layer with no limit, else `false` when it
+has a miss. `density_before` / `density_after` are over `window_um`, over
+every window of that tiling, exempt or not.
+
+For a rule with two fill layers, `fill_layer` lists both names in file order
+and `fill_counts` reports the count for each ([above](#two-fill-layers)).
+With `enclosed_by`, each group reports its `fill_layer` and `drawn_layers`
+as `layer/datatype` strings, along with its `margin_um`.
 
 ### Patterns in the report
 
@@ -526,8 +794,12 @@ extent of 5 um windows, with 10/4 already drawn at `8,3,10,5`:
 `fill_shape_count` of a level is the rectangles written on it, so the
 members of one level per placement. A `levels` entry is a `layers` entry
 without `fill_counts`, `fill_size_um`, `fill_sizes_used`, `fill_gap_um`,
-`grid_um`, `spacing_to` and `enclosed_by`. The pattern's `members` carry the
-geometry. The report lists only patterns that run.
+`grid_um`, `spacing_to`, `enclosed_by`, the window and step keys,
+`exempt_layers` and `sum_min_density`. Its misses carry no
+`applied_window_um` / `applied_step_um`, and their text `miss:` lines end
+without `window` and `step`: a level is always judged over `--window`. The
+pattern's `members` carry the geometry. The report lists only patterns that
+run.
 
 ## Errors
 
@@ -547,6 +819,10 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   [ownership rule](#rules-file). Pattern errors include missing `pitch_um`,
   `levels` or `members`, a member assigned to an undeclared fill layer, a
   level without a member, or a pitch at which same-layer replicas overlap.
+  A window or step key needs the limit it qualifies. A step must fit its
+  window, and exempt layers need at least one limit. A summed minimum needs
+  a nonempty list of distinct layers and a minimum. Naming the entry's own
+  drawing layer or either fill destination in this list is an error.
   This is checked over the whole file, even when `--layers` narrows the run.
   A `layers` or `patterns` key that is present must hold a non-empty array
   (`null` is refused). The [database-grid check](#patterns) covers the
@@ -555,6 +831,8 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   missing fill_size_um`, `--rules patterns[0]: pitch_um [0.4, 4.2] is too
   small: members[0] overlaps itself on fill layer 10/4 at lattice offset
   [-1, 0]`.
+- a window or step too small for the layout's database unit, or a step
+  larger than its effective command-line window.
 - a malformed `enclosed_by` group (not an object, an unknown key, a missing
   `fill_layer` or `margin_um`, a negative margin, a layer of the wrong
   shape), a `fill_layer` that no `layers` entry fills or that is the entry's
@@ -571,6 +849,10 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   database units ...`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
   with `--rules`; or neither `--pdk` nor `--rules`.
+- `--spacing`, `--fill-size`, `--fill-gap` or `--target-density` with an
+  [IHP preset](#ihp-presets), a `--layers` entry the preset does not fill, or
+  `--boundary prBoundary` on a layout with no `189/0` shape and no `189/4`
+  shape of the top cell's own.
 - a `--layers` entry the rules file does not map.
 - an `-o` name that selects [Magic output](#magic-output).
 

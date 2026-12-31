@@ -257,9 +257,8 @@ def test_timed_out_stage_one_takes_outputs_from_the_proof(tmp_path, monkeypatch)
 
 
 @needs_yosys
-def test_stage_one_yosys_error_publishes_no_registers(tmp_path):
-    """The opaque-macro stop: Yosys exits in ``equiv_induct``, after its log
-    already holds the pairing and flip-flop sections."""
+def test_opaque_stop_publishes_no_proof_coverage(tmp_path):
+    """The pre-proof check stops before Yosys pairs registers or proves cells."""
     (tmp_path / "bb.v").write_text(
         "(* blackbox *)\nmodule mac(input [3:0] A, output [3:0] Q);\nendmodule\n"
     )
@@ -275,7 +274,8 @@ def test_stage_one_yosys_error_publishes_no_registers(tmp_path):
     assert report["status"] == "inconclusive"
     assert "opaque_cell_unprovable" in [d["code"] for d in report["diagnostics"]]
     log = Path(report["artifacts"]["log_path"]).read_text()
-    assert "Executing CLK2FFLOGIC pass" in log
+    assert "Executing JSON backend" in log
+    assert "Executing EQUIV_MAKE pass" not in log
     assert report["coverage"]["equiv_cells"] is None
     assert report["coverage"]["registers"] is None
 
@@ -401,7 +401,8 @@ def test_resume_rechecks_a_proof_from_before_the_input_guard(tmp_path, monkeypat
 
 
 def test_an_explicit_null_is_carried():
-    report = {"coverage": None, "provenance": {"input": {"source_hashes": None}}}
+    pins = {"source_hashes": None, "aux_hashes": None}
+    report = {"coverage": None, "provenance": {"input": pins}}
 
     assert tolerated_absent_paths(report) == frozenset()
 

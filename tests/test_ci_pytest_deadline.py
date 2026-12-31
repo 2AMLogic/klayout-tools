@@ -6,6 +6,7 @@ ordinary red step that names the tests still running and the memory, disk and
 load at the time, provided the runner is alive to print them.
 """
 
+import json
 import os
 import re
 import subprocess
@@ -92,6 +93,8 @@ def pytest_under(path, *options, deadline):
         "_running_tests",
         "-p",
         "no:cacheprovider",
+        "--rootdir",
+        path,
         "-q",
         *options,
         path,
@@ -170,11 +173,53 @@ def test_progress_lines_carry_the_figures_while_the_command_runs(tmp_path):
     assert PEAK.fullmatch(lines[-1])
 
 
-def test_the_matrix_deadline_is_below_the_jobs_timeout_and_sized_per_shape():
+def test_the_matrix_deadlines_allow_for_the_full_suite_and_cold_setup():
     text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     job = yaml.safe_load(text)["jobs"]["test"]
     (step,) = [step for step in job["steps"] if step.get("name") == "pytest"]
-    _, sharded, unsharded = map(
-        int, re.findall(r"\d+", step["env"]["CI_PYTEST_DEADLINE"])
-    )
-    assert sharded < unsharded < job["timeout-minutes"] * 60
+
+    def per_shape(expression):
+        match = re.fullmatch(
+            r"\$\{\{ matrix\.shards > 1 && (\d+) \|\| (\d+) \}\}", expression
+        )
+        assert match, expression
+        return tuple(map(int, match.groups()))
+
+    sharded, unsharded = per_shape(step["env"]["CI_PYTEST_DEADLINE"])
+    assert sharded < unsharded
+    # Run 52445055641 reached 88% in 80 minutes, or about 91 minutes in full.
+    assert 91 * 60 <= 0.75 * unsharded
+
+    sharded_job, unsharded_job = per_shape(job["timeout-minutes"])
+    cold_setup_seconds = 26 * 60  # run 44079621959
+    assert cold_setup_seconds + sharded < sharded_job * 60
+    assert cold_setup_seconds + unsharded < unsharded_job * 60
+
+    # The slowest sharded leg's median pytest step on 2026-12-30 (#12288): PR
+    # runs, 3.11 shard 1/2, 90 runs. A runner 1.5x slower still finishes.
+    assert 1.5 * 2128 < sharded
+
+    # No merge group runs an unsharded leg, so these rows never get rolling
+    # history: the committed ceiling is what judges the daily run. Cold
+    # rebuilds are not counted against it, so only warm setup is.
+    warm_setup_seconds = 160  # run 52341990138: 4751 s job, 4592 s pytest
+    budget = json.loads((ROOT / ".github/ci-wall-clock-budget.json").read_text())
+    rows = {
+        name: seconds
+        for name, seconds in budget["jobs"].items()
+        if re.fullmatch(r"Tests \(Python 3\.\d+\)", name)
+    }
+    assert rows
+    for name, seconds in rows.items():
+        assert unsharded + warm_setup_seconds <= seconds < unsharded_job * 60, name
+
+    # Only pull requests run 3.12 in halves, so these rows have no rolling
+    # history either.
+    pr_only = {
+        name: seconds
+        for name, seconds in budget["jobs"].items()
+        if re.fullmatch(r"Tests \(Python 3\.12, shard \d/2\)", name)
+    }
+    assert len(pr_only) == 2
+    for name, seconds in pr_only.items():
+        assert sharded + warm_setup_seconds <= seconds < sharded_job * 60, name

@@ -26,7 +26,6 @@ from klayout_tools.place_and_route_tap_gap import (
     preflight_tap_gap,
     tap_gap_risk,
     tap_gap_warning,
-    tap_gap_warnings,
 )
 from test_place_and_route import _find_real_pnr_variant, _write
 
@@ -156,9 +155,9 @@ def test_default_pitch_leaves_a_28_um_gap_on_both_track_options(tmp_path, cell_l
     assert risk.distance_source == "the built-in per-library pitch"
     assert _names(risk) == _expected(cell_library)
     assert risk.masters[0] == (f"{cell_library}__buf_20", 34.72)
-    assert tap_gap_warnings(
-        cell_library, None, _power(cell_library), cell_lef, tech_lef
-    ) == [tap_gap_warning(risk)]
+    message = tap_gap_warning(risk)
+    assert message.startswith(_HEADLINE)
+    assert ", ".join(name for name, _width_um in risk.masters) in message
 
 
 @pytest.mark.parametrize("cell_library", GF180MCU_MV_LIBRARIES)

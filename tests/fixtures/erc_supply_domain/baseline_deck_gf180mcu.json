@@ -115,7 +115,8 @@
       "role": "layout"
     },
     "spec": {
-      "content_hash": "sha256:542653ab0f7e08d7a0aaafd32079db6fc6fb83344ba0482a7ce82add0e6b42b4"
+      "content_hash": "sha256:542653ab0f7e08d7a0aaafd32079db6fc6fb83344ba0482a7ce82add0e6b42b4",
+      "canonical_content_hash": "sha256:713b597f3a413596c0698c4699c2a9a4960a7ba7dad33230e25c0fd75ec07dbd"
     },
     "devices": [],
     "net_exclusions": [],

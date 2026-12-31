@@ -7,7 +7,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .lvs_base import LvsError
+from .lvs_gzip_input import read_netlist_text
 from .lvs_mismatch import _mismatch
 from .verilog_netlist import (
     convert_gate_level_verilog,
@@ -61,6 +61,8 @@ def _convert_gate_level_reference(
     pin_orders: Mapping[str, Any],
     finfet: bool,
     port_case_folds: list[dict[str, str]] | None = None,
+    *,
+    master_pin_orders: dict[str, list[str]] | None = None,
 ) -> str:
     """Gate-level Verilog -> SPICE: pin-only stubs, or (issue #4462, FinFET
     deck extracting transistors with exact `nfin`) each library cell expanded
@@ -73,7 +75,10 @@ def _convert_gate_level_reference(
             port_case_folds=port_case_folds,
         )
     return convert_gate_level_verilog(
-        text, pin_order_lookup=pin_orders.get, port_case_folds=port_case_folds
+        text,
+        pin_order_lookup=pin_orders.get,
+        port_case_folds=port_case_folds,
+        master_pin_orders=master_pin_orders,
     )
 
 
@@ -88,13 +93,8 @@ def _library_cell_body_lookup(pin_orders: Mapping[str, Any]):
         if path is None:
             return None
         if path not in parsed:
-            try:
-                with open(path, encoding="utf-8", errors="replace") as handle:
-                    parsed[path] = parse_subckt_blocks(handle.read())
-            except OSError as exc:
-                raise LvsError(
-                    f"could not read library cell source '{path}': {exc}"
-                ) from exc
+            text = read_netlist_text(path, "library cell source")
+            parsed[path] = parse_subckt_blocks(text)
         return parsed[path].get(cell)
 
     return lookup

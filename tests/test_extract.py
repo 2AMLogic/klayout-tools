@@ -5626,27 +5626,37 @@ def test_pdk_resolved_binds_three_terminal_resistor_sky130_suffix_free(tmp_path)
         (True, "sky130_fd_pr__cap_mim_m3_2"),
     ],
 )
-def test_pdk_resolved_binds_capacitor_sky130(tmp_path, met4, expected_subckt):
-    """--pdk binds each sky130 MiM stack to its real simulation subcircuit
-    (`sky130_fd_pr__cap_mim_m3_1`/`_m3_2`), with plate `l`/`w` recovered from
-    the extracted plate area+perimeter via the equivalent-rectangle solver:
-    the 10x5um plate (A=50, P=30) resolves to `l=10 w=5` -- bare micrometres,
-    per sky130's own `.option scale=1.0u` convention (#339, #1396)."""
-    path = _write_gds(_make_sky130_mim_layout(met4=met4), tmp_path / "mim.gds")
+@pytest.mark.parametrize("parasitics", [False, True])
+def test_pdk_resolved_binds_capacitor_sky130(
+    tmp_path, met4, expected_subckt, parasitics
+):
+    """Magic writes the top plate first on both sky130 MiM subcircuits."""
+    layout = _make_sky130_mim_layout_with_drm_legal_top_via(met4=met4)
+    top = layout.top_cell()
+    bottom_metal = 71 if met4 else 70
+    top.shapes(layout.layer(bottom_metal, 5)).insert(kdb.DText("BOTTOM", -1, -1))
+    top.shapes(layout.layer(bottom_metal + 1, 5)).insert(kdb.DText("TOP_PLATE", 5, 2))
+    path = _write_gds(layout, tmp_path / "mim.gds")
     out = str(tmp_path / "mim.spice")
-    run_extract(
+    report = run_extract(
         path,
         "sky130",
         pdk_variant="sky130A",
         pdk_root=_make_pdk_install(tmp_path, "sky130A"),
+        declared_pins=frozenset({"BOTTOM", "TOP_PLATE"}),
+        parasitics=parasitics,
         output=out,
     )
-    (card,) = _device_cards(out)
-    assert card.startswith("X")
-    assert f" {expected_subckt} " in card
-    assert "l=10 " in card and card.endswith("w=5")
-    # No bare `C`-card value-only primitive leaks in.
-    assert not card.startswith("C")
+    if parasitics:
+        card = _capacitor_device_card(out)
+        pins = ["TOP_PLATE__t0", "BOTTOM__t0"]
+    else:
+        (card,) = _device_cards(out)
+        pins = ["TOP_PLATE", "BOTTOM"]
+    instance, *fields = card.split()
+    assert instance.startswith("X")
+    assert fields == [*pins, expected_subckt, "l=10", "w=5"]
+    assert not any("fixed-value" in w for w in report["warnings"])
 
 
 def test_pdk_resolved_binds_capacitor_gf180mcu(tmp_path):
@@ -7147,26 +7157,6 @@ def test_pdk_binds_every_gf180mcu_mim_density_to_subckt(tmp_path, flavour, paras
     assert card.startswith("X"), card
     assert f" {flavour} " in card
     assert "c_length=" in card and "c_width=" in card
-    assert not any("fixed-value" in w for w in report["warnings"])
-
-
-def test_pdk_parasitics_sky130_mim_writes_subckt_card(tmp_path):
-    """Issue #3090: `--pdk` + `--parasitics` + a sky130 MiM reaches the
-    binding writer (an `X` subcircuit call, not a bare `C` card)."""
-    path = _write_gds(_make_sky130_mim_layout(), tmp_path / "sky130_mim.gds")
-    out = str(tmp_path / "sky130_mim.spice")
-    report = run_extract(
-        path,
-        "sky130",
-        pdk_variant="sky130A",
-        pdk_root=_make_pdk_install(tmp_path, "sky130A"),
-        output=out,
-        parasitics=True,
-    )
-
-    card = _capacitor_device_card(out)
-    assert card.startswith("X"), card
-    assert "sky130_fd_pr__cap_mim_m3_1" in card
     assert not any("fixed-value" in w for w in report["warnings"])
 
 
@@ -9437,11 +9427,11 @@ def test_gf180mcu_extract_no_warning_without_dualgate_overlap(tmp_path):
 def test_gf180mcu_unmodeled_voltage_marker_registry_no_longer_claims_mos_gap():
     """Issue #1111 closed the MOS half of `Dualgate`'s registered gap
     (`UNMODELED_VOLTAGE_MARKERS`, issue #552/#577): the registry entry stays
-    (the DRC-rule residue -- DF.6, PL.5a/PL.5b -- is unaffected), but its
+    (the DRC-rule residue, e.g. PL.1's 5V/6V width, is unaffected), but its
     description no longer claims MOS extraction binds the wrong model."""
     description = get_unmodeled_voltage_markers("gf180mcu")[(55, 0)]
     assert "nfet_03v3/pfet_03v3" not in description
-    assert "DF.6" in description
+    assert "PL.1 Poly2 width" in description
 
 
 def test_gf180mcu_deck_declares_dualgate_mos_flavour():
@@ -12888,12 +12878,13 @@ def test_parasitics_summary_block_shape(tmp_path):
         "mom_rlc_override",
         "substrate_dc_tie",
         "substrate_spreading",
-        # Additive field (issue #2764): the emitted-network integrity
-        # summary -- present on every `--parasitics` run for schema
-        # stability, exactly like the blocks above.
+        # Additive field (issue #2764): the emitted-network integrity summary,
+        # present on every `--parasitics` run for schema stability, as above.
         "integrity",
         "unmodelled_overlaps",
         "unmodelled_overlap_by_layer_pair",  # issue #10570
+        "mom_capacitor_metal",  # issue #11794
+        "conductors_without_capacitance_coefficient",  # issue #12312
     }
     # `integrity` (issue #2764): a healthy extraction trips nothing. The summary
     # carries the knob values the per-net checks ran with (echoed verbatim from
@@ -12919,18 +12910,17 @@ def test_parasitics_summary_block_shape(tmp_path):
     assert para["substrate_spreading"] is None
     # `substrate_dc_tie` (issue #1263): every synthesized substrate identity
     # this extraction produced, plus the shunt resistance used to give it a
-    # DC path to SPICE's global ground node `0`. `node_scope` (issue #1503):
-    # a constant `"global"`, since that tied identity is also declared
-    # SPICE-global (a top-of-file `.GLOBAL` card) -- see "Substrate DC
+    # DC path to SPICE's global ground node `0`. `node_scope` (issues #1503,
+    # #11838): `"port"` here, since `vsubs` is a `.SUBCKT` pin of this cell
+    # and so is not declared SPICE-global as well -- see "Substrate DC
     # reference" in `docs/cli/extract.md`.
     assert para["substrate_dc_tie"] == {
         "resistance_ohm": 1e12,
         "mode": "shunt",
-        "nets": [{"net": "vsubs", "device": "Rvsubs_dctie"}],
-        "node_scope": "global",
+        "nets": [{"net": "vsubs", "device": "Rvsubs_dctie", "scope": "port"}],
+        "node_scope": "port",
     }
-    # `mom_crosscheck` (issue #798) is `None` unless `--mom-net` was given --
-    # additive, present but empty here (this test does not pass `mom_net`).
+    # `mom_crosscheck` (issue #798) is `None` here: no `--mom-net` was given.
     assert para["mom_crosscheck"] is None
     # `mom_rlc_override` (issue #988) is `None` unless `--mom-rlc-net` was given:
     # additive, present but empty here (this test passes no `mom_rlc_net`), like
@@ -12944,7 +12934,7 @@ def test_parasitics_summary_block_shape(tmp_path):
     assert para["model"] == PARASITIC_MODEL_SCOPE
     # `model_revision` (issue #2957): bump PARASITICS_MODEL_REVISION (and the
     # CHANGELOG) whenever R/C extraction semantics change.
-    assert para["model_revision"] == 4
+    assert para["model_revision"] == 6
     assert set(para["model"]) == {"capacitance", "coupling", "resistance", "frequency"}
     # sky130's PARASITICS.metals/metal_overlaps are fully populated (issue
     # #547's regression target was gf180mcu, not sky130) -- no gap for this
@@ -13484,7 +13474,7 @@ def test_parasitics_coefficients_sourced_from_pdk_tech():
     # Metal1(idx0)<->Metal2(idx1) vertical-overlap coupling: `defaultoverlap
     # allm2 metal2 allm1 metal1 67.225`.
     assert sg13g2.PARASITICS.metal_overlaps[0] == pytest.approx(0.067225)
-    # No diffusion/poly role curated (out of scope for issue #1277/#1281).
+    # No diffusion role and no poly sheet resistance (#12312: capacitance only).
     assert sg13g2.PARASITICS.diffusion is None
     assert sg13g2.PARASITICS.poly is None
     # Every declared metal level is index-aligned with EXTRACTION_DECK.metals
@@ -17107,7 +17097,7 @@ def test_parasitics_writes_substrate_dc_tie_inside_subckt_body(tmp_path):
     assert para["parasitics"]["substrate_dc_tie"] == {
         "resistance_ohm": 1e12,
         "mode": "shunt",
-        "nets": [{"net": "vsubs", "device": "Rvsubs_dctie"}],
+        "nets": [{"net": "vsubs", "device": "Rvsubs_dctie", "scope": "global"}],
         "node_scope": "global",
     }
 
@@ -17173,19 +17163,19 @@ def test_parasitics_substrate_dc_tie_covers_isolated_region_variants(tmp_path):
     # parasitic ground capacitors themselves hang off.
     assert {"vsubs_iso0", "vsubs_iso1"}.issubset(tied)
     assert "vsubs" in tied
-    assert tie["node_scope"] == "global"
+    assert tie["node_scope"] == "mixed"
 
     body = Path(report["netlist_path"]).read_text()
     for entry in tie["nets"]:
         assert f"{entry['device']} {entry['net']} 0 1e+12" in body
 
-    # Issue #1503: every one of those identities -- not just the deck-wide
-    # default -- is also declared SPICE-global, once, before the first
-    # `.SUBCKT` -- so each isolated region's own substrate reference is
-    # equally reachable from an instantiating testbench, not just `vsubs`.
+    # Issues #1503/#11838: an identity with no pin is declared SPICE-global;
+    # the isolated NMOS bodies are pins, so the instance line binds them and
+    # no card may override that.
+    scopes = {entry["net"]: entry["scope"] for entry in tie["nets"]}
+    assert scopes == {"vsubs": "global", "vsubs_iso0": "port", "vsubs_iso1": "port"}
     global_line = next(ln for ln in body.splitlines() if ln.startswith(".GLOBAL"))
-    global_names = set(global_line.split()[1:])
-    assert global_names == tied
+    assert global_line.split()[1:] == ["vsubs"]
     assert body.index(global_line) < body.index(".SUBCKT")
 
 
@@ -19315,9 +19305,10 @@ def test_spef_d_net_ports_declared_and_connected(tmp_path):
     assert "*I " not in text
 
 
-def test_spef_cap_and_res_cards_match_parasitics_report(tmp_path):
-    """The `*CAP`/`*RES` numeric values are copied verbatim from
-    `parasitics.nets[]` -- no unit conversion, no re-derivation."""
+def test_spef_cap_cards_match_parasitics_report(tmp_path):
+    """The `*CAP` values are copied verbatim from `parasitics.nets[]`; the
+    per-terminal star legs are not written (issue #11265) -- each ended at an
+    internal node nothing else referenced."""
     gds = CORPUS_DIR / "sky130" / "sky130_fd_sc_hd__inv_1.gds"
     spef_path = tmp_path / "inv1.spef"
     report = run_extract(
@@ -19335,17 +19326,13 @@ def test_spef_cap_and_res_cards_match_parasitics_report(tmp_path):
     y_block_end = text.index("*END", y_block_start)
     y_block = text[y_block_start:y_block_end]
 
-    # `Y` is itself a declared, unambiguously-named port, so its own primary
-    # node is its bare name (`_spef_port_node_name`, issue #961's residual
-    # fix, live-verified against a real OpenSTA `read_spef` session -- a bare
-    # *port* name resolves as a two-node `*RES`/`*CAP` endpoint through
-    # OpenSTA's own pin lookup, unlike a bare *non-port* net name). Each
-    # device-terminal leg still becomes an internal `Y:<N>` node rather than
-    # being referenced by the model's own `leg_net` name. See
-    # `_spef_net_topology_nodes`/`_spef_port_node_name`.
+    # `Y` is a declared, unambiguously-named port, so its own primary node is
+    # its bare name (`_spef_port_node_name`, issue #961's residual fix). The
+    # ground `*CAP` sits there; with no DEF connections the block carries no
+    # `*RES` at all. See `_spef_net_topology_nodes`/`_spef_port_node_name`.
     assert f"1 Y {y_entry['capacitance_ff']:.6f}" in y_block
-    for i, terminal in enumerate(y_entry["terminals"], start=1):
-        assert f"{i} Y Y:{i + 1} {terminal['resistance_ohm']:.6f}" in y_block
+    assert all(t["resistance_ohm"] > 0 for t in y_entry["terminals"])  # in the report
+    assert "*RES" not in y_block
 
 
 def test_spef_coupling_cap_emitted_once_between_hub_nodes(tmp_path):
@@ -19390,8 +19377,8 @@ def test_spef_coupling_cap_emitted_once_between_hub_nodes(tmp_path):
 def test_spef_gamma_shunt_fallback_uses_hub_net_node(tmp_path):
     """A net with no device terminal (the pre-#592 Gamma-shunt fallback,
     `hub_net != net`) writes a single `*RES` card from the net to its own
-    synthesized hub node -- the one case this writer's `*RES` section is not
-    keyed on `terminals[]`."""
+    synthesized hub node -- the one lumped-model `*RES` that carries
+    resistance (issue #11265), kept because it is in the path."""
     import klayout_tools.extract as extract_mod
 
     # Build a layout with a routed, unconnected metal shape (no device
@@ -19622,8 +19609,8 @@ def test_spef_preserves_def_hierarchy_divider_and_escaped_slash(tmp_path):
     text = out.read_text()
     assert "*D_NET sub/n1 " in text
     assert "*I sub/_001_:A B" in text
-    assert "1 sub/n1:1 sub/n1:2 5.000000" in text
-    assert "2 sub/n1:1 sub/_001_:A 0.000000" in text
+    assert "1 sub/n1:1 sub/_001_:A 0.000000" in text
+    assert "2 sub/n1:1 g_slice\\[0\\]\\.u\\/_08_:Y 0.000000" in text
     assert "*I g_slice\\[0\\]\\.u\\/_08_:Y B" in text
     assert "*D_NET flat\\/n2 " in text
 
@@ -19652,7 +19639,9 @@ def test_spef_conn_emits_instance_pin_entries_and_zero_ohm_legs(tmp_path):
     connection (alongside any `*P` port entry) and wires each into the RC
     network with a zero-ohm `*RES` leg from the net's own primary node --
     the fix for issue #961's own root defect (every internal net's `*CONN`
-    section was empty, so OpenSTA had nothing to attach the RC network to)."""
+    section was empty, so OpenSTA had nothing to attach the RC network to).
+    The device-terminal star leg is not written (issue #11265): its far
+    node was a stub, so the pin legs are the block's only `*RES` cards."""
     from klayout_tools.extract_spef import _write_spef
 
     report = {
@@ -19687,15 +19676,12 @@ def test_spef_conn_emits_instance_pin_entries_and_zero_ohm_legs(tmp_path):
     assert "*I u2:Y B" in block
     # `net1` is not a declared port, so its own primary node is the internal
     # `net1:1` node (issue #961's root-cause fix -- a bare, undeclared net
-    # name is not a valid two-node `*RES` endpoint); the device-terminal
-    # leg's own `leg_net` name becomes a further internal `net1:2` node
-    # rather than being referenced directly. The device-terminal leg keeps
-    # its own (non-zero) resistance; the two new connectivity legs are
-    # zero-ohm, appended after it, indices continuing rather than
-    # restarting.
-    assert "1 net1:1 net1:2 5.000000" in block
-    assert "2 net1:1 u1:A 0.000000" in block
-    assert "3 net1:1 u2:Y 0.000000" in block
+    # name is not a valid two-node `*RES` endpoint); the ground `*CAP` sits
+    # there and each connectivity leg is zero-ohm from it.
+    assert "1 net1:1 1.500000" in block
+    assert "1 net1:1 u1:A 0.000000" in block
+    assert "2 net1:1 u2:Y 0.000000" in block
+    assert "net1:2" not in block
 
 
 def test_spef_conn_skips_duplicate_named_nets(tmp_path):
@@ -20085,12 +20071,11 @@ def test_spef_escapes_reserved_characters_in_every_identifier_position(tmp_path)
     # live-verified: a bare *port* name -- unlike a bare *non-port* net name
     # -- resolves as a two-node `*RES`/`*CAP` endpoint through OpenSTA's own
     # pin lookup, but only when a bus-indexed port's brackets stay
-    # un-escaped). The device-terminal leg becomes a further internal
-    # `\$1009:2` node rather than being referenced by its own bare
-    # `leg_net` name.
+    # un-escaped). The device-terminal leg is not written (issue #11265).
     assert r"1 \$1009:1 0.206207" in text  # ground *CAP card on the hub node
     assert r"\$1009:1 a_in[13] 0.011843" in text  # coupling *CAP card
-    assert r"1 \$1009:1 \$1009:2 62.626000" in text  # *RES leg card
+    assert r"\$1009:2" not in text  # no star-leg node; no `*RES` section at all
+    assert "*RES" not in text
     # `a_in[13]`'s own block: `*D_NET`/`*PORTS`/`*P` still escape the
     # brackets (asserted above), but its own primary node -- where its own
     # self-cap attaches -- is the bare, un-escaped port name.
@@ -22539,7 +22524,7 @@ def test_subcircuit_keeps_the_substrate_dc_tie(tmp_path):
             card.startswith(f"{device} ")
             for card in _subcircuit_cards(slice_report["path"])
         ), spice
-    assert ".GLOBAL vsubs" in spice
+    assert ".GLOBAL" not in spice  # a pin here, so never global (#11838)
     assert "0" not in [entry["name"] for entry in slice_report["pins"]]
     # The substrate reference is reachable from a testbench as a pin, so the
     # parasitic ground capacitance it anchors is measurable rather than

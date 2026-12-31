@@ -24,6 +24,7 @@ from typing import Any, NamedTuple
 
 from .lvs_base import LvsError
 from .lvs_gate_level_convert import _convert_gate_level_reference
+from .lvs_gzip_input import read_netlist_text
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .lvs_runset_dropped_cards import ReferenceFilter
 from .lvs_runset_net_ties import NetTies
@@ -153,13 +154,12 @@ PreparedReference = tuple[
 
 
 def stage(
-    text: str,
     reference: str,
     request: dict[str, Any],
     work_dir: str,
     request_dir: str,
 ) -> PreparedReference:
-    """Convert the gate-level Verilog ``text`` and stage it as the runset's
+    """Convert the gate-level Verilog ``reference`` and stage it as the runset's
     schematic, as :func:`.lvs_runset_reference.prepare_reference` does for
     SPICE, the last value naming the pin-order evidence.
 
@@ -171,6 +171,7 @@ def stage(
     """
     from . import lvs as _lvs
 
+    text = read_netlist_text(reference, "reference netlist")
     ref_spec = request["reference"]
     layout_top = request["layout"].get("top")
     pin_order_files = _lvs._resolve_reference_pin_order_files(ref_spec, request_dir)

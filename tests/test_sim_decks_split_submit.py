@@ -162,9 +162,8 @@ def test_submit_only_and_blocking_maps_share_shard_identity(tmp_path, monkeypatc
     _install(monkeypatch)
     request = _request(tmp_path)
     _submit(tmp_path, request)
-    path = str(write_request(tmp_path, request))
     sim.run_sim(
-        str(path),
+        str(write_request(tmp_path, request)),
         backend="batch",
         artifacts_dir=str(tmp_path / "blocking"),
         max_units_per_job=2,
@@ -173,6 +172,7 @@ def test_submit_only_and_blocking_maps_share_shard_identity(tmp_path, monkeypatc
     submitted, blocking = _map(tmp_path / "out"), _map(tmp_path / "blocking")
     assert len(submitted["bucket_sha256"]) == 64
     assert blocking.pop(BLOCKING_RUN_KEY) is True
+    assert submitted.pop("owner_record") != blocking.pop("owner_record")  # per run
     submitted_shards, blocking_shards = submitted.pop("shards"), blocking.pop("shards")
     assert submitted == blocking
     assert submitted["deck_slices"] == [["d0", "d1"], ["d2", "d3"], ["d4"]]

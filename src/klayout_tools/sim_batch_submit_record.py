@@ -1,9 +1,9 @@
 """What ties a staged single-job ``--submit-only`` job to the submission that
 staged it (issue #10745).
 
-The client mints a random job id before the first upload. A corner submit
-writes ``batch-receipt.json`` after launch, and a deck submit writes it before
-launch but after upload. A client stopped earlier needs another way to find
+The client mints a random job id before the first upload. Both a corner
+submit and a deck submit write ``batch-receipt.json`` after upload and before
+launch (#10591, #10669). A client stopped earlier needs another way to find
 the job:
 
 * the **submit record**, ``batch-submit-<job-id>.json`` in the artifacts
@@ -20,7 +20,9 @@ retry into the same directory does not lose the id of the job before it.
 
 The token is object metadata on ``job.json``. That is written by the upload
 that stages the job, needs no S3 permission beyond that upload's, and leaves
-the ``job.json`` body, which is 2am's contract, as it is.
+the ``job.json`` body, which is 2am's contract, as it is. The same metadata
+carries every job's request identity (issue #11675); both are written and
+read by :mod:`sim_batch_job_identity`.
 """
 
 from __future__ import annotations
@@ -29,15 +31,14 @@ import contextlib
 import errno
 import os
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from . import _warn, sim_batch_receipt, sim_batch_shard_map
-from .sim_batch_contract import BATCH_RECEIPT_FILENAME, BatchError
+from .sim_batch_contract import BATCH_RECEIPT_FILENAME
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .remote_transport import CommandRunner
     from .sim_batch import BatchConfig
 
 #: The submit record, kept until launch succeeds and the receipt names the job.
@@ -53,8 +54,6 @@ SUBMIT_RECORD_SCHEMA_VERSION = 1
 
 #: A job id's alphabet, and a length well inside S3's 2 KB of metadata.
 _TOKEN_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
-#: S3 stores metadata keys in lower case.
-_TOKEN_METADATA_KEY = "submit-token"
 #: What ``fsync`` answers on a file system that cannot sync a directory.
 _NO_DIRECTORY_SYNC = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
 
@@ -104,33 +103,6 @@ def refuse_sharded_token(
     )
 
 
-def token_upload_args(token: str | None) -> tuple[str, ...]:
-    """``aws s3 cp`` arguments that store ``token`` with ``job.json``."""
-    return () if token is None else ("--metadata", f"{_TOKEN_METADATA_KEY}={token}")
-
-
-def submit_token_field(
-    config: BatchConfig, job_id: str, head: dict[str, Any] | None, run: CommandRunner
-) -> dict[str, str]:
-    """``{"submit_token": ...}`` for a job staged with one, else ``{}``.
-
-    ``head`` is the ``job.json`` head when the status read already made it (a
-    ``pending`` job). A read that fails is a warning: the status stands."""
-    from .sim_batch_async import _job_head
-
-    try:
-        head = _job_head(config, job_id, run) if head is None else head
-    except (BatchError, ValueError) as exc:
-        _warn.warn(
-            "klt sim: warning: could not read the submit token of batch job "
-            f"{job_id}: {str(exc).replace(config.bucket, '<bucket>')}"
-        )
-        return {}
-    metadata = (head or {}).get("Metadata")
-    token = metadata.get(_TOKEN_METADATA_KEY) if isinstance(metadata, dict) else None
-    return {"submit_token": token} if token and isinstance(token, str) else {}
-
-
 def _sync(path: str) -> None:
     descriptor = os.open(path, os.O_RDONLY)
     try:
@@ -175,7 +147,7 @@ def write_submit_record(
         "region": config.region,
         "profile": config.profile,
         "request_sha256": request_sha256,
-        "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "started_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     if token is not None:
         record["submit_token"] = token
@@ -207,7 +179,9 @@ def drop_submit_record(path: str | None, job_id: str) -> None:
     try:
         os.unlink(path)
     except OSError as exc:
-        _warn.warn(
-            f"klt sim: warning: could not remove submit record {path}: {exc}; "
-            f"{BATCH_RECEIPT_FILENAME} names the same job"
-        )
+        # The job is paid for: a full-disk stderr must not lose its id.
+        with contextlib.suppress(OSError):
+            _warn.warn(
+                f"klt sim: warning: could not remove submit record {path}: {exc}; "
+                f"{BATCH_RECEIPT_FILENAME} names the same job"
+            )

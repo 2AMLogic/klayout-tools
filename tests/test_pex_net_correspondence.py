@@ -22,7 +22,10 @@ import shutil
 
 import pytest
 
-from helpers.extract_inverter_fixtures import _make_sg13cmos5l_inverter_layout
+from helpers.extract_inverter_fixtures import (
+    _make_sg13cmos5l_bare_gate_layout,
+    _make_sg13cmos5l_inverter_layout,
+)
 from helpers.merged_runset_fake import install_fake_runset
 from klayout_tools.pex_merged_leg import merged_runset_extract
 from klayout_tools.pex_net_correspondence import (
@@ -39,15 +42,21 @@ def _write_fixture(path: str) -> None:
 @pytest.fixture
 def fake_klayout(monkeypatch, tmp_path):
     """Replace the runset subprocess; ``state`` controls the fake database
-    (``isolate_metals``, ``bridge_terminals``, ``net_labels``, and
-    ``join_poly``, which no test here sets: the stand-in leaves the gate
-    metal apart from the poly, so every terminal join refuses its devices)."""
-    state: dict = {"isolate_metals": False, "bridge_terminals": False}
+    (``isolate_metals``, ``bridge_terminals``, ``net_labels`` and
+    ``join_poly``). The gate poly is joined through its contact by default,
+    as a real runset does (issue #11841): left apart, the poly bar is a
+    metal-less cluster the correspondence probes on poly, and the gate net
+    is reported as a merge."""
+    state: dict = {
+        "isolate_metals": False,
+        "bridge_terminals": False,
+        "join_poly": True,
+    }
     install_fake_runset(monkeypatch, tmp_path, state)
     return state
 
 
-def _merged(tmp_path, fake_klayout, *, pins=None, rename=False, layout=None):
+def _merged(tmp_path, fake_klayout, *, pins=None, rename=False, layout=None, **options):
     """The whole merged route over the inverter fixture, or over ``layout``
     (a builder returning a ``kdb.Layout``) when one is given."""
     gds = tmp_path / "inv.gds"
@@ -66,6 +75,7 @@ def _merged(tmp_path, fake_klayout, *, pins=None, rename=False, layout=None):
             top="TOP",
             declared_pins=pins,
             rename_declared_pins=rename,
+            **options,
         ),
     )
 
@@ -87,21 +97,22 @@ def test_labelled_and_unlabelled_nets_both_match_and_get_parasitics(
     # The whole labelled routing stack matches -- each pairing an anonymous
     # runset net (the fake reads no labels) with its labelled curated net.
     assert [entry["curated"] for entry in corr["matched"]] == [
+        "A",
         "VGND",
         "Y",
         "VPWR",
         "Y",
-        "A",
     ]
     # Every matched runset net is the fixture's own anonymous \$N spelling.
     assert all(entry["runset"].startswith("\\$") for entry in corr["matched"])
-    # What the runset saw that the curated leg did not: the well/substrate
-    # body clusters, which carry no metal -- listed, never silently dropped.
+    # What the runset saw that the curated leg did not: the channel clusters
+    # of the stand-in's extractor, which carry no metal -- listed, never
+    # silently dropped.
     assert corr["unmatched_runset_nets"]
     assert corr["disagreements"] == []
     y_matches = [m for m in corr["matched"] if m["curated"] == "Y"]
     assert len({m["cluster_id"] for m in y_matches}) == 2
-    assert corr["attached_card_count"] == 11  # 5 parasitic nets x (R + C) + tie
+    assert corr["attached_card_count"] == 12  # 6 legs + 5 ground caps + the tie
     assert corr["substrate_return"] == {
         "curated": "vsubs",
         "runset": None,
@@ -114,16 +125,19 @@ def test_labelled_and_unlabelled_nets_both_match_and_get_parasitics(
     assert "no parasitics: this engine extracts devices" not in text
     assert ".GLOBAL vsubs" in text
     # The parasitic cards land on the *adopted label* nodes, and the device
-    # cards reference the same nodes -- one netlist, not two views.
-    assert "RVGND_plr VGND VGND__kltph" in text
-    assert "CVGND_plc VGND__kltph vsubs" in text
+    # cards reference the same nodes -- one netlist, not two views. The gate
+    # is joined through its contact, so every terminal maps and each net's
+    # R is a star over the legs named after the adopted label.
+    assert "RVGND_plt0 VGND__kltt0 VGND" in text
+    assert "CVGND_plc VGND vsubs" in text
     for node in ("Y", y_matches[1]["runset"]):
-        assert f"R{node}_plr {node} {node}__kltph" in text
-        assert f"C{node}_plc {node}__kltph vsubs" in text
+        assert f"R{node}_plt0 {node}__kltt0 {node} " in text
+        assert f"C{node}_plc {node} vsubs" in text
         assert any(
-            node in line.split()[1:-1]
+            token.split("__kltt")[0] == node
             for line in text.splitlines()
             if line.startswith("X")
+            for token in line.split()[1:-1]
         )
     assert "X$1 " in text  # the runset device card survived the rewrite
     for line in text.splitlines():
@@ -158,7 +172,7 @@ def test_a_merge_disagreement_is_reported_never_guessed(tmp_path, fake_klayout):
     assert "_plr " not in text
 
 
-@pytest.mark.parametrize("isolate,expected_cards", [(True, 0), (False, 11)])
+@pytest.mark.parametrize("isolate,expected_cards", [(True, 0), (False, 12)])
 def test_merged_envelope_only_reports_integrity_for_an_assessed_network(
     tmp_path, fake_klayout, isolate, expected_cards
 ):
@@ -241,7 +255,7 @@ def test_a_split_disagreement_is_reported_not_compared(tmp_path, fake_klayout):
     assert [s["curated_nets"] for s in splits] == [["VGND", "Y"], ["VPWR", "Y"]]
     # The one cluster the bridge left whole still matches and attaches.
     assert corr["matched"] == [
-        {"runset": "\\$3", "runset_cluster_id": 3, "curated": "A", "cluster_id": 3}
+        {"runset": "\\$1", "runset_cluster_id": 1, "curated": "A", "cluster_id": 3}
     ]
     assert corr["attached_card_count"] == 3  # A's R + C + the substrate tie
 
@@ -414,6 +428,46 @@ def test_real_pnpmpa_merged_run_reports_the_measured_mismatch(tmp_path):
     assert json.dumps(corr)
 
 
+def _ihp_runset() -> str:
+    """The IHP ``sg13cmos5l.lvs`` runset, or skip without the PDK install."""
+    from klayout_tools import pdk
+
+    try:
+        root = pdk.find_pdk(variant="ihp-sg13cmos5l")["assets"]["klayout"]
+    except Exception:
+        pytest.skip("no ihp-sg13cmos5l PDK install")
+    deck = os.path.join(root, "tech", "lvs", "sg13cmos5l.lvs")
+    if not os.path.isfile(deck):
+        pytest.skip("ihp-sg13cmos5l install lacks sg13cmos5l.lvs")
+    return deck
+
+
+@pytest.mark.skipif(shutil.which("klayout") is None, reason="klayout binary absent")
+def test_real_bare_poly_gate_is_a_port_on_the_pinned_runset(tmp_path):
+    """Issue #11841 on IHP's own runset, which stores every layer
+    anonymously: the poly layer is identified by its islands, the gate's
+    metal-less cluster is probed on it and bound to ``X``. That runset puts
+    the channel zone under the bar on a *device* layer of the substrate
+    cluster, which is never probed, so no disagreement arises and the
+    source/drain nets match their own labels."""
+    gds = str(tmp_path / "bare.gds")
+    _make_sg13cmos5l_bare_gate_layout((5, 2)).write(gds)
+    report = merged_runset_extract(
+        layout_path=gds,
+        output=str(tmp_path / "bare.spice"),
+        runset=PexRunset(deck_file=_ihp_runset()),
+        deck_name="sg13cmos5l",
+        options=PexExtractOptions(top="TOP", declared_pins=frozenset({"X"})),
+    )
+    corr = report["net_correspondence"]
+    (port,) = corr["declared_ports"]
+    assert (port["declared"], port["curated"]) == ("X", "X")
+    assert {device["nets"]["g"] for device in report["devices"]} == {"X"}
+    assert {m["curated"] for m in corr["matched"]} == {"VGND", "X", "Y"}
+    assert corr["disagreements"] == []
+    assert ".SUBCKT TOP X" in (tmp_path / "bare.spice").read_text()
+
+
 def test_merged_device_and_parasitic_cards_use_the_same_spice_names(
     tmp_path, fake_klayout
 ):
@@ -424,8 +478,15 @@ def test_merged_device_and_parasitic_cards_use_the_same_spice_names(
     assert {"A|B", "A|B_1", "XBIAS_vb1", "XBIAS_vb1_1"} <= nodes
     cards = [line.split() for line in (tmp_path / "leg.spice").read_text().splitlines()]
     for node in ("A|B", "A|B_1", "XBIAS_vb1", "XBIAS_vb1_1"):
+        # The device cards carry the node as one of its star legs or as the
+        # hub, spelled exactly as its parasitic cards spell it.
         assert any(
-            card and card[0].startswith("X") and node in card[1:-1] for card in cards
+            card[:3] == [f"R{node}_plt0", f"{node}__kltt0", node] for card in cards
         )
-        assert any(card[:2] == [f"R{node}_plr", node] for card in cards)
+        assert any(
+            token.split("__kltt")[0] == node
+            for card in cards
+            if card and card[0].startswith("X")
+            for token in card[1:-1]
+        )
     assert {r["original"] for r in corr["runset_node_renames"]} == {"XBIAS.vb1", "A|B"}

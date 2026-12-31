@@ -247,12 +247,16 @@ def test_contacted_diffusion_on_violating_final_net(tmp_path, capsys, mode, expe
     _diffusion_fixture(gds, mode)
     _diffusion_spec(spec)
     args = ["erc", str(gds), str(spec), "--pdk", "gf180mcu", "--format", "json"]
-    assert main(args) == 3
+    # The contacted diode earns credit (#12368); the diagnostic stays on it.
+    code, status, verdict = (
+        (0, "clean", "pass") if expected else (3, "violations", "violate")
+    )
+    assert main(args) == code
     report = json.loads(capsys.readouterr().out)
     (gate,) = report["gates"]
     assert gate["has_contacted_diffusion"] is expected
-    assert report["status"] == "violations"
-    assert gate["antenna_verdict"] == gate["levels"][1]["verdict"] == "violate"
+    assert report["status"] == status
+    assert gate["antenna_verdict"] == gate["levels"][1]["verdict"] == verdict
     if mode != "under_gate":
         assert gate["levels"][1]["antenna_ratio"] == pytest.approx(453)
     assert main(
@@ -318,7 +322,7 @@ def test_contacted_diffusion_goes_through_the_bbox_index(tmp_path, monkeypatch):
 
 def test_violating_gate_row_carries_its_gate_role_bbox(tmp_path, capsys):
     gds, spec = tmp_path / "gate.gds", tmp_path / "erc.json"
-    _diffusion_fixture(gds, "contacted")
+    _diffusion_fixture(gds, "uncontacted")
     _diffusion_spec(spec)
     poly_finger = {"left": 0, "bottom": 0, "right": 1000, "top": 3000}
     base = ["erc", str(gds), str(spec), "--pdk", "gf180mcu", "--format", "json"]

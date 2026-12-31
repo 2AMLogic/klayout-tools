@@ -19,7 +19,8 @@ touches the wire wherever the original pad did; otherwise the pad is left
 alone. Without a cut layer in the layer map, or with no cut under the pad,
 nothing is shrunk. The separate M1 extension pass measures complete facing
 sides of placed V1 pads and can add metal along them when a local clearance
-and connectivity check succeeds. Its count refers to placed pairs.
+and connectivity check succeeds. Its count refers to placed pairs; an edge a
+protruding pad cut to an ``M1.S.3`` tip is lengthened too (issue #12102).
 
 The returned report carries a ``tip_check`` sub-object
 (:mod:`~klayout_tools.place_and_route_via_tip`): what the packaged deck's own
@@ -59,12 +60,13 @@ halves of the rule set this pass is answerable to are uniform:
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from .pdk_families import pdk_variant_family
 from .place_and_route_def_drcfill import scan_def_drcfill
 from .place_and_route_via_enclosure import repair_m1_v1_enclosures
-from .place_and_route_via_tip import _report as _tip_report
+from .place_and_route_via_index import via_cell_indices, wire_index
 from .place_and_route_via_tip import check_via_pad_tips
 from .place_and_route_via_tip_repair import (
     repair_m1_landing_pairs,
@@ -85,9 +87,9 @@ _CUT_LEF_LAYERS = ("V1", "V2", "V3")
 #: opposite sides", so requiring it on four keeps strictly more metal than
 #: the rule does).
 _CUT_ENCLOSURE_UM = 0.005
-_VIA_PREFIX = "VIA_"
 
-# Bound the placement work in the trim and its follow-on repair and tip checks.
+# Default bound on the placement work in the trim and its M1 repairs;
+# ``request.via_pad_max_placements`` overrides it (issue #11779).
 _MAX_VIA_PLACEMENTS = 100_000
 
 
@@ -114,13 +116,8 @@ def _wire_region(
     return kdb.Region(it).merged()
 
 
-def _via_placement_count(layout: Any, top_cell: Any) -> int:
+def _via_placement_count(top_cell: Any, via_indices: set[int]) -> int:
     """Count top-level via placements without expanding instance arrays."""
-    via_indices = {
-        cell.cell_index()
-        for cell in layout.each_cell()
-        if cell.name.startswith(_VIA_PREFIX)
-    }
     if not via_indices:
         return 0
     return sum(
@@ -143,7 +140,7 @@ def _top_level_placements(top_cell: Any, via: Any) -> list[Any]:
 
 
 def _nearby_wire(kdb: Any, wire_shapes: Any, placed_pad: Any) -> Any:
-    """Fetch merged wire polygons whose bounding boxes touch the placed pad."""
+    """Fetch wire pieces whose bounding boxes touch the placed pad."""
     return kdb.Region(
         [shape.polygon for shape in wire_shapes.each_touching(placed_pad.bbox())]
     )
@@ -239,9 +236,9 @@ def _trim_one_layer(
     place and recording in ``touched`` which were edited (so the caller counts
     a cell once however many of its layers it edits)."""
     # Index the existing merged geometry once. Each placement then needs only
-    # the polygons near its pad, including wire that merely touches its edge.
-    wire_shapes = kdb.Shapes()
-    wire_shapes.insert(_wire_region(kdb, top_cell, metal_index, via_indices))
+    # the pieces near its pad, including wire that merely touches its edge.
+    wire = _wire_region(kdb, top_cell, metal_index, via_indices)
+    wire_shapes = wire_index(kdb, wire)
     counts = {"pads_trimmed": 0, "pads_shrunk": 0, "pads_left": 0}
     for via in via_cells:
         pads = kdb.Region(via.shapes(metal_index)).merged()
@@ -271,6 +268,7 @@ def _trim(
     top_cell: Any,
     variant: str,
     lef_to_gds: dict[str, tuple[int, int]],
+    via_indices: set[int],
 ) -> dict[str, Any]:
     """Trim ASAP7 ``VIA_*`` landing pads on every routing layer in
     :data:`_PAD_LEF_LAYERS`: drop those redundant with routed wire on the same
@@ -306,12 +304,7 @@ def _trim(
     if not metals:
         return _report("clean")
 
-    via_cells = [
-        c
-        for c in layout.each_cell()
-        if c.name.startswith(_VIA_PREFIX) and c.cell_index() != top_cell.cell_index()
-    ]
-    if not via_cells:
+    if not via_indices:
         return _report("clean")
     cut_indices = [
         index
@@ -323,7 +316,7 @@ def _trim(
         if index is not None
     ]
     enclosure = round(_CUT_ENCLOSURE_UM / layout.dbu)
-    via_indices = {c.cell_index() for c in via_cells}
+    via_cells = [layout.cell(index) for index in sorted(via_indices)]
     placements = {c.cell_index(): _top_level_placements(top_cell, c) for c in via_cells}
     cuts = {c.cell_index(): _cut_region(kdb, c, cut_indices) for c in via_cells}
 
@@ -371,7 +364,7 @@ def _drcfill_regions(
     return scanned["regions"] or None, scanned
 
 
-def _repair_placed_m1(kdb, layout, top, lef_to_gds, report):
+def _repair_placed_m1(kdb, layout, top, lef_to_gds, report, lef_step, via_indices):
     """Recheck spacing and enclosure proposals after either changes a facing edge.
 
     Only once both add-only repairs refuse does the retracting pass run
@@ -382,38 +375,36 @@ def _repair_placed_m1(kdb, layout, top, lef_to_gds, report):
     addition creates (issue #11085), so a tip marker no pass can change no
     longer blocks a legal addition.
     """
-    total_pads = total_wires = total_enclosures = total_tips = 0
+    totals = Counter()
     while True:
         counts, refused = {}, []
-        pads = repair_m1_landing_pairs(
-            kdb, layout, top, lef_to_gds, report=counts, refused=refused
-        )
-        wires = counts["m1_landing_pad_wire_pairs_extended"]
+        options = {
+            "report": counts,
+            "refused": refused,
+            "lef_step": lef_step,
+            "via_indices": via_indices,
+        }
+        pads = repair_m1_landing_pairs(kdb, layout, top, lef_to_gds, **options)
         enclosures, remaining, blocked = repair_m1_v1_enclosures(
-            kdb, layout, top, lef_to_gds
+            kdb, layout, top, lef_to_gds, via_indices=via_indices
         )
-        total_pads += pads
-        total_wires += wires
-        total_enclosures += enclosures
-        if pads or wires or enclosures:
+        counts.update(
+            m1_landing_pairs_extended=pads, m1_v1_enclosures_repaired=enclosures
+        )
+        totals.update(counts)
+        if any(counts.values()):
             continue
         tips = repair_m1_landing_wire_tips(kdb, layout, top, refused, blocked)
-        total_tips += tips
+        totals["m1_landing_wire_tips_retracted"] += tips
         if tips:
             continue
         enclosures, remaining, _ = repair_m1_v1_enclosures(
-            kdb, layout, top, lef_to_gds, created_only=True
+            kdb, layout, top, lef_to_gds, created_only=True, via_indices=via_indices
         )
-        total_enclosures += enclosures
+        totals["m1_v1_enclosures_repaired"] += enclosures
         if not enclosures:
             break
-    report.update(
-        m1_landing_pairs_extended=total_pads,
-        m1_landing_pad_wire_pairs_extended=total_wires,
-        m1_v1_enclosures_repaired=total_enclosures,
-        m1_v1_enclosures_remaining=remaining,
-        m1_landing_wire_tips_retracted=total_tips,
-    )
+    report.update(totals, m1_v1_enclosures_remaining=remaining)
 
 
 def trim_via_pads(
@@ -424,6 +415,9 @@ def trim_via_pads(
     variant: str,
     lef_to_gds: dict[str, tuple[int, int]],
     def_path: str | None = None,
+    max_placements: int | None = None,
+    via_indices: set[int] | None = None,
+    lef_step: int = 1,
 ) -> dict[str, Any]:
     """:func:`_trim`'s report plus the ``tip_check`` sub-report: what the
     deck's own tip rules say about the merged geometry this pass leaves
@@ -438,8 +432,8 @@ def trim_via_pads(
     geometry that is actually written -- which is also why it must run after,
     never before, the trim.
 
-    Above the top-level via placement cap, the trim and tip check both
-    report a skip and the layout is left untouched.
+    Above ``max_placements`` (``None``: :data:`_MAX_VIA_PLACEMENTS`) top-level
+    via placements the trim and M1 repairs skip; ``tip_check`` still measures.
 
     ``tip_check`` also carries ``router_fill_scan`` (issue #6100): the DEF
     scan's own ``status``/``reason``/``unresolved`` whenever it was attempted,
@@ -451,31 +445,33 @@ def trim_via_pads(
     ``min_area_repair`` keeps a ``"skipped"`` pass distinct from a clean one.
     """
     is_asap7 = pdk_variant_family(variant) == _ASAP7_FAMILY
-    if is_asap7 and any(
+    cap = _MAX_VIA_PLACEMENTS if max_placements is None else max_placements
+    mapped = any(
         (layer := lef_to_gds.get(name)) is not None
         and layout.find_layer(*layer) is not None
         for name in _PAD_LEF_LAYERS
-    ):
-        placement_count = _via_placement_count(layout, top_cell)
-        if placement_count > _MAX_VIA_PLACEMENTS:
-            reason = (
-                f"top-level via placement count {placement_count} exceeds "
-                f"cap {_MAX_VIA_PLACEMENTS}"
-            )
-            report = _report("skipped", reason)
-            report["tip_check"] = _tip_report("skipped", reason)
-            report["tip_check"]["router_fill_scan"] = None
-            return report
-
-    report = _trim(
-        kdb,
-        layout=layout,
-        top_cell=top_cell,
-        variant=variant,
-        lef_to_gds=lef_to_gds,
     )
-    if is_asap7:
-        _repair_placed_m1(kdb, layout, top_cell, lef_to_gds, report)
+    indices = via_cell_indices(layout, top_cell, via_indices) if is_asap7 else set()
+    count = _via_placement_count(top_cell, indices) if mapped else 0
+    if count > cap:
+        report = _report(
+            "skipped",
+            f"top-level via placement count {count} exceeds cap {cap}; raise "
+            "request.via_pad_max_placements to run the trim and M1 repairs",
+        )
+    else:
+        report = _trim(
+            kdb,
+            layout=layout,
+            top_cell=top_cell,
+            variant=variant,
+            lef_to_gds=lef_to_gds,
+            via_indices=indices,
+        )
+        if is_asap7:
+            _repair_placed_m1(
+                kdb, layout, top_cell, lef_to_gds, report, lef_step, indices
+            )
     drcfill_regions, drcfill_scan = _drcfill_regions(
         kdb, variant=variant, def_path=def_path, dbu_um=layout.dbu
     )
@@ -486,6 +482,7 @@ def trim_via_pads(
         variant=variant,
         lef_to_gds=lef_to_gds,
         drcfill_regions=drcfill_regions,
+        via_indices=indices,
     )
     report["tip_check"]["router_fill_scan"] = (
         None

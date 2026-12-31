@@ -29,6 +29,14 @@ exit ``0`` only for a repair that legalized, rerouted clean and was
 measured, ``1`` for a refusal, a failed repair or an engine error. See
 ``docs/cli/place-and-route.md``, "Incremental post-route repair (--eco)".
 
+``--from-def <DEF> [--gds <GDS>]`` (issue #7721, extended by #11569) runs
+only the DEF→GDS merge on a committed routed DEF -- ``place_and_route_
+merge_only`` owns the run; with ``--gds``, the response also records that
+the DEF describes that committed GDS and carries the PDN facts measured from
+the DEF, the evidence ``klt signoff`` grades as T1 item 11's PDN branch.
+See ``docs/cli/place-and-route.md``, "T1 item-11 evidence from a committed
+routed DEF".
+
 ``--check <report>`` (issue #2224) switches this verb from running a fresh
 flow to *verifying a previously committed one* still reproduces from the
 request given positionally -- see ``docs/cli/place-and-route.md``,
@@ -57,6 +65,7 @@ from ._batch_parser_args import add_wait_for_capacity_arg
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 from .place_and_route_async_cmd import add_async_arguments, handle_async_flags
 from .place_and_route_eco_cmd import add_eco_argument, eco_conflict, run_eco_command
+from .place_and_route_from_def_text import print_from_def_text
 from .place_and_route_search_cmd import print_search_text
 from .sta_cmd import FMAX_CAVEAT
 
@@ -74,12 +83,13 @@ EXIT_DRIFTED = 3
 #: `env-provenance lint-envelope` requires), so the raw fresh envelope's
 #: absolute paths must not read as drift.
 RERUN_HELP_EXTRA = (
-    "Output-path fields (def_path/gds_path/verilog_path/unrouted_def_path, "
+    "Output-path fields (odb_path/def_path/gds_path/verilog_path/unrouted_def_path, "
     "layer_map.path, netlist and provenance.deck.path envelopes, "
     "corner_runs[].output_dir, macros[].lef/.lib, spef_sta.spef_path/"
     ".sdf_path) compare by file name only, so a path-scrubbed committed "
     "report still matches; provenance.pdk.source is excluded as resolution "
-    "provenance (issue #5863)"
+    "provenance (issue #5863), and odb_content_hash as one run's byte "
+    "identity (issue #11872)"
 )
 
 
@@ -87,7 +97,9 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
     """Register ``klt place-and-route``'s non-positional run flags.
 
     ``--threads`` (engine threads), ``--from-def`` (issue #7721: run only
-    the DEF->GDS merge on a committed routed DEF), ``--eco`` (issue #11364:
+    the DEF->GDS merge on a committed routed DEF), ``--gds`` (issue #11569:
+    with ``--from-def``, the committed GDS the DEF is shown to describe, for
+    T1 item 11's PDN evidence), ``--eco`` (issue #11364:
     repair a routed database from a caller-listed edit set, incrementally)
     and ``--wait-for-capacity`` (issue #9692: the shared batch capacity
     wait) -- the flags this verb's own module owns, registered in one place
@@ -125,6 +137,34 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
             "(--from-def)'"
         ),
     )
+    parser.add_argument(
+        "--gds",
+        dest="gds",
+        metavar="GDS",
+        default=None,
+        help=(
+            "with --from-def (issue #11569): the committed GDS the routed "
+            "DEF is asserted to describe. Hashed and read only; the response "
+            "records whether the DEF's placed components are that GDS's "
+            "instances (from_def.gds.matches_def) beside the PDN facts "
+            "measured from the DEF (power), so 'klt signoff' can grade T1 "
+            "item 11 for the existing GDS without a reroute. See docs/cli/"
+            "place-and-route.md, 'T1 item-11 evidence from a committed "
+            "routed DEF'"
+        ),
+    )
+    parser.add_argument(
+        "--erc-spec",
+        dest="erc_spec",
+        metavar="SPEC",
+        default=None,
+        help=(
+            "with --from-def --gds (issue #11569): the 'klt erc' spec of that "
+            "GDS. Its labelled connectivity records which supply each power "
+            "strap is on (from_def.gds.supply_bound_nets), which 'klt signoff' "
+            "item 11 requires; cite the 'klt erc' report run with this spec"
+        ),
+    )
     add_eco_argument(parser)
     add_wait_for_capacity_arg(
         parser,
@@ -153,8 +193,42 @@ def _capacity_wait_conflict(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _route_checkpoint_conflict(args: argparse.Namespace) -> str | None:
+    """Why ``--route-checkpoint`` is refused here (issue #11979): it names
+    work only a stage-running ``--resume`` invocation does."""
+    if getattr(args, "route_checkpoint", None) is None:
+        return None
+    for flag, active in (
+        ("--from-def", args.from_def is not None),
+        ("--check", args.check is not None),
+        ("--rerun", bool(args.rerun)),
+    ):
+        if active:
+            return f"--route-checkpoint cannot be combined with {flag}"
+    if not args.resume:
+        return (
+            "--route-checkpoint requires --resume: the earlier stages are "
+            "reused and the route stage finishes from the checkpoint"
+        )
+    return None
+
+
+def _gds_conflict(args: argparse.Namespace) -> str | None:
+    """Why ``--gds``/``--erc-spec`` are refused here (issue #11569): they name
+    work only the ``--from-def`` merge does."""
+    for flag in ("gds", "erc_spec"):
+        if getattr(args, flag, None) is not None and args.from_def is None:
+            return f"--{flag.replace('_', '-')} requires --from-def"
+    return None
+
+
 def run(args: argparse.Namespace) -> int:
-    conflict = eco_conflict(args) or _capacity_wait_conflict(args)
+    conflict = (
+        eco_conflict(args)
+        or _gds_conflict(args)
+        or _route_checkpoint_conflict(args)
+        or _capacity_wait_conflict(args)
+    )
     if conflict is not None:
         return emit_error("place-and-route", conflict, args.format)
 
@@ -191,6 +265,7 @@ def run(args: argparse.Namespace) -> int:
                 pdk_root=args.pdk_root,
                 backend=args.backend,
                 resume=args.resume,
+                route_checkpoint=args.route_checkpoint,
                 capacity_wait_s=getattr(args, "wait_for_capacity", None),
             )
     except PlaceAndRouteError as exc:
@@ -276,6 +351,8 @@ def _run_from_def(args: argparse.Namespace) -> int:
         report = run_merge_from_def(
             args.request,
             args.from_def,
+            gds=args.gds,
+            erc_spec=args.erc_spec,
             pdk_variant=args.pdk,
             pdk_root=args.pdk_root,
         )
@@ -284,7 +361,9 @@ def _run_from_def(args: argparse.Namespace) -> int:
     except OutputLockError as exc:
         return emit_error("place-and-route", str(exc), args.format, code=exc.code)
 
-    emit_success(report, args.format, _print_from_def_text)
+    emit_success(report, args.format, print_from_def_text)
+    for warning in report["warnings"]:
+        print_diagnostic(format_warning_line(warning, None))
     return 0
 
 
@@ -417,52 +496,3 @@ def _print_text(report: dict) -> None:
     print(f"def_path: {report['def_path']}")
     print(f"gds_path: {report['gds_path']}")
     print(f"verilog_path: {report['verilog_path']}")
-
-
-def _print_from_def_text(report: dict) -> None:
-    """`--format text` rendering of a `--from-def` merge-only report
-    (issue #7721): the merge's own inputs and repair results, nothing a
-    placement run produced (no stages, no timing, no ODB metrics)."""
-    print(f"hdl_toplevel: {report['hdl_toplevel']}")
-    print(f"status: {report['status']}")
-    print()
-    inputs = report["from_def"]
-    print(f"def_path: {inputs['def_path']}")
-    print(f"def_content_hash: {inputs['def_content_hash']}")
-    print(f"tech_lef: {inputs['tech_lef']}")
-    print(f"cell_lef: {inputs['cell_lef']}")
-    print(f"cell_gds: {inputs['cell_gds']}")
-    print()
-    print(f"gds_path: {report['gds_path']}")
-    print(f"gds_dbu_um: {report['gds_dbu_um']}")
-    layer_map = report["layer_map"]
-    print(f"layer_map: {layer_map['path']} ({layer_map['resolution']})")
-
-    def _pass(name: str, info: dict | None) -> None:
-        if info is None:
-            print(f"{name}: (not measured)")
-            return
-        line = f"{name}: {info.get('status')}"
-        if info.get("status") == "skipped":
-            line += f" ({info.get('reason')})"
-        print(line)
-
-    print()
-    _pass("min_area_repair", report["min_area_repair"])
-    _pass("power_stack_repair", report["power_stack_repair"])
-    _pass("m4_grid_repair", report["m4_grid_repair"])
-    trim = report["via_pad_trim"]
-    _pass("via_pad_trim", trim)
-    if trim is not None:
-        tip = trim.get("tip_check")
-        if tip is not None:
-            line = f"via_pad_trim.tip_check: {tip.get('status')}"
-            if tip.get("status") == "skipped":
-                line += f" ({tip.get('reason')})"
-            else:
-                line += (
-                    f", violations={tip.get('violations')}"
-                    f", via_pad_violations={tip.get('via_pad_violations')}"
-                    f", router_fill_violations={tip.get('router_fill_violations')}"
-                )
-            print(line)

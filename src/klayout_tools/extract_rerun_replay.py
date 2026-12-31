@@ -16,6 +16,7 @@ from ._jsonnum import is_int
 from ._report_verify import resolve_committed_path
 from .deck_module_replay import recorded_deck_pin, replay_deck_file
 from .extract_spef import ExtractError
+from .parasitics_temperature import replay_temperature
 
 
 def _replay_safe_spice_names(committed: Mapping[str, Any]) -> bool:
@@ -198,23 +199,38 @@ def _replay_coefficient_file(
 ) -> dict[str, Any]:
     """The ``run_extract`` arguments replaying the recorded
     ``--parasitics-file`` (issue #11236), or ``{}`` for a report without one.
-    A changed file then shows as drift through its recorded digest."""
+    A changed file then shows as drift through its recorded digest. A report
+    without a ``parasitics`` block names a ``sub_metals`` file under
+    ``provenance.deck`` (issue #11529): replayed without ``--parasitics``.
+    ``--parasitics-exclude-mom-cap-metal`` (issue #11794) is replayed with the
+    file when the report records that treatment."""
     block = committed.get("parasitics")
-    record = block.get("coefficient_file") if isinstance(block, Mapping) else None
+    parasitics = isinstance(block, Mapping)
+    keys = ("parasitics",) if parasitics else ("provenance", "deck")
+    record: Any = committed
+    for key in (*keys, "coefficient_file"):
+        record = record.get(key) if isinstance(record, Mapping) else None
     if not isinstance(record, Mapping):
         return {}
     path = resolve_committed_path(record.get("path"), report_path=report_path)
     if not path:
         raise ExtractError(
-            "committed report's 'parasitics.coefficient_file' names no file "
-            f"to rerun: {report_path}"
+            f"committed report's '{'.'.join(keys)}.coefficient_file' names no "
+            f"file to rerun: {report_path}"
         )
-    return {"parasitics": True, "parasitics_file": path}
+    mom = block.get("mom_capacitor_metal") if isinstance(block, Mapping) else None
+    excluded = isinstance(mom, Mapping) and mom.get("treatment") == "excluded"
+    return {
+        "parasitics": parasitics,
+        "parasitics_file": path,
+        "parasitics_exclude_mom_cap_metal": excluded,
+    }
 
 
 def _replay_deck_args(committed: dict[str, Any], report_path: str) -> dict[str, Any]:
     """Restore the deck source and any file-backed coefficients for run_extract."""
     coefficients = _replay_coefficient_file(committed, report_path)
+    coefficients |= replay_temperature(committed, report_path)  # issue #12122
     deck_name = committed.get("deck")
     if not deck_name and not coefficients:
         raise ExtractError(

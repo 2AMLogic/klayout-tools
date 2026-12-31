@@ -67,8 +67,10 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from ._provenance import sha256_file, sha256_file_required
+from .pdk import PdkNotFoundError, find_pdk
 from .pdk_store import sources_revision_token
 from .sim_errors import SimError
+from .sim_osdi_manifest import STAGED_KIND as STAGED_MANIFEST_KIND
 
 if TYPE_CHECKING:
     from .sim_staging import StagedFile, StagedModelAsset, StagedNetlist, StagedSimJob
@@ -78,6 +80,8 @@ _PDK_MARKER_DIRS = ("libs.tech", "libs.ref")
 #: ``staged_model_inputs[].transform`` for a file whose ``.include``/``.lib``
 #: targets were rewritten to flat job-relative names.
 STAGED_TRANSFORM_INCLUDE_REWRITE = "include-path-rewrite"
+#: ... and for a build manifest written from the judged sidecar (#12279).
+STAGED_TRANSFORM_MANIFEST = "build-manifest-projection"
 
 
 def deck_pdk_root(pdk: dict[str, Any] | None, engine: str) -> str | None:
@@ -93,6 +97,22 @@ def deck_pdk_root(pdk: dict[str, Any] | None, engine: str) -> str | None:
     resolved no install, read the environment.
     """
     return pdk["root"] if pdk and engine == "ngspice" else None
+
+
+def request_pdk_root(request: dict[str, Any]) -> str | None:
+    """:func:`deck_pdk_root` for a deck-list run on this host (issue #11826):
+    the install ``models.pdk`` / ``models.pdk_root`` resolves to here. ``None``
+    -- leave the environment as it is -- without ``models.pdk``, or when it
+    resolves to no install: the decks may need no PDK file at all."""
+    models = request.get("models") or {}
+    variant, root = models.get("pdk"), models.get("pdk_root")
+    if not isinstance(variant, str) or not variant:
+        return None
+    try:
+        pdk = find_pdk(variant=variant, root=root if isinstance(root, str) else None)
+    except PdkNotFoundError:
+        return None
+    return deck_pdk_root(pdk, "ngspice")
 
 
 def closure_entries(
@@ -135,10 +155,14 @@ def staged_asset_json(asset: StagedModelAsset) -> dict[str, Any]:
         "kind": asset.kind,
         "sha256": asset.sha256,
         "rewritten": asset.rewritten,
-        "source_sha256": asset.source_sha256 or asset.sha256,
+        "source_sha256": asset.source_sha256 if asset.rewritten else asset.sha256,
     }
     if asset.rewritten:
-        doc["transform"] = STAGED_TRANSFORM_INCLUDE_REWRITE
+        doc["transform"] = (
+            STAGED_TRANSFORM_MANIFEST
+            if asset.kind == STAGED_MANIFEST_KIND
+            else STAGED_TRANSFORM_INCLUDE_REWRITE
+        )
     return doc
 
 

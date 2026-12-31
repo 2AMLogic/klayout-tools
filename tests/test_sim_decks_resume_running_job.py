@@ -301,8 +301,9 @@ def test_resume_follows_jobs_of_a_submit_only_run(tmp_path, fleet, cap):
     assert fleet.new_jobs() == []
 
 
+@pytest.mark.parametrize("submit_only", [False, True])
 def test_a_refused_launch_is_not_mistaken_for_a_running_job(
-    tmp_path, fleet, monkeypatch
+    tmp_path, fleet, monkeypatch, submit_only
 ):
     path = _request(tmp_path)
 
@@ -313,9 +314,12 @@ def test_a_refused_launch_is_not_mistaken_for_a_running_job(
 
     with monkeypatch.context() as full:
         full.setattr(sb, "launch_job", refuse)
+        full.setattr(sim_batch_async, "launch_single_job", refuse)
         with pytest.raises(sim.SimError):
-            _run(path, resume=False)
-    assert _receipt(path)["launch_state"] == "submitted"
+            _run(path, resume=False, submit_only=submit_only)
+    receipt = _receipt(path)
+    assert receipt["launch_state"] == "submitted"
+    assert ("launch_refusal" in receipt) is submit_only
     _run(path)
     assert fleet.new_jobs() == [IDS]
 
