@@ -1,12 +1,8 @@
-"""How long a resumed deck job may stay ``interrupted`` (issue #12377). The
-earlier run already waited out ``batch.interrupted_grace_s``, so ``--resume``
-waits about one poll before it submits the replacement. The real
-``poll_status`` runs, on a clock that only its ``sleep`` moves."""
+"""How long a resumed deck job may stay ``interrupted`` (issue #12377).
+A first run uses the configured grace. A resume caps a positive grace at one
+second. The real ``poll_status`` runs on a clock that only its ``sleep`` moves."""
 
 from __future__ import annotations
-
-import json
-from pathlib import Path
 
 import pytest
 
@@ -29,14 +25,6 @@ GRACE_S = sb.DEFAULT_INTERRUPTED_GRACE_S
 @pytest.fixture
 def fleet(monkeypatch, tmp_path_factory):
     return install_fleet(monkeypatch, tmp_path_factory.mktemp("uploads"))
-
-
-def _timed_request(tmp_path: Path, **batch) -> Path:
-    path = _request(tmp_path, **batch)
-    request = json.loads(path.read_text())
-    request["batch"]["poll_interval_s"] = INTERVAL_S
-    path.write_text(json.dumps(request))
-    return path
 
 
 def _real_polls(monkeypatch) -> list[tuple[str, float]]:
@@ -75,10 +63,18 @@ def _script(monkeypatch, fleet, *states: str | None) -> None:
 
 
 @pytest.mark.parametrize("how", ["resume", "retry-interrupted"])
+@pytest.mark.parametrize(
+    ("batch", "first_wait_s", "interval_s"),
+    [
+        ({}, GRACE_S, INTERVAL_S),
+        ({"interrupted_grace_s": 0.25, "poll_timeout_s": 0.5}, 0.25, 0.25),
+    ],
+    ids=["default-grace", "subsecond-grace"],
+)
 def test_a_resume_waits_one_poll_before_it_replaces_the_reclaimed_job(
-    tmp_path, fleet, monkeypatch, how
+    tmp_path, fleet, monkeypatch, how, batch, first_wait_s, interval_s
 ):
-    path = _timed_request(tmp_path)
+    path = _request(tmp_path, poll_interval_s=interval_s, **batch)
     _reclaim_the_first_job(monkeypatch, fleet)
     waited = _real_polls(monkeypatch)
 
@@ -90,8 +86,8 @@ def test_a_resume_waits_one_poll_before_it_replaces_the_reclaimed_job(
 
     first, replacement = fleet.launched
     assert [seconds for job, seconds in waited if job == first] == [
-        GRACE_S,  # the run that saw the reclaim
-        INTERVAL_S,  # the resume
+        first_wait_s,  # the run that saw the reclaim
+        interval_s,  # the resume
     ]
     assert _statuses(report) == dict.fromkeys(IDS, "pass")
     assert report["environment"]["remote"]["job_id"] == replacement
@@ -112,7 +108,7 @@ def test_a_resume_waits_one_poll_before_it_replaces_the_reclaimed_job(
     ids=["reclaimed-twice", "unreadable", "done"],
 )
 def test_a_job_that_comes_back_keeps_its_id(tmp_path, fleet, monkeypatch, reads):
-    path = _timed_request(tmp_path)
+    path = _request(tmp_path, poll_interval_s=INTERVAL_S)
     _run(path, resume=False, submit_only=True)
     (first,) = fleet.launched
     _real_polls(monkeypatch)
@@ -126,7 +122,7 @@ def test_a_job_that_comes_back_keeps_its_id(tmp_path, fleet, monkeypatch, reads)
 
 
 def test_a_job_cancelled_during_the_wait_is_replaced(tmp_path, fleet, monkeypatch):
-    path = _timed_request(tmp_path)
+    path = _request(tmp_path, poll_interval_s=INTERVAL_S)
     _run(path, resume=False, submit_only=True)
     (first,) = fleet.launched
     _real_polls(monkeypatch)
@@ -142,7 +138,7 @@ def test_a_job_cancelled_during_the_wait_is_replaced(tmp_path, fleet, monkeypatc
 def test_a_disabled_grace_keeps_waiting_on_the_reclaimed_job(
     tmp_path, fleet, monkeypatch
 ):
-    path = _timed_request(tmp_path, interrupted_grace_s=0)
+    path = _request(tmp_path, poll_interval_s=INTERVAL_S, interrupted_grace_s=0)
     _run(path, resume=False, submit_only=True)
     (first,) = fleet.launched
     waited = _real_polls(monkeypatch)

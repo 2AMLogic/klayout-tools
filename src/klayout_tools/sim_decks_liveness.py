@@ -116,8 +116,8 @@ class _Relaunched(Exception):
 
 def outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | None:
     """The state a Spot-reclaimed job reaches. ``None`` when it stayed
-    ``interrupted`` for the resume grace, about one poll, as for a corner
-    resume. A ``batch.interrupted_grace_s`` of ``0`` waits on. A relaunch ends
+    ``interrupted`` for the configured grace, capped at one second on resume.
+    A ``batch.interrupted_grace_s`` of ``0`` waits on. A relaunch ends
     this poll at once, so a later reclaim gets the full grace from whoever
     follows the job."""
     observe = sim_batch_observer.observed_state_hook(job_id)
@@ -128,8 +128,11 @@ def outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | No
         if state in ("pending", "running"):
             raise _Relaunched(state)
 
-    short = sim_batch._resume_attach_config(
-        config, sim_batch._RESUME_INTERRUPTED_GRACE_S
+    short = replace(
+        config,
+        interrupted_grace_s=min(
+            config.interrupted_grace_s, sim_batch._RESUME_INTERRUPTED_GRACE_S
+        ),
     )
     try:
         status = sim_batch.poll_status(short, job_id, on_state=on_state)

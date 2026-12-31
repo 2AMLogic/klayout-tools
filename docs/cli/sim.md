@@ -5619,11 +5619,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   interrupted (Spot-reclaimed) shard" below). `--retry-interrupted N` (default
   `0`, off) then resumes **that member only**, up to `N` more times with
   doubling backoff (5 s, 10 s, ...): each retry is the member's own `--resume`
-  run from the same directory -- it re-polls the interrupted job briefly (about
-  one poll, for corner and deck-list members alike), then
-  submits its replacement, reusing every finished unit, so nothing is
-  re-billed -- while the other members and their finished reports are
-  untouched. While a member waits out its backoff it holds its
+  run from the same directory. It re-polls the interrupted job briefly (about
+  one poll with the default settings for corner and deck-list members alike).
+  If the job stays interrupted, the retry submits a replacement for the
+  unfinished units and reuses the finished units. If the fleet later relaunches
+  the original job, both jobs can incur charges. The other members keep their
+  finished reports. While a member waits out its backoff it holds its
   `--max-in-flight` slot. The member's entry carries an additive integer
   `interrupted_retries` (present only when at least one was used), and
   `set-manifest.json`'s `attempts` counts every run of the member, retries
@@ -9148,8 +9149,8 @@ reused unit still lists those under `unverified_files`
 
 #### Decks a batch job is still running ([#10669](https://github.com/2AMLogic/klayout-tools/issues/10669))
 
-**The rule: `--resume` never submits a deck that a recorded job may still
-return.** A client that stops waiting (`batch.poll_timeout_s`, Ctrl-C, a lost
+**`--resume` follows queued and running jobs under their recorded IDs.**
+A client that stops waiting (`batch.poll_timeout_s`, Ctrl-C, a lost
 session) leaves its job running. Each batch run of a deck list therefore
 records its jobs in the `-o` directory: a run with one job in
 `batch-receipt.json`, a split run in `batch-shards.json`. Both hold
@@ -9166,15 +9167,22 @@ that are not complete, newest job first:
 | ended and was collected | submits the decks that did not pass |
 | was cancelled or its `job.json` is gone | submits its decks |
 | was submitted but never launched | reuses a verified reservation when possible, as described above, or submits its decks |
-| is `interrupted` (Spot reclaimed) | waits about one poll, as a corner request does, not another `batch.interrupted_grace_s` ([#12377](https://github.com/2AMLogic/klayout-tools/issues/12377)). If it stays `interrupted`, submits its decks once and says so on stderr; later resumes wait for the replacement. If it reads `running`, waits for it and collects it under the same id, and a later reclaim gets the full grace. This also applies when the earlier client stopped before the grace ran out (Ctrl-C, `--submit-only`). `batch.interrupted_grace_s: 0` keeps the job and waits on it |
+| is `interrupted` (Spot reclaimed) | caps the configured grace at 1 s and checks on each poll (about one poll with the defaults). If the job stays `interrupted`, names it on stderr and resubmits its unfinished decks once. Later resumes follow the replacement. If the original job reads `running` during the wait, follows it under its own ID and gives a later reclaim the full grace. `batch.interrupted_grace_s: 0` keeps the job and waits on it ([#12377](https://github.com/2AMLogic/klayout-tools/issues/12377)) |
 | has `launch_outcome_unknown: true` after a paid timeout | checks the inventory and job status again. The waits between reads total at most 120 s, capped by `batch.poll_timeout_s`. If neither confirms the job, keeps its ID and reports `batch_launch_unknown`, even after 1800 s |
 | has another unknown launch outcome (`launching`) | waits for it. Once 1800 s have passed since its latest launch attempt without a `status.json`, submits its decks, unless the record says the job got an instance |
 | cannot be looked up at all, for example without credentials | exits `1`, names the job, submits nothing |
 | was submitted under another `jobs_prefix`, `bucket`, `region` or `profile` than the one configured now | exits `1`, names the job, submits nothing. A missing object elsewhere does not show that the job is gone |
 
-Several calls in a row therefore pay for one job. If the wait ends first, the
-units carry `batch_poll_timeout` as before, and the same `--resume` command
-waits again. Each job that is collected this way is named on stderr:
+Repeated calls that follow the same queued or running job pay for one job.
+If the wait times out, the units carry `batch_poll_timeout` and the same
+`--resume` command waits again.
+
+The short wait for an interrupted job also applies after Ctrl-C or
+`--submit-only`, even if the earlier client never waited out the full grace.
+If the fleet relaunches the original job after `--resume` submits a
+replacement, **both jobs can incur charges for the same decks**.
+
+When `--resume` collects a recorded job, it names that job on stderr.
 
 ```text
 klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-0123456789ab (state: running); collecting that job instead of submitting them again. To give up on a running job, --cancel it
