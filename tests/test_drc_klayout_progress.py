@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
 import tracemalloc
 from pathlib import Path
 
@@ -18,9 +17,9 @@ from klayout_tools.decks.asap7_rules import DECK_PATH, RULE_IDS
 from klayout_tools.drc import DrcError
 from klayout_tools.drc_klayout_list import _not_listable
 from klayout_tools.drc_klayout_progress import (
+    DeckWatch,
     last_progress,
     strip_progress,
-    timeout_progress,
 )
 from test_drc_klayout_engine import _EMPTY_RDB, _write_deck_file, _write_gds
 
@@ -68,24 +67,17 @@ def test_strip_keeps_every_other_line_byte_for_byte():
     assert strip_progress(stdout) == "kept\r\n\nno final newline"
 
 
-@pytest.mark.parametrize(
-    "output",
-    [b"\xff\nklt-drc-progress: V2.M3.EN.2\n", "klt-drc-progress: V2.M3.EN.2\n"],
-)
-def test_captured_output_may_be_bytes_or_text(output):
-    exc = subprocess.TimeoutExpired(["klayout"], 1, output=output)
-    assert timeout_progress(exc, None) == "V2.M3.EN.2"
-
-
-def test_nothing_captured_or_no_log_names_nothing(tmp_path):
-    exc = subprocess.TimeoutExpired(["klayout"], 1)
-    assert timeout_progress(exc, None) is None
-    assert timeout_progress(exc, tmp_path / "absent") is None
+def _watched(log: Path) -> DeckWatch:
+    watch = DeckWatch()
+    with log.open("rb") as tail:
+        watch.read(tail, 1.0)
+    return watch
 
 
 def _kept_log_progress(tmp_path: Path, log: bytes) -> str | None:
     (tmp_path / "deck-stdout.log").write_bytes(log)
-    return timeout_progress(subprocess.TimeoutExpired(["klayout"], 1), tmp_path)
+    markers = _watched(tmp_path / "deck-stdout.log").markers
+    return markers[-1][0] if markers else None
 
 
 @pytest.mark.parametrize(
@@ -95,6 +87,7 @@ def _kept_log_progress(tmp_path: Path, log: bytes) -> str | None:
         (b"klt-drc-progress: A\nnoise\nklt-drc-progress: B", "A"),
         (b"\xff\nklt-drc-progress: A\nklt-drc-progress: \n", "A"),
         (b"x\rklt-drc-progress: mid-line\n", None),
+        (b"", None),
     ],
 )
 def test_kept_log_is_read_like_captured_output(tmp_path, log, reached):
@@ -119,12 +112,12 @@ def test_a_large_kept_log_is_not_held_in_memory(tmp_path):
     (tmp_path / "deck-stdout.log").write_bytes(log)
     tracemalloc.start()
     try:
-        reached = timeout_progress(subprocess.TimeoutExpired(["klayout"], 1), tmp_path)
+        watch = _watched(tmp_path / "deck-stdout.log")
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
 
-    assert reached == "V1.M1.EN.1"
+    assert list(watch.markers) == [("V1.M1.EN.1", 1.0)]
     assert peak < 2 * 1024 * 1024
 
 
@@ -148,6 +141,9 @@ def stand_in(tmp_path, monkeypatch):
         "if sys.argv[1:] == ['-v']:\n    print('KLayout 0.30.12'); sys.exit(0)\n"
         "out = os.environ.get('TEST_DECK_STDOUT', '')\n"
         "sys.stdout.write(out); sys.stdout.flush()\n"
+        "if os.environ.get('TEST_DECK_LATER'):\n"
+        "    time.sleep(1)\n"
+        "    print(os.environ['TEST_DECK_LATER'], flush=True)\n"
         "if os.environ.get('TEST_DECK_HANG'):\n    time.sleep(30)\n"
         "path = Path(next(a[7:] for a in sys.argv if a.startswith('report=')))\n"
         f"path.write_text({_EMPTY_RDB!r})\n"
@@ -192,7 +188,7 @@ def test_timeout_before_any_marker_names_nothing(stand_in, capsys, keep):
     error = json.loads(capsys.readouterr().err)["error"]
     assert "klayout did not complete within 2.0s" in error["message"]
     assert "last reached" not in error["message"]
-    assert "last_progress" not in error
+    assert not {"last_progress", "progress", "deck_execution"} & set(error)
 
 
 def test_listing_timeout_keeps_the_last_marker(stand_in, capsys):

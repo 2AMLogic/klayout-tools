@@ -1321,9 +1321,33 @@ carries the name as `error.last_progress`. This works with and without
 prints none, reports the plain timeout with no name. Under `--backend batch`
 the client quotes the runner's message, so the name is in `error.message`
 only, and needs a runner image that has this feature. The packaged ASAP7 deck
-prints a line for each DRM table and for each costly rule; any `--deck-file`
-deck may print its own. The lines are left out of `deck_output`; the raw
-`deck-stdout.log` keeps them.
+prints a line once the input is loaded, one for the execution mode, one for
+each DRM table and one for each costly rule; any `--deck-file` deck may print
+its own. The lines are left out of `deck_output`; the raw `deck-stdout.log`
+keeps them. On Linux and macOS the runner waits for the launcher's process
+group, including a worker that outlives its wrapper, and stops that group
+when the time limit expires.
+
+The envelope also carries what else the run showed, to help judge whether a
+longer limit would help (issue #12373):
+
+- `error.progress` lists the lines reached, in order, as
+  `{"name", "elapsed_s"}`. `elapsed_s` is the time since KLayout was launched
+  at which `klt` saw the line. It polls stdout every 0.1 s. A large log
+  can delay observation, so the difference between two entries estimates
+  the first section's duration. Only the latest 1000 are listed,
+  and `error.progress_omitted` counts any dropped before them.
+- `error.peak_rss_bytes` is the peak resident memory of the KLayout process
+  (the largest process, if the binary is a wrapper script), read from Linux's
+  `/proc` just before the kill. It is absent where it cannot be read, as on
+  macOS. It does not depend on the deck printing anything.
+- `error.deck_execution`, for the packaged ASAP7 deck, is the report's
+  [`deck_execution`](#hierarchical-execution-execution_mode-issue-12088) block: the mode that ran,
+  including a hierarchical request's fallback to flat. The message says
+  `execution mode: <mode>`. It is absent if the run was stopped before the
+  deck had settled the mode.
+
+Like `last_progress`, all of these are in the envelope of a local run only.
 
 **A partially-executed deck is never reported as clean (issue #1941).** The
 report file's *presence* is not a completion signal either: a PDK-native

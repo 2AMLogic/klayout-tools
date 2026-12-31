@@ -13,6 +13,7 @@ from typing import Any
 from ._digest import content_hash_required
 from .deck_hash_assertion import assert_deck_hash
 from .drc import DrcError
+from .drc_klayout_progress import DeckWatch
 from .output_lock import OutputLockError, hold_output_dir
 
 STDOUT = "deck-stdout.log"
@@ -31,15 +32,19 @@ def check_deck_artifact_paths(directory: str | None, *paths: str | None) -> None
 
 
 def run_with_raw_logs(
-    cmd: list[str], directory: Path, timeout_s: float
+    cmd: list[str], directory: Path, timeout_s: float, watch: DeckWatch
 ) -> subprocess.CompletedProcess[str]:
-    """Keep original bytes on disk and give the verdict parser its usual text view."""
+    """Keep original bytes on disk and give the verdict parser its usual text view.
+
+    ``watch`` follows the stdout file while the deck runs."""
     stdout, stderr = directory / STDOUT, directory / STDERR
     with stdout.open("wb") as out, stderr.open("wb") as err:
-        completed = subprocess.run(cmd, stdout=out, stderr=err, timeout=timeout_s)
+        returncode = watch.run(
+            cmd, stdout=out, stderr=err, log=stdout, timeout_s=timeout_s
+        )
     return subprocess.CompletedProcess(
         cmd,
-        completed.returncode,
+        returncode,
         stdout.read_text(errors="replace"),
         stderr.read_text(errors="replace"),
     )
