@@ -9,17 +9,19 @@ unknown values, the bit rule a three-valued replay is judged by and the refusal
 of the one construct that mode cannot model, a conditional ``z``. How an
 assumption becomes part of the proof is :mod:`klayout_tools.equiv_assume`'s.
 Both fields belong to the combinational ``"yosys"`` engine;
-``"yosys-sequential"`` refuses them. Leaf module: ``equiv_gold_x`` imports it.
+``"yosys-sequential"`` refuses them. ``equiv_gold_x`` imports it.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from .equiv_errors import EquivError
+from .equiv_source_guard import SourceFacts
 
 ASSUME_FIELD = "assume"
 THREE_VALUED_FIELD = "three_valued"
@@ -197,12 +199,18 @@ _UNMODELLED_ACCESS = {
     "known not to)",
     "variable_write_unsupported": "a write through a bit index that can be x "
     "(only an index wired to inputs or constants is known not to)",
+    "casex_unsupported": "casex, where an x selector matches several arms and "
+    "the first one wins (write it as casez or if/else)",
+    "casez_undriven_unsupported": "casez in a design with an undriven net, which "
+    "simulation reads as z and casez treats as a wildcard",
 }
 
 
-def _unmodelled_accesses(module: dict[str, Any]) -> set[str]:
+def _unmodelled_accesses(module: dict[str, Any], narrow_signed: bool) -> set[str]:
     """The :data:`_UNMODELLED_ACCESS` codes ``module`` earns. Only a signal
-    wired to input bits and constants is known to be defined."""
+    wired to input bits and constants is known to be defined. With
+    ``narrow_signed`` an address is known not to be negative only where its
+    top bit is a constant ``0``."""
     inputs = {
         bit
         for port in module["ports"].values()
@@ -229,6 +237,7 @@ def _unmodelled_accesses(module: dict[str, Any]) -> set[str]:
         first = memory["start_offset"]
         if (
             not defined.issuperset(address)
+            or (narrow_signed and address[-1] != "0")
             or low < first
             or high >= first + memory["size"]
         ):
@@ -236,21 +245,41 @@ def _unmodelled_accesses(module: dict[str, Any]) -> set[str]:
     return found
 
 
-def access_diagnostics(json_paths: list[str]) -> list[dict[str, str]]:
+def _reads_undriven(module: dict[str, Any]) -> bool:
+    """Whether some cell or output of ``module`` reads a bit nothing drives."""
+    ports = module["ports"].values()
+    driven = {b for p in ports if p["direction"] == "input" for b in p["bits"]}
+    read = {b for p in ports if p["direction"] != "input" for b in p["bits"]}
+    for cell in module.get("cells", {}).values():
+        for name, bits in cell["connections"].items():
+            used = driven if cell["port_directions"][name] == "output" else read
+            used.update(bits)
+    return any(isinstance(bit, int) for bit in read - driven)
+
+
+def access_diagnostics(
+    json_paths: list[str], facts: SourceFacts
+) -> list[dict[str, str]]:
     """Why a proof that models unknowns cannot stand for an indexed access.
     ``json_paths`` dump each flattened side as elaborated. ``memory_map`` turns
     a memory read into muxes, where an out-of-range address picks a stored word
     and an ``x`` address the word both branches agree on; simulation reads
     ``x``. A write through an ``x`` bit index is lowered to shifts that make
-    the whole vector ``x``; simulation writes nothing."""
+    the whole vector ``x``; simulation writes nothing. ``facts`` are what the
+    netlists no longer show (:mod:`klayout_tools.equiv_source_guard`)."""
     try:
         found: set[str] = set()
         for path in json_paths:
             with open(path, encoding="utf-8") as handle:
                 modules = json.load(handle)["modules"]
-            found = found.union(*map(_unmodelled_accesses, modules.values()))
+            for module in modules.values():
+                found |= _unmodelled_accesses(module, facts.narrow_signed)
+                if facts.casez and _reads_undriven(module):
+                    found.add("casez_undriven_unsupported")
     except (OSError, ValueError, KeyError) as exc:
         raise EquivError(f"could not read the designs yosys wrote: {exc}") from exc
+    if facts.casex:
+        found.add("casex_unsupported")
     return [
         {
             "severity": "error",
@@ -269,16 +298,18 @@ def refuse_unmodelled(
     diagnostics: list[dict[str, str]],
     sides_path: str | None,
     access_paths: list[str],
+    scan: Callable[[], SourceFacts],
 ) -> tuple[str, list[dict[str, str]]]:
-    """``inconclusive`` for a verdict an indexed access (``access_paths``,
-    empty unless unknowns are modelled) or a three-valued ``z``
+    """``inconclusive`` for a verdict an indexed access or a ``casex``
+    (``access_paths``, empty unless unknowns are modelled, and then ``scan``
+    reads the sources) or a three-valued ``z``
     (``sides_path``, ``None`` outside that mode) undermines. A counterexample
-    the replay confirmed stands beside a ``z``, but not beside an access: the
-    replay runs the netlists in which that access is already lowered."""
+    the replay confirmed stands beside a ``z``, but not beside the others: the
+    replay runs the netlists in which they are already lowered."""
     if status == "inconclusive":
         return status, diagnostics
     confirmed = (counterexample or {}).get("confirmed_by_simulation") is True
-    found = access_diagnostics(access_paths)
+    found = access_diagnostics(access_paths, scan()) if access_paths else []
     if not found and sides_path is not None and not confirmed:
         diagnostic = tristate_diagnostic(sides_path, status)
         found = [] if diagnostic is None else [diagnostic]

@@ -35,6 +35,7 @@ from .equiv_policy import (
 )
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_report import _build_report
+from .equiv_source_guard import accesses_path, scan_sources
 from .equiv_yosys import (
     _SEQUENTIAL_CELL_GLOBS,
     _build_counterexample,
@@ -45,11 +46,6 @@ from .equiv_yosys import (
     _write_yosys_log,
     _YosysRunResult,
 )
-
-
-def _accesses_path(netlist_path: str, label: str) -> str:
-    """Where a side is dumped as elaborated, beside the netlist."""
-    return os.path.join(os.path.dirname(netlist_path), f"equiv_accesses_{label}.json")
 
 
 def _write_script(
@@ -94,7 +90,7 @@ def _write_script(
     lines: list[str] = []
 
     for label, side in (("gold", gold), ("gate", gate)):
-        accesses = _accesses_path(netlist_path, label) if sat_flags else None
+        accesses = accesses_path(netlist_path, label) if sat_flags else None
         lines += _side_prep_lines(
             label,
             side,
@@ -450,7 +446,15 @@ def run_combinational(
             counterexample,
             diagnostics,
             sides_path,
-            [_accesses_path(proof.netlist_path, label) for label in labels],
+            [accesses_path(proof.netlist_path, label) for label in labels],
+            partial(
+                scan_sources,
+                (inputs.gold, inputs.gate),
+                output_dir=output_dir,
+                timeout_s=effective_timeout_s,
+                yosys_binary=yosys_binary,
+                run_yosys=run_yosys,
+            ),
         )
 
     gold_x_outputs = None

@@ -406,6 +406,7 @@
         "klayout_tools.equiv_seq_stage1",
         "klayout_tools.equiv_seq_trace",
         "klayout_tools.equiv_sequential",
+        "klayout_tools.equiv_source_guard",
         "klayout_tools.equiv_stage",
         "klayout_tools.equiv_transition",
         "klayout_tools.equiv_transition_budget",

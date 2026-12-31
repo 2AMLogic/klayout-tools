@@ -311,12 +311,25 @@ then names that run's script. The generated module is kept as
   So a `case` **without** a `default` is a latch here (it holds its value when
   the selector is `x`) and is refused as sequential (exit `1`), even though the
   default comparison accepts a complete one. Add a `default`.
+- **`casex` is not modelled.** An `x` selector matches several of its arms and
+  the first one wins, an order the lowering does not keep. A `casex` anywhere in
+  either side's sources makes the run `"inconclusive"` with
+  `casex_unsupported`, also under `ignore_gold_x`, even where the selector is
+  never `x`. Use `casez` or `if`/`else`. `casez` does the same with `z`, so a
+  side that has one and reads an undriven net is `"inconclusive"` with
+  `casez_undriven_unsupported`.
 - **Memory reads** are modelled only where the address cannot be `x` or out of
   range: each address bit is wired to an input or a constant, and every value
   of those bits is inside the memory. Any other read (a computed address, a
   memory shallower than its address) makes the run `"inconclusive"` with the
   `memory_read_unsupported` diagnostic, also under `ignore_gold_x`, on either
   side, and whether or not an `assume` excludes the bad addresses.
+- A **signed index** with its top bit set is negative, which the elaborated
+  address no longer shows. Where either side's sources hold a signed value
+  narrower than an `integer` (a `signed` declaration, `$signed`, a `'s`
+  literal), the top address bit of every memory read must also be a constant
+  `0`, or the run is `memory_read_unsupported`. This is judged for the sources
+  as a whole, not for each index.
 - **Writes through a bit index** (`y[i] = d` in a process, `i` not constant) are
   likewise modelled only where `i` is wired to inputs or constants. Otherwise
   (a computed or conditionally executed index) the run is `"inconclusive"` with
@@ -354,7 +367,7 @@ the assumption: it lists the outputs that can be `x` for any input, so it may
 name one the assumed proof never masked.
 
 None of these fields gets a proof past a declared blackbox instance: the
-[opaque-instance check](#opaque-instances-issues-9652-10887) ends the run
+[opaque-instance check](#opaque-instances-issues-9652-10887-10911) ends the run
 `"inconclusive"` before any proof is built. An `assume` on such a run is still
 checked against `gold`'s ports, so one that cannot be applied is exit `1`.
 
@@ -1264,11 +1277,14 @@ What counts as `x` is what Yosys holds as `x` on the elaborated design:
 - **not** `z`: a gold bit assigned `1'bz` is compared, as without the option
   (so beside a signal on a bus it is solved as `0`, on either side).
 
-This is the synthesis reading of the RTL, which can be `x` where an RTL
-simulation of the same source shows a value. An `if` or `case` on an unknown
-selector takes one branch in a simulator, but the elaborated mux is `x` on
-every bit where its branches differ. `full_case` and `parallel_case` make the
-cases they rule out don't-cares, and a simulator ignores both attributes.
+Processes are read as an RTL simulation reads them (see
+[`three_valued`](#three_valued-compare-x-as-a-value)): an `if` on an unknown
+condition takes `else`, and a `case` on an unknown selector reaches its
+`default`, so those bits are compared, not masked. A `?:` with an unknown
+condition is `x` where its branches differ, as in a simulator. `full_case` and
+`parallel_case` make the cases they rule out don't-cares, and a simulator
+ignores both attributes, so there the mask can cover a bit a simulation shows as
+a value. A `casex` is `"inconclusive"`.
 
 **What the report says.** Both fields are present only when the option is on,
 so a report without them is from a strict proof.
@@ -1606,7 +1622,7 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `elapsed_s` | number | Elapsed seconds for the proof stages and the opaque-instance check (#10887), plus the `ignore_gold_x` output scan (#11742). With `opaque_cut`, this includes the wall-clock time of the entire planning pass, which covers both Yosys and Python validation. |
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
-| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`), or an instance of a declared blackbox (`opaque_cell_unprovable`, severity `error`, issues #9652/#10887 — see "Opaque instances" below), or an `assume` no input satisfies (`assumption_unsatisfiable`, severity `error`, issue #11739), or a `three_valued` run over tri-state logic (`tristate_unsupported`, severity `error`, issue #11739), or a `three_valued` / `ignore_gold_x` run over a memory read whose address can be `x` or out of range (`memory_read_unsupported`, severity `error`, issue #11739), or through a bit-index write whose index can be `x` (`variable_write_unsupported`, severity `error`, issue #11739). Empty on a clean `"equivalent"`/`"counterexample"` run, except that an `opaque_cut` whose direct macro wiring passes through a Liberty buffer cell adds `opaque_cut_liberty_buffer_assumed_wire` (severity `warning`, issue #11734) after any other entry -- see "What a macro output may be". |
+| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`), or an instance of a declared blackbox (`opaque_cell_unprovable`, severity `error`, issues #9652/#10887 — see "Opaque instances" below), or an `assume` no input satisfies (`assumption_unsatisfiable`, severity `error`, issue #11739), or a `three_valued` run over tri-state logic (`tristate_unsupported`, severity `error`, issue #11739), or a `three_valued` / `ignore_gold_x` run over a memory read whose address can be `x` or out of range (`memory_read_unsupported`, severity `error`, issue #11739), or through a bit-index write whose index can be `x` (`variable_write_unsupported`, severity `error`, issue #11739), or over a `casex`, or a `casez` beside an undriven net (`casex_unsupported` / `casez_undriven_unsupported`, severity `error`, issue #11739). Empty on a clean `"equivalent"`/`"counterexample"` run, except that an `opaque_cut` whose direct macro wiring passes through a Liberty buffer cell adds `opaque_cut_liberty_buffer_assumed_wire` (severity `warning`, issue #11734) after any other entry -- see "What a macro output may be". |
 | `coverage` | object | **Issue #11252.** What the verdict compared — the compared top-level output bits, and for `"yosys-sequential"` the `$equiv` cells and registers of stage 1's final refinement pass. Always present, both engines; a value the run did not establish is `null`, never `0`. See "Coverage" below. Evidence, not bookkeeping: `--check --rerun` diffs it. |
 | `artifacts` | object | `{script_path, netlist_path, log_path, attempt_dir}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. When the opaque-instance check stops the run, `script_path` and `log_path` name the check's script and log and `netlist_path` is `null`. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. The run owns that directory while it runs (see "Concurrent runs" below). A later run replaces the files at these paths; `attempt_dir` (issue #11349) is this run's own directory, which no later run rewrites. A cut also retains the validated, content-addressed RTLIL designs. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. **Always present (issue #11252):** `input.source_hashes`, the per-file breakdown of `content_hash` — `{"gold": [{path, sha256}, ...], "gate": [...]}`, one entry per `sources` file of each side in request order, `sha256` the bare hex digest — so a committed report can say *which side* changed without a caller re-hashing every input. `content_hash` keeps its frozen recipe and its value; both engines derive it from the same pre-proof digests as `source_hashes`; cheap-mode `--check` reads neither `source_hashes` nor `coverage`. Additive; no `schema_version` bump. **Present exactly when `aux_content_hash` is (issue #12330):** `input.aux_hashes`, its per-file breakdown — see "Per-file auxiliary evidence" below. |

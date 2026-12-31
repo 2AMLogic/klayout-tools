@@ -11,6 +11,7 @@
   drift, and `"yosys-sequential"` refuses both. Both combine with
   `ignore_gold_x` (#11742). Under either of those two, a `case` without a
   `default` is refused as a latch, and a memory read whose address can be `x`
-  or out of range, or a bit-index write whose index can be `x`, is
-  `"inconclusive"`. Note that both names were
+  or out of range (including a signed index that may be negative), or a
+  bit-index write whose index can be `x`, is `"inconclusive"`, as is any
+  `casex`, or a `casez` beside an undriven net. Note that both names were
   previously ignored: a request that already carried one now has it applied.
