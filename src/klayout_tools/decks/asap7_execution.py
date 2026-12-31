@@ -10,6 +10,7 @@ the report's ``deck_execution`` block. The caller-facing writeup is
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from .._provenance import sha256_file
@@ -46,7 +47,8 @@ FLAT_RULES: tuple[str, ...] = (
     "V2.M3.EN.2",
 )
 
-#: The one line the deck prints when hierarchical execution is requested.
+#: The line that states the mode that ran. The deck prints it as output when
+#: hierarchical execution is requested, and as a progress marker always.
 _ECHO_RE = re.compile(
     r"^asap7 execution_mode: (flat|hierarchical)(?: \((\w+)\))?$", re.MULTILINE
 )
@@ -75,3 +77,15 @@ def deck_execution_fields(
     if echo and echo[2]:
         execution["fallback_reason"] = echo[2]
     return {"deck_execution": execution}
+
+
+def timed_out_execution_fields(
+    deck_file: str, deck_vars: dict[str, str] | None, markers: Iterable[str]
+) -> dict[str, Any]:
+    """:func:`deck_execution_fields` for a run killed at its time limit (issue
+    #12373), from the names on its progress ``markers``. ``{}`` until one of
+    them states the mode: a run killed before then had not settled it."""
+    stated = "\n".join(markers)
+    if not _ECHO_RE.search(stated):
+        return {}
+    return deck_execution_fields(deck_file, deck_vars, stated)

@@ -36,6 +36,7 @@ import klayout_tools
 from klayout_tools import (
     _openroad_io,
     _version_scheme,
+    drc_klayout_launch,
     equiv_transition_budget,
     sim_batch_headroom,
     sim_batch_image,
@@ -49,6 +50,26 @@ from klayout_tools import _paths as paths_module
 # Rewrite asserts in this support module like a test module's, so a failed
 # `assert` in its helpers keeps the introspected values (issue #10063 split).
 pytest.register_assert_rewrite("_pdk_stackup_support")
+
+_REAL_SUBPROCESS_RUN = subprocess.run
+
+
+@pytest.fixture(autouse=True)
+def stubbed_run_covers_deck_launches(monkeypatch):
+    """A test that stubs ``subprocess.run`` stubs the native DRC deck launch.
+
+    The launch watches its process as it runs (issue #12373), so it uses
+    ``Popen``, which such a stub would not intercept: a real ``klayout`` would
+    start under a test that meant to fake it. Unstubbed, nothing changes.
+    """
+    real_launch = drc_klayout_launch._run_deck
+
+    def launch(cmd, raw_log_dir, timeout_s, watch):
+        if subprocess.run is _REAL_SUBPROCESS_RUN:
+            return real_launch(cmd, raw_log_dir, timeout_s, watch)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+
+    monkeypatch.setattr(drc_klayout_launch, "_run_deck", launch)
 
 
 @pytest.fixture(scope="session")

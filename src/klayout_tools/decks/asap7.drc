@@ -75,7 +75,8 @@
 #    (the f_ layers below).
 #
 # The mode that ran is printed as one "asap7 execution_mode: ..." line, which
-# `klt drc` records as the report's `deck_execution`.
+# `klt drc` records as the report's `deck_execution`. A flat run that did not
+# ask for hierarchical says it on the progress channel only (#12373).
 
 $execution_mode ||= "flat"
 
@@ -90,6 +91,8 @@ def klt_progress(name)
 end
 
 source($input)
+# Loading can outlast a time limit on a large layout, so say it is done (#12373).
+klt_progress("input loaded")
 
 # Distances are compared in whole database units, and the predicates below
 # write "just over 34 nm" as 34.25.nm and "one database unit" as 0.25.nm. On a
@@ -107,14 +110,20 @@ unless %w[flat hierarchical].include?($execution_mode.to_s)
   raise("execution_mode must be 'flat' or 'hierarchical', not '#{$execution_mode}'")
 end
 hierarchical = $execution_mode.to_s == "hierarchical"
+mode = "asap7 execution_mode: flat"
 if hierarchical
   complex = false
   source.layout.each_cell { |c| c.each_inst { |i| complex ||= i.is_complex? } }
   hierarchical = !complex
-  puts(hierarchical ? "asap7 execution_mode: hierarchical" :
-       "asap7 execution_mode: flat (magnified_or_non_orthogonal_placement)")
+  mode = hierarchical ? "asap7 execution_mode: hierarchical" :
+         "asap7 execution_mode: flat (magnified_or_non_orthogonal_placement)"
+  puts(mode)
   deep if hierarchical
 end
+# The progress channel carries the mode in every run, so a timeout can state it
+# (#12373); `deck_output` leaves progress lines out.
+klt_progress(mode)
+klt_progress("layers and derived layers")
 
 # --------------------------------------------------------------------------
 # Layers (asap7.lyp; DRM Tables 2.1.1 / 2.2.1 / 2.3.1 / 2.4.1)
