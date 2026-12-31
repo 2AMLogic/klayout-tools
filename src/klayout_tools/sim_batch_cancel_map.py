@@ -95,13 +95,10 @@ def cancel_shard_map(
         config = resolve_cancel_config(request or {})
         _check_destination(path, document, config)
         rows, skipped = _plan(document)
-        jobs = []
-        for position, row in enumerate(rows, start=1):
-            print_diagnostic(
-                f"klt sim: --cancel: shard {row['index']} job {row['job_id']} "
-                f"({position}/{len(rows)})"
-            )
-            jobs.append(_cancel_row(config, request or {}, target, row))
+        jobs = [
+            _cancel_row(config, request or {}, target, row, f"{number}/{len(rows)}")
+            for number, row in enumerate(rows, start=1)
+        ]
     unresolved = sum(not job["resolved"] for job in jobs)
     unrecorded = [job["job_id"] for job in jobs if not job["recorded"]]
     envelope = {
@@ -278,6 +275,7 @@ def _cancel_row(
     request: dict[str, Any],
     path: str,
     row: dict[str, Any],
+    progress: str,
 ) -> dict[str, Any]:
     """Cancel one row's job unless an earlier run settled it, and record it."""
     job_id = row["job_id"]
@@ -299,6 +297,10 @@ def _cancel_row(
                 "recorded": True,
             }
         report["previous_outcome"] = previous.get("outcome")
+    # One cancel can take minutes (the provisioner waits out an in-flight launch).
+    print_diagnostic(
+        f"klt sim: --cancel: shard {row['index']} job {job_id} ({progress})"
+    )
     record: dict[str, Any] = {
         "job_id": job_id,
         "attempted_at": datetime.now(UTC).isoformat(),
