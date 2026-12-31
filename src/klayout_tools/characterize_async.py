@@ -31,6 +31,7 @@ from typing import Any
 from . import liberty_writer
 from .characterize_bisect import ConstraintError
 from .characterize_cards import _pwl, slug, spice_number
+from .characterize_netlist import netlist_lines
 
 #: ``timing_sense`` of a forced arc: whether the pin's *asserting* edge and
 #: the output edge it causes point the same way.
@@ -134,7 +135,7 @@ def build_async_deck(
     idle, active = (0.0, vdd) if edge == "rising" else (vdd, 0.0)
     lines = [
         "* klt characterize -- async set/reset propagation probes, do not edit",
-        f".include {cell['netlist_path']}",
+        *netlist_lines(cell),
         f"Vdd vdd 0 DC {spice_number(vdd)}",
     ]
     measurements: list[dict[str, Any]] = []

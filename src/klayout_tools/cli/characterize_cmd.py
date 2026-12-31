@@ -22,6 +22,7 @@ a verdict -- the run either produced a complete model or it errored.)
 """
 
 import argparse
+import sys
 
 from ..characterize import TABLE_NAMES, CharacterizeError, run_characterize
 from .output import emit_error, emit_success
@@ -46,6 +47,8 @@ def run(args: argparse.Namespace) -> int:
     except CharacterizeError as exc:
         return emit_error("characterize", str(exc), args.format)
 
+    for warning in report.get("warnings", []):
+        print(f"WARNING: {warning['text']}", file=sys.stderr)
     emit_success(report, args.format, _print_text)
 
     return 0
@@ -155,6 +158,8 @@ def _print_cell(entry: dict) -> None:
     )
     print(f"    testbench: {simulation['testbench']}")
     print(f"    report: {simulation['report']}")
+    if tied := simulation.get("tied_global_nodes"):
+        print(f"    tied to 0 V by the testbench: {', '.join(tied)}")
     print()
 
 

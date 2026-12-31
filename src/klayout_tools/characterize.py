@@ -60,7 +60,6 @@ See ``docs/cli/characterize.md`` for the request/response contract.
 from __future__ import annotations
 
 import os
-import re
 from functools import partial
 from typing import Any
 
@@ -68,7 +67,6 @@ from . import characterize_attributes, characterize_leg, liberty_writer
 from ._jsonnum import is_finite_number
 from ._paths import load_request_json, resolve_relative
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, sha256_file
-from ._spice_text import fold_spice_continuations, strip_spice_inline_comment
 from .characterize_arcs import DerivedArc, FunctionError, derive_arcs
 from .characterize_capacitance import _resolve_pin_capacitance, header_note, probe_point
 from .characterize_capacity import capacity_shard, with_batch_passthrough
@@ -93,6 +91,13 @@ from .characterize_instances import (
     _leakage_instance_lines,
     _leakage_states,
     _rail_nodes,
+)
+from .characterize_netlist import (
+    netlist_lines,
+    read_subckt_terminals,
+    resolve_global_nodes,
+    tie_report,
+    warning_report,
 )
 from .characterize_osdi import resolve_osdi_preload
 from .characterize_pool import run_cells_partitioned
@@ -132,8 +137,6 @@ _SETTLE_MARGIN_FRACTION = 0.9
 
 #: Default per-corner ngspice timeout (s) for the generated sim request.
 DEFAULT_TIMEOUT_S = 900.0
-
-_SUBCKT_RE = re.compile(r"^\s*\.subckt\s+(\S+)((?:\s+\S+)*)\s*$", re.IGNORECASE)
 
 #: The four NLDM tables, and the measurement-name suffix each is read from.
 _TABLES = (
@@ -557,7 +560,7 @@ def _resolve_cell_spec(
         raise CharacterizeError(f"cell netlist not found: {netlist_path}")
 
     subckt = spec.get("subckt") or name
-    terminals = _read_subckt_terminals(netlist_path, subckt)
+    terminals = read_subckt_terminals(netlist_path, subckt, CharacterizeError)
 
     pins = _resolve_pins(spec, subckt, where)
     power = _resolve_power_pins(spec, terminals, pins, where)
@@ -594,6 +597,7 @@ def _resolve_cell_spec(
         "name": name,
         "subckt": subckt,
         "netlist_path": netlist_path,
+        "global_nodes": resolve_global_nodes(netlist_path, subckt, power["gnd"]),
         "terminals": terminals,
         "pins": pins,
         "power_pins": power,
@@ -723,41 +727,6 @@ def _resolve_power_pins(
             )
         resolved[extra_key] = extra_value
     return resolved
-
-
-def _read_subckt_terminals(netlist_path: str, subckt: str) -> tuple[str, ...]:
-    """Return ``subckt``'s terminal names, in declaration order.
-
-    The order is load-bearing: a SPICE ``X`` instance line is positional, so
-    the generated testbench binds nodes by the position each terminal appears
-    in here, never by the order the request happens to list pins in."""
-    try:
-        with open(netlist_path, encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
-    except OSError as exc:
-        raise CharacterizeError(f"could not read '{netlist_path}': {exc}") from exc
-
-    for line in fold_spice_continuations(lines):
-        match = _SUBCKT_RE.match(strip_spice_inline_comment(line))
-        if match is None:
-            continue
-        if match.group(1) != subckt:
-            continue
-        terminals = tuple(
-            token
-            for token in match.group(2).split()
-            if "=" not in token and token.lower() != "params:"
-        )
-        if not terminals:
-            raise CharacterizeError(
-                f"subcircuit '{subckt}' in '{netlist_path}' declares no terminals"
-            )
-        return terminals
-    raise CharacterizeError(
-        f"no `.subckt {subckt}` found in '{netlist_path}' -- set "
-        "the cell's `subckt` field if the subcircuit name differs from "
-        "its `name`"
-    )
 
 
 def _resolve_corner(request: dict[str, Any]) -> dict[str, Any]:
@@ -1111,8 +1080,9 @@ def _build_stimulus_plan(
     zero-volt ammeter pair (``Vpd<tag>``/``Vpg<tag>``), so the charge each
     rail delivers to *that* instance over *that* edge is one ``INTEG`` card
     away -- no second simulation campaign, and no cross-talk between the
-    instances sharing the deck. See :func:`_build_power_tables` for how the
-    four charges per point become ``rise_power``/``fall_power``.
+    instances sharing the deck (``.GLOBAL`` nodes: ``characterize_netlist``).
+    :func:`_build_power_tables` turns the four charges into
+    ``rise_power``/``fall_power``.
 
     **Leakage** is measured on ``2**n`` extra, never-switching instances --
     one per input state, supply (and every input held high) through its own
@@ -1153,7 +1123,7 @@ def _build_stimulus_plan(
     # `options.osdi_preload` rides the generated sim request instead (see
     # `_build_sim_request`), which `klt sim` emits as `pre_osdi` lines in the
     # `.control` block it generates itself (issue #2513).
-    lines.append(f".include {cell['netlist_path']}")
+    lines.extend(netlist_lines(cell))
     lines.append(f"Vdd vdd 0 DC {spice_number(vdd)}")
 
     rail_nodes = _rail_nodes(cell)
@@ -2080,6 +2050,7 @@ def _cell_entry(result: dict[str, Any]) -> dict[str, Any]:
             "engine": environment.get("engine"),
             "engine_version": environment.get("engine_version"),
             "engine_build": environment.get("engine_build"),
+            **tie_report(cell),
             **{k: environment[k] for k in _CLOSURE_ENV_KEYS if k in environment},
             "window": {
                 "settle_ns": result["plan"]["window"]["rise_start_ns"],
@@ -2181,6 +2152,7 @@ def _build_response(
         "simulation": single["simulation"] if single else None,
         "comparison": comparison,
         "failed_cells": failed_cells,
+        **warning_report(results),
         "provenance": build_provenance(
             pdk=characterize_leg.best_effort_pdk(request),
             # Batch mode pins the first cell's netlist -- the whole batch in
