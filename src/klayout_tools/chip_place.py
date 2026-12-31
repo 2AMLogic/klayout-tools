@@ -97,6 +97,8 @@ def _outer_edge(box: Box, side: str) -> int:
 
 def _outward(cell: dict) -> tuple[int, int]:
     """The unit vector from a pad cell's centre towards its bond landing."""
+    if cell.get("bond_companion"):  # a split pad lands beyond the outer edge
+        return 0, -1
     width, height = cell_size(cell)
     centre = cell.get("bond_center_um")
     if not centre:

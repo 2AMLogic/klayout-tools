@@ -64,6 +64,7 @@ without `-o`.
 | | `chip.pad_terminal_unknown` | `pad_terminal` is a LEF pin of the cell |
 | `pad_access` | `chip.pad_access_ambiguous` | the **bond landing** rule (`pad_terminal` rectangles on `bond_landing.layer` with both sides at least `min_side_um`; a non-rectangular `POLYGON` is not a rectangle) matches exactly one rectangle; every core terminal has a rectangle on the core-facing edge (`y1` equals the LEF `SIZE` height); the fed rail of a supply pad has one on that edge |
 | | `chip.core_terminal_not_signal` | every `core_terminals` entry is a LEF pin with `USE SIGNAL` |
+| | `chip.bond_opening_missing`, `chip.bond_opening_undersized`, `chip.bond_pad_misplaced`, `chip.bond_seam_open` | a [split bond pad](#split-bond-pads)'s companion opening, placement and conductor hold |
 | | `chip.label_not_in_stream` | where declared, the `pad_label` layer of the cell's GDS carries the `pad_terminal` text and the `core_label` layer every core terminal's |
 | `modes` | `chip.mode_terminal_unknown` | every `data_terminal` and `ties` key of a mode is one of the cell's `core_terminals` |
 | `rails` | `chip.rail_unknown` | every `rail_roles` key is a `POWER`/`GROUND` LEF pin of some described cell, every `POWER`/`GROUND` LEF pin of a described cell is a `rail_roles` key, and, where the Liberty corner read declares supply rails (`power_supply`/`power_rail`, `voltage_map`), every `rail_roles` key is one of them |
@@ -77,6 +78,10 @@ without `-o`.
 | `library_policy` | `chip.unused_cell_invalid` | `unused_cell` is a signal or analog pad cell of the library |
 | | `chip.filler_policy_invalid` | every `filler_policy.order` entry is a filler cell, widest first |
 | | `chip.input_hash_mismatch` | a `stream` source's `content_hash` equals the stream's |
+
+A `pdk_library` source reads every `lef/*.lef` of the library, except a
+`<name>_notracks.lef` standing beside `<name>.lef`: IHP ships that variant and
+it redefines every `MACRO`.
 
 Stream verification (`feeds`, `joins`, `keeps`) is a metal-and-vias-only
 `LayoutToNetlist` extraction of the cell: the PDK's curated stackup
@@ -96,6 +101,81 @@ usable limit and reports `pad_current: null`. A `source: "curated"` current
 with its citation is reported instead of Liberty's figure. `esd.rating` is
 reported as the description states it, `null` for `gf180mcu_fd_io` (the open
 PDK states none); nothing claims a kV figure.
+
+### Split bond pads
+
+Some libraries keep the bondable pad out of the I/O cell. IHP `sg13g2_io` and
+`sg13cmos5l_io` end each 80 x 180 um cell in a 70 x 3 um terminal on its outer
+edge, and a separate pad cell abuts it. A `bond_landing` with a `companion`
+block describes that pair (a cell's own `bond_landing` overrides the library's,
+so a library may mix both kinds):
+
+```json
+"bond_landing": {
+  "layer": "TopMetal2",
+  "min_side_um": 3,
+  "companion": {
+    "gds_path": "bondpad_sg13g2.gds",
+    "cell": "bondpad_70x70",
+    "outset_um": 35,
+    "opening_layer": [9, 0],
+    "min_opening_um": 60
+  }
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `gds_path` | Stream holding the pad cell, relative to the description's directory. It may be the library's own stream. |
+| `cell` | The pad cell. A separate stream's cell must not share its name with a different cell of the library stream. |
+| `outset_um` | Distance from the I/O cell's outer edge (LEF `y = 0`) out to the centre of the opening. In x the opening is centred on the edge access. |
+| `opening_layer` | `[layer, datatype]` of the passivation opening in the pad cell. |
+| `min_opening_um` | Both sides of the opening's bounding box are at least this (for an octagon, the width across its flats). |
+
+With `companion`, the LEF rule (`layer`, `min_side_um`) selects the cell's
+**edge access**: it must also lie on the outer edge, so a supply pin that
+repeats the layer on its rails stays unambiguous. None or several is
+`chip.pad_access_ambiguous`. The pad cell is drawn in the I/O cell's frame
+(it is placed with no rotation relative to the cell), and:
+
+| Finding code | Holds when |
+| ------------ | ---------- |
+| `chip.cell_gds_missing` | `cell` is a cell of `gds_path` |
+| `chip.bond_opening_missing` | exactly one polygon is on `opening_layer` |
+| `chip.bond_opening_undersized` | the opening is large enough, and pad-shaped: the largest centred rectangle inside it spans at least 0.7 of each side of its bounding box (a square, octagon or circle does; an L does not) |
+| `chip.bond_pad_misplaced` | the opening lies wholly outside the I/O cell (`y <= 0`), no conductor or via of the pad cell reaches further into the cell than the access does, and the opening can be centred on the database grid |
+| `chip.bond_seam_open` | the pad cell's conductor on `layer` covers the opening and overlaps or abuts the edge access over at least `min_side_um` |
+
+The last four are checked on the conductor model, so a split description needs
+a resolvable PDK with a curated stackup, as `feeds` and `joins` do. A supply
+pad's `feeds` is verified from the edge access to the rail, inside the I/O
+cell.
+
+A loaded split cell reports `edge_access_um` (the LEF rectangle) beside
+`bond_landing_um`, `bond_center_um` and `bond_layer`, which describe the
+**companion's** landing in the I/O cell's LEF frame, so `y` is negative.
+`bond_landing_um` is the opening, or for a non-rectangular opening the largest
+centred rectangle inside it. `bond_companion` is `{cell, position_um,
+opening_um, extent_um, min_contact_um}`: where the pad cell's origin stands,
+the opening's and its conductors' bounding boxes (all in the I/O cell's frame),
+and the contact width the ring requires. The pad cell's file is an `inputs[]`
+entry with role `companion_gds`.
+
+In the ring, `pad_slots[].center_um` is the centre of the companion's opening,
+so the die file places the I/O cells `outset_um` further in: leave room
+between the outer edge of the cells and the die outline, and move the corner
+slots in by the same amount. Every pad slot gets one companion, including
+slots holding the `unused_cell`. See [`klt chip ring`](#klt-chip-ring) for
+what is written and verified.
+
+**Reproducing the check on IHP.**
+[`examples/chip/split_pad/`](../../examples/chip/split_pad/README.md) holds
+descriptions of one `sg13g2_io` and one `sg13cmos5l_io` signal macro with a
+companion pad, and the script that draws it.
+
+This covers the bond landing and its placement only. The stock IHP supply
+macros' rails have no rectangle on the core-facing edge, which a `feeds` claim
+still requires, so a complete stock IHP ring does not load yet.
 
 ### Result envelope
 
@@ -149,12 +229,12 @@ writes it to stdout, indented, with a trailing newline.
 | `stage` | string | `"check"`. |
 | `status` | `"pass"` \| `"fail"` | `"fail"` iff `findings` holds an `error`. The verdict of record. |
 | `chip` | string | The library's `name` (the request's name once the request part ships). |
-| `inputs` | array\<object\> | Every file read: the description (`role: "io_library"`), each LEF file, the Liberty corner, the GDS. `path`/`scope` follow the shared `{path, scope}` discipline ([`docs/json-contract.md`](../json-contract.md#path-fields-envelope-vs-plain-string-issue-2073)): a PDK file is `scope: "external"` with `path: null`; `name` is its file name. `content_hash` is `sha256:<64 hex>`. |
+| `inputs` | array\<object\> | Every file read: the description (`role: "io_library"`), each LEF file, the Liberty corner, the GDS, each companion stream (`role: "companion_gds"`). `path`/`scope` follow the shared `{path, scope}` discipline ([`docs/json-contract.md`](../json-contract.md#path-fields-envelope-vs-plain-string-issue-2073)): a PDK file is `scope: "external"` with `path: null`; `name` is its file name. `content_hash` is `sha256:<64 hex>`. |
 | `outputs` | array | `[]` today: the library check writes no artifact (the `-o` copy is the envelope itself). |
 | `findings` | array\<object\> | `code` (`chip.*`), `severity` (`error`), `message`, `location_um` (a box or `null`), `subjects[]` of `{kind: cell\|pin, name}` naming everything involved. |
 | `stage_result.checks` | array\<object\> | One `{name, status: pass\|fail, finding_count}` row per check row above, in table order. |
 | `stage_result.io_library` | object | The loaded library: `name`, `source` (a `stream` path that is absolute or climbs out of the description's directory is repo-relative, or its file name when outside the repo), `pdk.variant` (the resolved install's, after `--pdk`; `null` when none was resolved), `rail_roles`, `bond_landing`, `pad_label`/`core_label`/`unused_cell`/`filler_policy` as declared, and `cells[]`. |
-| `stage_result.io_library.cells[]` | array\<object\> | Per cell, in description order: `name`, `role`; `pad_terminal` (pad-bearing cells); LEF-derived `size_um` `[width, height]`, `site`, `symmetry`, `pins[]` `{name, direction, use}` (`size_um: null` when the macro states no usable `SIZE`; also empty lists when no LEF macro was found); `bond_landing_um`/`bond_center_um`/`bond_layer` for the selected landing; `core_terminals[]` `{name, direction, layer, access_um}` with the first rectangle on the core-facing edge; `feed_access_um` (a supply pad) -- the fed rail's own rectangle on that edge, which `chip.feed_not_in_stream` requires on one metal-and-via net with the landing; `feeds`, `joins`, `breaks`, `keeps` and `modes` as declared; `pad_current` (`null`, or `{value_ma, source, limit_kind, corner\|citation}`); `esd` `{structures, rating}`. |
+| `stage_result.io_library.cells[]` | array\<object\> | Per cell, in description order: `name`, `role`; `pad_terminal` (pad-bearing cells); LEF-derived `size_um` `[width, height]`, `site`, `symmetry`, `pins[]` `{name, direction, use}` (`size_um: null` when the macro states no usable `SIZE`; also empty lists when no LEF macro was found); `bond_landing_um`/`bond_center_um`/`bond_layer` for the selected landing (`edge_access_um` and `bond_companion` too for a [split bond pad](#split-bond-pads)); `core_terminals[]` `{name, direction, layer, access_um}` with the first rectangle on the core-facing edge; `feed_access_um` (a supply pad) -- the fed rail's own rectangle on that edge, which `chip.feed_not_in_stream` requires on one metal-and-via net with the landing; `feeds`, `joins`, `breaks`, `keeps` and `modes` as declared; `pad_current` (`null`, or `{value_ma, source, limit_kind, corner\|citation}`); `esd` `{structures, rating}`. |
 | `provenance` | object | The shared block ([`docs/json-contract.md`](../json-contract.md#shared-provenance-block)): `klt_version`, `klayout_version`, `pdk` (the resolved install, or `null`), `deck` (`null`: no deck is read), `input` (the description's hash). |
 
 The request-driven checks (assignments, unassigned slots, block pins,
@@ -227,7 +307,10 @@ is opened.
    pad from `power_domains[].pads[]`, otherwise the library's `unused_cell`.
 3. Places the four corners and the pads at the die's slots, orienting each so
    that its bond landing faces the die edge (a slot's `mirror` reflects the
-   cell in place).
+   cell in place). A [split pad](#split-bond-pads) gets its companion cell too,
+   oriented with its I/O cell and with the opening centred on the slot.
+   Companions that touch each other, overlap another ring cell or leave the die
+   outline are refused.
 4. Breaks the rails between neighbouring pads of different supply domains. A
    breaker goes immediately before the pad entering a domain, else immediately
    after the pad leaving one. A domain with a second supply pad of a role is
@@ -240,6 +323,9 @@ is opened.
    with `klt seam-check` (rail continuity along all four sides) and
    `klt ring-check` (each rail every breaker keeps is one closed annulus; the
    ground rails when the ring has no breaker).
+7. Re-reads each split pad from the written stream: the metal under the bond
+   opening must reach the I/O cell's own drawn metal under its edge access
+   (`chip.bond_seam_open`).
 
 ### Outputs
 
@@ -248,10 +334,16 @@ Under the output directory, `<name>` being the request's `name`:
 | File | Content |
 | ---- | ------- |
 | `ring.json` | The result envelope, also printed by `--format json`. |
-| `<name>_padring.gds` | Top cell `<name>_padring`: one instance per corner, pad, filler and breaker. |
+| `<name>_padring.gds` | Top cell `<name>_padring`: one instance per corner, pad, filler and breaker, and one companion per split pad. |
 | `<name>.def` | DEF 5.8, design `<name>`, 1000 units per micron: the die area, every instance `PLACED` under its slot name (`FILL_n`, `BRK_n` for the cells between slots), one pin per bond landing and per core terminal. |
 | `<name>_padring.v` | Structural Verilog, module `<name>_padring`, named connections. |
 | `<name>_padring.spice` | `.SUBCKT <name>_padring` with a pin-only stub per library cell. |
+
+A companion pad is metal of the pad's net and nothing more, so it is in the GDS
+and in `stage_result.pads[].bond_companion` but is not a DEF component or a
+netlist instance: the Verilog and SPICE match an integrated ring's. The DEF pin
+of a split pad is its companion landing. A consumer that rebuilds the layout
+from the DEF alone therefore gets no companions; take the GDS.
 
 Nothing but `ring.json` is written when the ring cannot be placed. A ring that
 is written and then fails `seam-check` or `ring-check` keeps its artifacts,
@@ -283,7 +375,9 @@ slot names become DEF, Verilog and SPICE identifiers, so each must match
 | `chip.die_inconsistent` | A slot name used twice, a slot outside the outline, or a block slot naming an unknown or repeated pad slot. |
 | `chip.die_corners_missing` | The die does not give all four corner slots. |
 | `chip.die_pad_misaligned` | The pads of one side do not share an outer edge. |
-| `chip.die_pad_pitch` | Two neighbouring cells of a side overlap. |
+| `chip.die_pad_pitch` | Two neighbouring cells of a side overlap, or a companion pad touches another companion or overlaps another ring cell. |
+| `chip.die_pad_outside` | A companion pad reaches outside the die outline. |
+| `chip.bond_seam_open` | In the written stream the metal under a slot's bond opening does not reach its I/O cell's drawn metal. |
 | `chip.slot_unknown`, `chip.block_unknown`, `chip.domain_unknown`, `chip.cell_unknown` | The request names something the die, the request or the library does not declare. |
 | `chip.block_overlap` | Two selected block slots are too close. |
 | `chip.pad_double_assigned` | A pad slot is assigned twice, or used by something other than the block whose slot owns it. |
@@ -312,7 +406,7 @@ ring could not be placed, else:
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `pads[]` | array\<object\> | In ring order (counter-clockwise from the south-west corner): `slot`, `cell`, `orientation`, `origin_um`, `pad_center_um`, `core_terminals[]` `{name, layer, x, y}` in die coordinates, `net`, `io_type` (`null` for a supply or unused pad), `domain` (`null` outside every domain). |
+| `pads[]` | array\<object\> | In ring order (counter-clockwise from the south-west corner): `slot`, `cell`, `orientation`, `origin_um`, `pad_center_um`, `core_terminals[]` `{name, layer, x, y}` in die coordinates, `net`, `io_type` (`null` for a supply or unused pad), `domain` (`null` outside every domain). A split pad adds `bond_companion` `{cell, orientation, position_um}`, the die position of the pad cell's origin. |
 | `corners[]` | array\<object\> | `slot`, `cell`, `orientation`, `origin_um`. |
 | `fillers[]` | array\<object\> | `{cell, count}`. |
 | `breaks[]` | array\<object\> | `{after_slot, cell}`: the pad or corner slot preceding each breaker in ring order. |
@@ -356,7 +450,9 @@ and the GDS through `klayout.db`.
 `run_ring` is a shell over `chip_ring.py`: `chip_die` and `chip_request`
 validate the documents, `chip_assign` assigns cells, `chip_place` places them,
 `chip_rails` derives domains and nets, `chip_netlist` and `chip_def` write the
-netlists and DEF, and `chip_ring_gds` writes the stream and verifies it.
+netlists and DEF, `chip_ring_gds` writes the stream and verifies it, and
+`chip_companion` places a split pad's companions and checks their seams (the
+library half is `io_library_companion.py`).
 
 Both stages are exposed over MCP automatically (`klt_chip_check`,
 `klt_chip_ring`), as every `klt` verb is.

@@ -1,0 +1,48 @@
+{
+  "schema": "klt.io_library/1",
+  "name": "sg13cmos5l_io_split_pad",
+  "pdk": {
+    "variant": "ihp-sg13cmos5l"
+  },
+  "source": {
+    "kind": "pdk_library",
+    "library": "sg13cmos5l_io"
+  },
+  "rail_roles": {
+    "iovdd": "power",
+    "iovss": "ground",
+    "vdd": "power",
+    "vss": "ground"
+  },
+  "bond_landing": {
+    "layer": "TopMetal1",
+    "min_side_um": 3,
+    "companion": {
+      "gds_path": "bondpad_sg13cmos5l.gds",
+      "cell": "bondpad_70x70",
+      "outset_um": 35,
+      "opening_layer": [
+        9,
+        0
+      ],
+      "min_opening_um": 60
+    }
+  },
+  "cells": [
+    {
+      "name": "sg13cmos5l_IOPadInOut30mA",
+      "role": "signal_bidir",
+      "pad_terminal": "pad",
+      "core_terminals": [
+        "c2p",
+        "c2p_en",
+        "p2c"
+      ],
+      "modes": {
+        "signal_bidir": {
+          "data_terminal": "c2p"
+        }
+      }
+    }
+  ]
+}
