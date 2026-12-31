@@ -110,9 +110,9 @@ def mesh_network(
 
     Check connectivity *before* applying card shorts: a device must not
     bridge disconnected conductors. Components with no ports draw no DC
-    current, as do open-ended branches with no card or pin. Copying the
-    remaining edges preserves KCL at every retained node, including parallel
-    paths, for arbitrary terminal currents.
+    current, as do stubs and loops with no card or pin beyond one node.
+    Copying the remaining edges preserves KCL at every retained node,
+    including parallel paths, for arbitrary terminal currents.
     """
     if len(mapping.device_groups) + len(mapping.pin_indices) < 2:
         detail.update(
@@ -152,23 +152,45 @@ def mesh_network(
 def _retained_nodes(
     branches: list[tuple[str, str, GraphEdge]], holders: dict[str, list[int]]
 ) -> set[str]:
-    """Peel unloaded leaves of the contracted graph. Ground and coupling C
-    attach only to held nodes. A leaf at its sole neighbour's potential
-    draws zero current, including through parallel branches to that neighbour.
+    """Nodes on a simple path between two card or pin nodes of the contracted
+    graph. Anything else (a stub, or a loop past the last tap) hangs from one
+    node: ground and coupling C attach only to held nodes, so it sits at that
+    node's potential and draws no current.
+
+    With a virtual source joined to every held node, the retained nodes are
+    the source's biconnected component.
     """
     neighbours: dict[str, set[str]] = defaultdict(set)
     for a, b, _ in checked(branches):
         neighbours[a].add(b)
         neighbours[b].add(a)
-    leaves = [n for n in neighbours if n not in holders and len(neighbours[n]) == 1]
-    while leaves:
+    # Depth-first low-link search. The source is visit 0, so a held node
+    # starts with ``low`` 0.
+    root = next(iter(holders))
+    visit, low, parent = {root: 1}, {root: 0}, {}
+    stack = [(root, iter(neighbours[root]))]
+    while stack:
         checkpoint()
-        leaf = leaves.pop()
-        (parent,) = neighbours.pop(leaf)
-        neighbours[parent].remove(leaf)
-        if parent not in holders and len(neighbours[parent]) == 1:
-            leaves.append(parent)
-    return set(neighbours)
+        node, pending = stack[-1]
+        child = next(pending, None)
+        if child is None:
+            stack.pop()
+            if stack:
+                above = stack[-1][0]
+                low[above] = min(low[above], low[node])
+        elif child in visit:
+            low[node] = min(low[node], visit[child])
+        else:
+            visit[child] = len(visit) + 1
+            low[child] = 0 if child in holders else visit[child]
+            parent[child] = node
+            stack.append((child, iter(neighbours[child])))
+    retained = {root}
+    for node in checked(parent):  # visit order: a parent precedes its child
+        above = parent[node]
+        if above in retained and low[node] < visit[above]:
+            retained.add(node)
+    return retained
 
 
 def _mesh_resistors(

@@ -11893,8 +11893,9 @@ klt pex block.gds --deck sky130 --top TOP --extract-only \
 
 With at least 128 admitted graph ports, network mode keeps internal conductor
 nodes. It contracts ideal edges and ports held at the same card potential.
-It removes open-ended branches back to the first pin, card terminal or
-junction. These branches carry no current under any terminal load.
+It removes every stub or loop that holds no pin or card terminal and joins the
+rest of the rail at only one node. These parts carry no current under any
+terminal load.
 Each remaining edge on the connected rail becomes one resistor, including
 parallel branches. The number of resistors is bounded by the graph's edge
 count. A remaining branch below the writer's 0.001 Ω floor refuses the mesh

@@ -317,6 +317,29 @@ def test_mesh_peels_an_unloaded_chain_after_shorts_and_keeps_parallel_paths():
     ] == [(0, 2, 1.0), (0, 2, 2.0), (2, 1, 3.0)]
 
 
+def test_mesh_omits_unloaded_loops_but_keeps_cross_links():
+    network, _, reason, _ = _mesh(
+        [("pin:A@0,0", "a"), ("pin:B@1,0", "b")],
+        [
+            ("a", "x", 1.0),
+            ("x", "b", 2.0),
+            ("a", "y", 3.0),
+            ("y", "b", 4.0),
+            ("x", "y", 5.0),
+            # Loops with one attachment, at a pin and at an internal node.
+            ("b", "p", 1.0),
+            ("p", "q", 0.0005),
+            ("q", "b", 1.0),
+            ("x", "s", 1.0),
+            ("s", "t", 0.0005),
+            ("t", "x", 1.0),
+        ],
+        TerminalMapping((), 0, (1,)),
+    )
+    assert reason is None and network.internal_node_count == 2
+    assert sorted(r.resistance_ohm for r in network.resistors) == [1, 2, 3, 4, 5]
+
+
 @pytest.mark.parametrize("start", [2500, 1902], ids=["interior", "subfloor_stub"])
 def test_many_pin_labels_write_distinct_mesh_nodes(tmp_path, clock, start):
     labels = [(f"P{i:03}", start + 150 * i, 500) for i in range(128)]
