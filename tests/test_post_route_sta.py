@@ -334,30 +334,35 @@ def test_run_verilog_requires_hdl_toplevel(tmp_path):
         run_sta(request_path)
 
 
-def test_run_verilog_spef_rejected(tmp_path):
-    _write(tmp_path / "top.v", "module top(input clk); endmodule\n")
-    request_path = _write_request(
-        tmp_path / "request.json", _verilog_base_request(spef="top.spef")
+@pytest.mark.parametrize("spef", ["top.spef", {"nom": "top.spef"}])
+@pytest.mark.parametrize("mode", [None, "top"])
+def test_run_verilog_spef_rejects_explicit_wire_load(tmp_path, monkeypatch, spef, mode):
+    _write(tmp_path / "top.spef", _spef_text())
+    constraints = {**_verilog_base_request()["constraints"], "wire_load_model": "Small"}
+    if mode is not None:
+        constraints["wire_load_mode"] = mode
+    path = _setup_verilog_success_env(
+        tmp_path, monkeypatch, spef=spef, constraints=constraints
     )
-
     with pytest.raises(
-        PostRouteStaError,
-        match="request.spef is not supported together with request.verilog",
+        PostRouteStaError, match="spef cannot be combined with .*wire_load"
     ):
-        run_sta(request_path)
+        run_sta(path)
 
 
-def test_run_verilog_geometry_source_rejects_other_values(tmp_path):
-    _write(tmp_path / "top.v", "module top(input clk); endmodule\n")
-    request_path = _write_request(
-        tmp_path / "request.json",
-        _verilog_base_request(geometry_source="routed"),
+@pytest.mark.parametrize("geometry", ["routed", "placement_estimate"])
+@pytest.mark.parametrize("spef", [None, "top.spef"])
+def test_run_verilog_geometry_source_rejects_other_values(
+    tmp_path, monkeypatch, geometry, spef
+):
+    _write(tmp_path / "top.spef", _spef_text())
+    path = _setup_verilog_success_env(
+        tmp_path, monkeypatch, geometry_source=geometry, spef=spef
     )
-
     with pytest.raises(
         PostRouteStaError, match="geometry_source must be 'netlist_estimate'"
     ):
-        run_sta(request_path)
+        run_sta(path)
 
 
 def test_run_wire_load_model_rejected_in_def_mode(tmp_path):
@@ -6799,24 +6804,16 @@ def test_run_sta_spef_map_rejects_invalid(tmp_path, monkeypatch, spef, match):
         run_sta(request_path)
 
 
-def test_run_sta_spef_map_rejected_in_verilog_mode(tmp_path):
-    _write(tmp_path / "top.v", "module top; endmodule\n")
-    _write(tmp_path / "nom.spef", _spef_text())
-    request_path = _write_request(
-        tmp_path / "request.json", _verilog_base_request(spef={"nom": "nom.spef"})
-    )
-    with pytest.raises(PostRouteStaError, match="not supported together with"):
-        run_sta(request_path)
-
-
-def test_run_sta_spef_string_keeps_legacy_shape(tmp_path, monkeypatch):
+@pytest.mark.parametrize("setup", [_setup_success_env, _setup_verilog_success_env])
+def test_run_sta_spef_string_keeps_legacy_shape(tmp_path, monkeypatch, setup):
     _write(tmp_path / "top.spef", _spef_text())
-    request_path = _setup_success_env(tmp_path, monkeypatch, spef="top.spef")
+    request_path = setup(tmp_path, monkeypatch, spef="top.spef")
     _stub_openroad_success(monkeypatch, spef_check=(1, 1, 1, 1))
 
     report = run_sta(request_path)
 
     assert "corners" not in report
+    assert report["spef_content_hash"] == _sha256_of(tmp_path / "top.spef")
     assert report["spef_path"] == _EXTERNAL
     assert report["spef_annotation"]["annotation_complete"] is True
 

@@ -172,29 +172,12 @@ liberty-before-LEF-before-verilog ordering), minus that stage's
 floorplan-init/macro-placement/PDN steps, which have no meaning without any
 placement geometry at all.
 
-With no placement and no routing, there is no *measured* wire parasitic of
-any kind to load -- unlike the ``"placement_estimate"``/``"routed"`` modes
-above, which both load a real (if approximate) geometry. The only estimate
-available is OpenSTA's own liberty-driven wire-load model
-(``set_wire_load_mode``/``set_wire_load_model``, both request-optional via
-``constraints.wire_load_model``/``constraints.wire_load_mode``) -- distinct
-from both ``synthesize.py``'s ABC-derived ``WireLoad`` estimate (drives
-ABC's own ``stime``, an entirely different tool from the OpenSTA session
-this module runs) and ``place_and_route.py``'s ``estimate_parasitics
--placement``/``-global_routing`` (which require an actual placement to
-measure a bounding box or global route from). This response labels itself
-``geometry_source: "netlist_estimate"`` -- a third, distinct value from
-``"routed"``/``"placement_estimate"`` -- so a consumer can never conflate a
-from-scratch, wire-load-model-only estimate with either a real placement's
-bounding-box RC or a routed design's actual RC. ``response.wire_load_model``/
-``wire_load_mode`` echo exactly what was (or was not) requested, mirroring
-this repo's existing precedent for a provenance-bearing estimate knob
-(``sta.py``'s ``compute_critical_path`` echoing its own
-``input_transition_ns``/``output_load_pf`` boundary condition).
-
-A caller-supplied ``spef`` is rejected together with ``verilog`` -- there is
-no routed or placement geometry in this mode for a SPEF to annotate real
-parasitics onto.
+A caller-supplied ``spef`` annotates the linked netlist by net and pin name,
+using the same per-corner annotation checks as a DEF. Without a SPEF,
+OpenSTA can estimate wire load from Liberty via ``constraints.wire_load_model``
+and ``constraints.wire_load_mode``. An explicit wire-load estimate and a
+SPEF are mutually exclusive. Both kinds of netlist run report
+``geometry_source: "netlist_estimate"`` and use ideal clocks.
 
 **Multi-corner characterization (issue #1871).** ``request.pdk.corners`` is
 the list alternative to the scalar ``request.pdk.corner`` (mutually exclusive,
@@ -706,15 +689,13 @@ def run_sta(
     timing_derate = _derate.validate_timing_derate(request["constraints"])
     sdc_path = resolve_sdc_check(request.get("sdc_check"), request_dir)
 
-    spef_map: dict[str, str] | None = None
+    spef_field = request.get("spef")
     if has_verilog:
-        if request.get("spef") is not None:
+        if spef_field is not None and wire_load_model is not None:
             raise PostRouteStaError(
-                "request.spef is not supported together with request.verilog "
-                "-- there is no routed or placement geometry in this mode "
-                "for a spef to annotate real parasitics onto"
+                "request.spef cannot be combined with "
+                "constraints.wire_load_model/wire_load_mode"
             )
-        spef_path = None
         requested_geometry_source = request.get("geometry_source")
         if requested_geometry_source not in (None, "netlist_estimate"):
             raise PostRouteStaError(
@@ -723,16 +704,14 @@ def run_sta(
             )
         geometry_source = "netlist_estimate"
     else:
-        spef_field = request.get("spef")
-        if isinstance(spef_field, dict):
-            # Issue #3228: the map form (`{"min"|"nom"|"max": path}`) is the
-            # interconnect axis of a liberty x interconnect matrix; there is
-            # no single hoistable `spef_path` for it.
-            spef_map = _sta_spef_inputs.resolve_spef_map(spef_field, request_dir)
-            spef_path = None
-        else:
-            spef_path = _sta_spef_inputs.resolve_spef(spef_field, request_dir)
         geometry_source = _validate_geometry_source(request.get("geometry_source"))
+
+    spef_map: dict[str, str] | None = None
+    if isinstance(spef_field, dict):
+        spef_map = _sta_spef_inputs.resolve_spef_map(spef_field, request_dir)
+        spef_path = None
+    else:
+        spef_path = _sta_spef_inputs.resolve_spef(spef_field, request_dir)
     write_sdf, sdf_options = validate_sdf_request(
         request,
         has_verilog=has_verilog,
@@ -1347,18 +1326,13 @@ def _run_corner_session(
 
     if has_def:
         assert run.def_path is not None
-        spef_net_names = _spef_net_names(spef_path) if spef_path is not None else None
         design: _DefStaInput | _NetlistStaInput = _DefStaInput(
             def_path=run.def_path,
-            spef_path=spef_path,
-            spef_net_names=spef_net_names,
             propagated_clock=run.propagated_clock,
             sdf_path=sdf_path,
             sdf_preset_clear_arcs=run.sdf_preset_clear_arcs,
-            spef_full_lists=run.spef_full_lists,
         )
     else:
-        spef_net_names = None
         assert run.netlist.path and run.hdl_toplevel is not None
         design = _NetlistStaInput(
             verilog_path=run.netlist.path,
@@ -1369,8 +1343,12 @@ def _run_corner_session(
     input_delays, output_delays = _delays_for_corner(
         constraints.input_delays, constraints.output_delays, corner_name
     )
+    spef_net_names = _spef_net_names(spef_path) if spef_path is not None else None
     lines = _build_sta_session_lines(
         design,
+        spef_path=spef_path,
+        spef_net_names=spef_net_names,
+        spef_full_lists=run.spef_full_lists,
         tech_lef=tech_lef,
         cell_lef=cell_lef,
         liberty_path=liberty_path,
@@ -2261,46 +2239,56 @@ def _parasitic_annotation_lines() -> list[str]:
     ]
 
 
+def _spef_lines(
+    path: str | None,
+    net_names: list[str] | None,
+    *,
+    full_lists: bool,
+    after_read: list[str],
+) -> list[str]:
+    """Annotate the loaded design and measure the effect on its timing."""
+    if path is None:
+        return []
+    return [
+        *_spef_net_check_lines(net_names or [], full_lists=full_lists),
+        *_delay_fingerprint_lines(_DELAY_PRE_BEGIN, _DELAY_PRE_END),
+        f'puts "{_SPEF_READ_BEGIN}"',
+        f"read_spef {_tcl_literal(path)}",
+        f'puts "{_SPEF_READ_END}"',
+        *after_read,
+        *_delay_fingerprint_lines(_DELAY_POST_BEGIN, _DELAY_POST_END),
+        *_parasitic_annotation_lines(),
+    ]
+
+
 @dataclass(frozen=True, kw_only=True)
 class _DefStaInput:
     """The routed DEF supplies all placement geometry for a fresh session."""
 
     def_path: str
-    spef_path: str | None
-    spef_net_names: list[str] | None
     propagated_clock: bool
     sdf_path: str | None
-    spef_full_lists: bool = False
     sdf_preset_clear_arcs: bool = False
 
     def load_lines(self, lefs: list[str], liberties: list[str]) -> list[str]:
-        if self.sdf_path is not None and self.spef_path is None:
-            raise ValueError("sdf_path requires spef_path")
         # DEF component masters must already exist, including all macro LEFs.
         return [*lefs, f"read_def {_tcl_literal(self.def_path)}", *liberties]
 
     def parasitic_lines(self, clock_ports: list[str]) -> list[str]:
-        """Bracket SPEF reader warnings separately from SDF writer diagnostics.
+        """Measure clock latency and sink counts after any SPEF annotation."""
+        return _propagation.evidence_lines(clock_ports) if self.propagated_clock else []
 
-        Clock latency and sink counts are queried after annotation so that the
-        evidence uses the same parasitics as the timing and power reports.
-        """
-        lines: list[str] = []
-        if self.spef_path is not None:
-            lines += _spef_net_check_lines(
-                self.spef_net_names or [], full_lists=self.spef_full_lists
-            )
-            lines += _delay_fingerprint_lines(_DELAY_PRE_BEGIN, _DELAY_PRE_END)
-            lines.append(f'puts "{_SPEF_READ_BEGIN}"')
-            lines.append(f"read_spef {_tcl_literal(self.spef_path)}")  # issue #5708
-            lines.append(f'puts "{_SPEF_READ_END}"')
-            if self.sdf_path is not None and not self.sdf_preset_clear_arcs:
-                lines += _sdf_export.export_lines(self.sdf_path)
-            lines += _delay_fingerprint_lines(_DELAY_POST_BEGIN, _DELAY_POST_END)
-            lines += _parasitic_annotation_lines()
-        if self.propagated_clock:
-            lines += _propagation.evidence_lines(clock_ports)
-        return lines
+    def immediate_sdf_lines(self, spef_path: str | None) -> list[str]:
+        """Write the ordinary SDF just outside the reader-warning bracket."""
+        if self.sdf_path is None:
+            return []
+        if spef_path is None:
+            raise ValueError("sdf_path requires spef_path")
+        return (
+            []
+            if self.sdf_preset_clear_arcs
+            else _sdf_export.export_lines(self.sdf_path)
+        )
 
     def deferred_sdf_lines(self) -> list[str]:
         """The SDF export that must follow every report (issue #12089)."""
@@ -2312,8 +2300,6 @@ class _DefStaInput:
 def _sta_script_lines(
     *,
     def_path: str,
-    spef_path: str | None = None,
-    spef_net_names: list[str] | None = None,
     propagated_clock: bool = False,
     sdf_path: str | None = None,
     **session: Any,
@@ -2322,8 +2308,6 @@ def _sta_script_lines(
     return _build_sta_session_lines(
         _DefStaInput(
             def_path=def_path,
-            spef_path=spef_path,
-            spef_net_names=spef_net_names,
             propagated_clock=propagated_clock,
             sdf_path=sdf_path,
         ),
@@ -2355,6 +2339,9 @@ def _build_sta_session_lines(
     design: _DefStaInput | _NetlistStaInput,
     /,
     *,
+    spef_path: str | None = None,
+    spef_net_names: list[str] | None = None,
+    spef_full_lists: bool = False,
     tech_lef: str,
     cell_lef: str,
     liberty_path: str,
@@ -2433,7 +2420,15 @@ def _build_sta_session_lines(
     )
     lines += _selected.selected_path_resolution_lines(selected_paths, macro_cells)
     # Issue #6921: after the port check and I/O exceptions, before every report.
-    parasitics = design.parasitic_lines(ports)
+    parasitics = _spef_lines(
+        spef_path,
+        spef_net_names,
+        full_lists=spef_full_lists,
+        after_read=design.immediate_sdf_lines(spef_path)
+        if isinstance(design, _DefStaInput)
+        else [],
+    )
+    parasitics += design.parasitic_lines(ports)
     delays = (input_delays, output_delay_ns, output_delays)
     session = _derived.session(multicycle_lines, parasitics, delays, clock_port)
     lines += _exceptions.insert_exception_lines(session, exception_lines)
