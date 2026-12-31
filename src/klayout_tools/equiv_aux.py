@@ -7,7 +7,8 @@ A verdict depends on every input *file* a side declares, not only its
 itself (issue #10176) -- the ``fsm_encoding`` map. ``content_hash`` is not
 widened to cover them -- every committed report re-hashes under it -- so
 they get a digest of their own, recorded beside it and compared by
-cheap-mode ``--check`` (``docs/json-contract.md``).
+cheap-mode ``--check`` (``docs/json-contract.md``). ``aux_hashes`` (issue
+#12330) is its per-file breakdown.
 
 Split out of ``equiv_report`` to keep that module under the file-size
 ceiling. It imports nothing from ``equiv_report``; the report builder and
@@ -31,7 +32,11 @@ from ._verilog_params import engine_liberty_target
 from .equiv_coverage import source_hashes_by_side
 from .equiv_dir_moves import DirectoryMoves
 from .equiv_errors import EquivError
-from .equiv_fsm_encoding import resolve_fsm_encoding
+from .equiv_fsm_encoding import (
+    FSM_ENCODING_FIELD,
+    FsmEncodingInput,
+    resolve_fsm_encoding,
+)
 from .equiv_snapshot import InputSnapshot, PinnedReads, file_identity
 
 _T = TypeVar("_T")
@@ -43,6 +48,7 @@ _RENAME_STAMPS_DIRECTORY = sys.platform == "linux"
 
 _AUX_FILE_KEYS = ("liberty", "liberty_fallback", "blackbox_verilog", "blackbox_liberty")
 _AUX_HASH_KEY = "aux_content_hash"
+_AUX_HASHES_KEY = "aux_hashes"
 _AUX_HASH_FIELD = f"provenance.input.{_AUX_HASH_KEY}"
 _AUX_UNRECORDED_REASON = (
     "committed report predates the field (issue #9665); the gold/gate liberty, "
@@ -76,57 +82,96 @@ def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
     return _sources_hash(source_hashes_by_side(gold, gate))
 
 
+def _side_aux_files(side: dict[str, Any]) -> list[tuple[str, str]]:
+    """``(role, path)`` of each aux file ``side`` names, the role being the
+    request field that names it."""
+    found: list[tuple[str, str]] = []
+    for key in _AUX_FILE_KEYS:
+        value = side.get(key)
+        paths = value if isinstance(value, list) else [value]
+        found.extend((key, path) for path in paths if path)
+    return found
+
+
 def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
     """The aux paths the two sides name, gold's first."""
+    return [path for side in (gold, gate) for _, path in _side_aux_files(side)]
 
-    candidates: list[Any] = []
-    for side in (gold, gate):
-        for key in _AUX_FILE_KEYS:
-            value = side.get(key)
-            candidates.extend(value if isinstance(value, list) else [value])
-    return [path for path in candidates if path]
+
+def _aux_hashes_by_side(gold: dict[str, Any], gate: dict[str, Any]) -> dict[str, Any]:
+    """``{role, path, sha256}`` for each aux file of each side, in
+    :func:`_equiv_aux_files`'s order; ``sha256`` is ``None`` if unreadable."""
+    return {
+        label: [
+            {"role": role, "path": path, "sha256": sha256_file(path)}
+            for role, path in _side_aux_files(side)
+        ]
+        for label, side in (("gold", gold), ("gate", gate))
+    }
+
+
+def _aux_digest(by_side: dict[str, Any], fsm_encoding_digest: str | None) -> str | None:
+    """The aggregate of ``by_side``'s per-file digests and the FSM map's, or
+    ``None`` when there is no file: one file is its own content hash, several
+    the combined digest."""
+    digests = [entry["sha256"] for entry in by_side["gold"] + by_side["gate"]]
+    if fsm_encoding_digest is not None:
+        digests.append(fsm_encoding_digest.removeprefix("sha256:"))
+    return _combined_digest(digests) if digests else None
 
 
 def _equiv_aux_hash(
     gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
 ) -> str | None:
     """The report's ``provenance.input.aux_content_hash``, or ``None`` when the
-    request has no aux input file: one file is its own content hash, several
-    the combined digest. The map digest comes from the captured bytes."""
-    digests = []
-    for path in _equiv_aux_files(gold, gate):
-        digest = sha256_file(path)
-        if digest is None:
-            return None
-        digests.append(digest)
-    if fsm_encoding_digest is not None:
-        digests.append(fsm_encoding_digest.removeprefix("sha256:"))
-    return _combined_digest(digests) if digests else None
+    request has no aux input file or one is unreadable. The map digest comes
+    from the captured bytes."""
+    return _aux_digest(_aux_hashes_by_side(gold, gate), fsm_encoding_digest)
 
 
 def _equiv_aux_provenance(
-    gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
-) -> dict[str, str | None]:
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    fsm_encoding: FsmEncodingInput | None = None,
+) -> dict[str, Any]:
     """What :func:`klayout_tools.equiv_report._build_report` adds to
-    ``provenance.input``: the digest when the request has an aux file (``null``
-    if one is unreadable), nothing -- not even the key -- when none does."""
-    if fsm_encoding_digest is None and not _equiv_aux_files(gold, gate):
+    ``provenance.input``: when the request has an aux file, the per-file
+    ``aux_hashes`` (issue #12330) and their aggregate (``null`` if one is
+    unreadable); nothing -- not even the keys -- when none does. The FSM map
+    belongs to the request, not to a side."""
+    if fsm_encoding is None and not _equiv_aux_files(gold, gate):
         return {}
-    return {_AUX_HASH_KEY: _equiv_aux_hash(gold, gate, fsm_encoding_digest)}
+    by_side = _aux_hashes_by_side(gold, gate)
+    digest, request = None, []
+    if fsm_encoding is not None:
+        digest = fsm_encoding.digest
+        request.append(
+            {
+                "role": FSM_ENCODING_FIELD,
+                "path": fsm_encoding.path,
+                "sha256": digest.removeprefix("sha256:"),
+            }
+        )
+    return {
+        _AUX_HASH_KEY: _aux_digest(by_side, digest),
+        _AUX_HASHES_KEY: {**by_side, "request": request},
+    }
 
 
 def _equiv_input_provenance(
-    gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
+    gold: dict[str, Any],
+    gate: dict[str, Any],
+    fsm_encoding: FsmEncodingInput | None = None,
 ) -> dict[str, Any]:
     """Every input hash ``provenance.input`` records, read in one go:
     ``content_hash``, its per-file breakdown ``source_hashes`` (issue #11252)
-    and the aux digest. Each source is read once, and
-    ``content_hash`` is derived from the digests ``source_hashes`` records."""
+    and the aux pair. Each file is read once, and each aggregate is derived
+    from the per-file digests recorded beside it."""
     by_side = source_hashes_by_side(gold, gate)
     return {
         "content_hash": _sources_hash(by_side),
         "source_hashes": by_side,
-        **_equiv_aux_provenance(gold, gate, fsm_encoding_digest),
+        **_equiv_aux_provenance(gold, gate, fsm_encoding),
     }
 
 
@@ -355,7 +400,7 @@ class ProofInputs:
         cls,
         gold: dict[str, Any],
         gate: dict[str, Any],
-        encoding_digest: str | None = None,
+        fsm_encoding: FsmEncodingInput | None = None,
         scratch_dir: str | None = None,
     ) -> ProofInputs:
         paths = gold["sources"] + gate["sources"] + _equiv_aux_files(gold, gate)
@@ -366,12 +411,13 @@ class ProofInputs:
         )
         copies = _mirrored_side(gold, snapshot), _mirrored_side(gate, snapshot)
         try:
-            hashes = _equiv_input_provenance(*copies, encoding_digest)
+            hashes = _equiv_input_provenance(*copies, fsm_encoding)
         except OSError as exc:
             raise EquivError(f"could not hash equivalence inputs: {exc}") from exc
-        named = gold["sources"] + gate["sources"]
-        by_side = hashes["source_hashes"]
-        for path, entry in zip(named, by_side["gold"] + by_side["gate"], strict=True):
+        # Name the originals, not the copies; `paths` has the entries' order.
+        recorded = (hashes["source_hashes"], hashes.get(_AUX_HASHES_KEY))
+        entries = [e for by in recorded if by for e in by["gold"] + by["gate"]]
+        for path, entry in zip(paths, entries, strict=True):
             entry["path"] = path
         return cls(hashes, states, *copies, snapshot)
 
