@@ -205,29 +205,31 @@ not yet started. Other backends stay serial.
 
 ### Global substrate nodes in an extracted netlist
 
-All instances of a cell share one deck, so a `.GLOBAL` node with no stiff path
-to ground is one floating node they all share: switching in one instance
-couples into the others. `klt extract --parasitics` writes this by default,
-`.GLOBAL vsubs` (plus `vsubs_iso<n>`) with a 1 Tohm DC anchor (see
-[`extract.md`](extract.md#substrate-dc-reference-issue-1263-node-scope-issue-1503)).
-Left floating, leakage can be wrong by orders of magnitude, and energy and
-timing shift.
+All instances in a characterization deck share each `.GLOBAL` node.
+Switching in one instance can couple into the others through a floating
+substrate, distorting leakage, energy and timing. When `klt extract --parasitics`
+omits the substrate from the cell's port list (for example, with an explicit
+`--pins` list), it writes `.GLOBAL vsubs` with a default 1 TΩ DC anchor.
+The same rule covers isolated regions named `vsubs_iso<n>`. See the
+[extraction scope rules](extract.md#substrate-dc-reference-issue-1263-node-scope-issue-1503).
 
-For each `.GLOBAL` node declared in the cell netlist or its includes,
-`characterize` follows instance port bindings, `.include`/`.inc` files and
-the sections selected by `.lib <file> <section>`. It also reads the request's
+To find which declared globals a cell uses, `characterize` follows instance
+port bindings, `.include`/`.inc` files and the sections selected by
+`.lib <file> <section>`. It also reads the request's
 `models.param_file` and the section of `models.lib` selected by
-`corner.process`, where an instance may get its bias source. The testbench
-already drives `0`, `gnd` and `vdd`.
-Write `.lib` targets as absolute paths: a relative one is read here from beside
-the netlist, but ngspice-42 does not look there, and the run fails with
-`Could not find library file`.
+`corner.process`, where an instance may get its bias source. Relative
+`models.lib` and `models.param_file` paths resolve from the characterization
+request's directory, or from the PDK variant when the request names a PDK.
+The generated simulation request lives in the output directory, so
+`characterize` resolves these paths before writing it. For `.lib` cards
+inside the netlist, use an absolute file path with ngspice-42.
+The testbench already drives `0`, `gnd` and `vdd`.
 
 | The netlist has on the node | What happens |
 |---|---|
 | a voltage source (`V`, `E`, `H`, or `B` with `v=`), or a resistor of at most 1 ohm, leading (directly or through more of the same) to ground or a supply rail | nothing: left as written, nothing reported |
 | only resistors of 1e12 ohm or more to ground (a DC anchor) | every generated deck (main sweep, `--split-grid` legs, constraint and async decks) adds `Vklt_gtie<i> <node> 0 DC 0`; the node is listed in `simulation.tied_global_nodes` |
-| anything else: a resistive tie in between, or no resistor to ground | left as written, with a `floating_global_node` entry in `warnings`, repeated on stderr |
+| a resistor between those thresholds, an expression-valued resistance, a branch to another net, an uncertain drive, or no DC bias connection | the deck preserves the node's connections and reports the reason in a `floating_global_node` warning in JSON and on stderr |
 
 A source whose other end floats, such as a 0 V probe to a sense node, holds
 nothing. The sense node is judged together with the global one. If a switch
@@ -236,17 +238,29 @@ can connect the substrate to a bias rail, its operating state matters.
 warning. Other devices with uncertain DC drive, conditional sources, ambiguous
 instance bindings and shorts to signal terminals also leave the circuit intact.
 
+On a four-terminal MOSFET, the gate is a load. An NMOS bulk can also load a
+ground substrate. Its presence permits the automatic tie when the only bias
+connections are high-resistance anchors to ground. The selected model cards,
+including geometry bins, identify NMOS devices. A channel terminal on the
+node, a PMOS or unknown bulk, and a discrete diode can each conduct a bias
+current and therefore trigger a warning when no stiff path holds the node.
+An NMOS body junction can also conduct if its channel goes below ground.
+When the cell contains a source that could produce that bias, the classifier
+preserves the substrate connection and names the source in its warning.
+
 Tying gives the same circuit as appending `Vtie vsubs 0 0` to the netlist, so
 a netlist that already does that is unchanged. A node is also left untied, with
 a warning, when an `.include` or `.lib` section could not be read, because the
 unread text may already drive it. An unresolved `X` instance can drive a
-global internally, even if that node does not appear in its port list.
+global internally, even if that node does not appear in its port list. Such
+an instance blocks ties on globals observed elsewhere in the active circuit.
 
-A resistive tie such as `klt extract --substrate-tie-ohms 1e4` is a modelling
-choice and is not overridden, but the instances still share the node through
-it. Leakage is the sensitive number: it is a picoamp average, and on a sky130
-NAND2 ties of 100 ohm and above gave negative leakage for some input states.
-Use `--substrate-tie-ohms 0` for characterization.
+For a deliberate resistive tie, such as `klt extract --substrate-tie-ohms 1e4`,
+check that the chosen bias holds across the shared instances before using the
+measured leakage, energy or timing. The warning suggests adding a source
+only when the netlist has no DC bias connection.
+
+With `--keep-going`, warnings include affected cells whose simulation failed.
 
 A substrate net that is a `.SUBCKT` port has no `.GLOBAL` card and is not
 touched by any of this. Name it in `power_pins` under a key with no `v` in it

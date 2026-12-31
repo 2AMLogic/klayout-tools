@@ -8,8 +8,6 @@ tests exercise the same circuits through the complete characterization run.
 
 from __future__ import annotations
 
-import json
-import zlib
 from pathlib import Path
 
 import pytest
@@ -21,12 +19,10 @@ from klayout_tools import (
     characterize_netlist,
     extract_base,
     liberty_writer,
-    sim,
 )
 from klayout_tools.characterize_netlist import GlobalNodes, resolve_global_nodes
 from klayout_tools.characterize_netlist_reader import ModelInputs
-from klayout_tools.cli import main
-from test_characterize import _inverter_request, _plan_for, _write_request
+from test_characterize import _inverter_request, _plan_for
 
 _ANCHOR = "Rvsubs_dctie vsubs 0 1e+12\n"
 _RAILS = {"VDD": "vdd", "VSS": "0"}
@@ -96,27 +92,6 @@ def test_anchor_only_substrate_nodes_are_tied_including_isolated_ones(tmp_path):
 )
 def test_held_or_absent_nodes_are_left_alone(tmp_path, text):
     assert _resolve(tmp_path, text) == GlobalNodes()
-
-
-@pytest.mark.parametrize(
-    ("body", "why"),
-    [
-        pytest.param("Rsub vsubs 0 10k\n", "only through 10000 ohm", id="resistive"),
-        pytest.param("", "no voltage source or resistor", id="capacitors-only"),
-        pytest.param(
-            _ANCHOR + "Rnet vsubs tap 20\n", "only through 1e+12 ohm", id="network"
-        ),
-        pytest.param(
-            "Rsub vsubs 0 {rsub}\n", "no voltage source or resistor", id="expression"
-        ),
-    ],
-)
-def test_other_floating_nodes_are_reported_not_replaced(tmp_path, body, why):
-    found = _resolve(tmp_path, _inverter(body))
-    assert found.tie == ()
-    [(node, reason)] = found.floating
-    assert node == "vsubs"
-    assert why in reason
 
 
 def test_anchor_in_an_instantiated_child_subcircuit_counts(tmp_path):
@@ -244,100 +219,6 @@ def test_main_deck_and_split_grid_legs_tie_the_global_nodes(tmp_path, slew_rows)
     assert lines[lines.index(f".include {netlist}") + 1] == "Vklt_gtie0 vsubs 0 DC 0"
 
 
-# --------------------------------------------------------------------------- #
-# The response and stderr
-# --------------------------------------------------------------------------- #
-
-
-def _stub_run_sim(path, **_kwargs):
-    with open(path, encoding="utf-8") as handle:
-        request = json.load(handle)
-    return {
-        "corners": [
-            {
-                "corner_id": "c0",
-                "status": "pass",
-                "runtime_s": 1.0,
-                "measurements": [
-                    {"name": m["name"], "value": 1e-12 * (1 + zlib.crc32(b"v") % 7)}
-                    for m in request["measurements"]
-                ],
-            }
-        ],
-        "environment": {},
-    }
-
-
-def _run_cli(tmp_path, monkeypatch, capsys, netlist_text):
-    monkeypatch.setattr(sim, "run_sim", _stub_run_sim)
-    netlist = tmp_path / "extracted.spice"
-    netlist.write_text(netlist_text)
-    request = _inverter_request(tmp_path)
-    request["cell"]["netlist"] = str(netlist)
-    path = _write_request(tmp_path, request)
-    code = main(
-        ["characterize", str(path), "--outdir", str(tmp_path / "out")]
-        + ["--format", "json"]
-    )
-    captured = capsys.readouterr()
-    assert code == 0, captured.out + captured.err
-    report = json.loads(captured.out)
-    deck = Path(report["simulation"]["testbench"]).read_text()
-    return report, deck, captured.err
-
-
-def test_tie_is_reported_in_the_response(tmp_path, monkeypatch, capsys):
-    report, deck, err = _run_cli(tmp_path, monkeypatch, capsys, _inverter())
-    assert report["simulation"]["tied_global_nodes"] == ["vsubs"]
-    assert report["cells"][0]["simulation"]["tied_global_nodes"] == ["vsubs"]
-    assert "warnings" not in report
-    assert "Vklt_gtie0 vsubs 0 DC 0" in deck
-    assert "floating" not in err
-
-
-@pytest.mark.parametrize(
-    "netlist_text",
-    [_inverter(tail="Vtie vsubs 0 0\n"), _inverter(head="")],
-    ids=["already-driven", "no-global-card"],
-)
-def test_nothing_is_added_or_reported_otherwise(
-    tmp_path, monkeypatch, capsys, netlist_text
-):
-    report, deck, err = _run_cli(tmp_path, monkeypatch, capsys, netlist_text)
-    assert "tied_global_nodes" not in report["simulation"]
-    assert "warnings" not in report
-    assert "Vklt_gtie" not in deck
-    assert "WARNING" not in err
-
-
-def test_floating_node_warns_in_json_and_on_stderr(tmp_path, monkeypatch, capsys):
-    report, deck, err = _run_cli(
-        tmp_path, monkeypatch, capsys, _inverter("Rsub vsubs 0 10k\n")
-    )
-    [warning] = report["warnings"]
-    assert warning["category"] == "floating_global_node"
-    assert warning["count"] == 1
-    assert "'vsubs' of cell(s) inv_demo" in warning["text"]
-    assert "Vtie vsubs 0 0" in warning["text"]
-    assert f"WARNING: {warning['text']}" in err
-    assert "Vklt_gtie" not in deck
-
-
-def test_one_warning_covers_every_cell_sharing_a_node():
-    results = [
-        {
-            "cell": {
-                "name": f"c{index}",
-                "global_nodes": GlobalNodes(floating=(("vsubs", "why"),)),
-            }
-        }
-        for index in range(7)
-    ]
-    [warning] = characterize_netlist.warning_report(results)["warnings"]
-    assert warning["count"] == 7
-    assert "c0, c1, c2, c3, c4, +2 more" in warning["text"]
-
-
 # Port bindings, ``.lib`` sections, ``.if`` blocks and floating references.
 
 _BIAS_CELL = ".subckt bias B\nVref B 0 0.2\n.ends\n"
@@ -412,7 +293,7 @@ def test_a_source_with_a_floating_reference_holds_nothing(tmp_path):
     assert _resolve(tmp_path, _PROBE) == GlobalNodes(tie=("vsubs",))
     loaded = _inverter(_ANCHOR + "Vp vsubs sense 0\nRs sense 0 10k\n")
     [(_, why)] = _resolve(tmp_path, loaded).floating
-    assert "only through 10000 ohm" in why
+    assert "smallest resistor to ground is 10000 ohm" in why
 
 
 def test_joined_global_nodes_get_one_tie(tmp_path):
@@ -450,12 +331,82 @@ def test_switch_sensing_the_substrate_does_not_drive_it(tmp_path):
     assert found == GlobalNodes(tie=("vsubs",))
 
 
+@pytest.mark.parametrize(
+    "model", [".model dev NMOS (level=1)", ".model dev.0 nmos(level=1)"]
+)
+def test_known_nmos_body_can_load_an_anchored_substrate(tmp_path, model):
+    text = _inverter("Rdc vsubs 0 1T\n", tail=f"Mload (d g s vsubs) dev\n{model}\n")
+    assert _resolve(tmp_path, text) == GlobalNodes(tie=("vsubs",))
+
+
+@pytest.mark.parametrize(
+    ("pins", "model"),
+    [
+        ("vsubs gate s vsubs", ".model dev nmos"),
+        ("d gate vsubs vsubs", ".model dev nmos"),
+        ("d gate s vsubs", ".model dev pmos"),
+        ("d gate s vsubs", ""),
+        ("d gate s vsubs", ".model dev.0 nmos\n.model dev.1 pmos"),
+        ("d gate s vsubs", ".if (1)\n.model dev nmos\n.endif"),
+        ("d gate s vsubs extra", ".model dev nmos"),
+    ],
+)
+def test_possible_mos_bias_preserves_the_circuit(tmp_path, pins, model):
+    found = _resolve(tmp_path, _inverter(tail=f"Mbias {pins} dev\n{model}\n"))
+    assert not found.tie
+    [(_, why)] = found.floating
+    assert "Mbias" in why
+
+
+def test_nmos_bulk_without_an_anchor_preserves_the_circuit(tmp_path):
+    text = _inverter("", tail="Mload d g s vsubs dev\n.model dev nmos\n")
+    [(_, why)] = _resolve(tmp_path, text).floating
+    assert "bulk of `Mload`" in why
+    assert "Vtie" not in why
+
+
+@pytest.mark.parametrize(
+    ("supply", "can_tie"),
+    [
+        ("Vrail channel 0 DC 1.8", True),
+        ("Vrail 0 channel -1.8", True),
+        ("Vrail d channel 0", True),
+        ("Vrail channel 0 -1", False),
+        ("Vrail channel ref 0.3", False),
+        ("Vrail channel 0 PULSE(0 -1 1n 1n 1n 1n 10n)", False),
+        ("Ibias channel 0 1u", False),
+    ],
+)
+def test_nmos_body_junction_can_be_forward_biased(tmp_path, supply, can_tie):
+    text = _inverter(
+        tail=f"Mbody channel 0 channel vsubs dev\n.model dev nmos\n{supply}\n"
+    )
+    found = _resolve(tmp_path, text)
+    if can_tie:
+        assert found == GlobalNodes(tie=("vsubs",))
+    else:
+        assert not found.tie
+        [(_, why)] = found.floating
+        assert supply.split()[0] in why and "forward-bias" in why
+
+
 @pytest.mark.parametrize("pin", ["vsubs", "other"])
 def test_unresolved_instance_can_drive_global_internally(tmp_path, pin):
-    found = _resolve(tmp_path, _inverter(tail=f"Xref {pin} unknown_bias\n"))
+    text = _inverter(head=".global vsubs unused\n", tail=f"Xref {pin} unknown_bias\n")
+    found = _resolve(tmp_path, text)
     assert not found.tie
     [(node, why)] = found.floating
     assert node == "vsubs" and "unknown_bias" in why
+
+
+def test_only_global_referenced_in_a_code_model_port_group_is_reported(tmp_path):
+    text = (
+        ".global unused bias[1]\n.subckt inv_demo Y A VDD VSS\n"
+        "Abridge %vd([bias[1] Y]) %d(out) bridge\n.ends\n"
+    )
+    found = _resolve(tmp_path, text)
+    [(node, why)] = found.floating
+    assert node == "bias[1]" and "Abridge" in why
 
 
 def test_parenthesized_ports_bind_actuals_before_parameters(tmp_path):

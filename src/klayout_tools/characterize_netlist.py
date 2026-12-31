@@ -9,7 +9,8 @@ intact and produces a warning.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -61,6 +62,7 @@ class _Branch:
     a: str
     b: str
     ohm: float | None  # 0 for a voltage source, None when not a plain number
+    name: str
 
     @property
     def stiff(self) -> bool:
@@ -105,6 +107,24 @@ def _is_source(tokens: list[str]) -> bool:
     return letter in _VOLTAGE_SOURCES
 
 
+def _may_drive_below_ground(tokens: list[str], node: Callable[[str], str]) -> bool:
+    """Can this source put an NMOS channel below a grounded substrate?"""
+    letter = tokens[0][0].lower()
+    if letter != "v":
+        return letter in "befghi"  # A current or controlled source can do so.
+    values = tokens[3:]
+    if values and values[0].lower() == "dc":
+        values = values[1:]
+    dc = parse_spice_number(values[0]) if len(values) == 1 else None
+    if dc is None:
+        return True
+    if dc == 0:
+        return False
+    # A constant source with its lower-potential pin grounded is nonnegative.
+    lower_pin = tokens[2] if dc > 0 else tokens[1]
+    return node(lower_pin) != "0"
+
+
 @dataclass
 class _Deck:
     """The flattened circuit a deck holds around one instance of the cell."""
@@ -115,6 +135,8 @@ class _Deck:
 
     # Node -> element whose DC drive depends on a condition or device model.
     uncertain: dict[str, str] = field(default_factory=dict)
+    nmos_bulks: dict[str, str] = field(default_factory=dict)
+    possible_negative_supply: str | None = None
     unresolved: set[str] = field(default_factory=set)
 
     def expand(
@@ -153,6 +175,8 @@ class _Deck:
                     parents | {name},
                 )
             else:
+                if _may_drive_below_ground(tokens, node):
+                    self.possible_negative_supply = tokens[0]
                 self._element(tokens, node, unsure)
 
     def _element(
@@ -166,23 +190,46 @@ class _Deck:
         if len(pins) == 2 and (letter == "r" or _is_source(tokens)):
             if not conditional:
                 ohm = _resistance(tokens) if letter == "r" else 0.0
-                self.branches.append(_Branch(node(pins[0]), node(pins[1]), ohm))
+                self.branches.append(
+                    _Branch(node(pins[0]), node(pins[1]), ohm, tokens[0])
+                )
                 return
             why = f"whether `{tokens[0]}` is active cannot be told"
         else:
             if letter in "djlmnoqtuz":
                 # Multi-terminal primitive or semiconductor. Its model
                 # determines which of its positional pins conduct.
-                pins = spice_nodes(positional(tokens[1:]))
+                pins = self._device_pins(tokens, node)
             elif letter not in "bfgisw":
                 # Code models, for example, group pins in expressions such as
-                # %vd(a b). We cannot rule out a drive on any particular net.
+                # %vd([a b]). Recognize a named global even inside a group,
+                # while treating the device's direction and drive as unknown.
+                ports = " ".join(tokens[1:]).lower()
+                for key in self.netlist.declared:
+                    if re.search(
+                        rf"(?:^|[\s(\[,~]){re.escape(key)}(?:$|[\s)\],])", ports
+                    ):
+                        self.used.add(key)
                 self.unresolved.add(f"device `{tokens[0]}`")
                 return
             # Switches and current sources conduct on their output pair.
             why = f"the DC drive through `{tokens[0]}` cannot be told from the netlist"
         for pin in pins:
             self.uncertain.setdefault(node(pin), why)
+
+    def _device_pins(self, tokens: list[str], node: Callable[[str], str]) -> list[str]:
+        """Pins that could carry a DC bias into the substrate."""
+        fields = spice_nodes(positional(tokens[1:]))
+        if tokens[0][0].lower() != "m" or len(fields) != 5:
+            return fields
+        drain, _gate, source, bulk, model = fields
+        model = model.lower()
+        if model in self.netlist.nmos_models and model not in self.netlist.other_models:
+            # The substrate biases an NMOS body. Its channel can drive a net
+            # through drain/source, including when either is shorted to bulk.
+            self.nmos_bulks.setdefault(node(bulk), tokens[0])
+            return [drain, source]
+        return [drain, source, bulk]
 
     def _instance(
         self,
@@ -238,21 +285,56 @@ def _classify(node: str, deck: _Deck) -> tuple[str, str]:
     if deck.unresolved:
         names = ", ".join(sorted(deck.unresolved))
         return "floating", f"the connections of {names} cannot be told"
-    leaving = [b for b in deck.branches if (b.a in group) != (b.b in group)]
-    to_ground = [b.ohm for b in leaving if "0" in (b.a, b.b)]
-    known = [value for value in to_ground if value is not None]
-    anchored = to_ground and len(known) == len(leaving)
-    if anchored and min(known) >= DC_ANCHOR_MIN_OHM:
-        if deck.netlist.unread:
-            files = ", ".join(deck.netlist.unread)
+    if deck.netlist.unread:
+        files = ", ".join(deck.netlist.unread)
+        return "floating", f"an include could not be read ({files}) and may drive it"
+    return _resistive_bias(deck, node, group)
+
+
+def _resistive_bias(deck: _Deck, node: str, group: set[str]) -> tuple[str, str]:
+    """Assess every branch leaving the joined nodes before offering a tie."""
+    ground: list[float] = []
+    for branch in deck.branches:
+        if (branch.a in group) == (branch.b in group):
+            continue
+        if "0" not in (branch.a, branch.b):
+            value = "" if branch.ohm is None else f" ({branch.ohm:g} ohm)"
             return (
                 "floating",
-                f"an include could not be read ({files}) and may drive it",
+                f"resistor `{branch.name}`{value} connects to a non-ground node",
+            )
+        if branch.ohm is None:
+            return (
+                "floating",
+                f"the resistance of `{branch.name}` to ground is not a known number",
+            )
+        ground.append(branch.ohm)
+    if ground:
+        lowest = min(ground)
+        if lowest < DC_ANCHOR_MIN_OHM:
+            return "floating", f"its smallest resistor to ground is {lowest:g} ohm"
+        if deck.possible_negative_supply and group.intersection(deck.nmos_bulks):
+            return "floating", (
+                f"source `{deck.possible_negative_supply}` may forward-bias "
+                "an NMOS body junction if the substrate is grounded"
             )
         return "tie", ""
-    if known:
-        return "floating", f"it reaches ground only through {min(known):g} ohm"
-    return "floating", "no voltage source or resistor to ground is on it"
+    if any(b.a in group for b in deck.branches):
+        return (
+            "floating",
+            "its connected voltage sources or resistors have no path to a rail",
+        )
+    if node in deck.nmos_bulks:
+        return (
+            "floating",
+            f"the bulk of `{deck.nmos_bulks[node]}` has no DC bias connection",
+        )
+    name = deck.netlist.declared[node]
+    return "floating", (
+        "no DC bias connection was found. For a ground substrate, append "
+        f"`Vtie {name} 0 0` to the cell netlist or re-extract with "
+        "`klt extract --substrate-tie-ohms 0`. For a supply, connect its source"
+    )
 
 
 def resolve_global_nodes(
@@ -285,13 +367,13 @@ def resolve_global_nodes(
     tie: list[str] = []
     floating: list[tuple[str, str]] = []
     for key, name in declared.items():
-        if key not in deck.used and not deck.unresolved:
+        if key not in deck.used:
             continue
         verdict, why = _classify(key, deck)
         if verdict == "tie":
             tie.append(name)
             # The tie holds whatever it is joined to: no second one on it.
-            deck.branches.append(_Branch(key, "0", 0.0))
+            deck.branches.append(_Branch(key, "0", 0.0, f"Vklt_gtie{len(tie) - 1}"))
         elif verdict == "floating":
             floating.append((name, why))
     return GlobalNodes(tuple(tie), tuple(floating))
@@ -313,33 +395,28 @@ def tie_report(cell: dict[str, Any]) -> dict[str, list[str]]:
     return {"tied_global_nodes": list(nodes.tie)} if nodes.tie else {}
 
 
-def warning_report(results: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+def warning_report(cells: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
     """The response's additive ``warnings`` field (the shared entry shape of
     ``docs/json-contract.md``), absent when no global node was left floating.
     One entry per distinct node and reason, however many cells share it."""
     grouped: dict[tuple[str, str], list[str]] = {}
-    for result in results:
-        nodes = result["cell"].get("global_nodes") or GlobalNodes()
+    for cell in cells:
+        nodes = cell.get("global_nodes") or GlobalNodes()
         for found in nodes.floating:
-            grouped.setdefault(found, []).append(result["cell"]["name"])
+            grouped.setdefault(found, []).append(cell["name"])
     warnings = []
-    for (node, why), cells in grouped.items():
-        named = ", ".join(cells[:5])
-        if len(cells) > 5:
-            named += f", +{len(cells) - 5} more"
+    for (node, why), names in grouped.items():
+        named = ", ".join(names[:5])
+        if len(names) > 5:
+            named += f", +{len(names) - 5} more"
         warnings.append(
             {
                 "category": "floating_global_node",
-                "count": len(cells),
+                "count": len(names),
                 "text": (
                     f"global node '{node}' of cell(s) {named} was not tied: "
-                    f"{why}. All instances of a characterization deck share it, "
-                    "so unless a source holds it they couple through it and the "
-                    "results, leakage power most of all, are unreliable. If it "
-                    "is a substrate or ground node that nothing drives, append "
-                    f"`Vtie {node} 0 0` to the cell netlist (or "
-                    "re-extract with `klt extract --substrate-tie-ohms 0`); if "
-                    "it is a supply, drive it from the netlist."
+                    f"{why}. All instances share this node. Verify its intended "
+                    "DC bias before relying on the measured leakage, energy and timing."
                 ),
             }
         )

@@ -335,7 +335,7 @@ def run_characterize(
                 f"could not compare against '{compare_to}': {exc}"
             ) from exc
 
-    return _build_response(
+    report = _build_response(
         grid=grid,
         corner=corner,
         thresholds=thresholds,
@@ -348,6 +348,8 @@ def run_characterize(
         batch=batch,
         failed_cells=failed_cells,
     )
+    report.update(warning_report(cell for cell, _ in resolved))
+    return report
 
 
 def _characterize_cell(
@@ -2148,7 +2150,6 @@ def _build_response(
         "simulation": single["simulation"] if single else None,
         "comparison": comparison,
         "failed_cells": failed_cells,
-        **warning_report(results),
         "provenance": build_provenance(
             pdk=characterize_leg.best_effort_pdk(request),
             # Batch mode pins the first cell's netlist -- the whole batch in

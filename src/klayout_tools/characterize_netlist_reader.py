@@ -78,6 +78,10 @@ class Netlist:
         default_factory=lambda: {"": Definition()}
     )  # by lowercased name, "" for the top level
     declared: dict[str, str] = field(default_factory=dict)  # lowercased -> spelling
+    # A body pin is a ground-substrate load only for a known NMOS. If scopes,
+    # bins or conditional definitions disagree, keep the conservative verdict.
+    nmos_models: set[str] = field(default_factory=set)
+    other_models: set[str] = field(default_factory=set)
     unread: list[str] = field(default_factory=list)  # what could not be read
     done: set[tuple[str, str | None, str, bool]] = field(default_factory=set)
 
@@ -85,12 +89,15 @@ class Netlist:
         """Bring the request's active model cards into this cell's scope."""
         self.declared.update(models.declared)
         self.unread.extend(models.unread)
+        self.nmos_models.update(models.nmos_models)
+        self.other_models.update(models.other_models)
         for name, definition in models.definitions.items():
             if not name:
                 self.definitions[""].cards.extend(definition.cards)
             elif name in self.definitions:
                 self.definitions[name].redefined = True
             else:
+                # Shared across the batch. Deck expansion only reads definitions.
                 self.definitions[name] = definition
 
     def read(
@@ -149,6 +156,9 @@ class Netlist:
             target = line[len(word) :].strip().strip("\"'")
             self.read(_beside(path, target), stack, conditional=conditional)
             return
+        if word == ".model":
+            self._model(line, conditional)
+            return
         if word not in (".subckt", ".ends", ".global"):
             return
         fields = split_spice_tokens(line)
@@ -167,6 +177,22 @@ class Netlist:
         elif word == ".global":
             for name in fields[1:]:
                 self.declared.setdefault(name.lower(), name)
+
+    def _model(self, line: str, conditional: bool) -> None:
+        # The rest of a folded PDK model card can be thousands of characters.
+        header = line.split(None, 3)
+        if len(header) < 3:
+            return
+        name, kind = header[1].lower(), header[2].split("(", 1)[0].lower()
+        known = (
+            self.nmos_models
+            if kind == "nmos" and not conditional
+            else self.other_models
+        )
+        known.add(name)
+        family, _, index = name.rpartition(".")
+        if family and index.isdecimal():
+            known.add(family)  # M cards can name the family of geometry-selected bins.
 
 
 def _beside(path: str, target: str) -> str:

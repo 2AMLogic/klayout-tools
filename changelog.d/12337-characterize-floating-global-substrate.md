@@ -3,7 +3,6 @@
   anchor `klt extract --parasitics` writes is now tied to ground with a 0 V
   source in every generated deck, and listed in
   `simulation.tied_global_nodes`. Leakage, energy and timing of such netlists
-  change. A global node held only through some other resistance, or through
-  none, is left as written and reported in `warnings`
-  (`floating_global_node`) and on stderr. Netlists that already drive the node,
-  or declare no `.GLOBAL`, are unaffected.
+  change. This includes extracted NMOS bodies on a ground substrate. For a
+  resistive, uncertain or missing bias, the deck preserves the connections
+  and reports the reason in `warnings` (`floating_global_node`) and on stderr.

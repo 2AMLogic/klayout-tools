@@ -1,11 +1,13 @@
 """Simulate floating and driven global substrates through klt characterize."""
 
+import json
 from pathlib import Path
 
 import pytest
 
 from helpers.tool_probes import SKIP_NO_NGSPICE
 from klayout_tools import characterize
+from klayout_tools.extract import run_extract
 from test_characterize import _inverter_request, _write_request
 from test_characterize_global_nets import (
     _BIAS_CELL,
@@ -60,6 +62,61 @@ def test_floating_substrate_measures_like_the_hand_tied_netlist(tmp_path):
             strict=True,
         ):
             assert ours == pytest.approx(theirs, rel=1e-3)
+
+
+def test_parasitic_extraction_with_nmos_bulks_matches_a_hand_tie(tmp_path):
+    """Use real layout and the example's portable models so CI needs no PDK."""
+    cell = "sky130_fd_sc_hd__nand2_2"
+    gds = Path(__file__).parents[1] / "blocks" / cell / "output" / f"{cell}.gds"
+    extracted = tmp_path / "nand.spice"
+    run_extract(
+        str(gds),
+        "sky130",
+        str(extracted),
+        parasitics=True,
+        declared_pins=frozenset("A B Y VGND VPB VPWR".split()),
+        safe_spice_names=True,
+    )
+    text = extracted.read_text()
+    assert ".GLOBAL vsubs" in text
+    assert any(
+        line.startswith("M") and line.split()[4] == "vsubs"
+        for line in text.splitlines()
+    )
+    library = tmp_path / "models.lib"
+    library.write_text(
+        _EXAMPLE_MODELS.read_text()
+        .replace("nfet_demo", "nfet")
+        .replace("pfet_demo", "pfet")
+    )
+    request = json.loads(_EXAMPLE_MODELS.with_name("request.json").read_text())
+    request["cell"].update(
+        name=cell, power_pins={"vdd": "VPWR", "gnd": "VGND", "vpb": "VPB"}
+    )
+    request["grid"] = {
+        "input_transition_ns": [0.02, 0.08],
+        "output_load_pf": [0.005, 0.03],
+    }
+
+    def measure(netlist):
+        request["cell"]["netlist"] = netlist.name
+        path = _write_request(tmp_path, request)
+        return characterize.run_characterize(
+            str(path), outdir=str(tmp_path / netlist.stem), backend="local"
+        )
+
+    actual = measure(extracted)
+    manual = tmp_path / "manual.spice"
+    manual.write_text(text + "\nVtie vsubs 0 0\n")
+    expected = measure(manual)
+    assert actual["simulation"]["tied_global_nodes"] == ["vsubs"]
+    assert "tied_global_nodes" not in expected["simulation"]
+    assert "warnings" not in actual and "warnings" not in expected
+    for measured, reference in zip(
+        actual["leakage"]["states"], expected["leakage"]["states"], strict=True
+    ):
+        assert measured["inputs"] == reference["inputs"]
+        assert measured["value_pw"] == pytest.approx(reference["value_pw"], rel=1e-3)
 
 
 @pytest.mark.parametrize(

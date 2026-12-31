@@ -21,6 +21,7 @@ from test_characterize import (
     _inverter_request,
     _write_request,
 )
+from test_characterize_global_nets import _inverter
 
 _SIM_REPORT = {
     "corners": [{"corner_id": "c0", "status": "pass", "runtime_s": 1.0}],
@@ -64,12 +65,18 @@ def test_default_stays_fail_fast(tmp_path, monkeypatch):
 
 def test_keep_going_skips_failed_cell(tmp_path, monkeypatch):
     request = _batch_request(tmp_path)
+    floating_cell = tmp_path / "floating.spice"
+    floating_cell.write_text(_inverter("Rsub vsubs 0 10k\n"))
+    request["cells"][0]["netlist"] = str(floating_cell)
     _fake_cells(monkeypatch, tmp_path, request, failing={"inv_demo"})
     path = _write_request(tmp_path, request)
     report = characterize.run_characterize(str(path), keep_going=True)
     assert [c["cell"]["name"] for c in report["cells"]] == ["nand2_demo"]
     assert [f["cell"] for f in report["failed_cells"]] == ["inv_demo"]
     assert "timed out" in report["failed_cells"][0]["error"]
+    [warning] = report["warnings"]
+    assert warning["category"] == "floating_global_node"
+    assert "'vsubs' of cell(s) inv_demo" in warning["text"]
     lib = open(report["liberty"]["path"]).read()
     assert "nand2_demo" in lib and "inv_demo" not in lib
 
