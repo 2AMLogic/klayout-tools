@@ -298,6 +298,7 @@ from .place_and_route_script import (
 from .place_and_route_script import (
     _violation_count_lines as _violation_count_lines,
 )
+from .place_and_route_single_pin_nets import off_grid_marker_warnings
 
 # The post-route multi-corner sweep + SPEF-annotated STA subsystem (issues
 # #949/#948/#961) lives in `place_and_route_sta.py` (issue #1808 split). Names
@@ -1404,6 +1405,7 @@ def _run_single_corner(
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
     warnings.extend(view_rounding_warnings(merge_info.get("gds_view_rounding")))
+    warnings.extend(off_grid_marker_warnings(merge_info.get("def_net_names")))
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
     lib_model = views.run_corner_model(target_stage)

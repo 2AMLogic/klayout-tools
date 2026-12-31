@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Iterator
+from fractions import Fraction
 from typing import Any
 
 from ._region_limits import BOOLEAN_COORD_MAX, BOOLEAN_COORD_MIN
@@ -24,6 +26,9 @@ from .lef_header import read_lef_macro_pin_ports
 #: :func:`stamp_single_pin_def_net_names` (issue #1488).
 _DEF_INSTANCE_NAME_PROPERTY_ID = 1
 
+#: Bucket side (dbu) of the accepted-marker index; a lookup-cost knob only.
+_BUCKET_DBU = 64
+
 
 class _AcceptedMarkers:
     """Keep every net's stamp in DEF order and index its box for coverage."""
@@ -31,24 +36,26 @@ class _AcceptedMarkers:
     def __init__(self, coarsen_grid: int | None) -> None:
         self.coarsen_grid = coarsen_grid
         self.stamps: list[tuple[int, Any, str]] = []
-        self._boxes: dict[tuple[int, int, int], Any] = {}
+        self._buckets: dict[tuple[int, int, int], list[Any]] = {}
+        self._widest = 0
 
     def add(self, layer_index: int, box: Any, net_name: str) -> None:
         self.stamps.append((layer_index, box, net_name))
-        self._boxes[layer_index, box.left, box.bottom] = box
+        key = (layer_index, box.left // _BUCKET_DBU, box.bottom // _BUCKET_DBU)
+        self._buckets.setdefault(key, []).append(box)
+        self._widest = max(self._widest, box.width())
 
     def touching(self, layer_index: int, box: Any) -> Iterator[Any]:
-        # All markers in a pass have the same side. An earlier square can
-        # touch this one only if its origin is within one side in both axes.
-        # Check 5 x 5 integer origins for native markers or 3 x 3 grid
-        # origins for coarsened ones, regardless of the coarsening factor.
-        side = box.width()
-        step = self.coarsen_grid or 1
-        for x in range(box.left - side, box.right + 1, step):
-            for y in range(box.bottom - side, box.top + 1, step):
-                previous = self._boxes.get((layer_index, x, y))
-                if previous is not None:
-                    yield previous
+        # Markers are squares of a few sizes, so an earlier one can touch
+        # this one only if its origin is at most the widest side below or
+        # left of it.
+        low_x = (box.left - self._widest) // _BUCKET_DBU
+        low_y = (box.bottom - self._widest) // _BUCKET_DBU
+        for x in range(low_x, box.right // _BUCKET_DBU + 1):
+            for y in range(low_y, box.top // _BUCKET_DBU + 1):
+                for previous in self._buckets.get((layer_index, x, y), ()):
+                    if previous.touches(box):
+                        yield previous
 
 
 def _box_is_inside_drawn_geometry(
@@ -67,30 +74,66 @@ def _box_is_inside_drawn_geometry(
     return (kdb.Region(box) - covering).is_empty()
 
 
-def _marker_boxes(
-    kdb: Any, point: Any, coarsen_grid: int | None, lef_step: int = 1
-) -> list[Any]:
-    """Try the grid squares that contain or touch the pin centre."""
-    grid = coarsen_grid or 2 * lef_step
-    x0, y0 = grid * (point.x // grid), grid * (point.y // grid)
-    if coarsen_grid is not None:
-        # On a grid line, either bordering square can carry the name.
-        xs = (x0, x0 - grid) if point.x == x0 else (x0,)
-        ys = (y0, y0 - grid) if point.y == y0 else (y0,)
-        return [
-            kdb.Box(x, y, x + grid, y + grid)
-            for x in xs
-            for y in ys
-            if BOOLEAN_COORD_MIN <= x <= BOOLEAN_COORD_MAX - grid
-            and BOOLEAN_COORD_MIN <= y <= BOOLEAN_COORD_MAX - grid
-        ]
+def _grid_step(manufacturing_grid_um: float | None, dbu: float) -> int | None:
+    """The fewest ``dbu`` spanning a whole number of manufacturing grid steps:
+    a coordinate is on the grid exactly when it is a multiple of this."""
+    if manufacturing_grid_um is None or manufacturing_grid_um <= 0:
+        return None
+    ratio = Fraction(str(manufacturing_grid_um)) / Fraction(f"{dbu:.15g}")
+    return ratio.numerator
 
-    # Keep the even-edged preference (#9197) and centred fallback when the
-    # merge can write the marker as drawn.
-    half = lef_step
-    centred = kdb.Box(point.x - half, point.y - half, point.x + half, point.y + half)
-    even_edged = kdb.Box(x0, y0, x0 + grid, y0 + grid)
-    return [even_edged] if even_edged == centred else [even_edged, centred]
+
+def _lattice_squares(kdb: Any, point: Any, side: int) -> list[Any]:
+    """The squares of the ``side`` lattice that contain or touch ``point``."""
+    x0, y0 = side * (point.x // side), side * (point.y // side)
+    # On a lattice line, either bordering square can carry the name.
+    xs = (x0, x0 - side) if point.x == x0 else (x0,)
+    ys = (y0, y0 - side) if point.y == y0 else (y0,)
+    return [
+        kdb.Box(x, y, x + side, y + side)
+        for x in xs
+        for y in ys
+        if BOOLEAN_COORD_MIN <= x <= BOOLEAN_COORD_MAX - side
+        and BOOLEAN_COORD_MIN <= y <= BOOLEAN_COORD_MAX - side
+    ]
+
+
+def _marker_boxes(
+    kdb: Any,
+    point: Any,
+    coarsen_grid: int | None,
+    lef_step: int = 1,
+    grid_step: int | None = None,
+) -> list[Any]:
+    """The candidate marker boxes at the pin centre, in order of preference.
+
+    Squares on the manufacturing grid (``grid_step`` dbu) come first. The
+    stream-grid boxes follow, so a pin no on-grid square fits keeps its name.
+    """
+    if coarsen_grid is not None:
+        boxes = _lattice_squares(kdb, point, coarsen_grid)
+    else:
+        # Keep the even-edged preference (#9197) and centred fallback when the
+        # merge can write the marker as drawn.
+        half = lef_step
+        x0 = 2 * half * (point.x // (2 * half))
+        y0 = 2 * half * (point.y // (2 * half))
+        even_edged = kdb.Box(x0, y0, x0 + 2 * half, y0 + 2 * half)
+        centred = kdb.Box(
+            point.x - half, point.y - half, point.x + half, point.y + half
+        )
+        boxes = [even_edged] if even_edged == centred else [even_edged, centred]
+
+    stream_step = coarsen_grid or lef_step
+    if grid_step is None or stream_step % grid_step == 0:
+        return boxes  # every candidate is already on the grid
+
+    # An even-edged square first (#9197), then the smallest the grid allows,
+    # which fits any on-grid rectilinear conductor around the pin centre.
+    even_side = math.lcm(coarsen_grid or 2 * lef_step, grid_step)
+    sides = sorted({even_side, math.lcm(stream_step, grid_step)}, reverse=True)
+    on_grid = [box for side in sides for box in _lattice_squares(kdb, point, side)]
+    return on_grid + boxes
 
 
 def _routed_net_names(layout: Any, top_cell: Any, property_id: int) -> set[str]:
@@ -137,6 +180,7 @@ def _covered_marker(
     *,
     accepted: _AcceptedMarkers,
     lef_step: int = 1,
+    grid_step: int | None = None,
 ) -> tuple[int, Any] | None:
     """Find the first covered marker box and its port layer in LEF order."""
     dbu = layout.dbu * lef_step
@@ -152,12 +196,53 @@ def _covered_marker(
             round((x0 + x1) / 2 / dbu) * lef_step,
             round((y0 + y1) / 2 / dbu) * lef_step,
         )
-        for marker in _marker_boxes(kdb, point, accepted.coarsen_grid, lef_step):
+        for marker in _marker_boxes(
+            kdb, point, accepted.coarsen_grid, lef_step, grid_step
+        ):
             if _box_is_inside_drawn_geometry(
                 kdb, top_cell, layer_index, marker, accepted
             ):
                 return layer_index, marker
     return None
+
+
+def _off_grid_markers(
+    layout: Any,
+    stamps: Iterable[tuple[int, Any, str]],
+    manufacturing_grid_um: float | None,
+    grid_step: int | None,
+) -> list[dict[str, Any]]:
+    """Describe the markers with a vertex off the manufacturing grid."""
+    if grid_step is None:
+        return []
+    found = []
+    for layer_index, box, net_name in stamps:
+        edges = (box.left, box.bottom, box.right, box.top)
+        if all(edge % grid_step == 0 for edge in edges):
+            continue
+        info = layout.get_info(layer_index)
+        found.append(
+            {
+                "net": net_name,
+                "layer": f"{info.layer}/{info.datatype}",
+                "bbox_um": [round(edge * layout.dbu, 9) for edge in edges],
+                "grid_um": manufacturing_grid_um,
+            }
+        )
+    return sorted(found, key=lambda marker: marker["net"])
+
+
+def off_grid_marker_warnings(def_net_names: dict[str, Any] | None) -> list[str]:
+    """One response warning per off-grid marker the pass had to draw."""
+    return [
+        f"the single-pin net marker for '{marker['net']}' on layer "
+        f"{marker['layer']} at {marker['bbox_um']} um is off the "
+        f"{marker['grid_um']} um manufacturing grid (tech LEF "
+        "MANUFACTURINGGRID), because conductor covers no on-grid square at the "
+        f"pin centre; `klt precheck --grid-um {marker['grid_um']}` will report "
+        "it as offgrid"
+        for marker in (def_net_names or {}).get("off_grid_markers", [])
+    ]
 
 
 def stamp_single_pin_def_net_names(
@@ -170,6 +255,7 @@ def stamp_single_pin_def_net_names(
     net_layers: Callable[[], dict[str, tuple[int, int]]],
     coarsen_grid: int | None = None,
     lef_step: int = 1,
+    manufacturing_grid_um: float | None = None,
 ) -> dict[str, Any]:
     """Give every **unrouted single-pin** DEF net a shape carrying its own DEF
     net name, so ``klt extract --def-net-names`` can recover it (issue #1488).
@@ -190,7 +276,9 @@ def stamp_single_pin_def_net_names(
     the port layer covers the entire marker. For a coarser stream, try
     one-output-dbu squares at the pin centre on ``coarsen_grid`` (expressed
     in source dbu). Otherwise prefer the even-edged 2 dbu box (issue #9197)
-    and fall back to the centred box. Coverage includes previously accepted
+    and fall back to the centred box. When those could be off
+    ``manufacturing_grid_um``, squares on that grid are tried before them
+    (issue #12379). Coverage includes previously accepted
     markers on the port layer. Deferring top-cell writes until after the
     last lookup keeps KLayout's shape index valid throughout (issue #11673).
 
@@ -201,6 +289,10 @@ def stamp_single_pin_def_net_names(
     covered marker box at the pin centre) -- never an error: the merge
     still produces its GDS and that net simply keeps today's synthesized
     ``$<id>`` fallback downstream.
+
+    The result also carries ``off_grid_markers`` (``net``, ``layer``,
+    ``bbox_um``, ``grid_um``) when a pin could only be named by a marker off
+    the manufacturing grid; the key is absent otherwise.
     """
     # Defer loading the extraction engine until the merge is running.
     from .extract import DEF_NET_NAME_PROPERTY_ID, def_net_instance_pins
@@ -232,6 +324,7 @@ def stamp_single_pin_def_net_names(
     lef_to_gds = net_layers()
     unresolved: list[str] = []
     accepted = _AcceptedMarkers(coarsen_grid)
+    grid_step = _grid_step(manufacturing_grid_um, layout.dbu)
     for net_name, (component, pin_name) in pending.items():
         placement = placements.get(component)
         if placement is not None:
@@ -246,6 +339,7 @@ def stamp_single_pin_def_net_names(
                 lef_to_gds,
                 accepted=accepted,
                 lef_step=lef_step,
+                grid_step=grid_step,
             )
             if marker is not None:
                 accepted.add(*marker, net_name)
@@ -258,4 +352,9 @@ def stamp_single_pin_def_net_names(
 
     report["single_pin_markers"] = len(accepted.stamps)
     report["unresolved_single_pin_nets"] = sorted(unresolved)
+    off_grid = _off_grid_markers(
+        layout, accepted.stamps, manufacturing_grid_um, grid_step
+    )
+    if off_grid:
+        report["off_grid_markers"] = off_grid
     return report

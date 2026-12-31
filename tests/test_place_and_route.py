@@ -9456,10 +9456,10 @@ def test_merge_stamps_def_net_names_on_unrouted_single_pin_nets(tmp_path):
     }
     stamped = _stamped_def_net_names(out_path)
     assert set(stamped) == {"net_hi_1", "net_hi_2"}
-    # Each marker is the 2 dbu even-edged box nearest its own instance's placed
-    # pin centre (issue #9197) -- the LEF `PORT` centre (1.8, 0.5) um + its placement.
-    assert stamped["net_hi_1"] == (1800, 500, 1802, 502)
-    assert stamped["net_hi_2"] == (7800, 8500, 7802, 8502)
+    # Each marker is the even-edged (issue #9197) 0.005 um grid square (issue
+    # #12379) at its own placed pin centre -- LEF `PORT` centre (1.8, 0.5) um.
+    assert stamped["net_hi_1"] == (1800, 500, 1810, 510)
+    assert stamped["net_hi_2"] == (7800, 8500, 7810, 8510)
 
 
 def test_merge_single_pin_net_markers_survive_extraction(tmp_path):
