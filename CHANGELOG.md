@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.17 (2026-12-30)
+
 - **`klt lvs` discloses that a diode's area and perimeter were not compared**
   (#12000, additive — `schema_version` unchanged). `kdb.DeviceClassDiode`
   declares `A`/`P` and marks *neither* primary, and `kdb.NetlistComparer`

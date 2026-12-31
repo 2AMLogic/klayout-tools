@@ -1944,6 +1944,7 @@ klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase
 | --- | --- | --- |
 | *(none named)* | — | Net selection and reading the drawn layers. |
 | `ground_rc` | `nets` | Each selected net's ground R/C and per-level geometry. |
+| `poly_coupling` | — | Poly sidewall and poly-to-metal overlap, on a deck with a `poly_capacitance` model (`sg13g2`). Precedes `vertical_coupling`. |
 | `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. |
 | `shielded_landings` | — | Capacitor landing deductions. |
 | `lateral_coupling` | — | Same-layer sidewall coupling; only `--critical-net` gives it work. |
@@ -8380,7 +8381,7 @@ Output is additive:
 
 | Field | Meaning |
 |---|---|
-| `parasitics.nets[].coupled[]` | Per net, its coupling counterparts: `{"net", "net_id", "capacitance_ff", "levels", "lateral_levels"}`, sorted by counterpart name then `net_id`. `net_id` (additive, issue #9516) is the counterpart's own `parasitics.nets[].net_id` — the field that tells same-labelled islands apart, since `net` alone can name several. `levels` is the list of `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs that contributed vertical coupling; `lateral_levels` (issue #976, see below) is the list of same-`metal_index` levels that contributed lateral coupling; `cross_layer_pairs` (issue #11237, see below, present only where that pass fed) is the list of `[role, role]` pairs that contributed cross-layer coupling — `capacitance_ff` is their sum when a pair has more than one. Each pair appears from **both** sides, so summing `coupled[].capacitance_ff` across `nets[]` double-counts — use `total_coupling_capacitance_ff`. |
+| `parasitics.nets[].coupled[]` | Per net, its coupling counterparts: `{"net", "net_id", "capacitance_ff", "levels", "lateral_levels"}`, sorted by counterpart name then `net_id`. `net_id` (additive, issue #9516) is the counterpart's own `parasitics.nets[].net_id` — the field that tells same-labelled islands apart, since `net` alone can name several. `levels` is the list of `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs that contributed vertical coupling; `lateral_levels` (issue #976, see below) is the list of same-`metal_index` levels that contributed lateral coupling; `cross_layer_pairs` (issue #11237, see below, present only where that pass fed) is the list of `[role, role]` pairs that contributed cross-layer coupling; `poly_pairs` (issue #12312, see "SG13G2 GatPoly capacitance" above, present only where those terms fed) lists their `[role, role]` pairs — `capacitance_ff` is their sum when a pair has more than one. Each pair appears from **both** sides, so summing `coupled[].capacitance_ff` across `nets[]` double-counts — use `total_coupling_capacitance_ff`. |
 | `parasitics.cc_count` | Number of coupled net **pairs** (equivalently, coupling `C` cards emitted) — vertical and lateral combined; a pair with both kinds still gets exactly one card. |
 | `parasitics.total_coupling_capacitance_ff` | Sum over distinct pairs, each counted once. |
 | `parasitics.overlap_pairs_without_coefficient[]` | Gap report — adjacent metal-level pairs the deck declares with no curated overlap coefficient. See below. |
@@ -8401,6 +8402,76 @@ i.e. the first extracted netlist that can show crosstalk in `klt sim` at all.
 **Still a fixed, quasi-static, uncalibrated model.** Adding this term makes
 the crossover charge better *attributed* and better *sized*; it does not make
 `--parasitics` a PEX tool. See "What it does *not* do" below.
+
+### SG13G2 GatPoly capacitance (`poly_capacitance`, issue #12312)
+
+`--deck sg13g2` models the capacitance of GatPoly (5/0). The coefficients are
+the nominal `variants ()` `allpoly` rows of IHP-Open-PDK's
+[`ihp-sg13g2-extract.tech`](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/5cccb161f7492697cfa52eb14dc03beb00bdca9e/ihp-sg13g2/libs.tech/magic/ihp-sg13g2-extract.tech#L168-L466)
+at commit `5cccb161f7492697cfa52eb14dc03beb00bdca9e` (v0.3.0). The source
+states aF/µm² (area and overlap) and aF/µm (perimeter and sidewall); the deck
+holds the same numbers divided by 1000, in fF.
+
+| Term | Source value | Applies to |
+|---|---|---|
+| Ground, area | 87.433 aF/µm² | every net, no flag needed |
+| Ground, perimeter | 44.537 aF/µm | every net, no flag needed |
+| Sidewall | 11.722 aF/µm | a net pair with a `--critical-net` side |
+| Overlap with Metal1 / Metal2 / Metal3 / Metal4 | 78.653 / 25.537 / 14.808 / 10.427 aF/µm² | every net pair |
+| Overlap with Metal5 / TopMetal1 / TopMetal2 | 8.046 / 6.204 / 3.408 aF/µm² | every net pair |
+
+- **Ground.** Area and perimeter of the net's poly less its recognised MOS
+  gate regions, whose capacitance is the device model's (issue #226). The
+  perimeter includes the cut edges where field poly meets a gate region, as
+  for every deck's poly role. A 10 × 0.30 µm field-poly strip reads
+  1.179761 fF. It appears in the net's `by_layer[]` as `"poly"`.
+- **Sidewall.** Field poly of two distinct nets, edges strictly closer than
+  0.36 µm (twice the 0.18 µm GatPoly minimum space, `Gat.b`; the source's
+  second `defaultsidewall` parameter is not read, as for the metals). The
+  charge is `facing length × coefficient` with no distance scaling: two
+  10 µm strips 0.20 µm apart couple 0.11722 fF. The facing length is the
+  union of the qualifying spans on each edge, averaged over the two nets, so
+  drawing order does not change it. It is not deducted from either ground
+  term.
+- **Poly-to-metal overlap.** The plan-view overlap of one net's poly with
+  another net's metal, where no lower metal (any net's, or none) is drawn
+  between them: Metal1 shields everything above it where it is drawn, and so
+  on up. Gate regions are included here, because the device model covers a
+  gate's coupling to its channel and not to wiring above it (the source
+  likewise keeps device types for capacitance from upper layers to poly).
+  Overlap within one net adds nothing. The overlapped area comes off the
+  **metal** net's ground area term only, once even where the metal-to-metal
+  pass also claims it: the poly lies between that metal and the substrate, so
+  the poly keeps its own substrate term. Metal perimeter terms are unchanged.
+  A net consisting entirely of recognized gate geometry has zero ground
+  capacitance. Its overlap capacitor connects directly to the MOS gate node.
+
+**Not modelled:**
+
+- The source's two directional `defaultsideoverlap` rows per metal level
+  (metal edge onto the poly face, poly edge onto the metal face). Only the
+  plate term is charged, as between metals.
+- Contact-to-poly fringe. The pinned capacitance block has no contact row
+  (its `pc` entry is a contact resistance), so no coefficient is
+  substantiated and none is charged.
+- Poly sheet resistance. The nominal resistance block has no poly sheet row,
+  so poly adds no series resistance (`resistance_ohm` is `0.0` in its
+  `by_layer[]` row) and no `--resistance-graph` or `--load-solve` conductor.
+  A capacitance-only net keeps its original node for its capacitors and
+  device terminals. On a mixed poly/metal net, the metal contributes its
+  modeled series resistance.
+- Poly resistor bodies (`rsil`, `rppd`, `rhigh`), which are cut out of the
+  poly conductor and belong to the device.
+
+Other decks are unchanged: `sky130` and `gf180mcu` have a poly ground model
+with no poly sidewall or poly-to-metal overlap term, and `sg13cmos5l` and
+`asap7` have no poly model (see
+`conductors_without_capacitance_coefficient` below). `--parasitics-file`
+replaces the deck's coefficients, and its format has no poly sidewall or
+overlap key.
+
+A pair these terms feed carries `poly_pairs` in its `coupled[]` entry:
+`["poly", "poly"]` for the sidewall, `["poly", <metal index>]` for an overlap.
 
 ### Non-adjacent metal overlap (issue #10570)
 
@@ -8998,12 +9069,9 @@ of the star's 1, and `N - 1` segment resistors instead of the star's `N` leg
 resistors — `total_resistance_ohm`/`total_capacitance_ff` are unaffected,
 since both models redistribute the identical per-net totals.
 
-A `--distributed-rc` name matching a net with fewer than 2 device terminals
-is reported in `warnings` (`"... matched a net with fewer than 2 device
-terminals -- kept the star/Gamma-shunt model for them instead of a
-distributed ladder"`), not an error — see "A name matching no net is a
-warning, not an error" above for the same tolerance on `--critical-net`
-itself. `--distributed-rc` given without `--critical-net` is a clean
+A net with fewer than two device terminals or with only a capacitance
+model keeps a lumped topology. The report lists such requested nets in
+`warnings`. `--distributed-rc` given without `--critical-net` is a clean
 `ExtractError` (`"--distributed-rc requires --critical-net"`) — there is no
 net set to scope this onto otherwise.
 
@@ -9830,7 +9898,8 @@ carry. Per `parasitics.nets[]` entry it drops:
 - `coupled[]` — the per-side copy of every coupling capacitor (the SPEF's
   two-terminal `*CAP` rows carry the same values, bit-for-bit). The global
   `parasitics.coupling_by_layer_pair` histogram summarizes the vertical
-  `levels`, same-layer `lateral_levels` and cross-layer `cross_layer_pairs`
+  `levels`, same-layer `lateral_levels`, cross-layer `cross_layer_pairs` and
+  poly `poly_pairs`
   from those entries.
 - `hub_net` — the net's hub node spelling, which the SPEF's own
   `*D_NET`/`*CONN` node naming already encodes.
@@ -9856,7 +9925,7 @@ shape it is looking at:
 | Field | Meaning |
 |---|---|
 | `parasitics.report_shape` | Always `"slim"` on a slimmed report; a `full` report carries no `report_shape` key at all (its shape is the documented default). |
-| `parasitics.coupling_by_layer_pair` | Maps `"<lower_metal_index>/<upper_metal_index>"` to `{"count", "capacitance_ff"}`. For same-layer coupling, both indices equal the level from `lateral_levels` (for example, `"1/1"`); for cross-layer coupling (issue #11237) the key spells the two roles the same way, for example `"poly/0"`. The histogram is `{}` when no coupling was measured. |
+| `parasitics.coupling_by_layer_pair` | Maps `"<lower_metal_index>/<upper_metal_index>"` to `{"count", "capacitance_ff"}`. For same-layer coupling, both indices equal the level from `lateral_levels` (for example, `"1/1"`); for cross-layer coupling (issue #11237) the key spells the two roles the same way, for example `"poly/0"`; `poly_pairs` (issue #12312) adds its overlaps under the same spelling and the poly sidewall as `"poly/poly"`. The histogram is `{}` when no coupling was measured. |
 
 Each capacitor contributes one count and its full measured capacitance to
 every layer pair it spans, after deduplicating the two `coupled[]` entries
@@ -11015,6 +11084,7 @@ moves, and `model_revision` is unchanged.
 | `total_inductance_nh`  | number          | Additive field (issue #988). Sum of `nets[].inductance_nh` (nanohenries) — `0.0` unless `--mom-rlc-net`/`--mom-rlc-inductance-nh` was given. |
 | `nets`                 | array\<object\> | One entry per net carrying parasitics, sorted by `net` for deterministic output. See below.       |
 | `metals_without_coefficient` | array\<object\> | Metal stack levels the deck declares for connectivity but its `PARASITICS.metals` table has no coefficient for (issue #547). See below. Empty for both shipped decks. |
+| `conductors_without_capacitance_coefficient` | array\<object\> | Additive field (issue #12312): declared conductor layers (diffusion, poly, `sub_metals`, metals) with no ground capacitance model in the deck. The built-in `sg13g2` deck lists diffusion on Activ (1/0). |
 | `overlap_pairs_without_coefficient` | array\<object\> | Adjacent metal-level pairs the deck declares but its `PARASITICS.metal_overlaps` table has no vertical-overlap coefficient for (issue #760). See below. Empty for both shipped decks. |
 | `cross_layer_pairs_without_coefficient` | array\<object\> | Additive field (issue #11237), **present only when a critical-net selection was requested**: conductor role pairs — `"poly"` against a metal level, or two metal levels — whose side-by-side coupling the deck's `PARASITICS.cross_layer_sidewalls` table has no coefficient for. See below. Every pair is listed for each built-in deck. |
 | `unmodelled_overlaps` | array\<object\> | Additive field (issue #10570). One finding per net pair and non-adjacent level pair whose conductors overlap with no metal drawn between them, at or above 10 µm² — geometry the coupling pass does not charge. `[]` when there is none. See "Non-adjacent metal overlap" above. |
@@ -11026,7 +11096,7 @@ moves, and `model_revision` is unchanged.
 | `distributed_rc`       | boolean         | `true` only when `--distributed-rc` was given (issue #977). `false` otherwise, `--critical-net`-only runs included. |
 | `resistance_paths`     | array\<object\> | Additive field (issue #2765), **present only when `--resistance-path` was given** (absent otherwise). One shortest-series-path-resistance result per query, in request order — see "Point-to-point series resistance over a distributed ladder (`--resistance-path`)" above for the entry shape and status values. |
 | `model`                | object          | Machine-readable declaration of the parasitic model's own scope — static text, the same regardless of the file/deck (issue #728). See "Parasitic model scope (`parasitics.model`)" below. |
-| `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the measured dead-end gate poly on the gate legs only, so a non-gate leg carries the metal and the through poly; `resistance_ohm` and `by_layer[]` are unchanged); `5` = issue #11781 onward (on `sg13g2`, a recognised MiM capacitor's TopMetal1 landing over its own Metal5 plate carries no ground area term — see "Recognised MiM capacitors are not double-counted" below). Present only with `--parasitics`; `schema_version` is unchanged. |
+| `model_revision`       | integer         | Additive field (issue #2957). Revision of the R/C extraction model itself, bumped by a code constant whenever a change alters the R or C values extracted from identical input. Compare it across klt versions to tell "tool bumped, model unchanged" from "model changed". `1` = 0.6.0 and earlier; `2` = 0.7.0 onward (series-R squares counted per conductor fragment rather than per merged net, #2392); `3` = issue #9516 onward (coupling keyed by `net_id`, so overlap between two nets sharing a label is a coupling capacitor rather than ground capacitance); `4` = issue #9918 onward (a lumped star with both MOS gate and non-gate terminals puts the measured dead-end gate poly on the gate legs only, so a non-gate leg carries the metal and the through poly; `resistance_ohm` and `by_layer[]` are unchanged); `5` = issue #11781 onward (on `sg13g2`, a recognised MiM capacitor's TopMetal1 landing over its own Metal5 plate carries no ground area term — see "Recognised MiM capacitors are not double-counted" below); `6` = issue #12312 onward (on `sg13g2`, GatPoly carries ground, sidewall and poly-to-metal overlap capacitance, and a metal's ground area term over another net's exposed poly moves to coupling). Present only with `--parasitics`; `schema_version` is unchanged. |
 | `mom_capacitor_metal`  | object \| null  | Additive field (issue #11794). Whether recognised MoM capacitors' own metal is included in or excluded from interconnect RC; `null` when none touches a measured net and `--parasitics-exclude-mom-cap-metal` is not given. See ["MoM capacitor metal under `--parasitics`"](#mom-capacitor-metal-under---parasitics-issue-11794). |
 | `mom_crosscheck`       | object \| null  | Additive field (issue #798). `null` unless `--mom-net <net>` was given, in which case it is the swap-and-measure report for that one net — see "`klt mom` cross-check for one net" above and the field list below. |
 | `mom_rlc_override`     | object \| null  | Additive field (issue #988). `null` unless `--mom-rlc-net <net>` was given, in which case it is the substitution report for that one net — see "Substitute a caller-supplied `klt mom` R/L/C for a critical net" above and the field list below. |
@@ -12569,6 +12639,28 @@ and the legacy scalar is selected. The star still has a leg for every device
 terminal. A level past the end of the tuple is not a conductor to any of these:
 a cut into it is where current leaves the modelled conductor. No shipped deck
 has either kind of gap, and a coefficient file cannot express the second.
+
+### Curated-coefficient gaps: `conductors_without_capacitance_coefficient` (issue #12312)
+
+`conductors_without_capacitance_coefficient` lists each declared conductor
+whose ground capacitance model is absent, in layer-role order. Diffusion uses
+the deck's bound active layer, followed by poly, each named `sub_metals` level
+and each indexed metal level. A wiring-only coefficient file with no active
+binding skips diffusion. The built-in `sg13g2` deck reports this gap.
+
+```json
+"conductors_without_capacitance_coefficient": [
+  {"role": "diffusion", "layer": 1, "datatype": 0}
+]
+```
+
+A model whose coefficients are an explicit `0.0` is a model and is not listed;
+an absent or `null` one is. It is present on every `--parasitics` report, with
+or without a critical-net selection, and is a deck-level statement that does
+not depend on the layout. It reports substrate (ground) models only: a listed
+conductor has no ground entry from that layer, and an unlisted one can still
+lack a coupling term (see the pair lists above and below). Like the
+cross-layer list it is not mirrored into `warnings[]`.
 
 ### Curated-coefficient gaps: `overlap_pairs_without_coefficient` (issue #760)
 

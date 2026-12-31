@@ -10840,22 +10840,20 @@ raising `timeout_s` only 6×, and every one of 45 corners came back
 `timeout` after burning its full budget with no usable result, for ~45
 wall-clock hours of saturated cores before anyone noticed the shape.
 
-Before the grid starts, `klt sim` runs a coarse, advisory-only sanity check
-on `options.timeout_s` against a `tran` analysis's own declared step/window
-(scoped to `kind: "tran"` — `op`/`dc`/`ac` have no "window of simulated
-time" concept). It compares `timeout_s` against the number of timepoints
-implied by `window / step`, under a deliberately generous floor (50
-timepoints/second — **not** a real per-engine throughput estimate; ngspice's
-actual rate depends heavily on circuit size/complexity and is not knowable
-without running it, and can be *orders of magnitude* slower than this floor
-in practice, as the incident above shows). When `timeout_s` looks
-implausible even under that generous floor, the response carries an
-advisory string:
+Before the grid starts, `klt sim` estimates timepoints for a `tran` analysis
+by dividing its stop time (`tstop`) by its explicit maximum step (`tmax`, the
+fourth timing argument). If `tmax` is absent or does not parse as a finite
+positive number, the estimate uses the suggested step (`tstep`, the first
+argument). For example, `1n 0.1 0 1e-3` gives about 100 timepoints. At the
+heuristic's rate of 50 timepoints per second, that is 2 seconds per corner.
+If `options.timeout_s` is below the estimate, the report includes the advisory
+shown below. Actual runtime depends on adaptive timesteps and circuit
+complexity.
 
 ```json
 {
   "environment": {
-    "timeout_preflight_warning": "options.timeout_s (1s) looks implausible for a tran analysis with ~1e+05 timepoints (1n step, 100u window) -- even 50 timepoints/s (a generous floor, not a real engine-rate estimate) would need 2e+03s per corner. This is only a coarse, advisory pre-grid heuristic -- it does not block the sweep, and a plausible-looking budget can still turn out to be too short in practice."
+    "timeout_preflight_warning": "options.timeout_s (1s) looks implausible for a tran analysis with ~100 timepoints (1e-3 maximum step, 0.1 window) -- even 50 timepoints/s (a generous floor, not a real engine-rate estimate) would need 2s per corner. This is only a coarse, advisory pre-grid heuristic -- it does not block the sweep, and a plausible-looking budget can still turn out to be too short in practice."
   }
 }
 ```

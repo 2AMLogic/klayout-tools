@@ -4166,16 +4166,14 @@ def test_run_sim_unresolvable_ngspice_binary_env_var_raises(tmp_path, monkeypatc
 # --------------------------------------------------------------------------- #
 
 
-def test_preflight_timeout_warning_flags_implausible_budget():
-    # ~1e5 timepoints (1n step, 100u window); even the deliberately generous
-    # 50 timepoints/s floor needs ~2000s, so a 1s budget is obviously
-    # implausible.
+@pytest.mark.parametrize("suffix", ["", " 0", " 0 uic", " 0 0", " 0 -1u", " 0 1e999"])
+def test_preflight_timeout_warning_uses_tstep_without_valid_tmax(suffix):
     warning = sim._preflight_timeout_warning(
-        analysis={"kind": "tran", "args": "1n 100u"}, timeout_s=1
+        analysis={"kind": "tran", "args": "1n 0.1" + suffix}, timeout_s=1
     )
     assert warning is not None
-    assert "options.timeout_s" in warning
-    assert "tran" in warning
+    assert "~1e+08 timepoints (1n step" in warning
+    assert "2e+06s per corner" in warning
 
 
 def test_preflight_timeout_warning_none_for_plausible_budget():
@@ -4196,53 +4194,49 @@ def test_preflight_timeout_warning_none_for_non_tran_analysis():
     assert warning is None
 
 
-def test_preflight_timeout_warning_none_for_unparseable_args():
+@pytest.mark.parametrize("args", ["not-a-number", "bad 0.1 0 1m", "1n bad 0 1m"])
+def test_preflight_timeout_warning_none_for_unparseable_args(args):
     warning = sim._preflight_timeout_warning(
-        analysis={"kind": "tran", "args": "not-a-number"}, timeout_s=1
+        analysis={"kind": "tran", "args": args}, timeout_s=1
     )
     assert warning is None
 
 
-def test_run_sim_stubbed_implausible_timeout_surfaces_preflight_warning(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "args, timeout_s, estimate, runtime",
+    [
+        ("1n 100u", 1, "~1e+05 timepoints (1n step", "2e+03s"),
+        ("1n 1u", 30, None, None),
+        ("1n 0.1 0 1e-3", 10, None, None),
+        ("1n 0.1 0 1e-3", 1, "~100 timepoints (1e-3 maximum step", "2s"),
+        ("1m 0.1 0 100u", 10, "~1e+03 timepoints (100u maximum step", "20s"),
+    ],
+)
+def test_run_sim_timeout_preflight(
+    tmp_path, monkeypatch, args, timeout_s, estimate, runtime
 ):
     _write_body(tmp_path)
     request = _write_request(
         tmp_path,
         {
             "netlist": "body.spice",
-            "analysis": {"kind": "tran", "args": "1n 100u"},
-            "options": {"timeout_s": 1},
+            "analysis": {"kind": "tran", "args": args},
+            "options": {"timeout_s": timeout_s},
         },
     )
     _stub_subprocess_run(monkeypatch)
-
     report = sim.run_sim(str(request))
 
-    warning = report["environment"]["timeout_preflight_warning"]
-    assert "options.timeout_s" in warning
-    # Advisory only -- never blocks the sweep; the stubbed corner still runs
-    # and passes normally.
     assert report["status"] == "not_checked"
-
-
-def test_run_sim_stubbed_plausible_timeout_omits_preflight_warning(
-    tmp_path, monkeypatch
-):
-    _write_body(tmp_path)
-    request = _write_request(
-        tmp_path,
-        {
-            "netlist": "body.spice",
-            "analysis": {"kind": "tran", "args": "1n 1u"},
-            "options": {"timeout_s": 30},
-        },
-    )
-    _stub_subprocess_run(monkeypatch)
-
-    report = sim.run_sim(str(request))
-
-    assert "timeout_preflight_warning" not in report["environment"]
+    (corner,) = report["corners"]
+    assert corner["status"] == "pass"
+    if estimate is None:
+        assert "timeout_preflight_warning" not in report["environment"]
+    else:
+        warning = report["environment"]["timeout_preflight_warning"]
+        assert "options.timeout_s" in warning
+        assert estimate in warning
+        assert f"would need {runtime} per corner" in warning
 
 
 # --------------------------------------------------------------------------- #

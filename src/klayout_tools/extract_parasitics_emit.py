@@ -9,7 +9,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .decks.parasitics import GATE_ROLE
 from .extract_abstract import _sanitize_instance_name
 from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
 from .extract_star_gate_poly import star_leg_resistances
@@ -439,17 +438,15 @@ def emit_coupling_capacitors(
 ) -> tuple[float, int]:
     """Emit one capacitor per pair between hubs identified by net ID.
 
-    Gate rows can reach substrate references, which have no ground R/C
-    entry or prepared hub. Use the original node for those endpoints.
+    A coupled gate or substrate reference may have no ground R/C entry.
+    Its original extracted node is the coupling endpoint.
     Return the emitted coupling capacitance in fF and the card count.
     """
     total_cc_ff = 0.0
     cc_count = 0
     name_counts: dict[str, int] = {}
     for pair in coupled_pairs:
-        if nets_by_id and any(
-            roles[0] == GATE_ROLE for roles in pair.get("cross_layer_pairs", ())
-        ):
+        if nets_by_id is not None:
             for net_id in (pair["net_a_id"], pair["net_b_id"]):
                 if net_id not in hub_by_net and (net := nets_by_id.get(net_id)):
                     hub_by_net[net_id] = net

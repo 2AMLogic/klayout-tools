@@ -157,7 +157,7 @@ def test_bottom_plate_shields_the_landing(
     assert _coupled(_nets(report)["TOPP"]) == (
         {"BOT": pytest.approx(expected_coupling)} if coupled_area else {}
     )
-    assert report["parasitics"]["model_revision"] == 5
+    assert report["parasitics"]["model_revision"] == 6
 
 
 def test_layout_without_capacitor_is_ordinary_coupling(tmp_path):

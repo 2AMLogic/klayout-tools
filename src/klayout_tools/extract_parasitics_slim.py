@@ -75,7 +75,8 @@ def coupling_by_layer_pair_histogram(nets: list[dict[str, Any]]) -> dict[str, An
     (issue #9516). Attribute the capacitor's full value to each vertical
     pair in ``levels``, to ``i/i`` for each index in ``lateral_levels``, and
     to each ``cross_layer_pairs`` entry (issue #11237, keyed ``"poly/<i>"``
-    or ``"<i>/<j>"``). A multi-layer capacitor contributes to several
+    or ``"<i>/<j>"``) and each ``poly_pairs`` entry (issue #12312, adding
+    ``"poly/poly"``). A multi-layer capacitor contributes to several
     buckets, so use the report scalars ``cc_count`` and
     ``total_coupling_capacitance_ff`` for totals.
     """
@@ -101,6 +102,7 @@ def coupling_by_layer_pair_histogram(nets: list[dict[str, Any]]) -> dict[str, An
                 (level, level) for level in coupled.get("lateral_levels") or ()
             )
             layer_pairs.extend(coupled.get("cross_layer_pairs") or ())
+            layer_pairs.extend(coupled.get("poly_pairs") or ())
             for lo, hi in layer_pairs:
                 bucket = histogram.setdefault(
                     f"{lo}/{hi}", {"count": 0, "capacitance_ff": 0.0}
