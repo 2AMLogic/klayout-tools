@@ -283,7 +283,8 @@ def _deck_map(tmp_path, **header):
             zip(["a", "b"], ["launched", "failed"], slices, strict=True)
         )
     ]
-    return write_map(tmp_path, rows, deck_slices=slices, mode="decks", **header)
+    header = {"deck_slices": slices, "mode": "decks", **header}
+    return write_map(tmp_path, rows, **header)
 
 
 def test_a_split_deck_map_is_cancelled(tmp_path, monkeypatch, capsys):

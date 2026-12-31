@@ -1,9 +1,10 @@
 """``klt sim --cancel <dir>/batch-shards.json``: cancel every uncollected job a
 shard map records (issue #12375).
 
-The whole map is checked before the first cancel: its shape and job ids, the
-destination it records and, when a request is supplied, the request identity it
-records. Each job is then cancelled through the single-job path
+The whole map is checked before the first cancel
+(:mod:`klayout_tools.sim_batch_cancel_checks`): its shape, job ids and saved
+records, the destination it records and, when a request is supplied, the request
+identity it records. Each job is then cancelled through the single-job path
 (:func:`~klayout_tools.sim_batch_cancel.cancel_job_with_config`). One
 job's failure does not stop the rest, and a run sends each cancel once.
 
@@ -25,14 +26,9 @@ from typing import Any
 
 from . import (
     sim_batch,
-    sim_batch_pdk,
     sim_batch_shard_map,
     sim_batch_shards,
-    sim_commands,
-    sim_decks,
-    sim_decks_shard_map,
 )
-from ._batch_common import is_job_id
 from ._broken_pipe import print_diagnostic
 from .output_lock import hold_output_dir
 from .sim_batch_cancel import (
@@ -42,33 +38,23 @@ from .sim_batch_cancel import (
     job_already_finished,
     resolve_cancel_config,
 )
+from .sim_batch_cancel_checks import (
+    CANCEL_FIELD,
+    CANCELLABLE,
+    RECORD_KEYS,
+    binding,
+    check_destination,
+    check_request,
+    read_map,
+    refusal,
+    settled,
+    verify_legacy_bucket,
+)
 from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_errors import SimError
-from .sim_staging_data import STAGED_DATA_FILES_FIELD
 
 #: Schema version of the map-cancel envelope (a new document, so it starts at 1).
 CANCEL_MAP_SCHEMA_VERSION = 1
-
-#: The map row key holding the last cancel of that row's job.
-CANCEL_FIELD = "cancel"
-
-#: Row states that name a job which may be live.
-_CANCELLABLE = ("submitted", "launching", "launched")
-
-#: Recorded outcomes a repeat does not send again.
-_SETTLED = ("cancelled", "finished")
-
-#: The outcome fields carried between the map record and the report.
-_RECORD_KEYS = (
-    "outcome",
-    "attempted_at",
-    "detail",
-    "error_code",
-    "hint",
-    "status_state",
-    "warnings",
-    "unterminated_instances",
-)
 
 _EXIT_STATUS = re.compile(r"failed \(exit (-?\d+)\)")
 
@@ -84,8 +70,9 @@ def cancel_shard_map(
     single-job cancel.
 
     Raises :class:`SimError` before any fleet mutation for a map that is
-    missing, malformed, unsupported or inconsistent, or that records another
-    destination or request, and
+    missing, malformed, unsupported or inconsistent, that records another
+    destination or request, or when no region is established for the sends,
+    and
     :class:`~klayout_tools.output_lock.OutputLockError` while a run on this
     host owns the map's directory.
     """
@@ -93,18 +80,28 @@ def cancel_shard_map(
     target = os.path.realpath(path)
     with hold_output_dir(os.path.dirname(target)):
         try:
-            document = _read(path)
+            document = read_map(path)
             if request is not None:
-                _check_request(path, document, request)
+                check_request(path, document, request)
             config = resolve_cancel_config(request or {})
-            _check_destination(document, config)
+            if config.region is None:
+                # Each send would let the provisioner pick its region again.
+                raise refusal(
+                    path,
+                    "needs one region for all its cancels. Set request.batch.region, "
+                    "KLT_BATCH_REGION or a literal BATCH_REGION in batch-fleet.env "
+                    "to the region the jobs were launched in. A map recording no "
+                    "region is cancelled one job at a time with --cancel JOB_ID",
+                )
+            check_destination(document, config)
         except ValueError as exc:
-            raise _refusal(path, str(exc)) from exc
+            raise refusal(path, str(exc)) from exc
+        verify_legacy_bucket(path, document, request or {}, config)
         rows, skipped = _plan(document)
         jobs = []
         for number, row in enumerate(rows, start=1):
             report = _cancel_row(
-                config, target, document["fingerprint"], row, f"{number}/{len(rows)}"
+                config, target, binding(document), row, f"{number}/{len(rows)}"
             )
             if "reason" in report:
                 skipped.append(report)
@@ -127,131 +124,6 @@ def cancel_shard_map(
     return envelope, config.profile
 
 
-def _refusal(path: str, reason: str) -> SimError:
-    return SimError(
-        f"--cancel: shard map {path} {reason}. Nothing was cancelled",
-        code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-    )
-
-
-def _read(path: str) -> dict[str, Any]:
-    try:
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
-        if isinstance(document, dict) and document.get("mode") == sim_decks.DECK_MODE:
-            # Validate the same deck document whose rows we will act on.
-            document = sim_decks_shard_map.read_document(path, action="--cancel")
-        _check_shape(document)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise ValueError(
-            f"is missing, unreadable, unsupported or inconsistent ({exc})"
-        ) from exc
-    return document
-
-
-def _check_shape(document: Any) -> None:
-    if not isinstance(document, dict):
-        raise ValueError("not a JSON object")
-    version = document["schema_version"]
-    if type(version) is not int or version != 1:
-        raise ValueError("unsupported schema_version")
-    if not (isinstance(document["fingerprint"], str) and document["fingerprint"]):
-        raise ValueError("invalid fingerprint")
-    hosts = document["hosts"]
-    if type(hosts) is not int or hosts < 1:
-        raise ValueError("invalid hosts")
-    rows = document["shards"]
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        raise ValueError("shards must be a list of objects")
-    states: tuple[str | None, ...] = (None, "pending", "collected", *_CANCELLABLE)
-    is_deck_map = document.get("mode") == sim_decks.DECK_MODE
-    if is_deck_map != (sim_decks_shard_map.SLICES_KEY in document):
-        raise ValueError("deck mode and deck_slices must agree")
-    if is_deck_map:
-        states = (*states, "failed")  # a deck shard held back before launch
-    for row in rows:
-        _check_row(row, states)
-    sim_batch_shard_map.replacement_job_ids(document)
-    sim_batch_shard_map.active_entries(document, hosts)  # no duplicate slot or job
-
-
-def _check_row(row: dict[str, Any], states: tuple[str | None, ...]) -> None:
-    index = row["index"]
-    if type(index) is not int or index < 0:
-        raise ValueError(f"invalid shard index {index!r}")
-    if not is_job_id(row["job_id"]):
-        raise ValueError(f"invalid recorded job ID {row['job_id']!r}")
-    if not isinstance(row["units_sha256"], str):
-        raise ValueError(f"shard {index} has no units_sha256")
-    if row.get("state") not in states:
-        raise ValueError(f"shard {index} has unrecognized state {row.get('state')!r}")
-    if not isinstance(row.get("location", {}), dict):
-        raise ValueError(f"shard {index} has an invalid location")
-
-
-def _check_request(
-    path: str, document: dict[str, Any], request: dict[str, Any]
-) -> None:
-    """Refuse a request other than the one the map's jobs were submitted from,
-    as far as the map records it. An older map records no request digest."""
-    slices = document.get(sim_decks_shard_map.SLICES_KEY)
-    decks = request.get(sim_decks.DECKS_FIELD)
-    other_kind = sim_commands.COMMANDS_FIELD in request or (slices is None) != (
-        decks is None
-    )
-    if other_kind:
-        raise _refusal(path, "records a different kind of request from the one given")
-    if slices is not None:
-        known = {deck.get("id") for deck in decks or () if isinstance(deck, dict)}
-        missing = sorted({i for ids in slices for i in ids} - known)
-        if missing:
-            raise _refusal(path, f"names decks {missing} the request does not declare")
-    digests = ("request_sha256", sim_batch_shard_map.DISPATCH_DIGEST_FIELD)
-    if not any(key in document for key in digests):
-        return
-    # None of these changes which jobs a request names: the PDK gate (its flag
-    # is refused with ``--cancel``), the client switch ``options.resume``, and
-    # the marker a submit adds for a netlist that ships data files.
-    forms = [
-        {**form, **marker}
-        for base in (request, sim_batch_pdk.apply_request_gate(request, True))
-        for form in sim_decks_shard_map.resume_switch_forms(base)
-        for marker in ({}, {STAGED_DATA_FILES_FIELD: True})
-    ]
-    if all(
-        sim_batch_shards.shard_map_mismatch(document, form, require_digest=True)
-        is not None
-        for form in forms
-    ):
-        raise _refusal(
-            path,
-            "was submitted from a different request. Pass the request file and "
-            "run overrides it was submitted with, or omit the request to cancel "
-            "what the map records",
-        )
-
-
-def _check_destination(document: dict[str, Any], config: sim_batch.BatchConfig) -> None:
-    """Every part of the destination the map records, in its header or in a
-    row, must be the one this command resolves to."""
-    resolved = sim_decks_shard_map.job_location(config)
-    records = [document, *(row.get("location", {}) for row in document["shards"])]
-    differ = sorted(
-        {
-            key
-            for record in records
-            for key, value in resolved.items()
-            if key in record and record[key] != value
-        }
-    )
-    if differ:
-        raise ValueError(
-            f"records a different batch {', '.join(differ)} from the one this "
-            "command resolves to. Pass the request file the jobs were submitted "
-            "with, or restore its KLT_BATCH_* settings",
-        )
-
-
 def _skip_reason(
     row: dict[str, Any], hosts: int, replaced: frozenset[str]
 ) -> str | None:
@@ -260,7 +132,7 @@ def _skip_reason(
     if row["index"] >= hosts or row.get(SUPERSEDED_FIELD):
         return "retired"
     state = row.get("state") or "launched"  # an older map's launched shard
-    return None if state in _CANCELLABLE else state
+    return None if state in CANCELLABLE else state
 
 
 def _plan(
@@ -294,7 +166,7 @@ def _skipped(
 def _cancel_row(
     config: sim_batch.BatchConfig,
     path: str,
-    fingerprint: str,
+    validated: dict[str, Any],
     row: dict[str, Any],
     progress: str,
 ) -> dict[str, Any]:
@@ -307,10 +179,13 @@ def _cancel_row(
         "job_uri": sim_batch.job_uri(config, job_id),
     }
     try:
-        document = _read(path)
-        if document["fingerprint"] != fingerprint:
-            raise ValueError("the shard map fingerprint changed before cancellation")
-        _check_destination(document, config)
+        document = read_map(path)
+        if binding(document) != validated:
+            raise ValueError(
+                "the shard map fingerprint, request or destination changed "
+                "before cancellation"
+            )
+        check_destination(document, config)
         current = _current_row(document, row)
         reason = _skip_reason(
             current,
@@ -333,9 +208,9 @@ def _cancel_row(
             "record_error": str(exc),
         }
     previous = current.get(CANCEL_FIELD)
-    if isinstance(previous, dict) and previous.get("job_id") == job_id:
-        if previous.get("outcome") in _SETTLED:
-            kept = {key: previous[key] for key in _RECORD_KEYS if key in previous}
+    if previous is not None and previous["job_id"] == job_id:
+        if settled(previous):
+            kept = {key: previous[key] for key in RECORD_KEYS if key in previous}
             return {
                 **report,
                 **kept,
@@ -343,7 +218,7 @@ def _cancel_row(
                 "resolved": True,
                 "recorded": True,
             }
-        report["previous_outcome"] = previous.get("outcome")
+        report["previous_outcome"] = previous["outcome"]
     # One cancel can take minutes (the provisioner waits out an in-flight launch).
     print_diagnostic(
         f"klt sim: --cancel: shard {row['index']} job {job_id} ({progress})"
@@ -366,11 +241,8 @@ def _cancel_row(
         pass
     result = _attempt(config, job_id)
     attempted = result.pop("attempted", True)
-    error = _persist(path, fingerprint, row, {**record, **result})
-    resolved = result["outcome"] in _SETTLED or (
-        result["outcome"] == "nothing_to_cancel"
-        and result["status_state"] in sim_batch.BATCH_TERMINAL_STATES
-    )
+    error = _persist(path, validated, row, {**record, **result})
+    resolved = settled(result)
     report.update(
         result,
         attempted_at=record["attempted_at"],
@@ -435,19 +307,28 @@ def _current_row(document: dict[str, Any], row: dict[str, Any]) -> dict[str, Any
         if current["index"] == row["index"] and current["job_id"] == row["job_id"]:
             if current["units_sha256"] != row["units_sha256"]:
                 raise ValueError("the shard's units changed before cancellation")
+            if current.get("location") != row.get("location"):
+                raise ValueError("the shard's location changed before cancellation")
             return current
     raise ValueError("the shard map no longer lists this job at its original index")
 
 
 def _persist(
-    path: str, fingerprint: str, row: dict[str, Any], record: dict[str, Any]
+    path: str,
+    validated: dict[str, Any],
+    row: dict[str, Any],
+    record: dict[str, Any],
 ) -> str | None:
-    """Merge the result into the latest map, preserving changes during the call."""
+    """Merge the result into the latest map, preserving changes during the call.
+    A map now bound to another request or destination is left as it is."""
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
-        if document["fingerprint"] != fingerprint:
-            return "the shard map fingerprint changed during cancellation"
+        if binding(document) != validated:
+            return (
+                "the shard map fingerprint, request or destination changed "
+                "during cancellation; the result was not written"
+            )
         _current_row(document, row)[CANCEL_FIELD] = record
         sim_batch_shard_map._publish_batch_json(path, document)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:

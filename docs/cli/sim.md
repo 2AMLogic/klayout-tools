@@ -3894,26 +3894,40 @@ klt sim request.json --cancel out/batch-shards.json --format json
 
 The destination resolves as for one job ID, from the request (when given), the
 `$KLT_BATCH_*` environment and `batch-fleet.env`, under the same job-store
-check. All jobs use the same resolved script, profile and region. Before each
-cancel, klt checks that the provisioner still uses the same bucket and jobs
-prefix. The whole map is read and checked **before the first cancel**. The
+check. All jobs use the same resolved script, profile and region. The region
+must be known to klt: from `request.batch.region`, `$KLT_BATCH_REGION` or a
+literal `BATCH_REGION` in `batch-fleet.env`. A value klt cannot read, such as
+`BATCH_REGION=$FLEET_LOCATION`, does not count, because the provisioner would
+resolve it again at each cancel. A map that records no region (`region: null`)
+is cancelled one job at a time with `--cancel <job-id>`. Before each cancel,
+klt checks that the provisioner still uses the same bucket and jobs prefix. The
+whole map is read and checked **before the first cancel**. The
 command exits `1`, having cancelled and written nothing, when:
 
 - the map is missing, is not JSON, has an unsupported `schema_version`, or is
   inconsistent: an invalid job ID, shard index or state, a repeated active job
   ID or index, a mismatch between `mode: "decks"` and the presence of
-  `deck_slices`, or a deck map whose rows do not match its deck lists
+  `deck_slices`, a deck map whose rows do not match its deck lists or that
+  lists a deck twice, a corner row whose `units` do not match its
+  `units_sha256`, or a saved `cancel` record with a field of the wrong type, an
+  unknown `outcome` or contradicting fields
   (`error.code: "resume_fingerprint_mismatch"`, or `"batch_shard_map_filename"`
   for another file name);
+- no region is established, as above;
 - the map records a `jobs_prefix`, `region`, `profile` or bucket digest, in its
   header or a row, other than the resolved one;
+- an older map records no bucket digest and the bucket cannot be verified as
+  for `--resume`: no recorded job is found in it, or the read is inconclusive
+  (a supplied request that names `batch.bucket` and matches the recorded
+  digest also verifies it);
 - a request is given that is not the one the map records: another kind of
   request, a `decks` map naming decks it does not declare, or a different
   request digest. Pass the split and override flags of the submit
   (`--max-units-per-job`, `--max-workers`, `--budget-s`, `--timeout-s`,
   `--pdk-root`, `--capacity-retries`), or omit the request.
-  `--require-pdk-match` need not be repeated (`--cancel` refuses it). A map
-  that records no digest accepts any request of the same kind.
+  `--require-pdk-match` need not be repeated (`--cancel` refuses it). A `decks`
+  map that records no request digest is matched by its `fingerprint`; a corner
+  map that records none accepts any corner request.
 
 | Row | What happens |
 | --- | ------------ |
@@ -3952,11 +3966,11 @@ Exit `0` means `status: "complete"`; exit `4` means `"incomplete"`; `1` is a
 refusal before any cancel; `2` a usage error.
 
 Before each send, klt rereads the map. It skips a job that has become
-ineligible, such as a shard collected during the preceding cancel. If the
-row disappeared or its identity changed, klt reports a failed job with
-`attempted: false` and `record_error`. A changed job store or a newly configured
-region where none was resolved also prevents
-the send and gives a failed outcome with `detail`.
+ineligible, such as a shard collected during the preceding cancel. If the row
+disappeared or changed identity, or the map's fingerprint, request digest or
+destination changed, klt reports a failed job with `attempted: false` and
+`record_error`. A changed job store also prevents the send and gives a failed
+outcome with `detail`.
 
 **The map keeps the outcomes.** Each job's row gains a `cancel` object
 (`job_id`, `attempted_at`, `outcome` and the detail fields above), written as
@@ -3964,12 +3978,15 @@ the send and gives a failed outcome with `detail`.
 interrupted run leaves a true record. No other field changes, and each write
 starts from the map on disk. If a write fails, the remaining jobs are still
 cancelled, and the report names the unrecorded IDs with their outcomes
-(`recorded: false`, `record_error`).
+(`recorded: false`, `record_error`). A result is not written to a map whose
+fingerprint, request digest or destination changed while the cancel ran; the
+report still gives the outcome, as unrecorded.
 
-**Running it again** sends nothing for a job recorded `cancelled` or
-`finished`. It sends the cancel again for every other job, `unknown` included,
-and reports the earlier result as `previous_outcome`. This is your decision to
-retry, not `klt`'s.
+**Running it again** sends nothing for a job whose record is resolved:
+`cancelled`, `finished`, or `nothing_to_cancel` with a terminal
+`status_state`. It sends the cancel again for every other job, `unknown`
+included, and reports the earlier result as `previous_outcome`. This is your
+decision to retry, not `klt`'s.
 
 `--attach` and `--resume` read the updated map as before. The `cancel` object
 authorizes nothing: `--resume` still reads each job's status, and replaces a

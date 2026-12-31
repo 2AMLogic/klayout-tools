@@ -137,10 +137,6 @@ def provisioner_owns_store(config: sim_batch.BatchConfig) -> bool:
     """Whether ``config``'s job store is the one the provisioner reads. Its
     cancel verb has no bucket or prefix argument, so it can reach no other."""
     fleet = sim_batch._read_fleet_config(config.provision_script)
-    return _matches_store(config, fleet)
-
-
-def _matches_store(config: sim_batch.BatchConfig, fleet: dict[str, str]) -> bool:
     return (fleet.get("BATCH_JOB_BUCKET"), fleet.get("BATCH_JOBS_PREFIX")) == (
         config.bucket,
         config.jobs_prefix,
@@ -149,18 +145,11 @@ def _matches_store(config: sim_batch.BatchConfig, fleet: dict[str, str]) -> bool
 
 def _require_destination(config: sim_batch.BatchConfig) -> None:
     # The provisioner reads the job store from its own fleet config.
-    fleet = sim_batch._read_fleet_config(config.provision_script)
-    if not _matches_store(config, fleet):
+    if not provisioner_owns_store(config):
         raise BatchCancelDestinationMismatch(
             "cannot cancel: the job store must match BATCH_JOB_BUCKET and "
             "BATCH_JOBS_PREFIX in batch-fleet.env beside the provision script; "
             "check the fleet configuration and any batch bucket or prefix override"
-        )
-    # With no --region argument the provisioner uses its own default. Refuse
-    # a newly configured region that would bypass the pinned destination.
-    if config.region is None and fleet.get("BATCH_REGION"):
-        raise BatchCancelDestinationMismatch(
-            "cannot cancel: the fleet region changed after resolving the destination"
         )
 
 

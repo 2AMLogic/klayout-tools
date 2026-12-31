@@ -95,15 +95,13 @@ def test_a_mixed_map_cancels_each_possibly_live_job_once(tmp_path, monkeypatch, 
     assert not runner.argvs_matching("status --json")
 
 
-@pytest.mark.parametrize("change", ["profile", "store", "new_region"])
+@pytest.mark.parametrize("change", ["profile", "store"])
 def test_cancel_keeps_validated_destination(tmp_path, monkeypatch, capsys, change):
     runner = install(tmp_path, monkeypatch)
     monkeypatch.delenv(sb.REGION_ENV)
     fleet = tmp_path / "batch-fleet.env"
-    region = None if change == "new_region" else "us-east-1"
-    if region:
-        fleet.write_text(FLEET_ENV + "BATCH_REGION=us-east-1\n")
-    path = write_map(tmp_path, [row(0, "a"), row(1, "b")], region=region)
+    fleet.write_text(FLEET_ENV + "BATCH_REGION=us-east-1\n")
+    path = write_map(tmp_path, [row(0, "a"), row(1, "b")])
 
     def change_fleet():
         store = FLEET_ENV.replace("jobs", "other") if change == "store" else FLEET_ENV
@@ -115,7 +113,7 @@ def test_cancel_keeps_validated_destination(tmp_path, monkeypatch, capsys, chang
     runner.cancel_answers["a"] = change_fleet
     code, payload = _cancel(path, capsys)
 
-    assert payload["region"] == region
+    assert payload["region"] == "us-east-1"
     if change != "profile":
         assert code == 4
         assert runner.cancelled == ["a"]
@@ -219,17 +217,17 @@ def test_a_repeat_skips_settled_jobs_and_reports_the_rest(
     code, payload = _cancel(path, capsys)
 
     assert code == 4
-    assert runner.cancelled == ["denied", "slow", "killed", "idle", "queued", "stuck"]
+    assert runner.cancelled == ["denied", "slow", "killed", "queued", "stuck"]
     by_job = {job["job_id"]: job for job in payload["jobs"]}
     assert set(by_job) == set(jobs)
-    for job in ("ok", "done"):
+    for job in ("ok", "done", "idle"):
         assert by_job[job]["attempted"] is False
         assert by_job[job]["resolved"] is True
     assert by_job["done"]["outcome"] == "finished"
     assert by_job["slow"]["previous_outcome"] == "unknown"
     assert by_job["slow"]["outcome"] == "cancelled"
     assert by_job["killed"]["outcome"] == "unknown"
-    assert payload["attempted"] == 6
+    assert payload["attempted"] == 5
 
 
 def test_an_interrupted_run_keeps_what_it_learned(tmp_path, monkeypatch, capsys):
@@ -398,6 +396,7 @@ def test_attach_reads_an_updated_map(tmp_path, monkeypatch, capsys):
 
 def test_a_map_written_by_a_split_deck_run_is_read(tmp_path, monkeypatch, capsys):
     """The real writer's deck-list map, with the split flag the run used."""
+    monkeypatch.setenv(sb.REGION_ENV, "us-east-1")
     _fleet, request = _submit_split(tmp_path, monkeypatch)
     path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
     document = json.loads(path.read_text())
@@ -481,6 +480,7 @@ def test_the_request_of_a_corner_submit_matches_its_map(
 def test_the_request_of_a_deck_submit_matches_its_map(
     tmp_path, monkeypatch, capsys, flags
 ):
+    monkeypatch.setenv(sb.REGION_ENV, "us-east-1")
     _install(monkeypatch)
     request = _request(tmp_path)
     request["models"] = {"pdk_expect": {"stamp_sha256": "a" * 64}}
