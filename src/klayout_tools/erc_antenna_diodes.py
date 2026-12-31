@@ -2,8 +2,9 @@
 
 Runs after the gate loop has graded every ``levels[]`` entry:
 
-- ``--pdk gf180mcu`` -- diagnostics only, see
-  :func:`~klayout_tools.erc_antenna_gf180mcu.annotate_contacted_diffusion`.
+- ``--pdk gf180mcu`` (issue #12368) -- ``levels[].diode_credit``, the deck's
+  per-oxide, per-stage diode credit (:mod:`.erc_antenna_gf180mcu_credit`),
+  and the ``has_contacted_diffusion`` diagnostic.
 - ``--pdk ihp-sg13g2`` (issue #11761) -- ``gates[].antenna_diode`` on every
   graded gate, and the runset's with-diode metal limit (``Ant_e``) on a gate
   that meets the runset's connected-diffusion criterion.
@@ -44,6 +45,7 @@ from typing import Any
 from . import erc_antenna_gf180mcu as _gf180
 from ._layout import ActiveIndex, region
 from .erc_antenna import _antenna_remedy, _antenna_verdict
+from .erc_antenna_gf180mcu_credit import PolygonIndex, apply_diode_credit
 from .erc_antenna_ihp import SG13G2_ANTENNA_SOURCE_URL
 
 #: ``Ant_e``: maximum cumulative metal area / gate area *with* a diode.
@@ -96,8 +98,16 @@ def annotate_diode_evidence(
 ) -> None:
     """Apply ``pdk``'s diode handling to the graded ``(gate, net)`` rows,
     in place. Exempt and ``findings_only`` gates are not in ``graded``."""
-    if pdk == "gf180mcu":
-        violating = [p for p in graded if p[0]["antenna_verdict"] == "violate"]
+    if pdk == "gf180mcu" and graded:
+        uncredited = {id(g) for g, _ in graded if g["antenna_verdict"] == "violate"}
+        apply_diode_credit(graded, layout, top, stackup, vias, active, l2n)
+        # The diagnostic keeps every gate it had before the credit, and gains
+        # any the per-oxide grading newly violates.
+        violating = [
+            pair
+            for pair in graded
+            if id(pair[0]) in uncredited or pair[0]["antenna_verdict"] == "violate"
+        ]
         _gf180.annotate_contacted_diffusion(
             violating, layout, top, stackup, vias, active, l2n
         )
@@ -121,18 +131,23 @@ def diode_note(gate: dict[str, Any]) -> str:
     )
 
 
-class _PolygonIndex(ActiveIndex):
-    """:class:`ActiveIndex` that can also return whole indexed polygons."""
-
-    def polygons_under(self, probe: Any) -> Any:
-        """The indexed polygons ``probe`` overlaps with positive area."""
-        overlap = self.intersect(probe)
-        if overlap.is_empty():
-            return overlap
-        local = self._kdb.Region(
-            self._cell.begin_shapes_rec_touching(self._layer, overlap.bbox())
-        )
-        return local.interacting(overlap)
+# Not named `credit_note`: CodeQL's sensitive-data name heuristic reads
+# `credit_no...` as a "credit number" and flags the text report line this
+# suffix is printed on (PR #12369, py/clear-text-logging-sensitive-data).
+# It holds antenna-diode areas, not financial data.
+def credit_suffix(level: dict[str, Any]) -> str:
+    """The text report's level-line suffix for ``levels[].diode_credit``."""
+    evidence = level.get("diode_credit")
+    if evidence is None:
+        return ""
+    if evidence["status"] == "unavailable":
+        return f" diode_credit=unavailable ({evidence['unavailable_reason']})"
+    return "".join(
+        f" {entry['oxide']}_ratio={entry['ratio']} "
+        f"(credit_area={entry['credit_area_um2']} um^2 "
+        f"x{entry['diode_multiplier']})"
+        for entry in evidence["oxide_classes"]
+    )
 
 
 def _sg13g2_unavailable_reason(
@@ -285,7 +300,7 @@ def _annotate_sg13g2(
     marked = ((diffusion - psd - nwell) + (diffusion & psd & nwell)) & region(
         layout, top, _RECOG_DIODE
     )
-    diffusion_index = _PolygonIndex(diffusion)
+    diffusion_index = PolygonIndex(diffusion)
     marked_index = ActiveIndex(marked.merged())
     layer_pairs = [(l2n.layer_index(m), l2n.layer_index(c)) for m, c in pairs]
     poly_index = l2n.layer_index(poly["name"])

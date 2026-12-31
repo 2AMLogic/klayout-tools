@@ -4165,10 +4165,9 @@ credit described above applies only to SG13G2.
 `--pdk gf180mcu` uses the metal antenna limits from
 [`libs.tech/klayout/tech/drc/rule_decks/antenna.rb`](https://github.com/google/gf180mcu-pdk/blob/f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7/libs.tech/klayout/tech/drc/rule_decks/antenna.rb)
 of `google/gf180mcu-pdk` at commit `f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`
-(the same pin as the curated gf180mcu deck), *without* a protection diode.
-Every metal level has the same limit, so one table covers the 3LM/4LM/5LM/6LM
-stacks; a level is graded only when the spec names it. The `stackup` role names
-are the deck's layer names:
+(the same pin as the curated gf180mcu deck). Every metal level has the same
+limit, so one table covers the 3LM/4LM/5LM/6LM stacks; a level is graded only
+when the spec names it. The `stackup` role names are the deck's layer names:
 
 | `stackup` role name | Limit | Source rule id |
 | -------------------- | ----: | --------------- |
@@ -4180,29 +4179,139 @@ are the deck's layer names:
 | `MetalTop`            | 400   | `ANT.16_i_ANT.7` |
 
 **Approximation, not exact equivalence.** The deck's metal rules measure
-`perimeter(layer) × thickness / gate area` (0.54 µm; the deck's
-`metal_top_thickness` for the topmost metal). `klt erc` computes cumulative
-connected *area* / gate area, the same connectivity-area-only approximation the
-sky130 table carries, so a verdict here can differ from the deck's own check.
+`perimeter(layer) × thickness / (gate area + mf × diode area)` (0.54 µm; the
+deck's `metal_top_thickness` for the topmost metal). `klt erc` keeps its own
+numerator, the cumulative connected conductor *area* up to the level, `GatPoly`
+included, the same connectivity-area-only approximation the sky130 table
+carries. It applies the deck's denominator to it (below). So a verdict here is
+not a deck run and can differ from the deck's own check:
+
+- The deck measures one metal layer's perimeter times its thickness; `klt erc`
+  sums the area of every layer up to the level. A narrow wire has more
+  sidewall than area, and lower metals count again here on each upper level.
+- A level violates when the ratio is strictly above 400; the deck also flags a
+  ratio equal to 400.
+- The top-metal thickness (`metal_top_thickness`) is not used.
+- Gate area is `stackup[0]` over `active_layer`; the deck also removes
+  `RES_MK` (110/5) from its gates.
 
 **Not graded** (no `levels[]` verdict possible): `ANT.1` (Poly2 perimeter /
 gate, 200), `ANT.8` (Contact / gate, 10), the via ratios `ANT.16_*_ANT.9`
 … `ANT.13` (Via1…Via5 area / gate, 20) — no gate rule is built in and
-contact/via are `vias[]` roles — the MIM-referenced `ANT.16_iii_*` rules, and
-the with-diode credit (`klt erc` does not model protection diodes). A spec that
-names its layers differently (e.g. `met1`) leaves those levels `unchecked` and
-rolls up to `clean_partial`.
+contact/via are `vias[]` roles — and the MIM-referenced `ANT.16_iii_*` rules.
+A spec that names its layers differently (e.g. `met1`) leaves those levels
+`unchecked` and rolls up to `clean_partial`.
 
-On a GF180 gate with a violating metal level, `gates[].has_contacted_diffusion` records whether
-the completed net's Metal1 reaches COMP outside drawn Poly2 through a Contact.
-A gate contact alone or active underneath an insulated strap yields `false`.
-A missing or incompatible Poly2, COMP, Metal1 or Contact declaration yields
-`null`. The field is present only for a violating GF180 antenna verdict.
+#### Connected-diode credit (`levels[].diode_credit`, issue #12368)
 
-The measurement identifies nets for comparison with the foundry deck. The ERC
-area ratio, limit and verdict still describe the uncredited accumulation. The
-amount of diode credit at a particular fabrication stage requires the foundry
-deck's geometry and connectivity rules.
+Every metal level graded from this table carries the deck's diode credit, and
+its `verdict` is the credited one. It is the primary verdict: it decides
+`gates[].antenna_verdict`, `remedy`, `status`, `antenna_summary` and the exit
+code. There is no flag and no second, uncredited verdict.
+
+```json
+"diode_credit": {
+  "status": "assessed",
+  "unavailable_reason": null,
+  "numerator_area_um2": 453.0,
+  "oxide_classes": [
+    {
+      "oxide": "thin",
+      "gate_area_um2": 1.0,
+      "credit_area_um2": 6.0,
+      "diode_multiplier": 2,
+      "effective_gate_area_um2": 13.0,
+      "ratio": 34.846154,
+      "ratio_max": 400.0,
+      "rule": "ANT.16_i_ANT.2",
+      "verdict": "pass"
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+| ----- | ------- |
+| `status` | `"assessed"`, or `"unavailable"` with the reason below. |
+| `unavailable_reason` | `null` when assessed. |
+| `numerator_area_um2` | The level's `cumulative_area_um2`. |
+| `oxide_classes[].oxide` | `"thin"` (gate oxide outside `Dualgate` 55/0) or `"thick"` (under it). A class the net has no gate oxide of is absent; `[]` when unavailable. |
+| `oxide_classes[].gate_area_um2` | The net's gate area of that class. |
+| `oxide_classes[].credit_area_um2` | Unweighted connected diode and well area credited to it. |
+| `oxide_classes[].diode_multiplier` | The deck's `mf`: 2 thin, 15 thick. |
+| `oxide_classes[].effective_gate_area_um2` | `gate_area_um2 + diode_multiplier × credit_area_um2`. |
+| `oxide_classes[].ratio` | `numerator_area_um2 / effective_gate_area_um2`. |
+| `oxide_classes[].ratio_max` | 400. |
+| `oxide_classes[].rule` | `ANT.16_i_ANT.<n>` (thin) or `ANT.16_ii_ANT.<n>` (thick); `<n>` follows the level's drawn metal, Metal1 = 2 … MetalTop = 7. |
+| `oxide_classes[].verdict` | `"violate"` when `ratio > ratio_max`, else `"pass"`. |
+
+The level violates when any class does. `antenna_ratio` keeps its meaning
+(`cumulative_area_um2 / gate_area_um2`, over the whole gate area), so
+`antenna_ratio_max` restates the limit on it: `400 × (smallest class effective
+area) / gate_area_um2`. `antenna_ratio > antenna_ratio_max` therefore still
+means `violate`. When that value is not 400, `antenna_ratio_source` names the
+rules used. In the example, `antenna_ratio` 453 is within an
+`antenna_ratio_max` of 5200. `antenna_summary`'s `worst` still reports the
+largest `antenna_ratio`, which can belong to a passing level.
+
+**Two oxide classes on one net** are graded separately, each over its own gate
+area only, as the deck's `_i_` and `_ii_` rules are. This applies with no diode
+too: such a net can violate here although its ratio over the total gate area is
+within 400 (`antenna_ratio_max` is then below 400).
+
+**What is credited** follows the deck's `generic_layers.rb`, read from the drawn
+gf180mcu layers. `diffusion` below is what a `Contact` (33/0) under the net's
+`Metal1` (34/0) lands on:
+
+| Junction | Derivation | Credited area |
+| -------- | ---------- | ------------- |
+| N-diode | (`COMP` 22/0 ∩ `Nplus` 32/0) − `Poly2` 30/0 − `Nwell` 21/0 | the whole connected polygon |
+| P-diode | (`COMP` ∩ `Pplus` 31/0) − `Poly2`, inside `Nwell` | the whole connected polygon |
+| `Nwell` through its tap | `COMP` ∩ `Nplus` ∩ (`Nwell` or `DNWELL` 12/0 − `LVPWELL` 204/0) − `RES_MK` | the whole drawn `Nwell` holding the contacted tap |
+
+A junction or well counts once however many contacts it has. A driver's own
+source/drain is a diode by these rules, as in the deck. `COMP` with no implant,
+a `Pplus` tap outside `Nwell`, a well whose tap nothing contacts, another net's
+diode and a contact on the gate itself earn nothing. Nearness and labels never
+do.
+
+**Fabrication stage.** Credit on a level is measured on the connections that
+exist when that metal is etched: `klt erc`'s graph cut off at the level's metal.
+A diode reachable only through `Metal2` credits `Metal2` and above, never
+`Metal1`. If the net is still in several pieces at that stage, each oxide class
+gets the *smallest* credit among the pieces that hold its gate oxide, so a gate
+not yet joined to the diode gets none. The numerator stays that of the whole
+net, so such a level can violate here although the deck, which grades each
+piece on its own metal, passes it.
+
+The stage graph is the `klt erc` graph, so it follows the spec and
+`devices[]`/`--deck` body cuts. Only the gate role, `stackup[]` roles drawn on a
+gf180mcu metal (34/0, 36/0, 42/0, 46/0, 81/0, 53/0) and `vias[]` drawn on the
+matching cut (33/0, 35/0, 38/0, 40/0, 41/0, 82/0) between adjacent levels carry
+credit; a `vias[]` entry the spec omits or draws elsewhere joins nothing. Unlike
+the deck, diffusion and wells do not join two pieces of metal.
+
+**Unavailable.** When the spec cannot support the check, the level keeps its
+uncredited verdict (`cumulative_area_um2 / gate_area_um2` against 400, the two
+oxide classes together) and says why:
+
+| `unavailable_reason` | The spec needs |
+| -------------------- | -------------- |
+| `gate_layer_not_poly2` | `stackup[0].layer` to be `Poly2` 30/0 |
+| `active_layer_not_comp` | `stackup[0].active_layer` to be `COMP` 22/0 |
+| `no_metal1_contact` | a `vias[]` entry on `Contact` 33/0 between the gate role and a `stackup` role on `Metal1` 34/0 |
+| `level_layer_not_gf180_metal` | this level's role to be drawn on one of the six metals above |
+
+A level graded from the spec's `antenna_limits` keeps that limit on the
+uncredited ratio and has no `diode_credit`, nor do exempt supply gates,
+`--findings-only` runs or other `--pdk` profiles.
+
+**`has_contacted_diffusion`** (issue #6975) is a yes/no diagnostic: whether the
+completed net's Metal1 reaches COMP outside drawn Poly2 through a Contact. It
+is `null` for a missing or incompatible Poly2, COMP, Metal1 or Contact
+declaration. It is present on a gate with a metal level over the limit *before*
+credit, so it stays on a gate the credit turns into a pass, and also on a gate
+only the per-class grading violates. It decides nothing; `diode_credit` does.
 
 ### Caller-supplied antenna limits (`antenna_limits`, issue #4090)
 
@@ -4231,7 +4340,7 @@ spec file takes an optional top-level `antenna_limits` array.
   neither the level stays `unchecked`.
 - **Provenance:** a spec-graded level reports `antenna_ratio_max` = the
   limit and `antenna_ratio_source` = `"spec antenna_limits[<i>]: <source>"`.
-  Same area-only, no-diode model as the built-in tables.
+  The ratio is area-only, and a spec limit gets no diode credit.
 - A level graded from a spec limit counts as checked in `coverage`. A level
   still ungraded with no `--pdk` and no spec `antenna_limits` entry is
   skipped with `missing_antenna_pdk`. With `--findings-only` the antenna
@@ -4970,10 +5079,11 @@ forward regardless (a `diode_insertion` remedy):
 | `levels[].step_area_um2` | number \| null | This net's own merged area on this role's layer, in µm². `null` on a `--findings-only` run (issue #2219) — the accumulation was not performed — and on an exempt declared-supply gate (issue #9453). |
 | `levels[].cumulative_area_um2` | number \| null | Running sum of `step_area_um2` from `stackup[0]` through this role, inclusive, in µm². `null` on a `--findings-only` run or an exempt gate. |
 | `levels[].antenna_ratio` | number \| null | `cumulative_area_um2 / gate_area_um2` for this level; `null` on a `--findings-only` run or an exempt gate. `1.0` at `stackup[0]` (the gate level) when `active_layer` is omitted; otherwise reflects the raw-poly-vs-`poly ∩ diff` area difference (see "Gate area: `poly ∩ diff` vs. raw poly area" above) — `"unchecked"` there. A gate level graded under `gate_antenna` reports perimeter × thickness / gate area instead (issue #11774). |
-| `levels[].antenna_ratio_max` | number \| null | The resolved limit for this role (the spec's `antenna_limits` entry if any, else the `--pdk` table), or `null` when unchecked (no limit for the role, the gate level without a graded `gate_antenna`, or an exempt gate). |
+| `levels[].antenna_ratio_max` | number \| null | The resolved limit for this role (the spec's `antenna_limits` entry if any, else the `--pdk` table), or `null` when unchecked (no limit for the role, the gate level without a graded `gate_antenna`, or an exempt gate). On a `--pdk gf180mcu` level with `diode_credit` it is the 400 limit restated on `antenna_ratio`, so it can be above or below 400. |
 | `levels[].antenna_ratio_source` | string \| null | A citation for `antenna_ratio_max` (source URL + rule id + column), `"spec antenna_limits[<i>]: <source>"` for a caller-supplied limit (`"spec gate_antenna: <source>"` on the gate level), or `null` when unchecked. |
 | `levels[].verdict` | string        | `"pass"`, `"violate"`, or `"unchecked"` — see "Antenna-ratio verdict" above.                      |
 | `levels[].remedy` | object \| null | Fix guidance (issue #908, Phase 3) — `null` unless `verdict == "violate"`. See "Antenna-violation fix guidance" above and below. |
+| `levels[].diode_credit` | object | (issue #12368) Present **only** on a graded metal level of a `--pdk gf180mcu` run whose limit is the built-in one: `{"status", "unavailable_reason", "numerator_area_um2", "oxide_classes"}`, and `verdict` is the credited verdict. See "Connected-diode credit" above for every field. |
 | `levels[].gate_antenna` | object | (issue #11774) On `levels[0]` only, and only when the spec sets `gate_antenna` (absent on `--findings-only` runs): `{"quantity", "unavailable_reason", "perimeter_um", "thickness_um", "thickness_source", "sidewall_area_um2", "gate_area_um2", "polygon_count"}`. See "Gate-layer perimeter rule" above. |
 | `levels[].gate_antenna.quantity` | string | Always `"perimeter_area"`. |
 | `levels[].gate_antenna.unavailable_reason` | string \| null | `null` when measured; else `"missing_antenna_pdk"`, `"missing_antenna_limit"`, `"missing_film_thickness"` or `"missing_active_layer"`, with every measured field `null`. |
