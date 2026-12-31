@@ -22,6 +22,7 @@ import pytest
 
 from klayout_tools import place_and_route_gds_merge as merge
 from klayout_tools.place_and_route_base import PlaceAndRouteError
+from klayout_tools.place_and_route_merge_only import run_merge_from_def
 from test_place_and_route_def_drcfill import _write_cell_gds, _write_cell_lef
 from test_place_and_route_from_def import (
     _build_env,
@@ -164,6 +165,70 @@ def test_shared_master_geometry_matches_the_source_once(
     master = merged.cell(_MASTER)
     assert master.child_instances() == _LEAF_REFS
     assert merged.cell(_LEAF).parent_cells() == 1
+
+
+def _add_empty_leaf(source: Path, name: str, *, ghost: bool = False) -> None:
+    macro = _reopen(source)
+    leaf = macro.create_cell(name)
+    leaf.ghost_cell = ghost  # GDS omits the definition for a ghost cell.
+    macro.cell(_LEAF).insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
+    macro.write(str(source))
+
+
+def test_defined_empty_leaf_survives_macro_merge(tmp_path, monkeypatch):
+    request, routed_def, source = _macro_env(tmp_path, monkeypatch, [True, True])
+    _add_empty_leaf(source, "empty_corner")
+
+    report = run_merge_from_def(request, routed_def)
+    merged = _reopen(report["gds_path"])
+    master = merged.cell(_MASTER)
+    assert master.cell_index() in merged.top_cell().each_child_cell()
+    assert _direct_shapes(merged, _MASTER) == _SOURCE_SHAPES[_MASTER]
+    branch = merged.cell(_LEAF)
+    assert list(master.each_child_cell()) == [branch.cell_index()]
+    leaf = merged.cell("empty_corner")
+    assert list(branch.each_child_cell()) == [leaf.cell_index()]
+    assert leaf.is_empty() and not leaf.is_ghost_cell()
+
+
+def test_undefined_macro_leaf_is_still_missing(tmp_path, monkeypatch):
+    request, routed_def, source = _macro_env(tmp_path, monkeypatch, [True, True])
+    _add_empty_leaf(source, "missing_corner", ghost=True)
+
+    with pytest.raises(
+        PlaceAndRouteError, match=r"empty \(unmatched\) cells: missing_corner"
+    ):
+        run_merge_from_def(request, routed_def)
+
+
+def test_empty_macro_leaf_cannot_satisfy_a_placed_master(tmp_path, monkeypatch):
+    request, routed_def, source = _macro_env(tmp_path, monkeypatch, [True, True])
+    _add_empty_leaf(source, "testcell")
+    library = tmp_path / "install/asap7/libs.ref/testcell/gds/testcell.gds"
+    _write_cell_gds(library, "some_other_cell")
+
+    with pytest.raises(
+        PlaceAndRouteError, match=r"empty \(unmatched\) cells: testcell"
+    ):
+        run_merge_from_def(request, routed_def)
+
+
+@pytest.mark.parametrize("with_child", [False, True])
+def test_declared_macro_view_must_fill_the_placed_master(
+    tmp_path, monkeypatch, with_child
+):
+    request, routed_def, source = _macro_env(tmp_path, monkeypatch, [True, False])
+    macro = kdb.Layout()
+    master = macro.create_cell(_MASTER)
+    if with_child:
+        leaf = macro.create_cell("empty_corner")
+        master.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
+    macro.write(str(source))
+
+    with pytest.raises(
+        PlaceAndRouteError, match=rf"empty \(unmatched\) cells: {_MASTER}"
+    ):
+        run_merge_from_def(request, routed_def)
 
 
 def test_a_library_cell_the_macro_carries_is_not_laid_over_the_library_copy(

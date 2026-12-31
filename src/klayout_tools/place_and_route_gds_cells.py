@@ -141,6 +141,26 @@ class PlacedCellSources:
         return self.paths
 
 
+@dataclass
+class LibraryMergeInfo:
+    """Source facts for validating and reporting one library merge."""
+
+    rounded: list[dict[str, Any]] = field(default_factory=list)
+    master_gds: dict[str, str] = field(default_factory=dict)
+    empty_macro_leaves: set[str] = field(default_factory=set)
+
+    def record_empty_macro_leaves(self, layout: Any, masters: frozenset[str]) -> None:
+        """Record explicit definitions before shared cells are cleared for reuse."""
+        for name in masters:
+            master = layout.cell(name)
+            if master is None:
+                continue
+            for index in master.called_cells():
+                child = layout.cell(index)
+                if child.is_empty() and not child.is_ghost_cell():
+                    self.empty_macro_leaves.add(child.name)
+
+
 def _merge_gds_view(
     kdb: Any,
     main_layout: Any,
@@ -149,7 +169,7 @@ def _merge_gds_view(
     provides: frozenset[str] | None = None,
     reserved: frozenset[str] = frozenset(),
     sources: dict[str, str] | None = None,
-    rounded: list[dict[str, Any]] | None = None,
+    info: LibraryMergeInfo | None = None,
     external: PlacedCellSources | None = None,
 ) -> None:
     """Merge a GDS view (the standard-cell library GDS, or a macro's own
@@ -179,11 +199,13 @@ def _merge_gds_view(
     :func:`resolve_shared_cells` preserves private child definitions.
 
     A view finer than ``main_layout`` can draw off its grid, and scaling
-    then rounds it. ``rounded`` gains one entry naming those cells, and
+    then rounds it. ``info.rounded`` gains one entry naming those cells, and
     those left with no drawn area (issue #12174).
     """
     scratch = kdb.Layout()
     read_layout(scratch, gds_path)
+    if provides and info is not None:
+        info.record_empty_macro_leaves(scratch, provides)
     if external is not None:
         provides = external.record(kdb, scratch, gds_path)
         reserved = reserved | (external.masters - provides)
@@ -191,7 +213,7 @@ def _merge_gds_view(
     off_grid: list[Any] = []
     collapsed: list[Any] = []
     if scratch.dbu != main_layout.dbu:
-        if rounded is not None:
+        if info is not None:
             off_grid = off_grid_view_cells(scratch, main_layout.dbu)
         if provides is None and off_grid:
             _check_def_collisions(main_layout, gds_path, off_grid)
@@ -211,9 +233,9 @@ def _merge_gds_view(
             reserved=reserved,
             sources={} if sources is None else sources,
         )
-    if rounded is not None and off_grid:
+    if info is not None and off_grid:
         # Read the names now: a shared cell may just have been renamed.
-        rounded.append(
+        info.rounded.append(
             {
                 "gds": gds_path,
                 "gds_dbu_um": view_dbu,

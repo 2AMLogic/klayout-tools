@@ -100,18 +100,22 @@ def _cell_library_max_overhang_um(
 
 
 def check_empty_and_orphan_cells(
-    top_only: Any, hdl_toplevel: str, macros: list[dict[str, Any]]
+    top_only: Any,
+    hdl_toplevel: str,
+    macros: list[dict[str, Any]],
+    placed: frozenset[str],
+    empty_macro_leaves: set[str],
 ) -> None:
-    # Abstract-only macro instances (no `gds` declared) are expected to stay
-    # empty -- exempt their own LEF MACRO cell name from the missing-cell
-    # check, mirroring the VIA_/_DEF_FILL exemption above.
-    abstract_only_macro_cells = {
-        macro["cell_name"] for macro in macros if macro["gds"] is None
-    }
+    # A shared master has a physical view if any placement declares one.
+    declared = {macro["cell_name"] for macro in macros}
+    physical = {macro["cell_name"] for macro in macros if macro["gds"] is not None}
+    allowed_empty = (declared - physical) | (empty_macro_leaves - placed)
+    # A placed master containing only empty descendants also needs a definition.
     missing = sorted(
         cell.name
         for cell in top_only.each_cell()
-        if cell.is_empty() and cell.name not in abstract_only_macro_cells
+        if cell.name not in allowed_empty
+        and (cell.is_empty() or (cell.name in placed and cell.bbox().empty()))
     )
     if missing:
         raise PlaceAndRouteError(

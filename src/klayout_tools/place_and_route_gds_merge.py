@@ -26,6 +26,7 @@ from .pdk_output_dbu import required_stream_dbu
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
 from .place_and_route_gds_cells import (
+    LibraryMergeInfo,
     PlacedCellSources,
     _merge_gds_view,
     clear_lef_abstracts,
@@ -70,20 +71,19 @@ def _merge_library_views(
     cell_gds: str | list[str],
     macros: list[dict[str, Any]],
     placed: frozenset[str] = frozenset(),
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Merge the views and report grid rounding and external master sources."""
-    rounded: list[dict[str, Any]] = []
+) -> LibraryMergeInfo:
+    """Merge library views, collecting source definitions and grid rounding."""
+    info = LibraryMergeInfo()
 
     def merge_view(path: str, kind: str, **options: Any) -> None:
         try:
-            _merge_gds_view(kdb, layout, path, rounded=rounded, **options)
+            _merge_gds_view(kdb, layout, path, info=info, **options)
         except Exception as exc:
             raise PlaceAndRouteError(
                 f"could not read {kind} GDS view '{path}' for GDS merge: {exc}"
             ) from exc
 
     sources: dict[str, str] = {}
-    master_gds: dict[str, str] = {}
     if isinstance(cell_gds, str):
         merge_view(cell_gds, "standard-cell")
     else:
@@ -97,13 +97,13 @@ def _merge_library_views(
                 reserved=macro_names,
                 sources=sources,
             )
-        master_gds = external.require_complete()
+        info.master_gds = external.require_complete()
     for gds, provides, reserved in macro_gds_views(kdb, macros):
         merge_view(gds, "macro", provides=provides, reserved=reserved, sources=sources)
-        master_gds.update(
+        info.master_gds.update(
             {name: sources[name] for name in provides & placed & sources.keys()}
         )
-    return rounded, master_gds
+    return info
 
 
 def _merge_library_grids(
@@ -115,30 +115,30 @@ def _merge_library_grids(
     target_dbu: float,
     dbu_step: int,
     placed: frozenset[str],
-) -> tuple[Any, Any, int, list[dict[str, Any]], dict[str, str]]:
+) -> tuple[Any, Any, int, LibraryMergeInfo]:
     """Build the layout the repair passes edit.
 
     Returns it with its top cell, its database units per tech LEF dbu (``1``
-    unless it was refined to hold exact library cells) and the rounded views.
+    unless it was refined to hold exact library cells) and the library merge info.
     """
     fine = layout.dup() if dbu_step > 1 else None
-    rounded, master_gds = _merge_library_views(kdb, layout, cell_gds, macros, placed)
+    info = _merge_library_views(kdb, layout, cell_gds, macros, placed)
     repair = kdb.Layout()
     repair.dbu = layout.dbu
     top = repair.create_cell(top_name)
     top.copy_tree(layout.cell(top_name))
 
-    if fine is None or not draws_any(repair, rounded):
-        return repair, top, 1, rounded, master_gds
+    if fine is None or not draws_any(repair, info.rounded):
+        return repair, top, 1, info
 
     fine_top = fine.cell(top_name)
     refine_cells_in_place(fine, fine_top, dbu_step, target_dbu)
     def_cells = drawn_cell_names(fine)
-    rounded, master_gds = _merge_library_views(kdb, fine, cell_gds, macros, placed)
+    info = _merge_library_views(kdb, fine, cell_gds, macros, placed)
     prune_unused_library_cells(fine, fine_top)
     refine_cells_in_place(repair, top, dbu_step, target_dbu)
     restore_exact_cells(repair, top, fine, def_cells)
-    return repair, top, dbu_step, rounded, master_gds
+    return repair, top, dbu_step, info
 
 
 def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
@@ -340,7 +340,7 @@ def _merge_def_to_gds(
         ) or main_layout.dbu
         dbu_step = _output_dbu_step(main_layout.dbu, target_dbu)
 
-        top_only, top, lef_step, rounded, master_gds = _merge_library_grids(
+        top_only, top, lef_step, library = _merge_library_grids(
             kdb,
             main_layout,
             hdl_toplevel,
@@ -377,8 +377,10 @@ def _merge_def_to_gds(
 
     with post_route_pass("merge_checks"):
         view_grid_um = top_only.dbu
-        check_collapsed_library_cells(top_only, rounded)
-        check_empty_and_orphan_cells(top_only, hdl_toplevel, macros)
+        check_collapsed_library_cells(top_only, library.rounded)
+        check_empty_and_orphan_cells(
+            top_only, hdl_toplevel, macros, placed, library.empty_macro_leaves
+        )
         die_area_um = check_die_area_bounds(
             def_path,
             top_only,
@@ -473,7 +475,7 @@ def _merge_def_to_gds(
         require_artifact("GDS", out_path)
 
     return {
-        "master_gds": master_gds,
+        "master_gds": library.master_gds,
         "output_dbu_um": top_only.dbu,
         "path": layer_map_path,
         "resolution": layer_map_resolution,
@@ -484,7 +486,7 @@ def _merge_def_to_gds(
         "via_pad_trim": via_pad_info,
         "pin_conductor": pin_conductor_info,
         "gds_view_rounding": view_rounding_report(
-            top_only, rounded, view_grid_um, main_layout.dbu
+            top_only, library.rounded, view_grid_um, main_layout.dbu
         ),
     }
 
