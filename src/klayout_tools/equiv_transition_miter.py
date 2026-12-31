@@ -8,7 +8,8 @@ primary output bit and every flip-flop input bit of each pair becomes one
 ``$eqx`` (case equality) feeding an ``$assert``. The result is the exact
 circuit ``sat`` is asked about, kept on disk for audit. A pair of two types
 is one bit stored inverted (issue #12065): gate's Q is the complement of the
-shared input, and gate's D is compared with the complement of gold's.
+shared input, and gate's D is compared with the complement of gold's. For
+a reduced set/reset cell, R compares when the surviving control asserts.
 
 :func:`build_duplicate_proof` is what lets a pair be N-to-1 (issue #11227):
 one side alone, every flip-flop removed and every state bit a free input of
@@ -67,6 +68,10 @@ class Register:
     inputs: dict[str, Any]
     keys: frozenset[tuple[str, int]]
     stated_as: str = ""
+    #: Original DFFSR pin proven inactive, when compared as a single-control FF.
+    inactive_control: str = ""
+    #: Read the surviving input R complemented to match the effective type.
+    invert_reset: bool = False
 
     @property
     def label(self) -> str:
@@ -377,12 +382,16 @@ class _Miter:
         self._emit(self._gate, "gate")
         self._compare_outputs()
         for left, right, label in self._pairs:
+            invert_reset = (
+                left.representative.invert_reset != right.representative.invert_reset
+            )
             for port in sorted(left.inputs):
                 self._compare(
                     f"reg.{label}.{port}",
                     left.inputs[port],
                     right.inputs[port],
-                    inverted=port == "D" and left.type != right.type,
+                    inverted=(port == "D" and left.type != right.type)
+                    or (port == "R" and invert_reset),
                 )
         _name_unused(self.cells, self.netnames)
         module = {

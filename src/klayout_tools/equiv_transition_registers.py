@@ -8,10 +8,14 @@ pairs what this returns.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from dataclasses import replace
+from functools import cached_property
+from itertools import product
 from typing import Any
 
-from .equiv_transition_miter import FF_TYPE_RE, Register
+from .equiv_transition_inversion import _CELLS
+from .equiv_transition_miter import FF_TYPE_RE, Register, StateBit
 
 #: State this proof does not model, formal cells and identity cells, coarse
 #: and ``simplemap`` form alike: their presence makes the pair unsupported.
@@ -116,3 +120,94 @@ def _normalised(registers: list[Register], module: dict[str, Any]) -> list[Regis
         replace(register, keys=frozenset(keys.get(register.q, ())))
         for register in registers
     ]
+
+
+_SET_RESET = re.compile(r"\$_DFFSR_([NP])([NP])([NP])_")
+_ASYNC = re.compile(r"\$_DFF_([NP])([NP])[01]_")
+
+
+class AsyncControls:
+    """Read a dual-control flip-flop as its single-control counterpart when
+    one pin is permanently inactive. Only already paired registers need this
+    comparison. Two matching dual-control cells still compare both pins, and
+    a duplicate proof compares the original cells as stored.
+    """
+
+    def __init__(self, module: dict[str, Any]) -> None:
+        self.module = module
+
+    @cached_property
+    def constants(self) -> dict[Any, int]:
+        """Defined constants through one-bit gates, independent of every
+        input and stored bit. Try each Boolean value for each unknown pin
+        independently (including x/z and two pins on the same wire). A gate
+        is constant only if every assignment gives the same value. For example,
+        0 AND NOT x is 0, while x XOR x stays unknown. Revisit consumers
+        only as their inputs become known. Other cell types are boundaries.
+        """
+        known: dict[Any, int] = {"0": 0, "1": 1}
+        readers: dict[Any, list[tuple[Any, str, list[Any]]]] = defaultdict(list)
+        for cell in self.module["cells"].values():
+            kind = cell["type"]
+            if kind not in _CELLS:
+                continue
+            pins = cell["connections"]
+            output = pins["Y"][0]
+            if not isinstance(output, int):
+                continue  # Only wire IDs can acquire a value from a driver.
+            inputs = [pins[p][0] for p in "ABS" if p in pins]
+            gate = (output, kind, inputs)
+            for bit in set(inputs):
+                readers[bit].append(gate)
+        pending = list(known)
+        while pending:
+            for output, kind, inputs in readers.get(pending.pop(), ()):
+                if output in known:
+                    continue
+                choices = [(known[b],) if b in known else (0, 1) for b in inputs]
+                # The shared gate functions evaluate packed words. Read bit zero.
+                values = {_CELLS[kind](*args) & 1 for args in product(*choices)}
+                if len(values) == 1:
+                    known[output] = values.pop()
+                    pending.append(output)
+        return known
+
+    def reduced(self, state: StateBit, mate: StateBit) -> StateBit:
+        """Express the surviving control at the mate's R polarity. The miter
+        complements the pin when their active levels differ. D, C, Q, init
+        and the keys identifying the cell are those of the original register.
+        """
+        dual = _SET_RESET.fullmatch(state.type)
+        single = _ASYNC.fullmatch(mate.type)
+        if not dual or not single or dual[1] != single[1]:
+            return state
+        if any(
+            r.type != state.type or set(r.inputs) != {"C", "D", "S", "R"}
+            for r in state.members
+        ):
+            return state
+        clock, set_level, reset_level = dual.groups()
+        for drop, inactive, keep, level, value in (
+            ("S", int(set_level == "N"), "R", reset_level, 0),
+            ("R", int(reset_level == "N"), "S", set_level, 1),
+        ):
+            if all(
+                self.constants.get(r.inputs[drop]) == inactive for r in state.members
+            ):
+                return StateBit(
+                    tuple(
+                        replace(
+                            r,
+                            type=f"$_DFF_{clock}{single[2]}{value}_",
+                            inputs={
+                                "C": r.inputs["C"],
+                                "D": r.inputs["D"],
+                                "R": r.inputs[keep],
+                            },
+                            inactive_control=drop,
+                            invert_reset=level != single[2],
+                        )
+                        for r in state.members
+                    )
+                )
+        return state

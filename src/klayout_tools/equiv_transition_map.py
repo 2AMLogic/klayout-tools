@@ -8,7 +8,8 @@ correspond when a *stable* public name aliases both Q nets: a name that is
 not private and has no auto-generated ``_<n>_`` hierarchy component, i.e. a
 name that comes from the design rather than from the mapper. Each pair must
 have the same flip-flop type and input ports and compatible ``init`` values,
-and the primary interfaces must be identical. One exception: a pair may
+and the primary interfaces must be identical. A set/reset flip-flop with an
+inactive control is compared as its effective single-control type. A pair may
 differ in its reset value alone, the two ``init`` values then being
 complements, and is compared as one bit stored inverted (issue #12065).
 Flip-flops no name pairs can be handed to a ``pairer``, which guesses
@@ -54,7 +55,7 @@ from .equiv_transition_miter import (
     StateBit,
 )
 from .equiv_transition_register_map import RegisterNames, identify
-from .equiv_transition_registers import _normalised, _registers
+from .equiv_transition_registers import AsyncControls, _normalised, _registers
 
 #: Appended to the incomplete-map reason when the gate holds more registers
 #: than gold (issue #11130): state was added, so naming alone cannot fix it.
@@ -444,7 +445,14 @@ def plan(
             pairs, normalised = retried, True
     if isinstance(pairs, str):
         return pairs
-    for left, right, label in pairs:
+    gold_controls = AsyncControls(scanned.gold)
+    gate_controls = AsyncControls(scanned.gate)
+    for index, (left, right, label) in enumerate(pairs):
+        left, right = (
+            gold_controls.reduced(left, right),
+            gate_controls.reduced(right, left),
+        )
+        pairs[index] = left, right, label
         problem = _pair_problem(
             label, left, right, scanned.gold_init, scanned.gate_init
         )
