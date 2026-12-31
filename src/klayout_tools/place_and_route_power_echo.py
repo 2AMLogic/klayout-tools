@@ -80,7 +80,9 @@ def power_response_block(
 
     ``global_connections`` (issue #10923) echoes the caller's own
     ``add_global_connection`` rules, normalized, in request order -- ``[]``
-    when none were given or ``request.power`` was omitted.
+    when none were given or ``request.power`` was omitted. A rule that names
+    a ``net`` (issue #12386) keeps it; the others target ``power_net`` or
+    ``ground_net``.
     ``unconnected_supplies`` and ``crossed_supplies`` restate the floorplan
     stage's own measurements from ``stages`` (``None`` without one); like
     ``placed``, which the caller attaches, they are measured, not configured.

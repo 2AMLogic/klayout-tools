@@ -357,9 +357,9 @@ def _validate_power(
     ``global_connections[]`` and ``require_connected_supplies`` (issue
     #10923) are validated by
     :mod:`klayout_tools.place_and_route_power_supplies`: additive
-    ``add_global_connection`` rules for pins no library table matches, and
-    the opt-in that fails the floorplan stage while any supply pin has no
-    net.
+    ``add_global_connection`` rules for pins no library table matches, or
+    that belong to a secondary supply net (issue #12386), and the opt-in that
+    fails the floorplan stage while any supply pin has no net.
     """
     if power is None:
         return None
@@ -407,7 +407,7 @@ def _validate_power(
         "straps": validated_straps,
         "connects": validated_connects,
         "global_connections": validate_global_connections(
-            power.get("global_connections")
+            power.get("global_connections"), power_net, ground_net
         ),
         "require_connected_supplies": _validate_supply_gate(
             power.get("require_connected_supplies", False)
