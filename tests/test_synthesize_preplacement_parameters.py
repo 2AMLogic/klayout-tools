@@ -117,33 +117,28 @@ def test_a_netlist_without_overrides_is_not_parsed(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("name", "text", "message"),
-    [
-        ("top", None, "cannot read netlist"),
-        ("other", _MAPPED, "no module 'other'"),
-        (
-            "top",
-            # The override scan finds one in a module the reader calls otherwise.
-            "module top(); ram #(1) u0 (); endmodule\n"
-            "module /*x*/ top2(); ram #(1) u1 (); endmodule\n",
-            "instance 'u1' in module",
-        ),
-    ],
+    ("top", "text", "message"),
+    [("top", None, "cannot read netlist"), ("other", _MAPPED, "no module 'other'")],
 )
-def test_an_override_that_cannot_be_tied_to_an_instance_fails(
-    tmp_path, monkeypatch, name, text, message
-):
+def test_a_netlist_that_cannot_be_walked_fails(tmp_path, top, text, message):
     mapped = tmp_path / "top_synth.v"
     if text is not None:
         mapped.write_text(text)
-    if "top2" in (text or ""):
-        monkeypatch.setattr(
-            "klayout_tools.synthesize_preplacement_names.parameter_override_blocks",
-            lambda _: {("elsewhere", "u1"): ("ram", "#(1)")},
-        )
 
     with pytest.raises(SynthesizeError, match=message):
-        flat_parameter_overrides(mapped, name)
+        flat_parameter_overrides(mapped, top)
+
+
+@pytest.mark.parametrize("module", ["top", "elsewhere"])
+def test_an_override_that_no_instance_takes_fails(tmp_path, monkeypatch, module):
+    mapped = _write(tmp_path / "top_synth.v", _MAPPED)
+    monkeypatch.setattr(
+        "klayout_tools.synthesize_preplacement_names.parameter_override_blocks",
+        lambda _: {(module, "ghost"): ("ram", "#(1)")},
+    )
+
+    with pytest.raises(SynthesizeError, match=f"'ghost' in module '{module}'"):
+        flat_parameter_overrides(mapped, "top")
 
 
 def test_restoring_undoes_stripping(tmp_path):
