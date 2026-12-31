@@ -10,9 +10,11 @@ ones that did not, per rule. These cases reuse the layouts and reports of
 import json
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools import signoff_foundry_cell as foundry_cell
+from klayout_tools._provenance import sha256_file
 from klayout_tools.signoff import build_tier_report
 from klayout_tools.signoff_fleet_check import check_tier_report
 from test_signoff_foundry_cell_bare_match import (
@@ -176,6 +178,63 @@ def test_an_incomplete_count_is_left_out(tmp_path, damage):
     detail = _detail(report, *damage(tmp_path, report, exc))
     assert OUTSIDE_CELL in detail["lapsed"]
     assert COUNTS not in detail
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [_marker((0, 0, 0, 0), "PAD")],
+        [_marker(BARE, "PAD"), _marker((0, 0, 0, 0), "PAD")],
+        [_marker(BARE, "PAD"), _marker(ELSEWHERE_ON_PAD, "PAD_SUBCELL")],
+    ],
+    ids=["only-row-unlocated", "one-row-unlocated", "row-in-another-frame"],
+)
+def test_a_bare_row_that_cannot_be_placed_leaves_no_count(tmp_path, rows):
+    """Where that row sits decides what it matched, so no miss is definite."""
+    report, exc = _mixed_case(tmp_path, bare_markers=rows)
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", OUTSIDE_CELL],
+    }
+
+
+def _bare_hash_not_a_string(exc):
+    _rewrite(exc["bare_cell_report"], provenance={"input": {"content_hash": 17}})
+
+
+def _bare_report_of_other_bytes(exc):
+    stale = {"input": {"content_hash": "sha256:other"}}
+    _rewrite(exc["bare_cell_report"], provenance=stale)
+
+
+def _bare_layout_of_an_edited_cell(exc):
+    """The report is re-pinned, so only the cell no longer matches."""
+    path = exc["bare_cell_layout"]
+    layout = kdb.Layout()
+    layout.read(path)
+    layout.cell("PAD").shapes(layout.layer(71, 20)).insert(kdb.Box(0, 0, 1200, 1000))
+    layout.write(path)
+    pinned = {"input": {"content_hash": "sha256:" + sha256_file(path)}}
+    _rewrite(exc["bare_cell_report"], provenance=pinned)
+
+
+@pytest.mark.parametrize(
+    ("damage", "token"),
+    [
+        (_bare_hash_not_a_string, "bare_cell_report_unreadable"),
+        (_bare_report_of_other_bytes, "bare_cell_report_stale"),
+        (_bare_layout_of_an_edited_cell, "bare_cell_layout_hash_mismatch"),
+    ],
+)
+def test_a_rejected_bare_report_leaves_no_count(tmp_path, damage, token):
+    """Its markers cannot be credited to the pinned cell, so they can take
+    nothing off the tally."""
+    report, exc = _mixed_case(tmp_path)
+    damage(exc)
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": sorted([token, "block_counts_differ", OUTSIDE_CELL]),
+    }
 
 
 def test_a_block_snapshot_that_cannot_be_made_is_not_counted(tmp_path, monkeypatch):

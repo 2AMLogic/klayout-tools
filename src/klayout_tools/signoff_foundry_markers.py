@@ -58,13 +58,11 @@ def _marker(row: dict[str, Any]) -> Marker | None:
     return Marker(rule, box, polygon)
 
 
-def bare_markers(rows: list[dict[str, Any]], cell: str) -> Counter[Marker]:
-    """Only rows reported in the excepted cell's own frame can be placed."""
-    return Counter(
-        marker
-        for row in rows
-        if row.get("cell") == cell and (marker := _marker(row)) is not None
-    )
+def bare_markers(rows: list[dict[str, Any]], cell: str) -> tuple[Counter[Marker], bool]:
+    """The rows that can be placed, and whether that is every row. Only a
+    locatable row reported in the excepted cell's own frame can be."""
+    found = [_marker(row) if row.get("cell") == cell else None for row in rows]
+    return Counter(m for m in found if m is not None), None not in found
 
 
 def _needs_match(row: dict[str, Any], cells: set[str]) -> bool:

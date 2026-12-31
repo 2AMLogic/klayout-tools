@@ -84,6 +84,15 @@ LAPSE_INSTANCE_COUNT_MISMATCH = "instance_count_mismatch"
 LAPSE_OUTSIDE_CELL = "violation_outside_excepted_cell"
 LAPSE_TRUNCATED_REPORT = "violations_truncated"
 
+#: Lapses under which a bare report's markers cannot be credited to the cell.
+_BARE_REJECTED = frozenset(
+    {
+        LAPSE_BARE_LAYOUT_HASH_MISMATCH,
+        LAPSE_BARE_REPORT_UNREADABLE,
+        LAPSE_BARE_REPORT_STALE,
+    }
+)
+
 
 def normalize_exceptions(raw: Any) -> list[dict[str, Any]] | None:
     """Validate the manifest's ``foundry_cell_exceptions`` value.
@@ -314,7 +323,8 @@ def evaluate(
     A ``violation_outside_excepted_cell`` lapse also carries
     ``unaccounted_rule_counts`` (issue #12360): how many block markers per
     rule are neither attributed to an excepted cell nor matched. The key is
-    left out when the count could not be complete.
+    left out when the count could not be complete, or when a record's bare
+    report cannot be credited to the pinned cell (:data:`_BARE_REJECTED`).
 
     A report carrying ``violations_truncated`` lapses as such without
     grading the outside-cell question: only the first N violations are
@@ -335,7 +345,7 @@ def evaluate(
         lapses.append(LAPSE_TRUNCATED_REPORT)
     elif (unaccounted := _unaccounted(envelope, exceptions, reports)) is not None:
         lapses.append(LAPSE_OUTSIDE_CELL)
-        if unaccounted:
+        if unaccounted and _BARE_REJECTED.isdisjoint(lapses):
             counted["unaccounted_rule_counts"] = unaccounted
     if lapses:
         return None, {"applied": False, "lapsed": sorted(set(lapses)), **counted}
@@ -372,8 +382,8 @@ def _bare_evidence(
     verified: set[str],
 ) -> tuple[dict[str, Counter[markers.Marker]], bool]:
     """Each excepted cell's bare markers, from the records whose block layout
-    verified; and whether every record supplied its marker rows in full, so
-    that a count of unmatched block markers is complete."""
+    verified; and whether every record supplied its marker rows in full, each
+    one placeable, so that a count of unmatched block markers is complete."""
     bare: dict[str, Counter[markers.Marker]] = defaultdict(Counter)
     complete = True
     for exc in exceptions:
@@ -382,8 +392,10 @@ def _bare_evidence(
             complete = False
             continue
         cell = exc["cell"]
-        bare[cell] |= markers.bare_markers(report.get("violations", []), cell)
-        if not report.get("violations") or report.get("violations_truncated"):
+        rows = report.get("violations", [])
+        placeable, every_row = markers.bare_markers(rows, cell)
+        bare[cell] |= placeable
+        if not (rows and every_row) or report.get("violations_truncated"):
             complete = False
     return bare, complete
 
@@ -396,9 +408,11 @@ def _unaccounted(
     """The attributed block markers that lack a matching placement.
 
     ``None`` when there are none. Otherwise their count per rule, or ``{}``
-    when no complete count is possible: a row is invalid, the layout lacks a
-    report cell, or some record has no verified block layout or no readable,
-    uncapped bare report with marker rows."""
+    when no complete count is possible: a block row is invalid, the layout
+    lacks a report cell, or some record has no verified block layout or no
+    readable, uncapped bare report whose marker rows can all be placed. The
+    count takes no account of whether a bare report was rejected;
+    :func:`evaluate` withholds it then."""
     outside = markers.outside_markers(
         envelope.get("violations", []), {exc["cell"] for exc in exceptions}
     )
