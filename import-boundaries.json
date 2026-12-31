@@ -2136,6 +2136,7 @@
         "klayout_tools.sim_decks_attach",
         "klayout_tools.sim_decks_batch",
         "klayout_tools.sim_decks_closure",
+        "klayout_tools.sim_decks_host_files",
         "klayout_tools.sim_decks_layout",
         "klayout_tools.sim_decks_library_text",
         "klayout_tools.sim_decks_liveness",
