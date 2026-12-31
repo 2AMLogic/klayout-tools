@@ -8,16 +8,19 @@ from typing import Any
 
 def _pdn_instances_arg(instance: str) -> str:
     """Convert an OpenROAD db instance name to a `define_pdn_grid -instances`
-    argument (issue #4715; live-verified, see docs/cli/place-and-route.md).
+    argument that selects that instance and no other (issues #4715, #12384;
+    live-verified, see docs/cli/place-and-route.md).
 
-    `-instances` is a list of glob patterns, unlike `place_macro -macro_name`
-    (a literal db name). So the name is glob-escaped (a backslash before each
-    of `\\ [ ] * ?`), then every backslash is doubled for the list parse. A
-    db name `g\\[0\\]` therefore becomes six backslashes before each bracket.
-    Names without those characters are returned unchanged.
+    Unlike `place_macro -macro_name` (a literal db name), `-instances` is a
+    Tcl list of regular expressions, each run unanchored over every instance
+    name (pdngen's `get_insts` is `regexp $pattern [$inst getName]`). So the
+    name is regex-escaped (a backslash before each of
+    `\\ ^ $ . | ? * + ( ) [ ] { }`) and anchored with `^...$`, then every
+    backslash is doubled for the list parse. A db name `g\\[0\\]` therefore
+    becomes six backslashes before each bracket.
     """
-    glob_escaped = re.sub(r"([\\\[\]*?])", r"\\\1", instance)
-    return glob_escaped.replace("\\", "\\\\")
+    literal = re.sub(r"([\\^$.|?*+()\[\]{}])", r"\\\1", instance)
+    return f"^{literal}$".replace("\\", "\\\\")
 
 
 def _pdn_connect_spec(

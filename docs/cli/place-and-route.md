@@ -2610,18 +2610,27 @@ exists once it has a location):
    issue #1091 ("a design with hard macros needs a caller-supplied macro
    halo/grid spec"), closed by this field.
 
-**Macro PDN `-instances` escaping, live-verified (issue #5302, OpenROAD
-26Q3-1510-g6cb3f2b704).** For the db name `g_bank\[0\].u_bank/u_macro` (one
-backslash before each bracket), the six-backslash spelling the macro PDN grid
-emits is the only one of 1/2/3/4/6/8 backslashes per bracket that
-`define_pdn_grid -macro -instances` resolves (the others give PDN-1030 "Unable
-to find instance"), and the resulting grid takes `add_pdn_connect` and `pdngen`
-cleanly. A `PDN-0231` ("not connected to any power/ground nets") followed by
-`PDN-0217` ("No grid found") is therefore *not* an escaping failure: it
-reproduces identically for a plain instance name whose macro supply pins no
-`add_global_connection -pin_pattern` matches. Add a
+**Macro PDN `-instances` selection, live-verified (issues #5302, #12384,
+OpenROAD 26Q3-1510-g6cb3f2b704).** `define_pdn_grid -macro -instances` is a
+list of Tcl **regular expressions**, not names or globs: pdngen runs `regexp
+$pattern [$inst getName]`, unanchored, over every instance, and an instance
+stays with the first grid that claims it. Each macro PDN grid therefore emits
+its db name regex-escaped and anchored (`^u_sub/u_mem$`), so it selects that
+instance and no other, in any `macros[]` order. A bare `u_sub/u_mem` would also
+match `u_sub/u_mem_b`, leaving the second macro's grid uncreated (`PDN-0182`,
+then `PDN-0217` "No grid found"), and an unescaped `.` in
+`g_bank\[0\].u_mem` would also match `g_bank\[0\]_u_mem`. For the db name
+`g_bank\[0\].u_mem` (one backslash before each bracket) the emitted word is
+`^g_bank\\\\\\[0\\\\\\]\\.u_mem$`: the Tcl list parse halves the backslashes
+before the regex sees them.
+
+A `PDN-0231` ("not connected to any power/ground nets") followed by `PDN-0217`
+is *not* a selection failure: it reproduces for a plain instance name whose
+macro supply pins no `add_global_connection -pin_pattern` matches. Add a
 `power.global_connections` rule for those pin names (issue #10923; see
-"Hard-macro supply pins").
+"Hard-macro supply pins"). A `halo` wider than the row cut fails separately
+with `PDN-0008`; widen `library.tapcell.row_cut_halo` to match (see "Row cut
+around a hard macro").
 
 A `halo` with no `request.power` in the same request gets only the
 placement blockage — a geometry-only run has no PDN grid to extend a macro
