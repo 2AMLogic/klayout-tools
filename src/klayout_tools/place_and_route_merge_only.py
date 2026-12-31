@@ -1,33 +1,11 @@
 """``klt place-and-route --from-def``: the DEF→GDS merge as a standalone
 local entry point (issue #7721).
 
-A consumer holding a **committed routed stream** -- the routed DEF and merged
-GDS a finished ``klt place-and-route`` run lists as its stage artifacts --
-and a post-fix ``klt`` pin could, before this module, neither apply the
-merge-time repair family (:func:`~klayout_tools.place_and_route_min_area.
-repair_min_area`, :func:`~klayout_tools.place_and_route_via_pad.trim_via_pads`
-with its ``tip_check``/``router_fill_scan``, and
-:func:`~klayout_tools.place_and_route_power_stack.repair_power_stack`) to
-that stream nor measure what they would do to it short of a fresh
-``place-and-route`` run. ``--resume`` reuses the merge only when the stage
-``.odb`` checkpoints and ``*.commit.json`` records are still on disk with
-matching input hashes, and those are not artifacts a result set commits
-alongside its GDS/DEF -- so every evidence set committed before a repair
-stayed red on every later pin, and the repairs' live effectiveness on a real
-routed block was unmeasurable from committed evidence.
-
-This module closes that gap additively: :func:`run_merge_from_def` runs
-*only* the existing merge (:func:`~klayout_tools.place_and_route_gds_merge.
-_merge_def_to_gds`, byte-for-byte unchanged, repairs included) on a
-caller-supplied routed DEF, resolving the tech/cell LEF, standard-cell GDS
-view and macro views through the same request-driven resolution the full
-flow uses. No OpenROAD process is ever launched, no stage ODB or commit
-record is read, and the merged GDS is written to its own
-``<hdl_toplevel>_from_def.gds`` name so a re-merge can never clobber the
-committed ``<hdl_toplevel>.gds`` it is being compared against, and narrates
-its passes on stderr and in its own record file
-(``<hdl_toplevel>_from_def_post_route_progress.json``, issue #10927) the
-same way the flow's merge does.
+Run the flow's merge and repairs on an existing routed DEF, without a route
+checkpoint or OpenROAD process. By default the selected PDK supplies all
+standard-cell views. With ``external_cells`` it supplies the technology LEF
+and layer map while the request supplies the cell LEF and drawn GDS views.
+The merge writes its own ``<hdl_toplevel>_from_def.gds`` and pass record.
 
 Request shape: the same request document the full flow takes, with only the
 fields the merge actually consumes required (``hdl_toplevel`` and ``pdk``
@@ -59,12 +37,18 @@ from collections.abc import Iterator
 from typing import Any
 
 from . import output_lock
-from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
+from ._c_stdout import require_distinct_output
+from ._paths import (
+    load_request_json,
+    reject_unknown_keys,
+    resolve_relative,
+    validate_request_shape,
+)
 from ._provenance import content_hash_required
 from .env_provenance import find_checkout_root
 from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
-from .pdk import PdkNotFoundError, find_pdk
+from .pdk import PdkNotFoundError, find_pdk, lef_files
 from .pdk_cells import default_variant_shipping
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route import (
@@ -117,7 +101,11 @@ def _load_merge_request(request_path: str) -> dict[str, Any]:
         required_fields=("hdl_toplevel", "pdk"),
     )
     reject_unknown_keys(
-        request, _ALLOWED_REQUEST_KEYS, request_path, "", PlaceAndRouteError
+        request,
+        (*_ALLOWED_REQUEST_KEYS, "external_cells"),
+        request_path,
+        "",
+        PlaceAndRouteError,
     )
     _validate_outputs(request, request_path)
     return request
@@ -193,6 +181,66 @@ def _merge_request_fields(
         "merge_options": _validate_merge_options(request),
         "portable_paths": _validate_portable_paths(request.get("portable_paths")),
     }
+
+
+def _resolve_merge_views(
+    request: dict[str, Any],
+    request_path: str,
+    pdk_info: dict[str, Any],
+    cell_library: str,
+    corner: str,
+    out_path: str,
+) -> tuple[str, str, str | list[str]]:
+    """Resolve the technology LEF and the cell abstracts and drawings."""
+    if "external_cells" not in request:
+        tech, lef = _resolve_lef(cell_library, pdk_info, corner)
+        return tech, lef, _resolve_gds_view(pdk_info, cell_library)
+
+    views = request["external_cells"]
+    if not isinstance(views, dict):
+        raise PlaceAndRouteError("request.external_cells must be an object")
+    reject_unknown_keys(
+        views, ("lef", "gds"), request_path, "external_cells", PlaceAndRouteError
+    )
+    paths = views.get("gds")
+    if not isinstance(paths, list) or not paths:
+        raise PlaceAndRouteError(
+            "request.external_cells.gds must be a non-empty list of paths"
+        )
+
+    request_dir = os.path.dirname(os.path.abspath(request_path))
+
+    def input_path(value: Any, field: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise PlaceAndRouteError(
+                f"request.external_cells.{field} must be a non-empty path"
+            )
+        path = os.path.realpath(resolve_relative(value, request_dir))
+        if not os.path.isfile(path):
+            raise PlaceAndRouteError(
+                f"request.external_cells.{field} file not found: {path}"
+            )
+        require_distinct_output(
+            path,
+            out_path,
+            PlaceAndRouteError,
+            f"external cell view '{path}' is the merge output",
+        )
+        return path
+
+    cell_lef = input_path(views.get("lef"), "lef")
+    cell_gds = list(
+        dict.fromkeys(input_path(path, f"gds[{i}]") for i, path in enumerate(paths))
+    )
+    tech_lef = lef_files(
+        cell_library, variant=pdk_info["variant"], root=pdk_info["root"], corner=corner
+    )["tech_lef"]
+    if tech_lef is None:
+        raise PlaceAndRouteError(
+            f"tech LEF not found for '{cell_library}' in PDK '{pdk_info['variant']}' "
+            f"at interconnect corner '{corner}'"
+        )
+    return tech_lef, cell_lef, cell_gds
 
 
 def _resolve_committed_gds(gds: str | None, out_path: str) -> str | None:
@@ -272,41 +320,14 @@ def run_merge_from_def(
 ) -> dict[str, Any]:
     """Run only the DEF→GDS merge (repairs included) on ``from_def``.
 
-    ``request_path`` is the request document resolving the PDK views -- the
-    same file the original ``klt place-and-route`` run took (extra fields
-    are accepted and ignored; only ``hdl_toplevel`` and ``pdk.cell_library``
-    are required). ``pdk_variant``/``pdk_root`` are the CLI's ``--pdk``/
-    ``--pdk-root`` flags, threaded to :func:`klayout_tools.pdk.find_pdk`
-    exactly as the full flow threads them. ``gds`` (issue #11569) is the
-    CLI's ``--gds``: the committed GDS the routed DEF is asserted to
-    describe -- only ever read, hashed into the response, and compared with
-    the merge's own instances (see the module docstring). ``erc_spec`` is
-    ``--erc-spec``, the ``klt erc`` spec whose labelled connectivity shows
-    which supply each strap of that GDS is on; it needs ``gds``.
+    The request selects the PDK technology LEF and layer map and either
+    installed or external cell views. The merge holds the output lock while
+    writing ``<hdl_toplevel>_from_def.gds`` and measuring its power evidence.
+    With ``gds``, it also compares placements against that committed stream.
+    ``erc_spec`` adds labelled supply connectivity to that comparison.
 
-    No OpenROAD stage runs: no ODB checkpoint, commit record or metrics file
-    is read or written, and the response carries no stage timing, routing or
-    ODB-metric fields -- those exist only when a placement run produced
-    them. The merged GDS is written to ``<stage_root>/<top>_from_def.gds``
-    (``outputs.dir`` honored, populated directories allowed -- the whole
-    point is re-merging into a directory of committed evidence), under the
-    same advisory output-dir lock every cooperating ``klt`` writer takes, and
-    leaves the merge's pass record beside it
-    (:func:`~klayout_tools.place_and_route_post_route.record_path_for`).
-
-    Returns the JSON-schema response (see ``docs/cli/place-and-route.md``,
-    "--from-def"): ``stage_reached: "merge"``, the merge's own repair/scan
-    report fields
-    (``layer_map``, ``def_net_names``, ``min_area_repair``,
-    ``via_pad_trim`` with its nested ``tip_check``/``router_fill_scan``,
-    ``power_stack_repair``, ``m4_grid_repair``, ``pin_conductor``,
-    ``gds_view_rounding``), the artifact paths
-    (``def_path``/``gds_path``/``gds_dbu_um``), the ``power`` block measured
-    from the DEF, and an additive ``from_def`` block reporting the actual
-    merge inputs with the supplied DEF's content hash -- plus, with ``gds``,
-    its ``gds`` sub-block. Raises :class:`PlaceAndRouteError` for a missing
-    DEF or ``--gds`` file, an unresolvable PDK/LEF/GDS view, a top-cell
-    mismatch, or any merge failure -- the existing checks, unchanged.
+    See the ``--from-def`` section of ``docs/cli/place-and-route.md`` for
+    input resolution, merge checks, and the response fields.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     request = _load_merge_request(request_path)
@@ -325,29 +346,24 @@ def run_merge_from_def(
     merge_options = fields["merge_options"]
     portable_paths = fields["portable_paths"]
 
-    try:
-        pdk_info = find_pdk(variant=pdk_variant, root=pdk_root)
-    except PdkNotFoundError as exc:
-        raise PlaceAndRouteError(str(exc)) from exc
-    # Issue #4204 parity with the full flow's own resolution: when no
-    # explicit variant/`$PDK` choice was made and the default install lacks
-    # the cell library, the first installed variant that ships it is used
-    # instead -- the same substitution `resolve_liberty_for_cell_library`
-    # applies before the flow's LEF/GDS resolution below, so both entry
-    # points always merge from the same install.
-    pdk_info = default_variant_shipping(cell_library, pdk_info, pdk_variant, pdk_root)
-
-    # Same view resolution the full flow performs after `_resolve_liberty`:
-    # the LEF pair pinned to the resolved install (interconnect corner
-    # honored), the standard-cell GDS view the merge itself resolves, and
-    # the macro LEF/GDS views `_validate_macros` already resolved.
-    tech_lef, cell_lef = _resolve_lef(
-        cell_library, pdk_info, fields["interconnect_corner"]
-    )
-    cell_gds = _resolve_gds_view(pdk_info, cell_library)
-
     stage_root = _stage_root(request_dir, request)
     out_path = os.path.join(stage_root, f"{hdl_toplevel}{_FROM_DEF_GDS_SUFFIX}")
+    try:
+        pdk_info = find_pdk(variant=pdk_variant, root=pdk_root)
+        # Match the full flow's default variant selection for the technology LEF.
+        pdk_info = default_variant_shipping(
+            cell_library, pdk_info, pdk_variant, pdk_root
+        )
+        tech_lef, cell_lef, cell_gds = _resolve_merge_views(
+            request,
+            request_path,
+            pdk_info,
+            cell_library,
+            fields["interconnect_corner"],
+            out_path,
+        )
+    except PdkNotFoundError as exc:
+        raise PlaceAndRouteError(str(exc)) from exc
     gds = _resolve_committed_gds(gds, out_path)
     try:
         os.makedirs(stage_root, exist_ok=True)
@@ -381,6 +397,7 @@ def run_merge_from_def(
                 def_path=routed,
                 tech_lef=tech_lef,
                 cell_lef=cell_lef,
+                cell_gds=cell_gds,
                 pdk_info=pdk_info,
                 cell_library=cell_library,
                 hdl_toplevel=hdl_toplevel,
@@ -393,7 +410,8 @@ def run_merge_from_def(
             power = routed_def_power_block(
                 request,
                 routed,
-                cell_library,
+                # External cells have no implied PDK tap/endcap/filler policy.
+                cell_library if isinstance(cell_gds, str) else "",
                 merged_gds=out_path,
                 hdl_toplevel=hdl_toplevel,
             )
@@ -434,7 +452,14 @@ def run_merge_from_def(
             "def_content_hash": def_content_hash,
             "tech_lef": tech_lef,
             "cell_lef": cell_lef,
-            "cell_gds": cell_gds,
+            **(
+                {"cell_gds": cell_gds}
+                if isinstance(cell_gds, str)
+                else {
+                    "cell_gds_files": cell_gds,
+                    "master_gds": merge_info["master_gds"],
+                }
+            ),
             "macro_lefs": [macro["lef"] for macro in macros],
             "macro_gds": [macro["gds"] for macro in macros if macro["gds"] is not None],
             **correspondence,

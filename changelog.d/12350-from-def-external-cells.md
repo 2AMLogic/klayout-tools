@@ -1,0 +1,1 @@
+- `klt place-and-route --from-def` accepts a project cell LEF and multiple GDS files through `external_cells`. The merge uses the PDK technology LEF and layer map, reports the source of each drawn placed master, and rejects missing or ambiguous standard-cell drawings (#12350).

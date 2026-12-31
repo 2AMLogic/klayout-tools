@@ -1163,7 +1163,7 @@ would clear this stream" from "they don't cover it".
 klt place-and-route request.json --from-def <routed.def>
 ```
 
-It resolves the tech/cell LEF, standard-cell GDS view and macro views from
+By default it resolves the tech/cell LEF, standard-cell GDS view and macro views from
 the request exactly as a placement run does (`--pdk`/`--pdk-root` honored),
 runs *only* the existing DEF→GDS merge — repairs included, byte-for-byte
 the same code path — on the supplied routed DEF, and writes its GDS to
@@ -1188,6 +1188,50 @@ one setting `macro_views`: those views are written from the routed
 database. `dont_touch` may be left in but is not read: the merge changes no
 netlist, so neither its shape nor its names are checked here and nothing is
 echoed.
+
+**Using a caller-supplied cell library.** For a DEF routed against project
+cells, add `external_cells` to the merge-only request. For example, save this
+as `design/streamout.json`.
+
+```json
+{
+  "hdl_toplevel": "top",
+  "pdk": {"cell_library": "sky130_fd_sc_hd"},
+  "external_cells": {
+    "lef": "views/cells.lef",
+    "gds": ["views/inverter.gds", "views/buffer.gds"]
+  },
+  "outputs": {"dir": "artifacts"}
+}
+```
+
+```sh
+klt place-and-route design/streamout.json --from-def route/top.def --pdk sky130A --format json
+```
+
+Here `pdk.cell_library` selects the PDK technology LEF. The selected
+variant supplies the KLayout layer map, and `pdk.interconnect_corner`
+selects the technology LEF corner (default `nom`). The cell LEF and all
+standard-cell drawings come from `external_cells`. Paths in that object
+are absolute or relative to the request directory (`design/` here).
+The command-line DEF path is relative to the working directory. For this
+example the merge writes `design/artifacts/top_from_def.gds`.
+
+Each placed standard-cell master must have drawn geometry in exactly one
+listed GDS file. Matching uses the cell name inside the file, including
+hierarchical cells. Multiple masters can come from one file, and repeated
+paths to that file count once. A missing drawing or two files drawing the
+same placed master stop the merge before it writes the GDS. Existing hard
+macros can still use `macros`. For power evidence, supply any known tap,
+endcap or filler policy in `library`.
+
+In the JSON response, `from_def.tech_lef`, `from_def.cell_lef`, and
+`layer_map.path` identify the selected inputs. For external cells,
+`from_def.cell_gds_files` lists the resolved GDS inputs, and
+`from_def.master_gds` maps each drawn placed master to its source. For
+example, if `inverter.gds` defines the placed cell `INV_X1`, its path is
+the value of `from_def.master_gds.INV_X1`. The installed-library invocation
+continues to report its single view in `from_def.cell_gds`.
 
 **Response.** `status`, `hdl_toplevel`, `stage_reached` (`"merge"` — no
 flow stage ran), `def_path` (the supplied DEF), `gds_path`, `gds_dbu_um`,
