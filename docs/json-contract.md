@@ -2063,6 +2063,16 @@ there is no evidence, which differs from a known empty map under
 `"complete": true`. See
 [the coverage and unknown cases](cli/sim.md#files-the-executing-host-supplied-12323).
 
+**Deck-list worker-side reduction (issue #12336).** A unit that declares
+`decks[].reduce` also carries the additive `reduce`, in `schema_version: 4`:
+`{"status", "exit_code", "duration_s", "stdout", "stderr"}`, where `status` is
+`pass`, `error`, `timeout` or `skipped` and the other four are `null` for a
+reducer that never started. A reducer failure makes the unit
+`status: "error"` with a `reducer_*` diagnostic. Refusals before anything runs
+use the existing `command_approvals_missing`, `command_not_approved` and
+`command_approvals_invalid` codes. A unit without `reduce` has no such field.
+See [the worker-side reducer](cli/sim.md#reducing-large-outputs-on-the-worker-decksreduce-12336).
+
 **Deck-list thread-pin provenance (issue #9908).** A `mode: "decks"` report
 carries, for every run that launched units, the launch configuration a
 corner report does:
