@@ -373,6 +373,7 @@ def _merge_def_to_gds(
             net_layers=net_layers,
             coarsen_grid=-dbu_step if dbu_step < 0 else None,
             lef_step=lef_step,
+            manufacturing_grid_um=tech_lef_header["manufacturing_grid_um"],
         )
 
     with post_route_pass("merge_checks"):

@@ -181,17 +181,16 @@ def test_merge_stamps_every_single_pin_marker_on_even_source_dbu_edges(tmp_path)
     assert all(coordinate % 2 == 0 for box in stamped.values() for coordinate in box)
 
 
-def test_merge_keeps_resolving_a_net_whose_even_edged_marker_is_uncovered(tmp_path):
-    """The even-edged marker is a preference, never a requirement: with the
-    tie cell's drain pad ending 1 dbu past the pin centre, the merge falls
-    back to the centred marker, and the `def_net_names` counts and marker
-    coordinates are exactly the pre-#9197 ones."""
+def test_merge_keeps_resolving_a_net_whose_preferred_marker_is_uncovered(tmp_path):
+    """With the tie cell's drain pad ending 1 dbu past the pin centre, the
+    merge takes the manufacturing-grid square on the other side of the centre
+    (issue #12379) rather than lose the name."""
     _, report, stamped = _merge_two_tie_cells(tmp_path, li1_right_edge=1801)
 
     assert report == _RESOLVED
     assert stamped == {
-        "net_hi_1": (1799, 499, 1801, 501),
-        "net_hi_2": (7799, 8499, 7801, 8501),
+        "net_hi_1": (1790, 500, 1800, 510),
+        "net_hi_2": (7790, 8500, 7800, 8510),
     }
 
 
@@ -221,7 +220,7 @@ def test_stamped_markers_halve_exactly_under_the_composers_2x_dbu_coarsening(
         (box.left, box.bottom, box.right, box.top)
         for layer_index in markers.layer_indexes()
         for box in (shape.bbox() for shape in markers_top.shapes(layer_index).each())
-    ) == [(900, 250, 901, 251), (3900, 4250, 3901, 4251)]
+    ) == [(900, 250, 905, 255), (3900, 4250, 3905, 4255)]
 
 
 @pytest.mark.parametrize(
@@ -270,7 +269,9 @@ def test_gf180mcu_single_pin_markers_use_the_stream_grid(
         if shape.property(DEF_NET_NAME_PROPERTY_ID) == "net1"
     ]
     assert len(markers) == marker_count
-    assert all(box.width() == box.height() == 1 for box in markers)
+    # The smallest square on both the 0.005 um manufacturing grid (issue
+    # #12379) and the stream dbu: 5 dbu at 0.001, and at 0.002 too.
+    assert all(box.width() == box.height() == 5 for box in markers)
     assert info["def_net_names"] == {
         "single_pin_markers": len(markers),
         "unresolved_single_pin_nets": [] if markers else ["net1"],

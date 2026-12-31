@@ -31,6 +31,10 @@ Producers:
 - the KLayout layer-map caveat (issue #4481) is composed by
   :func:`klayout_tools.place_and_route_layer_map.layer_map_warnings`, not
   here;
+- what the DEF-to-GDS merge says about the stream it wrote
+  (:func:`merge_warnings`): library views rounded onto the merge grid (issue
+  #12174) and single-pin net markers left off the manufacturing grid (issue
+  #12379), for both the ``route`` stage and ``--from-def``;
 - the Liberty-model caveat (issue #7411,
   :func:`liberty_model_response_warnings` and the stage-loop accumulators):
   when any stage's own Liberty read made OpenSTA **discard a timing model**
@@ -60,6 +64,7 @@ from ._openroad_engine import openroad_version
 from ._openroad_io import openroad_banner_version
 from .place_and_route_blockage_audit import blockage_overlap_warning
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_gds_grid import view_rounding_warnings
 from .place_and_route_macro_gap_probe import PROBE_SCRIPT_SUFFIX
 from .place_and_route_macro_pg_pins import response_warnings as macro_pg_warnings
 from .place_and_route_power_audit import (
@@ -72,7 +77,15 @@ from .place_and_route_power_supplies import supply_warnings
 from .place_and_route_script import (
     _antenna_diode_absent as _antenna_diode_absent,
 )
+from .place_and_route_single_pin_nets import off_grid_marker_warnings
 from .place_and_route_unconstrained import unconstrained_warnings
+
+
+def merge_warnings(merge_info: dict[str, Any]) -> list[str]:
+    """The DEF-to-GDS merge's own entries; none when no merge ran."""
+    return view_rounding_warnings(
+        merge_info.get("gds_view_rounding")
+    ) + off_grid_marker_warnings(merge_info.get("def_net_names"))
 
 
 def unclocked_registers_warning(stage: dict[str, Any]) -> list[str]:

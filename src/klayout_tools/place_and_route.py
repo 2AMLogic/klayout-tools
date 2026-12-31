@@ -134,7 +134,6 @@ from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
 from .place_and_route_dont_touch import validate_dont_touch
 from .place_and_route_fences import fence_failure_context, final_group_reports
-from .place_and_route_gds_grid import view_rounding_warnings
 
 # The DEF->GDS merge subsystem (issue #1090/#438/#1032/#1029/#1488) lives in
 # `place_and_route_gds_merge.py` (issue #1820 split). `_merge_def_to_gds` is
@@ -1403,7 +1402,7 @@ def _run_single_corner(
     warnings.extend(_pnr_warnings.clock_warnings(target_stage, clocks, stages, request))
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
-    warnings.extend(view_rounding_warnings(merge_info.get("gds_view_rounding")))
+    warnings.extend(_pnr_warnings.merge_warnings(merge_info))
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
     lib_model = views.run_corner_model(target_stage)

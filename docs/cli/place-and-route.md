@@ -5489,6 +5489,23 @@ each such net to a *point* and drawing the missing name carrier there:
    centred on the pin.
    `LayoutToNetlist.probe_net` can resolve the marker to the real net.
 
+**Manufacturing grid** (issue #12379). A marker sized in database units can
+sit off the tech LEF's `MANUFACTURINGGRID`: on gf180mcu it was a 1 or 2 nm
+Metal1 box against a 0.005 um grid. The pin's own metal covers it, so the
+merged-region `klt drc` reads clean, while `klt precheck --grid-um 0.005`
+checks each shape and reports `offgrid`. When a candidate above could be off
+the grid, the pass first tries squares whose edges are on both the grid and
+the stream dbu, containing or touching the pin centre: an even-source-dbu
+square, then a single grid cell. On a gf180mcu DEF at 0.0005 um the two are
+the same 5 nm square. The marker is larger than before on any such PDK (for
+example 10 nm on a sky130 DEF at 0.001 um), and a PDK whose grid already
+divides the marker is unaffected.
+
+If conductor covers no on-grid square, the pass still draws the stream-grid
+marker, so the net keeps its name, and reports it: one entry in
+`def_net_names.off_grid_markers` and one `warnings` line, on both the route
+stage and `--from-def`.
+
 **Scale** (issue #11673). The pass checks pins in DEF order. Each coverage
 test includes earlier accepted markers that touch the candidate on the same
 layer. This matters at diagonal conductor edges, where integer rounding can
@@ -5508,6 +5525,10 @@ layer name through, a macro or pin the LEF never declares, or no covered
 marker box at the pin centre on the applicable grid — is named in
 `def_net_names.unresolved_single_pin_nets` and simply keeps the pre-#1488
 `$<id>` fallback downstream; the merge itself never fails over it.
+`def_net_names.off_grid_markers` is present only when a marker had to be drawn
+off the manufacturing grid. Each entry carries `net`, `layer`
+(`"<layer>/<datatype>"`), `bbox_um` (`[left, bottom, right, top]`) and
+`grid_um`.
 
 ### Metal density coverage declaration (`coverage`, issue #2781)
 
@@ -7561,7 +7582,7 @@ uncapped.
 | `unrouted_def_path` | string \| null | Additive field (issue #1826). A pre-route DEF, populated only when `target_stage` itself is `"place"` or `"cts"` — the deterministic `<hdl_toplevel>.place.def`/`<hdl_toplevel>.cts.def` path each of those stages' own Tcl already writes unconditionally (the `"place"`-stage one existed on disk since issue #785 but was previously internal-only; the `"cts"`-stage one is new). `null` at `"floorplan"` (no DEF exists yet) and at `"route"` (`def_path` above is the routed artifact to use there instead — the two fields are never populated together). Feed this path into `klt sta`'s own `def` field (with `request.geometry_source: "placement_estimate"`, see `docs/cli/sta.md`) to get a real, SDC-driven setup/hold slack number before a full route — this stage's own parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so treat the result as an estimate, not a signoff number. See also issue #1825, which proposes a different (netlist-input) shape for the same underlying gap. |
 | `gds_path` | string \| null | Populated only once the DEF→GDS merge has also completed; `null` otherwise. |
 | `layer_map` | object \| null | Additive field (issue #1029). `null` unless `stage_reached` is `"route"`, mirroring `gds_path`. `path` — the absolute path to the open_pdks KLayout LEF/DEF layer-map file actually applied to the DEF→GDS merge, or `null` if none was found. `resolution` — `"exact"` when a variant-named file (`<variant>.map`, e.g. `sky130A.map`) matched; `"family"` when no variant-named file existed and the family-level fallback (`<family>.map`, e.g. `gf180mcu.map` for `gf180mcuC`/`gf180mcuD`, whose open_pdks install ships only that shared file — see `_resolve_layer_map`) matched instead; `"none"` when neither existed, in which case the merge proceeded with KLayout's sequential default layer numbers for routing metals/vias, which can overlap the PDK's device layers and make DRC on the GDS unreliable (issue #4481: a `warnings` entry is emitted; see "Supplying a KLayout layer map" below). |
-| `def_net_names` | object \| null | Additive field (issue #1488). `null` unless `stage_reached` is `"route"`, mirroring `layer_map`. Reports the DEF→GDS merge's own unrouted-single-pin net-name marker pass — see "Unrouted single-pin net names" above. `single_pin_markers` — how many marker shapes were synthesized (one per unrouted single-pin net whose pin geometry resolved); `0` is the normal value for a design with no tie-cell-style nets, and says nothing is missing. `unresolved_single_pin_nets` — every single-pin net the pass could **not** resolve, by DEF net name (sorted): no layer-map file to translate the LEF `PORT` layer name through, a macro or pin the LEF never declares, or no covered marker box at the pin centre on the applicable grid. Those nets keep extraction's synthesized `$<id>` name under `klt extract --def-net-names`, exactly as before this field existed — never a merge failure. |
+| `def_net_names` | object \| null | Additive field (issue #1488). `null` unless `stage_reached` is `"route"`, mirroring `layer_map`. Reports the DEF→GDS merge's own unrouted-single-pin net-name marker pass — see "Unrouted single-pin net names" above. `single_pin_markers` — how many marker shapes were synthesized (one per unrouted single-pin net whose pin geometry resolved); `0` is the normal value for a design with no tie-cell-style nets, and says nothing is missing. `unresolved_single_pin_nets` — every single-pin net the pass could **not** resolve, by DEF net name (sorted): no layer-map file to translate the LEF `PORT` layer name through, a macro or pin the LEF never declares, or no covered marker box at the pin centre on the applicable grid. Those nets keep extraction's synthesized `$<id>` name under `klt extract --def-net-names`, exactly as before this field existed — never a merge failure. `off_grid_markers` (issue #12379; **absent** when every marker is on the tech LEF's `MANUFACTURINGGRID`) — `[{"net", "layer", "bbox_um", "grid_um"}]`, the markers drawn off that grid because conductor covers no on-grid square at the pin centre; each also adds a `warnings` line, and `klt precheck --grid-um` reports it as `offgrid`. |
 | `gds_dbu_um` | number \| null | Additive field (issue #4482). The dbu (um) of the merged `gds_path`: the family's required stream dbu (`0.001` on gf180mcu, issue #11211; `0.00025` on asap7, issue #12081), the tech LEF's native dbu where none is declared, and whatever `request.output_dbu_um` asks for when it is set. `null` unless `stage_reached` is `"route"`. |
 | `gds_view_rounding` | object \| null | Additive field (issue #12174); no `schema_version` bump. `null` unless `stage_reached` is `"route"` (always present on a `--from-def` response). Whether `gds_path` holds the library views' geometry exactly -- see [Library geometry finer than the LEF grid](#defgds-merge). `status` is `"exact"` or `"rounded"`. `grid_um` is the dbu the views were held on. `views` is empty when `"exact"`, else one entry per affected GDS view: `gds` (its path), `gds_dbu_um`, `cell_count`, `cells` (up to 20 names of cells whose polygons, paths, label anchors or child placements were rounded; only cells the merged stream holds) and `preserving_output_dbu_um` -- the `request.output_dbu_um` that keeps this view's geometry, `null` when none does. Each entry also appears in `warnings`. |
 | `min_area_repair` | object \| null | Additive field (issue #2139). `null` unless `stage_reached` is `"route"`, mirroring `layer_map`. Reports the DEF→GDS merge's own post-route minimum-**area** repair pass — see "Minimum-area repair" below. `status` — `"clean"` (no sub-minimum-area polygon remains on any checked layer), `"violations"` (at least one could not be repaired safely), or `"skipped"` (the pass could not run at all). `reason` — `null` unless `"skipped"`; a `"skipped"` pass is deliberately **not** reported as clean, so "never measured" stays distinguishable from "measured and clean". `patches` — repair patches drawn. `repaired`/`remaining` — violating polygons cleared / still violating, both re-measured against the layer's own post-repair geometry rather than inferred. `rules[]` — per-rule detail (`rule`, `layer`, `threshold_um2`, `violations_before`, `violations_after`, `patches`) for every checked layer that had at least one violation, sorted by rule id; `[]` when nothing violated. `unrepaired[]` — up to 20 still-violating polygons (`rule`, `layer`, `area_um2`, `threshold_um2`, `bbox_um`), so a caller can act on real residual geometry rather than on a bare count. |

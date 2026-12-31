@@ -60,6 +60,7 @@ def _reference_stamp_pin(
     lef_to_gds,
     *,
     coarsen_grid=None,
+    grid_step=None,
 ):
     """``_stamp_pin`` as it was before #11673: a covered marker is drawn at
     once, so the next pin is judged against the cell with it in."""
@@ -75,7 +76,9 @@ def _reference_stamp_pin(
         point = trans * kdb.Point(
             round((x0 + x1) / 2 / dbu), round((y0 + y1) / 2 / dbu)
         )
-        for marker in single_pin_nets._marker_boxes(kdb, point, coarsen_grid):
+        for marker in single_pin_nets._marker_boxes(
+            kdb, point, coarsen_grid, grid_step=grid_step
+        ):
             covering = kdb.Region(
                 top_cell.begin_shapes_rec_touching(layer_index, marker)
             )
@@ -97,6 +100,7 @@ def _reference_pass(
     net_layers,
     coarsen_grid=None,
     lef_step=1,
+    manufacturing_grid_um=None,
 ):
     """The pass as it was before #11673, ``_stamp_pin`` included."""
     assert lef_step == 1
@@ -113,6 +117,7 @@ def _reference_pass(
     placements = single_pin_nets._component_placements(top_cell)
     pin_ports = single_pin_nets._lef_pin_ports(lef_paths)
     lef_to_gds = net_layers()
+    grid_step = single_pin_nets._grid_step(manufacturing_grid_um, layout.dbu)
     markers, unresolved = 0, []
     for net_name, connection in single_pin.items():
         if net_name in named:
@@ -131,6 +136,7 @@ def _reference_pass(
                 ports,
                 lef_to_gds,
                 coarsen_grid=coarsen_grid,
+                grid_step=grid_step,
             ):
                 markers += 1
                 continue
