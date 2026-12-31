@@ -330,7 +330,8 @@ documents differ.
 tolerates fields the *committed* report never carried (issues #1952/#2692 —
 e.g. an `options` key a newer build added), and so does `klt equiv --check …
 --rerun` for the `coverage` block and `provenance.input.source_hashes` a
-report committed before #11252 lacks. That tolerance is a property of the
+report committed before #11252 lacks, and for the
+`provenance.input.aux_hashes` one committed before #12330 lacks. That tolerance is a property of the
 *pair* of reports and cannot be expressed on one, so the canonical `lvs` and
 `equiv` views apply only the static exclusion set. Consequence: two
 canonical views produced by the same build compare exactly, but across a

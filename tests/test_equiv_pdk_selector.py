@@ -225,6 +225,15 @@ def test_selector_supplies_the_liberty_on_both_sides(
             ],
         },
         "aux_content_hash": combined_content_hash([liberty, liberty]),
+        "aux_hashes": {
+            "gold": [
+                {"role": "liberty", "path": liberty, "sha256": sha256_file(liberty)}
+            ],
+            "gate": [
+                {"role": "liberty", "path": liberty, "sha256": sha256_file(liberty)}
+            ],
+            "request": [],
+        },
     }
     # `install`/`store_layout` (issue #8007) ride along as `find_pdk` reports
     # them; the identity of the install is what this test pins.

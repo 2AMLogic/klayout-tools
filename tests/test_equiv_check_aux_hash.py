@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.equiv_aux_hashes import expected_aux_hashes
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
 from klayout_tools import equiv
@@ -162,6 +163,8 @@ def _input_block(gold: dict, gate: dict, *liberties: Path) -> dict:
         block["aux_content_hash"] = combined_content_hash(
             [str(path) for path in liberties]
         )
+    if liberties:
+        block["aux_hashes"] = expected_aux_hashes(gold, gate)
     return block
 
 
@@ -193,6 +196,7 @@ def test_report_records_the_liberty_digest_beside_an_untouched_content_hash(
         "role",
         "source_hashes",
         "aux_content_hash",
+        "aux_hashes",
     ]
     assert plain["provenance"]["input"] == _input_block(plain_gold, plain_gate)
     liberty_hash = report["provenance"]["input"]["content_hash"]
