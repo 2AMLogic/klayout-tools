@@ -40,6 +40,7 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
     from . import sim_batch  # its ``time``, so a patched clock is honoured
 
     def _sleep(seconds: float) -> None:
+        deadline = sim_batch.time.monotonic() + seconds
         remaining = seconds
         while True:
             _client_interrupted(abort)
@@ -47,7 +48,8 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
                 return
             step = min(1.0, remaining)
             sim_batch.time.sleep(step)
-            remaining -= step
+            # A late wake can spend the entire backoff in a single slice.
+            remaining = min(remaining - step, deadline - sim_batch.time.monotonic())
 
     return _sleep
 

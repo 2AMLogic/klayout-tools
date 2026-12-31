@@ -18,7 +18,6 @@ from . import remote_transport, sim_batch, sim_batch_launch, sim_batch_transport
 from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import BATCH_INTERRUPTED_CODE
 from .sim_batch_contract_spec import BatchJobSpec
-from .sim_batch_launch_bounds import shared_deadline
 from .sim_batch_refusal import (
     BatchLaunchUnknown,
     SplitSubmitUnconfirmed,
@@ -59,6 +58,8 @@ def dispatch_corner_shards(
     shards: list[list[CornerPoint]],
     uploads: dict[int, tuple[BatchJobSpec, str]],
     runner: remote_transport.CommandRunner | None = None,
+    *,
+    deadline: float | None,
 ) -> None:
     """Upload and launch every ``pending`` or ``submitted`` shard of a published
     plan, :func:`dispatch_width` at a time, taken in plan order. The launch gate
@@ -82,7 +83,6 @@ def dispatch_corner_shards(
     ]
     errors: dict[int, sim_batch.BatchError | SimError] = {}
     signum: int | None = None
-    deadline = shared_deadline(config, len(shards), sim_batch.time.monotonic())
     if eligible:
         failed = threading.Event()
         # The event is never set: a handled signal's stop latch ends the wait.

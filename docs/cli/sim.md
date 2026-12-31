@@ -2820,11 +2820,13 @@ Each shard has its own job ID, so three shards capped at two permit up to six
 paid launches. Resubmitting with a fresh job ID starts a new count. Track
 campaign-wide attempts, runtime and cost separately.
 
-If the client times out waiting for a paid launch, it reads the fleet
+If the client times out waiting for a paid launch or cannot decode the
+launcher's output, it reads the fleet
 inventory and then the job's `status.json`, once each. An instance listed for
 that job, or a status of `running`, `interrupted`, `done`, `failed` or
 `timeout`, confirms the launch. `pending`, `cancelled`, a record with no `state`
-and an unknown state do not. A blocking run then polls
+and an unknown state do not. The same rule applies when reopening a receipt
+or shard map with an unknown launch outcome. A blocking run then polls
 and collects the same job, and `--submit-only` returns its usual receipt.
 Under a [launch deadline](#launch-deadline), those two reads and the end of the
 launcher's process group share a further bound of 55 s.
@@ -2854,8 +2856,8 @@ the [recovery steps](#split-submit-unconfirmed) for the unconfirmed ones.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
-success, a refusal, or a failure other than a timeout. A later write that
-fails therefore cannot make a timed-out launch look safe to repeat. A client
+success, a refusal, or a confirmed failure. A timeout or unreadable response
+leaves the flag set until the fleet confirms the launch. A client
 killed while the command runs leaves the flag set, so no age authorizes a
 second launch of that job. To give it up, cancel it with `--cancel <job-id>`
 ([below](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351));
@@ -4863,7 +4865,9 @@ by `batch.launch_timeout_s` only.
   command and before a later one: the status and inventory reads, the runner
   image pointer reads, the wait for another shard's check and the credential
   retry backoffs. A check it cuts short sends nothing and keeps the job for
-  `--resume`.
+  `--resume`. A repeated sharded `--submit-only` shares one deadline across
+  its retained-job checks and dispatch. If a check runs out of time, the
+  submitted shard keeps its job ID for the next attempt.
 - A shard whose launch was refused (an unconfirmed reservation included), or
   never sent, is reported without another `status.json` read
   (`[remote job …: not launched]`). After any other launch failure that read gets
@@ -5001,7 +5005,7 @@ What the receipt says after a launch that did not succeed:
 | Refused for capacity or for an unconfirmed reservation, or the command could not be started | Corner request: as it was before, the earlier receipt or none. A deck list keeps its new receipt (see below) | Corner request: as if this run had not been made |
 | Interrupted during the report-only launch check, while the job was being recorded for launch, or between attempts of `batch.capacity_wait_s` after a refusal | For a corner request, the earlier receipt or none | A corner request resumes as if this run had not been made |
 | The paid command failed any other way or the client caught an interrupt during it | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Checks for the recorded job ID before attempting another launch under that ID |
-| Timed out with no launch confirmation, or the client stopped before recording an outcome | `state: "launching"` with `launch_outcome_unknown: true` | Checks for the original job without launching again |
+| Timed out or returned unreadable output with no launch confirmation, or the client stopped before recording an outcome | `state: "launching"` with `launch_outcome_unknown: true` | Checks for the original job without launching again |
 
 <a id="submit-record"></a>
 **Submit record for a single-job `--submit-only`**
@@ -5078,7 +5082,7 @@ likewise). The deck receipt adds these fields:
 | `deck_inputs` | deck id -> digest of everything `--resume` compares for that deck: its files as uploaded, declared outputs and timeout, and the worker settings (`models` without `pdk_expect`, `options.ngspice_binary`, `options.ngspice_init`, `options.threads_per_worker`) |
 | `launch_state` | `launching` (`launch` started, outcome unknown), `launched`, or `submitted` (the fleet refused the launch) |
 | `launch_started_at` | ISO-8601 UTC |
-| `launch_outcome_unknown` | `true` from before the paid launch until its outcome is known, so after a timeout until confirmation. The startup grace cannot authorize a replacement for this job. |
+| `launch_outcome_unknown` | `true` from before the paid launch until its outcome is known. A timeout or unreadable response leaves it set until confirmation. The startup grace cannot authorize a replacement for this job. |
 
 `state` stays `null` until the job's outcome has been collected, by the run
 itself, by `--resume` or by `--attach`. How `--resume` uses this receipt is
@@ -6590,9 +6594,9 @@ live (`jobs_prefix`, `region`, `profile`; never the bucket) and per shard its `i
 
 | field | meaning |
 | --- | --- |
-| `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown; once a `--resume` or shard-map `--attach` reads a non-empty `state` of the job it becomes `launched`, [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670); a `launching` entry without `launch_outcome_unknown` whose job never got an instance is launched again under its recorded `job_id` by the next `--resume`, [#11574](https://github.com/2AMLogic/klayout-tools/issues/11574), see below), `launched`, `collected` |
+| `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown), `launched`, `collected`. For an unknown outcome, `--resume` or shard-map `--attach` records `launched` only when the fleet lists an instance or the job reports `running`, `interrupted`, `done`, `failed` or `timeout`. A `launching` entry without `launch_outcome_unknown` whose job never got an instance is launched again under its recorded `job_id` by the next `--resume`, [#11574](https://github.com/2AMLogic/klayout-tools/issues/11574), see below. |
 | `submitted_at`, `launch_started_at`, `launched_at`, `collected_at` | ISO-8601 UTC, `null` until that step is reached; `launch_started_at` moves to each new paid attempt |
-| `launch_outcome_unknown` | `true` once the paid launch command has timed out on the client; absent before that. While `state` is `launching`, the job may still start, so no later run replaces it. Cleared to `null` when the job is seen `launched`. [#10665](https://github.com/2AMLogic/klayout-tools/issues/10665) |
+| `launch_outcome_unknown` | `true` from before the paid launch while its outcome remains uncertain, including after a timeout or unreadable response. While `state` is `launching`, the job may still start, so no later run replaces it. Cleared to `null` when the job is seen `launched`. [#10665](https://github.com/2AMLogic/klayout-tools/issues/10665) |
 | `interrupted_at` | ISO-8601 UTC, `null` until the poller first observes the job `interrupted` (Spot reclaimed) ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)); additive, schema_version stays 1. It never advances `state` -- a Spot-stalled shard reads `state: "launched"` with `interrupted_at` set, so the stall is visible in the map without reading stderr, and the entry keeps its `job_id` for `--resume` to harvest the fleet's relaunch. A stamp already set by a prior run is kept |
 | `unstarted_waited_at` | Not written since [#11574](https://github.com/2AMLogic/klayout-tools/issues/11574): a `--resume` used to stamp a `launching` shard it had waited out, and the next one submitted its units again under a new job id. Such a shard is now launched again under its recorded `job_id`. A map from an earlier client may still carry the stamp: it is ignored, and cleared when the job is seen `launched`. Recording an observed launch survives an interruption during collection or a later shard's probe. A `status.json` with no `state` value records nothing. A failed write of this record is retried; if it keeps failing, the harvest stops with `error.code: "batch_launch_record_failed"` (a dispatched or attached shard is reported lost with the same message), naming the job and the edit to make before the next `--resume`. A re-attach that fails for another reason, such as a throttled `head-object`, does not submit the units again while the job was last seen `running`, `interrupted` or `pending`: the shard is reported lost and the next `--resume` polls the same job. `launched_at` records the first read and `launch_started_at` the latest paid attempt. Later resumes continue polling the recorded job if its status becomes unreadable. [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613), [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670) |
 

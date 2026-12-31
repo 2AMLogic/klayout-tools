@@ -47,9 +47,10 @@ def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> 
     """Whether ``job`` has a receipt still in ``launching`` and never got an
     instance, so that launching it now pays for it once.
 
-    A published status or an instance in the fleet's inventory says it did.
-    An unknown launch can still land. In that case this checks for evidence
-    up to the attach startup grace, then raises without authorizing a launch.
+    An unknown launch can still land. In that case this checks for an instance
+    or a state that requires one up to the attach startup grace, then raises
+    without authorizing a launch. For other receipts any published status
+    prevents a second launch.
     For other receipts, the following windows apply when the status is missing:
 
     - ``launch_ended_at`` is recorded: one poll interval after it, since a new
@@ -113,7 +114,9 @@ def _never_launched(
     unreadable_since_s: float | None = None
     announced = False
     while True:
-        listed, unreadable = _probe_launch(config, job_id, run)
+        listed, unreadable = _probe_launch(
+            config, job_id, run, require_allocation=False
+        )
         if listed:
             return False
         if unreadable is None:

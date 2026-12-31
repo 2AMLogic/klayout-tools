@@ -419,7 +419,6 @@ def _run_launcher(
                     ],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True,
                     env=env,
                     pass_fds=(lifeline_read, status_write),
                     # Out of the client's group, so that killing that group
@@ -464,15 +463,24 @@ def _run_launcher(
             paid="--apply" in argv,
         )
     _refuse_lapsed(kind, timeout_s, admit_by)
-    return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+    # Read the supervisor's receipt before decoding either stream. A broken
+    # encoding must not hide a confirmed withdrawal or a spawn failure.
+    return subprocess.CompletedProcess(
+        argv, returncode, _decode_output(stdout), _decode_output(stderr)
+    )
+
+
+def _decode_output(data: bytes) -> str:
+    """Keep the universal newlines of subprocess text mode."""
+    return data.decode().replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _communicate(
-    supervisor: subprocess.Popen[str],
+    supervisor: subprocess.Popen[bytes],
     lifeline: io.IOBase,
     argv: list[str],
     timeout_s: float,
-) -> tuple[str, str]:
+) -> tuple[bytes, bytes]:
     try:
         return launch_bounds.communicate(supervisor, timeout_s)
     except BaseException as exc:  # the launch timeout, Ctrl-C, a signal handler

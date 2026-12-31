@@ -1,17 +1,8 @@
-"""Following the batch jobs a deck list already has (issue #10669).
+"""Follow a deck list's existing batch jobs (issue #10669).
 
-``--resume`` used to submit every deck without a completion record, even while
-a job from an earlier run was still running it. :mod:`sim_decks_jobs` reads
-what each recorded job runs. A deck stays with a job only when its digest
-matches, so an edited deck never picks up the result of the old one.
-
-:func:`plan` splits the decks left to run into those a recorded job may still
-answer for and those to submit. :func:`collect_job` and
-:func:`sim_decks_split.run_split` then collect the recorded jobs through
-:func:`attach_shard`, behind ``--attach <shard map>``; it launches nothing.
-
-Imports :mod:`sim_decks` at load time; :mod:`sim_decks` imports this module
-lazily, inside the functions that use it.
+:func:`plan` separates decks to collect from those to submit by matching
+input digests. Collection uses the same path as ``--attach <shard map>``.
+:mod:`sim_decks` imports this module lazily to avoid a cycle.
 """
 
 from __future__ import annotations
@@ -34,7 +25,11 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
-from .sim_batch_launch_record import shard_launch_unconfirmed, wait_for_unknown_launch
+from .sim_batch_launch_record import (
+    instance_listed,
+    shard_launch_unconfirmed,
+    wait_for_unknown_launch,
+)
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks_jobs import RecordedJob, settle_receipt
 from .sim_decks_liveness import (
@@ -178,18 +173,26 @@ def _outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | N
     return str(status.get("state") or "unknown")
 
 
+def _unconfirmed_state(config: sim_batch.BatchConfig, job_id: str) -> str | None:
+    """A cancelled queue entry with no live instance can be replaced without
+    recording a launch. Missing or unreadable evidence keeps the job."""
+    run = sim_batch._run_subprocess
+    status = sim_batch._read_status(config, job_id, run)
+    if status and status.get("state") == CANCELLED_STATE:
+        if instance_listed(config, job_id, run) is False:
+            return None
+    return "unknown"
+
+
 def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | None:
-    """The state of a job that may still answer for its decks, ``None`` when
-    they have to be submitted. Only evidence that the job cannot return them
-    gives ``None``: an unreadable status is ``unknown``, not absence."""
+    """Return the state to follow, or None when the decks must be submitted."""
     if job.entry["state"] in NEVER_LAUNCHED:
         return None
     if job.reported and None not in job.inputs.values():
         return None  # older maps also say "collected" after a poll timeout
     sim_decks_jobs.verify_location(config, job)
     if job.unconfirmed:
-        # Keep following even if job.json is missing or the ordinary grace elapsed.
-        return "unknown"
+        return _unconfirmed_state(config, job.job_id)
     status = sim_batch._read_status(config, job.job_id, sim_batch._run_subprocess)
     if status is None:
         if sim_batch.job_exists(config, job.job_id):

@@ -1,13 +1,8 @@
 """The bounds of one ``klt sim`` batch launch (issue #12243).
 
-``--wait-for-capacity`` / ``batch.capacity_wait_s`` used to bound only the loop
-around the paid ``launch --apply`` calls, so one stuck call ran for its own
-``batch.launch_timeout_s`` (900 s) however short the wait was, and said nothing
-while it did. For a ``klt sim`` launch with a positive budget, :class:`LaunchBounds`
-now holds one monotonic deadline over the whole admission phase: the launch
-gate, the launch report, every paid attempt and the backoff between them. It
-also prints what an in-flight launcher has said so far, and bounds the recovery
-that follows a paid command cut off by its timeout.
+For a positive capacity wait, :class:`LaunchBounds` holds one monotonic deadline
+over admission reads, the launch gate, the launch report, paid attempts and
+backoff. It reports progress and bounds recovery after an uncertain launch.
 
 Only recognized diagnostics are repeated (:func:`safe_diagnostics`), never raw
 provisioner output. The launcher's process code asks this module about the launch
@@ -363,20 +358,17 @@ class LaunchBounds:
         return self.deadline is not None and cause.timeout < limit_s
 
     def recovery_runner(
-        self, run: remote_transport.CommandRunner
+        self, run: remote_transport.CommandRunner, *, timed_out: bool
     ) -> tuple[remote_transport.CommandRunner, float]:
-        """``run`` cut off at the end of the recovery bound, and the seconds that
-        leaves. The bound starts when the paid command ran out of time, so ending
-        its process group counts against it. A wait for a subprocess slot ahead
-        of the command does not."""
-        overrun = max(0.0, self.monotonic() - self.expired_at)
+        """Bound recovery from timeout (including cleanup) or unreadable output."""
+        overrun = max(0.0, self.monotonic() - self.expired_at) if timed_out else 0.0
         left = max(0.0, RECOVERY_BOUND_S - overrun)
+        reason = "did not answer in time" if timed_out else "returned unreadable output"
         self.say(
-            "the launch command did not answer in time; checking whether the fleet "
+            f"the launch command {reason}; checking whether the fleet "
             f"launched the job (recovery, at most {left:.0f}s more)"
         )
         deadline = self.monotonic() + left
-
         return sim_batch_spawn.bounded_runner(run, deadline, self.monotonic), left
 
 
@@ -395,7 +387,9 @@ def capped_timeout(argv: list[str], timeout_s: float) -> float:
     return limit_s
 
 
-def communicate(process: subprocess.Popen[str], timeout_s: float) -> tuple[str, str]:
+def communicate(
+    process: subprocess.Popen[bytes], timeout_s: float
+) -> tuple[bytes, bytes]:
     """``process.communicate``, reporting on the watched launch as it goes. A
     retried ``communicate`` loses no output, and its timeout carries it."""
     command = _COMMAND.get()
@@ -469,7 +463,9 @@ def admission_runner(
         if bounds is None or bounds.deadline is None:
             return run(argv, timeout_s)
         held = sim_batch_spawn.bounded_runner(run, bounds.deadline, bounds.monotonic)
-        return held(argv, timeout_s)
+        result = held(argv, timeout_s)
+        bounds.checked_remaining("checking that it still needs its launch", paid=False)
+        return result
 
     return admitted
 

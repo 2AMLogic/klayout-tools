@@ -4,6 +4,7 @@
 import json
 import os
 import subprocess
+import threading
 import time
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_launch_bounds as launch_bounds
 from klayout_tools import sim_batch_launch_process as launch_process
+from klayout_tools import sim_batch_launch_record, sim_batch_submit_dispatch
 from klayout_tools import sim_batch_launch_supervisor as supervisor
 from klayout_tools.cli import main
 from test_sim_batch import (
@@ -30,6 +32,7 @@ from test_sim_batch_async import _stderr_json
 from test_sim_batch_capacity_retry import _fleet as corner_fleet
 from test_sim_batch_launch_recovery import _corner_request
 from test_sim_batch_launch_timeout import timed_out
+from test_sim_batch_launch_unknown_resume import _shards, _two_shard_resume
 
 fleet, lifeline = harness.fleet, harness.lifeline  # its fixtures
 
@@ -73,6 +76,77 @@ def test_a_launcher_refused_admission_in_time_is_a_budget_expiry(fleet, monkeypa
         with _bounds(600.0).watching("launch attempt 1", 30.0, paid=True) as limit_s:
             _run(fleet, "ok", timeout_s=limit_s)
     assert fleet.launches() == []
+
+
+@_posix
+@pytest.mark.parametrize("stream", [1, 2])
+def test_unreadable_paid_output_cannot_cause_a_second_launch(
+    tmp_path, monkeypatch, capsys, stream
+):
+    path, fleet = _corner_request(tmp_path, monkeypatch)
+    script = tmp_path / "batch-fleet-provision.sh"
+    paid = tmp_path / "paid"
+    script.write_text(
+        f'#!/bin/sh\necho "$3" >> "{paid}"\nprintf \'private\\377\' >&{stream}\n'
+    )
+    monkeypatch.setattr(sim_batch_launch_record, "_ATTACH_UNSTARTED_GRACE_S", 0)
+    reads = []
+
+    def runner(argv, timeout_s):
+        if "--apply" in argv:
+            return launch_process.run(argv, timeout_s, None)
+        if argv[1:3] == ["status", "--json"] or argv[-2].endswith("/status.json"):
+            reads.append(timeout_s)
+        return fleet(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", runner)
+    out = tmp_path / "out"
+    args = [
+        "sim",
+        str(path),
+        "-o",
+        str(out),
+        "--format",
+        "json",
+        "--wait-for-capacity",
+        "60",
+    ]
+    assert main([*args, "--submit-only"]) == 1
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == "batch_launch_unknown"
+    assert "private" not in error["message"]
+    assert len(reads) == 2 and max(reads) <= 55
+    receipt_path = out / sb.BATCH_RECEIPT_FILENAME
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["launch_outcome_unknown"] is True
+    assert "launch_ended_at" not in receipt
+    assert main([*args, "--resume"]) == 1
+    assert _stderr_json(capsys)["error"]["job_id"] == receipt["job_id"]
+    assert paid.read_text().splitlines() == [receipt["job_id"]]
+    assert json.loads(receipt_path.read_text()) == receipt
+
+
+def test_resume_keeps_pending_shards_unconfirmed(tmp_path, monkeypatch, capsys):
+    args, fleet, manifest = _two_shard_resume(tmp_path, monkeypatch)
+    monkeypatch.setattr(sim_batch_submit_dispatch, "dispatch_width", lambda: 2)
+    both = threading.Barrier(2)
+    fleet.on_launch = lambda job: both.wait(timeout=10)
+    fleet.launch_outcomes = [timed_out(), timed_out()]
+    assert main([*args, "--submit-only"]) == 1
+    capsys.readouterr()
+    before = _shards(manifest)
+    assert all(row["launch_outcome_unknown"] is True for row in before)
+    jobs = [row["job_id"] for row in before]
+    fleet.status_reads = [fake_completed('{"state":"pending"}')] * 20
+    assert main([*args, "--resume"]) == 4
+    capsys.readouterr()
+    rows = _shards(manifest)
+    assert [row["job_id"] for row in rows] == jobs
+    for row in rows:
+        assert row["state"] == "launching"
+        assert row["launch_outcome_unknown"] is True
+        assert row["launched_at"] is None
+    assert len(fleet.argvs_matching("--apply")) == 2
 
 
 _UNCONFIRMED = (
@@ -144,6 +218,15 @@ def test_a_status_that_shows_no_launch_leaves_it_unknown(
     receipt = json.loads((outdir / sb.BATCH_RECEIPT_FILENAME).read_text())
     assert receipt["job_id"] == error["job_id"]
     assert receipt["launch_outcome_unknown"] is True
+    monkeypatch.setattr(sim_batch_launch_record, "_ATTACH_UNSTARTED_GRACE_S", 0)
+    fleet.status_reads = [fake_completed(record), fake_completed(_status("cancelled"))]
+    assert main([*args, "--resume"]) == 1
+    resumed = _stderr_json(capsys)["error"]
+    assert (resumed["code"], resumed["job_id"]) == (
+        "batch_launch_unknown",
+        receipt["job_id"],
+    )
+    assert len(fleet.argvs_matching("--apply")) == 1
 
 
 @pytest.mark.parametrize("state", ["running", "interrupted", "done", "failed"])

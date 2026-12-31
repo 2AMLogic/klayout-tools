@@ -1,4 +1,4 @@
-"""Run a paid batch launch and reconcile a local provisioning timeout."""
+"""Run a paid batch launch and reconcile an uncertain outcome."""
 
 from __future__ import annotations
 
@@ -10,13 +10,9 @@ from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING
 
 from . import sim_batch_launch_bounds, sim_batch_observer
-from .sim_batch_contract import (
-    BATCH_WAITING_STATES,
-    SIM_IMAGE_PROFILES,
-    BatchError,
-)
+from .sim_batch_contract import SIM_IMAGE_PROFILES, BatchError
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
-from .sim_batch_launch_seen import observed_state
+from .sim_batch_launch_record import ALLOCATION_STATES
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
 from .sim_errors import SimError
@@ -27,18 +23,17 @@ if TYPE_CHECKING:
     from .sim_batch_launch_bounds import LaunchBounds
 
 
-_LAUNCHED_STATES = (*BATCH_WAITING_STATES, "done", "failed", "timeout")
-
-
 def _launch_evidence(
     config: BatchConfig,
     job_id: str,
     run: remote_transport.CommandRunner,
-    within_s: float | None = None,
+    within_s: float | None,
+    *,
+    require_allocation: bool,
 ) -> bool:
-    """Whether either source shows the job launched: an instance listed for it, or
-    a state only a launched job reports. ``pending``, ``cancelled`` (a queued job
-    can be withdrawn), no state or an unknown one settle nothing.
+    """For sim, require a listed instance or a state only a launched job reports.
+    Other batch verbs resume their normal poll on any readable status, including
+    a terminal cancellation.
 
     Check each independent source once, including when the other is unreadable.
 
@@ -59,7 +54,10 @@ def _launch_evidence(
         status = _read_status(config, job_id, run)
     except (BatchError, UnicodeError):
         status = None
-    return listed or observed_state(status) in _LAUNCHED_STATES
+    return listed or (
+        status is not None
+        and (not require_allocation or status.get("state") in ALLOCATION_STATES)
+    )
 
 
 def _timeout_of(exc: BaseException) -> subprocess.TimeoutExpired | None:
@@ -146,19 +144,29 @@ def run_paid_launch(
                     with contextlib.suppress(SimError, OSError):
                         on_phase("launch_ended")
                 raise
-    except BatchError as exc:
+    except (BatchError, UnicodeError) as exc:
         cause = _timeout_of(exc)
-        if cause is None or not dispatching:
+        if not dispatching or (cause is None and not isinstance(exc, UnicodeError)):
             raise
         # Record the doubt first: the reads below can be interrupted.
         on_phase("launch_unknown")
-        detail, reads, within_s = str(exc), run, None
+        detail = (
+            str(exc)
+            if cause is not None
+            else "The paid launch returned unreadable output"
+        )
+        reads, within_s = run, None
         if bounds is not None:
-            reads, within_s = bounds.recovery_runner(run)
-            detail = f"{detail}. {bounds.timeout_note(cause, limit_s)}"
-        if _launch_evidence(config, job_id, reads, within_s):
+            reads, within_s = bounds.recovery_runner(run, timed_out=cause is not None)
+            if cause is not None:
+                detail = f"{detail}. {bounds.timeout_note(cause, limit_s)}"
+        if _launch_evidence(
+            config, job_id, reads, within_s, require_allocation=bounds is not None
+        ):
             return True
-        hint = _timeout_hint(config, bounds, cause, limit_s)
+        hint = (
+            _timeout_hint(config, bounds, cause, limit_s) if cause is not None else None
+        )
         raise BatchLaunchUnknown(job_id, detail, recovery_hint=hint) from exc
     return (
         re.search(
