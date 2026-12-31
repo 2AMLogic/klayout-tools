@@ -44,6 +44,7 @@ from .sim_decks_liveness import (
     may_still_run,
     never_started,
     occupies_slot,
+    outlast_interruption,
     reconcile_launch,
 )
 from .sim_decks_shard_map import DeckShardManifest, launch_facts, slice_request
@@ -161,23 +162,6 @@ def mark_settled(
     return True
 
 
-def _outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | None:
-    """The state a Spot-reclaimed job reaches. The fleet may relaunch it, so it
-    is polled as any job is. ``None`` when it stayed ``interrupted`` for
-    ``batch.interrupted_grace_s``."""
-    try:
-        status = sim_batch.poll_status(config, job_id)
-    except sim_batch.BatchJobInterrupted:
-        return None
-    except sim_batch.BatchPollTimeout as exc:
-        return exc.last_state or "unknown"
-    except sim_batch.BatchError as exc:
-        if exc.code != BATCH_JOB_CANCELLED_CODE:
-            raise
-        return CANCELLED_STATE
-    return str(status.get("state") or "unknown")
-
-
 def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | None:
     """The state of a job that may still answer for its decks, ``None`` when
     they have to be submitted. Only evidence that the job cannot return them
@@ -197,7 +181,7 @@ def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | N
         return "unknown" if listed(config, job.job_id) else None
     state = str(status.get("state") or "unknown")
     if state == "interrupted":
-        reached = _outlast_interruption(config, job.job_id)
+        reached = outlast_interruption(config, job.job_id)
         if reached is None:
             return _REPLACE_INTERRUPTED
         state = reached

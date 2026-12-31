@@ -5619,7 +5619,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   interrupted (Spot-reclaimed) shard" below). `--retry-interrupted N` (default
   `0`, off) then resumes **that member only**, up to `N` more times with
   doubling backoff (5 s, 10 s, ...): each retry is the member's own `--resume`
-  run from the same directory -- it re-polls the interrupted job briefly, then
+  run from the same directory -- it re-polls the interrupted job briefly (about
+  one poll, for corner and deck-list members alike), then
   submits its replacement, reusing every finished unit, so nothing is
   re-billed -- while the other members and their finished reports are
   untouched. While a member waits out its backoff it holds its
@@ -9165,7 +9166,7 @@ that are not complete, newest job first:
 | ended and was collected | submits the decks that did not pass |
 | was cancelled or its `job.json` is gone | submits its decks |
 | was submitted but never launched | reuses a verified reservation when possible, as described above, or submits its decks |
-| is `interrupted` (Spot reclaimed) | waits up to `batch.interrupted_grace_s` for the fleet to relaunch it. If it stays `interrupted`, submits its decks once and says so on stderr. Later resumes wait for the replacement |
+| is `interrupted` (Spot reclaimed) | waits about one poll, as a corner request does, not another `batch.interrupted_grace_s` ([#12377](https://github.com/2AMLogic/klayout-tools/issues/12377)). If it stays `interrupted`, submits its decks once and says so on stderr; later resumes wait for the replacement. If it reads `running`, waits for it and collects it under the same id, and a later reclaim gets the full grace. This also applies when the earlier client stopped before the grace ran out (Ctrl-C, `--submit-only`). `batch.interrupted_grace_s: 0` keeps the job and waits on it |
 | has `launch_outcome_unknown: true` after a paid timeout | checks the inventory and job status again. The waits between reads total at most 120 s, capped by `batch.poll_timeout_s`. If neither confirms the job, keeps its ID and reports `batch_launch_unknown`, even after 1800 s |
 | has another unknown launch outcome (`launching`) | waits for it. Once 1800 s have passed since its latest launch attempt without a `status.json`, submits its decks, unless the record says the job got an instance |
 | cannot be looked up at all, for example without credentials | exits `1`, names the job, submits nothing |

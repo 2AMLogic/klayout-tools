@@ -1,6 +1,7 @@
-"""Whether a recorded deck job may still be running, and what a look at the
-fleet settles about a launch that timed out (issues #10665, #10669); split out
-of :mod:`sim_decks_reattach` to keep it under its file-size ceiling.
+"""Whether a recorded deck job may still be running, what a look at the fleet
+settles about a launch that timed out (issues #10665, #10669), and whether a
+reclaimed job comes back (issue #12377); split out of
+:mod:`sim_decks_reattach` to keep it under its file-size ceiling.
 
 Imports :mod:`sim_decks_jobs`, which loads :mod:`sim_decks`; so, like
 :mod:`sim_decks_reattach`, it is imported only from inside that import chain.
@@ -15,9 +16,11 @@ from datetime import UTC, datetime
 from . import (
     sim_batch,
     sim_batch_async,
+    sim_batch_observer,
     sim_batch_receipt,
     sim_decks_jobs,
 )
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
 from .sim_batch_launch_record import OUTCOME_UNKNOWN, instance_listed, launch_seen
 from .sim_decks_jobs import RecordedJob
 
@@ -105,3 +108,39 @@ def reconcile_launch(
     if not launch_seen(config, job.job_id, sim_batch._run_subprocess):
         return job
     return confirm_launch(outdir, job, job.manifest)
+
+
+class _Relaunched(Exception):
+    """Ends :func:`outlast_interruption`'s poll: the job is live again."""
+
+
+def outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | None:
+    """The state a Spot-reclaimed job reaches. ``None`` when it stayed
+    ``interrupted`` for the resume grace, about one poll, as for a corner
+    resume. A ``batch.interrupted_grace_s`` of ``0`` waits on. A relaunch ends
+    this poll at once, so a later reclaim gets the full grace from whoever
+    follows the job."""
+    observe = sim_batch_observer.observed_state_hook(job_id)
+
+    def on_state(state: str) -> None:
+        if observe is not None:
+            observe(state)
+        if state in ("pending", "running"):
+            raise _Relaunched(state)
+
+    short = sim_batch._resume_attach_config(
+        config, sim_batch._RESUME_INTERRUPTED_GRACE_S
+    )
+    try:
+        status = sim_batch.poll_status(short, job_id, on_state=on_state)
+    except _Relaunched as live:
+        return str(live)
+    except sim_batch.BatchJobInterrupted:
+        return None
+    except sim_batch.BatchPollTimeout as exc:
+        return exc.last_state or "unknown"
+    except sim_batch.BatchError as exc:
+        if exc.code != BATCH_JOB_CANCELLED_CODE:
+            raise
+        return CANCELLED_STATE
+    return str(status.get("state") or "unknown")
