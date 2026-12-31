@@ -18,7 +18,7 @@ from types import SimpleNamespace
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
 from klayout_tools import sim, sim_batch_shards, sim_checkpoint
 from klayout_tools import sim_batch as sb
-from klayout_tools.sim_checkpoint_file import FINGERPRINT_SCHEME_KEY
+from klayout_tools.sim_checkpoint_file import FINGERPRINT_SCHEME_KEY, INIT_KEYED
 from test_sim_batch import (
     _FakeRunner,
     _install_fake_batch_transport,
@@ -147,6 +147,7 @@ def legacy_campaign(
     prepare=None,
     checkpointed=CHECKPOINTED,
     attributed=False,
+    blocking=False,
 ):
     """The campaign an older client left under ``artifacts`` (30 Monte Carlo
     samples in six five-unit shards). Its map carries the pre-#8390
@@ -154,17 +155,26 @@ def legacy_campaign(
     units; two finished shards were never collected; one shard failed.
     ``prepare`` may rewrite the deck before the old client submits it.
     ``attributed`` records the request's digest in the checkpoint; a client of
-    that age wrote none."""
+    that age wrote none. With ``blocking`` the old client ran and collected the
+    fleet, leaving a shard map without either kind of request digest."""
     fleet = Fleet(monkeypatch, mutate=mutate)
     path = _mc_request(tmp_path)
     if prepare is not None:
         prepare(tmp_path)
     artifacts = artifacts or tmp_path / "artifacts"
-    with as_before_8390(monkeypatch), _uncapped(path):
-        sim.run_sim(path, artifacts_dir=str(artifacts), submit_only=True)
+    with as_before_8390(monkeypatch):
+        if blocking:
+            fleet.fail_uploads = {index + 1 for index in FAILED}
+            sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+            fleet.fail_uploads.clear()
+        else:
+            with _uncapped(path):
+                sim.run_sim(path, artifacts_dir=str(artifacts), submit_only=True)
     map_path = artifacts / sb.BATCH_SHARDS_FILENAME
     document = json.loads(map_path.read_text())
     del document[FINGERPRINT_SCHEME_KEY]  # never written before #11555
+    if blocking:
+        del document[INIT_KEYED], document["dispatch_request_sha256"]
     map_path.write_text(json.dumps(document))
     jobs = {entry["index"]: entry["job_id"] for entry in document["shards"]}
     checkpoint_path = artifacts / "checkpoint.json"

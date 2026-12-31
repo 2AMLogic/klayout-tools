@@ -27,17 +27,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_job_identity, sim_staging
 from ._provenance import sha256_file
+from ._spice_text import spice_lib_tokens
 from .sim_batch_contract import (
     BATCH_NETLIST_FILENAME,
     BATCH_REQUEST_FILENAME,
     BatchError,
 )
 from .sim_errors import SimError
+from .sim_staging_worker_libs import (
+    _INCLUDE,
+    _LIBRARY,
+    _IncompleteScan,
+    _inline_library_mode,
+    _join_backslash_lines,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim import _ResolvedSimRequest
@@ -119,6 +128,104 @@ def _staged_model_digests(
         [asset.name, asset.field, asset.kind, asset.sha256]
         for asset in staged.model_assets
     )
+
+
+#: These XSPICE models read external data even when the filename is implicit.
+_FILE_MODELS = {"filesource", "table2d", "table3d", "d_source", "d_state"}
+_MODEL_CARD = re.compile(r"^\ufeff?\s*(\.c?model)(?=\s|$)", re.IGNORECASE)
+_MODEL_WORD = re.compile(r'[^\s(),"]+')
+_FILE_PARAM = re.compile(r"\b(?:input_|state_)?file\s*=", re.IGNORECASE)
+
+
+def _file_model(cards: list[str]) -> str | None:
+    """The first model card that depends on a data file, including defaults."""
+    for index, line in enumerate(cards):
+        if not (directive := _MODEL_CARD.match(line)):
+            continue
+        words = [
+            word.group() for _, word in spice_lib_tokens(cards, index, library=True)
+        ]
+        if len(words) < 2:
+            continue
+        definition = " ".join(words[1:])
+        model = _MODEL_WORD.search(definition)
+        if (model and model.group().lower() in _FILE_MODELS) or _FILE_PARAM.search(
+            definition
+        ):
+            return directive[1] + " " + " ".join(words)
+    return None
+
+
+def _library_dependency(
+    lines: list[str], cards: list[str], inline_libraries: bool
+) -> str | None:
+    """An include or control directive in a model library. With PSpice or
+    LTspice inline libraries every .lib card can read another file."""
+    # Ngspice inlines includes before it joins a library's lines.
+    for line in lines:
+        card = line.lstrip("\ufeff \t\f\v")
+        if _INCLUDE.match(line) or card.lower().startswith(".control"):
+            return card
+    for index, line in enumerate(cards):
+        if not _LIBRARY.match(line):
+            continue
+        # `.lib <name>` opens a section; `.lib <file> <section>` reads a file.
+        # Either reading of the comment rules is enough to refuse.
+        if inline_libraries or any(
+            len(spice_lib_tokens(cards, index, library=mode)) > 1
+            for mode in (True, False)
+        ):
+            return line.strip()
+    return None
+
+
+def _data_dependency(
+    lines: list[str], *, inline_libraries: bool | None = None
+) -> str | None:
+    """Read logical model cards in a deck or library. The enclosing netlist
+    closure already checks deck includes. Libraries need their own check."""
+    try:
+        cards = list(_join_backslash_lines(iter(lines)))
+    except _IncompleteScan as exc:
+        return f"unreadable: {exc}"
+    if inline_libraries is not None:
+        if dependency := _library_dependency(lines, cards, inline_libraries):
+            return dependency
+    return _file_model(cards)
+
+
+def _file_read(library: str, inline_libraries: bool) -> str | None:
+    try:
+        with open(library, encoding="utf-8", errors="replace") as handle:
+            lines = handle.read().splitlines()
+    except OSError as exc:
+        return f"unreadable: {exc}"
+    return _data_dependency(lines, inline_libraries=inline_libraries)
+
+
+def unkeyed_legacy_models(
+    resolved: _ResolvedSimRequest, snapshot: BatchNetlist | None = None
+) -> list[str]:
+    """Model inputs the pre-#8390 hash cannot establish. It keyed the bytes of
+    each library root and OSDI binary only: not ``models.param_file``, nor a
+    file a library reads, whether the job uploads it or the worker reads it in
+    place (so this does not depend on ``options.stage_model_inputs``)."""
+    inputs = [resolved.param_file] if resolved.param_file else []
+    # An implicit data file in the top deck is absent from its staged closure.
+    if snapshot is not None and snapshot.staged is not None:
+        source = snapshot.staged.netlist.source_bytes
+        if source is not None:
+            lines = source.decode("utf-8-sig", errors="replace").splitlines()
+            if model := _data_dependency(lines):
+                inputs.append(f"{resolved.dispatch_netlist_path}: {model}")
+    init = (resolved.request.get("options") or {}).get("ngspice_init") or []
+    # A worker's thread pin may move the first requested line down.
+    inline = any(map(_inline_library_mode, (init, ["", *init])))
+    libraries = (resolved.models_lib, *resolved.corner_section_libs)
+    for library in dict.fromkeys(filter(None, libraries)):
+        if card := _file_read(library, inline):
+            inputs.append(f"{library}: {card}")
+    return inputs
 
 
 def content_identity(

@@ -11,7 +11,6 @@ from functools import partial
 from typing import Any
 
 from . import sim_batch, sim_batch_reuse
-from . import sim_batch_init_lines as init_lines
 from .sim_batch_harvest import HARVEST_MAX_CONCURRENT as HARVEST_MAX_CONCURRENT
 from .sim_batch_harvest import harvest_resume_shards as harvest_resume_shards
 from .sim_batch_resume_map import (
@@ -158,6 +157,13 @@ def harvest_resume_shard_map(
     (issue #11772), then the whole set once more with the engine version the
     map order settles on."""
     held: dict[str, dict[str, Any]] = {}
+
+    def discard(corner_ids: list[str]) -> None:
+        # The dispatcher skips what is in either, so forget a result in both.
+        for corner_id in corner_ids:
+            pre_completed.pop(corner_id, None)
+        checkpoint.discard(corner_ids)
+
     corners, engine_version, environment = harvest_resume_shards(
         artifacts_dir=artifacts_dir,
         corner_points=corner_points,
@@ -174,10 +180,10 @@ def harvest_resume_shard_map(
         held=held,
         run=getattr(checkpoint, "keyed_by", None),
         on_collected=partial(_record_collected, checkpoint),
-        discard=checkpoint.discard,
+        discard=discard,
+        checkpoint_rows=pre_completed,
     )
     pre_completed.update({**held, **pre_completed})  # holds no reused result
-    init_lines.drop_set_aside(environment, corners, pre_completed, checkpoint)
     if not corners:
         return None, environment
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)

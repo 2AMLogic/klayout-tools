@@ -320,6 +320,7 @@ def resume_fingerprint(
     local: bool = False,
     snapshot: BatchNetlist | None = None,
     pdk_root: str | None = None,
+    legacy_model_inputs: Callable[[], Sequence[str]] = tuple,
 ) -> Callable[[], str]:
     """The run's one shared resume fingerprint (checkpoint, run history and
     shard map), computed lazily and once: :func:`_checkpoint_fingerprint`
@@ -367,6 +368,7 @@ def resume_fingerprint(
         inputs["pdk_requirement"],
         closure_key,
         legacy=as_before_8390 if drawn else None,
+        legacy_model_inputs=legacy_model_inputs,
         worker_libraries=() if staged is None else staged.worker_libraries,
     )
     if snapshot is not None:

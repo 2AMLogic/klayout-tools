@@ -4,10 +4,8 @@ collected concurrently (issue #11772).
 Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
 (#3896). Before the resumed dispatch is planned, the harvest collects every
 terminal job through the attach machinery and records its corners in the
-checkpoint, so the dispatch covers only the outstanding units. At most
-:data:`HARVEST_MAX_CONCURRENT` shards are collected at a time (one at a time
-held up large campaigns). A collection launches nothing, so
-``batch.max_concurrent_jobs`` -- paid jobs in flight -- does not bound it.
+checkpoint. It collects up to :data:`HARVEST_MAX_CONCURRENT` shards at once and
+launches nothing, so ``batch.max_concurrent_jobs`` does not bound it.
 
 Whatever order the shards complete in, the result is the serial harvest's:
 corners, ``fleet[]``, the engine version and the harvested indexes follow
@@ -17,14 +15,9 @@ from that merge -- ``probed``, ``replacement_jobs``, the held units and the
 checkpointed corners (#10613, #10670) -- so it launches exactly what the
 serial harvest would.
 
-Two things are written as each shard is collected, not once at the end: its
-corners into the checkpoint (``on_collected``), then ``collected`` on its map
-entry. The next resume skips a shard by its checkpointed units, so a session
-stopped part-way through a harvest downloads only the uncollected shards: a
-stop waits for the collectors in flight, keeps the shards that complete and
-cancels the rest. The map's writes -- an observed launch published before its
-shard is collected, and the ``collected`` stamp -- go through one lock, since
-every publish re-serialises the whole document.
+Each shard saves its rows and stamps its map entry collected. An init-line
+adoption saves the map verdict first, as the next resume can skip a checkpointed
+shard. Map writes share one lock: each one publishes the entire document.
 """
 
 from __future__ import annotations
@@ -116,12 +109,10 @@ def _collect_resume_entry(
     request_dir: str | None,
     held: dict[str, dict[str, Any]],
     replacement_jobs: set[str],
+    adoption: Any,
 ) -> _EntryResult | None:
-    """Probe outstanding shards and publish observed launches before collection.
-    Harvest terminal jobs without waiting or launching. Record missing, reclaimed
-    and unusable-output jobs for grouped replacement; hold the units of any other
-    shard that could not be probed or collected. A shard that came back with no
-    remote block is neither: it is left for the dispatch."""
+    """Harvest a terminal job. Record replacements for lost or unusable jobs,
+    hold units on transient errors, and leave missing environments to dispatch."""
     # Leave never-launched jobs to dispatch (#8441) and skip jobs whose results
     # an explicit retry superseded (#11689).
     if entry.get("state") in {"pending", "submitted"} or entry.get(SUPERSEDED_FIELD):
@@ -140,10 +131,13 @@ def _collect_resume_entry(
         )
         if status is None:
             return None
-        result = sim_batch._run_batch_job(
-            config=config,
+        read_job = sim_batch._run_batch_job
+        if init_lines.checks_legacy_draws(adoption, job_id):
+            read_job = adoption.read_harvest_job
+        result = read_job(
             job_id=job_id,
             corner_points=points,
+            config=config,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -235,14 +229,13 @@ class _EntryHarvest(NamedTuple):
 
 
 class _MapWrites:
-    """The harvest threads' writes of the one shared map document, one at a
-    time: every publish re-serialises the whole document, so an entry is
-    updated under the lock that writes it."""
+    """The harvest threads' writes of the one shared map document, one at a time:
+    each re-serialises it all, so entries change under the writing lock."""
 
     def __init__(self, path: str, document: dict[str, Any]) -> None:
         self._path = path
         self._document = document
-        self._lock = threading.Lock()
+        self.lock = threading.RLock()  # also an init-line adoption's lock
 
     def publisher(
         self, entry: dict[str, Any], scratch: dict[str, Any]
@@ -252,35 +245,39 @@ class _MapWrites:
         the file under one lock, before that shard is collected (#10670)."""
 
         def publish(job_id: str) -> None:
-            with self._lock:
+            with self.lock:
                 entry.update(scratch)
                 publish_shard_map(self._path, self._document, job_id)
 
         return publish
 
     def mark_collected(self, index: int) -> None:
-        with self._lock:
+        with self.lock:
             _mark_map_collected(self._path, self._document, [index])
+
+    def save_verdict(self) -> None:
+        with self.lock:
+            publish_shard_map(self._path, self._document)
 
 
 def _persist(
     result: _EntryResult | None,
     on_collected: Callable[[_EntryResult, dict[str, Any] | None], None] | None,
     writes: _MapWrites,
+    verdict_first: bool,
 ) -> None:
-    """A collected shard keeps its progress at once: its corners go into the
-    checkpoint, then its entry is stamped ``collected``. The corners go first
-    -- the next resume skips a shard by its checkpointed units, so a stop
-    between the two writes costs an unstamped entry, never a second
-    download."""
+    """Save adoption verdicts before checkpointing. Otherwise save rows first."""
     if result is None:
         return
     _corners, _engine_version, environment, index = result
     if environment is None or not environment.get("client_collected_at"):
         return
+    if verdict_first:
+        writes.mark_collected(index)
     if on_collected is not None:
         on_collected(result, _fleet_entry(result))
-    writes.mark_collected(index)
+    if not verdict_first:
+        writes.mark_collected(index)
 
 
 class _Merged:
@@ -406,6 +403,7 @@ def harvest_resume_shards(
     max_concurrent: int | None = None,
     discard: Callable[[list[str]], None] | None = None,
     contested: frozenset[str] = frozenset(),
+    checkpoint_rows: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect terminal shards before dispatch (#5775).
 
@@ -430,8 +428,6 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
-    adoption = legacy.recorded_adoption(document, path, fingerprint)
-    known = init_lines.settled_units(adoption, known, discard)
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -441,9 +437,12 @@ def harvest_resume_shards(
     verify_corner_location(path, document, request, config, "--resume")
     if token := sim_batch_owner.admit(path, document, config, "--resume"):
         document[sim_batch_owner.RECORD_KEY] = token
+    adoption = legacy.recorded_adoption(document, path, fingerprint)
+    writes = _MapWrites(path, document)
+    if isinstance(adoption, init_lines.InitAdoption):
+        known = adoption.prepare_harvest(known, checkpoint_rows or {}, discard, writes)
     by_id = {point.corner_id: point for point in corner_points}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
-    writes = _MapWrites(path, document)
 
     def collect(entry: dict[str, Any]) -> _EntryHarvest:
         probed: dict[str, str | None] = {}
@@ -467,14 +466,12 @@ def harvest_resume_shards(
             request_dir=request_dir,
             held=held_here,
             replacement_jobs=replacements,
+            adoption=adoption,
         )
         if result is None:
             require_resolved(scratch, contested, replacements)
         else:
-            # Both before `_persist`: under a legacy adoption only corners with
-            # worker evidence may reach the checkpoint (#11555), and a skip whose
-            # limit was raised is dropped for the dispatch (#10610). Verify
-            # first: it would report a dropped skip as unverified.
+            # Verify before dropping raised-limit skips or checkpointing.
             corners = legacy.verified_entry(
                 adoption, result[:3], scratch, by_id, measurements_spec, replacements
             )
@@ -482,7 +479,9 @@ def harvest_resume_shards(
                 corners, scratch["job_id"], config, request, timeout_s, replacements
             )
             result = (corners, result[1], result[2], result[3])
-        _persist(result, on_collected, writes)
+        _persist(
+            result, on_collected, writes, isinstance(adoption, init_lines.InitAdoption)
+        )
         return _EntryHarvest(result, probed, held_here, replacements)
 
     outcomes = _collect_concurrently(

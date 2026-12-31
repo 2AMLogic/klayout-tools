@@ -68,6 +68,7 @@ class RunFingerprint:
         *,
         legacy: Callable[[dict[str, Any] | None], str] | None = None,
         worker_libraries: Sequence[str] = (),
+        legacy_model_inputs: Callable[[], Sequence[str]] = tuple,
     ) -> None:
         #: Not hashed; recorded in the shard map (issue #12042).
         self.worker_libraries = tuple(worker_libraries)
@@ -76,6 +77,8 @@ class RunFingerprint:
         self._keyed = closure
         self._closure: Sequence[dict[str, Any]] | None = None
         self._values: dict[str | None, str] = {}
+        # Stage request libraries only when a legacy map is being admitted.
+        self.legacy_model_inputs = legacy_model_inputs
         self._legacy_compute = legacy
         self._legacy_values: dict[str | None, str] = {}
 

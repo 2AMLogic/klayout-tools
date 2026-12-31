@@ -401,14 +401,11 @@ def collected_failure(
     status: dict[str, Any],
     *,
     attach_dir: str | None = None,
+    allow_missing_units: bool = False,
 ) -> list[dict[str, Any]] | None:
-    """Judge a downloaded report against the units it has to cover.
-
-    ``None`` when it can be used. A worker's klt error envelope becomes the
-    requested corners' failed rows, keeping its diagnosis. A report covering
-    only some of the requested corner ids (or missing any ID needed for shard
-    or checkpoint reassembly) raises ``batch_report_invalid``, with the hint
-    for an attached job's ``attach_dir`` (#11581); so does an odd shape."""
+    """Return worker error rows or validate the report before using its rows.
+    Original adopted jobs can have missing units, which the caller judges
+    individually. Other partial reports raise `batch_report_invalid`."""
     if not points:
         return None
     kind, error = classify_collected_report(report)
@@ -423,6 +420,20 @@ def collected_failure(
         )
     problem = "has an unrecognized shape"
     if kind == "report":
+        # An adopted blocking job is verified by ID and seeds after collection.
+        # Let that check reject a missing or duplicate draw independently.
+        if allow_missing_units:
+            expected = {point.corner_id for point in points}
+            if all(
+                isinstance(cid := row.get("corner_id"), str) and cid in expected
+                for row in report["corners"]
+            ):
+                return None
+            raise BatchError(
+                f"collected {BATCH_REPORT_FILENAME} contains an unexpected corner ID "
+                f"for adopted job {job_id}",
+                code=BATCH_REPORT_INVALID_CODE,
+            )
         missing = _missing_corner_ids(job_id, report["corners"], points)
         if not missing:
             return None
@@ -450,23 +461,8 @@ def failure_corners(
     log_note: str | None = None,
     log_diagnostic: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Every unit of a job that reached ``failed``/``timeout`` without
-    writing a usable report, reported through the shared unrun-corner shape
-    (``batch_job_failed``/``batch_job_timeout``) rather than aborting the
-    sweep. The client never retries these: a genuine job failure is
-    terminal, and an ``interrupted`` job (the only re-runnable state) is
-    2am's ``reconcile``'s business, not the client's.
-
-    ``runner_error`` is the recovered ``error`` object of the job's own klt
-    error envelope (see :func:`classify_collected_report`); its message is
-    appended to the diagnostic (its ``code``, when present, attached as
-    ``runner_code``) so the actionable reason is visible without S3 access.
-    ``collection_note`` records why recovery found nothing usable. Neither
-    replaces the primary job-failure code or the failed status.
-
-    ``log_note`` is the tail of the retrieved engine log (or a statement that
-    none was available) and ``log_diagnostic`` a ``missing_include``
-    diagnostic derived from it; both are additive."""
+    """Build unrun rows for a failed or timed-out job, retaining worker error
+    details, collection failures and any diagnostics recovered from its logs."""
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else BATCH_JOB_FAILED_CODE
     detail = failed_job_detail(status)

@@ -1,0 +1,1 @@
+- `klt sim --resume --adopt-legacy-fingerprint` can finish a pre-#8390 blocking Monte Carlo campaign with declared ngspice init lines. Each reused draw needs matching worker seeds. The report distinguishes worker-verified init lines from those the user asserted (#11973).
