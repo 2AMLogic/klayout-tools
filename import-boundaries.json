@@ -2020,6 +2020,7 @@
         "klayout_tools.sim_batch_staged",
         "klayout_tools.sim_batch_submit_record",
         "klayout_tools.sim_batch_upload",
+        "klayout_tools.sim_batch_upload_failure",
         "klayout_tools.sim_batch_launch",
         "klayout_tools.sim_batch_launch_process",
         "klayout_tools.sim_batch_launch_supervisor",

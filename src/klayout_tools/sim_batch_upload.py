@@ -15,6 +15,7 @@ from . import (
     sim_batch_ledger,
     sim_batch_observer,
     sim_batch_transport,
+    sim_batch_upload_failure,
 )
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
@@ -106,29 +107,32 @@ def submit_job(
                 digest, unit_count, shard, submit_token, units_sha256, identity
             )
         )
+        failures = partial(sim_batch_upload_failure.recording, job_id)
         if spec.inputs:
             copy = ("s3", "cp", inputs_root, f"{prefix}/inputs", "--recursive")
-            sim_batch._run_checked(
-                run,
-                sim_batch._aws_argv(config, *copy, "--only-show-errors"),
-                _BATCH_INPUTS_TIMEOUT_S,
-                f"aws s3 cp ({len(spec.inputs)} input(s))",
-                aws_transfer=True,
-                before_retry=sim_batch_observer.admit_dispatch,
-                redact=config.bucket,
-            )
+            with failures(sim_batch_upload_failure.INPUTS_STAGE):
+                sim_batch._run_checked(
+                    run,
+                    sim_batch._aws_argv(config, *copy, "--only-show-errors"),
+                    _BATCH_INPUTS_TIMEOUT_S,
+                    f"aws s3 cp ({len(spec.inputs)} input(s))",
+                    aws_transfer=True,
+                    before_retry=sim_batch_observer.admit_dispatch,
+                    redact=config.bucket,
+                )
         job_json_path = os.path.join(staging, "job.json")
         with open(job_json_path, "w", encoding="utf-8") as handle:
             json.dump(config.job_document(spec), handle)
         spec_copy = ("s3", "cp", job_json_path, f"{prefix}/job.json", *metadata)
         with sim_batch_observer.publication(job_id):
-            sim_batch._run_checked(
-                run,
-                sim_batch._aws_argv(config, *spec_copy, "--only-show-errors"),
-                _BATCH_AWS_TIMEOUT_S,
-                "aws s3 cp (job.json)",
-                aws_transfer=True,
-                before_retry=sim_batch_observer.admit_dispatch,
-                redact=config.bucket,
-            )
+            with failures(sim_batch_upload_failure.JOB_DOCUMENT_STAGE):
+                sim_batch._run_checked(
+                    run,
+                    sim_batch._aws_argv(config, *spec_copy, "--only-show-errors"),
+                    _BATCH_AWS_TIMEOUT_S,
+                    "aws s3 cp (job.json)",
+                    aws_transfer=True,
+                    before_retry=sim_batch_observer.admit_dispatch,
+                    redact=config.bucket,
+                )
     sim_batch_ledger.published(job_id, unit_count)

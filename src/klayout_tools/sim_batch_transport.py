@@ -326,8 +326,8 @@ def _classify_credential_reason(stderr: str) -> str | None:
 class BatchCredentialError(BatchError):
     """The AWS CLI could not obtain or use credentials for this operation."""
 
-    #: The lookup itself failed or timed out; a replayable step may try again.
-    transient = False
+    #: The classifier's category; ``transient`` when a replayable step may retry.
+    category, transient = "", False
 
 
 def _credential_error(
@@ -339,6 +339,7 @@ def _credential_error(
         f"(exit {returncode}): {detail}.",
         code=BATCH_LAUNCH_CREDENTIALS_CODE,
     )
+    error.category = category
     error.transient = category in _TRANSIENT_CREDENTIAL_REASONS
     return error
 
