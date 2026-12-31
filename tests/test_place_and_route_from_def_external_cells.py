@@ -113,6 +113,34 @@ def test_external_cells_preserve_drawings_placement_and_routing(
     assert f"master_gds[VIA_BUF]: {lib / 'second.gds'}" in capsys.readouterr().out
 
 
+def test_declared_macro_and_external_cell_report_their_own_views(
+    external, tmp_path, capsys
+):
+    request, routed = external
+    fields = json.loads(Path(request).read_text())
+    lib = tmp_path / "views"
+    _write_cell_lef(lib / "cells.lef", "INV")
+    _write_cell_lef(lib / "buf.lef", "VIA_BUF")
+    fields["external_cells"]["gds"] = ["views/first.gds"]
+    fields["macros"] = [
+        dict(
+            instance="u_buf",
+            cell="VIA_BUF",
+            lef="views/buf.lef",
+            gds="views/second.gds",
+            x_um=2,
+            y_um=0.1,
+        )
+    ]
+    Path(request).write_text(json.dumps(fields))
+    inputs = _run_cli_json(capsys, request, routed)["from_def"]
+    assert inputs["master_gds"] == {
+        "INV": str(lib / "first.gds"),
+        "VIA_BUF": str(lib / "second.gds"),
+    }
+    assert inputs["macro_gds"] == [str(lib / "second.gds")]
+
+
 @pytest.mark.parametrize("problem", ["missing", "label_only", "duplicate"])
 def test_external_master_errors_leave_output_unpublished(
     external, tmp_path, capsys, problem

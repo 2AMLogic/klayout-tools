@@ -85,8 +85,7 @@ _FROM_DEF_GDS_SUFFIX = "_from_def.gds"
 
 
 def _load_merge_request(request_path: str) -> dict[str, Any]:
-    """The merge-only request contract: same envelope, same allowed keys,
-    only the fields :func:`_merge_def_to_gds` consumes required.
+    """Accept a full flow request or a merge-only request with external cells.
 
     A consumer reuses the original run's request unchanged (every extra key
     it carries is accepted); a trimmed request naming just the top cell and
