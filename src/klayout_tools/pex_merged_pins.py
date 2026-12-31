@@ -115,10 +115,14 @@ def _reaching_runset_clusters(
 
 
 def _unmatched_reason(
-    runset_clusters: set[int], incomplete: Sequence[Mapping[str, Any]]
+    runset_clusters: set[int],
+    runset_names: Mapping[int, str],
+    original_names: Mapping[int, str],
+    incomplete: Sequence[Mapping[str, Any]],
 ) -> str:
-    """Why a probed pin has no unique match. Coincident source layers are named
-    only for gaps on a runset net whose probes reached the pin's cluster."""
+    """Why a probed pin has no unique match, and every runset net whose probes
+    reached its cluster: evidence to inspect, not a binding. Coincident source
+    layers are named only for gaps on one of those nets."""
     cause = coincidence_cause(
         [
             gap
@@ -128,7 +132,16 @@ def _unmatched_reason(
         ]
     )
     reason = "no unique runset correspondence"
-    return f"{reason}: {cause}" if cause else reason
+    if cause:
+        reason += f": {cause}"
+    nets = []
+    for name, cluster in sorted((runset_names[c], c) for c in runset_clusters):
+        # This error replaces the report, and with it runset_node_renames.
+        original = original_names.get(cluster, name)
+        if original != name:
+            name += f" ({original!r} in the runset database)"
+        nets.append(name)
+    return f"{reason}. Runset nets whose probes reached this pin: {', '.join(nets)}"
 
 
 def _resolve_ports(
@@ -137,6 +150,7 @@ def _resolve_ports(
     corr: Mapping[str, Any],
     source: LayoutPreflight,
     probes: Sequence[Mapping[str, Any]],
+    runset_names: Mapping[int, str],
 ) -> list[dict[str, Any]]:
     """Bind each drawn pin to one curated cluster and one matched runset net."""
     drawn: dict[str, list[int]] = defaultdict(list)
@@ -162,8 +176,13 @@ def _resolve_ports(
             raise _unresolved(name, "ambiguous declared interface")
         if ids[0] not in matched:
             if ids[0] in reached:
-                gaps = corr["incomplete_geometry"]
-                raise _unresolved(name, _unmatched_reason(reached[ids[0]], gaps))
+                reason = _unmatched_reason(
+                    reached[ids[0]],
+                    runset_names,
+                    original_names,
+                    corr["incomplete_geometry"],
+                )
+                raise _unresolved(name, reason)
             mismatches = [
                 gap
                 for gap in corr["incomplete_geometry"]
@@ -256,7 +275,8 @@ def bind_declared_ports(
     probes: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, str]:
     """Validate top-port mappings before publishing any netlist bytes."""
-    ports = _resolve_ports(declared, curated_nets, corr, source, probes)
+    runset_names = {net["net_id"]: net["name"] for net in report["nets"]}
+    ports = _resolve_ports(declared, curated_nets, corr, source, probes, runset_names)
     renames = preferred_renames(corr["matched"], runset_nets)
     global_nodes = {"0"}
     for line in _logical_lines(path.read_text(encoding="utf-8")):

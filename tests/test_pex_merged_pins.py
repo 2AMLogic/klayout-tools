@@ -288,7 +288,9 @@ def test_unmatched_pin_refusal_names_its_cause():
     for reached, gaps, text, unprobed in cases:
         corr = {"matched": [], "disagreements": [], "incomplete_geometry": gaps}
         with pytest.raises(PexError) as raised:
-            _resolve_ports(frozenset({"X"}), nets, corr, None, hit if reached else [])
+            _resolve_ports(
+                frozenset({"X"}), nets, corr, None, hit if reached else [], {1: "N"}
+            )
         message = str(raised.value)
         assert raised.value.code == "merged_pin_unresolved"
         assert text in message
@@ -310,11 +312,81 @@ def test_coincident_layers_are_named_only_for_the_nets_reaching_the_pin(
     }
     corr = {"matched": [], "incomplete_geometry": [gap]}
     with pytest.raises(PexError) as raised:
-        _resolve_ports(frozenset({"X"}), nets, corr, None, [hit])
+        _resolve_ports(frozenset({"X"}), nets, corr, None, [hit], {1: "N", 2: "M"})
     message = str(raised.value)
     assert message.startswith("merged PEX pin 'X': no unique runset correspondence")
     assert ("8/0, 8/7" in message) is implicated
     assert ("correspondence_ignore_layers" in message) is implicated
+    assert message.endswith(". Runset nets whose probes reached this pin: N")
+
+
+def test_runset_nets_reaching_a_pin_are_listed_once_in_name_order():
+    """Confirmed and tentative probes both count as evidence; repeated hits and
+    a net that reached only another cluster add nothing. A respelled net also
+    gets the name the runset database carries."""
+    nets = [{"net_id": 3, "pin_index": 0, "label_positions_um": [{"text": "X"}]}]
+    probes = [
+        {"name": f"{kind}|metal0|{runset}|0-{i}", "found": True, "cluster_id": hit}
+        for i, (kind, runset, hit) in enumerate(
+            [
+                ("kltcorr", 2, 3),
+                ("kltmaybe", 7, 3),
+                ("kltcorr", 7, 3),
+                ("kltcorr", 2, 3),
+                ("kltcorr", 5, 4),
+            ]
+        )
+    ]
+    corr = {
+        "matched": [],
+        "incomplete_geometry": [],
+        "runset_node_renames": [{"runset_cluster_id": 7, "original": "XB.vb1"}],
+    }
+    names = {2: "\\$2", 5: "OTHER", 7: "XB_vb1"}
+    with pytest.raises(PexError) as raised:
+        _resolve_ports(frozenset({"X"}), nets, corr, None, probes, names)
+    assert str(raised.value) == (
+        "merged PEX pin 'X': no unique runset correspondence. Runset nets whose "
+        "probes reached this pin: XB_vb1 ('XB.vb1' in the runset database), \\$2"
+    )
+
+
+@pytest.mark.parametrize("isolate_metals", [False, True])
+def test_cli_names_the_runset_nets_competing_for_a_declared_pin(
+    tmp_path, fake_klayout, capsys, isolate_metals
+):
+    """Issue #12348: isolating the metals leaves runset nets \\$1 and \\$10 on
+    the curated net ``A``. The other labelled nets are split the same way and
+    must not be listed. The joined control binds ``A`` to \\$1."""
+    fake_klayout["isolate_metals"] = isolate_metals
+    gds = tmp_path / "inv.gds"
+    fixtures._write_fixture(str(gds))
+    deck_file = tmp_path / "pdk.lvs"
+    deck_file.write_text("# runset\n")
+    target = tmp_path / "leg.spice"
+    target.write_bytes(b"preserved\n")
+    code = main(
+        ["pex", str(gds), "--engine", "klayout-runset", "--deck", "sg13cmos5l"]
+        + ["--deck-file", str(deck_file), "--top", "TOP", "--critical-net-all"]
+        + ["--pins", "A", "--extract-only", "--format", "json"]
+        + ["--output", str(target), "--outdir", str(tmp_path / "art")]
+    )
+    captured = capsys.readouterr()
+    if not isolate_metals:
+        assert code == 4  # extract-only grades nothing
+        corr = json.loads(captured.out)["extraction"]["net_correspondence"]
+        (port,) = corr["declared_ports"]
+        assert (port["declared"], port["runset"]) == ("A", "\\$1")
+        assert _subckt_interfaces(target.read_text())["top"][1] == ["A"]
+        return
+    assert code == 1
+    error = json.loads(captured.err)["error"]
+    assert error["code"] == "merged_pin_unresolved"
+    assert error["message"] == (
+        "merged PEX pin 'A': no unique runset correspondence. Runset nets whose "
+        "probes reached this pin: \\$1, \\$10"
+    )
+    assert target.read_bytes() == b"preserved\n"
 
 
 @pytest.mark.parametrize(
