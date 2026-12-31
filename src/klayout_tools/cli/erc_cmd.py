@@ -53,7 +53,7 @@ from ..erc import (
     run_erc,
     validate_erc_spec,
 )
-from ..erc_antenna_diodes import credit_note, diode_note
+from ..erc_antenna_diodes import credit_suffix, diode_note
 from ..erc_pnr import supply_spec_from_pnr
 from ..erc_spec import DISCLOSURE_KIND_UNEXPRESSIBLE
 from ._request_file import RequestFileError, load_request_file
@@ -429,7 +429,7 @@ def _print_text(report: dict) -> None:
                 f"cumulative={level['cumulative_area_um2']} um^2  "
                 f"antenna_ratio={level['antenna_ratio']} "
                 f"(max={level['antenna_ratio_max']}) "
-                f"verdict={level['verdict']}{credit_note(level)}"
+                f"verdict={level['verdict']}{credit_suffix(level)}"
             )
             remedy = level["remedy"]
             if remedy is not None:

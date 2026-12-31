@@ -113,7 +113,9 @@ class _StageGraphs:
     """The ``klt erc`` graph cut off at a fabrication stage: the gate role and
     the spec's conductors on gf180mcu metal and cut layers up to that metal,
     holding what the ERC graph holds (device bodies cut out). Built on demand,
-    once per stage; a stage that takes in every conductor is the ERC graph."""
+    once per stage; a stage that takes in every conductor is the ERC graph.
+    A conductor on any other drawn layer is in no stage graph, which can only
+    lower the credit."""
 
     def __init__(
         self,
