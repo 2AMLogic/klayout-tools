@@ -8,6 +8,7 @@ ones that did not, per rule. These cases reuse the layouts and reports of
 """
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import klayout.db as kdb
@@ -42,12 +43,13 @@ def _rewrite(path, **fields):
 
 
 def _mixed_case(tmp_path, block_markers=MIXED, bare_markers=None, **block):
-    """The issue's reproduction: the exception states only the ``met4.2``
-    marker of ``PAD``, whatever else the block report lists."""
+    """The issue's reproduction: the exception states what the bare report
+    lists (by default the ``met4.2`` marker of ``PAD``), whatever else the
+    block report does."""
     if bare_markers is None:
         bare_markers = [_marker(BARE, "PAD")]
     report, exc = _case(tmp_path, block_markers, bare_markers, **block)
-    exc["rules"] = {"met4.2": 1}
+    exc["rules"] = dict(Counter(m["rule"] for m in bare_markers)) or {"met4.2": 1}
     _rewrite(exc["bare_cell_report"], rule_counts=exc["rules"])
     return report, exc
 
@@ -75,7 +77,8 @@ def test_an_overlap_marker_that_misses_its_bare_match_is_counted_too(tmp_path):
 
 
 def test_a_duplicate_marker_leaves_one_occurrence_unaccounted(tmp_path):
-    report, exc = _case(tmp_path, [_under_overlap(BARE)] * 2, [_marker(BARE, "PAD")])
+    bare = [_marker(BARE, "PAD"), _marker(ELSEWHERE_ON_PAD, "PAD")]
+    report, exc = _case(tmp_path, [_under_overlap(BARE)] * 2, bare)
     assert _detail(report, exc) == {
         "applied": False,
         "lapsed": [OUTSIDE_CELL],
@@ -86,11 +89,8 @@ def test_a_duplicate_marker_leaves_one_occurrence_unaccounted(tmp_path):
 def test_occurrences_are_summed_across_report_cells(tmp_path):
     """One rule unmatched in two frames: ``TOP`` and the ``MID`` it holds."""
     stray = _under_overlap(ELSEWHERE_ON_PAD)
-    report, exc = _case(
-        tmp_path,
-        [stray, stray, {**stray, "cell": "MID"}],
-        [_marker(BARE, "PAD")],
-        nested=True,
+    report, exc = _mixed_case(
+        tmp_path, [stray, stray, {**stray, "cell": "MID"}], nested=True
     )
     assert _detail(report, exc)[COUNTS] == {"met4.2": 3}
 
@@ -135,8 +135,14 @@ def _wrong_input_hash(tmp_path, report, exc):
     return [exc]
 
 
+def _listing(path, rows):
+    """Replace a report's rows, with the totals it declares to match."""
+    counts = dict(Counter(row["rule"] for row in rows))
+    _rewrite(path, violations=rows, violation_count=len(rows), rule_counts=counts)
+
+
 def _missing_report_cell(tmp_path, report, exc):
-    _rewrite(report, violations=[*MIXED, {**MIXED[0], "cell": "ELSEWHERE"}])
+    _listing(report, [*MIXED, {**MIXED[0], "cell": "ELSEWHERE"}])
     return [exc]
 
 
@@ -154,7 +160,7 @@ def _capped_bare_report(tmp_path, report, exc):
 
 
 def _bare_report_without_rows(tmp_path, report, exc):
-    _rewrite(exc["bare_cell_report"], violations=[])
+    _listing(exc["bare_cell_report"], [])
     return [exc]
 
 
@@ -234,6 +240,79 @@ def test_a_rejected_bare_report_leaves_no_count(tmp_path, damage, token):
     assert _detail(report, exc) == {
         "applied": False,
         "lapsed": sorted([token, "block_counts_differ", OUTSIDE_CELL]),
+    }
+
+
+#: Four block markers, the first two matched by the two bare ones. Two are
+#: unmatched, so the lapse stands when the last row is lost.
+FOUR = [
+    *MIXED,
+    _under_overlap((600, 600, 650, 650), "third"),
+    _under_overlap((400, 400, 450, 450), "fourth"),
+]
+TWO_BARE = [_marker(BARE, "PAD"), _marker(ELSEWHERE_ON_PAD, "PAD", "other")]
+
+
+def _last_row_lost(data):
+    del data["violations"][-1]
+
+
+def _rows_beside_another_rules_total(data):
+    data["rule_counts"] = {"elsewhere": len(data["violations"])}
+
+
+def _no_declared_total(data):
+    del data["violation_count"]
+
+
+@pytest.mark.parametrize("side", ["block", "bare"])
+@pytest.mark.parametrize(
+    "damage",
+    [_last_row_lost, _rows_beside_another_rules_total, _no_declared_total],
+)
+def test_rows_short_of_the_declared_totals_leave_no_count(tmp_path, side, damage):
+    """A populated list can still be visibly incomplete, on either side."""
+    report, exc = _mixed_case(tmp_path, FOUR, TWO_BARE)
+    assert _detail(report, exc)[COUNTS] == {"fourth": 1, "third": 1}
+
+    path = report if side == "block" else Path(exc["bare_cell_report"])
+    data = json.loads(path.read_text())
+    damage(data)
+    path.write_text(json.dumps(data))
+
+    detail = _detail(report, exc)
+    assert OUTSIDE_CELL in detail["lapsed"]
+    assert COUNTS not in detail
+
+
+def test_a_bare_report_with_a_waived_marker_leaves_no_count(tmp_path):
+    """The waived marker is not among the rows, so it cannot be matched."""
+    report, exc = _mixed_case(tmp_path)
+    _rewrite(exc["bare_cell_report"], waived_count=1)
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", OUTSIDE_CELL],
+    }
+
+
+def test_a_block_on_another_database_unit_is_not_counted(tmp_path):
+    """The same geometry on a finer grid: its markers' coordinates are not the
+    bare report's, so a miss says nothing about where they sit."""
+    report, exc = _mixed_case(tmp_path)
+    layout = kdb.Layout()
+    layout.read(exc["layout"])
+    options = kdb.SaveLayoutOptions()
+    options.dbu = 0.0005
+    layout.write(exc["layout"], options)
+    finer = [_under_overlap(tuple(2 * v for v in BARE))]
+    finer.append(_under_overlap(tuple(2 * v for v in ELSEWHERE_ON_PAD), "other"))
+    _listing(report, finer)
+    pinned = {"input": {"content_hash": "sha256:" + sha256_file(exc["layout"])}}
+    _rewrite(report, provenance=pinned)
+
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", "cell_hash_mismatch", OUTSIDE_CELL],
     }
 
 

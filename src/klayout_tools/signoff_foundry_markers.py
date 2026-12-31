@@ -58,6 +58,17 @@ def _marker(row: dict[str, Any]) -> Marker | None:
     return Marker(rule, box, polygon)
 
 
+def serialized_in_full(report: dict[str, Any]) -> bool:
+    """Whether the report's marker rows reproduce its own declared totals,
+    ``violation_count`` and per-rule ``rule_counts``. ``rows`` must be dicts."""
+    rows = report.get("violations", [])
+    rules = [row.get("rule") for row in rows]
+    listed = Counter(rule for rule in rules if isinstance(rule, str))
+    return report.get("violation_count") == len(rows) and (
+        report.get("rule_counts") == dict(listed)
+    )
+
+
 def bare_markers(rows: list[dict[str, Any]], cell: str) -> tuple[Counter[Marker], bool]:
     """The rows that can be placed, and whether that is every row. Only a
     locatable row reported in the excepted cell's own frame can be."""

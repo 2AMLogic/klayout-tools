@@ -768,9 +768,12 @@ so these counts need not explain a `block_counts_differ` on the same item. The
 key is **omitted**, never partial, when a complete count is not possible: a
 block row that needs a match is unusable; the placement layout or block input
 hash is missing or does not verify; any record lacks a verified layout or a
-readable, uncapped bare report with marker rows; a bare report row has no usable
-location or is filed under a cell other than the excepted one; any record lapses
-as `bare_cell_layout_hash_mismatch`, `bare_cell_report_unreadable` or
+readable, uncapped bare report with marker rows; a bare report has waived
+markers; the block or a bare report's rows do not reproduce its own
+`violation_count` and `rule_counts`; a bare report row has no usable location or
+is filed under a cell other than the excepted one; any record lapses as
+`cell_hash_mismatch` (which includes a block on another database unit),
+`bare_cell_layout_hash_mismatch`, `bare_cell_report_unreadable` or
 `bare_cell_report_stale`; or a marker names a report cell the layout does not
 hold. It says nothing about a truncated block report, whose outside markers are
 not graded. An absent key does not mean zero.
