@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -40,7 +41,13 @@ from .sim_batch_contract import (
 )
 from .sim_errors import SimError
 from .sim_staging_data import data_file_refs
-from .sim_staging_directives import _LIB_RE
+from .sim_staging_worker_libs import (
+    _INCLUDE,
+    _LIBRARY,
+    _IncompleteScan,
+    _inline_library_mode,
+    _join_backslash_lines,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim import _ResolvedSimRequest
@@ -124,23 +131,44 @@ def _staged_model_digests(
     )
 
 
-def _file_read(library: str) -> str | None:
+#: A file parameter of an XSPICE code model (``filesource``, ``table2d``,
+#: ``d_source``, ``d_state``).
+_FILE_PARAM = re.compile(r"\b(?:input_|state_)?file\s*=", re.IGNORECASE)
+
+
+def _file_read(library: str, inline_libraries: bool) -> str | None:
     """What in ``library`` reads a file, else ``None``. An unreadable library
-    counts, as does a ``.control`` block, which can ``source`` one."""
+    counts, as does a ``.control`` block, which can ``source`` one. A ``.lib``
+    card is read as the library parser reads it: backslash joins, then ``+``
+    lines that comments may separate from it. With ``inline_libraries`` (the
+    PSpice and LTspice modes) any ``.lib`` card is an include."""
     try:
         with open(library, encoding="utf-8", errors="replace") as handle:
             lines = handle.read().splitlines()
-    except OSError as exc:
+        cards = list(_join_backslash_lines(iter(lines)))
+    except (OSError, _IncompleteScan) as exc:
         return f"unreadable: {exc}"
-    for index, line in enumerate(lines):
+    # Ngspice inlines includes before it joins a library's lines.
+    for line in lines:
         card = line.lstrip("\ufeff \t\f\v")
-        # `.lib <name>` opens a section; `.lib <file> <section>` reads a file.
-        if card.lower().startswith((".inc", ".control")) or (
-            _LIB_RE.match(line) and len(spice_lib_tokens(lines, index)) > 1
-        ):
+        if _INCLUDE.match(line) or card.lower().startswith(".control"):
             return card
-    refs = data_file_refs(lines)
-    return refs[0].target if refs else None
+    for index, line in enumerate(cards):
+        if not _LIBRARY.match(line):
+            continue
+        # `.lib <name>` opens a section; `.lib <file> <section>` reads a file.
+        # Either reading of the comment rules is enough to refuse.
+        if inline_libraries or any(
+            len(spice_lib_tokens(cards, index, library=mode)) > 1
+            for mode in (True, False)
+        ):
+            return line.strip()
+    if refs := data_file_refs(lines):
+        return refs[0].target
+    for line in cards:
+        if not line.lstrip().startswith("*") and _FILE_PARAM.search(line):
+            return line.strip()
+    return None
 
 
 def unkeyed_legacy_models(resolved: _ResolvedSimRequest) -> list[str]:
@@ -149,9 +177,12 @@ def unkeyed_legacy_models(resolved: _ResolvedSimRequest) -> list[str]:
     file a library reads, whether the job uploads it or the worker reads it in
     place (so this does not depend on ``options.stage_model_inputs``)."""
     inputs = [resolved.param_file] if resolved.param_file else []
+    init = (resolved.request.get("options") or {}).get("ngspice_init") or []
+    # A worker's thread pin may move the first requested line down.
+    inline = any(map(_inline_library_mode, (init, ["", *init])))
     libraries = (resolved.models_lib, *resolved.corner_section_libs)
     for library in dict.fromkeys(filter(None, libraries)):
-        if card := _file_read(library):
+        if card := _file_read(library, inline):
             inputs.append(f"{library}: {card}")
     return inputs
 

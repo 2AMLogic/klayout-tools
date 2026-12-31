@@ -90,6 +90,7 @@ def adopt_for_resume(
             and init_lines.adoptable(document, request)
             and document.get("shards")
         ):
+            _refuse_completion_record(path, artifacts_dir)
             return _adopt_unkeyed(
                 path, document, request, now, corner_points, **admission
             )
@@ -106,12 +107,30 @@ def adopt_for_resume(
     _require_legacy_resume(
         path, document, request, current, now, requested=requested, candidate=candidate
     )
+    if candidate:
+        _refuse_completion_record(path, artifacts_dir)
     _admit(path, document, request, now, corner_points, **admission)
     if candidate:
         return _adopt_legacy_blocking(path, document, request, now, artifacts_dir)
     return _adopt_with_digest(
         path, document, request, now, corner_points, artifacts_dir
     )
+
+
+def _refuse_completion_record(path: str, artifacts_dir: str) -> None:
+    """Before a fresh init-line adoption. Nothing ties a completion record to a
+    map not yet adopted, and replaying another run's record would drop the map
+    without checking one of its jobs."""
+    from . import sim_batch, sim_batch_complete
+
+    record = sim_batch_complete.record_path(artifacts_dir)
+    if os.path.isfile(record):
+        raise SimError(
+            f"--resume {legacy.FLAG}: completion record {record} cannot be tied "
+            f"to the jobs of shard map {path}. Move the record out of the output "
+            "directory to adopt the map, or keep both and use another directory.",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
 
 
 def _require_legacy_resume(

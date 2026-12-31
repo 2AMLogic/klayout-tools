@@ -191,7 +191,7 @@ class InitAdoption:
         self._unobserved: set[str] = set()
         #: Forgets checkpointed results of units set aside; set by a harvest.
         self.discard: Callable[[list[str]], None] | None = None
-        #: Dispatch stamps a job collected before judging it. Save its verdict too.
+        #: Saves a verdict: a job is stamped collected before it is judged.
         self.persist: Callable[[], None] | None = None
         self._jobs = frozenset(entry.get("job_ids") or ())
         self.legacy = entry.get(PRE_8390)
@@ -201,11 +201,8 @@ class InitAdoption:
             row["corner_id"]: row["reason"]
             for row in entry.get("unverified_units") or ()
         }
-        # A dispatch stopped before its verdict reached disk. The original
-        # observation may have expired since then, so recollection alone
-        # cannot establish whether that dispatch had rejected these draws.
-        #: Units converted by this opening; a checkpointed row of one is stale.
-        self.interrupted = set(entry.pop("checking_units", ()))
+        #: Reserved with no saved verdict: stays reserved until released below.
+        self.interrupted = set(entry.get("checking_units", ()))
         reason = "the previous dispatch could not record its worker verdict"
         self.unverified.update(dict.fromkeys(self.interrupted, reason))
         self._previous_rejections = self.unverified
@@ -218,9 +215,8 @@ class InitAdoption:
         document: dict[str, Any],
         assertion: dict[str, Any] | None = None,
     ) -> InitAdoption:
-        """Add the adoption record to the map, covering every job it lists. A
-        ``pending`` one may have run: an older client only warned when it could
-        not record a launch. A replacement gets a new id."""
+        """Add the adoption record to the map, covering every job it lists, a
+        ``pending`` one too: an older client only warned on a failed record."""
         entry: dict[str, Any] = {"job_ids": [s["job_id"] for s in document["shards"]]}
         if assertion is not None:
             entry[PRE_8390] = assertion
@@ -228,8 +224,7 @@ class InitAdoption:
         return cls(path, entry)
 
     def covers(self, environment: dict[str, Any] | None) -> bool:
-        """Whether a collected job is one the map listed when it was adopted.
-        A job submitted since ran this client's own request."""
+        """Whether the map listed this job when adopted. A later one ran ours."""
         job_id = (environment or {}).get("job_id")
         return job_id is None or job_id in self._jobs
 
@@ -299,6 +294,16 @@ class InitAdoption:
             else:
                 self.entry.pop("checking_units", None)
             self.persist()
+
+    def release_interrupted(self) -> None:
+        """Discard results, then the reservation: a stop between repeats it."""
+        if self.discard is None or not self.interrupted:
+            return
+        self.discard(sorted(self.interrupted))
+        with self._lock:
+            checking = set(self.entry.pop("checking_units", ())) - self.interrupted
+            if checking:
+                self.entry["checking_units"] = sorted(checking)
 
     def unconfirmed(self) -> set[str]:
         """Units kept on the assertion alone."""
@@ -429,6 +434,7 @@ def settled_units(
         adoption.discard = discard
         # One lock, so no map write serialises a half-updated entry.
         adoption._lock, adoption.persist = writes.lock, writes.save_verdict
+        adoption.release_interrupted()
         return known - adoption.unconfirmed() - adoption.interrupted
     return known
 
@@ -439,8 +445,7 @@ def drop_set_aside(
     pre_completed: dict[str, dict[str, Any]],
     checkpoint: Any,
 ) -> None:
-    """Forget the checkpointed results of units a harvest set aside: their
-    job's worker evidence contradicts the assertion they were kept under."""
+    """Forget checkpointed results of units a harvest set aside on evidence."""
     block = (environment or {}).get(REPORT_KEY) or {}
     set_aside = {row["corner_id"] for row in block.get("unverified_units", ())}
     # A row that ran is a later job's result for a unit set aside earlier.
