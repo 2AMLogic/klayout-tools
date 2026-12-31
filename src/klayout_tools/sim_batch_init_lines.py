@@ -1,19 +1,10 @@
 """Which batch artifacts can say what ``options.ngspice_init`` produced them
 (issue #11270).
 
-The resume fingerprint did not always key those lines, so a shard map or
-completion record written before it did matches a request with or without
-them. One is used only when it carries :data:`MARKER` (its fingerprint keys
-the lines) or a request digest naming this exact request. Anything else is
-refused before a result is reused or a job is submitted.
-
-A blocking run's shard map has neither, even for a request that never declared
-a line. ``--resume --adopt-legacy-fingerprint`` is the way back for it (issue
-#11960, :func:`adoptable`): the user asserts that its jobs ran without
-declared lines. For a recognised pre-#8390 Monte Carlo map with declared
-lines (#11973), the assertion covers the lines and other unkeyed settings.
-Every reused draw still needs matching worker seeds. The map and report
-record the assertion and the per-unit verdicts (:class:`InitAdoption`).
+Older blocking shard maps omit both the init-line marker and the request digest.
+An explicit adoption asserts the missing settings. A pre-#8390 map also needs
+matching worker seeds for each reused draw. The map and report keep the
+assertion and verdicts across resumes (#11960, #11973).
 """
 
 from __future__ import annotations
@@ -23,6 +14,8 @@ from collections.abc import Callable, Iterable
 from typing import Any, NoReturn
 
 from . import sim_batch, sim_batch_legacy_fingerprint
+from ._batch_common import is_job_id
+from .sim_batch_corner_jobs import JOB_ID_FIELD
 from .sim_batch_request_identity import resume_request_sha256
 from .sim_checkpoint_file import FINGERPRINT_SCHEME_KEY, INIT_KEYED
 from .sim_errors import SimError
@@ -175,11 +168,8 @@ def refuse_map(
 
 
 class InitAdoption:
-    """What a run collected under a map adopted for its unknown init lines. It
-    offers what ``LegacyAdoption`` does, so the same collection paths verify
-    through either. ``entry`` is the map's own :data:`ADOPTED_KEY` object, kept
-    current so a rewrite of the map keeps the verdicts. Thread-safe: a fleet's
-    shards record concurrently."""
+    """Verify original jobs under an init-line assertion. Concurrent collectors
+    save their verdicts in the shard map's own :data:`ADOPTED_KEY` entry."""
 
     KEY = REPORT_KEY
     LABEL = "init-line adoption"
@@ -191,6 +181,7 @@ class InitAdoption:
         self._unobserved: set[str] = set()
         #: Forgets checkpointed results of units set aside; set by a harvest.
         self.discard: Callable[[list[str]], None] | None = None
+        self.replacement_rows: set[str] = set()
         #: Saves a verdict: a job is stamped collected before it is judged.
         self.persist: Callable[[], None] | None = None
         self._jobs = frozenset(entry.get("job_ids") or ())
@@ -261,6 +252,33 @@ class InitAdoption:
             self._unobserved.add(corner_id)
         return None
 
+    def read_harvest_job(
+        self, *, job_id: str, corner_points: list[Any], **kwargs: Any
+    ) -> Any:
+        """Reserve the original rows until their verdict is saved. An invalid
+        report has no attributable rows. A download error adds no evidence."""
+        from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
+        from .sim_batch_resume_status import _reattach_notice
+
+        units = {point.corner_id for point in corner_points}
+        self.begin_dispatch(units)
+        try:
+            result = sim_batch._run_batch_job(
+                job_id=job_id,
+                corner_points=corner_points,
+                allow_missing_units=True,
+                **kwargs,
+            )
+        except sim_batch.BatchError as exc:
+            if exc.code == BATCH_REPORT_INVALID_CODE:
+                _reattach_notice(job_id, exc)
+                return [], None, {"job_id": job_id}
+            self.finish_dispatch(units, {"job_id": job_id})
+            raise
+        if result[2] is None:
+            self.finish_dispatch(units, {"job_id": job_id})
+        return result
+
     def begin_dispatch(self, units: Iterable[str]) -> None:
         """Reserve a fail-closed verdict before dispatch reads an original job."""
         if self.persist is not None:
@@ -295,15 +313,33 @@ class InitAdoption:
                 self.entry.pop("checking_units", None)
             self.persist()
 
-    def release_interrupted(self) -> None:
-        """Discard results, then the reservation: a stop between repeats it."""
-        if self.discard is None or not self.interrupted:
-            return
-        self.discard(sorted(self.interrupted))
-        with self._lock:
-            checking = set(self.entry.pop("checking_units", ())) - self.interrupted
-            if checking:
-                self.entry["checking_units"] = sorted(checking)
+    def prepare_harvest(
+        self,
+        known: frozenset[str] | set[str],
+        checkpoint_rows: dict[str, dict[str, Any]],
+        discard: Callable[[list[str]], None] | None,
+        writes: Any,
+    ) -> frozenset[str] | set[str]:
+        """Discard rejected originals and unattributed rows from older checkpoints.
+        A result attributed to a later job supersedes the original verdict."""
+        self._lock, self.persist = writes.lock, writes.save_verdict
+        self.discard = discard
+        self.replacement_rows = {
+            unit
+            for unit, row in checkpoint_rows.items()
+            if unit in known
+            and is_job_id(job := row.get(JOB_ID_FIELD))
+            and job not in self._jobs
+        }
+        rejected = self.unverified.keys() - self.replacement_rows
+        if discard is not None:
+            discard(sorted(rejected))
+            # Checkpoint first. If either write stops, the reservation or its
+            # rejection is still there at the next resume.
+            if self.interrupted:
+                self.entry.pop("checking_units", None)
+                writes.save_verdict()
+        return known - rejected - (self.unconfirmed() - self.replacement_rows)
 
     def unconfirmed(self) -> set[str]:
         """Units kept on the assertion alone."""
@@ -324,7 +360,7 @@ class InitAdoption:
         # Before the verdict can reach the map: a harvest stopped after that
         # write must not leave the set-aside result checkpointed (#11772).
         if other.unverified and self.discard is not None:
-            self.discard(sorted(other.unverified))
+            self.discard(sorted(other.unverified.keys() - self.replacement_rows))
         with self._lock:
             self.verified |= other.verified
             self.asserted |= other.asserted
@@ -362,6 +398,8 @@ def _declared_line_mismatch(
 
     if worker.get("ngspice_init_malformed"):
         return "the worker reported an unreadable ngspice init observation"
+    if worker.get("threads_per_worker_malformed"):
+        return "the worker reported an invalid threads_per_worker pin"
     # With no explicit pin, default_threads_per_worker may pin one thread
     # on the executing host. A larger pin required a different request.
     reported_pin = worker.get("threads_per_worker")
@@ -418,46 +456,6 @@ def checks_legacy_draws(adoption: Any, job_id: str) -> bool:
         and adoption.legacy is not None
         and adoption.covers({"job_id": job_id})
     )
-
-
-def settled_units(
-    adoption: Any,
-    known: frozenset[str] | set[str],
-    discard: Callable[[list[str]], None] | None,
-    writes: Any,
-) -> frozenset[str] | set[str]:
-    """The reused units a harvest need not read a job again for. One kept on
-    the assertion alone is read again while its job's outputs last: they may
-    say which init file ran. An init-line adoption also takes the harvest's
-    ``discard``, for units set aside, and its map ``writes``, for verdicts."""
-    if isinstance(adoption, InitAdoption):
-        adoption.discard = discard
-        # One lock, so no map write serialises a half-updated entry.
-        adoption._lock, adoption.persist = writes.lock, writes.save_verdict
-        adoption.release_interrupted()
-        return known - adoption.unconfirmed() - adoption.interrupted
-    return known
-
-
-def drop_set_aside(
-    environment: dict[str, Any] | None,
-    corners: list[dict[str, Any]],
-    pre_completed: dict[str, dict[str, Any]],
-    checkpoint: Any,
-) -> None:
-    """Forget checkpointed results of units a harvest set aside on evidence."""
-    block = (environment or {}).get(REPORT_KEY) or {}
-    set_aside = {row["corner_id"] for row in block.get("unverified_units", ())}
-    # A row that ran is a later job's result for a unit set aside earlier.
-    dropped = [
-        corner["corner_id"]
-        for corner in corners
-        if corner["corner_id"] in set_aside
-        and sim_batch_legacy_fingerprint.never_ran(corner)
-    ]
-    for corner_id in dropped:
-        pre_completed.pop(corner_id, None)
-    checkpoint.discard(dropped)
 
 
 #: Each adoption's report block, with its unit lists from strongest to weakest.

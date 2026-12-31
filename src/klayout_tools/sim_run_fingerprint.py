@@ -63,7 +63,7 @@ def run_fingerprint(
         fingerprint_inputs,
         local=resolved.backend not in OFFHOST_BACKENDS,
         snapshot=snapshot,
-        legacy_model_inputs=partial(unkeyed_legacy_models, resolved),
+        legacy_model_inputs=partial(unkeyed_legacy_models, resolved, snapshot),
         pdk_root=pdk_pin,
     )
     return fingerprint, netlist_digests, report_netlist_digests, pdk_pin

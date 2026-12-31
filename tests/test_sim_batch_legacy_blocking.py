@@ -48,6 +48,7 @@ def _campaign(
     nested=False,
     pin=None,
     card=None,
+    deck_card=None,
     param=False,
     stage=True,
 ):
@@ -71,6 +72,9 @@ def _campaign(
                 options["stage_model_inputs"] = stage
 
         _edit(directory / "req.json", configure)
+        if deck_card:
+            body = directory / "body.spice"
+            body.write_text(deck_card + "\n" + body.read_text())
         if include:
             (directory / "inc.spice").write_text("* included\n")
             body = directory / "body.spice"

@@ -230,17 +230,14 @@ def runner_init_observation(report: dict[str, Any] | None) -> dict[str, Any]:
     Only the bounded observation or the fact it was unreadable leaves here.
     """
     environment = report.get("environment") if isinstance(report, dict) else None
-    init = runner_ngspice_init(report)
-    observation = {
-        "ngspice_init": init,
-        "threads_per_worker": runner_threads_per_worker(report),
+    observation: dict[str, Any] = {
+        "ngspice_init": bounded_ngspice_init(environment),
+        "threads_per_worker": bounded_threads_per_worker(environment),
     }
-    if (
-        init is None
-        and isinstance(environment, dict)
-        and environment.get("ngspice_init") is not None
-    ):
-        observation["ngspice_init_malformed"] = True
+    if isinstance(environment, dict):
+        for key in ("ngspice_init", "threads_per_worker"):
+            if environment.get(key) is not None and observation[key] is None:
+                observation[f"{key}_malformed"] = True
     return observation
 
 

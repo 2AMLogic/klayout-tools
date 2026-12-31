@@ -10828,10 +10828,12 @@ evidence for what it cannot hold:
   standalone library is eligible. A request with `models.param_file` is
   refused, as is a library with an `.include`/`.inc`, a
   `.lib <file> <section>` card (in any section, even one naming itself, and
-  across `+` or `\\` continuations), a `.control` block, or a `filesource` or
-  other `file=` data file. Declared `ngbehavior` `ps` or `lt` reads every
-  `.lib` card as an include, so it refuses any. Many PDK libraries include
-  other files, so their maps cannot be adopted.
+  across `+` or `\\` continuations), or a `.control` block. File-backed model
+  cards in the deck or its model libraries also prevent adoption. For example,
+  ngspice reads `filesource.txt` when a `filesource` model omits `file=`.
+  Declared `ngbehavior` `ps` or `lt` reads every `.lib` card as an include,
+  so it refuses any. Many PDK libraries include other files, so their maps
+  cannot be adopted.
 - **The init lines**: the same digest satisfies
   [#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)'s rule for a
   map written without its marker.
@@ -10894,7 +10896,9 @@ checked individually. A fresh adoption starts from the jobs even if a checkpoint
 beside the map already carries the current fingerprint. If dispatch stops before
 saving a worker verdict, the next resume sets the affected draws aside and
 discards their checkpointed results, even if the old job's outputs are gone.
-Only the outstanding units are submitted.
+A rejection saved by `--attach <map> --collect-partial` also applies on resume.
+The checkpoint records the job that produced each row, so a completed replacement
+can still be reused. Only the outstanding units are submitted.
 
 A fresh adoption is refused while the output directory holds a
 `batch-complete.json`: nothing shows that record belongs to the map's jobs.

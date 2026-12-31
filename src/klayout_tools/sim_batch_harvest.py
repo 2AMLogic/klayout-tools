@@ -109,13 +109,10 @@ def _collect_resume_entry(
     request_dir: str | None,
     held: dict[str, dict[str, Any]],
     replacement_jobs: set[str],
-    allow_missing_units: bool,
+    adoption: Any,
 ) -> _EntryResult | None:
-    """Probe outstanding shards and publish observed launches before collection.
-    Harvest terminal jobs without waiting or launching. Record missing, reclaimed
-    and unusable-output jobs for grouped replacement; hold the units of any other
-    shard that could not be probed or collected. A shard that came back with no
-    remote block is neither: it is left for the dispatch."""
+    """Harvest a terminal job. Record replacements for lost or unusable jobs,
+    hold units on transient errors, and leave missing environments to dispatch."""
     # Leave never-launched jobs to dispatch (#8441) and skip jobs whose results
     # an explicit retry superseded (#11689).
     if entry.get("state") in {"pending", "submitted"} or entry.get(SUPERSEDED_FIELD):
@@ -134,10 +131,13 @@ def _collect_resume_entry(
         )
         if status is None:
             return None
-        result = sim_batch._run_batch_job(
-            config=config,
+        read_job = sim_batch._run_batch_job
+        if init_lines.checks_legacy_draws(adoption, job_id):
+            read_job = adoption.read_harvest_job
+        result = read_job(
             job_id=job_id,
             corner_points=points,
+            config=config,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -150,7 +150,6 @@ def _collect_resume_entry(
             attach=True,
             runner=sim_batch_resume_status.reusing_status(status, job_id),
             recorded_submission=entry.get(SUBMISSION_FIELD),
-            allow_missing_units=allow_missing_units,
             attach_target=os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME),
         )
     except sim_batch.BatchError as exc:
@@ -404,6 +403,7 @@ def harvest_resume_shards(
     max_concurrent: int | None = None,
     discard: Callable[[list[str]], None] | None = None,
     contested: frozenset[str] = frozenset(),
+    checkpoint_rows: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect terminal shards before dispatch (#5775).
 
@@ -428,9 +428,6 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
-    adoption = legacy.recorded_adoption(document, path, fingerprint)
-    writes = _MapWrites(path, document)
-    known = init_lines.settled_units(adoption, known, discard, writes)
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -440,6 +437,10 @@ def harvest_resume_shards(
     verify_corner_location(path, document, request, config, "--resume")
     if token := sim_batch_owner.admit(path, document, config, "--resume"):
         document[sim_batch_owner.RECORD_KEY] = token
+    adoption = legacy.recorded_adoption(document, path, fingerprint)
+    writes = _MapWrites(path, document)
+    if isinstance(adoption, init_lines.InitAdoption):
+        known = adoption.prepare_harvest(known, checkpoint_rows or {}, discard, writes)
     by_id = {point.corner_id: point for point in corner_points}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
 
@@ -465,9 +466,7 @@ def harvest_resume_shards(
             request_dir=request_dir,
             held=held_here,
             replacement_jobs=replacements,
-            allow_missing_units=init_lines.checks_legacy_draws(
-                adoption, entry["job_id"]
-            ),
+            adoption=adoption,
         )
         if result is None:
             require_resolved(scratch, contested, replacements)

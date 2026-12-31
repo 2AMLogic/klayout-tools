@@ -410,26 +410,25 @@ def verified_entry(
     measurements_spec: list[dict[str, Any]],
     replacement_jobs: set[str],
 ) -> list[dict[str, Any]]:
-    """The corners of one harvested shard, unchanged unless the map records an
-    adoption (issue #11555): then each corner without matching worker
-    evidence is replaced by an unrun unit, so it is neither checkpointed nor
-    reused and the dispatch runs it again. Its job joins ``replacement_jobs``:
-    re-attaching to it would only return the same rows."""
+    """Verify a harvested shard before checkpointing it. A job with rejected
+    rows needs a replacement for those draws, even if its outputs still exist."""
     from . import sim_batch_init_lines, sim_batch_shard_map
 
     if adoption is None:
         return result[0]
     unit_ids = sim_batch_shard_map.recorded_units(entry) or []
-    # As in dispatch: reserve durably, so an unsaved verdict reruns these units.
-    checking = sim_batch_init_lines.checks_legacy_draws(adoption, str(entry["job_id"]))
-    if checking:
-        adoption.begin_dispatch(unit_ids)
     found = adoption.fresh()
     points = [by_id[unit] for unit in unit_ids]
     rows = verified_result(result, points, measurements_spec, found)[0]
     adoption.merge(found)
-    if checking:
-        adoption.finish_dispatch(set(unit_ids), result[2])
+    if isinstance(adoption, sim_batch_init_lines.InitAdoption) and adoption.covers(
+        result[2]
+    ):
+        rows = [
+            row for row in rows if row["corner_id"] not in adoption.replacement_rows
+        ]
+        if adoption.legacy is not None:
+            adoption.finish_dispatch(set(unit_ids), result[2])
     if found.unverified:
         replacement_jobs.add(str(entry["job_id"]))
     return rows
