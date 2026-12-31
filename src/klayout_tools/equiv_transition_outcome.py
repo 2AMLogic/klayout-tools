@@ -75,7 +75,7 @@ def _details(
     paired is listed under its own name (issue #12115)."""
 
     types = Counter(left.type for left, _, _ in pairs)
-    return {
+    details: dict[str, Any] = {
         "registers": {
             "gold": sum(len(left.members) for left, _, _ in pairs),
             "gate": sum(len(right.members) for _, right, _ in pairs),
@@ -97,6 +97,16 @@ def _details(
             for left, right, _ in pairs
         ],
     }
+    inactive = [
+        {"side": side, "register": member.label, "control": member.inactive_control}
+        for left, right, _ in pairs
+        for side, state in (("gold", left), ("gate", right))
+        for member in state.members
+        if member.inactive_control
+    ]
+    if inactive:
+        details["inactive_controls"] = inactive
+    return details
 
 
 def _complemented(pairs: list[tuple[StateBit, StateBit, str]]) -> list[str]:
