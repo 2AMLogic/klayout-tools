@@ -13,7 +13,7 @@ UNREPORTED_SECTION_FIELDS = "unreported_section_fields"
 
 
 def _missing_section_fields(
-    points: Sequence[CornerPoint], corners: list[dict[str, Any]]
+    points: Sequence[CornerPoint], corners: Iterable[dict[str, Any]]
 ) -> list[str]:
     """Which runner fields are missing from at least one executed bundle corner."""
     # The resume module uses the batch collector itself.
@@ -39,9 +39,11 @@ def _missing_section_fields(
 
 
 def collected_model_evidence(
-    report: dict[str, Any], points: Sequence[CornerPoint]
+    report: dict[str, Any],
+    points: Sequence[CornerPoint],
+    runner_corners: Iterable[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Distinguish an omitted closure from a runner's explicit unknown."""
+    """Read closure from the aggregate and section evidence from the runner's rows."""
     closure = runner_closure(report)
     status = "observed" if closure is not None else "unconfirmed"
     environment = report.get("environment")
@@ -51,7 +53,7 @@ def collected_model_evidence(
         "runner_model_library_closure": closure,
         "runner_model_library_closure_status": status,
     }
-    if missing := _missing_section_fields(points, report.get("corners") or []):
+    if missing := _missing_section_fields(points, runner_corners):
         fields[UNREPORTED_SECTION_FIELDS] = missing
     return fields
 

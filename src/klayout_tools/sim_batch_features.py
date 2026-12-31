@@ -288,7 +288,7 @@ def collected_report_env(
     from ``corners``, which may be synthesized failure rows."""
     return {
         **exit_reason_env(status, report),
-        **collected_model_evidence(report, points),
+        **collected_model_evidence(report, points, report.get("corners") or []),
         "runner_models_lib_sha256": runner_models_lib_sha256(report),
         "runner_corner_section_libs": runner_corner_section_libs(report),
         "runner_osdi_preload": runner_osdi_preload(report),

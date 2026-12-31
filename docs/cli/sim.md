@@ -2783,6 +2783,7 @@ corner evidence unconfirmed. If either field is missing, the top-level
 Its `jobs[]` lists the affected job IDs, each job's `runner_klt_version`
 (null when unknown), and the `missing_fields` on its bundle corners.
 Single-job, sharded and `--attach` collections use the same warning.
+After a job timeout, the client checks the verified recovered corner results.
 A job that fails without a usable report states `engine log unavailable`
 in its `batch_job_failed` message, or carries the tail of the retrieved
 `ngspice.log`. Which PDK locations a given runner image provides, and its
@@ -19302,7 +19303,8 @@ when model staging is off. Each job's `runner_model_library_closure_status`
 is `observed` for a usable closure, including an empty array. It is
 `unreported` if the worker omitted the field, or `unconfirmed` if the
 worker supplied `null` or an unusable value. In both cases the collected
-closure is `null`.
+closure is `null`. The closure is also `unreported` when timeout recovery
+has no aggregate worker report.
 An attach or resume with no retained worker observation has unknown evidence
 for that job. Model staging and its existing input comparison use their own
 evidence.
