@@ -13,10 +13,12 @@ from ._paths import reject_unknown_keys
 from ._report_verify import get_path
 from ._tcl import tcl_literal
 from .env_provenance import repo_relative_path
+from .openroad_verilog import engine_netlist, restore_parameter_overrides
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_request import _resolve_lef
 from .synthesize_abc_stages import SynthesizeError
+from .synthesize_preplacement_names import flat_parameter_overrides
 from .synthesize_preplacement_verify import (
     prepare_repair_input,
     session_files,
@@ -122,10 +124,14 @@ def _session(
 ) -> str | None:
     """Run one fresh process and return its first violating row, if any."""
     script, report, metrics = session_files(netlist.parent, stage)
+    # OpenROAD cannot parse `#(...)` parameter overrides (issue #11877).
+    readable = engine_netlist(
+        str(netlist), str(netlist.parent), error_cls=SynthesizeError
+    ).path
     lines = [
         *(f"read_liberty {tcl_literal(path)}" for path in libraries),
         *(f"read_lef {tcl_literal(path)}" for path in lefs),
-        f"read_verilog {tcl_literal(str(netlist))}",
+        f"read_verilog {tcl_literal(readable)}",
         f"link_design {tcl_literal(top)}",
         _FIND_PIN,
     ]
@@ -248,6 +254,11 @@ def repair_fields(
         ),
     }
     if first is not None:
+        # OpenROAD's export lacks the mapped netlist's parameter overrides.
+        overrides = flat_parameter_overrides(mapped, hdl_toplevel)
+        restore_parameter_overrides(
+            str(candidate), overrides, error_cls=SynthesizeError
+        )
         remaining = run_session("reload", candidate, repair_commands=[])
         if remaining is not None:
             raise SynthesizeError(
@@ -267,6 +278,7 @@ def repair_fields(
             top=hdl_toplevel,
             equiv_timeout_s=equiv_timeout_s,
             structural_fallback=config.get("structural_fallback", False),
+            overrides=overrides,
         )
         if "accepted_on" in verification.get("equivalence", {}):
             stage["disclosure"] += (

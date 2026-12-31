@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from ._verilog_netlist_parse import GateLevelModule, flat_gate_level_wiring
+from .openroad_verilog import strip_parameter_overrides
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_preplacement_library import Library
 from .verilog_cell_models import CONST_NETS
@@ -133,7 +134,8 @@ def _directed_wiring(
 
 def read_flat_netlist(path: Path, library: Library) -> FlatNetlist:
     try:
-        text = path.read_text(encoding="utf-8")
+        # Parameter overrides take no part in connectivity (issue #11877).
+        text, _ = strip_parameter_overrides(path.read_text(encoding="utf-8"))
         raw, module = flat_gate_level_wiring(text)
     except (OSError, UnicodeError, VerilogNetlistError) as exc:
         raise SynthesizeError(f"cannot read netlist '{path}': {exc}") from exc

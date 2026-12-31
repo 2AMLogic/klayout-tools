@@ -2024,6 +2024,24 @@ and a `{path, scope}` in `repaired_netlist_path` for
 uses escaped hierarchical names. The top-level `netlist_path` and its
 digests continue to describe the original mapped netlist.
 
+### Parameter overrides (`#(...)`)
+
+A mapped netlist keeps the overrides on instances of a parameterised black box
+(`ram #(.P(32'sd4)) u0 (...)`), and OpenROAD's Verilog reader rejects the form.
+Every session of this stage therefore reads a copy without them
+(`<netlist stem>.engine.v`, beside the netlist it copies). A netlist without
+overrides is read as it is.
+
+OpenROAD's export has no overrides either, so the stage puts each instance's
+`#( ... )` block from the mapped netlist back on it, under the instance's flat
+name (`u_bank/u0`). A submodule instantiated twice contributes to both of its
+copies. This happens before the reload and verification steps below, so they see
+the published bytes, and `klt equiv` reads both sides with their values. If an
+override cannot be placed on exactly one instance of its cell, synthesis fails
+and no `<top>_preplacement.v` is written. `klt sta` and `klt place-and-route`
+accept the published netlist as it is (see
+[`klt sta`](sta.md#parameter-overrides--issue-11854)).
+
 ### Verification of the repaired netlist
 
 The reload check proves the limits hold; it does not prove the repair left the
