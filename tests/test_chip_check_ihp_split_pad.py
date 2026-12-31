@@ -75,6 +75,18 @@ def test_the_example_check_passes(example, family):
     assert cell["bond_companion"]["opening_um"] == [7.1, -67.9, 72.9, -2.1]
 
 
+def test_the_required_opening_size_is_enforced_on_the_real_macro(example, family):
+    path, description = example
+    description["bond_landing"]["companion"]["min_opening_um"] = 70
+    path.write_text(json.dumps(description))
+    report = check_io_library(str(path))
+    assert report["status"] == "fail"
+    (found,) = report["findings"]
+    assert found["code"] == "chip.bond_opening_undersized"
+    assert "65.8 x 65.8 um" in found["message"]
+    assert found["subjects"][0]["name"] == f"{family}_IOPadInOut30mA"
+
+
 def test_the_outer_edge_selects_one_access_on_every_pad_macro(example, family):
     path, description = example
     views = resolve_views(description, base_dir=str(path.parent))
