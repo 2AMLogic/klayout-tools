@@ -1,0 +1,1 @@
+- `klt synthesize` reserves the `sky130_fd_sc_hd` delay buffers (`dlygate*`, `dlymetal*`, `clkdlybuf*`) for place-and-route hold repair by default. `constraints.dont_use_mode: "none"` enables them for synthesis. A `delay_cell_mapped` warning names any that reach the netlist while the default is active (#12063).
