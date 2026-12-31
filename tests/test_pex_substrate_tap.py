@@ -178,10 +178,10 @@ def test_declared_tap_label_uses_the_physical_name_before_spice_renaming():
             "label_positions_um": [{"text": "V.SS"}, {"text": "V_SS"}],
         }
     ]
-    (port,) = _resolve_ports(frozenset({"V.SS"}), nets, corr, None, [])
+    (port,) = _resolve_ports(frozenset({"V.SS"}), nets, corr, None, [], {})
     assert port["runset"] == "V_SS"
     with pytest.raises(PexError) as exc:
-        _resolve_ports(frozenset({"V_SS"}), nets, corr, None, [])
+        _resolve_ports(frozenset({"V_SS"}), nets, corr, None, [], {})
     assert exc.value.code == "merged_pin_unresolved"
 
 

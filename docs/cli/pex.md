@@ -2745,16 +2745,32 @@ When the poly layer cannot be identified, or the runset's poly does not
 agree with the source, the net stays unmatched and the leg refuses the pin
 with `merged_pin_unresolved`: `no unique runset correspondence: no probe
 reached this net from the runset side …` — the cause, and no
-`--label-layer` hint, because the label was read. A split or merge keeps the
-bare `no unique runset correspondence`, unless a runset net whose probes
-reach the pin is also withheld by
-[coincident source layers](#a-source-layer-that-repeats-a-conductor-issue-11907),
-which the error then names. Every refusal happens before
+`--label-layer` hint, because the label was read. Every refusal happens before
 simulation and leaves an existing output file untouched; whether the port's
 net receives parasitic cards is the curated leg's own parasitics for it. A
 runset that leaves a gate's poly apart from its contact now has that gate
 reported as a **merge** (the poly bar and the gate metal each reach the
 curated gate net) rather than matched through the metal alone.
+
+<a id="runset-nets-that-reached-an-unresolved-pin-issue-12348"></a>
+**Runset nets that reached an unresolved pin** (issue #12348). When probes
+reach a pin but establish no unique match (a split or a merge, for example),
+the error lists each of the runset nets those probes came from, once, sorted
+by name:
+
+```text
+merged PEX pin 'A': no unique runset correspondence. Runset nets whose probes reached this pin: \$1, \$10
+```
+
+Inspect these nets in the runset's LVS database. The list is evidence, not a
+binding: it includes a net whose only probe to reach the pin was a tentative
+one, on an unidentified layer. `\$10` is the SPICE spelling of the database's
+unnamed net `$10` (JSON escapes the backslash as `\\$10`). A name this leg
+respells is followed by the name the database carries, such as
+`XB_vb1 ('XB.vb1' in the runset database)`. If one of the listed nets is also
+withheld by
+[coincident source layers](#a-source-layer-that-repeats-a-conductor-issue-11907),
+the error names those layers and the remedy before the list.
 
 Merged port binding requires per-net label positions. With a FinFET deck
 such as ASAP7, the error reports that these positions are unavailable.
