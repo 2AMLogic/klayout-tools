@@ -78,7 +78,7 @@ def test_strip_spice_inline_comment(line, expected):
 
 
 def test_strip_spice_inline_comment_is_idempotent():
-    """Re-stripping an already-stripped line is a no-op -- `characterize.py`
+    """Re-stripping an already-stripped line is a no-op -- `characterize_netlist.py`
     applies the helper to lines a caller may have pre-processed."""
     for _line, expected in _INLINE_COMMENT_CASES:
         assert strip_spice_inline_comment(expected) == expected.rstrip()

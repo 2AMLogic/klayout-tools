@@ -115,7 +115,7 @@ class _Netlist:
     """The cards of a netlist and its includes, grouped by the lowercased name
     of the ``.subckt`` that holds them (``""`` for top level)."""
 
-    cards: dict[str, list[list[str]]]
+    cards: dict[str, list[str]]  # element cards, tokenized only if needed
     declared: dict[str, str]  # lowercased global name -> spelling
     unread: list[str]  # include targets that could not be read
 
@@ -137,16 +137,17 @@ class _Netlist:
                 target = os.path.expanduser(os.path.expandvars(target))
                 self.read(os.path.join(os.path.dirname(path), target), stack, active)
                 continue
-            tokens = split_spice_tokens(line)
-            if word == ".subckt" and len(tokens) > 1:
-                stack.append(tokens[1].lower())
+            if not word.startswith("."):
+                self.cards.setdefault(stack[-1] if stack else "", []).append(line)
+                continue
+            fields = line.split()
+            if word == ".subckt" and len(fields) > 1:
+                stack.append(fields[1].lower())
             elif word == ".ends" and stack:
                 stack.pop()
             elif word == ".global":
-                for name in tokens[1:]:
+                for name in fields[1:]:
                     self.declared.setdefault(name.lower(), name)
-            elif not word.startswith("."):
-                self.cards.setdefault(stack[-1] if stack else "", []).append(tokens)
         active.remove(real)
 
     def cards_of(self, subckt: str) -> Iterator[list[str]]:
@@ -158,7 +159,8 @@ class _Netlist:
             if name in seen:
                 continue
             seen.add(name)
-            for tokens in self.cards.get(name, ()):
+            for card in self.cards.get(name, ()):
+                tokens = split_spice_tokens(card)
                 yield tokens
                 if tokens[0][0].lower() == "x":
                     pending.append(_callee(tokens))

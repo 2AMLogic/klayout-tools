@@ -87,6 +87,7 @@ def test_anchor_only_substrate_nodes_are_tied_including_isolated_ones(tmp_path):
         pytest.param(_inverter(_ANCHOR + "Vsub vsubs VSS 0\n"), id="source-inside"),
         pytest.param(_inverter("Rvsubs_dctie vsubs 0 0.001\n"), id="extract-hard-tie"),
         pytest.param(_inverter("Rsub vsubs VSS 500m\n"), id="hard-tie-to-gnd-pin"),
+        pytest.param(_inverter(tail="Bsub vsubs 0 V=0\n"), id="behavioral-source"),
         pytest.param(_inverter(head=""), id="no-global-card"),
         pytest.param(
             ".GLOBAL vsubs vdd 0\n.subckt inv_demo Y A VDD VSS\n"
@@ -127,6 +128,11 @@ def test_anchor_in_an_instantiated_child_subcircuit_counts(tmp_path):
         ".subckt leaf A\nC1 A vsubs 1f\nRdc vsubs 0 1T\n.ends\n"
         ".subckt inv_demo Y A VDD VSS\nXl A leaf m=1\nR1 Y A 1k\n.ends\n"
     )
+    assert _resolve(tmp_path, text) == GlobalNodes(tie=("vsubs",))
+
+
+def test_named_resistance_spelling_and_a_self_include(tmp_path):
+    text = _inverter("Rdc vsubs 0 tc1=0 r={1e12}\n", tail=".include cell.spice\n")
     assert _resolve(tmp_path, text) == GlobalNodes(tie=("vsubs",))
 
 
