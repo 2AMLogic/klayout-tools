@@ -142,7 +142,7 @@ advertise a capability that does not exist.
       "properties": {
         "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$", "description": "Fixed physical slot name (N01..W22 on the Chipathon die). The I/O cell instance in the ring, DEF and netlist is named after it, whatever cell occupies it."},
         "side": {"enum": ["N", "E", "S", "W"]},
-        "center_um": {"$ref": "#/$defs/point", "description": "Bond-pad centre of this slot, x y. Not a cell origin: the ring stage derives the cell origin from the I/O cell's bond landing so that its centre lands here."},
+        "center_um": {"$ref": "#/$defs/point", "description": "Bond-pad centre of this slot, x y. Not a cell origin: the ring stage derives the cell origin from the I/O cell's bond landing so that its centre lands here; for a split bond pad that is the centre of the companion pad's opening."},
         "mirror": {"type": "boolean", "default": false, "description": "Reflect the cell about its placed bounding box (the prior art's per-quadrant FLIP), for multi-project dies that want a slot's core terminals to face a particular block. Changes orientation only; the occupied slot is unchanged."}
       }},
     "corner_slot": {"type": "object", "additionalProperties": false, "required": ["name", "origin_um", "orientation"],
@@ -201,7 +201,14 @@ and which pad slots are unassigned (every `pad_slots` name the request's
   },
   "$defs": {
     "landing": {"type": "object", "additionalProperties": false, "required": ["layer", "min_side_um"],
-      "properties": {"layer": {"type": "string", "description": "LEF layer name."}, "min_side_um": {"type": "number", "exclusiveMinimum": 0, "description": "Both sides of the rectangle are at least this."}}},
+      "properties": {"layer": {"type": "string", "description": "LEF layer name."}, "min_side_um": {"type": "number", "exclusiveMinimum": 0, "description": "Both sides of the rectangle are at least this."},
+        "companion": {"$ref": "#/$defs/companion", "description": "Present for a split bond pad. The LEF rectangle is then the cell's edge access (it must also lie on the outer edge, y = 0) and the bond landing is the opening of this separate pad cell."}}},
+    "companion": {"type": "object", "additionalProperties": false, "required": ["gds_path", "cell", "outset_um", "opening_layer", "min_opening_um"],
+      "properties": {"gds_path": {"type": "string", "minLength": 1, "description": "Stream holding the pad cell, relative to the description's directory."},
+        "cell": {"type": "string", "minLength": 1, "description": "The pad cell's name in that stream."},
+        "outset_um": {"type": "number", "exclusiveMinimum": 0, "description": "Distance from the I/O cell's outer edge (y = 0) out to the centre of the opening, which is centred on the edge access in x."},
+        "opening_layer": {"$ref": "#/$defs/layer", "description": "Layer of the passivation opening in the pad cell."},
+        "min_opening_um": {"type": "number", "exclusiveMinimum": 0, "description": "Both sides of the opening's bounding box are at least this."}}},
     "mode": {"type": "object", "additionalProperties": false, "required": ["data_terminal"],
       "properties": {"data_terminal": {"type": "string", "description": "Core terminal the request's connects is wired to."},
         "ties": {"type": "object", "additionalProperties": {"enum": ["0", "1"]}, "description": "Constant on each control terminal in this mode; the request's cell_overrides win."}}},
@@ -253,10 +260,22 @@ anchors nothing. Three selections, all from LEF geometry:
 | Access | Rule |
 | --- | --- |
 | Bond landing | the `pad_terminal` rectangles on `bond_landing.layer` with both sides ≥ `min_side_um`. Exactly one must match; none or several is `chip.pad_access_ambiguous` |
+| Edge access (split pad) | the same selection, restricted to rectangles on the outer edge (`y0` equals 0), when `bond_landing.companion` is present |
 | Core access | a core terminal's rectangles that touch the core-facing edge (`y1` equals the LEF `SIZE` height) |
 | Rail access (a `fed_by` strap) | the pad cell's rail-pin rectangles that touch the same edge |
 
 A core or rail selection with no rectangle fails the load the same way.
+
+**Split bond pads** (issue #12385). Some libraries (IHP `sg13g2_io`,
+`sg13cmos5l_io`) end the I/O cell in a narrow terminal on its outer edge and
+keep the bondable pad in a separate cell. `bond_landing.companion` names that
+cell. The LEF rule selects the edge access, and the bond landing is the
+companion's opening, placed `outset_um` out from the cell's outer edge and
+centred on the access in x. The loader verifies the opening against
+`min_opening_um`, that the companion's conductor on `bond_landing.layer` covers
+the opening and overlaps or abuts the access, and that none of its metal
+reaches further into the cell than the access. The rules and finding codes are
+in [`docs/cli/chip.md`](../cli/chip.md#split-bond-pads).
 
 ### 3.3 Chip request, `klt.chip.request/1`
 
@@ -695,6 +714,14 @@ fillers in that gap, so every break-delimited group holds exactly one power
 and one ground pad. Every break-delimited rail segment gets an explicit net
 name, `<domain>_<rail>` inside a domain and `FLOAT_<rail>__<n>` for a segment
 no pad feeds; none is ever merged with a neighbour's.
+
+A split pad (section 3.2) is placed the same way, its bond-landing centre being
+the companion's opening outside the cell, with one companion instance per pad
+slot. Companions that touch each other, overlap another ring cell or leave the
+die are refused before anything is written, and the written stream must show
+the metal under each opening reaching its I/O cell's drawn metal. Companions
+are physical metal only: they appear in the GDS and in `stage_result`, not as
+DEF components or netlist instances.
 
 Outputs: `<name>_padring.gds` (the ring cell, built with `pya` from the
 library GDS), `<name>.def` (corners, pads, fillers, breakers as components;

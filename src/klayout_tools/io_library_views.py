@@ -114,6 +114,21 @@ def _stream_views(
     )
 
 
+def _library_lefs(lib_dir: str) -> list[str]:
+    """The LEF files of a PDK library. IHP ships ``<name>_notracks.lef`` beside
+    ``<name>.lef``, a variant redefining every ``MACRO``: the second file is
+    read, the variant is not (issue #12385)."""
+    paths = _files(os.path.join(lib_dir, "lef"), ".lef")
+    return [
+        path
+        for path in paths
+        if not (
+            path.endswith("_notracks.lef")
+            and path.removesuffix("_notracks.lef") + ".lef" in paths
+        )
+    ]
+
+
 def _library_gds(lib_dir: str, library: str) -> str:
     named = os.path.join(lib_dir, "gds", f"{library}.gds")
     if os.path.isfile(named):
@@ -142,7 +157,7 @@ def _pdk_library_views(
             f"PDK '{info['variant']}' carries no libs.ref/{library}' directory"
             + ("" if libs_ref else " (no libs.ref asset)")
         )
-    lef_paths = tuple(_files(os.path.join(lib_dir, "lef"), ".lef"))
+    lef_paths = tuple(_library_lefs(lib_dir))
     if not lef_paths:
         raise IoLibraryError(
             f"library '{library}' has no LEF files under {lib_dir}/lef"

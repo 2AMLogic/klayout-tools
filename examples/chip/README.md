@@ -13,6 +13,7 @@ It needs an installed `gf180mcuD` PDK (`klt pdk list`).
 | ---- | ---------- |
 | `dies/chipathon2026_2935.json` | A [`klt.chip.die/1`](../../docs/schemas/chip-die.schema.json) die file: the 2935 µm die's 88 pad slots, four corners and block slots. |
 | `eh_ring.json` | A [`klt.chip.request/1`](../../docs/schemas/chip-request.schema.json) request: five pins (`vdd`, `vss`, `clk`, `dout`, `vref`) on the west side for the block in slot EH. |
+| [`split_pad/`](split_pad/README.md) | `klt chip check` inputs for an IHP I/O library whose bond pad is a separate cell. |
 
 ## Where the die file comes from
 

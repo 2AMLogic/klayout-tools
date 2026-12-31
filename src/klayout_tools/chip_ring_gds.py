@@ -19,6 +19,7 @@ import tempfile
 from typing import Any
 
 from ._layout import load_layout, write_layout
+from .chip_companion import BondPad
 from .chip_model import (
     ORIENTATIONS,
     Box,
@@ -67,8 +68,33 @@ def rail_stripes(lef_paths: tuple[str, ...], cell: str, rails: list[str]) -> Str
     return stripes
 
 
-def write_ring_gds(library_gds: str, top: str, items: list[Item], path: str) -> None:
-    """Write ``top``, one instance of a library cell per item, to ``path``."""
+def _companion_cells(
+    layout: Any, library_gds: str, pads: list[BondPad], streams: dict[str, str]
+) -> dict[str, Any]:
+    """The companion cells of ``pads`` in ``layout`` by name, each copied from
+    its stream unless that is the library stream itself."""
+    cells = {}
+    for name in sorted({pad.cell for pad in pads}):
+        if os.path.samefile(streams[name], library_gds):
+            cells[name] = layout.cell(name)
+            continue
+        source = load_layout(streams[name], ChipError)
+        cells[name] = layout.create_cell(name)
+        cells[name].copy_tree(source.cell(name))
+    return cells
+
+
+def write_ring_gds(
+    library_gds: str,
+    top: str,
+    items: list[Item],
+    path: str,
+    pads: list[BondPad],
+    streams: dict[str, str],
+) -> None:
+    """Write ``top``, one instance of a library cell per item and one of its
+    companion cell per split pad in ``pads``, to ``path``. ``streams`` names
+    each companion cell's file."""
     import klayout.db as kdb
 
     layout = load_layout(library_gds, ChipError)
@@ -88,7 +114,19 @@ def write_ring_gds(library_gds: str, top: str, items: list[Item], path: str) -> 
     missing = sorted(name for name, cell in cells.items() if cell is None)
     if missing:
         raise ChipError(f"the library stream lacks cell(s): {', '.join(missing)}")
+    companions = _companion_cells(layout, library_gds, pads, streams)
+    if layout.cell(top) is not None:
+        raise ChipError(f"a companion stream already has a cell named '{top}'")
     ring = layout.create_cell(top)
+    for pad in pads:
+        rotation, mirror = ORIENTATIONS[pad.item.orientation]
+        x, y = pad.position
+        ring.insert(
+            kdb.CellInstArray(
+                companions[pad.cell].cell_index(),
+                kdb.Trans(rotation, mirror, units(x), units(y)),
+            )
+        )
     for item in items:
         dx, dy = displacement(item.size, item.orientation, item.origin)
         rotation, mirror = ORIENTATIONS[item.orientation]

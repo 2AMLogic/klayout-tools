@@ -35,6 +35,8 @@ class LoadContext:
     default_landing: dict[str, Any]
     model: ConductorModel | None = None
     liberty: Any = None
+    #: The companion streams of a description with split pads.
+    companions: Any = None
     liberty_unit_amps: float = 0.0
     corner: str | None = None
     pad_label: tuple[int, int] | None = None
@@ -158,8 +160,13 @@ def check_landing(
             )
         )
         return
-    rule = cell.get("bond_landing") or ctx.default_landing
+    rule = landing_rule(ctx, cell)
+    split = "companion" in rule
     matched = _landing_rectangles(ports.get(pad_terminal, []), rule)
+    where = ""
+    if split:  # the terminal the companion pad abuts is on the outer edge
+        matched = [box for box in matched if box["bbox_um"][1] == 0]
+        where = " on the outer edge (y = 0)"
     if len(matched) != 1:
         ctx.findings.append(
             finding(
@@ -167,7 +174,7 @@ def check_landing(
                 f"cell '{cell['name']}' pin '{pad_terminal}': bond "
                 "landing rule "
                 f"({rule['layer']}, sides >= {rule['min_side_um']} um) "
-                f"matches {len(matched)} rectangles, expected exactly 1 "
+                f"matches {len(matched)} rectangles{where}, expected exactly 1 "
                 "(a non-rectangular POLYGON never matches)",
                 ("cell", cell["name"]),
                 ("pin", pad_terminal),
@@ -175,9 +182,17 @@ def check_landing(
         )
         return
     box = matched[0]["bbox_um"]
+    report["bond_layer"] = rule["layer"]
+    if split:  # io_library_companion places the landing outside the cell
+        report["edge_access_um"] = list(box)
+        return
     report["bond_landing_um"] = list(box)
     report["bond_center_um"] = [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2]
-    report["bond_layer"] = rule["layer"]
+
+
+def landing_rule(ctx: LoadContext, cell: dict[str, Any]) -> dict[str, Any]:
+    """The cell's own ``bond_landing``, else the library's."""
+    return cell.get("bond_landing") or ctx.default_landing
 
 
 def _landing_rectangles(
@@ -444,4 +459,5 @@ __all__ = [
     "check_lef",
     "check_modes",
     "check_rail_pin_uses",
+    "landing_rule",
 ]

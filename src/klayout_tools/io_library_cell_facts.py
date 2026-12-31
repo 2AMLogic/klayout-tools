@@ -26,7 +26,9 @@ from .io_library_cells import (
     check_lef,
     check_modes,
     check_rail_pin_uses,
+    landing_rule,
 )
+from .io_library_companion import check_companion
 from .io_library_description import (
     CURATED_LIMIT_KIND,
     LIBERTY_LIMIT_KIND,
@@ -50,12 +52,15 @@ def _check_feed_stream(
     report: dict[str, Any],
     feed_access: Access,
 ) -> None:
-    """One metal-and-via net under both the bond landing and the fed rail's
-    core-edge access; a layer the conductor model lacks is a finding, since
-    the claim cannot be shown."""
+    """One metal-and-via net under both the cell's pad terminal (the bond
+    landing, or a split pad's edge access) and the fed rail's core-edge access;
+    a layer the conductor model lacks is a finding, since the claim cannot be
+    shown."""
     assert ctx.model is not None  # built for every description with a feeds
     name, feeds = cell["name"], cell["feeds"]
-    landing = (report["bond_layer"], report["bond_landing_um"])
+    terminal = _terminal_um(report)
+    assert terminal is not None  # the caller checks
+    landing = (report["bond_layer"], terminal)
     known = ctx.model.by_name()
     unmapped = sorted({a[0] for a in (landing, feed_access) if a[0] not in known})
     if unmapped:
@@ -73,6 +78,12 @@ def _check_feed_stream(
             ("pin", feeds),
         )
     )
+
+
+def _terminal_um(report: dict[str, Any]) -> list[float] | None:
+    """The pad terminal's rectangle inside the cell: a split pad's edge access,
+    else the bond landing; ``None`` when neither was found."""
+    return report.get("edge_access_um") or report.get("bond_landing_um")
 
 
 def _check_joins_stream(
@@ -114,7 +125,7 @@ def _check_stream(
     if gds_cell is None:  # already chip.cell_gds_missing
         return
     # No landing or no access is already a finding of its own.
-    if feed_access is not None and "bond_landing_um" in report:
+    if feed_access is not None and _terminal_um(report) is not None:
         _check_feed_stream(ctx, cell, report, feed_access)
     if joins:
         assert ctx.model is not None  # built for every description with a joins
@@ -251,6 +262,7 @@ def load_cell(ctx: LoadContext, cell: dict[str, Any]) -> dict[str, Any]:
     lef_pins = pins if macro is not None else None
     check_rail_pin_uses(ctx, cell["name"], pins)
     check_landing(ctx, cell, report, lef_pins, ports)
+    check_companion(ctx, landing_rule(ctx, cell), report)
     if cell.get("core_terminals"):
         report["core_terminals"] = check_core_terminals(ctx, cell, height, pins, ports)
     check_modes(ctx, cell, report)

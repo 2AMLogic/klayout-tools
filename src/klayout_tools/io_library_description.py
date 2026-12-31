@@ -82,6 +82,10 @@ CHECKS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "pad_access",
         (
             "chip.pad_access_ambiguous",
+            "chip.bond_opening_missing",
+            "chip.bond_opening_undersized",
+            "chip.bond_pad_misplaced",
+            "chip.bond_seam_open",
             "chip.core_terminal_not_signal",
             "chip.label_not_in_stream",
         ),

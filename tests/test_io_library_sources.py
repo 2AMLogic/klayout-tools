@@ -179,3 +179,20 @@ def test_conductor_model(tmp_path):
     ).unlink()
     model = io_library.conductor_model(pdk.find_pdk(variant="gf180mcuD", root=root))
     assert all(c.label is None for c in model.conductors)
+
+
+def test_a_notracks_lef_variant_of_a_read_lef_is_skipped(mini):
+    """IHP ships ``<name>_notracks.lef`` redefining every ``MACRO`` of
+    ``<name>.lef`` (issue #12385); alone, a file of that name is read."""
+    _, parts, desc = mini
+    lef = parts["lib"] / "lef"
+    (lef / "mini__pad_notracks.lef").write_text((lef / "mini__pad.lef").read_text())
+    result = io_library.load_io_library(desc)
+    assert result["findings"] == []
+    names = [e["name"] for e in result["inputs"] if e["role"] == "lef"]
+    assert "mini__pad.lef" in names and "mini__pad_notracks.lef" not in names
+
+    (lef / "mini__pad.lef").unlink()
+    result = io_library.load_io_library(desc)
+    assert result["findings"] == []
+    assert "mini__pad_notracks.lef" in [e["name"] for e in result["inputs"]]
