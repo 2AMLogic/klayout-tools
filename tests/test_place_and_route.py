@@ -8293,6 +8293,9 @@ def test_merge_def_to_gds_success(tmp_path):
     assert result.top_cell().name == "top"
     # `_fake_pdk_info`'s `assets.klayout` is `None` -- no map file to find.
     assert result_info == {
+        # Issue #12350: per-master sources are tracked for external cell views
+        # and macros only; an installed library is read whole.
+        "master_gds": {},
         "output_dbu_um": 0.001,
         "path": None,
         "resolution": "none",
@@ -8417,6 +8420,7 @@ def test_merge_def_to_gds_applies_family_fallback_layer_map_for_gf180mcu(tmp_pat
 
     assert out_path.is_file()
     assert result_info == {
+        "master_gds": {},
         "output_dbu_um": 0.001,
         "path": str(map_path),
         "resolution": "family",
