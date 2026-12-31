@@ -132,14 +132,7 @@ def from_request(request: Mapping[str, Any]) -> ReleaseInput | None:
             )
         return None
     assert isinstance(url, str)
-    parts = urlsplit(url)
-    if (
-        not _URL_CHARS.fullmatch(url)
-        or not parts.hostname
-        or "@" in parts.netloc
-        or "?" in url
-        or "#" in url
-    ):
+    if not _is_plain_url(url):
         raise DrcBatchError(
             "a layout URL must be http(s)://host/path, percent-encoded, with "
             "no user info, query or fragment (the URL is recorded in the job "
@@ -153,6 +146,18 @@ def from_request(request: Mapping[str, Any]) -> ReleaseInput | None:
             f"digest of the exact downloaded bytes (got {pin!r})"
         )
     return ReleaseInput(url, pin)
+
+
+def _is_plain_url(url: str) -> bool:
+    """An encoded URL naming a host and a path, with nothing else: no user
+    info, query or fragment (each a place for a credential)."""
+    if not _URL_CHARS.fullmatch(url) or "?" in url or "#" in url:
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # a malformed bracketed host
+        return False
+    return bool(parts.hostname) and "@" not in parts.netloc
 
 
 def resolve_layout(

@@ -361,6 +361,7 @@ URL = "https://example.test/releases/v1/top.gds.gz"
         (_argv(URL + "?token=s3cret"), "no user info, query or fragment"),
         (_argv("https://me:pw@example.test/a.gds"), "no user info"),
         (_argv("https:///a.gds"), "no user info"),
+        (_argv("https://[abc/a.gds"), "no user info"),
         (_argv("https://example.test/a b.gds"), "percent-encoded"),
         (_argv("decks/rules.drc"), "applies only to a layout given as"),
         (_argv(URL, "--backend", "local"), "requires --backend batch"),
