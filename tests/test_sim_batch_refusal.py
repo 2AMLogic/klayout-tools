@@ -5,7 +5,13 @@ import shutil
 
 import pytest
 
-from helpers.batch_submit_fakes import CASES, FakeBucket, deck_case, records
+from helpers.batch_submit_fakes import (
+    CASES,
+    FakeBucket,
+    deck_case,
+    no_capacity,
+    records,
+)
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
@@ -234,6 +240,56 @@ def test_submit_only_refusal_identifies_the_staged_job(
     assert json.loads(capsys.readouterr().out)["state"] == "cancelled"
     (cancel,) = bucket.argvs_matching("cancel", "--apply")
     assert cancel[2] == job_id
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["implicit", "report-out"])
+def test_deck_submit_retry_replaces_refusal_with_new_job(
+    tmp_path, monkeypatch, capsys, explicit
+):
+    bucket = FakeBucket()
+    _install_fake_batch_transport(monkeypatch, runner=bucket)
+    bucket.launches = [no_capacity()]
+    path = deck_case(tmp_path)
+    out = tmp_path / "out"
+    args = ["sim", str(path), "--backend", "batch", "--submit-only", "-o", str(out)]
+    args += ["--wait-for-capacity", "0", "--format", "json"]
+    implicit_report = out / "report.json"
+    report = implicit_report
+    if explicit:
+        out.mkdir()
+        implicit_report.write_text('{"status": "pass"}\n')
+        report = tmp_path / "submission.json"
+        args += ["--report-out", str(report)]
+
+    assert main(args) == 1
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == "batch_no_capacity"
+    assert json.loads(report.read_text())["error"] == error
+    receipt = out / sb.BATCH_RECEIPT_FILENAME
+    assert json.loads(receipt.read_text())["job_id"] == error["job_id"]
+
+    assert main(args) == 0
+    stdout = capsys.readouterr().out
+    submitted = json.loads(stdout)
+    assert submitted["status"] == "submitted"
+    assert submitted["job_id"] == json.loads(receipt.read_text())["job_id"]
+    assert submitted["job_id"] != error["job_id"]
+    launches = bucket.argvs_matching("launch", "--apply")
+    assert [argv[argv.index("--job") + 1] for argv in launches] == [
+        error["job_id"],
+        submitted["job_id"],
+    ]
+    saved = report.read_text()
+    if explicit:
+        assert saved == stdout
+        assert implicit_report.read_text() == '{"status": "pass"}\n'
+    else:
+        assert submitted["bucket"] not in saved
+        assert json.loads(saved) == {
+            "schema_version": submitted["schema_version"],
+            "status": "submitted",
+            "job_id": submitted["job_id"],
+        }
 
 
 @pytest.mark.parametrize("case", CASES)

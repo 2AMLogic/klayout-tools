@@ -40,6 +40,7 @@ from test_sim_decks_split_submit import (
     _install,
     _no_host_fleet_config,  # noqa: F401  (pytest fixture, requested by pytestmark)
     _submit,
+    _submit_args,
 )
 
 pytestmark = pytest.mark.usefixtures("_no_host_fleet_config")
@@ -64,6 +65,68 @@ def test_a_fresh_client_attaches_the_map_in_request_order(tmp_path, monkeypatch)
         s["job_id"] for s in submitted["shards"]
     ]
     assert [s["state"] for s in remote["shards"]] == ["collected"] * 3
+
+
+def test_replaying_a_split_submit_preserves_the_collected_report(
+    tmp_path, monkeypatch, capsys
+):
+    _, calls = _install(monkeypatch)
+    path = str(write_request(tmp_path, _request(tmp_path)))
+    out = tmp_path / "out"
+    args = ["sim", path, "--backend", "batch", "--max-units-per-job", "2"]
+    args += ["-o", str(out), "--format", "json"]
+    report_path = out / "report.json"
+
+    assert main([*args, "--submit-only"]) == 0
+    submitted = json.loads(capsys.readouterr().out)
+    assert calls.count("launch") == 3
+    assert not report_path.exists()
+
+    assert main([*args, "--attach", submitted["manifest_path"]]) == 0
+    saved = report_path.read_bytes()
+    assert saved == capsys.readouterr().out.encode()
+    collected = json.loads(saved)
+    assert collected["status"] == "pass"
+    assert [unit["id"] for unit in collected["units"]] == _IDS
+    assert [shard["state"] for shard in _entries(out)] == ["collected"] * 3
+
+    calls.clear()
+    assert main([*args, "--submit-only"]) == 0
+    replayed = json.loads(capsys.readouterr().out)
+    assert replayed["status"] == "submitted"
+    assert [s["job_id"] for s in replayed["shards"]] == [
+        s["job_id"] for s in submitted["shards"]
+    ]
+    assert "launch" not in calls and "submit" not in calls
+    assert report_path.read_bytes() == saved
+
+
+def test_retry_of_a_refused_split_submit_saves_only_shard_identities(
+    tmp_path, monkeypatch, capsys
+):
+    fleet, _ = _fleet(monkeypatch)
+    fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"], refusals=1)
+    path = str(write_request(tmp_path, _request(tmp_path)))
+    out = tmp_path / "out"
+    args = _submit_args(path, "2", "-o", str(out), "--wait-for-capacity", "0")
+    report_path = out / "report.json"
+
+    assert main(args) == 1
+    capsys.readouterr()
+    assert json.loads(report_path.read_text())["error"]["code"] == "batch_no_capacity"
+
+    assert main(args) == 0
+    submitted = json.loads(capsys.readouterr().out)
+    saved = report_path.read_text()
+    assert submitted["bucket"] not in saved
+    assert json.loads(saved) == {
+        "schema_version": submitted["schema_version"],
+        "status": "submitted",
+        "sharded": True,
+        "shards": [
+            {"index": s["index"], "job_id": s["job_id"]} for s in submitted["shards"]
+        ],
+    }
 
 
 def test_each_shard_keeps_its_own_worker_facts(tmp_path, monkeypatch):
