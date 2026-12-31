@@ -8740,7 +8740,8 @@ directory of the request is left alone.
 | `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
-| `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure. |
+| `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure; their files are under `host_resolved_files`. |
+| `units[].host_resolved_files` | `{"complete": <boolean>, "sha256": {<path>: <digest or null>}}`: the model files the executing host supplied to the unit, hashed on that host (additive, [#12323](https://github.com/2AMLogic/klayout-tools/issues/12323)). `null` when unknown. See [Files the executing host supplied](#files-the-executing-host-supplied-12323). |
 | `units[].resumed` | Present only under `--resume` (additive): `true` for a unit skipped because a valid earlier result was found (its evidence comes from the earlier run's record), `false` for a unit that ran. |
 | `units[].unverified_files` | Present only on a unit that `--resume` skipped on `batch` and whose deck loads files that only the worker can read (additive, [#10639](https://github.com/2AMLogic/klayout-tools/issues/10639)): the targets, as in `host_resolved`, that klt could not compare with the earlier run. See [Files only the worker can read](#resume-deck-worker-files). |
 | `units[].stdout_partial` / `units[].stderr_partial` | Present only on a unit that a job without a usable deck report left **with its completion unverified** — no verified completion record on the ceiling-kill path; records are not read at all for a `failed` or `interrupted` job — and only for each stream installed from the job's uploaded output (additive, [#10199](https://github.com/2AMLogic/klayout-tools/issues/10199)): `true` means the file at `stdout` / `stderr` **may be incomplete** — what the upload held of the engine's output — and is not evidence of a completed unit. The unit keeps the job's own failure (`batch_job_timeout` / `batch_job_failed` / `batch_job_interrupted`): `status: "error"`, `duration_s: null`, `exit_code: null`, every declared output in `missing_outputs`; its diagnostic names the streams that came back. Never present on a unit reported from its completion record or on a collected report. See "Partial streams of a unit cut off mid-run". |
@@ -8764,6 +8765,66 @@ recovered tree without a verified record, the client emits the same `null`s.
 Collection never substitutes a digest computed after the run.
 How a row relates to the `unit.json` beside it is stated under
 [A unit's report row and its `unit.json`](#a-units-report-row-and-its-unitjson-11510).
+
+### Files the executing host supplied (#12323)
+
+`include_sha256` covers the closure a unit ships. A target written through a
+`$VAR`, such as `$PDK_ROOT`, is the executing host's to resolve, so no staged
+digest says what it holds. `units[].host_resolved_files` does: before the engine
+starts, the host that runs the unit reads each file the deck loads from outside
+the unit directory and records its SHA-256, on every backend that runs a unit.
+
+```json
+"host_resolved_files": {
+  "complete": true,
+  "sha256": {
+    "$PDK_ROOT/gf180mcuD/libs.tech/ngspice/design.ngspice": "<sha256>",
+    "$PDK_ROOT/gf180mcuD/libs.tech/ngspice/sm141064.ngspice": "<sha256>"
+  }
+}
+```
+
+The map is per unit, so look a deck's files up by its `id`. For the revision of
+the PDK that held them, read `environment.remote.worker_environment.pdk` for a
+single job, or the `worker_pdk` of the `environment.remote.shards[]` entry whose
+`unit_ids` names the unit. The stamp and the digests are separate evidence:
+other bytes under the same revision and path give another digest.
+
+**Coverage.** `.include`/`.inc`, `.lib <file> <section>` and `pre_osdi <file>`,
+in the deck, in its staged closure and in the files those reach on the host,
+followed by ngspice's file lookup and section rules (see "Preservation and
+isolation"): an include anywhere in a library file is loaded, and only the
+selected section's `.lib` references are expanded. A file that no such directive
+reaches is not read. **Not covered:** files a `.control` script opens (`source`,
+`load`, `shell`, `osdi`) and files loaded by `spinit`, `.spiceinit` or
+`options.ngspice_init` commands. `complete` speaks only of the covered
+directives.
+
+**Names.** A file under `$PDK_ROOT` is `$PDK_ROOT/<relative path>`, also when a
+variant directory is a link into a per-revision store (ciel, volare). Another
+file under the executing user's home directory is `~/<relative path>`, and any
+other is named by its path on that host. Files in the unit directory are not
+listed: declared inputs and the staged closure are under `input_sha256` and
+`include_sha256`.
+
+**Unknown is not empty.**
+
+| `host_resolved_files` | Meaning |
+| --------------------- | ------- |
+| `{"complete": true, "sha256": {}}` | The deck loads no file from outside the unit directory through a covered directive. |
+| `{"complete": true, "sha256": {...}}` | Every file the covered directives load from outside the unit directory is listed with its digest. |
+| `{"complete": false, "sha256": {...}}` | The map may not hold every file. A `null` digest names a target that no readable file answered, such as a missing file or an unset variable (then spelled as on the card). `complete` is also `false` for a card or library section klt cannot follow, for two files that take one name with different bytes, and for a `.spiceinit` that changes how ngspice finds files (`set sourcepath`, or a PSpice/LTspice `ngbehavior`). |
+| `null` | No evidence: the runner predates the field, or the unit has no completion evidence (never run, a failed job, partial streams only). |
+
+The client never fills the field from its own copy of the PDK or from the
+revision stamp. A `batch` fleet runner reports it once the klt release it runs
+has the field. `--submit-only` followed by `--attach` reports what a blocking
+run does. `--resume` reports what the skipped unit's own run recorded, without
+reading the files again. The field is not part of the resume key: a record
+without it is still reused, and reads `null`.
+
+Each file is listed once per unit that loads it. A full sky130 corner section
+loads about 300 files, which adds about 50 KB per unit to the report.
 
 ### A unit's report row and its `unit.json` (#11510)
 
@@ -8837,7 +8898,8 @@ record. A hash field the record's `result` lacks is no disagreement: on a
 completed row its value is projected from the record (`null` for a stream
 digest the record does not carry), and on a row carrying
 `content_hashes_unavailable` it is `null`. Fields only the row carries
-(`resumed`, `unverified_files`, the five hash fields on an older record) are
+(`resumed`, `unverified_files`, the five hash fields on an older record, and
+`host_resolved_files: null` where the runner reported none) are
 expected and say nothing against the row. A difference in a field both
 carries, outside the cases above, means the row is not that record's
 completion: treat it as a failed check, not as a version difference to be

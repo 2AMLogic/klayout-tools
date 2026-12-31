@@ -87,6 +87,7 @@ from . import (
     sim_batch,
     sim_deck_expand,
     sim_decks_closure,
+    sim_decks_host_files,
     sim_decks_launch,
     sim_decks_layout,
     sim_decks_pool_width,
@@ -707,14 +708,12 @@ def run_deck_unit(
         write_deck_spiceinit(unit_dir, ngspice_init)
 
     deck_name = unit["deck"]["name"]
+    run_deck = sim_deck_expand.prepare_run_deck(unit, unit_dir=unit_dir)
+    hosted = sim_decks_host_files.capture(unit, unit_dir=unit_dir, run_deck=run_deck)
     diagnostics: list[dict[str, str]] = []
     started = time.monotonic()
     spawn = _spawn_engine(
-        [
-            ngspice_binary,
-            "-b",
-            sim_deck_expand.prepare_run_deck(unit, unit_dir=unit_dir),
-        ],
+        [ngspice_binary, "-b", run_deck],
         unit_dir=unit_dir,
         stream_dir=publish_dir,
         timeout_s=unit["timeout_s"],
@@ -766,6 +765,7 @@ def run_deck_unit(
         "outputs": outputs,
         "missing_outputs": missing_outputs,
         "host_resolved": list(unit.get("host_resolved", ())),
+        "host_resolved_files": hosted,
         "diagnostics": diagnostics,
         **reduced,
     }

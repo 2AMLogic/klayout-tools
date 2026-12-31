@@ -2053,6 +2053,16 @@ digests and closure maps are `null`, and each declared output maps to `null`.
 This includes partial streams recovered after interruption. See
 [deck-list response](cli/sim.md#response) for the field definitions.
 
+**Deck-list executing-host files (issue #12323).** Each unit result also
+carries the additive `host_resolved_files`, in `schema_version: 4`:
+`{"complete": <boolean>, "sha256": {<path>: <digest or null>}}` for the files
+outside the unit directory that the deck loads through `.include`/`.inc`,
+`.lib <file> <section>` and `pre_osdi`, hashed by the host that ran the unit.
+Files under the PDK root are named `$PDK_ROOT/<relative path>`. `null` means
+there is no evidence, which differs from a known empty map under
+`"complete": true`. See
+[the coverage and unknown cases](cli/sim.md#files-the-executing-host-supplied-12323).
+
 **Deck-list thread-pin provenance (issue #9908).** A `mode: "decks"` report
 carries, for every run that launched units, the launch configuration a
 corner report does:
