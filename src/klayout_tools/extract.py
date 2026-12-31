@@ -6892,6 +6892,7 @@ def _extract_netlist(
                 resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                 resistance_graph_caps=resistance_graph_caps,
                 resistance_ports=resistance_ports,
+                emit_resistance_network=emit_resistance_network,
                 resistor_bodies={s.name: body for s, body, _head, _split in resistors},
                 pin_labels=pin_label_scope(
                     emit_resistance_network,
@@ -6914,9 +6915,8 @@ def _extract_netlist(
                 # device geometry (resistor bodies, gates) is already cut out,
                 # so they no longer show where a conductor abuts a device.
                 via_index=via_index,
-                # Issue #3021: recognised MiM top-plate footprints, so the
-                # vertical-overlap pass does not charge coupling on top of the
-                # device's own capacitance inside them.
+                # Issue #3021: recognised MiM top-plate footprints, so overlap
+                # coupling is not charged on top of the device's own capacitance.
                 capacitor_top_regions=_recognised_capacitor_top_regions(
                     layout, top_cell, deck
                 ),

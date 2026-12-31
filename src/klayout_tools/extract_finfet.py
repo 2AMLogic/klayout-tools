@@ -741,7 +741,7 @@ def _connect_beol(
         l2n.connect(metals[index], via)
         l2n.connect(via, metals[index + 1])
     labels = [
-        (metals[index], label_ld, f"metal{index + 1}_label")
+        (metals[index], label_ld, f"metal{index}_label")  # graph role numbering
         for index, label_ld in enumerate(deck.metal_labels[: len(metals)])
     ]
     labels.append((layers.well, deck.well_label, "well_label"))
@@ -970,11 +970,8 @@ def extract_netlist_tuple(
     **options: Any,
 ) -> tuple[Any, ...]:
     """Return ``extract._extract_netlist``'s 14-tuple; planar-only slots stay empty."""
-    parasitics_options = {
-        key: value
-        for key, value in options.items()
-        if key == "parasitics_top_cell_only" or key.startswith("resistance_")
-    }
+    prefixes = ("parasitics_top_", "resistance_", "emit_resistance_")
+    parasitics_options = {k: v for k, v in options.items() if k.startswith(prefixes)}
     netlist, warnings, parasitic_nets = _extract_with_parasitics(
         layout,
         top_cell,

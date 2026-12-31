@@ -534,6 +534,7 @@ def _measure_ground_roles(
     resistance_ports: Sequence[ResistancePort],
     resistor_bodies: Mapping[str, kdb.Region] | None,
     excluded_metal: Mapping[tuple[int, int], kdb.Region],
+    emit_resistance_network: bool,
 ) -> tuple[_GroundMeasurements, DeclaredPortCollector, dict[str, kdb.Region]]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
     (unaffected by coupling) plus, per net, each metal level's raw region/
@@ -570,6 +571,7 @@ def _measure_ground_roles(
         resistor_bodies=resistor_bodies,
         drawn=drawn,
         pin_labels=pin_labels,
+        network=emit_resistance_network,
     )
     # Always on (issue #10571): counts and prices the cuts, no graph mesh or solve.
     landing_inventory = CutLandingInventory(l2n, deck, parasitics_deck)
@@ -654,6 +656,7 @@ def _compute_parasitics(
     resistance_ports: Sequence[ResistancePort] = (),
     resistor_bodies: Mapping[str, kdb.Region] | None = None,
     mom_caps: MomCapMetal | None = None,
+    emit_resistance_network: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
@@ -921,6 +924,7 @@ def _compute_parasitics(
         pin_labels=pin_labels,
         parasitics_top_cell_only=parasitics_top_cell_only,
         excluded_metal=excluded_metal,
+        emit_resistance_network=emit_resistance_network,
     )
     deduction_um2, coupled_pairs = compute_coupling_with_poly(
         circuit,

@@ -185,9 +185,12 @@ class ResistanceGraphCollector:
         resistor_bodies: Mapping[str, kdb.Region] | None = None,
         caps: ResistanceGraphCaps | None = None,
         pin_labels: PinLabelScope | None = None,
+        network: bool = False,
     ) -> None:
         self._l2n = l2n
         self._pin_labels = pin_labels
+        # ``--resistance-network``: large terminal sets keep their mesh.
+        self._network = network
         self._label_layers = pin_label_layers(l2n) if enabled else {}
         self._enabled = enabled
         self._r_cut_ohm = r_cut_ohm
@@ -307,7 +310,7 @@ class ResistanceGraphCollector:
                     self._l2n, net, dbu, self._resistor_bodies, self._end_classes
                 ),
             )
-            mesh = MeshCandidate() if scope is not None else None
+            mesh = MeshCandidate() if self._network else None
             graph, port_owners = build(pin_site=promoted_pin_site(*labels), mesh=mesh)
             if mesh is not None and mesh.graph is not None:
                 entry["_network_mesh"] = mesh.graph

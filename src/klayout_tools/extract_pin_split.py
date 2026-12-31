@@ -23,6 +23,7 @@ from .extract_network_mapping import (
     TerminalMapping,
     distinct_ports,
 )
+from .extract_pin_ties import retie_split_pins as retie_split_pins
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -109,13 +110,11 @@ class PinLabelScope:
         try:
             usable = _usable_sites(net, sites, self, tied)
             candidate = build(add_pins=add_pins, mesh=split.mesh)
-            if split.pointed and (
-                reason := _point_reason(build, candidate, usable, dbu, tied)
-            ):
-                raise _StaysJoined(reason)
+            if split.pointed:
+                _check_point_pins(build, candidate, usable, dbu, tied)
             split.graph, split.owners = candidate
         except _StaysJoined as refusal:
-            split.reason = refusal.args[0]
+            split.reason, split.diagnostics = refusal.args[0], refusal.diagnostics
             split.graph, split.pins = None, ()
 
 
@@ -212,6 +211,8 @@ class SplitPins:
     pointed: bool = False
     written: bool = False
     mesh: MeshCandidate = field(default_factory=MeshCandidate)
+    #: Diagnostics of a refusal whose graph was discarded.
+    diagnostics: Sequence[Mapping[str, Any]] = ()
 
     def report(self, override: str | None) -> dict[str, Any]:
         """The additive ``resistance_graph.network.pin_labels`` block.
@@ -230,17 +231,22 @@ class SplitPins:
                 for pin in pins
             ],
         }
-        if self.graph and self.reason and not self.written:
-            notes = [
-                n for n in self.graph.get("diagnostics", ()) if n["code"] == self.reason
-            ]
-            if notes:
+        if self.reason and not self.written:
+            found = (self.graph or {}).get("diagnostics", self.diagnostics)
+            if notes := [n for n in found if n["code"] == self.reason]:
                 report["diagnostics"] = notes
         return report
 
 
 class _StaysJoined(Exception):
-    """The labels cannot be separate pins; ``args[0]`` is the reason."""
+    """The labels cannot be separate pins; ``args[0]`` is the reason.
+    ``diagnostics`` are those of the graph that refused, if one did."""
+
+    def __init__(
+        self, reason: str, diagnostics: Sequence[Mapping[str, Any]] = ()
+    ) -> None:
+        super().__init__(reason)
+        self.diagnostics = diagnostics
 
 
 def _usable_sites(
@@ -359,6 +365,27 @@ def _place_probe(
         roles[index] = replace(role, extra_cut_x=x, extra_cut_y=y)
 
 
+def _check_point_pins(
+    build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
+    candidate: tuple[dict[str, Any], list[PortOwner]],
+    sites: Sequence[PinSite],
+    dbu: float,
+    tied: bool,
+) -> None:
+    """Refuse the split unless its point contacts pass the probe check. The
+    refusal keeps the diagnostics of the last graph checked, which is the one
+    that refused."""
+    checked_graphs = [candidate[0]]
+
+    def recording_build(**options: Any) -> tuple[dict[str, Any], list[PortOwner]]:
+        result = build(**options)
+        checked_graphs.append(result[0])
+        return result
+
+    if reason := _point_reason(recording_build, candidate, sites, dbu, tied):
+        raise _StaysJoined(reason, checked_graphs[-1].get("diagnostics", ()))
+
+
 def _point_reason(
     build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
     candidate: tuple[dict[str, Any], list[PortOwner]],
@@ -447,53 +474,3 @@ def split_pin_plan(
     entry["resistance_graph"] = graph
     split.written = True
     return network, mapping
-
-
-def _split_tie(tie: Mapping[str, Any], split: SplitPins) -> list[dict[str, Any]]:
-    """What is left of ``tie``: labels at one position stay tied to that pin,
-    and names without a position stay tied to the first pin."""
-    placed = {label for pin in split.pins for label in pin.labels}
-    unplaced = [n for n in (tie["pin"], *tie["tied_pins"]) if n not in placed]
-    left = []
-    for pin in split.pins:
-        names = [*pin.labels[1:], *(unplaced if pin is split.pins[0] else ())]
-        if names:
-            left.append({"net": tie["net"], "pin": pin.name, "tied_pins": names})
-    return left
-
-
-def retie_split_pins(
-    parasitic_nets: tuple[list[dict[str, Any]], Any, Any] | None,
-    pin_renames: Mapping[str, Any] | None,
-    warnings: list[str],
-) -> None:
-    """Replace the ties of every net written with separate pins, in place, and
-    correct the finding that announced them. A no-op for every other run."""
-    ties = (pin_renames or {}).get("ties")
-    if not ties or parasitic_nets is None or pin_renames is None:
-        return
-    split_at = {
-        label: entry["_split_pins"]
-        for entry in parasitic_nets[0]
-        if "_split_pins" in entry and entry["_split_pins"].written
-        for label in entry["_split_pins"].labels
-    }
-    kept: list[dict[str, Any]] = []
-    for tie in ties:
-        split = split_at.get(tie["pin"])
-        if split is None:
-            kept.append(tie)
-            continue
-        kept.extend(_split_tie(tie, split))
-        message = (
-            f"promoted pin net '{tie['net']}' carries 2+ declared pin names "
-            f"({', '.join(split.labels)}) -- written as separate `.SUBCKT` ports "
-            f"({', '.join(pin.name for pin in split.pins)}) with the extracted "
-            "route resistance between them instead of a zero-ohm tie -- issue "
-            "#10720"
-        )
-        for finding in pin_renames["findings"]:
-            if finding["net"] == tie["net"] and finding["message"] in warnings:
-                warnings[warnings.index(finding["message"])] = message
-                finding["message"] = message
-    ties[:] = kept

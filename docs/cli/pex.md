@@ -684,7 +684,10 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   A graph solve failure keeps its `fallback_reason`, such as `graph_too_large`
   or `pair_resistance_unavailable`. A refused split keeps any declared-pin ties.
 
-  `asap7` extraction keeps the joined pin and reports no `pin_labels`.
+  `asap7` extraction keeps the joined pin and reports no `pin_labels`. Its
+  large nets still write the mesh. At the mesh threshold that joined pin needs
+  one uniquely drawn label to attach to; otherwise the net keeps the legacy
+  star with `terminal_mismatch` (`check: external_pin_count`).
 
   Read `extraction.resistance_graph.graph_derived_nets` and `legacy_nets`
   for coverage. Their sum is the number of entries in

@@ -417,6 +417,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         resistor_bodies: Mapping[str, kdb.Region] | None = None,
         drawn: Mapping[str, kdb.Region] | None = None,
         pin_labels: PinLabelScope | None = None,
+        network: bool = False,
     ) -> None:
         import klayout.db as kdb
 
@@ -429,6 +430,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
             resistor_bodies=resistor_bodies,
             caps=caps,
             pin_labels=pin_labels,
+            network=network,
         )
         self._ports: dict[str, list[ResistancePort]] = {}
         for port in ports:
