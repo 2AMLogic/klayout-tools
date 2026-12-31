@@ -217,6 +217,9 @@ For each `.GLOBAL` node the characterized subcircuit references (`0`, `gnd`
 and `vdd` are driven by the testbench and skipped). The cell is read as the deck
 flattens it: instance port bindings are followed, and so are `.include`/`.inc`
 files and the sections selected by `.lib <file> <section>` in the netlist.
+Write `.lib` targets as absolute paths: a relative one is read here from beside
+the netlist, but ngspice-42 does not look there, and the run fails with
+`Could not find library file`.
 
 | The netlist has on the node | What happens |
 |---|---|

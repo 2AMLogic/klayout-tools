@@ -473,8 +473,14 @@ def test_a_short_to_a_signal_terminal_is_reported(tmp_path):
     "netlist_text", [_BIAS_INSTANCE, _LIB_SOURCE], ids=["port", "lib-section"]
 )
 def test_an_already_driven_substrate_still_simulates(tmp_path, netlist_text):
-    """A tie beside either source would make the matrix singular."""
-    (tmp_path / "parts.lib").write_text(_PARTS_LIB)
+    """A tie beside either source would make the matrix singular.
+
+    The ``.lib`` target is made absolute: the deck runs from another directory,
+    and ngspice-42 does not look beside the netlist for a relative one.
+    """
+    parts = tmp_path / "parts.lib"
+    parts.write_text(_PARTS_LIB)
+    netlist_text = netlist_text.replace("parts.lib", str(parts))
     report = _characterize(tmp_path, "driven", netlist_text)
     assert "tied_global_nodes" not in report["simulation"]
     assert "warnings" not in report
