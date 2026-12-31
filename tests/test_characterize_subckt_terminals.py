@@ -1,4 +1,4 @@
-"""`characterize._read_subckt_terminals` under the shared ngspice
+"""`characterize_netlist_reader.read_subckt_terminals` under the shared ngspice
 inline-comment rule (issue #5417).
 
 The header strip used to be ``line.split("$")[0]`` -- any ``$`` ended the
@@ -15,11 +15,11 @@ each terminal appears in here.
 
 from __future__ import annotations
 
-from klayout_tools import characterize
+from klayout_tools.characterize_netlist_reader import read_subckt_terminals
 
 
 def test_read_subckt_terminals_keeps_klayout_anonymous_net_pins(tmp_path):
-    """Issue #5417: `_read_subckt_terminals` stripped the header at *any*
+    """Issue #5417: `read_subckt_terminals` stripped the header at *any*
     `$` (`line.split("$")[0]`), so a `klt extract` netlist whose top-level
     `.subckt` carries KLayout's anonymous-net placeholders (`$1`, `$5`, ...)
     as pins truncated to `.subckt cell` and raised "declares no terminals".
@@ -29,7 +29,7 @@ def test_read_subckt_terminals_keeps_klayout_anonymous_net_pins(tmp_path):
     netlist.write_text(
         ".subckt cell $1 $2 VPWR VGND\nR1 $1 $2 1k\n.ends cell\n", encoding="utf-8"
     )
-    assert characterize._read_subckt_terminals(str(netlist), "cell") == (
+    assert read_subckt_terminals(str(netlist), "cell", ValueError) == (
         "$1",
         "$2",
         "VPWR",
@@ -46,7 +46,7 @@ def test_read_subckt_terminals_still_drops_a_real_inline_comment(tmp_path):
         ".subckt cell A Y VPWR\n+ VGND $ power pins last\nR1 A Y 1k\n.ends cell\n",
         encoding="utf-8",
     )
-    assert characterize._read_subckt_terminals(str(netlist), "cell") == (
+    assert read_subckt_terminals(str(netlist), "cell", ValueError) == (
         "A",
         "Y",
         "VPWR",

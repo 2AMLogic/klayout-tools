@@ -15,6 +15,7 @@ from typing import Any
 
 from . import liberty_writer
 from .characterize_cards import _pwl, spice_number
+from .characterize_netlist import netlist_lines
 
 #: Runs one probe deck: ``(netlist_text, measurements, label, stop_ns) ->
 #: {measurement name: value in seconds, or None when ngspice found no
@@ -149,7 +150,7 @@ def build_deck(
     lines = [
         "* klt characterize -- constraint probes, do not edit",
         f".options abstol={PROBE_ABSTOL}",
-        f".include {cell['netlist_path']}",
+        *netlist_lines(cell),
         f"Vdd vdd 0 DC {spice_number(vdd)}",
     ]
     measurements: list[dict[str, Any]] = []
