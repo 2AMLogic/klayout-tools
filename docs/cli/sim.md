@@ -2775,6 +2775,14 @@ as `corners[].fail_on_diagnostic`, including any CLI override applied to the run
 A corner of a `corners.process` bundle also records the model sections its
 `process` name selected, as `corners[].process_sections`, with the SHA-256 of
 each section's library as `corners[].process_section_lib_sha256`.
+On batch, these fields come from the runner. An older runner can omit
+either field even when `runner_compatibility` is `"match"`, because that
+check compares only the major and minor version. The client leaves missing
+corner evidence unconfirmed. If either field is missing, the top-level
+`diagnostics[]` contains one `batch_process_sections_unconfirmed` warning.
+Its `jobs[]` lists the affected job IDs, each job's `runner_klt_version`
+(null when unknown), and the `missing_fields` on its bundle corners.
+Single-job, sharded and `--attach` collections use the same warning.
 A job that fails without a usable report states `engine log unavailable`
 in its `batch_job_failed` message, or carries the tail of the retrieved
 `ngspice.log`. Which PDK locations a given runner image provides, and its
@@ -19290,9 +19298,14 @@ observation.
 For a batch job, read `environment.remote.runner_model_library_closure`.
 For a split batch run, read that field on each `environment.remote.fleet[]`
 member. Each value comes from the corresponding worker's own report, including
-when model staging is off. An attach or resume with no retained worker
-observation has unknown evidence for that job. Model staging and its existing
-input comparison use their own evidence.
+when model staging is off. Each job's `runner_model_library_closure_status`
+is `observed` for a usable closure, including an empty array. It is
+`unreported` if the worker omitted the field, or `unconfirmed` if the
+worker supplied `null` or an unusable value. In both cases the collected
+closure is `null`.
+An attach or resume with no retained worker observation has unknown evidence
+for that job. Model staging and its existing input comparison use their own
+evidence.
 
 ## Model library resolution (via `klt pdk`)
 

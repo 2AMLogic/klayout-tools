@@ -2500,7 +2500,7 @@ def _poll_and_collect(
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
         corners = failed or report.get("corners") or []
-        environment.update(collected_report_env(status, report, corners))
+        environment.update(collected_report_env(status, report, corners, corner_points))
         environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
