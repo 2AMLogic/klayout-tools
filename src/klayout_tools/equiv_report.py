@@ -48,6 +48,7 @@ from .equiv_policy import policy_checks
 from .equiv_rerun import tolerated_absent_paths
 from .equiv_reset_start import reset_checks
 from .equiv_stage import stage_record_path
+from .equiv_transition_register_map import register_map_checks
 from .evidence_canonicalize import rerun_result_for
 from .request_paths import RequestPaths, resolve_readable_files
 
@@ -362,8 +363,9 @@ def check_equiv_report_with(
     ``gold.defines``, ``gate.defines``, ``gold.parameters``,
     ``gate.parameters``. A dropped, added or changed value reports ``drifted``
     naming ``<side>.<field>``, ``reset`` (#11563, :func:`reset_checks`),
-    ``ignore_gold_x`` (#11742, :func:`ignore_gold_x_checks`), or ``assume`` /
-    ``three_valued`` (#11739, :func:`policy_checks`).
+    ``ignore_gold_x`` (#11742, :func:`ignore_gold_x_checks`),
+    ``register_map`` (#12115, :func:`register_map_checks`), or
+    ``assume`` / ``three_valued`` (#11739, :func:`policy_checks`).
 
     A side's liberty, fallback and blackbox files are compared on
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
@@ -394,6 +396,7 @@ def check_equiv_report_with(
     checks.extend(opaque_cut_checks(committed, request_doc))
     checks.extend(reset_checks(committed, request_doc))
     checks.extend(ignore_gold_x_checks(committed, request_doc))
+    checks.extend(register_map_checks(committed, request_doc))
     checks.extend(policy_checks(committed, request_doc))
     build = build_check_result
     if all(check["match"] for check in checks):

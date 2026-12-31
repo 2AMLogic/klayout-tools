@@ -34,9 +34,11 @@ it fed lists ``["gate", <role>]`` in ``cross_layer_pairs``, beside the
 says which declaration charged it.
 
 A leaf by design, like the coupling module: it imports ``klayout.db``, the
-deck types, ``spice_safe_net_name`` and the lateral pass's own two geometry
-helpers, never ``extract_parasitics`` or ``extract``. A **private
-implementation module, not part of the public API**.
+deck types, ``spice_safe_net_name``, the lateral pass's own two geometry
+helpers and the shared candidate search
+(:mod:`klayout_tools.extract_parasitics_neighbours`), never
+``extract_parasitics`` or ``extract``. A **private implementation module, not
+part of the public API**.
 """
 
 from __future__ import annotations
@@ -54,9 +56,11 @@ from .decks.parasitics import (
 )
 from .extract_base import spice_safe_net_name
 from .extract_parasitics_coupling import _lateral_facing_length_um, _net_pair_key
+from .extract_parasitics_neighbours import neighbour_index
+from .extract_progress_phases import phase
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Mapping
 
     import klayout.db as kdb
 
@@ -84,38 +88,6 @@ def _coefficient_table(parasitics_deck: ParasiticsDeck) -> dict[RolePair, CrossL
             *parasitics_deck.gate_sidewalls,
         )
     }
-
-
-def _neighbour_index(
-    regions: list[kdb.Region],
-) -> Callable[[kdb.Region, int], list[int]]:
-    """A box-tree query over ``regions``: ``near(region, lookback_dbu)`` gives,
-    ascending, the positions of those with a polygon whose bounding box comes
-    within ``lookback_dbu`` of one of ``region``'s -- a superset of every
-    region that can have a facing edge."""
-    import klayout.db as kdb
-
-    layout = kdb.Layout()
-    shapes = layout.create_cell("near").shapes(layout.layer(1, 0))
-    for position, region in enumerate(regions):
-        tag = layout.properties_id([[0, position]])
-        for polygon in region.each():
-            shapes.insert(polygon.bbox(), tag)
-
-    def near(region: kdb.Region, lookback_dbu: int) -> list[int]:
-        found: set[int] = set()
-        for polygon in region.each():
-            window = polygon.bbox().enlarged(lookback_dbu)
-            found.update(
-                shape.property(0)
-                for shape in shapes.each_touching(kdb.Shapes.SAll, window)
-            )
-        # The closure must hold `layout`, which owns `shapes`. Not an
-        # `assert`: `python -O` would compile the reference away.
-        _ = layout
-        return sorted(found)
-
-    return near
 
 
 def _accumulate_role_pair(
@@ -150,7 +122,7 @@ def _accumulate_role_pair(
         isinstance(r, str) and r not in (POLY_ROLE, GATE_ROLE) for r in roles
     )
     nets_b = list(regions_b.items())
-    near = _neighbour_index([region for _net, region in nets_b])
+    near = neighbour_index([region for _net, region in nets_b])
     for net_a, region_a in regions_a.items():
         a_is_critical = critical_nets is None or (
             spice_safe_net_name(net_names[net_a]) in critical_nets
@@ -168,7 +140,14 @@ def _accumulate_role_pair(
                 continue
             if legacy_grid:
                 facing_length_um = _lateral_facing_length_um(
-                    net_a, region_a, net_b, region_b, halo_bbox, grid_limit, dbu
+                    net_a,
+                    region_a,
+                    net_b,
+                    region_b,
+                    halo_bbox,
+                    grid_limit,
+                    dbu,
+                    first_side_only=True,
                 )
             else:
                 facing_length_um = _facing_length_um(source, region_b, lookback, dbu)
@@ -281,8 +260,9 @@ def compute_cross_layer_coupling(
     pass measured, and each pair of *distinct* nets with geometry on those
     two roles where at least one side is in ``critical_nets``,
     ``net_a``'s region and ``net_b``'s region are checked with
-    ``Region.separation_check`` at the row's lookback distance, exactly as
-    the same-layer pass does within one level. The summed facing-edge length
+    ``Region.separation_check`` at the row's lookback distance, as the
+    same-layer pass does within one level (a row of only poly and metal
+    indices measures its first role's side alone). The summed facing-edge length
     becomes ``facing_length_um * row.cap_ff_um`` between the two nets -- not
     deducted from either net's ground term, the same known simplification as
     the same-layer pass. Same-net pairs are skipped (ordinary connectivity,
@@ -352,6 +332,8 @@ def _merge_cross_layer_pairs(
     cross_pairs: Mapping[tuple[int, int], list[list[CrossLayerRole]]],
     net_ids: Mapping[kdb.Net, int],
     net_names: Mapping[kdb.Net, str],
+    *,
+    key: str = "cross_layer_pairs",
 ) -> list[dict[str, Any]]:
     """``coupled_pairs`` with the cross-layer pass folded in: a new list,
     still one entry per net pair, so ``_inject_parasitics``'s "one
@@ -360,18 +342,20 @@ def _merge_cross_layer_pairs(
     ``capacitance_ff`` becomes the sum. The additive ``cross_layer_pairs``
     key is written only on the pairs this pass contributed to, so every
     other entry is unchanged. Sorted by ``(net_a, net_b, net_a_id,
-    net_b_id)``, the order :func:`merge_coupled_pairs` uses."""
+    net_b_id)``, the order :func:`merge_coupled_pairs` uses. The poly passes
+    (:mod:`klayout_tools.extract_parasitics_poly`) reuse the fold under their
+    own ``key``."""
     if not cross_ff:
         return coupled_pairs
     names_by_id = {net_ids[net]: name for net, name in net_names.items()}
     merged = [dict(pair) for pair in coupled_pairs]
     by_ids = {frozenset((pair["net_a_id"], pair["net_b_id"])): pair for pair in merged}
-    for key, cross in cross_ff.items():
-        id_a, id_b = key
+    for ids, cross in cross_ff.items():
+        id_a, id_b = ids
         name_a, name_b = names_by_id[id_a], names_by_id[id_b]
         if name_a > name_b:
             id_a, id_b, name_a, name_b = id_b, id_a, name_b, name_a
-        pair = by_ids.get(frozenset(key))
+        pair = by_ids.get(frozenset(ids))
         if pair is None:
             pair = {
                 "net_a": name_a,
@@ -384,7 +368,7 @@ def _merge_cross_layer_pairs(
             }
             merged.append(pair)
         pair["capacitance_ff"] = round(pair["capacitance_ff"] + cross, 6)
-        pair["cross_layer_pairs"] = cross_pairs[key]
+        pair[key] = cross_pairs[ids]
     merged.sort(key=itemgetter("net_a", "net_b", "net_a_id", "net_b_id"))
     return merged
 
@@ -407,6 +391,7 @@ def add_cross_layer_coupling(
     geometry, folded into the ``coupled_pairs`` list
     :func:`~klayout_tools.extract_parasitics_coupling.compute_coupling`
     returned -- the call ``_compute_parasitics`` makes after it."""
+    phase("cross_layer_coupling")
     cross_ff, cross_pairs = compute_cross_layer_coupling(
         metal_regions,
         poly_regions,

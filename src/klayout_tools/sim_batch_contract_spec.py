@@ -25,6 +25,7 @@ from . import (
     sim_step_resolution,
     sim_stress,
     sim_supply_relative,
+    sim_terminal_voltage,
     sim_transfer_meas,
     sim_transition,
     sim_twoport,
@@ -298,12 +299,9 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     ),
     "mismatch_params": ((0, 9, 3), sim_mismatch_scale.wire_uses_scanned_cards),
     "filesource_data": ((0, 10, 15), lambda r: bool(r.get("_staged_data_files"))),
-    # No entry for `options.measurement_cases` (issue #5731): the expansion is
-    # resolved client-side -- `sim_measurement_template.expand_request` runs in
-    # `load_request` (which `run_sim` calls, passing the loaded request through
-    # to `_prepare_sim_request`) before any dispatch -- so the forwarded request
-    # document carries only the expanded plain `measurements[]` (the option
-    # key itself is dropped). An older runner sees an ordinary request.
+    "checks.terminal_voltage": ((0, 10, 17), sim_terminal_voltage.is_declared),
+    # No entry for `options.measurement_cases` (#5731): `load_request` expands it
+    # (`sim_measurement_template.expand_request`) and drops the key client-side.
 }
 
 #: Registry features a runner must be *known* to support (issue #2924): refuse missing
@@ -330,11 +328,13 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
 #: echo. Its unreleased registry version is ``None``, so only that echo applies until a
 #: release pins the pre-launch gate. ``exclusive_bounds`` stops older workers from
 #: passing equality at a strict bound; ``filesource_data`` (#11656) stops them
-#: launching without the staged data linked.
+#: launching without the staged data linked; ``checks.terminal_voltage`` (#12146)
+#: stops them ignoring ``checks``.
 _MANDATORY_RUNNER_FEATURES = frozenset(
     {
         "mismatch_params",
         "filesource_data",
+        "checks.terminal_voltage",
         "_regrade",
         "transfer",
         "snm",

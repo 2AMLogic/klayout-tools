@@ -6732,9 +6732,7 @@ def test_sg13g2_pfet_guard_ring_nwell_encloses_ring_nplus_activ(
             "options": {"output": str(output)},
         }
     )
-    # The synthetic PDK install draws no nSD, so the deck's N+ Activ-derived
-    # `nwell.enclosing.nactiv.1` cannot fire here; assert the geometry directly:
-    # NWell must enclose the outermost Activ (the ring) by at least NW.e.
+    # Measure NW.e directly on the outermost Activ, the implicit N+ ring.
     activ = _layer_bbox(output, 1, 0)
     nwell = _layer_bbox(output, 31, 0)
     for edge, sign in (("left", 1), ("bottom", 1), ("right", -1), ("top", -1)):
@@ -9963,14 +9961,14 @@ def test_dogbone_terminal_example_channel_narrower_than_pads():
 # gf180mcu real-signoff-DRC gap (issue #1577): `mos_array`'s gf180mcu unit
 # device closes the `DF.6_LV`/`PL.4_LV`/`PL.5a_LV`/`PL.5b_LV`/`CO.7`/`DF.12`
 # gap #1575 found and documented (`klt drc --deck gf180mcu` -- this repo's
-# own curated, partial-subset deck -- never transcribed any of the six, so it
-# could not catch them). These tests exercise the new geometry against this
-# repo's curated deck (the only DRC tooling available in this sandbox -- see
+# own curated, partial-subset deck -- had none of the six then, so it could
+# not catch them; it has all since #12046). These tests exercise the geometry
+# against this repo's curated deck (the only DRC tooling in this sandbox -- see
 # each constant's own docstring in `gen.py` for the exact real-signoff-deck
 # rule ids/values the geometry is sized against) and assert the *mechanism*
 # (an actual endcap extension / implant coverage / extra clearance is drawn),
 # not merely that a curated-deck run stays clean (which was already true
-# before this fix, since the curated deck never checked these rules at all).
+# before that fix, since the curated deck did not check these rules then).
 # --------------------------------------------------------------------------- #
 
 
@@ -10342,16 +10340,13 @@ def test_sky130_sd_implant_boxes_merge_below_min_spacing(tmp_path, pdk_root):
     assert region.space_check(380).count() == 0
 
 
-@pytest.mark.parametrize("flavor", ["nfet", "pfet"])
 def test_mos_array_sd_implant_absence_noted_on_sg13cmos5l(
-    tmp_path, sg13cmos5l_pdk_root, flavor
+    tmp_path, sg13cmos5l_pdk_root
 ):
-    """sg13cmos5l -- the third family with no ``"nplus"``/``"pplus"`` role
-    (its curated deck recognises a MOS from ``Activ``/well alone, like
-    sg13g2's). ``flavor="pfet"`` still fires the ``pplus``-flavoured note
-    even though that flavor's well-tie tap pad (#1473) draws its own
-    ``nSD`` implant via the separate ``well_tap_implant`` role -- the note
-    is about the *unit devices'* source/drain implant."""
+    """sg13cmos5l declares no ``"nplus"``/``"pplus"`` role, and its n+
+    ``flavor="nfet"`` needs no drawn implant; ``flavor="pfet"`` draws pSD
+    (#12103, see ``test_sg13cmos5l_pfet_implant.py``)."""
+    flavor = "nfet"
     output = tmp_path / f"mos_array_sg13cmos5l_sd_implant_{flavor}.gds"
     report = generate(
         {

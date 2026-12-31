@@ -1,10 +1,7 @@
 """The ``engine == "yosys"`` (combinational) run of ``klt equiv``.
 
-Split out of ``equiv.py`` (#11742) to keep that file under the file-size
-ceiling; behaviour and JSON output are unchanged by the move. It imports
-nothing from ``equiv``: the Yosys launcher and the replay function are passed
-in, so ``equiv._run_yosys_subprocess`` and ``equiv.confirm_counterexample``
-stay the seams tests patch.
+The caller supplies the Yosys launcher and replay function so tests can
+replace them through the public equiv module.
 """
 
 from __future__ import annotations
@@ -12,6 +9,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from ._provenance import yosys_version
@@ -27,7 +25,7 @@ from .equiv_gold_x import (
 )
 from .equiv_gold_x_scan import scan_gold_x_outputs
 from .equiv_opaque import opaque_cell_diagnostic
-from .equiv_opaque_check import OpaqueStop, opaque_check
+from .equiv_opaque_check import OpaqueStop, guard_stop, opaque_check
 from .equiv_pdk import _PdkLiberty
 from .equiv_policy import (
     UNDEF_SAT_FLAGS,
@@ -250,7 +248,8 @@ def _run_checked_proof(
 ) -> _Proof:
     """Check for declared macros before optimization can drop one (#10887),
     then prove on the designs that check inspected."""
-    stop = opaque_check(
+    check = partial(
+        opaque_check,
         inputs.gold,
         inputs.gate,
         output_dir,
@@ -260,6 +259,7 @@ def _run_checked_proof(
         run_yosys=run_yosys,
         keep_x=policy.three_valued or ignore_gold_x,
     )
+    stop = check()
     if stop.diagnostics:
         diagnostics, elapsed_s = _check_stopped_assumption(
             policy.assume,
@@ -293,6 +293,16 @@ def _run_checked_proof(
     log_path = os.path.join(output_dir, "equiv.log")
     _write_yosys_log(log_path, run)
     elapsed_s = round(stop.elapsed_s + elapsed_s, 3)
+    if guarded := guard_stop(run, check, elapsed_s):
+        return _Proof(
+            None,
+            None,
+            guarded.script_path,
+            "",
+            guarded.log_path,
+            guarded.elapsed_s,
+            guarded.diagnostics,
+        )
     return _Proof(run, plan, script_path, netlist_path, log_path, elapsed_s, [])
 
 
@@ -359,15 +369,9 @@ def _judge_proof(
                 **({"three_valued": True} if three_valued else {}),
             )
             if replay_evidence_is_untrustworthy(counterexample):
-                # Either the replay through the flattened netlists did not
-                # reproduce a diverging output (`counterexample_not_reproduced`,
-                # appended above) -- an unsound `$equiv`/miter artifact, not a
-                # demonstrated functional difference -- or (`sim_backend: "both"`)
-                # the two replay backends disagreed. Either way "inconclusive" is
-                # the honest verdict, as in the sequential engine's stage 2
-                # (equiv_sequential). Never when `confirmed_by_simulation` is
-                # `None` because no simulator was available (e.g. no `iverilog` on
-                # $PATH): no evidence either way, so the solver's verdict stands.
+                # An attempted replay failed to reproduce the divergence or
+                # the backends disagreed. An unavailable replay leaves the
+                # solver's verdict intact.
                 status = "inconclusive"
 
     return status, counterexample, diagnostics
@@ -392,14 +396,9 @@ def run_combinational(
     run_yosys_fn: Callable[..., _YosysRunResult],
     confirm_fn: Callable[..., None],
 ) -> dict[str, Any]:
-    """Write the ``miter -equiv`` / ``sat -prove-asserts`` script, run it with
-    ``run_yosys_fn``, classify the result, replay a counterexample with
-    ``confirm_fn``, and build the report. ``ignore_gold_x`` (#11742) relaxes
-    the proof and the replay on gold ``x`` bits, and runs a second Yosys pass
-    to name the gold outputs that can be ``x``. ``policy`` (#11739) restricts
-    the proof to an assumption and/or compares ``x`` as a value."""
-    # `resume` has no effect on this engine beyond the envelope block --
-    # re-entry *is* the re-run.
+    """Check opaque instances before and during proof (#10887, #10911),
+    apply the assumption and x policy, and replay any counterexample.
+    With ignore_gold_x a second pass identifies possibly unknown outputs."""
     miter_path = (
         os.path.join(output_dir, "gold_x_miter.json") if ignore_gold_x else None
     )

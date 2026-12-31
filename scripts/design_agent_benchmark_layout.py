@@ -788,15 +788,6 @@ def _drc_passes(protocol: dict[str, Any], run: dict[str, Any]) -> bool:
     )
 
 
-def _lvs_passes(protocol: dict[str, Any], run: dict[str, Any]) -> bool:
-    lvs = run["validity"]["lvs"]
-    return (
-        lvs is not None
-        and lvs["status"] == protocol["validity"]["lvs"]["pass_status"]
-        and not _external_lvs_failed(protocol, run)
-    )
-
-
 def _lvs_status_errors(
     protocol: dict[str, Any],
     drc: dict[str, Any] | None,

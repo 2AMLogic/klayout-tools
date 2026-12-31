@@ -53,10 +53,11 @@ def _landing_edges(kdb, top, metal, cut):
     return edges
 
 
-def _extend(kdb, box, vertical, target, bias):
+def _extend(kdb, box, vertical, target, bias, lef_step=1):
     length = box.height() if vertical else box.width()
     extra = target - length
-    low = (extra // 2, 0, extra)[bias]
+    # A centred extension moves the low end by whole tech LEF dbu (#12174).
+    low = (extra // (2 * lef_step) * lef_step, 0, extra)[bias]
     high = extra - low
     if vertical:
         return kdb.Box(box.left, box.bottom - low, box.right, box.top + high)
@@ -171,14 +172,14 @@ def _trial_sources(kdb, pair, landings, pad_sides, nearby, dbu, mode):
 
 
 def _try_extensions(
-    kdb, source, mixed, vertical, target, nearby, protected, dbu, window
+    kdb, source, mixed, vertical, target, nearby, protected, dbu, window, lef_step=1
 ):
     biases = [(bias,) * len(source) for bias in range(3)]
     if mixed and len(source) == 2:
         biases.extend(permutations(range(3), 2))
     for directions in biases:
         boxes = [
-            _extend(kdb, box, vertical, target, direction)
+            _extend(kdb, box, vertical, target, direction, lef_step)
             for box, direction in zip(source, directions, strict=True)
         ]
         if any(nearby.interacting(kdb.Region(box)).count() != 1 for box in boxes):
@@ -195,7 +196,7 @@ def _try_extensions(
 
 
 def _repair_pair(
-    kdb, pair, landings, partial_sides, pad_sides, metal, protected, dbu, mode
+    kdb, pair, landings, partial_sides, pad_sides, metal, protected, dbu, mode, lef_step
 ):
     full_side = pair.first.bbox() in landings or pair.second.bbox() in landings
     # S.3 is the other way round: neither edge is a pad side, one is what a pad
@@ -204,7 +205,8 @@ def _repair_pair(
         return None
     if not pair.first.is_parallel(pair.second):
         return None
-    target = _nm_to_dbu_ceil(_SHORT_MAX_NM, dbu)
+    # Drawn lengths are whole tech LEF dbu, whatever the layout is held at.
+    target = _nm_to_dbu_ceil(_SHORT_MAX_NM, dbu * lef_step) * lef_step
     window = kdb.Region(pair.bbox().enlarged(2 * target))
     search = window.bbox().enlarged(target)
     candidates = kdb.Region(metal.items(search))
@@ -224,7 +226,16 @@ def _repair_pair(
         trials = [((wire,), True)]
     for source, mixed in trials:
         added = _try_extensions(
-            kdb, source, mixed, vertical, target, nearby, protected, dbu, window
+            kdb,
+            source,
+            mixed,
+            vertical,
+            target,
+            nearby,
+            protected,
+            dbu,
+            window,
+            lef_step,
         )
         if added is not None:
             return added, mixed
@@ -263,7 +274,7 @@ def _wire_pair(kdb, pair, landings, pad_sides):
     return not _on_pad_side(kdb, wire, pad_sides)
 
 
-def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None):
+def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None, lef_step=1):
     """``(pad pairs, pad-wire pairs, cut edges)`` repaired."""
     # The merge supplies routing layers only. Require a physical ASAP7 V1
     # layer and respect an explicit cut mapping when the caller supplies one.
@@ -318,6 +329,7 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None):
                 protected,
                 layout.dbu,
                 mode,
+                lef_step,
             )
             if result is not None:
                 extra, mixed = result
@@ -330,7 +342,7 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused=None):
 
 
 def repair_m1_landing_pairs(
-    kdb, layout, top, lef_to_gds, *, report=None, refused=None
+    kdb, layout, top, lef_to_gds, *, report=None, refused=None, lef_step=1
 ) -> int:
     """Return the pad–pad count; ``report`` takes the separate pad–wire and
     pad-cut edge counts.
@@ -338,7 +350,9 @@ def repair_m1_landing_pairs(
     ``refused`` collects the landing–wire tip pairs left unresolved, for
     :func:`repair_m1_landing_wire_tips`.
     """
-    pads, wires, cut_edges = _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused)
+    pads, wires, cut_edges = _repair_m1_pairs(
+        kdb, layout, top, lef_to_gds, refused, lef_step
+    )
     if report is not None:
         report["m1_landing_pad_wire_pairs_extended"] = wires
         report["m1_landing_cut_edges_extended"] = cut_edges

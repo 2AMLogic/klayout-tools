@@ -307,7 +307,13 @@ def _check_model_inputs(
 
 
 def _file_digests(value: Any) -> set[str]:
-    return {d["sha256"] for d in _dicts(value) if d.get("sha256")}
+    """The ``sha256`` of each file entry, however ``klt sim-merge`` nested the
+    lists. An entry is a leaf: its ``build`` block (issue #12279) holds source
+    digests, not loaded files."""
+    if isinstance(value, list):
+        return set().union(*(_file_digests(item) for item in value))
+    digest = value.get("sha256") if isinstance(value, dict) else None
+    return {digest} if digest else set()
 
 
 def _same_inputs(label: str, current: set[Any], recorded: set[Any]) -> None:

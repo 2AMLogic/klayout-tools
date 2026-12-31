@@ -134,6 +134,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "pdk_root": "--pdk-root",
     "parasitics": "--parasitics",
     "parasitics_file": "--parasitics-file",
+    "resistance_temperature": "--resistance-temperature-c",
     "top_cell_pins_only": "--top-cell-pins",
     "declared_pins": "--pins",
     "apply_resistor_fixed_offset": "--defer-resistor-fixed-offset",
@@ -163,6 +164,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "resistance_ports": "--resistance-port",
     "resistance_subcircuit": "--resistance-subcircuit",
     "on_resistance": "--on-resistance-port",
+    "load_solve": "--load-solve",
     "emit_selected_resistance": "--emit-selected-resistance",
     "emit_resistance_network": "--resistance-network",
     "distributed_rc": "--distributed-rc",
@@ -221,6 +223,7 @@ def is_user_deck_run(engine: str, deck_file: str | None) -> bool:
 USER_DECK_REFUSED_FLAG_BY_PARAM: dict[str, str] = {
     "parasitics": "--parasitics",
     "parasitics_file": "--parasitics-file",
+    "resistance_temperature": "--resistance-temperature-c",
     "pdk_variant": "--pdk",
     "pdk_root": "--pdk-root",
     "device_models": "--device-model",

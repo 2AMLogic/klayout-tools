@@ -11,10 +11,23 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._provenance import build_provenance, content_hash
+from ._json_file import load_spec_json_with_digest
+from ._provenance import build_provenance
 from .decks import deck_source_path
 from .erc_disclosure import floating_gate_provenance
+from .erc_spec_digest import canonical_spec_hash
 from .erc_substrate import SubstrateOutcome, substrate_provenance
+
+
+def load_erc_spec(
+    spec_path: str, error_cls: type[Exception]
+) -> tuple[dict[str, Any], dict[str, str | None]]:
+    """``(spec, pins)`` from **one** read of ``spec_path``: the document `klt
+    erc` grades and the ``provenance.spec`` block pinning it. Reading the file
+    again for the hash would pin whatever was saved during the run."""
+    spec, digest = load_spec_json_with_digest(spec_path, error_cls)
+    canonical = canonical_spec_hash(spec)
+    return spec, {"content_hash": digest, "canonical_content_hash": canonical}
 
 
 def build_erc_provenance(
@@ -22,7 +35,7 @@ def build_erc_provenance(
     pdk: str | None,
     deck: str | None,
     file: str,
-    spec_path: str,
+    spec_pins: dict[str, str | None],
     devices_applied: list[dict[str, Any]],
     net_exclusions: list[dict[str, Any]],
     fg_allowed: list[dict[str, Any]],
@@ -78,9 +91,16 @@ def build_erc_provenance(
     # rather than via a second `build_provenance` parameter, following `klt
     # lvs`'s precedent (`environment.reference_sha256`, `lvs.py`) of keeping
     # a verb-specific second-input hash out of the shared helper's signature.
-    # `content_hash` (not the bare `sha256_file`) so this reads identically
-    # to the `sha256:`-prefixed `provenance.input.content_hash` beside it.
-    provenance["spec"] = {"content_hash": content_hash(spec_path)}
+    # `content_hash` is `sha256:`-prefixed, so it reads identically to the
+    # `provenance.input.content_hash` beside it.
+    #
+    # `canonical_content_hash` (issue #12244) is its comment-blind companion:
+    # an edit to a `_comment` annotation moves the raw hash but not this one,
+    # so `klt signoff` need not call the evidence stale over documentation.
+    #
+    # Both come from the one read that produced the spec this run graded
+    # (:func:`load_erc_spec`).
+    provenance["spec"] = spec_pins
 
     # `provenance.devices` (issue #2183): what the `devices[]` carve-out
     # actually removed from the connectivity graph this verdict was computed

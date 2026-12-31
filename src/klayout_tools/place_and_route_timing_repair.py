@@ -33,8 +33,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from ._dont_use import HoldRepairExclusions
 from ._jsonnum import is_finite_number
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
+from .place_and_route_corner_decks import (
+    NO_REPAIR_CORNERS,
+    RepairCorners,
+    validate_repair_corners,
+)
 
 #: The two ``request.constraints`` keys, in the order ``repair_timing``'s
 #: flags are emitted.
@@ -68,6 +74,9 @@ class TimingRepairMargins:
     constrained: bool = True
     timing_driven_placement: bool = True
     resizer_repair: bool = True
+    #: Validated ``pdk.repair_corners`` (issue #12204), ``None`` when omitted;
+    #: resolved to Liberty files once the run's own corner is known.
+    repair_corners: tuple[str, ...] | None = None
 
     @property
     def flags(self) -> str:
@@ -89,6 +98,18 @@ class TimingRepairMargins:
             "repair_timing" + "".join(f" {flag}" for flag in prefix_flags) + self.flags
         )
 
+    def setup_and_hold_lines(self, hold: HoldRepairExclusions) -> list[str]:
+        """Setup, then hold: the bare ``repair_timing``, or, when ``hold``
+        lifts a default, the same two phases as separate calls with the same
+        margin flags, so that only the hold one runs with it lifted."""
+        if not hold.lifted:
+            return [self.repair_timing_line()]
+        return [self.repair_timing_line("-setup"), *self.hold_lines(hold)]
+
+    def hold_lines(self, hold: HoldRepairExclusions) -> list[str]:
+        """``repair_timing -hold``, inside ``hold``'s lift."""
+        return hold.around(self.repair_timing_line("-hold"))
+
     def applied_fields(self) -> dict[str, bool]:
         """The two switches as the response's ``applied`` block states them:
         the request's choice, and ``False`` for both on an unconstrained run,
@@ -97,27 +118,32 @@ class TimingRepairMargins:
             field: self.constrained and getattr(self, field) for field in SWITCH_FIELDS
         }
 
-    def response_block(self, target_stage: str) -> dict[str, Any]:
+    def reaches_repair(self, target_stage: str) -> bool:
+        """Can the run reach the first setup and hold repair in place?"""
+        return (
+            self.constrained
+            and self.resizer_repair
+            and STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index("place")
+        )
+
+    def response_block(
+        self, target_stage: str, corners: RepairCorners = NO_REPAIR_CORNERS
+    ) -> dict[str, Any]:
         """The additive top-level ``timing_repair`` block: the validated
         margins echoed (``null`` when omitted) and the parasitic basis the
         repair decision was made against. ``parasitic_basis`` is
         ``"placement"`` only when ``repair_timing`` actually ran -- a
         constrained run with ``resizer_repair`` on whose ``target_stage`` is
-        ``place`` or later -- and ``null`` otherwise."""
-        repaired = self.applied_fields()["resizer_repair"] and _reaches_repair(
-            target_stage
-        )
+        ``place`` or later -- and ``null`` otherwise. ``corners`` (issue
+        #12204) adds the list repair loaded, when the request named one."""
         return {
             "setup_margin_ns": self.setup_ns,
             "hold_margin_ns": self.hold_ns,
-            "parasitic_basis": PARASITIC_BASIS if repaired else None,
+            "parasitic_basis": PARASITIC_BASIS
+            if self.reaches_repair(target_stage)
+            else None,
+            **corners.response_fields(target_stage),
         }
-
-
-def _reaches_repair(target_stage: str) -> bool:
-    """True when ``target_stage`` is ``place`` or later, i.e. the run
-    reaches the first ``repair_timing`` call."""
-    return STAGE_ORDER.index(target_stage) >= STAGE_ORDER.index("place")
 
 
 def _validate_switch(request: dict[str, Any], field: str) -> bool:
@@ -146,6 +172,9 @@ def validate_margins(
     ``clock_period_ns``) is an error: ``repair_timing`` would be skipped,
     so there is no slack to leave margin on. The same holds, for the same
     reason, when the request turns ``resizer_repair`` off.
+
+    ``request.pdk.repair_corners`` (issue #12204) is read off ``request`` too
+    and refused under the same two conditions.
     """
     switches = {
         field: _validate_switch(request or {}, field) for field in SWITCH_FIELDS
@@ -179,5 +208,10 @@ def validate_margins(
         setup_ns=margins.get("setup_margin_ns"),
         hold_ns=margins.get("hold_margin_ns"),
         constrained=clock_period_ns is not None,
+        repair_corners=validate_repair_corners(
+            (request or {}).get("pdk"),
+            clock_period_ns=clock_period_ns,
+            resizer_repair=switches["resizer_repair"],
+        ),
         **switches,
     )

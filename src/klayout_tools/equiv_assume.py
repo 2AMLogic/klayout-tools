@@ -33,8 +33,8 @@ from .equiv_yosys import (
     _SAT_PASS_RE,
     _SAT_TIMEOUT_RE,
     _classify_sat_result,
+    _elaboration_lines,
     _sequential_error_message,
-    _side_prep_lines,
     _YosysRunResult,
 )
 
@@ -186,9 +186,10 @@ def plan_assumption(
     ports_path = os.path.join(output_dir, "equiv_gold_ports.json")
     script, run = _step(
         "equiv_gold_ports",
-        _side_prep_lines("gold", gold, {})
-        + [
-            f"design -copy-from gold_design -as gold {gold['top']}",
+        # Only inspect ports here. The proof's instance guard can then
+        # diagnose an inline blackbox on either side through guard_stop.
+        [
+            *_elaboration_lines(gold, keep_x=False),
             f"write_json {yosys_path_token(ports_path)}",
         ],
     )
@@ -199,7 +200,7 @@ def plan_assumption(
             _sequential_error_message(run.stdout, run.stderr)
             or yosys_error_message(run.stdout, run.stderr, run.returncode)
         )
-    ports = _read_ports(ports_path, "gold")
+    ports = _read_ports(ports_path, gold["top"])
     _write(harness, _harness_source(_bind_expression(tokens, ports), ports))
 
     check_path = os.path.join(output_dir, "equiv_assume.json")

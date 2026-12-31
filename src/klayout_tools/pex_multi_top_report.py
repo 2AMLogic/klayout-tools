@@ -374,14 +374,14 @@ def _extraction_block(
         # (verbatim per-net payloads, `parasitics.nets[]` order). See
         # `_parasitic_integrity_report`.
         "parasitic_integrity": _parasitic_integrity_report(parasitics),
-        # Additive field (issue #11236): the `--parasitics-file` the
-        # coefficients came from (`{name, path, sha256}`), present only
-        # when the flag was given.
-        **(
-            {"coefficient_file": parasitics["coefficient_file"]}
-            if "coefficient_file" in parasitics
-            else {}
-        ),
+        # Additive fields, each present only when its flags were given: the
+        # `--parasitics-file` the coefficients came from (issue #11236) and
+        # the temperature the resistances were evaluated at (issue #12122).
+        **{
+            key: parasitics[key]
+            for key in ("coefficient_file", "resistance_temperature")
+            if key in parasitics
+        },
         # Additive field (issue #3056): echoes `--parasitic-variant`
         # back so a variant run is attributable -- present only when
         # the flag was given, byte-identical to before otherwise.
@@ -410,6 +410,7 @@ def _device_only_result_fields(
     device_only_parity: dict[str, Any] | None,
     *,
     repo_root: Any,
+    published_path: str | None = None,
 ) -> dict[str, Any]:
     """Additive report fields (issue #3298), present only under
     ``--device-only-leg`` so a run without it is byte-identical to before.
@@ -419,8 +420,9 @@ def _device_only_result_fields(
         return {}
     return {
         "device_only_netlist": env_provenance.repo_relative_path(
-            device_only_netlist_path or None, repo_root=repo_root
+            published_path or device_only_netlist_path, repo_root=repo_root
         ),
+        # The hash is of the run's own file: a published copy can be shared.
         "device_only_netlist_sha256": content_hash(device_only_netlist_path),
         **(device_only_parity or {}),
     }

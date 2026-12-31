@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .place_and_route_clock import ClockConstraints
+    from .place_and_route_corner_decks import RepairCorners
     from .place_and_route_macro_views import MacroViews
     from .place_and_route_request_checks import _RequestLevelChecks
 
@@ -35,13 +36,15 @@ def script_composer(
     liberty_path: str,
     macro_liberty_paths: list[str],
     views: MacroViews,
+    repair_corners: RepairCorners,
 ) -> Compose:
     """Bind one run's resolved inputs to ``build`` (``_stage_script_lines``,
     passed in so the caller's namespace -- and a test's patch of it -- is the
     one used): ``checks``, which carries the ``dont_touch`` protection, the
-    resolved LEF and liberty paths, the macro liberties and the
+    resolved LEF and liberty paths, the macro liberties, the
     ``macro_views`` writer, whose output directory and top name place the
-    stage checkpoints. The per-stage call supplies
+    stage checkpoints, and the resolved ``pdk.repair_corners`` (issue
+    #12204). The per-stage call supplies
     ``stage``, its ``clocks``, the checkpoint it reads (``None`` at
     ``floorplan``) and ``route_from_pass`` (issue #11979), and writes the
     stage's own ``<top>_<stage>.odb`` checkpoint path under ``output_dir``."""
@@ -79,6 +82,7 @@ def script_composer(
         route_detailed=checks.route_detailed,
         macro_liberty_paths=macro_liberty_paths,
         library=checks.library,
+        repair_corners=repair_corners,
     )
 
     def compose(

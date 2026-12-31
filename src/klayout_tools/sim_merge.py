@@ -38,6 +38,7 @@ from typing import Any
 
 from . import sim_artifact_paths, sim_report_rollup
 from ._provenance import sha256_file
+from .sim_terminal_voltage import declared_ratings
 
 MERGE_SCHEMA_VERSION = 1
 MANIFEST_SCHEMA_VERSION = 1
@@ -348,6 +349,11 @@ def _check_consistent(
             problems.append(
                 f"shard {shard['id']!r}: measurement names or declarations "
                 f"differ from shard {first_id!r}"
+            )
+        if declared_ratings(report) != declared_ratings(reports[0]):
+            problems.append(
+                f"shard {shard['id']!r}: checks.terminal_voltage enablement or "
+                f"limits differ from shard {first_id!r}"
             )
         if report.get("netlist") != reports[0].get("netlist"):
             problems.append(

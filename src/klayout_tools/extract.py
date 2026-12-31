@@ -146,6 +146,7 @@ from . import extract_dead_metal as _dead_metal
 from . import extract_label_scope, extract_rerun_replay, extract_runset
 from . import extract_resistor_bends as _bends
 from . import extract_split_terminal as _split_terminal
+from . import parasitics_temperature as _rc_temperature
 from ._annotation import is_reserved_annotation_layer
 from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
@@ -165,7 +166,6 @@ from ._report_verify import (
     hash_check,
     resolve_committed_path,
 )
-from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import positional_input_hash_check
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result
@@ -307,6 +307,7 @@ from .extract_labelled_mos_capacitor import (
     resolve_labelled_mos_capacitors,
 )
 from .extract_layer_coverage import _unread_stream_layers
+from .extract_load_solve import resolve_load_solve, solve_load_case
 from .extract_mom_capacitor import register_mom_capacitors
 from .extract_mom_crosscheck import (
     _MOM_CROSSCHECK_GROUND_PAD_FACTOR as _MOM_CROSSCHECK_GROUND_PAD_FACTOR,
@@ -356,6 +357,7 @@ from .extract_netlist_write import (
 )
 from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
 from .extract_on_resistance import measure_on_resistance, resolve_on_resistance
+from .extract_openrcx import load_committed_extract_report as _load_committed_report
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
@@ -729,55 +731,53 @@ def run_extract(
     parasitics_file: str | None = None,
     *,
     parasitics_exclude_mom_cap_metal: bool = False,
+    load_solve: str | Mapping[str, Any] | None = None,
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
     resistance_subcircuit: str | None = None,
     on_resistance: Mapping[str, Any] | None = None,
+    resistance_temperature: _rc_temperature.ResistanceTemperature | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
-    Under the default ``klayout`` engine, ``deck_file`` supplies an extraction
-    deck from a Python module in place of ``deck_name``. Its stem names the
-    deck and the report records the hash of the imported source. Deck modules
-    support device and connectivity extraction. See docs/cli/extract.md,
-    "Deck modules", for the file contract and supported options.
-    Under ``klayout-runset``, ``deck_file`` selects the PDK's own LVS runset
-    (:mod:`klayout_tools.extract_runset`).
+    Under the default ``klayout`` engine, ``deck_file`` supplies an extraction deck from
+    a Python module in place of ``deck_name``. Its stem names the deck and the report
+    records the hash of the imported source. Deck modules support device and
+    connectivity extraction. See docs/cli/extract.md, "Deck modules", for the file
+    contract and supported options. Under ``klayout-runset``, ``deck_file`` selects the
+    PDK's own LVS runset (:mod:`klayout_tools.extract_runset`).
 
-    The report carries an additive ``timing`` object (issue #3181):
-    ``stages`` (wall seconds per named stage), ``total_seconds`` and
-    ``unattributed_seconds``. The ``progress`` keyword (added by the ``_timed``
-    wrapper, not in the signature below) narrates stages to stderr when ``True``
-    and emits only the 30 s heartbeat for ``"heartbeat"``; default: silent.
+    The report carries an additive ``timing`` object (issue #3181): ``stages`` (wall
+    seconds per named stage), ``total_seconds`` and ``unattributed_seconds``. The
+    ``progress`` keyword (added by the ``_timed`` wrapper, not in the signature below)
+    narrates stages to stderr when ``True`` and emits only the 30 s heartbeat for
+    ``"heartbeat"``; default: silent.
 
-    ``no_netlist`` (issue #2850, ``klt extract --no-netlist``) is the opt-in
-    census-only mode. It writes the full deck in a private temporary directory
-    and discards it. The writer contributes model substitution warnings to the
-    report. Counts are preserved, and the netlist path and hashes are null.
-    Case collisions in node or parasitic card names can pass because only
-    persistent decks are screened. Incompatible with ``output``,
-    ``subcircuit_cell``/``subcircuit_output`` and ``safe_spice_names``.
+    ``no_netlist`` (issue #2850, ``klt extract --no-netlist``) is the opt-in census-only
+    mode. It writes the full deck in a private temporary directory and discards it. The
+    writer contributes model substitution warnings to the report. Counts are preserved,
+    and the netlist path and hashes are null. Case collisions in node or parasitic card
+    names can pass because only persistent decks are screened. Incompatible with
+    ``output``, ``subcircuit_cell``/``subcircuit_output`` and ``safe_spice_names``.
 
-    ``safe_spice_names`` (issue #9207, ``klt extract --safe-spice-names``)
-    is the opt-in final pass over the written deck that renames every node
-    and instance token to ``[A-Za-z0-9_]+`` -- ``\\$6`` to ``n_6``, ``A|B``
-    to ``A_B``, ``M$1`` to ``M_1`` -- so an ngspice ``.control`` block can
-    name an internal node or a device current that today only parses. The
-    pass runs after every other post-pass (pin ties, pin order) and before
-    the hash, so ``netlist_sha256`` covers the renamed deck; see
-    :mod:`klayout_tools.spice_safe_names` for the rule. Additive in the
-    report, and only under the flag: every ``nets[]``/``devices[]`` entry
-    gains ``spice_name`` (``name`` is unchanged) and the ``safe_spice_names``
-    block lists the renames. ``--check --rerun`` replays the flag from that
-    block. Incompatible with ``no_netlist``, the ``--subcircuit`` family and
-    the runset engine (each refused by name). ``False`` (the default) is
-    byte-identical to before this parameter existed.
+    ``safe_spice_names`` (issue #9207, ``klt extract --safe-spice-names``) is the opt-in
+    final pass over the written deck that renames every node and instance token to
+    ``[A-Za-z0-9_]+`` -- ``\\$6`` to ``n_6``, ``A|B`` to ``A_B``, ``M$1`` to ``M_1``
+    -- so an ngspice ``.control`` block can name an internal node or a device current
+    that today only parses. The pass runs after every other post-pass (pin ties, pin
+    order) and before the hash, so ``netlist_sha256`` covers the renamed deck; see
+    :mod:`klayout_tools.spice_safe_names` for the rule. Additive in the report, and
+    only under the flag: every ``nets[]``/``devices[]`` entry gains ``spice_name``
+    (``name`` is unchanged) and the ``safe_spice_names`` block lists the renames.
+    ``--check --rerun`` replays the flag from that block. Incompatible with
+    ``no_netlist``, the ``--subcircuit`` family and the runset engine (each refused by
+    name). ``False`` (the default) is byte-identical to before this parameter existed.
 
-    ``lvs_report`` (issue #9334, ``klt extract --net-names-from-lvs``) is a
-    ``klt lvs --format json`` report whose ``net_correspondence[]`` -- the layout
-    net pairing the compare *proved* -- is replayed onto this extraction: every
-    top-circuit net it covers takes its reference name, every other net keeps its
-    own. Applied after every other net-rename pass, so ``nets[]``, the parasitics
-    passes, the SPEF writer and the written netlist all see one spelling.
+    ``lvs_report`` (issue #9334, ``klt extract --net-names-from-lvs``) is a ``klt lvs
+    --format json`` report whose ``net_correspondence[]`` -- the layout net pairing the
+    compare *proved* -- is replayed onto this extraction: every top-circuit net it
+    covers takes its reference name, every other net keeps its own. Applied after every
+    other net-rename pass, so ``nets[]``, the parasitics passes, the SPEF writer and
+    the written netlist all see one spelling.
     Fail-closed -- a report that does not describe this extraction raises before
     any net is renamed; see :mod:`klayout_tools.extract_net_renames` for the
     contract, the ``error.code`` values, the zero-rename ``warnings[]`` entry and
@@ -786,27 +786,24 @@ def run_extract(
 
     ``parasitics_delay`` (#9674): driver terminals for ``--parasitics-delay``.
 
-    ``parasitics_file`` (``klt extract --parasitics-file``, issue #11236) is a
-    JSON file whose R/C tables replace the deck's curated ones, loaded into an
-    ordinary :class:`~klayout_tools.decks.ParasiticsDeck` so the RC passes are
-    unchanged (:mod:`klayout_tools.parasitics_file`). It needs ``parasitics``
-    unless ``deck_name`` is ``None``, in which case the file's ``layers`` block
-    is also the deck: no curated deck is looked up, the report's ``deck`` is
-    ``None``, ``provenance.deck`` pins the file, and ``--pdk``/``--pdk-root``
-    and ``--substrate-spreading`` are refused. The additive
-    ``parasitics.coefficient_file`` names the file and its SHA-256.
+    ``parasitics_file`` (``--parasitics-file``, #11236) replaces the R/C tables
+    (:mod:`klayout_tools.parasitics_file`). It needs ``parasitics`` unless
+    ``deck_name`` is ``None``, when its ``layers`` block is also the deck
+    (``--pdk``/``--substrate-spreading`` are then refused).
+    ``resistance_temperature`` (#12122) evaluates the resistances at a given
+    temperature (:mod:`klayout_tools.parasitics_temperature`).
 
     ``resistance_subcircuit`` (``--resistance-subcircuit``, issue #10677) writes
     the ``resistance_ports`` networks as standalone resistor-only ``.SUBCKT`` decks.
     ``on_resistance`` (``--on-resistance-*``, #12011) adds that report block.
+    ``load_solve`` (``--load-solve``, #12099): see :mod:`.extract_load_solve`.
 
     ``deck_name`` selects the curated :class:`~klayout_tools.decks.ExtractionDeck`
     (currently ``"sky130"``/``"gf180mcu"``), or is ``None`` for a deck-less
-    ``parasitics_file`` run. ``output`` overrides the written
-    SPICE path (default: ``path`` with its extension replaced by
-    ``.spice``, next to the input -- the "next to the input" convention
-    ``klt render``/``klt sim`` already use). ``top`` selects the top cell
-    when the stream has more than one (required in that case; otherwise
+    ``parasitics_file`` run. ``output`` overrides the written SPICE path (default:
+    ``path`` with its extension replaced by ``.spice``, next to the input -- the "next
+    to the input" convention ``klt render``/``klt sim`` already use). ``top`` selects
+    the top cell when the stream has more than one (required in that case; otherwise
     optional and must name the sole top cell if given).
 
     ``deck_options`` (``klt extract --deck-option <key>=<value>``, repeatable;
@@ -2190,6 +2187,9 @@ def run_extract(
         parasitics_deck = coefficient_file.parasitics
     elif parasitics:
         parasitics_deck = resolve_parasitics_deck(deck_name, requested_deck_options)
+    parasitics_deck, temperature = _rc_temperature.apply_resistance_temperature(
+        parasitics_deck, resistance_temperature, r_cut_ohm=resistance_graph_r_cut_ohm
+    )
 
     # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (
@@ -2231,6 +2231,7 @@ def run_extract(
         parasitics=parasitics,
         probes=probes,
     )
+    load_case = resolve_load_solve(load_solve, parasitics_deck)
     declared_ports = resolve_resistance_ports(
         resistance_ports,
         parasitics_deck,
@@ -2373,13 +2374,9 @@ def run_extract(
 
     netlist_path, scratch_dir = _resolve_netlist_target(path, output, no_netlist)
 
-    # `_purge_preserving_named_nets()` (in `_extract_netlist`) still drops a
-    # circuit entirely when it has no devices, no named/labelled nets, and no
-    # subcircuits -- a legitimate "nothing extracted" result, not an error:
-    # report zero devices/nets rather than dereferencing a `None` circuit. A
-    # circuit with named/labelled nets but zero devices survives with those
-    # nets/pins intact instead (issue #539) -- `circuit` below is only ever
-    # `None` for the genuinely-empty case.
+    # `_purge_preserving_named_nets()` drops only a circuit with no devices,
+    # named nets or subcircuits: report zero devices/nets for that `None`
+    # circuit. Named nets without devices survive (issue #539).
     #
     # `devices[]`/`nets[]` are built from the schematic-equivalent netlist
     # *before* any parasitic R/C is injected, so they carry their exact
@@ -2399,6 +2396,9 @@ def run_extract(
 
     circuit = netlist.circuit_by_name(top_cell_name)
     bend_approximations = _bends.resistor_bend_approximations(circuit, deck)
+    load_field = solve_load_case(
+        load_case, netlist, extractors, deck, top_cell_name, dbu_um
+    )
     if circuit is not None:
         # JSON and SPICE read the same device parameters after any corrections.
         devices, device_counts = _describe_devices(circuit, device_instance_paths)
@@ -2416,13 +2416,8 @@ def run_extract(
     # See `_pre_parasitic_device_ids`' own docstring.
     pre_parasitic_device_ids = _pre_parasitic_device_ids(circuit, subcircuit_cell)
 
-    # `--matched-group` (issue #1018): a caller-declared set of device
-    # instances expected to stay geometrically matched (a differential pair,
-    # a current-mirror leg) -- see `run_extract`'s own `matched_device_groups`
-    # docstring paragraph and `_describe_matched_device_groups`'s docstring
-    # for the exact comparison. Computed from the already-built `devices[]`
-    # (so it reuses the same rounded `params` values every other consumer of
-    # this response reads), independent of `--parasitics`/`--pdk`.
+    # `--matched-group` (issue #1018): see `_describe_matched_device_groups`.
+    # Computed from `devices[]`, independent of `--parasitics`/`--pdk`.
     matched_device_groups_report, matched_group_warnings = (
         _describe_matched_device_groups(matched_device_groups, devices)
     )
@@ -2496,6 +2491,8 @@ def run_extract(
         parasitics_report, parasitic_nets, warnings, deck.substrate_net
     )
     attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
+    if temperature is not None:
+        temperature.attach(parasitics_report, path, warnings)
 
     spef_path = write_spef_block(
         circuit=circuit,
@@ -2564,15 +2561,20 @@ def run_extract(
         pre_parasitic_device_ids=pre_parasitic_device_ids,
         model_bindings=model_bindings,
         substrate_tied_nets=substrate_tied_nets,
-        parasitics=parasitics_report is not None,
+        parasitics_report=parasitics_report,
         substrate_tie_ohms=substrate_tie_requested,
         coefficient_file=coefficient_file,
     )
-    # The slice's own warnings are also surfaced in the top-level `warnings[]`,
-    # so a caller reading only that (the documented contract) still sees them.
     warnings.extend(_subcircuit_warnings(subcircuit_report))
     port_network_report = write_port_network_deck(
-        resistance_subcircuit, parasitic_nets, declared_ports, netlist, warnings
+        resistance_subcircuit,
+        parasitic_nets,
+        declared_ports,
+        netlist,
+        warnings,
+        temperature_note=_rc_temperature.netlist_temperature_note(
+            parasitics_report, "* parasitic "
+        ),
     )
 
     result = assemble_extract_report(
@@ -2636,6 +2638,7 @@ def run_extract(
         result["global_port_renames"] = port_renames
     if port_network_report is not None:
         result["resistance_subcircuit"] = port_network_report
+    result.update(load_field)
     return result
 
 
@@ -2744,7 +2747,7 @@ def _write_subcircuit_deck(
     pre_parasitic_device_ids: frozenset[int],
     model_bindings: Mapping[str, Any] | None,
     substrate_tied_nets: list[str],
-    parasitics: bool,
+    parasitics_report: dict[str, Any] | None,
     substrate_tie_ohms: float = SUBSTRATE_DC_TIE_RESISTANCE_OHM,
     coefficient_file: ParasiticsFile | None = None,
 ) -> dict[str, Any] | None:
@@ -2761,14 +2764,7 @@ def _write_subcircuit_deck(
     if cell_name is None:
         return None
     if circuit is None:
-        # `circuit_by_name(top_cell_name)` is `None` when the deck recognized
-        # no device *anywhere* in the layout (`run_extract` degrades to empty
-        # `devices`/`nets` for that case). A cell can be placed -- so the
-        # placement-count validation above passed -- in a layout that still
-        # contributes zero devices, so this is a real user-facing refusal, not
-        # an invariant: same "refuse rather than guess" shape (and the same
-        # message prefix) `slice_subcircuit` raises for an empty
-        # `selected_ids`.
+        # A placed cell passes the placement check even on a device-free layout.
         raise ExtractError(
             f"--subcircuit {cell_name!r} matched no extracted device -- this "
             "deck recognized no device anywhere in the layout, so there is "
@@ -2809,11 +2805,7 @@ def _write_subcircuit_deck(
         )
     )
     writer.use_net_names = True
-    # Only the *first* description line is comment-prefixed by
-    # `NetlistSpiceWriter`; every continuation line has to carry its own `* `
-    # or ngspice reads it as a card (verified: an unprefixed prose line aborts
-    # the run with "Undefined parameter"). Same convention
-    # `_parasitic_model_header_comment` already follows.
+    # NetlistSpiceWriter only comments the first line. Prefix every continuation.
     description = (
         netlist_deck_description(deck_name, coefficient_file)
         + f" --subcircuit {cell_name}\n"
@@ -2822,7 +2814,10 @@ def _write_subcircuit_deck(
         f"(ground/coupling) parasitics belong to the parent deck\n"
         "* see docs/cli/extract.md, section: Sub-circuit isolation"
     )
-    if parasitics:
+    if parasitics_report is not None:
+        description += _rc_temperature.netlist_temperature_note(
+            parasitics_report, "\n* parasitic "
+        )
         description += "\n" + _parasitic_model_header_comment(substrate_tie_ohms)
     try:
         write_spice_netlist(netlist, subcircuit_path, writer, description)
@@ -2903,6 +2898,7 @@ def check_extract_report(
         ),
         _netlist_sha256_check(committed, report_path, netlist_path),
         *([file_row] if file_row is not None else []),
+        *_rc_temperature.temperature_hash_rows(committed, report_path),
     ]
     unverifiable = netlist_path is not None and committed.get("netlist_sha256") is None
     return build_input_check_result(

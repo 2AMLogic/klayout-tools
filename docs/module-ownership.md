@@ -35,7 +35,7 @@ The `characterize` verb turns one standard cell's SPICE netlist — or a batch o
 
 ### chip
 
-The `chip` verb assembles a chip in stages from three JSON documents (a die file, an I/O library description and a request); `check` is the first stage shipped, and today it validates a [`klt.io_library/1`](schemas/io-library.schema.json) I/O library description against the LEF, Liberty and GDS of its source (issue #11567; contract: [design/chip-assembly.md](design/chip-assembly.md) sections 3.2, 5 and 6.1).
+The `chip` verb assembles a chip in stages from three JSON documents (a die file, an I/O library description and a request); two stages have shipped. `check` validates a [`klt.io_library/1`](schemas/io-library.schema.json) I/O library description against the LEF, Liberty and GDS of its source (issue #11567), and `ring` builds the pad ring from a die file and a chip request (issue #11568). Contract: [design/chip-assembly.md](design/chip-assembly.md) sections 3, 4, 5, 6.1 and 6.2.
 
 - **chip_cmd** (`cli/chip_cmd.py`): CLI adapter — exit codes, the shared envelope, `-o`, the shipped-name shortcut
 - **chip_check** (`chip_check.py`): the stage — resolves the document (a path or a shipped library name), runs the loader, wraps the result in the design note's stage envelope with the shared `provenance` block
@@ -46,6 +46,17 @@ The `chip` verb assembles a chip in stages from three JSON documents (a die file
 - **io_library_stream** (`io_library_stream.py`): the metal-and-vias-only `LayoutToNetlist` extraction behind `feeds`/`joins`, on the PDK's curated stackup and layer map
 - **io_library_cells** (`io_library_cells.py`): the LEF-side checks per cell — macro, rail pin `USE`, bond landing, core terminals and their core-edge access, modes, feed rail, breaker rails
 - **io_library_cell_facts** (`io_library_cell_facts.py`): the stream-, Liberty- and GDS-side checks per cell (`feeds`/`joins`, `pad_current`, ESD sub-cells), `load_cell`, and the library-level policy
+- **io_library_shapes** (`io_library_shapes.py`): LEF pin geometry without losing polygon outlines
+- **chip_ring** (`chip_ring.py`): the `ring` stage — loads and pins the documents, runs the steps below in order, writes the artifacts and builds the envelope
+- **chip_model** (`chip_model.py`): exact micron-to-nanometre arithmetic, DEF orientations and the document field checks both loaders share
+- **chip_die** (`chip_die.py`): the `klt.chip.die/1` loader and its consistency findings
+- **chip_request** (`chip_request.py`): the `klt.chip.request/1` validation and the refusal of geometry
+- **chip_assign** (`chip_assign.py`): block-slot selection and the cell of every pad slot
+- **chip_place** (`chip_place.py`): corner and pad placement, and the exact filler and breaker fill of every gap
+- **chip_rails** (`chip_rails.py`): supply domains, where breakers go, and the net of every rail segment
+- **chip_netlist** (`chip_netlist.py`): the ring's Verilog and SPICE
+- **chip_def** (`chip_def.py`): the DEF writer
+- **chip_ring_gds** (`chip_ring_gds.py`): writes the ring stream and checks its rails with `klt seam-check` and `klt ring-check`
 
 ### deck
 
@@ -66,6 +77,7 @@ The `extract` verb extracts SPICE-compatible netlists from layout. Its implement
 - **extract_parasitics** (`extract_parasitics.py`): RC-parasitics measurement and critical-net analysis (geometry-based R/C computation)
 - **extract_parasitics_coupling** (`extract_parasitics_coupling.py`): Net-to-net coupling capacitance for `--parasitics` — vertical-overlap coupling and critical-net-scoped lateral sidewall coupling; a leaf module split out of `extract_parasitics.py` (issue #8256)
 - **extract_parasitics_emit** (`extract_parasitics_emit.py`): SPICE device emitters behind `_inject_parasitics` — the per-net distributed ladder, star, Gamma-shunt and lumped ground C/L branches plus the coupled-pair `cc_*` capacitors; a leaf module split out of `extract_parasitics.py` (issue #8384)
+- **extract_parasitics_neighbours** (`extract_parasitics_neighbours.py`): Box-tree candidate search over per-net regions, shared by the vertical-overlap and cross-layer coupling passes so neither compares every net against every other (issue #12187)
 - **extract_progress** (`extract_progress.py`): Per-stage wall-clock timing (the response's additive `timing` object) and stderr progress/heartbeat for long runs
 - **extract_report** (`extract_report.py`): Netlist-report-description subsystem — shapes an already-resolved `kdb.Circuit`/`kdb.LayoutToNetlist` into the response's `devices[]`/`nets[]` arrays, `device_counts`, and the layer/net warning lists (`merged_net_labels`, `unbiased_pmos_body_nets`, `single_terminal_nets`, `ignored_layers`, `device_recognition_only_layers`, the `parasitics` deck-gap reports)
 - **extract_spef** (`extract_spef.py`): SPEF (Standard Parasitic Exchange Format) export subsystem (identifiers, netgen integration, RC-star node generation)
@@ -87,6 +99,7 @@ The `gen` verb generates circuit layouts from PDK generators and composition rul
 
 - **gen_cmd** (`cli/gen_cmd.py`): CLI interface for generator and slicer invocation, parameter loading
 - **gen** (`gen.py`): Core generator dispatch, instance creation, hierarchy building, layout output
+- **gen_cmos_row** (`gen_cmos_row.py`): `klt gen cmos_row` — runs the `cmos_row*` stages from a SPICE subcircuit and publishes the GDS with its `klt.cmos_row.report/1` document (#11302)
 - **gen_layer_params** (`gen_layer_params.py`): PDK-specific parameter resolution and lookup tables (layer geometries, spacing rules, device parameters per family)
 - **gen_describe** (`gen_describe.py`): Per-family request validation and response description — the `_<family>_validate()` bounds checks and the `_<family>_describe()` functions that turn a built layout into the response envelope's `device_count`/`ports`/`drc_hints` fields; split out of `gen.py` per issue #2347
 

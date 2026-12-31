@@ -54,6 +54,7 @@ docs/
     inspect.md
     polygons.md
     kb.md
+    abut-check.md
     array-check.md
     fill.md
     keepout-check.md
@@ -66,6 +67,7 @@ docs/
     lvs.md
     mom.md
     netlist.md
+    device-limits.md
     pdk.md
     pex.md
     place-and-route.md
@@ -174,6 +176,8 @@ docs/
   library/                # standing resource library: mined resources -> what changed here
     README.md
   schemas/               # published JSON Schemas
+    chip-die.schema.json
+    chip-request.schema.json
     em-site-export.schema.json
     io-library.schema.json
     layout-plan-request.schema.json

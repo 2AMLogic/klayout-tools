@@ -10,7 +10,9 @@ whose target lies outside that mount.
 invocation's own and is not an input; the same command reading a file
 anywhere else names a caller's file (issue #11364: ``klt place-and-route
 --eco`` opens a routed database it never writes).
-``read_spef`` can name a request-supplied file in another directory.
+``read_spef`` can name a request-supplied file in another directory, and so
+can ``extract_parasitics``, whose ``-ext_model_file`` is a rules file (issue
+#12076).
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable, Iterator
+
+from ._liberty_includes import include_paths
 
 #: One file path per line, with literal percent and newline characters escaped.
 INPUT_FILES_ENV = "KLT_OPENROAD_INPUT_FILES"
@@ -32,7 +36,7 @@ _TCL_SEPARATORS = " \t\n\v\f\r"
 #: start of a line (Tcl ignores leading whitespace before a command).
 _INPUT_READ_RE = re.compile(
     rf"(?:read_liberty|read_lef|read_verilog|read_def|read_spef|read_db"
-    rf"|read_guides)[{_TCL_SEPARATORS}]"
+    rf"|read_guides|extract_parasitics)[{_TCL_SEPARATORS}]"
 )
 
 #: The two input commands that usually name the invocation's own checkpoint
@@ -147,11 +151,20 @@ def script_input_files(script_path: str) -> tuple[str, ...]:
         if match is None:
             continue
         command = match[0].strip(_TCL_SEPARATORS)
-        paths.extend(
+        words = [
             word
             for word in tcl_words(line)
             if _names_callers_file(command, word, script_dir)
-        )
+        ]
+        paths.extend(words)
+        if command == "read_liberty":
+            # A fragment the deck includes is an input the script never names.
+            paths.extend(
+                included
+                for word in words
+                if os.path.isfile(word)
+                for included in include_paths(word)
+            )
     return input_files(paths)
 
 

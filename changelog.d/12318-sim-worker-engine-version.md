@@ -1,0 +1,1 @@
+- Batch ngspice reports can identify the worker version after every deck or corner times out. `environment.engine_version_source` is `"worker_probe"` when the collector fills the version from agreeing worker probes (#12318).

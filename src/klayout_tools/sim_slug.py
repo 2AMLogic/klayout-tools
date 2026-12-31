@@ -26,10 +26,6 @@ def _slugify_label(label: str) -> str:
     return label.replace(".", "p").replace("=", "").replace("-", "n").replace("@", "v_")
 
 
-def _readable_slug(corner_id: str) -> str:
-    return _slugify_label(corner_id)
-
-
 #: ``<pvt>[/params:<pairs>][/options:<pairs>][/mc<n>]`` with at least one of
 #: the two axis segments -- the shape of a parameter- or options-axis ID.
 _PARAMS_ID_RE = re.compile(
@@ -76,7 +72,7 @@ def _slugify_corner_id(corner_id: str) -> str:
     digest = hashlib.sha256(corner_id.encode("utf-8")).hexdigest()
     if match is not None:
         return f"{_bound_slug(_slugify_label(match.group('pvt')))}_params_{digest}"
-    readable = _readable_slug(corner_id)
+    readable = _slugify_label(corner_id)
     prefix = _bound_slug(readable)
     if prefix == readable:
         return readable

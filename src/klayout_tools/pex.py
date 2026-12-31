@@ -45,6 +45,7 @@ from .extract import ExtractError, run_extract
 from .extract_resistance_graph_caps import ResistanceGraphCaps
 from .extract_substrate_global import GlobalPortRenames
 from .parasitics_file import one_snapshot
+from .parasitics_temperature import ResistanceTemperature
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
@@ -77,6 +78,11 @@ from .pex_errors import PexError as PexError
 from .pex_measure_command import run_measure_command
 from .pex_model_mismatch import _compare_device_models, _qualify_model_comparability
 from .pex_model_mismatch import _model_mismatch as _model_mismatch
+from .pex_model_selection import (
+    publish_netlists,
+    run_owned_output,
+    select_reference_models,
+)
 from .pex_multi_top import (
     _first_firing,
     _per_top_preflight,
@@ -110,8 +116,9 @@ from .pex_resistance_graph import (
     _resistance_graph_echo as _resistance_graph_echo,
 )
 from .pex_schematic_leg import INCLUDE_RE as _INCLUDE_RE
-from .pex_schematic_leg import absolutize_includes as _absolutize_includes
 from .pex_schematic_leg import adapted_schematic_netlist
+from .pex_schematic_leg import flatten_schematic_dut as _flatten_schematic_dut
+from .pex_schematic_leg import require_single_dut as _require_single_dut
 from .pex_schematic_leg import strip_quotes as _strip_quotes
 from .pex_tie_nets import (  # noqa: F401 -- re-exported, see pex_tie_nets
     _apply_tie_nets,
@@ -121,7 +128,6 @@ from .pex_tie_nets import (  # noqa: F401 -- re-exported, see pex_tie_nets
 from .sim import SimError, load_request, run_sim
 from .sim_osdi_pin import rebase_osdi_preload
 from .sim_request_overrides import refuse_corner_only_flags
-from .spice_flatten import SpiceFlattenError, flatten_spice
 
 __all__ = [
     "MEASURE_COMMAND_TIMEOUT_S",
@@ -1407,90 +1413,6 @@ def _testbench_inputs(
     }
 
 
-#: File name of the flattened schematic DUT ``--flatten-schematic`` writes
-#: under the run's artifact root (issue #2889).
-FLATTENED_SCHEMATIC_NAME = "schematic-dut.flat.spice"
-
-
-def _flatten_schematic_dut(
-    reference_netlist_path: str,
-    *,
-    work_dir: str,
-    top: str,
-    repo_root: str | None,
-    wrap_pins: Sequence[str] | None = None,
-) -> tuple[str, dict[str, Any]]:
-    """Flatten the schematic DUT ``reference_netlist_path`` to PDK leaf
-    devices (issue #2889, ``klt pex --flatten-schematic``) and write it to
-    ``<work_dir>/schematic-dut.flat.spice``.
-
-    Returns ``(flattened path, schematic_flatten report block)``. Every
-    locally defined subcircuit is inlined; ``top`` (the cell `klt extract`
-    wrapped its output in) is always kept as a `.subckt` definition so the
-    testbench's own `X...` line still binds. `X` targets with no local
-    definition are PDK leaf devices -- SPICE text alone cannot tell them
-    from a missing user subcircuit -- and are listed as
-    ``external_subckts`` for the caller to audit. See
-    :mod:`klayout_tools.spice_flatten` for the full rule set.
-
-    A flattener failure (cycle, `X`-call pin-count mismatch, a card it
-    cannot rename safely, unbalanced `.subckt`/`.ends`) is a
-    :class:`PexError` with ``code="schematic_flatten_<reason>"`` -- never a
-    partially flattened netlist.
-
-    A *fragment* DUT (no ``.subckt <top>``) is wrapped in one whose pins are
-    ``wrap_pins`` -- the extracted netlist's own header order (issue #4625);
-    ``schematic_flatten["wrapper"]`` then lists those pins (else ``None``).
-    """
-    text = _read_text(reference_netlist_path)
-    if text is None:
-        raise PexError(
-            "--flatten-schematic: schematic DUT could not be read: "
-            f"{reference_netlist_path}",
-            code="schematic_flatten_malformed",
-        )
-    try:
-        result = flatten_spice(
-            text,
-            top=top,
-            wrap_pins=wrap_pins,
-            banner=(
-                "flattened by klt pex --flatten-schematic from "
-                f"{os.path.basename(reference_netlist_path)} (issue #2889)"
-            ),
-        )
-    except SpiceFlattenError as exc:
-        raise PexError(
-            "--flatten-schematic: cannot flatten schematic DUT "
-            f"{reference_netlist_path}: {exc}",
-            code=f"schematic_flatten_{exc.code}",
-        ) from exc
-
-    flat_path = os.path.join(work_dir, FLATTENED_SCHEMATIC_NAME)
-    with open(flat_path, "w", encoding="utf-8") as handle:
-        handle.write(
-            _absolutize_includes(
-                result.text, os.path.dirname(os.path.abspath(reference_netlist_path))
-            )
-        )
-    return flat_path, {
-        "netlist": env_provenance.repo_relative_path(
-            flat_path or None, repo_root=repo_root
-        ),
-        "netlist_sha256": content_hash(flat_path),
-        "subckts": result.roots,
-        "inlined_instances": result.inlined_instances,
-        "inlined_subckts": result.inlined_subckts,
-        "external_subckts": result.external_subckts,
-        "already_flat": result.inlined_instances == 0,
-        "wrapper": (
-            {"synthesized": True, "pins": result.wrapper_pins}
-            if result.wrapper_pins is not None
-            else None
-        ),
-    }
-
-
 def _extract_device_only_leg(
     device_only_leg: bool,
     extracted_netlist_path: str,
@@ -1614,17 +1536,6 @@ def _resolve_testbench_body(
     return body_path, dut_path
 
 
-def _require_single_dut(dut_paths: Sequence[str]) -> None:
-    """Every testbench in one run must ``.include`` the same schematic DUT."""
-    if len(set(dut_paths)) > 1:
-        raise PexError(
-            "testbenches reference different schematic DUT netlists "
-            f"({sorted(set(dut_paths))!r}) -- klt pex expects every "
-            "testbench in one run to `.include` the same block's schematic "
-            "netlist, so a single reference_netlist can be reported"
-        )
-
-
 @output_lock.owns_run
 @pex_async.keeps_submitted_netlist
 @one_snapshot()
@@ -1671,6 +1582,8 @@ def run_pex(
     mom_rlc_capacitance_ff: float | None = None,
     mom_rlc_inductance_nh: float | None = None,
     parasitics_file: str | None = None,
+    resistance_temperature: ResistanceTemperature | None = None,
+    unmapped_net_resistance: str | None = None,
     measure_command: Sequence[str] | None = None,
     reference_netlist: str | None = None,
     measure_timeout_s: float | None = None,
@@ -1726,53 +1639,49 @@ def run_pex(
       committed ``klt extract`` netlist conventionally occupies (issue
       #10369); an explicit ``output`` is written exactly as given.
 
-    **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output``
-    and the extraction options (``deck_options`` through
-    ``parasitics_file``, except ``tie_nets``) go to
-    :func:`~klayout_tools.extract.run_extract` with ``parasitics=True``,
-    unless ``runset`` selects the runset engine
-    (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select
-    multi-top mode (:mod:`klayout_tools.pex_multi_top`). In every other mode
-    an omitted ``output`` keeps `klt extract`'s own ``<layout>.spice`` default.
-    ``device_equivalence`` is compiled up front, so a malformed expression
-    raises :class:`PexError` before any I/O; ``tie_nets`` is applied to the
-    extracted netlists after extraction, before any leg runs. ``backend``,
-    ``timeout_s`` and the batch sharding flags reach every
-    :func:`~klayout_tools.sim.run_sim` call; ``submit_only``/``attach`` run
-    every leg asynchronously (:mod:`klayout_tools.pex_async`, whose refusals
-    and ``"submitted"`` payload the guide details). ``artifacts_dir``
-    (default ``.klt/pex/`` beside ``layout_path``) receives the generated
-    testbench copies and the simulations' artifacts.
+    **Inputs.** ``deck_name``/``top``/``pdk_variant``/``pdk_root``/``output`` and the
+    extraction options (``deck_options`` through ``resistance_temperature``, except
+    ``tie_nets``) go to :func:`~klayout_tools.extract.run_extract` with
+    ``parasitics=True``, unless ``runset`` selects the runset engine
+    (:mod:`klayout_tools.pex_runset`); two or more ``top`` names select multi-top mode
+    (:mod:`klayout_tools.pex_multi_top`). In every other mode an omitted ``output``
+    keeps `klt extract`'s own ``<layout>.spice`` default; ``unmapped_net_resistance``
+    (issue #12071) is the merged runset route's alone, refused off that route.
+    ``device_equivalence`` is compiled up front, so a malformed expression raises
+    :class:`PexError` before any I/O; ``tie_nets`` is applied to the extracted netlists
+    after extraction, before any leg runs. ``backend``, ``timeout_s`` and the batch
+    sharding flags reach every :func:`~klayout_tools.sim.run_sim` call;
+    ``submit_only``/``attach`` run every leg asynchronously
+    (:mod:`klayout_tools.pex_async`, whose refusals and ``"submitted"`` payload the
+    guide details). ``artifacts_dir`` (default ``.klt/pex/`` beside ``layout_path``)
+    receives the generated testbench copies and the simulations' artifacts.
 
     **The report.** ``status`` (``"pass"``, ``"fail"``, ``"error"`` or
-    ``"not_checked"``) grades the extracted side only. ``delta[]`` holds one
-    row per ``(corner_id, measurement name)``; ``coverage`` says how much of
-    the requested comparison ran (``docs/coverage-contract.md``).
-    ``extraction``, ``body_bias`` and ``provenance`` describe the extraction;
-    ``device_only_leg`` adds a parasitic-free third leg and
-    ``flatten_schematic`` runs the schematic leg on a flattened DUT, the guide
-    documenting the fields each adds; ``digital_in_place`` (issue #10244) is
-    ``null`` unless ``digital_in_place_cell``/``digital_switch_sources``
-    declare a placed, switching digital block under the single ``top``: its
-    placement and switching cards are checked before anything simulates, and
-    on the merged runset route its leg must have attached parasitics
-    (:mod:`klayout_tools.pex_digital_in_place`). The remaining fields are
-    diagnostics, reported rather than raised: ``pin_count_mismatch``,
-    ``flat_dut_mismatch`` and ``pin_order_mismatch`` skip the extracted leg
-    and are ``null`` in measurement-command and extraction-only mode (neither
-    reuses the testbench ``X...`` line); ``instance_params_not_carried`` and
-    ``device_delta`` never change ``status``, and a ``model_set`` ``model_mismatch``
-    turns a passing one into ``"not_checked"``; ``backend_failure`` and
-    ``unfinished`` record an extracted or device-only leg that failed or lost shards.
+    ``"not_checked"``) grades the extracted side only. ``delta[]`` holds one row per
+    ``(corner_id, measurement name)``; ``coverage`` says how much of the requested
+    comparison ran (``docs/coverage-contract.md``). ``extraction``, ``body_bias`` and
+    ``provenance`` describe the extraction; ``device_only_leg`` adds a parasitic-free
+    third leg and ``flatten_schematic`` runs the schematic leg on a flattened DUT, the
+    guide documenting the fields each adds; ``digital_in_place`` (issue #10244) is
+    ``null`` unless ``digital_in_place_cell``/``digital_switch_sources`` declare a
+    placed, switching digital block under the single ``top``: its placement and
+    switching cards are checked before anything simulates, and on the merged runset
+    route its leg must have attached parasitics
+    (:mod:`klayout_tools.pex_digital_in_place`). The remaining fields are diagnostics,
+    reported rather than raised: ``pin_count_mismatch``, ``flat_dut_mismatch`` and
+    ``pin_order_mismatch`` skip the extracted leg and are ``null`` in
+    measurement-command and extraction-only mode (neither reuses the testbench ``X...``
+    line); ``instance_params_not_carried`` and ``device_delta`` never change ``status``,
+    and a ``model_set`` ``model_mismatch`` turns a passing one into ``"not_checked"``;
+    ``backend_failure`` and ``unfinished`` record an extracted or device-only leg that
+    failed or lost shards.
 
-    **Output-directory ownership.** The run holds ``artifacts_dir`` for its
-    whole lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a competing
-    cooperating run raises :class:`~klayout_tools.output_lock.OutputDirLockedError`.
-    The nested ``run_sim`` calls inherit that ownership; ``_ownership`` is internal.
+    **Output-directory ownership.** The run holds ``artifacts_dir`` for its whole
+    lifetime (:func:`klayout_tools.output_lock.hold_output_dir`); a competing run
+    raises :class:`~klayout_tools.output_lock.OutputDirLockedError`. The nested
+    ``run_sim`` calls inherit that ownership; ``_ownership`` is internal.
     """
-    # Issue #9409: a malformed `--device-equivalence` expression is refused
-    # before any I/O -- `run_pex_dry_run`'s first check too.
-    equivalence = require_device_equivalence(device_equivalence)
+    equivalence = require_device_equivalence(device_equivalence)  # #9409, before I/O
     # Issue #4619: refuse unrepresentable async combinations before any I/O.
     pex_async.validate_async_flags(
         submit_only=submit_only,
@@ -1835,6 +1744,7 @@ def run_pex(
         resistance_network=resistance_network,
         digital_in_place=digital_in_place is not None,
         merged=pex_runset.has_parasitic_source(deck_name, parasitics_file),
+        unmapped=unmapped_net_resistance,
     )
 
     # Issue #1261: every input-path field this run's own JSON response
@@ -1870,9 +1780,7 @@ def run_pex(
             requests,  # issue #10301: each card against its request's stop time
         )
 
-    # Issue #7818: the 27 extraction options every helper downstream of this
-    # entry point reads, bundled once -- the flat keyword signature above is
-    # the public contract and stays unchanged.
+    # Issue #7818: the extraction options, bundled once; the flat signature is public.
     options = pex_runset.PexExtractOptions(
         top=tops[0] if tops else None,
         pdk_variant=pdk_variant,
@@ -1902,6 +1810,8 @@ def run_pex(
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
         parasitics_file=parasitics_file,
+        resistance_temperature=resistance_temperature,
+        unmapped_net_resistance=unmapped_net_resistance,
     )
     work_dir = _pex_work_dir(artifacts_dir, layout_path)
     # Issue #4619: routes each `run_sim` leg (blocking / submit / attach).
@@ -1912,18 +1822,28 @@ def run_pex(
         request=submit_request,
         device_only_leg=device_only_leg,
     )
+    # Issue #12224: a netlist that will be rewritten is extracted run-owned.
+    output, published = run_owned_output(
+        _netlist_output(output, artifacts_dir, layout_path, extract_only=extract_only),
+        deck=deck_name,
+        tops=tops,
+        work_dir=work_dir,
+        layout_path=layout_path,
+        reference_netlist=reference_netlist,
+        testbenches=zip(testbench_paths, requests, strict=True),
+        resolve=_resolve_testbench_body,
+    )
     extract_report, per_top_reports = legs.extract(
         extract_every_top,
         layout_path,
         deck_name,
         tops,
-        output=_netlist_output(
-            output, artifacts_dir, layout_path, extract_only=extract_only
-        ),
+        output=output,
         artifacts_dir=artifacts_dir,
         runset=runset,
         options=options,
     )
+    extract_report.update(published)
     # Issue #11089: a declared merged leg that attached no card makes no claim.
     _digital_in_place_attached(digital_in_place, extract_report)
 
@@ -1945,14 +1865,6 @@ def run_pex(
     # leaves the netlist (and the whole report) untouched.
     ext_path, dev_path = extracted_netlist_path, device_only_netlist_path
     _tie_nets_in_legs(tie_nets, extract_report, ext_path, dev_path)
-    # The tie rewrites `extracted_netlist_path` in place, so the extract-time
-    # hash no longer identifies the file the report points at: re-hash it.
-    extracted_netlist_sha256 = (
-        sha256_file(extracted_netlist_path)
-        if tie_nets
-        else extract_report["netlist_sha256"]
-    )
-
     os.makedirs(work_dir, exist_ok=True)
     leg_extracted, leg_device_only = adapt_leg_netlists(
         deck_name, ext_path, dev_path, work_dir, skip=extract_only or command_mode
@@ -1991,6 +1903,49 @@ def run_pex(
             }
         )
     _require_single_dut(dut_paths)
+    # One `reference_netlist` for the whole run either way: every testbench's
+    # single `.include` target in testbench mode, the caller's own
+    # `--reference-netlist` in `--measure-command` mode (issue #2478).
+    # Issue #3739: `--extract-only` has no schematic side at all -- the
+    # reference netlist is `None` and the three netlist diagnostics below
+    # have nothing to compare, so they are skipped rather than faked.
+    reference_netlist_path = _resolve_reference_netlist_path(
+        extract_only, reference_netlist, dut_paths
+    )
+    # Issue #2889: `--flatten-schematic` -- the netlist the schematic leg
+    # actually runs (and every diagnostic below compares) is a flattened
+    # copy of the DUT; `reference_netlist` keeps naming the caller's file.
+    schematic_flatten: dict[str, Any] | None = None
+    schematic_netlist_path = reference_netlist_path
+    if flatten_schematic:
+        schematic_netlist_path, schematic_flatten = _flatten_schematic_dut(
+            reference_netlist_path,
+            work_dir=work_dir,
+            top=schematic_top or extract_report["top"],
+            repo_root=outputs_root,
+            wrap_pins=(
+                _subckt_interfaces(_read_text(extracted_netlist_path) or "").get(
+                    extract_report["top"].lower(), (None, None)
+                )[1]
+            ),
+        )
+
+    # Issue #12224: call the fixed-width resistor wrappers of the schematic the
+    # solver sees on the extracted side too, before any leg reads those files.
+    model_selection_fields = select_reference_models(
+        schematic_netlist_path,
+        extract_report,
+        per_top_reports,
+        device_only_netlist_path,
+        deck=deck_name,
+    )
+    # A tie or selection rewrites `extracted_netlist_path` in place, so only a
+    # tied run re-hashes here; the selection refreshed the report's own hash.
+    extracted_netlist_sha256 = (
+        sha256_file(extracted_netlist_path)
+        if tie_nets
+        else extract_report["netlist_sha256"]
+    )
 
     # Issue #4619: an `--attach` manifest must match this run's inputs.
     request_shas = {
@@ -2003,16 +1958,7 @@ def run_pex(
         schematic_top=schematic_top,
         bind_pins_by_name=bind_pins_by_name,
     )
-    # One `reference_netlist` for the whole run either way: every testbench's
-    # single `.include` target in testbench mode, the caller's own
-    # `--reference-netlist` in `--measure-command` mode (issue #2478).
-    # Issue #3739: `--extract-only` has no schematic side at all -- the
-    # reference netlist is `None` and the three netlist diagnostics below
-    # have nothing to compare, so they are skipped rather than faked.
-    reference_netlist_path = _resolve_reference_netlist_path(
-        extract_only, reference_netlist, dut_paths
-    )
-
+    device_only_published = publish_netlists(extract_report, device_only_netlist_path)
     # Issue #2875: hashed at the resolution point, before either side runs
     # (`None` for `--extract-only`, which has no reference netlist).
     reference_netlist_sha256 = content_hash(reference_netlist_path)
@@ -2032,9 +1978,6 @@ def run_pex(
     )
     pin_netlist = leg_extracted if bind_pins_by_name else extracted_netlist_path
 
-    # Issue #2889: `--flatten-schematic` -- the netlist the schematic leg
-    # actually runs (and every diagnostic below compares) is a flattened
-    # copy of the DUT; `reference_netlist` keeps naming the caller's file.
     bound_bodies = _bound_testbenches(
         schematic_top,
         extract_report["top"],
@@ -2042,21 +1985,6 @@ def run_pex(
         [item["netlist"] for item in input_identity],
         pin_netlist,
     )
-    schematic_flatten: dict[str, Any] | None = None
-    schematic_netlist_path = reference_netlist_path
-    if flatten_schematic:
-        schematic_netlist_path, schematic_flatten = _flatten_schematic_dut(
-            reference_netlist_path,
-            work_dir=work_dir,
-            top=schematic_top or extract_report["top"],
-            repo_root=outputs_root,
-            wrap_pins=(
-                _subckt_interfaces(_read_text(extracted_netlist_path) or "").get(
-                    extract_report["top"].lower(), (None, None)
-                )[1]
-            ),
-        )
-
     per_top_preflight = _per_top_preflight(
         tops,
         schematic_netlist=schematic_netlist_path,
@@ -2443,7 +2371,7 @@ def run_pex(
         "layout": env_provenance.repo_relative_path(
             layout_path or None, repo_root=repo_root
         ),
-        # Multi-top legs read a private copy; the report names `-o` (#11583).
+        # Legs may read a run-owned copy; the report names `-o` (#11583).
         "netlist": env_provenance.repo_relative_path(
             extract_report.get("published_netlist_path", extracted_netlist_path),
             repo_root=outputs_root,
@@ -2564,6 +2492,8 @@ def run_pex(
         # MOS flavour substituted for want of voltage-domain markers); it
         # never skips a leg, and `kind: "model_set"` qualifies `status` above.
         "model_mismatch": model_mismatch,
+        # Additive (issue #12224): only when cards were rewritten to wrappers.
+        **model_selection_fields,
         # Additive field (issue #8196): per shared leaf model, the call-site
         # parameter names the reference sets and the extracted cards do not
         # (`null` without a reference, `{}` when all are carried); never enforced.
@@ -2584,6 +2514,9 @@ def run_pex(
         **port_binding,
     }
     result |= _device_only_result_fields(
-        device_only_netlist_path, device_only_parity, repo_root=outputs_root
+        device_only_netlist_path,
+        device_only_parity,
+        repo_root=outputs_root,
+        published_path=device_only_published,
     )
     return with_fidelity_warnings(result, deck_name, model_warnings, extract_report)

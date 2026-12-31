@@ -214,8 +214,9 @@ def progress(comparisons: list[Comparison], proven: frozenset[str]) -> dict[str,
     }
 
 
-def proof_summary(details: dict[str, Any]) -> str:
-    """How far an unfinished proof got, from an established map's fields."""
+def proof_summary(details: dict[str, Any], kind: str) -> str:
+    """How far an unfinished proof got, from an established map's fields;
+    ``kind`` names whose input bits they are."""
 
     done, total = details["proven"], details["compared"]
     unproven = details["unproven"]
@@ -226,7 +227,7 @@ def proof_summary(details: dict[str, Any]) -> str:
         f"proven {done['registers']} of {details['registers']['mapped']} register "
         f"pair(s), {done['output_bits']} of {total['output_bits']} primary output "
         f"bit(s) and {done['register_input_bits']} of "
-        f"{total['register_input_bits']} flip-flop input bit(s); not proven: {names}"
+        f"{total['register_input_bits']} {kind} input bit(s); not proven: {names}"
     )
 
 

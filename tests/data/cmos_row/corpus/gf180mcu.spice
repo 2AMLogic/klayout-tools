@@ -1,0 +1,59 @@
+* klt gen cmos_row corpus, gf180mcu 3.3 V simulator models on M cards.
+* The mux, latch and AOI21 use a longer channel: the wider gate pitch
+* gives the router the tracks it needs.
+
+* Inverter.
+.subckt inv A Y VPWR VGND
+MN Y A VGND VGND nfet_03v3 w=0.65u l=0.28u
+MP Y A VPWR VPWR pfet_03v3 w=1u l=0.28u
+.ends inv
+
+* Two-input NAND.
+.subckt nand2 A B Y VPWR VGND
+MNA mid A VGND VGND nfet_03v3 w=0.65u l=0.28u
+MNB Y B mid VGND nfet_03v3 w=0.65u l=0.28u
+MPA Y A VPWR VPWR pfet_03v3 w=1u l=0.28u
+MPB Y B VPWR VPWR pfet_03v3 w=1u l=0.28u
+.ends nand2
+
+* Two-input NOR.
+.subckt nor2 A B Y VPWR VGND
+MNA Y A VGND VGND nfet_03v3 w=0.65u l=0.28u
+MNB Y B VGND VGND nfet_03v3 w=0.65u l=0.28u
+MPA mid A VPWR VPWR pfet_03v3 w=1u l=0.28u
+MPB Y B mid VPWR pfet_03v3 w=1u l=0.28u
+.ends nor2
+
+* Y = !((A & B) | C), a planner/scheduler oracle case.
+.subckt aoi21 A B C Y VPWR VGND
+MNA Y A mid VGND nfet_03v3 w=0.65u l=0.8u
+MNB mid B VGND VGND nfet_03v3 w=0.65u l=0.8u
+MNC Y C VGND VGND nfet_03v3 w=0.65u l=0.8u
+MPA x A VPWR VPWR pfet_03v3 w=1u l=0.8u
+MPB x B VPWR VPWR pfet_03v3 w=1u l=0.8u
+MPC Y C x VPWR pfet_03v3 w=1u l=0.8u
+.ends aoi21
+
+* 2:1 transmission-gate mux with its select inverter: Y = S ? B : A.
+.subckt mux2 A B S Y VPWR VGND
+MNA Y SB A VGND nfet_03v3 w=0.65u l=0.8u
+MNB Y S B VGND nfet_03v3 w=0.65u l=0.8u
+MNS SB S VGND VGND nfet_03v3 w=0.65u l=0.8u
+MPA Y S A VPWR pfet_03v3 w=1u l=0.8u
+MPB Y SB B VPWR pfet_03v3 w=1u l=0.8u
+MPS SB S VPWR VPWR pfet_03v3 w=1u l=0.8u
+.ends mux2
+
+* Transmission-gate D-latch, transparent while CK is high.
+.subckt dlatch D CK Q VPWR VGND
+MNCK CKB CK VGND VGND nfet_03v3 w=0.65u l=0.8u
+MNI X CK D VGND nfet_03v3 w=0.65u l=0.8u
+MNQB QB X VGND VGND nfet_03v3 w=0.65u l=0.8u
+MNQ Q QB VGND VGND nfet_03v3 w=0.65u l=0.8u
+MNFB X CKB Q VGND nfet_03v3 w=0.65u l=0.8u
+MPCK CKB CK VPWR VPWR pfet_03v3 w=1u l=0.8u
+MPI X CKB D VPWR pfet_03v3 w=1u l=0.8u
+MPQB QB X VPWR VPWR pfet_03v3 w=1u l=0.8u
+MPQ Q QB VPWR VPWR pfet_03v3 w=1u l=0.8u
+MPFB X CK Q VPWR pfet_03v3 w=1u l=0.8u
+.ends dlatch

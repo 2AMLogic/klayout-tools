@@ -20,8 +20,10 @@ from . import (
     sim_batch,
     sim_batch_async,
     sim_batch_launch_process,
+    sim_batch_owner,
     sim_batch_shard_map,
     sim_batch_shards,
+    sim_batch_submit_dispatch,
     sim_batch_submit_record,
     sim_batch_transport,
     sim_decks,
@@ -35,7 +37,6 @@ from . import (
 )
 from .output_lock import hold_output_dir, owns_run
 from .sim_batch_prelaunch import reconcile_engine_minimum
-from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
 from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
@@ -83,6 +84,7 @@ def submit(
     digest = sim_batch_shards.request_sha256(request)
     hint = sim_outdir.deck_submit_hint(artifacts_dir, map_path, digest)
     _ownership.enter_context(hold_output_dir(outdir, hint=hint))
+    _ownership.enter_context(sim_batch_owner.session())
     sim_decks_split_outputs.refuse_report_out(report_out, map_path)
     document = None
     if os.path.lexists(map_path):
@@ -257,6 +259,11 @@ def _record(
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
         roots = _verify_inputs(prepared, manifest, staging)
         _verify_location(request, document, prepared[0].config, path)
+        manifest._location.update(
+            sim_decks_shard_map.admit(
+                path, request, document, prepared[0].config, "--submit-only"
+            )
+        )
         uploads = {}
         for item in prepared:
             entry = manifest.prior[str(item.index)]
@@ -308,6 +315,7 @@ def _new_plan(
         prior=prior,
         location={
             **location,
+            **sim_decks_shard_map.admit(path, request, {}, prepared[0].config, "run"),
             **sim_batch_shards.shard_map_request_fields(request),
             "mode": sim_decks.DECK_MODE,
             sim_decks_split.SLICES_KEY: [item.ids for item in prepared],
@@ -339,33 +347,7 @@ def _launch(
         )
         errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
-    failures = []
-    causes = []
-    for entry in manifest._merged_entries():
-        error = errors.get(entry["index"])
-        state = entry["state"]
-        if state in ("launched", "collected") and error is None:
-            continue
-        error = unfinished_shard_cause(error, state, entry["job_id"], manifest.path)
-        reason = "launch outcome unknown" if state == "launching" else state
-        failures.append(
-            f"shard {entry['index']} (job {entry['job_id']}): {reason}"
-            + (f" ({error})" if error else "")
-        )
-        if error is not None:
-            causes.append(error)
-    if failures:
-        # An unknown launch may still start, so it outranks a settled failure:
-        # callers branch on the code and need that job's id.
-        cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
-        raise SimError(
-            "--submit-only: "
-            + "\n".join(failures)
-            + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
-            "to retry eligible shards, or use --attach with --collect-partial.",
-            code=cause.code or "batch_error",
-            carried=(manifest.path,),
-        ) from cause
+    sim_batch_submit_dispatch.refuse_unfinished(manifest, errors, units="decks")
 
 
 def _launch_shard(

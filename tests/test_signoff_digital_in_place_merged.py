@@ -10,6 +10,9 @@ envelope fixtures this file reuses.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from klayout_tools.pex_boundary_paths import boundary_paths, merged_boundary_paths
@@ -289,3 +292,68 @@ def test_digital_in_place_line_names_a_partial_merge():
         "(coverage=partial (0 runset nets unmatched, 1 curated islands unmatched, "
         "1 couplings omitted))"
     ) in line
+
+
+# --- A report saved before issue #12071 reworded the supply scope ---------- #
+
+#: A whole passing report written by the source at ``fb270dade``, the last
+#: commit before the rewording (its version string names that commit). Never
+#: regenerate it with current code: the reader must recognise the old text.
+_SAVED = Path(__file__).parent / "data/pex_merged_digital_in_place_pre_12071.json"
+
+
+def _saved_report():
+    return json.loads(_SAVED.read_text())
+
+
+def test_a_report_saved_before_the_reworded_supply_scope_still_grades(tmp_path):
+    saved = _saved_report()
+    block = saved["digital_in_place"]
+    corr = saved["extraction"]["net_correspondence"]
+    assert block["boundary_paths"] != merged_boundary_paths(corr)  # the older text
+
+    (status, reason), item = _graded(tmp_path, saved)
+
+    assert (status, reason) == ("met", None)
+    assert item["citation"]["digital_in_place"] == block
+
+
+def _old_scope(saved):
+    return saved["digital_in_place"]["boundary_paths"]["shared_supply_ground"]["scope"]
+
+
+@pytest.mark.parametrize(
+    ("path", "field", "value"),
+    [
+        ("shared_supply_ground", "scope", lambda s: _old_scope(s) + "."),
+        (
+            "shared_supply_ground",
+            "scope",
+            lambda s: _old_scope(s).replace("no signal crosses", "a signal crosses"),
+        ),
+        ("shared_supply_ground", "modelled", lambda s: True),
+        ("shared_supply_ground", "distributed_rc", lambda s: True),
+        ("inter_block_coupling", "modelled", lambda s: False),
+        ("inter_block_coupling", "scope", lambda s: "all nets"),
+        ("inter_block_coupling", "coverage", lambda s: None),
+        ("substrate", "dc_tie", lambda s: None),
+        ("substrate", "scope", lambda s: "none"),
+    ],
+)
+def test_an_edited_saved_report_is_refused(tmp_path, path, field, value):
+    saved = _saved_report()
+    edited = value(saved)
+    entry = saved["digital_in_place"]["boundary_paths"][path]
+    assert entry[field] != edited
+    entry[field] = edited
+
+    assert _graded(tmp_path, saved)[0] == ("unmet", REASON_DIGITAL_NOT_IN_PLACE)
+
+
+def test_the_old_statement_is_refused_on_a_current_correspondence(tmp_path):
+    """The older text stands only for a report that predates the option: a
+    current merge publishes ``shielding_resistance_nets``, even when empty."""
+    saved = _saved_report()
+    saved["extraction"]["net_correspondence"]["shielding_resistance_nets"] = []
+
+    assert _graded(tmp_path, saved)[0] == ("unmet", REASON_DIGITAL_NOT_IN_PLACE)

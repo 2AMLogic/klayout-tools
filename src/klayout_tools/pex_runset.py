@@ -1,40 +1,34 @@
-"""``klt pex --engine klayout-runset`` (issues #6559/#6606): the runset-engine
-route.
+"""``klt pex --engine klayout-runset`` (issues #6559/#6606): the runset-engine route.
 
-``klt pex`` always extracted through a curated ``--deck``. For a block whose
-core device family only the PDK's own KLayout LVS runset recognises (IHP's
-``pnpMPA`` on ``sg13cmos5l``), every ``delta[]`` row of such a run compared
-two different circuits. This route extracts the leg with
-``klt extract --engine klayout-runset`` instead, so the device set is the
-right one.
+``klt pex`` always extracted through a curated ``--deck``. For a block whose core device
+family only the PDK's own KLayout LVS runset recognises (IHP's ``pnpMPA`` on
+``sg13cmos5l``), every ``delta[]`` row of such a run compared two different circuits.
+This route extracts the leg with ``klt extract --engine klayout-runset`` instead, so the
+device set is the right one.
 
-**What the route is, and is not.** A plain runset leg is a *device-level*
-netlist with **no parasitics**: nothing in that leg joins the runset's
-devices with the curated deck's parasitics (that needs a net correspondence
-between two independently-numbered extractions). ``--deck <curated>`` is
-the **merged** route (issue #6606, :mod:`klayout_tools.pex_net_correspondence`):
-it also runs that curated deck with parasitics, joins the two extractions by
-measured geometric rules, and attaches the curated parasitic network to the
-runset devices -- unmatched nets and split/merge disagreements disclosed in
-``extraction.net_correspondence``, never silently dropped or merged. A
-plain runset leg still does **not** by itself satisfy
-``docs/design-evidence-tiers.md`` T1 item 7's intent, and ``klt signoff``
-now refuses it for item 7 (``no_parasitics``); ``--digital-in-place`` is
-refused on it too, and the merged route carries it (issue #11089); every
-``extraction`` field
-this module adds says which shape the leg is in machine-readable form, and
-is present **only** under this engine, so a default-engine envelope is
-byte-identical to one produced before the route existed.
+**What the route is, and is not.** A plain runset leg is a *device-level* netlist with
+**no parasitics**: nothing in that leg joins the runset's devices with the curated
+deck's parasitics (that needs a net correspondence between two independently-numbered
+extractions). ``--deck <curated>`` is the **merged** route (issue #6606,
+:mod:`klayout_tools.pex_net_correspondence`): it also runs that curated deck with
+parasitics, joins the two extractions by measured geometric rules, and attaches the
+curated parasitic network to the runset devices -- unmatched nets and split/merge
+disagreements disclosed in ``extraction.net_correspondence``, never silently dropped or
+merged. A plain runset leg still does **not** by itself satisfy
+``docs/design-evidence-tiers.md`` T1 item 7's intent, and ``klt signoff`` now refuses it
+for item 7 (``no_parasitics``); ``--digital-in-place`` is refused on it too, and the
+merged route carries it (issue #11089); every ``extraction`` field this module adds says
+which shape the leg is in machine-readable form, and is present **only** under this
+engine, so a default-engine envelope is byte-identical to one produced before the route
+existed.
 
-What lives here rather than in :mod:`klayout_tools.pex` (size ratchet): the
-argument bundle, the ``run_extract`` option mapping, the refusal of the two
-``klt pex`` options the extraction-side refusal table cannot see, and the
-``extraction`` disclosure fields. Every *other* parasitic-only option is
-refused by name inside ``run_extract`` itself (and, on the merged route, by
-the correspondence module), from the same
-``REFUSED_FLAG_BY_PARAM`` table ``klt extract`` uses -- ``klt pex`` passes
-them through unchanged, so the two verbs cannot disagree about what the
-runset engine cannot honour.
+What lives here rather than in :mod:`klayout_tools.pex` (size ratchet): the argument
+bundle, the ``run_extract`` option mapping, the refusal of the two ``klt pex`` options
+the extraction-side refusal table cannot see, and the ``extraction`` disclosure fields.
+Every *other* parasitic-only option is refused by name inside ``run_extract`` itself
+(and, on the merged route, by the correspondence module), from the same
+``REFUSED_FLAG_BY_PARAM`` table ``klt extract`` uses -- ``klt pex`` passes them through
+unchanged, so the two verbs cannot disagree about what the runset engine cannot honour.
 """
 
 from __future__ import annotations
@@ -56,7 +50,9 @@ from .extract_runset_flags import (
 from .extract_runset_spice import DeviceParams
 from .extract_spef import ExtractError
 from .parasitics_file import layer_source_file
+from .parasitics_temperature import ResistanceTemperature
 from .pex_errors import PexError
+from .pex_merged_flags import refuse_unmapped_net_resistance
 
 
 @dataclass(frozen=True)
@@ -109,6 +105,9 @@ class PexExtractOptions:
     mom_rlc_inductance_nh: float | None = None
     # Issue #11236: the `--parasitics-file` coefficient file, or `None`.
     parasitics_file: str | None = None
+    # Issue #12122: evaluate the resistances at a temperature, or ``None``.
+    resistance_temperature: ResistanceTemperature | None = None
+    unmapped_net_resistance: str | None = None  # issue #12071, merged route only
 
     def run_extract_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the parasitics-path ``run_extract`` call
@@ -154,6 +153,7 @@ class PexExtractOptions:
             "mom_rlc_capacitance_ff": self.mom_rlc_capacitance_ff,
             "mom_rlc_inductance_nh": self.mom_rlc_inductance_nh,
             "parasitics_file": self.parasitics_file,
+            "resistance_temperature": self.resistance_temperature,
         }
 
     def device_only_kwargs(self, deck_name: str | None = None) -> dict[str, Any]:
@@ -323,6 +323,7 @@ def refuse_unsupported(
     resistance_network: bool = False,
     digital_in_place: bool = False,
     merged: bool = False,
+    unmapped: str | None = None,
 ) -> None:
     """Refuse, by name, the ``klt pex`` options only a parasitic-annotated
     extraction can serve and ``run_extract``'s own refusal table never sees --
@@ -345,6 +346,8 @@ def refuse_unsupported(
     declaration is then checked against the cards it actually wrote. The
     other three options are refused on both shapes.
     """
+    # Issue #12071: ``--unmapped-net-resistance`` is the merged route's alone.
+    refuse_unmapped_net_resistance(unmapped, merged=merged and runset is not None)
     if runset is None:
         return
     refused = [

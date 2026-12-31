@@ -26,6 +26,7 @@ from helpers.batch_launch_harness import (
 )
 from klayout_tools import sim_batch_launch_process as launch_process
 from klayout_tools import sim_batch_launch_supervisor as supervisor
+from test_sim_batch import _error_envelope
 
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="process groups")
 
@@ -43,8 +44,9 @@ exit 0
 #: Holds the supervisor, before it can admit anything, until the lifeline cuts.
 _PAUSED_SUPERVISOR = """
 import os, runpy, select, sys
-open(os.path.join(os.environ["FAKE_DIR"], "paused"), "w").close()
-select.select([int(sys.argv[1])], [], [], 60)
+if sys.argv[5:7] == ["launch", "--job"]:  # not an input upload
+    open(os.path.join(os.environ["FAKE_DIR"], "paused"), "w").close()
+    select.select([int(sys.argv[1])], [], [], 60)
 runpy.run_path({real!r}, run_name="__main__")
 """
 
@@ -60,6 +62,49 @@ def _deck_request(fleet, count: int) -> str:
     path = fleet.root / "decks.json"
     path.write_text(json.dumps({**request, "decks": decks}))
     return str(path)
+
+
+@pytest.mark.parametrize("window", ["capacity backoff", "report-only"])
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("earlier_receipt", [False, True])
+def test_interrupt_with_no_paid_launch_outstanding(
+    fleet, window, signum, earlier_receipt
+):
+    out_dir = fleet.root / "out"
+    out_dir.mkdir()
+    receipt = out_dir / "batch-receipt.json"
+    earlier = json.dumps({"job_id": "earlier-job", "state": None}, indent=2) + "\n"
+    if earlier_receipt:
+        receipt.write_text(earlier)
+    args = ["-o", str(out_dir), "--format", "json"]
+    if window == "capacity backoff":
+        client = _Client(
+            fleet, [fleet.request(), *args, "--wait-for-capacity", "600"], mode="refuse"
+        )
+        client.running_until(
+            lambda: "waiting for capacity" in client.stderr.read_text(), "a refusal"
+        )
+    else:
+        request = fleet.request(batch={"max_launch_attempts": 2})
+        client = _Client(fleet, [request, *args])
+        _launchers_up(client, fleet, 1)
+
+    client.process.send_signal(signum)
+    code, _, err = client.finish()
+
+    [job_id] = fleet.launches()
+    assert code == 1 and "Traceback" not in err, err
+    error = _error_envelope(err)["error"]
+    assert error["code"] == "batch_client_interrupted"
+    for message in (err.partition("\n{")[0], error["message"]):
+        assert "no launch is outstanding" in message.lower()
+        assert "may or may not have launched" not in message
+        assert job_id in message and signum.name in message
+    if earlier_receipt:
+        assert receipt.read_text() == earlier
+    else:
+        assert not receipt.exists()
+    _assert_no_later_launch(fleet, [job_id])
 
 
 @pytest.mark.parametrize("submit_only", [False, True])
@@ -90,6 +135,39 @@ def test_interrupted_split_deck_list_launches_nothing_more(fleet, signum, submit
     shard_map = json.loads((out_dir / "batch-shards.json").read_text())
     states = sorted(shard["state"] for shard in shard_map["shards"])
     assert states.count("launching") == 2 and "launched" not in states
+    if submit_only:
+        _assert_repeat_submit_explains_recovery(
+            fleet, client_args=[*args, "--submit-only"], first_output=out + err
+        )
+
+
+def _assert_repeat_submit_explains_recovery(fleet, client_args, first_output):
+    """Both the interrupted submit and its repeat say a ``launching`` shard is
+    not retried and name every such job (issue #12192); the repeat launches
+    the eligible shards alone."""
+    map_path = fleet.root / "out" / "batch-shards.json"
+
+    def rows(*states: str) -> list[str]:
+        shards = json.loads(map_path.read_text())["shards"]
+        return [shard["job_id"] for shard in shards if shard["state"] in states]
+
+    launched = fleet.launches()
+    unconfirmed, eligible = rows("launching"), rows("pending", "submitted")
+    status, out, err = _Client(fleet, client_args, mode="ok").finish()
+
+    assert status == 1, err
+    assert fleet.launches()[: len(launched)] == launched
+    assert sorted(fleet.launches()[len(launched) :]) == sorted(eligible)
+    assert rows("launching") == unconfirmed and rows("launched") == eligible
+    error = json.loads(err[err.index("{\n") :])["error"]
+    assert error["code"] == "batch_launch_unknown"
+    assert error["job_id"] == unconfirmed[0]
+    for text in (first_output, error["message"]):
+        assert "launches nothing for a launching row" in text
+        assert f"Unconfirmed job(s): {', '.join(unconfirmed)}." in text
+        assert str(map_path) in text
+        assert all(f"--cancel {job}" in text for job in unconfirmed)
+        assert "--resume in place of" in text
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
@@ -122,7 +200,11 @@ def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
 ):
     paused = fleet.root / "paused_supervisor.py"
     paused.write_text(_PAUSED_SUPERVISOR.format(real=launch_process._SUPERVISOR))
-    swap = f"sim_batch_launch_process._SUPERVISOR = {str(paused)!r}"
+    # One shard at a time: the second is still queued when the signal arrives.
+    swap = (
+        f"sim_batch_launch_process._SUPERVISOR = {str(paused)!r}\n"
+        "import os; os.environ['KLT_BATCH_MAX_LAUNCHES'] = '1'"
+    )
     code = _CLIENT.replace("from klayout_tools.cli", f"{swap}\nfrom klayout_tools.cli")
     request = fleet.request(corners={"temperature_c": [-40, 125]}, remote={"hosts": 2})
     out_dir = fleet.root / "out"

@@ -35,21 +35,21 @@ from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
 from .equiv_gold_x import bits_differ
+from .equiv_liberty_ff import liberty_logic_reads
 from .equiv_policy import proc_lines
 
-#: Environment-variable overrides for this module's three wrapped engine
-#: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
-#: ``lvs_netgen.py``'s ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
-#: the matching ``request.<name>_binary`` field and before the bare name on
-#: ``PATH``. ``request.<name>_binary`` rather than an ``options.<name>_binary``
-#: sub-object: unlike ``klt lvs``'s ``options`` block, every other
-#: ``klt equiv`` request field (``engine``, ``timeout_s``, ``sim_backend``,
-#: ``induction_depth``) already sits directly on the request document, so
-#: these three match that existing convention instead of introducing a new
-#: nesting shape this module has never had.
+#: Environment-variable override for the wrapped Yosys binary (issue #2423, the
+#: port of ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
+#: ``request.yosys_binary`` and before the bare name on ``PATH``. The request
+#: field sits directly on the document, like every other ``klt equiv`` field,
+#: not in an ``options`` sub-object as ``klt lvs`` has it.
 _YOSYS_BINARY_ENV_VAR = "KLT_YOSYS_BINARY"
 
 OPAQUE_CUT_READY = "equiv_opaque_cut_ready"
+
+#: Aborts a proof at an instance of any module Yosys treats as a black box,
+#: however declared (#10911): ``=*`` includes boxed modules, ``*`` does not.
+INSTANCE_GUARD = "select -assert-none =* * %d %C * %i"
 
 #: Unlike ``netgen``/``netgen-lvs`` (issue #2373), there is no known
 #: distro-name collision for any of these three -- a single bare name each.
@@ -211,16 +211,11 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     """
     mark = f" -setattr {marker}" if marker else ""
     lines: list[str] = []
-    if side.get("liberty"):
-        # No `-lib`: turns each cell's liberty `function` string into
-        # real logic (a plain module `flatten` can inline), not an
-        # opaque blackbox -- see `_resolve_side`'s `liberty` docs.
-        # `-ignore_miss_func` skips any cell lacking a `function` spec
-        # (e.g. a pure sequential cell) rather than erroring the whole
-        # liberty read; such a cell surfaces instead as a missing-submodule
-        # `hierarchy` error if the netlist actually instantiates it.
-        liberty = _engine_liberty_path(side["liberty"])
-        lines.append(f"read_liberty -ignore_miss_func {liberty}")
+    if path := side.get("liberty"):
+        # Import functional cell logic that `flatten` can inline. Cells with
+        # missing functions are skipped and `hierarchy` only reports them
+        # when the netlist instantiates them.
+        lines += liberty_logic_reads(path, _engine_liberty_path(path))
     lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
@@ -229,9 +224,10 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     # (`liberty`'s own reading, so both sides expand it identically);
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
     # would reject as a re-definition. A macro stays an opaque `-lib` module.
-    if side.get("liberty_fallback"):
-        fallback = _engine_liberty_path(side["liberty_fallback"])
-        lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
+    if path := side.get("liberty_fallback"):
+        lines += liberty_logic_reads(
+            path, _engine_liberty_path(path), ignore_redef=True
+        )
     lines += [
         line.replace(" -lib", f" -lib{mark}", 1) for line in equiv_stub_lines(side)
     ]
@@ -252,6 +248,18 @@ def _port_rename_lines(label: str, top: str, port_map: dict[str, str]) -> list[s
             lines.append(f"rename {gate_port} {gold_port}")
         lines.append("select -clear")
     return lines
+
+
+def _elaboration_lines(side: dict[str, Any], keep_x: bool) -> list[str]:
+    """Expose the elaborated ports before the proof checks for opaque cells."""
+    if design := side.get("checked_design"):
+        return [f"read_rtlil {yosys_filename(design)}"]
+    # Module-qualified overrides defer elaboration until hierarchy (#9770).
+    return [
+        *_side_read_lines(side),
+        f"hierarchy -check -top {side['top']}",
+        *proc_lines(keep_x),
+    ]
 
 
 def _side_prep_lines(
@@ -287,12 +295,9 @@ def _side_prep_lines(
             f"read_rtlil {yosys_path_token(cut.design if coalesce else cut.stored)}"
         ]
     else:
-        if design := side.get("checked_design"):
-            lines = [f"read_rtlil {yosys_filename(design)}"]
-        else:
-            lines = _side_read_lines(side)
-            # Module-qualified overrides defer elaboration until hierarchy (#9770).
-            lines += [f"hierarchy -check -top {side['top']}", *proc_lines(keep_x)]
+        lines = _elaboration_lines(side, keep_x)
+        if not side.get("checked_design"):
+            lines.append(INSTANCE_GUARD)
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs

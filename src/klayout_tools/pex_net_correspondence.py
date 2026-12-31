@@ -11,11 +11,13 @@ its poly instead. The layer's role comes from
 an anonymous layer, an unambiguous comparison with complete stream polygons.
 Confirmed hits on multiple curated clusters
 show a split. Hits by multiple runset nets on one cluster show a merge.
-Only a unique match with complete coverage receives parasitics.
+Only a match with complete coverage receives parasitics. An SG13G2 substrate
+tap can identify the rail to carry a cluster shared with its body endpoint.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -24,6 +26,7 @@ from typing import Any
 
 from .pex_errors import PexError
 from .pex_layer_roles import layer_roles, union_of_net_regions
+from .pex_probe_hits import LONE_OUTLINE, probe_hits, settle_lone_outlines
 from .pex_probe_regions import join_probe_regions
 
 
@@ -93,6 +96,7 @@ def _layer_probes(
     certain: bool,
     dbu_um: float,
     coincident: Sequence[str] = (),
+    lone_outline: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     probes = []
     missing_point = False
@@ -119,8 +123,12 @@ def _layer_probes(
     incomplete = []
     if not certain:
         reason = "ambiguous_layer" if len(roles) > 1 else "unidentified_layer"
-        fits = {"coincident_layers": list(coincident)} if coincident else {}
-        incomplete.append({**details, "reason": reason, **fits})
+        extra: dict[str, Any] = {}
+        if coincident:
+            extra["coincident_layers"] = list(coincident)
+        if lone_outline and not missing_point:
+            extra[LONE_OUTLINE] = True
+        incomplete.append({**details, "reason": reason, **extra})
     if missing_point:
         incomplete.append({**details, "reason": "no_interior_probe"})
     return probes, incomplete
@@ -162,6 +170,20 @@ def _contact_landings(
     return landings
 
 
+def _islands_anchor_frame(source: Any, covered: Any) -> bool:
+    """Whether these complete source islands fix the scale and translation."""
+    if covered.count() == source.count():
+        return True  # the whole nonempty mask
+    # A shrunken subset cannot span the full bounds. At unit scale, spanning
+    # both axes also rules out translation.
+    if covered.bbox() != source.bbox():
+        return False
+    # An enlarged subset cannot contain an island as small as the smallest
+    # source island. Compare twice the area to keep half-DBU² triangles exact.
+    smallest = min(p.area2() for p in source.each())
+    return any(p.area2() == smallest for p in covered.each())
+
+
 def _coordinates_agree(
     lvs: Any,
     circuit: Any,
@@ -169,38 +191,42 @@ def _coordinates_agree(
     gds_by_role: Mapping[str, tuple[int, int]],
     roles: Mapping[int, str],
     landings: Mapping[int, Any],
+    clipped: Mapping[int, Any],
 ) -> bool:
-    """Check the frame and the actual islands before interpreting integer points."""
-    import klayout.db as kdb
-
+    """Check the frame and the actual islands before interpreting integer points.
+    ``clipped`` replaces the drawn source mask of the layers it names."""
     layout = cell.layout()
-    # A runset DBU override can rescale even the saved circuit boundary while
-    # the LVS file still advertises the input DBU. Some circuits omit whole
-    # source islands, so either the boundary or a whole mask must anchor them.
-    boundary = circuit.boundary.bbox().to_itype(layout.dbu)
-    if (boundary & cell.bbox()) != boundary:
+    # The text LVS database rounds its DBU to 12 significant digits.
+    if not math.isclose(lvs.internal_layout().dbu, layout.dbu, rel_tol=1e-11):
         return False
+    # A runset DBU override can rescale coordinates even when the saved DBU
+    # agrees. Conversely a derived device shape can extend the circuit bbox.
+    boundary = circuit.boundary.bbox().to_itype(layout.dbu)
+    layers = roles.keys() | landings.keys()
+    if not layers:
+        return (boundary & cell.bbox()) == boundary
     anchored = boundary == cell.bbox()
     nets = list(circuit.each_net())
-    for layer in roles.keys() | landings.keys():
+    for layer in layers:
         info = lvs.layer_info(layer)
         pair = (
             (info.layer, info.datatype)
             if info.layer >= 0
             else gds_by_role[roles[layer]]
         )
-        stream_layer = layout.find_layer(*pair)
         region = union_of_net_regions(lvs, nets, layer)
         if region.is_empty():
             continue
-        if stream_layer is None:
+        source = (
+            clipped[layer]
+            if layer in clipped
+            else _stream_region(layout, cell, pair).merged()
+        )
+        covered = source.overlapping(region)
+        if covered.is_empty() or not (covered ^ region).is_empty():
             return False
-        source = kdb.Region(cell.begin_shapes_rec(stream_layer)).merged()
-        if (source ^ region).is_empty():
-            anchored = True
-        elif not (source.overlapping(region) ^ region).is_empty():
-            return False
-    return anchored or not (roles or landings)
+        anchored = anchored or _islands_anchor_frame(source, covered)
+    return anchored
 
 
 def build_probes(
@@ -212,14 +238,18 @@ def build_probes(
     poly: tuple[int, int] | None = None,
     diffusion: tuple[int, int] | None = None,
     ignored: Collection[tuple[int, int]] = (),
+    inductors: Sequence[Any] = (),
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Probe every identified metal polygon and record gaps in net coverage.
 
     ``ignored`` names source layer/datatypes declared as unread by the runset,
-    which anonymous layers are not compared with.
+    which anonymous layers are not compared with. ``inductors`` are the deck's
+    :class:`~klayout_tools.decks.InductorDevice` entries.
 
     Probes of candidate roles on an unidentified layer can rule out another
-    net's exclusive match. They never establish a match or disagreement.
+    net's exclusive match. They never establish a match or disagreement. They
+    can settle a layer ambiguity that makes no difference to one
+    (:func:`~klayout_tools.pex_probe_hits.settle_lone_outlines`).
 
     A net with nothing in the metal stack (a bare poly gate line) is probed
     on its identified ``poly`` instead, outside the source's ``diffusion``
@@ -237,8 +267,8 @@ def build_probes(
             "net correspondence: the runset database carries no circuit named "
             f"'{top}', so its nets cannot be joined with the curated deck's"
         )
-    roles, uncertain, coincident = layer_roles(
-        lvs, circuit, layout, top_cell, metals, ignored, poly
+    roles, uncertain, coincident, clipped, lone = layer_roles(
+        lvs, circuit, layout, top_cell, metals, ignored, poly, inductors
     )
     # Poly is a fallback with its own rules, so keep it out of the metal stack.
     poly_layers = {layer: "poly" for layer, role in roles.items() if role == "poly"}
@@ -247,12 +277,12 @@ def build_probes(
     gds_by_role = {f"metal{i}": pair for i, pair in enumerate(metals)}
     gds_by_role |= {"poly": poly} if poly is not None else {}
     agrees = partial(_coordinates_agree, lvs, circuit, top_cell, gds_by_role)
-    if not agrees(stack, landings):
+    if not agrees(stack, landings, clipped):
         return [], [
             {"runset_cluster_id": net.cluster_id, "reason": "coordinate_mismatch"}
             for net in circuit.each_net()
         ]
-    if poly_layers and not agrees(roles, landings):
+    if poly_layers and not agrees(roles, landings, clipped):
         poly_layers = {}  # disagreeing poly withholds poly alone
     probe_roles = {**stack, **poly_layers, **dict.fromkeys(landings, "metal0")}
     probes = []
@@ -274,6 +304,7 @@ def build_probes(
                 certain=layer in probe_roles,
                 dbu_um=layout.dbu,
                 coincident=coincident.get(layer, ()),
+                lone_outline=layer in lone,
             )
             probes.extend(points)
             incomplete.extend(gaps)
@@ -285,29 +316,51 @@ def build_probes(
 # --------------------------------------------------------------------------- #
 
 
-def _probe_hits(
-    probe_results: Sequence[Mapping[str, Any]],
-) -> tuple[dict[int, set[tuple[str, int]]], set[tuple[str, int]], set[int]]:
-    """Return confirmed hits, possible cluster hits and nets with a probe miss."""
-    hits: dict[int, set[tuple[str, int]]] = defaultdict(set)
-    possible: set[tuple[str, int]] = set()
-    missed: set[int] = set()
-    for result in probe_results:
-        parts = str(result.get("name") or "").split("|")
-        if len(parts) != 4 or parts[0] not in {"kltcorr", "kltmaybe"}:
+def substrate_taps(
+    deck: str | None, report: Mapping[str, Any]
+) -> dict[tuple[str, str], list[str]]:
+    """SG13G2 ptap1 instances by (TIE rail, WELL body) in the selected circuit."""
+    kinds = report.get("device_class_kinds", {})
+    if deck != "sg13g2" or kinds.get("ptap1") != "resistor":
+        return {}
+    taps: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for device in report["devices"]:
+        nets = device["nets"]
+        if device["class"] != "ptap1" or nets.keys() != {"tie", "well"}:
             continue
-        if not parts[2].isdecimal():
-            continue
-        cluster = int(parts[2])
-        if result.get("found"):
-            hit = (str(result["net"]), int(result["cluster_id"]))
-            if parts[0] == "kltcorr":
-                hits[cluster].add(hit)
-            else:
-                possible.add(hit)
-        elif parts[0] == "kltcorr":
-            missed.add(cluster)
-    return hits, possible, missed
+        if nets["tie"] is not None and nets["well"] is not None:
+            taps[nets["tie"], nets["well"]].append(device["name"])
+    return taps
+
+
+def _attachment(
+    fragments: Sequence[int],
+    names: Mapping[int, str],
+    taps: Mapping[tuple[str, str], Sequence[str]],
+) -> dict[str, Any] | None:
+    """Choose one runset node for a completely probed curated cluster."""
+    if len(fragments) == 1:
+        (node,) = fragments
+        return {"runset": names[node], "runset_cluster_id": node}
+    if len(fragments) != 2:
+        return None
+    rail, body = fragments
+    forward = taps.get((names[rail], names[body]))
+    reverse = taps.get((names[body], names[rail]))
+    if bool(forward) == bool(reverse):  # no bridge, or conflicting TIE terminals
+        return None
+    if reverse:
+        rail, body = body, rail
+    return {
+        "runset": names[rail],
+        "runset_cluster_id": rail,
+        "retained_tap": {
+            "class": "ptap1",
+            "instances": forward or reverse,
+            "body": names[body],
+            "body_cluster_id": body,
+        },
+    }
 
 
 def correspondence(
@@ -315,18 +368,21 @@ def correspondence(
     probe_results: Sequence[Mapping[str, Any]],
     curated_parasitic_nets: Sequence[Mapping[str, Any]],
     incomplete_geometry: Sequence[Mapping[str, Any]] = (),
+    *,
+    substrate_taps: Mapping[tuple[str, str], Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Classify the two extractions by cluster ID on each side.
 
     Runset report rows provide display names. Curated probe results identify
     hits, and the parasitic rows enumerate even clusters with no probe hit.
     """
-    hits, possible, missed = _probe_hits(probe_results)
+    hits, maybes, missed = probe_hits(probe_results)
     names = {entry["net_id"]: entry["name"] for entry in runset_nets}
     gaps = [
         {**gap, "runset_net": names[gap["runset_cluster_id"]]}
-        for gap in incomplete_geometry
+        for gap in settle_lone_outlines(incomplete_geometry, hits, maybes)
     ]
+    possible = set().union(*maybes.values())
     gaps.extend(
         {"runset_cluster_id": i, "runset_net": names[i], "reason": "unresolved_probe"}
         for i in sorted(missed)
@@ -335,43 +391,17 @@ def correspondence(
     # A fragment with no probe can belong to any curated cluster, including
     # one reached from another metal through vias. No peer can prove exclusivity.
     unbounded = any(gap["reason"] == "no_interior_probe" for gap in gaps)
+    # Only a measured rail network can move to TIE. An unmeasured substrate
+    # reference can be the return for other capacitors and must stay distinct.
+    measured = {entry["net_id"] for entry in curated_parasitic_nets}
+    taps = substrate_taps or {}
     matched: list[dict[str, Any]] = []
-    unmatched_runset: list[str] = []
     disagreements: list[dict[str, Any]] = []
     reverse: dict[tuple[str, int], list[int]] = defaultdict(list)
     for runset_net in names:
-        for hit in hits.get(runset_net, ()):
-            reverse[hit].append(runset_net)
-    for (name, cluster), fragments in sorted(reverse.items()):
-        if len(fragments) > 1:
-            disagreements.append(
-                {
-                    "kind": "merge",
-                    "curated_net": name,
-                    "cluster_id": cluster,
-                    "runset_nets": sorted(names[i] for i in fragments),
-                }
-            )
-    for runset_net in names:
         net_hits = sorted(hits.get(runset_net, ()))
-        if (
-            len(net_hits) == 1
-            and len(reverse[net_hits[0]]) == 1
-            and net_hits[0] not in possible
-            and not unbounded
-            and runset_net not in incomplete
-        ):
-            name, cluster = net_hits[0]
-            matched.append(
-                {
-                    "runset": names[runset_net],
-                    "runset_cluster_id": runset_net,
-                    "curated": name,
-                    "cluster_id": cluster,
-                }
-            )
-            continue
-        unmatched_runset.append(names[runset_net])
+        for hit in net_hits:
+            reverse[hit].append(runset_net)
         if len(net_hits) > 1:
             disagreements.append(
                 {
@@ -381,7 +411,27 @@ def correspondence(
                     "curated_cluster_ids": [cluster for _, cluster in net_hits],
                 }
             )
-
+    for (name, cluster), fragments in sorted(reverse.items()):
+        if (
+            not unbounded
+            and (name, cluster) not in possible
+            and all(len(hits[i]) == 1 and i not in incomplete for i in fragments)
+        ):
+            eligible_taps = taps if cluster in measured else {}
+            attachment = _attachment(fragments, names, eligible_taps)
+            if attachment is not None:
+                matched.append({**attachment, "curated": name, "cluster_id": cluster})
+                continue
+        if len(fragments) > 1:
+            disagreements.append(
+                {
+                    "kind": "merge",
+                    "curated_net": name,
+                    "cluster_id": cluster,
+                    "runset_nets": sorted(names[i] for i in fragments),
+                }
+            )
+    unmatched_runset = names.keys() - {m["runset_cluster_id"] for m in matched}
     matched_clusters = {entry["cluster_id"] for entry in matched}
     unmatched = sorted(
         (entry["net"], entry["net_id"])
@@ -390,7 +440,7 @@ def correspondence(
     )
     return {
         "matched": sorted(matched, key=lambda entry: entry["runset"]),
-        "unmatched_runset_nets": sorted(unmatched_runset),
+        "unmatched_runset_nets": sorted(names[i] for i in unmatched_runset),
         "unmatched_curated_nets": [name for name, _ in unmatched],
         "unmatched_curated_clusters": [
             {"curated": name, "cluster_id": cluster} for name, cluster in unmatched

@@ -555,6 +555,15 @@ cleanly, so neither is refused. An `assign` alias of a wider vector's bit
 fails like the bit itself. See
 `tests/test_functional_verification_sdf_internal_bit_refusal.py`.
 
+**2026-12-30 addendum (issue #12252):** a vector input fed by a concatenation,
+same simulator, verdict read at the receiving port. A bus bit beside a scalar
+wire in the concatenation is rejected with `Could not find intermodpath!`.
+All-scalar operands annotate. Three neighbouring shapes print nothing and are
+wrong: an `assign` that reads one of the wires drops its delay, `{nb[1], nb[0]}`
+swaps the two delays, and a second concatenating port gets none while the first
+accumulates both (#12254; whole-bus `.a(nb)` is correct). See
+`tests/test_functional_verification_sdf_internal_bus_concat.py`.
+
 **§3.7.2 Which load on a port bit survives** (2026-12-29, issue #11990).
 Same method (raw `iverilog`/`vvp` 13.0, one non-zero entry per sink, verdict
 read from the waveform and the transcript). The bit's one modpath goes to the

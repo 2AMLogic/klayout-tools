@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _warn
+from . import _warn, sim_osdi_manifest
 from ._digest import normalize_sha256
 from ._jsonnum import is_int
 from .sim_batch_contract import (
@@ -23,7 +23,7 @@ from .sim_batch_corner_libs import (
     _lib_pairs,
     runner_corner_section_libs,
 )
-from .sim_batch_fleet_rollups import attach_fleet_rollups
+from .sim_batch_fleet_rollups import attach_fleet_rollups, comparison_blocks
 from .sim_batch_fleet_rollups import (
     fleet_runner_compatibility as fleet_runner_compatibility,
 )
@@ -36,6 +36,7 @@ from .sim_batch_worker_engine_build import (
 )
 from .sim_exit_reason import exit_reason_env
 from .sim_include_digest import attach_runner_include_digests
+from .sim_model_closure import runner_closure
 
 #: The worker-observed simulator cluster (issues #3110, #5566) moved to
 #: :mod:`klayout_tools.sim_batch_worker_engine_build` (size ratchet) and is
@@ -156,6 +157,14 @@ def refusal_diagnostic(
     }
 
 
+#: The findings a job block carries only until the report lifts them out.
+REMOTE_DIAGNOSTIC_KEYS = (
+    "request_feature_diagnostic",
+    "engine_minimum_diagnostic",
+    "runner_version_diagnostic",
+)
+
+
 def pop_remote_diagnostics(remote: Any) -> list[dict[str, Any]]:
     """Lift ``request_feature_diagnostic`` (#2901), the pre-launch
     ``engine_minimum_diagnostic`` (#11264) and
@@ -167,11 +176,7 @@ def pop_remote_diagnostics(remote: Any) -> list[dict[str, Any]]:
     members = remote.get("fleet")
     blocks = [remote, *(members if isinstance(members, list) else [])]
     lifted = []
-    for key in (
-        "request_feature_diagnostic",
-        "engine_minimum_diagnostic",
-        "runner_version_diagnostic",
-    ):
+    for key in REMOTE_DIAGNOSTIC_KEYS:
         found = [b.pop(key, None) for b in blocks if isinstance(b, dict)]
         lifted.extend([d for d in found if d][:1])
     return lifted
@@ -217,20 +222,23 @@ def runner_models_lib_sha256(report: dict[str, Any] | None) -> str | None:
 
 
 def _lifted_osdi_entry(entry: Any) -> dict[str, Any]:
-    """One ``{name, sha256}`` from a runner ``environment.osdi_preload``
-    entry, each field ``None`` when it is absent or malformed."""
-    name = entry.get("name") if isinstance(entry, dict) else None
-    sha256 = entry.get("sha256") if isinstance(entry, dict) else None
+    """One ``{name, sha256, build}`` from a runner ``environment.osdi_preload``
+    entry: ``name``/``sha256`` are ``None`` when absent or malformed, and
+    ``build`` says why when the metadata is unavailable (issue #12279)."""
+    found = entry if isinstance(entry, dict) else {}
+    name = found.get("name")
+    sha256 = normalize_sha256(found.get("sha256"))
     return {
         "name": name if isinstance(name, str) and name else None,
-        "sha256": normalize_sha256(sha256),
+        "sha256": sha256,
+        "build": sim_osdi_manifest.reported_build(found.get("build"), sha256),
     }
 
 
 def runner_osdi_preload(report: dict[str, Any] | None) -> list[dict[str, Any]] | None:
     """The OSDI objects the runner's own ``klt sim`` loaded (issue #5562):
     ``environment.osdi_preload`` of the collected inner report, lifted to
-    ``[{name, sha256}]`` in declared order.
+    ``[{name, sha256, build}]`` in declared order.
 
     The runner is not a reduced klt -- it runs a full
     ``--backend local-parallel`` sweep, whose on-host settling expands and
@@ -269,6 +277,7 @@ def collected_report_env(
     return {
         **exit_reason_env(status, report),
         "runner_models_lib_sha256": runner_models_lib_sha256(report),
+        "runner_model_library_closure": runner_closure(report),
         "runner_corner_section_libs": runner_corner_section_libs(report),
         "runner_osdi_preload": runner_osdi_preload(report),
         "corner_ids": [corner["corner_id"] for corner in corners],
@@ -340,13 +349,9 @@ def attach_models_lib_comparison(environment: dict[str, Any], backend: str) -> N
     client_libs = environment.get("corner_section_libs")
     models_lib = environment.get("models_lib")
     client_absent = isinstance(models_lib, dict) and models_lib.get("scope") == "absent"
-    entries = [remote_environment]
-    fleet = remote_environment.get("fleet")
-    if isinstance(fleet, list):
-        entries = [entry for entry in fleet if isinstance(entry, dict)]
     if client_scope not in (None, "client"):
         client_sha = None
-    for entry in entries:
+    for entry in comparison_blocks(remote_environment):
         worker_env = entry.get("worker_environment")
         pdk = worker_env.get("pdk") if isinstance(worker_env, dict) else None
         staged = isinstance(pdk, dict) and pdk.get("models_staged") is True
@@ -368,7 +373,8 @@ def attach_models_lib_comparison(environment: dict[str, Any], backend: str) -> N
 
 def _collected_runner_osdi_preload(remote: dict[str, Any]) -> list[Any] | None:
     """The one :func:`runner_osdi_preload` array a whole batch run agrees on,
-    or ``None``.
+    or ``None``. Agreement is on the objects: ``build`` blocks that differ
+    mark only their own slot (:func:`sim_osdi_manifest.agreed_preload`).
 
     A single job answers for itself. A sharded run (``fleet[]``) ran the *same*
     request on every shard, so every shard must report the same objects: a
@@ -385,9 +391,10 @@ def _collected_runner_osdi_preload(remote: dict[str, Any]) -> list[Any] | None:
         member.get("runner_osdi_preload") if isinstance(member, dict) else None
         for member in fleet
     ]
-    if not shards or any(not isinstance(shard, list) for shard in shards):
+    reported = [shard for shard in shards if isinstance(shard, list)]
+    if not reported or len(reported) != len(shards):
         return None
-    return shards[0] if all(shard == shards[0] for shard in shards) else None
+    return sim_osdi_manifest.agreed_preload(reported)
 
 
 def _joined_osdi_sha256(entry: dict[str, Any], lifted: list[Any] | None) -> str | None:
@@ -439,6 +446,9 @@ def attach_runner_osdi_digests(environment: dict[str, Any], backend: str) -> Non
     disagreeing digest is ``null``, with no diagnostic and no effect on the
     run's status. The SSH ``remote`` backend is skipped (#5321's batch-only
     precedent for this field family); its entries keep their ``null``.
+
+    The runner's ``build`` block follows the digest (issue #12279); with no
+    digest it stays unavailable.
     """
     entries = environment.get("osdi_preload_runner_resolved")
     remote = environment.get("remote")
@@ -450,6 +460,9 @@ def attach_runner_osdi_digests(environment: dict[str, Any], backend: str) -> Non
     for entry in entries:
         if isinstance(entry, dict):
             entry["sha256"] = _joined_osdi_sha256(entry, lifted)
+            entry["build"] = sim_osdi_manifest.joined_build(
+                entry["sha256"], entry.get("index"), lifted
+            )
 
 
 def finalize_batch_remote(environment: dict[str, Any], backend: str) -> None:

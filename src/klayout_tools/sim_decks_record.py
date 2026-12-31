@@ -27,6 +27,10 @@ UNIT_RECORD_FILENAME = "unit.json"
 #: carrying any other value is "not complete" (the unit re-runs).
 UNIT_RECORD_VERSION = 1
 
+#: Row and ``result`` field of the files the executing host supplied to a unit
+#: (issue #12323): ``{"complete", "sha256"}``, ``null`` when unknown.
+HOST_FILES_FIELD = "host_resolved_files"
+
 #: Record field a ``batch`` client adds beside ``result``: the PDK stamp of
 #: the worker that ran the unit (issue #11978). The runner never writes it.
 WORKER_PDK_FIELD = "worker_pdk"
@@ -101,7 +105,8 @@ def content_hashes(
 ) -> dict[str, Any]:
     """Project only completion-time evidence. Every declared output has a slot,
     including missing outputs. Version 1 records predating stream digests
-    still carry output and closure hashes. Without a record, all are unknown."""
+    still carry output and closure hashes, and those predating the
+    executing-host files do not know them. Without a record, all are unknown."""
     record = record or {}
     hashes = record.get("output_sha256", {})
     key = record.get("key", {})
@@ -112,6 +117,7 @@ def content_hashes(
         "include_sha256": key.get("includes"),
         "stdout_sha256": result.get("stdout_sha256"),
         "stderr_sha256": result.get("stderr_sha256"),
+        HOST_FILES_FIELD: _host_files(result.get(HOST_FILES_FIELD)),
     }
 
 
@@ -203,6 +209,17 @@ def _valid_closure(hashes: Any) -> bool:
     )
 
 
+def _host_files(value: Any) -> dict[str, Any] | None:
+    """A runner's :data:`HOST_FILES_FIELD` when it has the documented shape,
+    else ``None``: nothing on the reporting host can supply it."""
+    if not isinstance(value, dict):
+        return None
+    complete, digests = value.get("complete"), value.get("sha256")
+    if not isinstance(complete, bool) or not _valid_closure(digests):
+        return None
+    return {"complete": complete, "sha256": digests}
+
+
 def verified_unit_record(
     unit: dict[str, Any],
     *,
@@ -284,8 +301,10 @@ def fill_missing_row_hashes(
     *,
     collected_root: str,
 ) -> None:
-    """Add the five hash fields to every row of a collected ``report`` the
-    worker gave without them: a runner that predates the content hashes
+    """Give every row of a collected ``report`` a :data:`HOST_FILES_FIELD`,
+    ``None`` where the runner reported no well-formed one, and add the five
+    hash fields to every row the worker gave without them: a runner that
+    predates the content hashes
     (before ``0.10.11``) reports paths alone. ``collected_root`` is the fresh
     directory holding only what this job's collection downloaded -- never the
     reusable ``outdir``, where a unit tree an earlier run left (one that could
@@ -303,6 +322,7 @@ def fill_missing_row_hashes(
     failed job's trees) has no rows to complete."""
     plans = {unit["id"]: unit for unit in units}
     for row in (report or {}).get("units", []):
+        row[HOST_FILES_FIELD] = _host_files(row.get(HOST_FILES_FIELD))
         if "output_sha256" in row:
             continue
         names = [*row.get("outputs", ()), *row.get("missing_outputs", ())]

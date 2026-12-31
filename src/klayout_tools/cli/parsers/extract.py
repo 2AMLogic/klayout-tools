@@ -11,7 +11,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import extract_cmd
-from .._extract_passthrough_args import add_shared_arg
+from .._extract_passthrough_args import add_resistance_temperature_args, add_shared_arg
 from .extract_args_part2 import add_extract_args_part2
 from .extract_args_part3 import add_extract_args_part3
 
@@ -69,7 +69,9 @@ def add_extract_parser(
             "document; anything else is a layout path. A request document is "
             "mutually exclusive with this command's own flags, which it "
             "carries as fields instead -- see docs/cli/extract.md, 'Request "
-            "document'. Omit when using --check (the input path is read from "
+            "document'. A request with engine 'openrcx' takes a routed DEF "
+            "and writes SPEF ('OpenRCX engine'). Omit when using --check (the "
+            "input path is read from "
             "the committed report instead; give it alongside --check to "
             "override that recorded path, issue #2699)"
         ),
@@ -230,6 +232,7 @@ def add_extract_parser(
             "docs/cli/extract.md, 'Parasitic coefficients from a file'"
         ),
     )
+    add_resistance_temperature_args(extract_parser)
     extract_parser.add_argument(
         "--mom-net",
         dest="mom_net",

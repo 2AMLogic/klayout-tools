@@ -13,19 +13,26 @@ import pytest
 
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_clock_request import validate_clock_constraints
+from klayout_tools.place_and_route_power_request import _validate_power
+from klayout_tools.place_and_route_tap_gap import tap_gap_details, tap_gap_risk
 from klayout_tools.place_and_route_timing_repair import (
     SWITCH_FIELDS,
+    TimingRepairMargins,
     validate_margins,
 )
 from klayout_tools.place_and_route_unconstrained import cts_stage_lines
 from klayout_tools.place_and_route_warnings import clock_warnings
 from test_place_and_route import (
+    _make_pdk_install,
     _script_lines,
     _setup_success_env,
     _stub_merge_def_to_gds,
     _stub_openroad_success,
+    _write_request,
 )
 from test_place_and_route_corners import _setup as _setup_rebuild
+from test_place_and_route_hold_buffers import _FIXTURE, _NAMES, _library
+from test_place_and_route_hold_buffers import _lines as _asap7_lines
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -266,3 +273,147 @@ def test_feedback_warning_does_not_claim_a_repair_that_did_not_run(repaired, phr
 
     assert len(warnings) == 1
     assert phrase in warnings[0]
+
+
+@pytest.mark.parametrize("stage", ["place", "cts"])
+@pytest.mark.parametrize(
+    "name", ["asap7sc7p5t_28", "asap7sc7p5t_rvt", "asap7sc7p5t_28_R"]
+)
+def test_repair_off_never_lifts_the_asap7_hold_buffer_default(name, stage):
+    """With no repair call there is nothing to lift ``HB*`` for (issues
+    #11833 and #11927): the opening exclusion is the only ``dont_use`` line."""
+    margins = TimingRepairMargins(resizer_repair=False)
+    lines = _asap7_lines(name, stage, margins=margins)
+
+    assert [line for line in lines if "dont_use" in line] == [
+        "set_dont_use {HB*xp*_ASAP7*}"
+    ]
+    assert not [line for line in lines if line.startswith("repair_")]
+
+
+_HB4 = "HB4xp67_ASAP7_75t_R"
+
+
+def _write_hb_lefs(cell_lef, tech_lef):
+    """A 0.22 um tap distance leaves a 0.324 um gap, narrower than HB4."""
+    tech_lef.write_text(
+        "VERSION 5.7 ;\nUNITS\n  DATABASE MICRONS 1000 ;\nEND UNITS\nEND LIBRARY\n"
+    )
+    cell_lef.write_text(
+        "VERSION 5.7 ;\n"
+        "MACRO TAPCELL_ASAP7_75t_R\n  SIZE 0.108 BY 0.27 ;\n"
+        "END TAPCELL_ASAP7_75t_R\n"
+        f"MACRO {_HB4}\n  SIZE 0.378 BY 0.27 ;\n"
+        "  PIN A\n    DIRECTION INPUT ;\n  END A\n"
+        f"END {_HB4}\nEND LIBRARY\n"
+    )
+
+
+@pytest.mark.parametrize("name", _NAMES)
+def test_tap_gap_still_counts_an_over_wide_hold_buffer(tmp_path, name):
+    """Existing HB instances count even when the request never lifts the default."""
+    cell_lef, tech_lef = tmp_path / "c.lef", tmp_path / "t.lef"
+    _write_hb_lefs(cell_lef, tech_lef)
+
+    def risk(library, **options):
+        power = _validate_power(
+            {"preset": "asap7sc7p5t", "tapcell": {"distance_um": 0.22}}, name, library
+        )
+        return tap_gap_risk(
+            name, library, power, str(cell_lef), str(tech_lef), **options
+        )
+
+    netlist = tmp_path / "top.v"
+    netlist.write_text(
+        "module top (a);\n  input a;\n  HB4xp67_ASAP7_75t_R u0 (.A(a));\nendmodule\n"
+    )
+    existing = {"netlist_path": str(netlist), "hdl_toplevel": "top"}
+    off = TimingRepairMargins(resizer_repair=False)
+    for library, options, expected in (
+        (_library(name), {}, ((_HB4, 0.378),)),
+        (_library(name, dont_use=["HB*"]), {}, ()),
+        (_library(name), {"timing_margins": off}, ()),
+    ):
+        standalone = risk(library, **options)
+        assert (standalone.masters if standalone else ()) == expected
+        result = risk(library, **options, **existing)
+        assert result.masters == expected
+        assert result.instantiated_masters == ((_HB4, 0.378, 1),)
+
+    cts = risk(_library(name, cts_buffer=_HB4), timing_margins=off)
+    advisory = tap_gap_details(cts)["tap_gap_risk"]
+    assert advisory["masters"] == [{"name": _HB4, "width_um": 0.378}]
+    assert advisory["dont_use"] == []
+
+
+def _run_asap7_tap_gap(tmp_path, monkeypatch, request, netlist):
+    name = "asap7sc7p5t_rvt"
+    request["pdk"]["cell_library"] = name
+    request["power"]["tapcell"] = {"distance_um": 0.22}
+    root = tmp_path / "install"
+    variant = _make_pdk_install(root, "asap7A", cell_library=name, corner="TT")
+    lib = variant / "libs.ref" / name
+    _write_hb_lefs(lib / "lef" / f"{name}.lef", lib / "techlef" / f"{name}__nom.tlef")
+    (tmp_path / "top.v").write_text(netlist)
+    path = _write_request(tmp_path / "request.json", request)
+    _stub_openroad_success(monkeypatch)
+    return run_place_and_route(path, pdk_root=str(root), pdk_variant="asap7A")
+
+
+@pytest.mark.parametrize(
+    ("stage", "clock", "repair", "cts_override", "warns"),
+    [
+        ("floorplan", True, True, False, False),
+        ("place", True, True, False, True),
+        ("place", True, False, False, False),
+        ("place", False, True, False, False),
+        ("place", True, False, True, False),
+        ("cts", False, True, True, False),
+        ("cts", True, False, False, False),
+        ("cts", True, False, True, True),
+    ],
+)
+def test_tap_gap_follows_the_requested_passes(
+    tmp_path, monkeypatch, stage, clock, repair, cts_override, warns
+):
+    """Exercise request validation, tap pre-flight and the generated stages together."""
+    request = json.loads(_FIXTURE.read_text())
+    request["target_stage"] = stage
+    request["resizer_repair"] = repair
+    if not clock:
+        del request["constraints"]
+    if cts_override:
+        request["library"]["cts_buffer"] = _HB4
+    report = _run_asap7_tap_gap(
+        tmp_path, monkeypatch, request, "module top(clk); input clk; endmodule\n"
+    )
+    warnings = [w for w in report["warnings"] if "tapcell gap warning" in w]
+    if not warns:
+        assert warnings == []
+        return
+    (warning,) = warnings
+    assert "0.324 um gap" in warning and _HB4 in warning
+    if cts_override:
+        assert "library.cts_buffer" in warning
+        assert "dont_use" not in warning
+    else:
+        assert "library.dont_use" in warning
+
+
+def test_parameter_override_does_not_hide_an_existing_hold_buffer(
+    tmp_path, monkeypatch
+):
+    request = json.loads(_FIXTURE.read_text())
+    request.update(target_stage="place", resizer_repair=False)
+    netlist = (
+        "module top(clk); input clk;\n"
+        "  ram #(32) mem (.CLK(clk));\n"
+        f"  {_HB4} buf0 (.A(clk));\n"
+        "endmodule\n"
+    )
+
+    report = _run_asap7_tap_gap(tmp_path, monkeypatch, request, netlist)
+
+    (warning,) = [w for w in report["warnings"] if "tapcell gap warning" in w]
+    assert f"already instantiates {_HB4} (1 instance)" in warning
+    assert "may still select" not in warning

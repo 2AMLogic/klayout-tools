@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from .sim_terminal_voltage import CHECK_KEY
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .remote_transport import CommandRunner
     from .sim_batch import BatchConfig
@@ -86,7 +88,17 @@ def exit_reason_env(status: dict[str, Any], report: dict[str, Any]) -> dict[str,
         meaning = "klt sim exited 4 (errored / not_checked / inconclusive)"
     else:
         meaning = "klt sim exited 3 (a corner or measurement failed)"
-    if coverage.get("nothing_checked") or coverage.get("measurements_declared") == 0:
+    # A terminal-voltage check (issue #12146) needs no measurements.
+    corners = report.get("corners") or []
+    blocks = [corner[CHECK_KEY] for corner in corners if CHECK_KEY in corner]
+    exceeded = sum(block.get("status") == "fail" for block in blocks)
+    none_declared = coverage.get("measurements_declared") == 0 and not blocks
+    if exceeded:
+        detail = (
+            f"terminal-voltage rating exceeded on {exceeded} corner(s); "
+            f"aggregate status {report_status!r}"
+        )
+    elif coverage.get("nothing_checked") or none_declared:
         detail = "no measurements declared; nothing was checked"
     else:
         detail = f"aggregate status {report_status!r}"

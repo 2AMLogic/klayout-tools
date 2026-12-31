@@ -74,15 +74,32 @@ false`.
 ## The landed rule
 
 Use the runset layer's original GDS layer and datatype when available.
-Verify that each identified layer reproduces the complete source islands it
-overlaps. Either the full circuit bounding box or a whole nonempty source
-mask must agree in source coordinates. A mismatch withholds every pairing. For
-anonymous layers, compare the selected circuit's per-layer union with the
+The saved DBU must agree with the source DBU, and each identified layer must
+reproduce the complete source islands it overlaps. An equal circuit bounding
+box or an equal nonempty mask anchors the coordinate frame. A partial mask
+can also anchor it if its islands span the source layer's full bounding box
+and include an island of minimum source area. Shrinking the islands would
+reduce their span. Enlarging them would increase their minimum area. At unit
+scale, translating them would move at least one edge of the bounding box.
+This lets a derived device shape extend the circuit boundary while the metal
+still establishes the frame. A coordinate mismatch withholds every pairing.
+
+For anonymous layers, compare the selected circuit's per-layer union with the
 complete overlapping islands of each original mask. This comparison allows
 the circuit to omit whole islands. Containment of at least 99 % of the
 runset area identifies *candidate* metal roles. A match requires exactly one
 candidate, equal island geometry, and no equally good non-metal source.
 This distinguishes a via inside a pad from the metal that surrounds it.
+
+One derivation of a metal mask is also accepted (issue #12242): for a winding
+metal of one of the curated deck's inductor entries, the mask minus that
+entry's marker, which is the IHP runset's own conductor (`topmetal1_con =
+topmetal1.not(topmetal1_res).not(ind_drw)`). The same equal-islands test
+applies, to identification and to the frame check alike. The inductor's pins
+on winding metal inside the marker are its terminals: like a via, they are a
+known non-conductor layer and are not probed. Without both, a coil with routed
+leads had no identified metal at all, and its nets were reported as
+`coordinate_mismatch` or `unidentified_layer`.
 
 An exact copy of a metal on another layer/datatype is such an equally good
 source (issue #11907). Nothing in the database says which of the two an
@@ -93,6 +110,20 @@ identity. The nets stay withheld, and the report names every fitting pair
 `correspondence_ignore_layers` declaration in the parasitics file. It is
 refused for a pair the deck reads or the database itself connects (shapes or
 text labels), and it is echoed in the report.
+A via landing pad is the one case the join may settle (issue #12276). The
+conductors above and below it can cover it. Its outline is then one metal's
+alone, yet containment makes all of them candidates. The outline does not
+identify it: a derived layer of a neighbor can have the same islands, and
+without a via the metal under or over the pad is another net (R3's stacked
+pads). So the layer stays unidentified and every candidate role is probed as
+before. If every probe of a net's fragment on that layer, on every candidate
+role, hits the one curated cluster that the same runset net's identified
+geometry hits, the net it reaches is the same whichever metal it is. The gap
+is then dropped and those hits stop withholding that cluster. The gap stays
+when a probe misses or reaches another cluster, when the net has no
+identified hit of its own, or when no metal or several source layers
+reproduce the outline. The probes never assign the layer a role.
+
 The deck also connects its contact layer directly to the first metal.
 For a runset contact with known stream provenance, probe the intersection
 of the contact and that metal landing. This exposes a missing contact
@@ -154,7 +185,11 @@ matched coupling capacitors, and the deck's substrate DC tie.
 **Where the series `R` goes (issue #11528).** The first form wrote one
 lumped `R` from the net's node to a hub holding only capacitors, with every
 device terminal left on the node: no extracted resistance sat in a signal
-path, so shorting every such `R` left a delay essentially unchanged. The
+path, so shorting every such `R` left a delay essentially unchanged — and
+in AC and transient analysis the capacitors' current does cross it, so above
+1 / (2 π R C) it screens a capacitance to AC ground and the net loads its
+driver as R rather than C; coupled loading also depends on the other end
+(issue #12071). The
 writer now carries the curated engine's own per-terminal star onto the
 runset devices. The correspondence joins nets; a second, *terminal* join
 (`pex_merged_terminals.py`) joins the device terminals on a matched net:
@@ -179,11 +214,20 @@ runset devices. The correspondence joins nets; a second, *terminal* join
   is left out (`unwritten_resistance_ohm`): the two engines' devices cannot
   be put in correspondence, so there is no evidence for where that share
   would go;
-- a net with no mappable terminal keeps the earlier lumped form, which only
-  shields the capacitance. `extraction.net_correspondence.series_resistance[]`
-  says per matched net which form was written (`topology`), which terminals
+- a net with no mappable terminal gets one of two forms (issue #12071). The
+  default, `shielding`, is the earlier lumped form: one `R` from the net's
+  node to a `<net>__kltph` hub holding its ground and coupling capacitors,
+  which no signal crosses at DC but which screens the net's capacitance in AC
+  and transient analysis (for a coupling capacitance, by an amount that also
+  depends on its other end) — optimistic for stability and delay. Under
+  `--unmapped-net-resistance unwritten` the `R` is left out instead and the
+  capacitors hang on the net's own node, each coupling capacitor once.
+  `extraction.net_correspondence.series_resistance[]`
+  says per matched net which form was written (`topology`: `star`,
+  `shielding`, `unwritten` or `none`), which terminals
   stayed on the hub and why (`unmapped_terminals[]`), and how much `R` was
-  left out;
+  left out; `shielding_resistance_nets[]` names every net left in the
+  screening form with a capacitor behind the `R`, and the run warns about them;
 - the legs come from the sheet resistance of the conductor fragments only.
   Contact and via (cut) resistance is not included, and the merged report's
   `model.resistance` says so in its own words: the curated text it replaced
@@ -233,11 +277,12 @@ node accompany the item-7 citation so a reader can assess the return path.
 
 | Layout | Result |
 |---|---|
-| inverter fixture, controlled runset with Metal1 contacts, the gate poly left apart from its contact | 4/8 runset nets matched (VGND, Y, VPWR, Y), 1 disagreement: the gate's poly bar and its metal are two runset clusters, and both hit the curated `A` — the metal on metal0, the bar through the poly fallback — so `A` is reported as a **merge** and gets no cards; 9 cards (the matched nets' stars and the substrate tie), the two channel clusters unmatched. The substrate return has no runset match. Before the poly fallback the gate metal matched `A` alone, the terminal join refused every device (`device_mismatch`) and each net kept the lumped shielding form |
+| inverter fixture, controlled runset with Metal1 contacts, the gate poly left apart from its contact | 4/8 runset nets matched (VGND, Y, VPWR, Y), 1 disagreement: the gate's poly bar and its metal are two runset clusters, and both hit the curated `A` — the metal on metal0, the bar through the poly fallback — so `A` is reported as a **merge** and gets no cards; 9 cards (the matched nets' stars and the substrate tie), the two channel clusters unmatched. The substrate return has no runset match. Before the poly fallback the gate metal matched `A` alone, the terminal join refused every device (`device_mismatch`) and each net kept the lumped shielding form (the form `--unmapped-net-resistance` governs, issue #12071) |
 | inverter fixture, the same stand-in with the gate poly joined through its contact (its default) | 5/8 runset nets matched (VGND, Y, VPWR, Y, A — five distinct curated cluster IDs), 2 channel clusters unmatched, 0 disagreements; the terminal join maps every source, drain and gate, so each net's `R` is a star over its runset terminals (6 legs, 12 cards); the stand-in's body terminals, on the gate net in the runset and on the supply in the curated deck, are listed as `no_curated_terminal` and stay on the hub |
 | inverter fixture with its gate left as bare poly and a text `X` on the deck's poly label layer, stand-in and pinned IHP runset | `--pins X` binds the port: the gate's metal-less cluster is probed on poly and matched to `X` (`declared_ports`, `.SUBCKT TOP X`); 0 disagreements, the source/drain nets match their own labels, and the substrate cluster — which on the pinned runset carries the channel under the bar on a device layer — is never probed |
 | two such inverters in a chain, the first driving the second | the middle net's two driver drains and two receiver gates sit on four distinct leg nodes with 0.72 Ω each between them and the hub — shorting the parasitic `R` cards would merge terminals that were distinct |
 | inverter fixture, IHP PDK runset | 3 of 4 runset nets matched (VGND, Y and A), 0 disagreements, 7 cards |
+| inverter fixture with an `rsil`, sg13cmos5l PDK runset (#12133) | The saved circuit extends 5 DBU beyond the source. Five of seven Metal1 islands survive, including the smallest. They span the full Metal1 bounds. VGND, A and the same Y island keep their R/C values. Both resistor terminals receive an R/C pair, for 11 cards including one substrate tie. Declaring A and VGND writes `.SUBCKT TOP A VGND` in both layouts. |
 | inverter fixture, runset contact-to-metal joins omitted | every labelled curated net reported as a merge over exactly its 2 fragments; 0 matches; no cards — and no stray ground tie |
 | inverter fixture, diffusion bridged to gate (deliberate wrong join) | 2 split disagreements naming the curated nets each bridged cluster spans; the one cluster left whole still matches |
 | `pnpMPA` PDK testcase (the flagship gap) | curated leg extracts **nothing but `vsubs`** — its labels sit on `10/25` (the deck reads `.pin` `10/2`) and its vias are KLayout PCell instances the pip `klayout.db` curated engine cannot resolve — so all four runset nets are reported (PAD/VDD unmatched, `$1`+`VSS` a merge onto `vsubs`), 0 cards, `parasitics_carried: false` |
@@ -281,7 +326,8 @@ merged_boundary_paths`):
 - **Supply and ground** are never modelled: a mapped tap's leg `R` ends at
   the net's hub, which a supply or ground pin's ideal source holds, and an
   unmapped net's single `R` lies between its node and its capacitor hub —
-  never between the blocks' taps.
+  or, under `--unmapped-net-resistance unwritten`, is not written — never
+  between the blocks' taps.
 - **Substrate** is never modelled: one return node, whose `dc_tie` is the
   writer's own `substrate_return` record or `null` when no tie was written.
 

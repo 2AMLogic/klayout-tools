@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .pex_errors import PexError
-from .pex_net_correspondence import preferred_renames
+from .pex_layer_roles import coincidence_cause
+from .pex_net_correspondence import _is_anonymous, preferred_renames
 from .pex_netlist_text import _logical_lines
 
 if TYPE_CHECKING:
@@ -101,6 +102,35 @@ _FRAME_MISMATCH = (
 )
 
 
+def _reaching_runset_clusters(
+    probes: Sequence[Mapping[str, Any]],
+) -> dict[int, set[int]]:
+    """``{curated cluster: runset clusters whose probes reached it}``."""
+    reached: dict[int, set[int]] = defaultdict(set)
+    for result in probes:
+        parts = str(result.get("name") or "").split("|")
+        if result.get("found") and parts[0] in {"kltcorr", "kltmaybe"}:
+            reached[result["cluster_id"]].add(int(parts[2]))
+    return reached
+
+
+def _unmatched_reason(
+    runset_clusters: set[int], incomplete: Sequence[Mapping[str, Any]]
+) -> str:
+    """Why a probed pin has no unique match. Coincident source layers are named
+    only for gaps on a runset net whose probes reached the pin's cluster."""
+    cause = coincidence_cause(
+        [
+            gap
+            for gap in incomplete
+            if gap.get("coincident_layers")
+            and gap["runset_cluster_id"] in runset_clusters
+        ]
+    )
+    reason = "no unique runset correspondence"
+    return f"{reason}: {cause}" if cause else reason
+
+
 def _resolve_ports(
     declared: frozenset[str],
     curated_nets: Sequence[Mapping[str, Any]],
@@ -118,12 +148,11 @@ def _resolve_ports(
             drawn[name].append(net["net_id"])
 
     matched = {m["cluster_id"]: m for m in corr["matched"]}
-    reached = {
-        result["cluster_id"]
-        for result in probes
-        if result.get("found")
-        and str(result.get("name") or "").startswith(("kltcorr|", "kltmaybe|"))
+    original_names = {
+        row["runset_cluster_id"]: row["original"]
+        for row in corr.get("runset_node_renames", ())
     }
+    reached = _reaching_runset_clusters(probes)
     ports: dict[int, dict[str, Any]] = {}
     for name in sorted(declared):
         ids = drawn[name]
@@ -133,15 +162,38 @@ def _resolve_ports(
             raise _unresolved(name, "ambiguous declared interface")
         if ids[0] not in matched:
             if ids[0] in reached:
-                raise _unresolved(name, "no unique runset correspondence")
+                gaps = corr["incomplete_geometry"]
+                raise _unresolved(name, _unmatched_reason(reached[ids[0]], gaps))
             mismatches = [
                 gap
                 for gap in corr["incomplete_geometry"]
                 if gap["reason"] == "coordinate_mismatch"
             ]
             raise _unresolved(name, _FRAME_MISMATCH if mismatches else _NO_PROBE)
-        ports[ids[0]] = {"declared": name, **matched[ids[0]]}
+        match = matched[ids[0]]
+        if "retained_tap" in match:
+            _check_tap_port(name, match, original_names)
+        ports[ids[0]] = {"declared": name, **match}
     return sorted(ports.values(), key=lambda p: p["curated"])
+
+
+def _check_tap_port(
+    name: str, match: Mapping[str, Any], original_names: Mapping[int, str]
+) -> None:
+    """A drawn label on the combined cluster must identify the TIE end."""
+
+    def drawn(cluster: int, node: str) -> str:
+        # Merged node renames preserve the pre-sanitization name. Otherwise
+        # KLayout spells comma-joined labels with pipes and escapes a leading $.
+        return original_names.get(cluster, node.replace("|", ",").removeprefix("\\"))
+
+    rail = drawn(match["runset_cluster_id"], match["runset"])
+    tap = match["retained_tap"]
+    body = drawn(tap["body_cluster_id"], tap["body"])
+    if name != rail or _is_anonymous(rail) or name in body.split(","):
+        raise _unresolved(
+            name, f"cannot identify this label uniquely on tap rail {rail!r}"
+        )
 
 
 def _port_renames(

@@ -12,14 +12,17 @@ from . import (
     _batch_common,
     sim_batch,
     sim_batch_init_lines,
+    sim_batch_owner,
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
     sim_batch_shard_nonce,
+    sim_batch_unrun_signal,
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_jobs import AttachEvidence, receipt_scope
 from .sim_batch_errored_retry import MAX_ATTEMPTS
 from .sim_batch_launch_seen import observed_state, record_observed_launch
+from .sim_batch_refusal import refuse_retired_map
 from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     _canonical_sha256,
     corner_request_sha256,
@@ -31,6 +34,7 @@ from .sim_batch_request_identity import (  # noqa: F401 - partly re-exported
     request_sha256,
     resume_request_sha256,
     shard_map_request_fields,
+    timeout_hint,
     without_submission_only,
 )
 from .sim_batch_shard_fingerprint import RunFingerprint, mismatch_error
@@ -136,7 +140,10 @@ def shard_map_mismatch(
         else "re-run with exactly the request file, overrides (--max-units-per-job, "
         "--budget-s, --max-workers, --pdk-root) and environment used at --submit-only"
     )
-    return f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
+    return (
+        f"request_sha256: map {str(recorded)[:12]}, request {current[:12]}; {detail}"
+        f"{timeout_hint(document, request)}"
+    )
 
 
 def shard_attach_scope(
@@ -363,33 +370,51 @@ def attach_shard(fleet: Any, shard_points: list[Any], index: int) -> Any:
         )
     if fleet.collect_partial:
         gate_partial_shard(fleet, index, prior)
+    unlaunched = prior.get("state") == "submitted"
+    if unlaunched:
+        hold_for_submitter(fleet, index, str(prior["job_id"]))
     attached = fleet._run_job(
         shard_points,
         str(prior["job_id"]),
         attach=True,
         index=index,
-        launch_if_unlaunched=prior.get("state") == "submitted",
+        launch_if_unlaunched=unlaunched,
         launching=prior.get("state") == "launching",
     )
     sim_batch._mark_collected(manifest, index, attached)
     return sim_batch._mark_resumed(attached, True)
 
 
+def hold_for_submitter(fleet: Any, index: int, job_id: str) -> None:
+    """Leave an unlaunched shard to a live submitter (issue #12049): raise, as
+    :func:`gate_partial_shard` does, instead of launching it a second time."""
+    if (reason := sim_batch_owner.hold_back(fleet.manifest.path)) is None:
+        return
+    fleet.unfinished[index] = {"index": index, "job_id": job_id, "state": "unlaunched"}
+    raise sim_batch.BatchError(
+        f"--attach: shard {index} (job {job_id}) is not launched yet and {reason}; "
+        "not launching it",
+        code=sim_batch_owner.LIVE_CODE,
+    )
+
+
 def warn_unlaunched(manifest: Any, hosts: int) -> None:
     """Tell the caller about shards left submitted but never launched, and how
-    to launch them (issue #3896)."""
+    to launch them (issue #3896): ``--resume``, or a plain ``--attach`` of the
+    map when ``--resume`` refuses it (issue #12042)."""
     if manifest is None or not manifest.unlaunched():
         return
     print_diagnostic(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
-        f"submitted but never launched. For verifiable inputs, rerun with "
-        f"--resume and the same outdir to launch them (shard map: {manifest.path})"
+        "submitted but never launched. "
+        f"{sim_batch_unrun_signal.unlaunched_remedy(manifest.path)}"
     )
 
 
 def attach_batch_shards(
     *,
     manifest_path: str,
+    recovery_check: Callable[[], None] | None = None,
     config: sim_batch.BatchConfig,
     corner_points: list[sim_batch.CornerPoint],
     netlist_path: str,
@@ -419,6 +444,7 @@ def attach_batch_shards(
         hosts = int(document["hosts"])
         stored = str(document["fingerprint"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
+        refuse_retired_map(manifest_path, exc, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
         raise SimError(
             sim_batch_shard_fingerprint.unreadable_message(
                 manifest_path, exc, attach=True
@@ -457,6 +483,7 @@ def attach_batch_shards(
             shard_fingerprint=fingerprint or stored,
             resume=True,
             attach_only=True,
+            recovery_check=recovery_check,
             collect_partial=collect_partial,
             legacy_adoption=legacy,
             read_only=adopt_legacy_fingerprint and collect_partial,

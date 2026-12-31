@@ -421,7 +421,7 @@ not a full transcription:
 
 | Surface | Covered today | Not covered |
 |---|---|---|
-| DRC geometric rules | one connected Activ→TopMetal2 stack (Activ, GatPoly, Cont, Metal1, Via1, Metal2, Via2, Metal3, Via3, Metal4, Via4, Metal5, TopVia1, TopMetal1, TopVia2, TopMetal2 width/space/enclosure), plus the 6.11 MIM plate pair's `MIM.c`/`MIM.d` enclosure rules (issue #2581) | the rest of the DRM (density, antenna, forbidden-pattern, wide-metal refinements, `ThickGateOx`-scoped FEOL variants); `MIM.a`/`MIM.b`/`MIM.e`/`MIM.f`, which live only in the separate `sg13g2_maximal.drc` runset, and the `RECOMMENDED`-gated whole-chip `MIM.gR` area budget — see [`drc.md`](drc.md)'s "Coverage" section |
+| DRC geometric rules | one connected Activ→TopMetal2 stack (Activ, GatPoly, Cont, Metal1, Via1, Metal2, Via2, Metal3, Via3, Metal4, Via4, Metal5, TopVia1, TopMetal1, TopVia2, TopMetal2 width/space/enclosure), the LV, HV and digital-HV NWell enclosure and external spacing rules for explicit and implicit N+ Activ, plus the 6.11 MIM plate pair's `MIM.c`/`MIM.d` enclosure rules (issue #2581) | the rest of the DRM (density, antenna, forbidden-pattern, wide-metal refinements, other `ThickGateOx`-scoped FEOL variants); `MIM.a`/`MIM.b`/`MIM.e`/`MIM.f`, which live only in the separate `sg13g2_maximal.drc` runset, and the `RECOMMENDED`-gated whole-chip `MIM.gR` area budget — see [`drc.md`](drc.md)'s "Coverage" section |
 | LVS MOS devices | thin-oxide `sg13_lv_nmos`/`sg13_lv_pmos`, plus (issue #1231) the thick-oxide `sg13_hv_nmos`/`sg13_hv_pmos` flavour scoped to `ThickGateOx` (44/0) | RF MOS (`rfmos_*`), the `sg13_hv_svaricap` varactor |
 | LVS other devices | drawn poly resistors `rsil` (7 Ω/sq), `rppd` (260 Ω/sq, issue #1231) and `rhigh` (1360 Ω/sq, issue #1235 — its upstream sheet-rho ambiguity resolved against a third citable source, `cornerRES.lib`'s `res_typ` corner); drawn metal resistors `res_metal1` (0.110 Ω/sq) and `res_metal2` (0.088 Ω/sq), issue #1235; antenna diodes `dantenna` (n+/p-substrate) and `dpantenna` (p+/NWell), issue #1234; MIM capacitors `cap_cmim` and `rfcmim` (1.5 fF/µm² area + 0.04 fF/µm perimeter, issue #1454) | metal resistors `res_metal3`..`res_topmetal2`², SiGe HBTs (`npn13G2`/`npn13G2l`/`npn13G2v`/`pnpMPA`)¹, `schottky_nbl1`³, `rfcmim`'s substrate terminal and RF parasitic network⁴, inductors, ESD devices |
 | Parasitics (`--parasitics`) | nothing curated — every conductor role reports as an uncalibrated gap | all RC coefficients |
@@ -2803,6 +2803,11 @@ info = find_pdk(variant="gf180mcuA")
 resolve_pdk_dbu(info)  # 0.0005 -- the tech LEF's DATABASE MICRONS 2000 truth
 resolve_output_dbu(info)  # 0.001  -- the dbu a *stream for* this PDK must be at
 required_stream_dbu(info)  # 0.001 for gf180mcu; None when the family declares none
+
+asap7 = find_pdk(variant="asap7A")
+resolve_pdk_dbu(asap7)  # 0.001 -- the pinned asap7_tech.lef's DATABASE MICRONS 1000
+resolve_output_dbu(asap7)  # 0.00025 -- the FinFET extraction deck's own grid
+required_stream_dbu(asap7)  # 0.00025 for asap7
 ```
 
 - **`resolve_pdk_dbu(pdk_info)`** is the tech LEF's `DATABASE MICRONS` truth
@@ -2814,11 +2819,14 @@ required_stream_dbu(info)  # 0.001 for gf180mcu; None when the family declares n
   by #5721.
 - **`resolve_output_dbu(pdk_info)`** is "what dbu a GDS/OASIS stream *for*
   this PDK must be written at": the family's entry in
-  `_REQUIRED_STREAM_DBU_UM` when it declares one — **gf180mcu, the only
-  entry today: `0.001`**, because the family's native DRC runset enforces an
-  exact-equality `DBU` rule (`rule_decks/geom.rb`:
-  `extent.output('DBU', ...) if dbu != 0.001`) that rejects a 0.0005 stream
-  whole-cell — falling through to `resolve_pdk_dbu` for every family with no
+  `_REQUIRED_STREAM_DBU_UM` when it declares one — **gf180mcu: `0.001`**,
+  because the family's native DRC runset enforces an exact-equality `DBU`
+  rule (`rule_decks/geom.rb`: `extent.output('DBU', ...) if dbu != 0.001`)
+  that rejects a 0.0005 stream whole-cell, and **asap7: `0.00025`**
+  (issue #12081), because its packaged FinFET extraction deck measures at
+  that dbu and refuses the tech LEF's own 0.001 (`finfet_dbu_mismatch`) —
+  the first requirement that *refines* past the LEF rather than coarsening
+  onto it — falling through to `resolve_pdk_dbu` for every family with no
   declared requirement, and returning `None` exactly where `resolve_pdk_dbu`
   would. `klt gen` writes at it (see
   [`gen.md`](gen.md)'s "Output database unit (dbu)"), where the fall-through
@@ -2839,9 +2847,10 @@ rule), while its DEFs really are authored in 1/2000 µm units. Collapsing the
 answers into one function — e.g. reusing the curated deck's
 `get_nominal_dbu` — would make the next PDK's requirement unexpressible
 (that helper means "the dbu klt's deck transcribed thresholds against", and
-it raises for families whose packaged deck legitimately wants a finer dbu,
-e.g. asap7). Keep writing streams at `resolve_output_dbu` and reading DEFs
-at `resolve_pdk_dbu`.
+it raises for every family without a registered DRC deck — asap7's entry is
+its *extraction* deck's grid, which that registry does not carry). Keep
+writing streams at `resolve_output_dbu` and reading DEFs at
+`resolve_pdk_dbu`.
 
 ## Exit codes and errors
 

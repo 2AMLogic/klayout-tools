@@ -24,10 +24,11 @@ from __future__ import annotations
 import os
 from typing import Any, NamedTuple
 
+from . import sdf_export as _sdf_export
 from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
-from .place_and_route_clock import ClockConstraints
+from .place_and_route_clock import _UNIT_PIN_LINE, ClockConstraints
 from .place_and_route_detailed_route import DetailedRouteSettings
 from .place_and_route_dont_touch import DontTouch, validate_dont_touch
 from .place_and_route_extract_deck import check_extract_deck_family
@@ -35,6 +36,7 @@ from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
 from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
 from .place_and_route_macro_pg_pins import check_stubs_have_power
 from .place_and_route_macro_pin_tracks import with_require_pins_on_track
+from .place_and_route_macro_ports import check_macro_targets
 from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pin_access import PinAccessSettings
@@ -67,7 +69,7 @@ from .place_and_route_request import (
 from .place_and_route_script import _antenna_diode_absent
 from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
-from .sdf_time_unit import validate_unit as _validate_sdf_unit
+from .place_and_route_wire_rc import stage_wire_rc_fields
 
 # All top-level keys accepted by the local and batch paths (#4230). Lives
 # with the request-level checks that enforce the contract and is re-exported
@@ -107,6 +109,7 @@ _ALLOWED_REQUEST_KEYS = (
     "post_route_spef",
     "post_route_sdf",
     "post_route_sdf_time_unit",
+    "post_route_sdf_preset_clear_arcs",
     "portable_paths",
     "output_dbu_um",
     "via_pad_max_placements",
@@ -181,14 +184,16 @@ class _RequestLevelChecks(NamedTuple):
     merge_options: dict[str, Any]
     post_route_sdf: bool
     multicycle: list[dict[str, Any]] | None
-    post_route_sdf_time_unit: str | None
+    post_route_sdf_options: _sdf_export.SdfExportOptions
     timing_margins: TimingRepairMargins
     route_pin_access: PinAccessSettings
     route_detailed: DetailedRouteSettings
     macro_views: bool
     dont_touch: DontTouch
 
-    def applied_fields(self) -> dict[str, Any]:
+    def applied_fields(
+        self, liberty_path: str, corners: list[dict[str, Any]] | None
+    ) -> dict[str, Any]:
         """The response's ``applied`` block: the placement, repair,
         global-route and detailed-route knobs these checks resolved, defaults
         included. The signal range is the one ``set_routing_layers -signal``
@@ -204,6 +209,14 @@ class _RequestLevelChecks(NamedTuple):
                 _signal_layer_range(self.cell_library, self.library)
             ),
             **self.dont_touch.applied_fields(),
+            **stage_wire_rc_fields(
+                self.library,
+                self.io_spec,
+                self.target_stage,
+                liberty_path=liberty_path,
+                capacitance_in_pf=_UNIT_PIN_LINE in self.clocks.declaration_lines(),
+                swept=bool(corners),
+            ),
         }
 
 
@@ -300,20 +313,19 @@ def _validate_request_level(
     floorplan = _resolve_floorplan_def_path(floorplan, request_dir)
     library = _validate_library(request.get("library"), cell_library)
     io_spec = _validate_io(request.get("io"), cell_library, library)
-    # Issue #3885: a pattern naming no real port is an error, never a silent
-    # no-op.
     check_io_pin_constraints(io_spec, netlist_path, hdl_toplevel)
-    # Issue #8293: constraints on a DEF that already places every port could
-    # never take effect (that run emits no `place_pins`).
     check_preplaced_pin_constraints(floorplan, io_spec, netlist_path, hdl_toplevel)
+    macro_pins = (io_spec or {}).get("macro_pins", [])
     macros = _validate_macros(
         request.get("macros"),
         request_dir,
         netlist_path,
+        macro_pins=macro_pins,
         pdk_root=lazy_pdk_root_for_cell_library(
             cell_library, PlaceAndRouteError, variant=pdk_variant, root=pdk_root
         ),
     )
+    check_macro_targets(macro_pins, macros, floorplan)
     macros = with_require_pins_on_track(
         macros, request.get("macros"), PlaceAndRouteError
     )
@@ -391,12 +403,9 @@ def _validate_request_level(
     post_route_sdf = _validate_post_route_sdf(
         request.get("post_route_sdf"), post_route_spef=post_route_spef
     )
-    # Issue #8332: the delivered SDF's time unit; omitted keeps the Liberty unit.
-    post_route_sdf_time_unit = _validate_sdf_unit(
-        request.get("post_route_sdf_time_unit"),
-        "request.post_route_sdf",
-        post_route_sdf,
-        PlaceAndRouteError,
+    # Issues #8332/#12089: the delivered SDF's time unit and set/reset arcs.
+    post_route_sdf_options = _sdf_export.validate_options(
+        request, "request.post_route_sdf", post_route_sdf, PlaceAndRouteError
     )
     if post_route_spef:
         _require_extract_deck_for_cell_library(cell_library, library)
@@ -442,7 +451,7 @@ def _validate_request_level(
         merge_options=merge_options,
         post_route_sdf=post_route_sdf,
         multicycle=multicycle,
-        post_route_sdf_time_unit=post_route_sdf_time_unit,
+        post_route_sdf_options=post_route_sdf_options,
         timing_margins=timing_margins,
         route_pin_access=route_pin_access,
         route_detailed=route_detailed,

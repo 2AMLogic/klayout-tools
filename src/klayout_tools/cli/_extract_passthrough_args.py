@@ -155,6 +155,17 @@ SHARED_EXTRACT_ARGS: dict[str, dict[str, Any]] = {
         "default": None,
         "metavar": "PATH",
     },
+    "--resistance-temperature-c": {
+        "dest": "resistance_temperature_c",
+        "type": float,
+        "default": None,
+        "metavar": "C",
+    },
+    "--resistance-tempco-file": {
+        "dest": "resistance_tempco_file",
+        "default": None,
+        "metavar": "PATH",
+    },
     "--engine": {"default": "klayout", "choices": ("klayout", "klayout-runset")},
     "--deck-file": {"dest": "deck_file", "default": None, "metavar": "PATH"},
     "--deck-var": {
@@ -181,3 +192,33 @@ SHARED_EXTRACT_ARGS: dict[str, dict[str, Any]] = {
 def add_shared_arg(parser: argparse.ArgumentParser, flag: str, *, help: str) -> None:
     """Register the shared option ``flag`` with verb-specific ``help``."""
     parser.add_argument(flag, **SHARED_EXTRACT_ARGS[flag], help=help)
+
+
+def add_resistance_temperature_args(parser: argparse.ArgumentParser) -> None:
+    """Register the resistance-temperature pair (issue #12122); both verbs
+    take the same help."""
+    add_shared_arg(
+        parser,
+        "--resistance-temperature-c",
+        help=(
+            "evaluate every parasitic sheet and via/contact resistance at this "
+            "temperature (degrees C, -55 to 200) before anything is solved or "
+            "reduced; requires --resistance-tempco-file (and, on `klt extract`, "
+            "--parasitics). The written resistors hold at this one temperature. "
+            "Capacitance and device parameters do not change. See "
+            "docs/cli/extract.md, 'Parasitic resistance at a temperature'"
+        ),
+    )
+    add_shared_arg(
+        parser,
+        "--resistance-tempco-file",
+        help=(
+            "JSON file of per-layer temperature coefficients: "
+            "reference_temperature_c, and roles.<role> with tc1_per_c and an "
+            "optional tc2_per_c2. Roles are poly, diffusion, metals[i], "
+            "sub_metals[i], cuts[i], poly_contact and "
+            "diffusion_contacts.nfet_sd/pfet_sd. A modelled role the file does "
+            "not name is held at its reference resistance and reported. No "
+            "coefficient is built in. Requires --resistance-temperature-c"
+        ),
+    )

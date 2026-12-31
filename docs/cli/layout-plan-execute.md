@@ -922,7 +922,7 @@ omitted — exit `0`, same placements):
 | `flavor` | the declared class: `PFET`→`pfet`, `NFET`→`nfet`, `RES_XHIGH_PO`→`xhigh` | `flavor: "pfet"` |
 | `gate_contact` | a gate on a net with two or more terminals, or on a subckt port | `gate_contact: true` |
 | `params.topology` | `device_groups[].topology` | `topology: "array"` |
-| connectivity | each device's `terminals` map in the digest | `RC` → `r1/R0_A`, `c1/C0_BOT`, `p1/U0_G`, `n2/U0_G` |
+| connectivity | each device's `terminals` map in the digest | `RC` → `r1/R0_A`, `c1/C0_TOP`, `p1/U0_G`, `n2/U0_G` |
 
 An explicit `params` value always wins over a derived one and the divergence
 is reported in `warnings[]`, never silently. Device references are

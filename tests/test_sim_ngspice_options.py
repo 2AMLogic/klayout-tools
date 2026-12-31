@@ -10,14 +10,14 @@ ngspice (and no SPICE grid, local or fleet) is needed.
 from __future__ import annotations
 
 import json
-import types
 from pathlib import Path
 
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_batch
-from klayout_tools.sim_batch_capacity import CapacityWait, CapacityWaitObserved
+from klayout_tools.sim_batch_capacity import CapacityWaitObserved
+from test_sim_batch import _config
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"
@@ -290,13 +290,7 @@ def test_batch_job_with_stale_runner_echo_fails_loudly(tmp_path, monkeypatch):
 
     with pytest.raises(sim.SimError, match="options.ngspice_options.gminsteps"):
         sim_batch._run_batch_job(
-            config=types.SimpleNamespace(
-                runner_version_check="off",
-                job_timeout_s=None,
-                max_launch_attempts=None,
-                capacity_wait=CapacityWait(),
-                capacity_wait_s=0.0,
-            ),
+            config=_config(tmp_path, runner_version_check="off"),
             job_id="job-1",
             corner_points=[sim.CornerPoint(None, {}, 27)],
             netlist_path=str(tmp_path / "body.spice"),

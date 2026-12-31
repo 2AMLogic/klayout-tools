@@ -31,7 +31,9 @@ one elaborated under several parameterisations is the single declaration
 its source holds. A design whose only module is the top is permuted as it
 was. A used module the sources declare zero or several times is neither
 permuted nor counted; it is listed in ``modules_not_permuted``, since a band
-that left it out says nothing about its declarations.
+that left it out says nothing about its declarations. With
+``request.synthesis.flatten`` the used modules are read from the ``stat``
+taken just before the design is flattened, so the same ones are permuted.
 
 Which lines move, and how they are reordered, is
 :mod:`klayout_tools.synthesize_declaration_order`: whole lines, only
@@ -58,11 +60,13 @@ from __future__ import annotations
 import json
 import os
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._jsonnum import is_int
+from .synthesize_abc import hierarchy_stats_path
 from .synthesize_abc_stages import SynthesizeError, run_mapping
 from .synthesize_abc_timing import plan_abc_stats_capture
 from .synthesize_arithmetic_stages import _EngineOptions
@@ -142,6 +146,9 @@ class MappingContext:
     output_dir: str
     repo_root: Any
     out_root: Any
+    #: The as-written run's ``synthesis.tie_undriven`` pass (a no-op unless
+    #: opted in), so a variant's figures count the same added tie cells.
+    tie_netlist: Callable[..., Any]
 
 
 def response_fields(
@@ -252,9 +259,14 @@ def measure(
             "top_module_not_found",
             f"no source declares module '{top}' literally -- nothing was permuted",
         )
-    used, not_permuted = _used_modules(
-        _stats_path(context.output_dir, top), top, sources
+    # Issue #11986: a flattened run's final stats name only what survived
+    # `flatten`; every module the design uses is listed just before it.
+    listing = (
+        hierarchy_stats_path(context.output_dir, top)
+        if context.engine_options.flatten_command
+        else _stats_path(context.output_dir, top)
     )
+    used, not_permuted = _used_modules(listing, top, sources)
     plan = reorderings(sources, used, seed, top=top)
     movable = sum(reordering.count() for reordering in plan)
     rewritten = [reordering for reordering in plan if reordering.permutable()]
@@ -412,10 +424,7 @@ def _measure_variant(
             delay_target_ps=options.delay_target_ps,
         )
         scripts = _write_script(
-            abc_timeout_s=options.abc_timeout_s,
-            abc_fast=options.abc_fast,
-            abc_script_path=options.abc_script_path,
-            state=options.state,
+            **options.script_settings(),
             script_path=script_path,
             sources=sources,
             hdl_toplevel=top,
@@ -437,7 +446,6 @@ def _measure_variant(
                 copy: (os.path.dirname(original),) for original, copy in staged
             },
             stats_capture=capture,
-            genlib_path=options.genlib_path,
         )
         entry["script_path"] = relative(script_path)
         run_mapping(
@@ -449,6 +457,7 @@ def _measure_variant(
         module_stats = _read_stats(
             stats_path, top, abc_script_path=options.abc_script_path
         )
+        context.tie_netlist(netlist_path=netlist_path, stats=module_stats)
     except SynthesizeError as exc:
         entry["reason"] = _failure_reason(exc, context.output_dir, context.repo_root)
         return entry

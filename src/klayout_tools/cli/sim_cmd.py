@@ -42,6 +42,7 @@ from ..env_provenance import render_path_field
 from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
+from ..sim_batch_matching import ReuseUsageError
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
 from . import _sim_portable
@@ -50,6 +51,7 @@ from .sim_check_models_cmd import reject_stray_pdk
 from .sim_check_models_cmd import run as _run_check_models
 from .sim_dry_run_text import print_dry_run_text as _print_dry_run_text
 from .sim_error import emit_sim_error
+from .sim_find_completed import print_batch_reuse, run_find_completed
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
@@ -135,6 +137,8 @@ def run(args: argparse.Namespace) -> int:
         return _run_batch_set(args)
     if (misuse := _reject_single_request_misuse(args)) is not None:
         return misuse
+    if getattr(args, "find_completed", False):
+        return run_find_completed(args)
     if getattr(args, "list_jobs", False):
         return run_job_list(args)
     if getattr(args, "op_lint", False):
@@ -168,6 +172,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             max_concurrent_jobs=args.max_concurrent_jobs,
             dry_run=getattr(args, "dry_run", False),
             submit_only=getattr(args, "submit_only", False),
+            reuse_matching=getattr(args, "reuse_matching", False),
             submit_token=getattr(args, "submit_token", None),
             attach_job_id=getattr(args, "attach_job_id", None),
             attach_decks=getattr(args, "attach_decks", None),
@@ -181,6 +186,8 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             report_out=getattr(args, "report_out", None),
             _ownership=ownership,
         )
+    except ReuseUsageError as exc:
+        return emit_error("sim", str(exc), args.format, exit_code=EXIT_USAGE_ERROR)
     except (SimError, OutputLockError) as exc:
         return emit_sweep_error(exc, args)
 
@@ -268,6 +275,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             ("--job-status", getattr(args, "job_status", None)),
             ("--cancel", getattr(args, "cancel", None)),
             ("--list-jobs", getattr(args, "list_jobs", False)),
+            ("--find-completed", getattr(args, "find_completed", False)),
             ("--require-pdk-match", getattr(args, "require_pdk_match", None)),
             ("--pdk-root", getattr(args, "pdk_root", None)),
             ("--pdk", getattr(args, "pdk", None)),
@@ -416,6 +424,7 @@ def _print_text(report: dict) -> None:
         f"inconclusive: {report['inconclusive']}"
     )
 
+    print_batch_reuse(report)
     env = report["environment"]
     print_engine(env)
     # Issue #1274: `models_lib` is the same `{path, scope}` shape as

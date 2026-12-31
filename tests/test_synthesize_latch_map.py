@@ -357,7 +357,7 @@ def _synthesize(tmp_path, monkeypatch, rtl):
         return handle.read()
 
 
-def _prove(directory, monkeypatch, gate, rtl=_CLOCK_GATE_REGISTER_RTL):
+def _prove(directory, monkeypatch, gate, rtl=_CLOCK_GATE_REGISTER_RTL, **extra):
     """One `klt equiv` request: the RTL gold, the ``gate`` netlist, the
     register-correspondence engine and the PDK's liberty for the netlist."""
     root, variant = _REAL_SKY130_VARIANT
@@ -371,6 +371,7 @@ def _prove(directory, monkeypatch, gate, rtl=_CLOCK_GATE_REGISTER_RTL):
         "gate": {"sources": ["gate.v"], "top": "clk_gate"},
         "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
         "engine": "yosys-sequential",
+        **extra,
     }
     (directory / "equiv.json").write_text(json.dumps(request))
     return run_equiv(str(directory / "equiv.json"))
@@ -446,9 +447,11 @@ def test_integration_clock_gate_equiv_needs_register_names(tmp_path, monkeypatch
     report = _prove(
         tmp_path / "renamed", monkeypatch, renamed, rtl=_CLOCK_GATE_INTERNAL_RTL
     )
+    # The latch is modelled (issue #12095); the renamed register is what no
+    # name pairs.
     assert report["status"] != "equivalent"
     assert report["transition_check"]["status"] == "unsupported"
-    assert "$_DLATCH_N_" in report["transition_check"]["reason"]
+    assert "incomplete register map" in report["transition_check"]["reason"]
 
 
 @requires_engine

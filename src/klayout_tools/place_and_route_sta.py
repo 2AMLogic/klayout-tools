@@ -24,12 +24,11 @@ import re
 from typing import Any
 from urllib.parse import quote
 
-from . import macros as macro_spec
+from . import sdf_export as _sdf_export
 from ._artifact_envelope import ANCHOR_CWD, RepoRoot
 from ._openroad_engine import (
     run_openroad,
     timing_status,
-    write_sdf_line,
 )
 from ._openroad_io import read_metrics, script_stem, stage_script_path, write_script
 from ._paths import count_spef_nets_annotated, tcl_net_list
@@ -57,6 +56,7 @@ from .place_and_route_base import (
     reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_corner_decks import _sweep_macro_libs
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
 from .place_and_route_post_route import (
     post_route_marked_pass,
@@ -80,20 +80,6 @@ def _write_stage_script(script: str, lines: list[str]) -> None:
 
 def _read_stage_metrics(path: str, stage: str) -> dict[str, Any]:
     return read_metrics(path, label=f"'{stage}' stage", error_cls=PlaceAndRouteError)
-
-
-def _sweep_macro_libs(macros: list[dict[str, Any]] | None, corner: str) -> list[str]:
-    """The ``request.macros[].lib`` paths to read at swept corner ``corner``, in
-    request order (issue #9340) -- ``macro_lib_for_corner``'s own resolution, so a
-    ``lib`` with no entry for it (and no ``default``) is that helper's hard error."""
-    paths: list[str] = []
-    for macro in macros or []:
-        lib = macro_spec.macro_lib_for_corner(
-            {**macro, "cell": macro["cell_name"]}, corner, error_cls=PlaceAndRouteError
-        )
-        if lib is not None:
-            paths.append(lib)
-    return paths
 
 
 def _corner_sweep_script_lines(
@@ -261,6 +247,8 @@ def _spef_sta_script_lines(
     multicycle: list[dict[str, Any]] | None = None,
     macro_liberty_paths: list[str] | None = None,
     sdf_markers: tuple[str, str] | None = None,
+    sdf_preset_clear_arcs: bool = False,
+    trailing_lines: list[str] | tuple[str, ...] = (),
 ) -> list[str]:
     """Build the Tcl script for the second, ``post_route_spef``-only
     ``openroad`` invocation (issue #948, Epic #700 Phase 3) -- a fresh
@@ -301,10 +289,11 @@ def _spef_sta_script_lines(
 
     ``sdf_path`` (issue #1002, survey §4.3), when given, appends one
     ``write_sdf`` call **immediately after ``read_spef``** and before any
-    report command -- the ordering §4.3 states explicitly ("after §4.1's
-    ``read_spef``, so the written SDF reflects real routed-parasitic
-    delays"), and the reason this rides in *this* session rather than the
-    primary ``"route"`` stage's own. Two flags are passed deliberately:
+    report command (``sdf_preset_clear_arcs``, #12089: after them all, with
+    those arcs enabled only around it) -- the ordering §4.3 states explicitly
+    ("after §4.1's ``read_spef``, so the written SDF reflects real
+    routed-parasitic delays"), and the reason this rides in *this* session
+    rather than the primary ``"route"`` stage's own. Two flags are passed:
 
     - ``-divider .`` -- SDF hierarchy divider. OpenSTA's own default is
       ``/``, but the consumer of this file is a Verilog simulator whose
@@ -364,20 +353,12 @@ def _spef_sta_script_lines(
         f'puts "{_SPEF_NET_CHECK_END}"',
         f"read_spef {_tcl_literal(spef_path)}",
     ]
-    if sdf_path is not None:
-        write = [write_sdf_line(sdf_path)]
-        if sdf_markers is not None:
-            # Issue #11743: the two files name this part of the session while
-            # it runs. `catch`: failing to make one must not fail the write.
-            before, after = (
-                f"catch {{close [open {_tcl_literal(marker)} w]}}"
-                for marker in sdf_markers
-            )
-            write = [before, *write, after]
-        lines += write
-    lines += _metrics_report_lines(include_fmax=False, include_power=False)
-    lines += _violation_count_lines()
-    return lines
+    export = [] if sdf_path is None else _sdf_export.export_lines(sdf_path, sdf_markers)
+    reports = _metrics_report_lines(include_fmax=False, include_power=False)
+    reports += [*_violation_count_lines(), *trailing_lines]
+    return lines + _sdf_export.place_export(
+        export, reports, preset_clear_arcs=sdf_preset_clear_arcs
+    )
 
 
 #: Matches a DEF ``PINS`` section's opening line (``PINS <numPins> ;``,
@@ -501,6 +482,7 @@ def _post_route_spef_metrics(
     checkpoint_in: str,
     write_sdf: bool = False,
     sdf_time_unit: str | None = None,
+    sdf_preset_clear_arcs: bool = False,
     trailing_lines: list[str] | tuple[str, ...] = (),
     max_transition_ns: float | None = None,
     max_capacitance_pf: float | None = None,
@@ -547,7 +529,8 @@ def _post_route_spef_metrics(
     after ``read_spef``, reported as ``sdf_path`` -- what ``klt
     functional-verification``'s ``options.sdf`` consumes (flags:
     :func:`_spef_sta_script_lines`). ``sdf_time_unit`` (#8332) converts it
-    and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``.
+    and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``;
+    ``sdf_preset_clear_arcs`` (#12089) writes its set/reset arcs non-zero.
     ``trailing_lines`` (#11141) run in that session after every report; the
     two violation counts are ``None`` without a complete report (#11363).
 
@@ -678,6 +661,8 @@ def _post_route_spef_metrics(
             net_names=net_names,
             sdf_path=sdf_path,
             sdf_markers=sdf_markers,
+            sdf_preset_clear_arcs=sdf_preset_clear_arcs,
+            trailing_lines=trailing_lines,
             max_transition_ns=max_transition_ns,
             max_capacitance_pf=max_capacitance_pf,
             max_fanout=max_fanout,
@@ -685,7 +670,7 @@ def _post_route_spef_metrics(
             output_delay_ns=output_delay_ns,
             multicycle=multicycle,
         )
-        _write_stage_script(script_path, [*lines, *trailing_lines])
+        _write_stage_script(script_path, lines)
 
         completed = run_openroad(
             script_path,

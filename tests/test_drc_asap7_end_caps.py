@@ -215,6 +215,28 @@ def test_geometric_reading_agrees_with_the_hand_drawn_fixtures():
         assert _enclosed(via, metal) == (case.kind == "pass"), case.name
 
 
+@pytest.mark.skipif(shutil.which("klayout") is None, reason="requires KLayout")
+def test_well_enclosed_via_can_shield_its_neighbour(tmp_path):
+    # The wide cut is short on all four sides. The narrow cut has ample
+    # vertical enclosure, but shields the wide cut's left side from M1's
+    # edge in the projected check. Only the unshielded slot gets a marker.
+    unshielded = (
+        fx.box("V0", 2, 10, 20, 28),
+        fx.box("M1", 0, 0, 8, 40),
+        fx.box("M1", 8, 9, 23, 29),
+    )
+    shielded = (*unshielded, fx.box("V0", 0.5, 9, 1.5, 29))
+    path = tmp_path / "shield.gds"
+    fx.write_cases(
+        str(path),
+        [fx.Case("alone", "probe", unshielded), fx.Case("pair", "probe", shielded)],
+    )
+    report = run_drc_klayout_engine(str(path), str(DECK_PATH))
+    assert [
+        fx.slot_of(v["bbox"]) for v in report["violations"] if v["rule"] == "V0.M1.EN.1"
+    ] == [0]
+
+
 class _Probe(NamedTuple):
     case: fx.Case
     rule: str

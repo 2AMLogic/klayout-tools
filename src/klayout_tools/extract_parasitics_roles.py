@@ -160,6 +160,11 @@ def _build_non_metal_roles(
     handled separately in :func:`_measure_metal_roles` since they participate
     in the vertical-overlap coupling pass.
 
+    A poly role with a ``poly_capacitance`` model (issue #12312) carries that
+    :class:`~klayout_tools.decks.parasitics_poly.PolyCapacitance` in the
+    ``LayerRC`` slot; its ``sheet_res_ohm_sq`` is ``None``, meaning no R. A
+    deck setting both ``poly`` and ``poly_capacitance`` is refused.
+
     Every declared MOS flavour's own SD/gate registrations (issue #1111,
     ``layer_index[f"nfet_sd_{flavour}"]`` etc. -- see ``_extract_netlist``'s
     own registration loop) are folded in alongside the default ``nfet_sd``/
@@ -187,7 +192,12 @@ def _build_non_metal_roles(
                 [],
             )
         )
-    if parasitics_deck.poly is not None or "poly" in parasitics_deck.cross_layer_roles:
+    poly_rc: Any = parasitics_deck.poly
+    if parasitics_deck.poly_capacitance is not None:
+        if poly_rc is not None:
+            raise ValueError("a parasitics deck sets poly or poly_capacitance")
+        poly_rc = parasitics_deck.poly_capacitance
+    if poly_rc is not None or "poly" in parasitics_deck.cross_layer_roles:
         # Exclude the transistor gate regions from the poly role (issue #226):
         # gate poly sits over the channel (not the substrate these coefficients
         # describe) and its capacitance is already in the device model, so the
@@ -197,7 +207,7 @@ def _build_non_metal_roles(
         non_metal_roles.append(
             (
                 "poly",
-                parasitics_deck.poly,
+                poly_rc,
                 [layer_index["poly"]],
                 [
                     *[layer_index[key] for key in _gate_keys(deck)[:2]],

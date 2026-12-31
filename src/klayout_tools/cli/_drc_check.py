@@ -54,6 +54,12 @@ _CHECK_CONFLICTS = (
         "replays the committed report's own recorded violation cap",
     ),
     (
+        "max_violations_per_rule",
+        False,
+        "--max-violations-per-rule cannot be combined with --check: --check "
+        "--rerun replays the committed report's own recorded violation cap",
+    ),
+    (
         "output",
         False,
         "-o/--output cannot be combined with --check: --check emits no "

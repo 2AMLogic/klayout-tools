@@ -321,13 +321,18 @@ def notify_attached(
     receipt_path: str | None = None,
     *,
     allocated: bool = False,
+    staged: bool = False,
 ) -> None:
     """Track a verified existing job before its first status read for stall retries.
 
     Restore confirmation from the shard map or matching receipt before the
-    scheduler can observe the attachment as pending."""
+    scheduler can observe the attachment as pending. A staged reservation
+    that may still need a launch is tracked even with retries disabled."""
     observer = current_job_observer()
-    if observer is not None and observer.on_attached is not None:
+    if observer is None:
+        return
+    record = observer.on_job if staged else observer.on_attached
+    if record is not None:
         from .sim_batch_receipt import receipt_confirms_allocation
 
         if observer.on_launched is not None and (
@@ -338,7 +343,7 @@ def notify_attached(
             )
         ):
             observer.on_launched(job_id, True)
-        observer.on_attached(job_id)
+        record(job_id)
         if observer.on_inventory is not None:
             observer.on_inventory(config, set())
 

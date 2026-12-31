@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from ..sim_find_completed import add_store_read_args
 from ..sim_retry_args import add_resume_args
 from ..sim_submit_args import add_submit_only_args
 from .sim_check import add_sim_check_args
@@ -70,11 +71,17 @@ def add_sim_parser(
             "with --batch-set, re-submit a request refused for fleet capacity "
             "(batch_no_capacity / batch_concurrency_cap) up to N more times "
             "with doubling backoff (default: 0, off); on a sharded request "
-            "(each --batch-set member too), re-run the shards lost to a "
-            "capacity refusal in up to N more passes once the other shards "
-            "finish, each with a fresh --wait-for-capacity budget (default: "
-            "3; 0 turns it off); other failures are never retried (issues "
-            "#3520, #5567, #9725)"
+            "(each sharded corner --batch-set member too), re-run the shards "
+            "lost to a capacity refusal in up to N more passes once the other "
+            "shards finish, each with a fresh --wait-for-capacity budget "
+            "(default: 3; 0 turns it off). A split deck-list --batch-set "
+            "member has no passes of its own, only the re-submit above. "
+            "Re-submitting a member whose returned report carries the refusal "
+            "(as a split deck list's does), with --resume too, needs a fleet "
+            "provisioner with queued-only withdrawal (cancel-queued); without "
+            "it the member ends after that attempt, keeping finished results "
+            "and job ids. Other failures are never retried (issues #3520, "
+            "#5567, #9725, #12109)"
         ),
     )
     sim_parser.add_argument(
@@ -95,7 +102,8 @@ def add_sim_parser(
     add_wait_for_capacity_arg(
         sim_parser,
         "Also applies with --submit-only (issue #3564). With --batch-set, "
-        "applies to each member. See docs/cli/sim.md.",
+        "applies to each member. Ignored with a notice with --attach and "
+        "--find-completed. See docs/cli/sim.md.",
     )
     sim_parser.add_argument(
         "--job-status",
@@ -117,11 +125,7 @@ def add_sim_parser(
         default=None,
         help="require the batch worker's PDK revision stamp to match",
     )
-    sim_parser.add_argument(
-        "--list-jobs",
-        action="store_true",
-        help="list active fleet instances by job and show available capacity",
-    )
+    add_store_read_args(sim_parser)
     sim_parser.add_argument(
         "--cancel",
         metavar="JOB_ID",
@@ -205,11 +209,11 @@ def add_sim_parser(
         action="store_true",
         default=False,
         help=(
-            "recover a Monte Carlo shard map written before #8390 keyed the "
-            "drawn seeds (resume_fingerprint_mismatch on an unchanged request): "
-            "with --resume, verify its request digest and adopt it under the "
-            "current fingerprint; with --attach <shard map> --collect-partial, "
-            "report its finished units without writing it. See docs/cli/sim.md."
+            "recover a shard map an older client wrote: a Monte Carlo one from "
+            "before #8390 keyed the drawn seeds (--resume, or --attach <map> "
+            "--collect-partial to report it), or with --resume one from before "
+            "#11270 keyed init lines, asserting its jobs ran without "
+            "options.ngspice_init lines. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(

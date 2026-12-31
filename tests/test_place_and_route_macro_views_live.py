@@ -13,7 +13,9 @@ split from, the library's own copy.
 
 Gated like the other real-toolchain tests: ``_LIVE_ONLY`` skips without a
 live ``openroad`` and a ``PDK_ROOT`` sky130A install, and registers the test
-in the ``post-route-sta-live`` CI lane (``-m live_openroad``).
+in the ``post-route-sta-live`` CI lane (``-m live_openroad``). It also needs
+``yosys`` on ``PATH``, which the lane provisions, to synthesize all three
+blocks.
 """
 
 from __future__ import annotations

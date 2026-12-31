@@ -1,4 +1,10 @@
-"""Find declared opaque instances before Yosys can optimize them away (#10887)."""
+"""Find opaque instances before Yosys can optimize them away (#10887, #10911).
+
+A request that declares a blackbox is checked before any proof. A blackbox can
+also come from the sources themselves (inline, included, or an empty module):
+every proof script stops at such an instance (:data:`~klayout_tools.equiv_yosys.
+INSTANCE_GUARD`) and :func:`guard_stop` then runs the same check.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +13,11 @@ import os
 import re
 import shutil
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
-from uuid import uuid4
 
 from ._provenance import content_hash, content_hash_bytes
 from ._yosys_error_messages import yosys_error_message
@@ -24,8 +29,15 @@ from .equiv_aux import (
 )
 from .equiv_dir_moves import DirectoryMoves
 from .equiv_errors import EquivError
+from .equiv_opaque_marker import (
+    DECLARED_BLACKBOX_ATTR,
+    declaration_marker_lines,
+    new_declaration_marker,
+    normalize_declaration_marker,
+)
 from .equiv_policy import proc_lines
 from .equiv_yosys import (
+    INSTANCE_GUARD,
     _run_yosys_subprocess,
     _side_read_lines,
     _write_yosys_log,
@@ -36,51 +48,13 @@ from .equiv_yosys import (
 #: instance, ``<type>`` the module it instantiates.
 _NO_SAT_MODEL_RE = re.compile(r"No SAT model available for cell (\S+) \((\S+)\)")
 
+#: How Yosys reports that :data:`INSTANCE_GUARD` aborted a script.
+_GUARD_TRIPPED = "selection is not empty: " + INSTANCE_GUARD.removeprefix(
+    "select -assert-none "
+)
+
 #: The side fields that declare an opaque module.
 _BLACKBOX_KEYS = ("blackbox_verilog", "blackbox_liberty")
-
-#: Set on each module of a declared library after hierarchy elaboration.
-DECLARED_BLACKBOX_ATTR = "klt_declared_blackbox"
-
-
-def new_declaration_marker() -> str:
-    """A frontend attribute reserved for this elaboration's library reads."""
-    return f"{DECLARED_BLACKBOX_ATTR}_{uuid4().hex}"
-
-
-def declaration_marker_lines(marker: str) -> list[str]:
-    """Canonicalize declaration origin after parameter derivation.
-
-    A source's own attributes can survive in the frontend AST even after
-    `setattr` unsets them on the initial RTLIL module. Give library reads a
-    fresh marker, then clear any source-supplied canonical marker and replace
-    the fresh one only after hierarchy. The RTLIL dumps can still name the
-    fresh marker: see :func:`normalize_declaration_marker`.
-    """
-    return [
-        f"setattr -mod -unset {DECLARED_BLACKBOX_ATTR} =A:{DECLARED_BLACKBOX_ATTR}",
-        f"setattr -mod -set {DECLARED_BLACKBOX_ATTR} 1 -unset {marker} =A:{marker}",
-    ]
-
-
-def normalize_declaration_marker(paths: Iterable[str], marker: str) -> None:
-    """Give ``marker`` a fixed name in the RTLIL dumps at ``paths``.
-
-    Newer Yosys writes a string table that still lists an unset attribute, and
-    keeps it through ``read_rtlil``. A per-run name there would change the
-    digest of unchanged inputs (#11935). Dumps without it are not rewritten.
-    """
-    fresh = marker.encode()
-    fixed = f"{DECLARED_BLACKBOX_ATTR}_{'0' * 32}".encode()
-    for path in paths:
-        try:
-            data = Path(path).read_bytes()
-            if fresh in data:
-                Path(path).write_bytes(data.replace(fresh, fixed))
-        except FileNotFoundError:
-            continue  # ``design_hash`` and the proof report a missing dump.
-        except OSError as exc:
-            raise EquivError(f"could not normalize design '{path}': {exc}") from exc
 
 
 def _declares_blackbox(gold: dict[str, Any], gate: dict[str, Any]) -> bool:
@@ -169,14 +143,15 @@ def opaque_check(
     private_root: str | None = None,
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
     keep_x: bool = False,
+    instance_found: bool = False,
 ) -> OpaqueStop:
     """Check both sides before optimization can drop an unused macro (#10887).
 
-    Only requests with a declaration need these extra Yosys runs: two reads of
-    both sides, sharing one timeout. The first discovers dependencies, the
-    second validates their identities and supplies the proof's designs.
-    A cut instead uses the planner's own dump
-    (:func:`check_planned_instances`).
+    Only a request with a declaration, or one whose proof found an instance
+    (``instance_found``), needs these extra Yosys runs: two reads of both
+    sides, sharing one timeout. The first discovers dependencies, the second
+    validates their identities and supplies the proof's designs. A cut instead
+    uses the planner's own dump (:func:`check_planned_instances`).
     """
     # The workspace publishes only the current engine's artifacts.
     stem = os.path.join(
@@ -184,7 +159,7 @@ def opaque_check(
     )
     script_path = f"{stem}.ys"
     log_path = f"{stem}.log"
-    if not _declares_blackbox(gold, gate):
+    if not (instance_found or _declares_blackbox(gold, gate)):
         return OpaqueStop(0.0, script_path, log_path, [])
     dumps = {label: f"{stem}_{label}.json" for label in ("gold", "gate")}
     designs = {label: f"{stem}_{label}.il" for label in ("gold", "gate")}
@@ -224,6 +199,22 @@ def opaque_check(
         raise EquivError(yosys_error_message(run.stdout, run.stderr, run.returncode))
     normalize_declaration_marker(designs.values(), marker)
     return replace(stop, diagnostics=_instance_diagnostics(gold, gate, dumps))
+
+
+def guard_stop(
+    run: Any, check: Callable[..., OpaqueStop], elapsed_s: float
+) -> OpaqueStop | None:
+    """The stop for a proof :data:`INSTANCE_GUARD` aborted, else ``None``.
+
+    ``check`` is :func:`opaque_check` bound to the proof's own arguments, and
+    ``elapsed_s`` the time already spent, the aborted ``run`` included.
+    """
+    if run.returncode == 0 or _GUARD_TRIPPED not in f"{run.stderr}\n{run.stdout}":
+        return None
+    stop = check(instance_found=True)
+    if not stop.diagnostics:  # The sources no longer hold what the proof read.
+        raise EquivError(_CHANGED_INPUT)
+    return replace(stop, elapsed_s=round(elapsed_s + stop.elapsed_s, 3))
 
 
 _CHANGED_INPUT = (
@@ -302,8 +293,6 @@ def check_planned_instances(
     The caller already charges the planning time.
     """
     gold, gate = sides["gold"], sides["gate"]
-    if not _declares_blackbox(gold, gate):
-        return None
     diagnostics = _instance_diagnostics(gold, gate, designs, selected)
     if not diagnostics:
         return None

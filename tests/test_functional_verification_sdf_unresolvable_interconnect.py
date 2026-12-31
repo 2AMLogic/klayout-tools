@@ -5,7 +5,7 @@ SIGABRT) inside Icarus 13.0's `$sdf_annotate`.
 Measured on raw `iverilog -ginterconnect`/`vvp`: any `<inst><DIVIDER><pin>`
 endpoint whose `<inst>` is not in scope aborts -- on either side of the
 entry, for both DIVIDER characters -- while a bare unknown name fails soft.
-`_reject_sdf_unresolvable_interconnect_instances` turns that abort into a
+`_reject_sdf_unresolvable_scopes` turns that abort into a
 named `FunctionalVerificationError` before `vvp` starts.
 """
 
@@ -21,7 +21,7 @@ import pytest
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
 from helpers.tool_probes import SKIP_NO_ICARUS
 from klayout_tools import functional_verification as fv
-from klayout_tools import functional_verification_sdf as fvs
+from klayout_tools import functional_verification_sdf_instance as fvi
 from klayout_tools.functional_verification import (
     FunctionalVerificationError,
     run_functional_verification,
@@ -77,7 +77,7 @@ def _stage(tmp_path: Path, sdf_text: str) -> tuple[str, list[str]]:
 
 def _check(tmp_path: Path, sdf_text: str) -> None:
     sdf_path, sources = _stage(tmp_path, sdf_text)
-    fvs._reject_sdf_unresolvable_interconnect_instances(sdf_path, sources, "top")
+    fvi._reject_sdf_unresolvable_scopes(sdf_path, sources, "top")
 
 
 _IC = "(INTERCONNECT {a} {b} (0.1:0.1:0.1))"
@@ -127,25 +127,23 @@ def test_escaped_flattened_instance_name_resolves(tmp_path):
     (tmp_path / "top.v").write_text(top, encoding="utf-8")
     sdf_path = tmp_path / "route.sdf"
     sdf_path.write_text(_sdf(_IC.format(a="a", b="u_div.c1/A")), encoding="utf-8")
-    fvs._reject_sdf_unresolvable_interconnect_instances(
+    fvi._reject_sdf_unresolvable_scopes(
         str(sdf_path), [str(tmp_path / "top.v"), str(tmp_path / "cells.v")], "top"
     )
 
 
-def test_cell_scoped_to_a_sub_instance_is_not_checked(tmp_path):
+def test_endpoints_relative_to_a_sub_instance_are_not_checked(tmp_path):
     _check(tmp_path, _sdf(_IC.format(a="x/Z", b="y/A"), instance="u1"))
 
 
 def test_noop_when_the_instance_list_cannot_be_derived(tmp_path):
     sdf_path, sources = _stage(tmp_path, _sdf(_IC.format(a="nosuch/Z", b="y")))
-    fvs._reject_sdf_unresolvable_interconnect_instances(sdf_path, sources, "absent")
+    fvi._reject_sdf_unresolvable_scopes(sdf_path, sources, "absent")
 
 
 def test_noop_on_an_unreadable_sdf(tmp_path):
     _, sources = _stage(tmp_path, "")
-    fvs._reject_sdf_unresolvable_interconnect_instances(
-        str(tmp_path / "missing.sdf"), sources, "top"
-    )
+    fvi._reject_sdf_unresolvable_scopes(str(tmp_path / "missing.sdf"), sources, "top")
 
 
 def test_run_rejects_before_launching_the_simulator(tmp_path, monkeypatch):
@@ -221,4 +219,4 @@ def test_real_icarus_aborts_on_the_guarded_shape(tmp_path, entry):
     assert sim.returncode != 0
 
     with pytest.raises(FunctionalVerificationError, match="not in 'top'"):
-        fvs._reject_sdf_unresolvable_interconnect_instances(sdf_path, sources, "top")
+        fvi._reject_sdf_unresolvable_scopes(sdf_path, sources, "top")

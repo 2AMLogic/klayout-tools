@@ -393,17 +393,16 @@ def add_pex_parser(
         type=int,
         default=None,
         help=(
-            "backend `batch`: shard each side's expanded corner/Monte-Carlo "
-            "unit list across this many hosts (applied to the schematic and "
-            "the extracted `klt sim` call of every testbench separately); "
-            "each leg records its shard job ids in its own `batch-shards.json` "
-            "so `--resume` can re-attach. Same as `klt sim --hosts` (default: "
-            "each request's `remote.hosts`)."
+            "shard each Batch leg's corner/Monte-Carlo units across this many "
+            "hosts (default: each testbench's `remote.hosts`). Each sharded leg "
+            "records its job IDs in batch-shards.json for --resume."
         ),
     )
     add_wait_for_capacity_arg(
         pex_parser,
-        "Applied to every `klt sim` call of the run. Ignored under --attach.",
+        "Applies to every leg. Ignored under --attach. In the testbench JSON, "
+        "the request-only setting batch.launch_timeout_s limits each paid launch "
+        "(default 900 seconds). --timeout-s limits each simulation corner.",
     )
     pex_parser.add_argument(
         "--resume",
@@ -411,11 +410,10 @@ def add_pex_parser(
         action="store_true",
         default=None,
         help=(
-            "re-run after an interrupted batch run: every `klt sim` call "
-            "re-attaches to the shard jobs recorded in its own leg "
-            "directory instead of re-submitting. Same semantics as `klt sim "
-            "--resume`. For a non-blocking run use `--submit-only` / "
-            "`--attach` (see docs/cli/pex.md)."
+            "resume a blocking batch run with the same inputs and --outdir. "
+            "Each leg can collect available results from a matching receipt "
+            "(batch-receipt.json for one job) or shard map (batch-shards.json). "
+            "For a non-blocking run use --submit-only and --attach."
         ),
     )
     pex_parser.add_argument(

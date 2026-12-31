@@ -691,9 +691,9 @@ of `rules` × `instances` (× 1 for a record without `instances`). Any other
 violation, a count that moves, or a changed hash leaves
 item 3 `unmet` (`check_failed`), with
 `detail.foundry_cell_exceptions = {"applied": false, "lapsed": [...]}`.
-A report capped by `--max-violations` (`violations_truncated: true`;
-[drc.md](drc.md)) is not gradeable — only its first N violations are
-serialized, so the dropped ones cannot be checked against the excepted
+A report capped by `--max-violations` or `--max-violations-per-rule`
+(`violations_truncated: true`; [drc.md](drc.md)) is not gradeable — only some
+of its violations are serialized, so the dropped ones cannot be checked against the excepted
 cells — and lapses as `violations_truncated`; cite an uncapped report (or
 one capped at `N >= violation_count`) instead.
 A `bare_cell_report` that cannot be read as that report — invalid JSON,
@@ -3458,6 +3458,32 @@ it. And the informational "raw bytes differ; canonical yaml hash unchanged"
 note is not produced for a records-format check, because the raw hash is
 not committed.
 
+##### When renewal changes a committed tier report (issue #12305)
+
+A renewal that leaves the envelope byte-identical can still change a tier
+report. For example, a `met` item-10 citation exposes the records file's
+digests at `items[].citation.artifact_binding.members[].content_hash`.
+A bare item-10 `evidence` entry in a `"mixed-signal"` manifest exposes them
+in both partitions. After a covered file's digest changes and re-attestation
+succeeds, both rows grade `met` again. A fresh render differs from the saved
+report and `--manifest --check` exits `3` naming `…members.N.content_hash`, even
+under `--reproducible`. A `presence` member records no digest, and a
+comment-only edit of an `attest: "yaml"` member preserves its digest.
+An item-8 `met` citation can omit the binding entirely, so its report can
+stay byte-identical after renewal.
+
+Once the renewal succeeds, regenerate the report in the
+[same mode](#reproducible-records---reproducible-issues-10106-and-11337),
+`--check` it, and commit it with the edit and the pair. If the renewal
+itself runs `--manifest --check` on this report, first render a temporary
+report against the stale evidence, renew with the original `--records` path,
+then render again. See [the circular audit sequence](#renewing-an-attestation-whose-audit-checks-the-tier-report).
+
+Edits to different files may merge cleanly in the records file and the
+report, but that is not guaranteed: `--check` the report after a merge and
+regenerate it if it drifts. For a conflict, see
+[the merge sequence](#when-an-audit-reads-the-committed-tier-report-issue-12305).
+
 #### Resolving a merge conflict (`--resolve`, issue #5946)
 
 Two branches that each re-attested can leave the pair unmerged after
@@ -3471,12 +3497,17 @@ it cannot say which member both branches changed, and it reconciles nothing.
 ```bash
 klt signoff --attest 1 --inventory attest/item1.json \
     --records attest/item1.records -o evidence/item1.json --resolve
-# refused, naming the member both branches changed; having reviewed the
-# merged file, accept its bytes and retry:
+```
+
+If the refusal names a member changed by both branches, review the merged
+file. If you accept its bytes, run the following commands to stage the
+regenerated pair.
+
+```bash
 klt signoff --attest 1 --inventory attest/item1.json \
     --records attest/item1.records -o evidence/item1.json \
-    --resolve --accept-member design/ota.sch
-git add attest/item1.records evidence/item1.json && git commit
+    --resolve --accept-member design/ota.sch &&
+git add attest/item1.records evidence/item1.json
 ```
 
 **Resolve this audit's inputs first.** The inventory and every covered file
@@ -3491,7 +3522,9 @@ text; a command argument, absolute or relative to the command's `cwd`, is
 compared as a path in the checkout. Resolve and `git add` those, then retry. A conflict the audit does not
 read, such as another audit's pair, does not hold it up, so independent
 audits can be resolved in either order. A file a command only opens on its
-own is not one of these inputs; resolve it first if the command reads it.
+own is not one of these inputs; resolve it first if the command reads it
+(for a committed tier report, see
+[below](#when-an-audit-reads-the-committed-tier-report-issue-12305)).
 The artifacts' own conflicts are what the flag is for: they may be unmerged,
 cleanly merged or already hand-resolved, in any `merge.conflictStyle`.
 
@@ -3647,6 +3680,54 @@ can still carry local-only checks. Classic
 attestations, and the ordinary `--records` write and `--check`, are
 unchanged: the manual path after a refusal is still that write, run once
 you have reviewed what the refusal named.
+
+##### When an audit reads the committed tier report (issue #12305)
+
+Two branches that renew the same file can leave both the records file and
+the committed tier report unmerged. Resolve and stage the inventory and
+covered files first. Leave the conflicted records file for `--resolve`.
+
+If a command opens the report internally, conflict markers can reach its
+JSON parser. A failing audit makes `--resolve` exit `3` before writing the
+pair. For a parse-only command, checking out and staging one branch's report
+is enough. If the command runs `--manifest --check`, that side can already
+be stale. Render and stage a temporary report from the current tree, as
+below. It can accurately grade the item `unmet` while the records file
+still contains conflict markers.
+Here and in the final render, exit `3` means the report was written with an
+unmet T1 item.
+
+```bash
+(klt signoff --manifest manifest.json --reproducible --format json \
+    -o reports/block.signoff.json || test "$?" -eq 3) &&
+git add reports/block.signoff.json &&
+klt signoff --attest 10 --inventory attest/item10.json \
+    --records attest/item10.records -o evidence/item10.json --resolve
+```
+
+In this example `--resolve` exits `1` and names `records/a.md` as changed
+on both branches. Review the merged file before accepting it. If the audit
+fails (exit `3`), fix the audit input and repeat the diagnostic run.
+
+```bash
+klt signoff --attest 10 --inventory attest/item10.json \
+    --records attest/item10.records -o evidence/item10.json \
+    --resolve --accept-member records/a.md &&
+git add attest/item10.records evidence/item10.json &&
+(klt signoff --manifest manifest.json --reproducible --format json \
+    -o reports/block.signoff.json || test "$?" -eq 3) &&
+klt signoff --manifest manifest.json --reproducible \
+    --check reports/block.signoff.json &&
+klt signoff --attest 10 --inventory attest/item10.json \
+    --check evidence/item10.json &&
+git add reports/block.signoff.json &&
+git commit
+```
+
+Stage the pair only after `--resolve` succeeds. The final render
+replaces the temporary report with the grade for that pair. The report check
+can pass even for an accurate `unmet` grade, so both it and the attestation
+check must pass before staging the final report and committing the merge.
 
 #### Migrating classic evidence to the record format: `--migrate-records` (issue #5947)
 
@@ -5964,7 +6045,7 @@ other `--attest` the command runs, and gates, at mint time.
 This makes one case circular. A check that also verifies committed evidence
 *downstream* of the item-10 envelope (a lint for record freshness, or for
 envelope-to-manifest pins) fails whenever a record citing that envelope is
-stale, and such a record cannot be re-minted until the envelope exists.
+stale. The report can grade the item `met` again once the evidence is current.
 **The supported flow is to let the audit see the envelope being minted**:
 mark that check `takes_candidate: true` (issue #8413). It then runs after
 every unflagged command, with the envelope `--attest` is about to write
@@ -5976,33 +6057,30 @@ supplies the candidate and nothing else. Reaching the fixed point by hand --
 predicting the passing envelope, committing it, and requiring the real
 `--attest` to reproduce it -- is not a supported flow.
 
-An audit that cannot take the candidate keeps the record → envelope → record
-sequence below (issue #5538). It needs a moment at which the committed record
-still holds, and **editing an inventoried file leaves no such tree**: an edit
-to an inventoried file (or to the inventory itself, which is what adding one
-means) makes the envelope stale and the record that cites it stale in the
-same moment. `--attest` then refuses to write, because the record it checks
-is stale, and the record cannot be regraded to a correct value, because it
-grades an envelope that has not been rewritten yet. Break the cycle by
-running the two producers in this order, from the deadlocked tree:
+##### Renewing an attestation whose audit checks the tier report
+
+For an audit that checks the saved tier report, editing an inventoried file
+can make both the envelope and the report that cites it stale. If the audit
+cannot take a candidate, use the following renewal sequence (issue #5538).
+In a merge, follow [the `--resolve` sequence](#when-an-audit-reads-the-committed-tier-report-issue-12305)
+to reconcile both branches. Use the report's original rendering flags,
+including `--reproducible` if set.
 
 1. **Regenerate the record.** It grades the item `unmet` with
    `reason: "stale_evidence"` — the honest verdict for an envelope that has
    not been rewritten yet.
-2. **Re-run `klt signoff --attest ITEM --inventory INV -o OUT`.** The record
-   check passes against that record, so the envelope is written (exit `0`).
+2. **Renew the attestation.** Run `klt signoff --attest ITEM --inventory INV
+   --records RECORDS -o OUT` with the original records path for a record-format
+   pair. For a classic envelope, omit `--records RECORDS`. The audit now
+   passes against the temporary report and the write exits `0`.
 3. **Regenerate the record again.** It grades the item `met` against the
    envelope step 2 wrote.
 
 **It has converged when `klt signoff --attest ITEM --inventory INV --check
 OUT` and the record's own `klt signoff --manifest M --check R` both exit
-`0`.** Run both. **A pair committed after step 1 or step 2 is
-half-converged** — the record still says `stale_evidence` while the envelope
-is fresh — and neither producer stops you committing it; both `--check` runs
-reject such a pair with exit `3`, so CI running them is the backstop. (The
-step-3 record is not in general byte-identical to the pre-edit one, so a
-byte-comparison against the old record is not the convergence signal; the two
-`--check` runs are.)
+`0`.** After step 1 the report can reproduce while the attestation is
+still stale. After step 2 the temporary report still describes the old
+evidence. Run both checks after step 3 before committing.
 
 Exit `3` on this shape otherwise reads like any other failing check, so a
 **failing `command` check whose `argv` runs a `signoff … --manifest …
@@ -6953,7 +7031,9 @@ record *says* about a live comparison, never a verdict:
   renders without the flag on a host that has the deck.
 
 **The contract for committed records.** Render and verify a record in the
-same mode on every host:
+same mode on every host. The flag does not freeze evidence hashes: renewing
+a record-format attestation can still change the report
+([member hashes](#when-renewal-changes-a-committed-tier-report-issue-12305)).
 
 - Verify a record rendered with `--reproducible` using
   `--check --reproducible`. Checking it without the flag on a
@@ -10007,6 +10087,16 @@ refused exactly as it was. `checks[].status` still reports the envelope's
 own `not_checked`, and `checks[].detail.erc_status` names the verdict the
 pass actually rests on.
 
+**A `klt erc --antenna-only` report never passes** (issue #12120). Its
+`status` is the antenna verdict alone and no connectivity rule ran, so
+neither envelope aggregation, a tier-item citation nor item 11 counts it,
+and an antenna-clean one over a layout with a tie or supply defect cannot
+back a claim. An antenna-clean report grades `partial_coverage`, with
+`erc_antenna_only: true` in the detail. The `antenna_only` field or an
+`erc_coverage.skipped` record with reason `antenna_only` is enough on its
+own. See
+[`docs/cli/erc.md`](erc.md#antenna-only-runs---antenna-only-issue-12120).
+
 **`klt signoff` reads the ERC spec document off disk.** `klt erc`'s envelope
 echoes its spec's *path* (`spec`) but not its content — not the declared
 nets, not their `kind`, not the stackup, not the ties. Without reading it,
@@ -10037,7 +10127,17 @@ same document and compares it to this pin — so editing the spec *after* the
 cited `klt erc` run (adding a supply net, flipping a `kind`, editing a
 `ties[]` entry) can never silently widen what item 11 is graded on while the
 cited run's own `erc_findings`/`erc_coverage` still describe what it actually
-checked. A mismatch renders `"stale_evidence"`; an envelope with no
+checked.
+
+**A comment-only edit is not stale** (issue #12244). When the bytes differ,
+`klt signoff` compares the parsed spec with the envelope's
+[`provenance.spec.canonical_content_hash`](../json-contract.md#shared-provenance-block),
+which ignores `_comment` annotations, whitespace and the order of spec fields.
+Array order stays significant, as does key order inside a value that ERC
+converts to a name. Fixing a typo or a moved path in a comment does not
+require re-running ERC. A mismatch on **both** hashes
+renders `"stale_evidence"`, as does any edit to a spec cited by an envelope
+that records no `canonical_content_hash`; an envelope with no
 `provenance.spec.content_hash` at all (produced before #2049) renders
 `"unverifiable_provenance"` — never `supply_spec_incomplete`, which is
 reserved for a spec that was faithfully read and simply declares an
@@ -10679,7 +10779,7 @@ actually ran and failed):
 | `"command_failed"`        | yes | A command-backed entry's subprocess could not be launched, or exited nonzero — a timeout is `"command_timeout"` above. Distinct from `"check_errored"` below, which requires the command to have actually produced a readable `klt` `error` envelope. |
 | `"check_errored"`         | no  | The evidence resolved to a `klt` `error` envelope — the underlying command itself failed to run to completion. |
 | `"check_failed"`          | no  | The evidence resolved to a recognised, non-error envelope, but that check's own verdict did not pass (e.g. DRC violations, an LVS mismatch, a failed sim corner). A single citation carries `detail.cited_evidence` naming the artifact read, including a `pex` report's `body_bias` (issue #5692); `citation` itself stays `null`. For item 11's compound citation this covers a failing `lvs` part beside an ERC half that proves nothing about power delivery either; a failing `lvs` part beside a *complete, continuous* supply spec renders `"lvs_did_not_pass"` below instead (issue #2495). |
-| `"stale_evidence"`        | no  | The check passed, but its `provenance.input.content_hash` did not match the manifest's pinned `content_hash` — it ran against a different layout revision than the one being claimed. **Item 11 only** (issue #2496): also rendered when the cited `erc` part's own **spec** document — read separately, since the envelope echoes the spec's path but not its declarations — no longer matches that run's own `provenance.spec.content_hash` (issue #2049): the spec was edited after `klt erc` ran, so the declarations item 11 is grading are not the ones the cited run actually checked. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the pin matches the envelope but the audited artifact itself no longer re-hashes to that value (`input_verified: false`), meaning the artifact was edited after it was attested. **A `klt signoff --attest` citation whose inventory has glob members** (issue #10732): also rendered when a git-tracked file matches one of those globs and the envelope records no `present` check for it — the glob gained a file after the attest. `detail.artifact_binding.members` names each such file as `{path, content_hash: null, status: "stale", reason: "unattested_glob_match"}` and `detail.hint` the remedy (re-attest). **Every item that accepts a `drc`, `lvs`, `extract` or `erc` citation** (issues #9705, #10181, #10212): also rendered when the cited report's layout stream — its `file` for `drc`, `extract` and `erc`, its `layout` netlist for `lvs` — no longer re-hashes to the hash the report ran on (`input_verified: false`), pinned or not: item 3's `drc`, item 4's `lvs`, item 2's `drc`, `lvs` or `extract`, and item 11's `erc`, `lvs` and `drc` parts. An unverifiable layout (`input_verified: null`) keeps its grade, a list-form item or a grouped item 11 names the stale member under `detail.failed_citations`, and a citation the item does not accept keeps `wrong_kind`. **Item 11's `--from-def` PDN citation** (issue #11569): also rendered when the routed DEF it measured was re-read from the grading context (its path resolved the way the `klt erc` spec document is) and no longer hashes to the response's `from_def.def_content_hash` — the DEF was changed or re-routed after the `--from-def` run. `detail.routed_def` names it; a DEF that could not be read keeps the grade. **Every item that accepts an `sta` or `functional-verification` citation** (issue #10460): also rendered, pinned or not, when an input the report ran on was re-hashed and differs (`input_verified: false`) — the `sta` report's DEF or netlist, a `functional-verification` report's `environment.sources[]` file, or the request document its entry names with `request`. The item carries `detail.cited_evidence`, and `detail.fv_inputs` names each functional input with its `status`; an input that could not be compared keeps the grade. See "Input freshness of a digital-flow citation". **Item 11 `--from-def` citations** (issue #11569): also rendered when the routed DEF or the committed GDS the response recorded no longer re-hashes to that value (`detail.routed_def.problem`: `"def_changed"` / `"gds_changed"`). |
+| `"stale_evidence"`        | no  | The check passed, but its `provenance.input.content_hash` did not match the manifest's pinned `content_hash` — it ran against a different layout revision than the one being claimed. **Item 11 only** (issue #2496): also rendered when the cited `erc` part's own **spec** document — read separately, since the envelope echoes the spec's path but not its declarations — no longer matches that run's own `provenance.spec.content_hash` (issue #2049) nor its `_comment`-blind `canonical_content_hash` (issue #12244): the spec was edited after `klt erc` ran, so the declarations item 11 is grading are not the ones the cited run actually checked. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the pin matches the envelope but the audited artifact itself no longer re-hashes to that value (`input_verified: false`), meaning the artifact was edited after it was attested. **A `klt signoff --attest` citation whose inventory has glob members** (issue #10732): also rendered when a git-tracked file matches one of those globs and the envelope records no `present` check for it — the glob gained a file after the attest. `detail.artifact_binding.members` names each such file as `{path, content_hash: null, status: "stale", reason: "unattested_glob_match"}` and `detail.hint` the remedy (re-attest). **Every item that accepts a `drc`, `lvs`, `extract` or `erc` citation** (issues #9705, #10181, #10212): also rendered when the cited report's layout stream — its `file` for `drc`, `extract` and `erc`, its `layout` netlist for `lvs` — no longer re-hashes to the hash the report ran on (`input_verified: false`), pinned or not: item 3's `drc`, item 4's `lvs`, item 2's `drc`, `lvs` or `extract`, and item 11's `erc`, `lvs` and `drc` parts. An unverifiable layout (`input_verified: null`) keeps its grade, a list-form item or a grouped item 11 names the stale member under `detail.failed_citations`, and a citation the item does not accept keeps `wrong_kind`. **Item 11's `--from-def` PDN citation** (issue #11569): also rendered when the routed DEF it measured was re-read from the grading context (its path resolved the way the `klt erc` spec document is) and no longer hashes to the response's `from_def.def_content_hash` — the DEF was changed or re-routed after the `--from-def` run. `detail.routed_def` names it; a DEF that could not be read keeps the grade. **Every item that accepts an `sta` or `functional-verification` citation** (issue #10460): also rendered, pinned or not, when an input the report ran on was re-hashed and differs (`input_verified: false`) — the `sta` report's DEF or netlist, a `functional-verification` report's `environment.sources[]` file, or the request document its entry names with `request`. The item carries `detail.cited_evidence`, and `detail.fv_inputs` names each functional input with its `status`; an input that could not be compared keeps the grade. See "Input freshness of a digital-flow citation". **Item 11 `--from-def` citations** (issue #11569): also rendered when the routed DEF or the committed GDS the response recorded no longer re-hashes to that value (`detail.routed_def.problem`: `"def_changed"` / `"gds_changed"`). |
 | `"unverifiable_provenance"` | no  | The check passed, and the manifest pins a `content_hash`, but the resolved envelope carries no input hash at all (`null`) — a command-backed `functional-verification` citation of a **legacy** report (from a `klt` predating the `provenance` block, issue #5550) or an `options.from_synthesize` one (`provenance.input` is `null` by design), where a command's stdout is not a stable file to re-hash (a *file-backed* one of either is re-hashed by the grader, issue #4893), or an unprovenanced `generic` envelope. Distinct from `"stale_evidence"`: no revision was ever recorded to compare against, so the remedy is to re-produce the evidence with a producer that records provenance, not to re-run the same one again. The item carries `detail.content_hash_pin: "unverifiable"` and a `detail.content_hash_pin_note` naming the envelope kind (issue #3747). **Item 11 only** (issue #2496): also rendered when the cited `erc` part's spec document could not be verified at all — the envelope carries no `provenance.spec.content_hash` (it predates issue #2049), or the document could no longer be hashed on this second read. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the artifact `provenance.input.path` names cannot be found or read from the grading context (`input_verified: null`), so the binding is only the envelope's own claim. That row's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why nothing was re-hashed (issue #9471), with `detail.hint` the remedy it implies — `reason` being: `untracked` — the candidate lies inside the graded checkout and is not tracked by its git index, the grading basis since issue #5857 (never committed, gitignored, or reached through a local symlink), read from the index rather than the working tree so a never-committed file is as `untracked` in a fresh clone, where it is absent, as on the host that has it; `git add` and commit it. `not_found` — nothing is on disk from this grading context and no index dropped it: a tracked file deleted from the working tree (`git checkout -- <path>`), a tree with no index to ask, or a candidate outside the graded checkout, which is asked of no index whatever repository sits above it on the grading host (issue #9327) — a legacy absolute host path (issue #2340) that is absent reads `not_found` here, not `untracked`. `unreadable` — something is there but is not a file the grader can hash. `unresolvable_scope` — a `scope: "repo"` path with no repo root to resolve against: pass [`--repo-root`](#grading-outside-a-git-checkout---repo-root) or grade from inside the checkout. `no_recorded_hash` — `provenance.input.content_hash` is empty, so nothing was compared; re-produce the envelope. **A `klt signoff --attest` citation whose inventory can hold glob members** (issue #10732): also rendered when its globs cannot be re-expanded, as one `{path, content_hash, status: "unverifiable", reason}` row naming the inventory beside a `detail.hint` — `glob_unlistable`: the repo root being graded has no git index of its own (a `.git`-less copy under [`--repo-root`](#grading-outside-a-git-checkout---repo-root), including one inside another repository), and a glob expands from the index, never from the filesystem; grade inside the checkout. `inventory_unreadable`: the envelope records an inventory `schema_version` that allows globs and binds nothing that reads back as the attested inventory; re-attest. An envelope that records no hash *key* at all never gets this far — it is the `content_hash_pin: "unverifiable"` case above, with no `artifact_binding`. **A set binding** (`provenance.input.paths`, the shape `klt signoff --attest 1` writes — issue #11247): each `unverifiable` working-tree member of `detail.artifact_binding.members` carries its own `reason` from the same vocabulary, so with mixed causes no cause is hidden — an inventory nobody `git add`ed reads `untracked` although `--attest` itself passed, because attest reads the file and the grade reads the index; `verified` and `stale` members keep their shape, and a Git member's row carries no `reason`. The item carries `detail.hint`, the remedy the first such member's `reason` implies; a `stale_evidence` row (a stale member decides the verdict) adds no `hint`, as before. The attested-checks re-hash (issue #4197) reports an `unverifiable` listed file the same way, with the same `hint` unless a glob refusal (issue #10732, above) already named its own. The verdict, `citation: null` and the exit code are unchanged; text output lists `member <path>: unverifiable (<reason>)`, and since issue #11578 a `hint:` line with the `detail.hint` under it. **A record-format envelope** (issue #11578): its records file is the one member when the grader could not read it, and the `reason` says which -- `records_untracked` when the graded checkout's git index does not track the file, the state right after `--records` wrote it, with `detail.hint` the `git add` remedy; `records_unreadable` when the file is missing, empty or malformed. The other `records_*` refusals (`records_incomplete`, `records_surplus`, `record_pin_mismatch`, `records_owner_mismatch`, `records_coverage_unstated`, `record_rule_mismatch`, `record_format_unsupported`, `inventory_unreadable`, `inventory_schema_mismatch`) name a disagreement instead and carry no `hint`. **A `functional-verification` citation whose entry names a `request`** (issue #10460): also rendered when that request could not be compared with the report's `provenance.request_sha256` — the document is missing, not JSON or untracked, or the report records no such digest — so the comparison the entry asked for never ran. `detail.fv_inputs` carries the request with `status: "unverifiable"`; a stale source or request reads `stale_evidence` instead. |
 | `"wrong_kind"`            | yes | The evidence resolved to a recognised, *passing* envelope, but its classified kind is not one this item accepts — item 3 requires `"drc"` and item 4 requires `"lvs"` (issue #1987: a `klt extract` report, which cannot fail, no longer satisfies either), item 5 requires `"sim"` for an analog partition and `"sta"`/`"functional-verification"`/`"sim"` for a digital one, item 6 requires `"yield"`, and item 8 requires `"generic"` (issue #2044 — see "Items 5, 6 and 8 are kind-restricted too" above), item 7 requires `"pex"` for an analog partition and `"pex"` or `"functional-verification"` for a digital one (see "Item 7 is kind-restricted, per block kind" above), items 3-7 and 11 reject a `"generic"` citation (see "Generic evidence (opt-in, non-`klt`-native)" above; items 1, 2, 9 and 10 refuse a bare one as `"unanchored_evidence"` instead), every item other than item 11 rejects an `"erc"`, `"place-and-route"`, `"socket-check"` or `"lef-abstract"` citation (see "Item 11 is compound" above), item 11 rejects a `"drc"` citation that has no `"place-and-route"` part beside it (issue #11758), and **every** item rejects a `"power"` citation. (A cited item-11 *set* that is merely missing the `erc` or `lvs` part renders `"power_delivery_parts_missing"` instead, issue #4193.) The cited check did not fail on its own terms; it simply does not prove what this item requires. |
 | `"unanchored_evidence"`   | yes | **(issue #2718)** **Items 1, 2, 9 and 10 only.** The evidence resolved to a *passing* `generic` envelope, but it is not bound to an audited artifact. Either the envelope declares no `t1_item` (or a non-integer one), or it names no usable `provenance.input.path`, or the manifest entry pins no `content_hash`. The envelope's `status` is then only its author's word. Add the binding; there is nothing to re-run. A non-integer `t1_item` renders this for item 8 too. See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |

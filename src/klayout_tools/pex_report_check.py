@@ -26,7 +26,9 @@ names them):
   body ``.include``s (the original file, also under ``--flatten-schematic``);
 - :data:`REFERENCE_ROLE` -- ``reference_netlist_sha256``;
 - :data:`COEFFICIENT_FILE_FIELD` -- the ``--parasitics-file`` of issue #11236,
-  when the report names one under ``extraction.coefficient_file``.
+  when the report names one under ``extraction.coefficient_file``;
+- :data:`TEMPCO_FILE_FIELD` -- the ``--resistance-tempco-file`` of issue
+  #12122, when the report names one.
 
 The netlist side is enumerated by :func:`pex_schematic_inputs`, the reader
 ``klt signoff`` uses for the same purpose (moved here from
@@ -95,6 +97,7 @@ REFERENCE_ROLE = "reference_netlist"
 #: curated deck it is a working-tree input. Its digest is recorded as the bare
 #: hex ``sha256sum`` prints, the form ``klt extract --check`` compares.
 COEFFICIENT_FILE_FIELD = "extraction.coefficient_file.sha256"
+TEMPCO_FILE_FIELD = "extraction.resistance_temperature.coefficient_file.sha256"
 
 #: Per ``testbenches[]`` entry, the roles of issue #2875; ``<role>_sha256``
 #: is the key each digest is recorded under and the entry's ``<role>`` field
@@ -325,27 +328,34 @@ def _layout_row(report: Mapping[str, Any], report_path: str) -> dict[str, Any]:
 def _coefficient_file_rows(
     report: Mapping[str, Any], report_path: str
 ) -> list[dict[str, Any]]:
-    """The :data:`COEFFICIENT_FILE_FIELD` row, or none for a report of a run
-    without ``--parasitics-file``, which carries no such key."""
+    """The :data:`COEFFICIENT_FILE_FIELD` and :data:`TEMPCO_FILE_FIELD` rows,
+    each present only for a report of a run given that file: a report of a
+    run without ``--parasitics-file`` / ``--resistance-tempco-file`` carries
+    no such key."""
     extraction = report.get("extraction")
-    if not isinstance(extraction, Mapping) or "coefficient_file" not in extraction:
+    if not isinstance(extraction, Mapping):
         return []
-    entry = extraction["coefficient_file"]
-    entry = entry if isinstance(entry, Mapping) else {}
-    recorded = entry.get("sha256")
-    if not isinstance(recorded, str) or not recorded:
-        check = hash_check(COEFFICIENT_FILE_FIELD, None, None)
-        check["error"] = (
-            f"the report records no {COEFFICIENT_FILE_FIELD} digest, so it "
-            "cannot be verified; regenerate the report"
+    rows: list[dict[str, Any]] = []
+    for field in (COEFFICIENT_FILE_FIELD, TEMPCO_FILE_FIELD):
+        keys = tuple(field.split(".")[1:-1])
+        if keys[0] not in extraction:
+            continue
+        entry = get_path(extraction, keys)
+        entry = entry if isinstance(entry, Mapping) else {}
+        recorded = entry.get("sha256")
+        if not isinstance(recorded, str) or not recorded:
+            check = hash_check(field, None, None)
+            check["error"] = (
+                f"the report records no {field} digest, so it cannot be "
+                "verified; regenerate the report"
+            )
+            rows.append(check)
+            continue
+        echoed = entry.get("path")
+        rows.append(
+            _input_row(field, echoed, recorded, report_path, hasher=sha256_file)
         )
-        return [check]
-    echoed = entry.get("path")
-    return [
-        _input_row(
-            COEFFICIENT_FILE_FIELD, echoed, recorded, report_path, hasher=sha256_file
-        )
-    ]
+    return rows
 
 
 def check_pex_report(report_path: str) -> dict[str, Any]:

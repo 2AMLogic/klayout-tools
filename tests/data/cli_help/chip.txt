@@ -1,10 +1,10 @@
 Chip assembly in stages, each separately falsifiable and returning its own
 result envelope (docs/design/chip-assembly.md). `check` validates an I/O
-library description against the LEF, Liberty and GDS of its source. See
-docs/cli/chip.md.
+library description against the LEF, Liberty and GDS of its source; `ring`
+builds the pad ring of a chip request. See docs/cli/chip.md.
 
 positional arguments:
-  <stage> check validate a klt.io_library/1 description against its LEF, Liberty and GDS
+  <stage> check validate a klt.io_library/1 description against its LEF, Liberty and GDS ring build the pad ring of a klt.chip.request/1: GDS, DEF and netlist
 
 options:
   -h, --help show this help message and exit
@@ -25,4 +25,22 @@ options:
   --pdk PDK PDK variant to resolve (e.g. sky130A); overrides $PDK
   --pdk-root PDK_ROOT explicit PDK install root; overrides $PDK_ROOT and the search order
   -o, --output DIR also write the envelope to <DIR>/check.json (created if absent)
+  --format {text,json} output format (default: text)
+
+--- klt chip ring ---
+
+Place the I/O library cells of a chip request on the die's pad slots, fill
+every gap and break the rails at power-domain boundaries; write
+<name>_padring.gds, <name>.def, <name>_padring.v, <name>_padring.spice and
+ring.json, then verify the rails with the seam-check and ring-check engines.
+Exit 3 when any claim fails. See docs/cli/chip.md.
+
+positional arguments:
+  REQUEST path to a klt.chip.request/1 JSON file
+
+options:
+  -h, --help show this help message and exit
+  --pdk PDK PDK variant to resolve (e.g. sky130A); overrides $PDK
+  --pdk-root PDK_ROOT explicit PDK install root; overrides $PDK_ROOT and the search order
+  -o, --output DIR directory the artifacts and ring.json go to (default: out)
   --format {text,json} output format (default: text)

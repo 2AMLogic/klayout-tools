@@ -238,6 +238,7 @@ from . import synthesize_elaborated as elab
 from . import synthesize_generic as generic
 from . import synthesize_order_sensitivity as decl_order
 from . import synthesize_preplacement as preplacement
+from . import synthesize_tie_undriven as ties
 from . import synthesize_timeout as ytimeout
 from . import synthesize_unused_sources as unused_sources
 from ._digest import (
@@ -310,8 +311,9 @@ from .synthesize_arithmetic import (
     _select_arithmetic_candidate as _select_arithmetic_candidate,
 )
 from .synthesize_cell_exclusions import (
+    check_exclusions_against_netlist,
     dfflibmap_dont_use_globs,
-    report_sequential_exclusions,
+    synthesis_library_defaults,
     unmappable_register_hint,
 )
 from .synthesize_cell_exclusions import (
@@ -333,7 +335,7 @@ from .synthesize_constrained_timing import (
     _resolve_clocks as _resolve_clocks,
 )
 from .synthesize_driving_cell import (
-    ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,
+    ABC_DONT_USE_GLOBS as _ABC_DONT_USE_GLOBS,  # noqa: F401 -- re-export
 )
 from .synthesize_driving_cell import (
     LATCH_MAP_PIN_KEYS as _LATCH_MAP_PIN_KEYS,
@@ -432,6 +434,7 @@ from .synthesize_script import (
     run_script_path as run_script_path,
 )
 from .synthesize_structural import compute_structural
+from .synthesize_tie_undriven import TIE_CELLS as _TIE_CELLS
 from .synthesize_warnings import (
     _MAX_WARNING_REPRESENTATIVES as _MAX_WARNING_REPRESENTATIVES,
 )
@@ -552,115 +555,6 @@ _ABC_CONSTR_INPUTS: dict[str, tuple[str, float]] = {
     "gf180mcu_fd_sc_mcu7t5v0": ("gf180mcu_fd_sc_mcu7t5v0__buf_4", 13.43),
     "sg13g2_stdcell": ("sg13g2_buf_4", 6.0),
     "sg13cmos5l_stdcell": ("sg13cmos5l_buf_4", 6.0),
-}
-
-#: Per-cell-library tie-high/tie-low cell for Yosys's ``hilomap`` pass,
-#: as ``((hi_cell, hi_port), (lo_cell, lo_port))`` -- issue #854.
-#:
-#: **Why this exists.** Yosys's ``synth``/``abc`` passes leave constant
-#: drivers as bare Verilog literals (``assign q[5] = 1'h0;``, ``.D(1'h1)``).
-#: OpenSTA's Verilog reader materialises one net per constant *value* when
-#: it reads such a netlist -- conventionally named ``zero_``/``one_`` -- and
-#: OpenROAD types those nets ``GROUND``/``POWER``. TritonRoute then refuses
-#: them outright: ``[ERROR DRT-0305] Net zero_ of signal type GROUND is not
-#: routable by TritonRoute. Move to special nets.`` So *any* design needing
-#: a constant tie (i.e. almost any real design -- the repo's own ``gcd.v``
-#: happening not to need one is the exception) was unroutable by ``klt
-#: place-and-route`` end to end. ``hilomap`` replaces each constant driver
-#: with a real, routable standard-cell instance before the netlist ever
-#: leaves this command, so no such net is ever created downstream.
-#:
-#: This mirrors ORFS, which runs the same pass at the same point in its own
-#: synthesis script (``flow/scripts/synth.tcl``: ``splitnets`` ->
-#: ``opt_clean -purge`` -> ``hilomap -singleton -hicell {*}$::env(TIEHI_CELL
-#: _AND_PORT) -locell {*}$::env(TIELO_CELL_AND_PORT)``), and the values below
-#: are that flow's own ``TIEHI_CELL_AND_PORT``/``TIELO_CELL_AND_PORT`` per
-#: platform, each cross-checked against the installed liberty (read
-#: 2026-08-12 from ``The-OpenROAD-Project/OpenROAD-flow-scripts`` @
-#: ``master``; liberty checks run against a real volare install):
-#:
-#: - ``sky130_fd_sc_hd`` -> ``sky130_fd_sc_hd__conb_1``, ports ``HI``/``LO``.
-#:   One cell drives both constants: the installed
-#:   ``sky130_fd_sc_hd__tt_025C_1v80.lib`` gives ``conb_1`` exactly two
-#:   non-power pins, ``HI`` with ``function : "1"`` and ``LO`` with
-#:   ``function : "0"`` (everything else is a ``pg_pin``). Present as
-#:   ``MACRO sky130_fd_sc_hd__conb_1`` / ``CLASS CORE`` in that library's own
-#:   LEF, and not matched by :data:`_ABC_DONT_USE_GLOBS`.
-#: - ``gf180mcu_fd_sc_mcu9t5v0`` -> two **distinct** cells,
-#:   ``gf180mcu_fd_sc_mcu9t5v0__tieh`` port ``Z`` (``function : "1"``) and
-#:   ``gf180mcu_fd_sc_mcu9t5v0__tiel`` port ``ZN`` (``function : "0"``),
-#:   confirmed in the installed ``gf180mcu_fd_sc_mcu9t5v0__tt_025C_5v00.lib``.
-#:   Deliberately **not** sky130's single dual-output shape carried over by
-#:   analogy -- this library has no ``conb``-equivalent, and its own
-#:   ``__filltie`` cell is a well-tie filler, not a logic constant driver.
-#: - ``gf180mcu_fd_sc_mcu7t5v0`` (issue #2088) -> ``__tieh`` port ``Z``
-#:   and ``__tiel`` port ``ZN``. ORFS's same platform config resolves
-#:   these with ``TRACK_OPTION=7t``; its pinned 7t liberty cited above
-#:   confirms both cells and their respective ``"1"``/``"0"`` functions.
-#: - ``sg13g2_stdcell`` (issue #1784) and ``sg13cmos5l_stdcell`` (issue
-#:   #11776) -> two distinct cells each, ``*_tiehi`` port ``L_HI`` and
-#:   ``*_tielo`` port ``L_LO``, from the same ``config.tcl`` files and checked
-#:   against the liberty (same docs section). Same shape as gf180mcu --
-#:   neither library has a ``conb``-equivalent.
-#: - ``asap7sc7p5t_rvt`` and ``asap7sc7p5t_28_R`` (issue #4273) -> two
-#:   distinct cells, ``TIEHIx1_ASAP7_75t_R`` port ``H`` and
-#:   ``TIELOx1_ASAP7_75t_R`` port ``L``. Both keys name the same RVT
-#:   library: the first is its directory under a structurally discovered
-#:   lambdapdk tree (``libs/asap7sc7p5t_rvt``, which
-#:   :func:`~klayout_tools.pdk_cells.resolve_liberty_for_cell_library`
-#:   joins onto ``libs_ref``), the second is the key ``klt-pdk.json``
-#:   descriptors use for its liberty mapping (``docs/cli/pdk.md``).
-#:   Checked 2026-10-27 against lambdapdk 0.2.17: in
-#:   ``asap7sc7p5t_RVT_TT_merged.lib`` ``TIEHIx1_ASAP7_75t_R``'s only
-#:   output is ``H`` (``function "1"``) and ``TIELOx1_ASAP7_75t_R``'s is
-#:   ``L`` (``function "0"``); both are ``CLASS CORE`` in
-#:   ``asap7sc7p5t_28_R.lef``. Same two-distinct-cells shape as gf180mcu.
-#:
-#: **Deviation from ORFS: no ``-singleton``.** ORFS collapses every constant
-#: in the design onto one tie-hi and one tie-lo instance, then splits that
-#: (potentially design-wide) fanout back out at floorplan time with
-#: ``repair_tie_fanout``, which only ever *duplicates cells that already
-#: exist* (``Resizer::repairTieFanout`` iterates
-#: ``findCellInstances(tie_cell, …)``). ``klt place-and-route`` runs no such
-#: step, so ``-singleton`` here would hand P&R a single net with every
-#: constant load on it. Yosys's default -- one tie instance per constant bit
-#: -- distributes that fanout at the only stage this flow can, and any
-#: residual high-fanout tie net is still picked up by the ``place`` stage's
-#: existing ``repair_design``.
-#:
-#: A ``cell_library`` with no entry gets **no** ``hilomap`` pass at all
-#: (byte-identical script to before #854) rather than a guessed cell name --
-#: :func:`_library_capability_warnings` discloses that both ``setundef``
-#: and ``hilomap`` were skipped, so bare constants can remain unroutable.
-_TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
-    "sky130_fd_sc_hd": (
-        ("sky130_fd_sc_hd__conb_1", "HI"),
-        ("sky130_fd_sc_hd__conb_1", "LO"),
-    ),
-    "gf180mcu_fd_sc_mcu9t5v0": (
-        ("gf180mcu_fd_sc_mcu9t5v0__tieh", "Z"),
-        ("gf180mcu_fd_sc_mcu9t5v0__tiel", "ZN"),
-    ),
-    "gf180mcu_fd_sc_mcu7t5v0": (
-        ("gf180mcu_fd_sc_mcu7t5v0__tieh", "Z"),
-        ("gf180mcu_fd_sc_mcu7t5v0__tiel", "ZN"),
-    ),
-    "sg13g2_stdcell": (
-        ("sg13g2_tiehi", "L_HI"),
-        ("sg13g2_tielo", "L_LO"),
-    ),
-    "sg13cmos5l_stdcell": (
-        ("sg13cmos5l_tiehi", "L_HI"),
-        ("sg13cmos5l_tielo", "L_LO"),
-    ),
-    "asap7sc7p5t_rvt": (
-        ("TIEHIx1_ASAP7_75t_R", "H"),
-        ("TIELOx1_ASAP7_75t_R", "L"),
-    ),
-    "asap7sc7p5t_28_R": (
-        ("TIEHIx1_ASAP7_75t_R", "H"),
-        ("TIELOx1_ASAP7_75t_R", "L"),
-    ),
 }
 
 _rpath = RequestPaths(SynthesizeError)
@@ -925,6 +819,7 @@ def run_synthesize(
     cell_library = pdk_spec.get("cell_library")
     if not isinstance(cell_library, str) or not cell_library:
         raise SynthesizeError("request.pdk.cell_library is required")
+    ties.require_tie_cell(mapping, cell_library)
     requested_corner = pdk_spec.get("corner")
     if requested_corner is not None and not (
         isinstance(requested_corner, str) and requested_corner
@@ -963,7 +858,7 @@ def run_synthesize(
     dont_use_validated = _validate_dont_use_against_liberty(
         dont_use_requested, liberty_path
     )
-    library_defaults = _ABC_DONT_USE_GLOBS.get(cell_library, ())
+    library_defaults = synthesis_library_defaults(cell_library)
     resolved_globs = resolve_dont_use_globs(
         library_defaults, dont_use_requested, dont_use_mode
     )
@@ -1097,6 +992,7 @@ def run_synthesize(
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
         state=abc.state,
+        flatten_command=abc.flatten_command(),
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1136,10 +1032,7 @@ def run_synthesize(
 
     # Publish a repo-relative, PDK-tokenized script and run its rehydrated copy.
     scripts = _write_script(
-        abc_timeout_s=engine_options.abc_timeout_s,
-        abc_fast=engine_options.abc_fast,
-        abc_script_path=engine_options.abc_script_path,
-        state=engine_options.state,
+        **engine_options.script_settings(),
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1161,7 +1054,6 @@ def run_synthesize(
         parameters=parameters,
         defines=defines,
         stats_capture=stats_capture,
-        genlib_path=genlib_path,
     )
 
     try:
@@ -1187,17 +1079,32 @@ def run_synthesize(
         )
         return generic.with_partial_target(partial_report, liberty_path)
 
-    # Issues #1973, #4872, #5594: drop `signed` qualifiers and host source dirs
-    # (absolute and repo-relative); rewritten only if changed (mtime kept).
+    # Normalize before scanning or hashing the mapped netlist.
     netlist_text = _read_produced_netlist(netlist_path)
-    stripped = _strip_signed_qualifiers(netlist_text)
-    rewrite_netlist(
-        netlist_path, netlist_text, stripped, elab_sources, repo_root=repo_root
+    name_fields = rewrite_netlist(
+        netlist_path,
+        netlist_text,
+        _strip_signed_qualifiers(netlist_text),
+        elab_sources,
+        repo_root=repo_root,
+        request_dir=request_dir,
+        preserve_state=abc.preserve_state,
     )
 
     module_stats = _read_stats(
         stats_path, hdl_toplevel, abc_script_path=engine_options.abc_script_path
     )
+    # Issue #12094: `{}` and no change unless `synthesis.tie_undriven` is set.
+    # Before the scan, the digest and every reader of the netlist below.
+    tie_netlist = functools.partial(
+        ties.tie_netlist,
+        mapping,
+        cell_library=cell_library,
+        liberty_path=liberty_path,
+        macros=macros,
+        hdl_toplevel=hdl_toplevel,
+    )
+    tied_fields = tie_netlist(netlist_path=netlist_path, stats=module_stats)
     timing = _read_produced_abc_timing(
         abc_log_path,
         delay_target_ps,
@@ -1230,8 +1137,8 @@ def run_synthesize(
     }
     macro_instance_count = sum(macro_instance_counts_by_type.values())
     cells_without_area = _cells_without_area(cell_facts, instance_counts_by_type)
-    # Issue #11930: corrects `cell_exclusions` against what was written.
-    sequential_exclusion_warning = report_sequential_exclusions(
+    # Issues #11930, #12036: checks `cell_exclusions` against what was written.
+    netlist_exclusion_warnings = check_exclusions_against_netlist(
         cell_exclusions,
         liberty_path=liberty_path,
         instance_counts=instance_counts_by_type,
@@ -1257,6 +1164,7 @@ def run_synthesize(
         defines=defines,
         macro_inputs=tuple(macro_inputs),
         state=engine_options.state,
+        flatten_command=engine_options.flatten_command,
     )
     # Computed after the instance counts (issue #2635) so the missing-area
     # disclosure can be one more entry in the same `warnings` block every
@@ -1296,7 +1204,7 @@ def run_synthesize(
             ),
             **_dont_use_unsupported_warning(cell_exclusions),
             **engine_options.state.warnings(memory_mapping),
-            **sequential_exclusion_warning,
+            **netlist_exclusion_warnings,
             **_macro_area_warning(
                 cells_without_area,
                 macro_cells,
@@ -1464,6 +1372,7 @@ def run_synthesize(
         # `schema_version` bump (docs/json-contract.md).
         "sta_unavailable_reason": sta_unavailable_reason,
         "structural": structural,
+        **tied_fields,
         # Issue #2382: the fully-resolved standard-cell exclusion list this
         # run actually handed ABC, plus the two inputs it was merged from and
         # the mode that merged them -- so a committed report records what was
@@ -1501,18 +1410,13 @@ def run_synthesize(
         "netlist_path": env_provenance.repo_relative_path(
             netlist_path, repo_root=out_root
         ),
-        # Issues #2452/#7277: the exact-file digest and its banner-normalised
-        # companion, both from the internal absolute path after final
-        # processing — see `_digest.netlist_digest_fields`.
+        # Exact-file and banner-normalized digests of the final netlist.
         **netlist_digest_fields(netlist_path),
+        **name_fields,
         "script_path": env_provenance.repo_relative_path(
             script_path, repo_root=out_root
         ),
-        # Issue #1870: the script Yosys was actually handed. Equal to
-        # `script_path` whenever no `$PDK_ROOT` token was written (a liberty
-        # outside the resolved install root), and the rehydrated
-        # `synth_<top>.run.ys` sibling otherwise -- so "what ran" is always
-        # nameable, and never has to be inferred from a filename convention.
+        # Yosys may run a rehydrated sibling of the published script (#1870).
         # Additive field, no `schema_version` bump (docs/json-contract.md).
         "run_script_path": env_provenance.repo_relative_path(
             executed_script_path, repo_root=out_root
@@ -1584,6 +1488,7 @@ def run_synthesize(
                 output_dir=output_dir,
                 repo_root=repo_root,
                 out_root=out_root,
+                tie_netlist=tie_netlist,
             ),
         )
     )
@@ -2313,10 +2218,9 @@ def _validate_dont_use_against_liberty(
     response discloses as ``cell_exclusions.validated`` rather than passing
     off an unchecked list as a checked one.
 
-    Only *request-supplied* patterns are checked. The built-in
-    :data:`_ABC_DONT_USE_GLOBS` entries deliberately are not: each was already
-    cross-checked against its library's real installed liberty when it was
-    added (see that table's docstring), and they are library-scoped by
+    Only *request-supplied* patterns are checked. The built-in entries (shared
+    and synthesis-only) deliberately are not: each was cross-checked against its
+    library's installed liberty when added, and they are library-scoped by
     construction, so re-deriving them per run would only add a way for a
     partial liberty read to fail a run that is correct.
 
@@ -2371,6 +2275,7 @@ def _write_script(
     stats_capture: AbcStatsCapture | None = None,
     state: synthesize_abc.StateOptions = synthesize_abc.DEFAULT_MAPPING.state,
     genlib_path: str | None = None,
+    flatten_command: str | None = None,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2593,6 +2498,7 @@ def _write_script(
         abc_fast=abc_fast,
         pdk_root=pdk_root,
         genlib_path=genlib_path,
+        flatten_command=flatten_command,
         state=state,
     )
     frontend, tail = render(repo_root=repo_root)
@@ -3388,6 +3294,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
     {
         "run_id",
         "netlist_path",
+        "netlist_name_map",  # original identifiers may embed this run's sv2v path
         "stats_path",
         "script_path",
         "run_script_path",

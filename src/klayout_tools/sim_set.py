@@ -55,11 +55,9 @@ from .sim_set_member import (
     cancel_stalled_job,
     collect_partial_attach,
     collected_fields,
-    print_set_text,  # noqa: F401  (re-exported for the CLI)
     raised_fields,
     resume_due,
     run_with_capacity_retries,
-    shard_text_lines,  # noqa: F401  (re-exported)
 )
 from .sim_set_runtime import (
     NOT_LAUNCHED_CODE,  # noqa: F401  (re-exported)
@@ -72,6 +70,10 @@ from .sim_set_runtime import (
     _record_job,
     _ShardTracker,
     write_member_report,
+)
+from .sim_set_text import (
+    print_set_text,  # noqa: F401  (re-exported for the CLI)
+    shard_text_lines,  # noqa: F401  (re-exported)
 )
 
 SET_SCHEMA_VERSION = 1
@@ -227,6 +229,7 @@ def _run_one(
             announce_resume(path, interrupted_retries, retry_interrupted, backoff)
             sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
+        tracker.settle()  # before the manifest records it (#12160)
         jobs = tracker.outstanding_jobs
         entry.update(raised_fields(exc, jobs, directory, path, run_kwargs))
         entry["shards"] = tracker.summary(None)
@@ -234,6 +237,7 @@ def _run_one(
             manifest.record_error(index, entry)
         return entry
 
+    tracker.settle()
     report_path = os.path.join(directory, REPORT_FILENAME)
     write_member_report(
         report_path, report, request=path, portable=portable_base is not None
@@ -477,6 +481,7 @@ def run_sim_set(
         "refused": errored,
         "refused_codes": sorted(
             {r["error"]["code"] for r in requests if r["error"] and r["error"]["code"]}
+            | {code for r in requests for code in r.get("refused_codes", ())}
         ),
         "requests": requests,
     }

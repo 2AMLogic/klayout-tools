@@ -27,21 +27,8 @@ and the re-exported :func:`_unique_net_name`, which lives in
 :mod:`klayout_tools.extract_terminal_topology` with the slice-topology property
 keys since issue #8384).
 
-This is a **private implementation module, not part of the public API** --
-mirroring ``extract_spef.py``'s own framing. ``extract.py`` re-exports
-:func:`spice_safe_net_name` (``from .extract_parasitics import
-spice_safe_net_name as spice_safe_net_name``) because it has external
-importers of its own (``lvs.py``, ``netlist_digest.py``) as well as many call
-sites inside ``extract.py`` itself, so every existing ``from klayout_tools.
-extract import spice_safe_net_name`` call site keeps working unchanged.
-:func:`_n_squares`, :func:`_distributed_rc_order`, and
-:func:`_distributed_rc_segments` have no remaining callers in ``extract.py``
-(only ``tests/test_extract.py`` imported them directly) so they are *not*
-re-exported -- that test file's imports were updated to point at this module
-instead. Everything else is reached only through ``run_extract`` (which
-calls :func:`_inject_parasitics`) and ``_extract_netlist`` (which calls
-:func:`_compute_parasitics` and :func:`_detect_dead_metal`), the three call
-sites this subsystem's whole interface narrows down to.
+This private module also supplies :func:`spice_safe_net_name`, re-exported
+by ``extract.py`` for LVS and netlist digest callers.
 
 Shared SPICE naming, substrate-tie constants and geometry formatting live
 in ``extract_base``.
@@ -49,6 +36,7 @@ in ``extract_base``.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -62,6 +50,7 @@ from .extract_base import (
     _PARAM_PRECISION_UM,
     _SPICE_GLOBAL_GROUND_NODE,
     SUBSTRATE_DC_TIE_RESISTANCE_OHM,
+    ExtractError,
     _bbox_um_rounded,
     substrate_tie_mode,
     substrate_tie_written_ohms,
@@ -99,7 +88,6 @@ from .extract_parasitic_body import (
 from .extract_parasitic_body import (
     star_hub_only_indices as star_hub_only_indices,
 )
-from .extract_parasitics_coupling import compute_coupling
 from .extract_parasitics_coupling_report import (
     coupled_by_net,
     coupling_reference_rows,
@@ -120,6 +108,7 @@ from .extract_parasitics_emit import (
 )
 from .extract_parasitics_ground_c import _finalize_net_ground_c
 from .extract_parasitics_mom_cap import MomCapMetal, mom_cap_metal_treatment
+from .extract_parasitics_poly import PolySource, compute_coupling_with_poly
 from .extract_parasitics_roles import (
     _build_non_metal_roles,
     _build_top_cell_masks,
@@ -134,6 +123,7 @@ from .extract_parasitics_unmodelled_overlap import (
 )
 from .extract_pin_split import PinLabelScope, split_pin_names
 from .extract_poly_dead_end import poly_dead_end_ohm
+from .extract_progress_phases import counted
 from .extract_resistance_network import reduced_network_plan
 from .extract_star_gate_poly import poly_dominance_fields
 from .extract_sub_metals import sub_metal_landings
@@ -182,8 +172,9 @@ if TYPE_CHECKING:
 #: (series-R squares per merged net); ``2``: squares per conductor fragment
 #: (#2392); ``3``: coupling keyed by net id, so same-labelled nets couple
 #: (#9516); ``4``: a mixed net's dead-end gate poly on its gate legs (#9918);
-#: ``5``: SG13G2 MiM bottom plate shields the landing above it (#11781).
-PARASITICS_MODEL_REVISION = 5
+#: ``5``: SG13G2 MiM bottom plate shields the landing above it (#11781);
+#: ``6``: SG13G2 GatPoly capacitance, ground and coupling (#12312).
+PARASITICS_MODEL_REVISION = 6
 
 
 def _net_area_perim_um(
@@ -262,6 +253,7 @@ class _GroundMeasurements:
 
     num_metals: int
     base_c_ff: dict[kdb.Net, float] = field(default_factory=dict)
+    # Present only when a measured conductor has a sheet resistance (even zero).
     base_r_ohm: dict[kdb.Net, float] = field(default_factory=dict)
     # Physical plates used for coupling, including levels without ground R/C.
     metal_regions: list[dict[kdb.Net, kdb.Region]] = field(init=False)
@@ -358,20 +350,13 @@ def _measure_non_metal_roles(
     graph_collector: ResistanceGraphCollector,
     state: _GroundMeasurements,
     parasitics_top_cell_only: bool,
-) -> tuple[float, float, float, float]:
-    """One net's non-metal ground R/C, as ``(c_ff, r_ohm, top_c_ff,
-    top_r_ohm)``: the summed ground capacitance and series resistance of
-    every non-metal role with geometry on ``net``, and the top-cell-drawn
-    share of both (``0.0`` unless ``parasitics_top_cell_only``). Each role's
-    own term is recorded for the ``by_layer[]`` breakdown and its geometry
-    handed to ``graph_collector``.
+) -> tuple[float, float, float]:
+    """Return non-metal ground C and the top-cell shares of C and R.
+    Accumulate modeled sheet resistance in ``state.base_r_ohm`` and record
+    each role's terms for the ``by_layer[]`` breakdown.
 
-    The two trailing accumulators come back so :func:`_measure_metal_roles`
-    carries the same running top-cell sums on through the metal levels.
-    Each role's region is also kept on ``state.role_regions`` for the
-    cross-layer coupling pass (issue #11237), as ``metal_regions`` keeps the
-    metal levels'."""
-    r_ohm = 0.0
+    The metal pass continues the top-cell sums. The coupling pass reads
+    the measured regions from ``state.role_regions``."""
     c_ff = 0.0
     top_r_ohm = 0.0
     top_c_ff = 0.0
@@ -397,21 +382,27 @@ def _measure_non_metal_roles(
             continue
         state.role_regions.setdefault(role_name, {})[net] = role_region
         role_drawn = drawn.get(role_name)
-        graph_collector.add_role(
-            net,
-            role_name,
-            layer_rc.sheet_res_ohm_sq if layer_rc else None,
-            role_region,
-            role_drawn,
-        )
+        sheet = layer_rc.sheet_res_ohm_sq if layer_rc else None
+        if layer_rc is None or sheet is not None:  # not capacitance-only (#12312)
+            graph_collector.add_role(net, role_name, sheet, role_region, role_drawn)
         if layer_rc is None:
             continue
         role_c_ff = (
             area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
         )
+        c_ff += role_c_ff
+        state.net_role_c_ff[(net, role_name)] = role_c_ff
+        if parasitics_top_cell_only and top_area_um2 > 0.0:
+            top_c_ff += (
+                top_area_um2 * layer_rc.cap_area_ff_um2
+                + top_perim_um * layer_rc.cap_perim_ff_um
+            )
+        if sheet is None:
+            continue
+
         frag_sq: list[float] = []
         ports = role_ports(role_name, net_contacts, state.sub_ports)
-        role_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
+        role_r_ohm = sheet * _region_n_squares(
             role_region,
             dbu,
             port_region=ports,
@@ -419,30 +410,24 @@ def _measure_non_metal_roles(
             fragment_squares=frag_sq,
         )
         # Dead-end gate poly, issue #9918; its path search knows no `sub_metals`.
-        if role_name == "poly" and subtract and "poly" not in state.sub_ports:
+        if subtract and "poly" not in state.sub_ports:  # poly
             dead_ohm = poly_dead_end_ohm(
-                l2n, net, dbu, layer_rc.sheet_res_ohm_sq, role_region, role_r_ohm,
+                l2n, net, dbu, sheet, role_region, role_r_ohm,
                 frag_sq, subtract, net_contacts, role_drawn,
             )  # fmt: skip
             if dead_ohm is not None:
                 state.net_poly_dead_end_ohm[net] = dead_ohm
-        c_ff += role_c_ff
-        r_ohm += role_r_ohm
-        state.net_role_c_ff[(net, role_name)] = role_c_ff
+        state.base_r_ohm[net] = state.base_r_ohm.get(net, 0.0) + role_r_ohm
         state.net_role_r_ohm[(net, role_name)] = role_r_ohm
         if parasitics_top_cell_only and top_area_um2 > 0.0:
             assert top_role_region is not None
-            top_c_ff += (
-                top_area_um2 * layer_rc.cap_area_ff_um2
-                + top_perim_um * layer_rc.cap_perim_ff_um
-            )
-            top_r_ohm += layer_rc.sheet_res_ohm_sq * _region_n_squares(
+            top_r_ohm += sheet * _region_n_squares(
                 top_role_region,
                 dbu,
                 port_region=ports,
                 drawn_region=role_drawn,
             )
-    return c_ff, r_ohm, top_c_ff, top_r_ohm
+    return c_ff, top_c_ff, top_r_ohm
 
 
 def _measure_metal_roles(
@@ -462,19 +447,11 @@ def _measure_metal_roles(
     top_c_ff: float,
     top_r_ohm: float,
 ) -> tuple[float, float]:
-    """Record one net's per-metal-level ground terms onto ``state``: for
-    each level with a curated coefficient and non-empty, non-zero-area
-    geometry, its raw area/perimeter (for Pass 3's post-deduction ground C),
-    its series R (``net_metal_r_ohm`` and ``base_r_ohm``), its raw
-    ``Region`` (``metal_regions``, for the coupling pass) and its graph
-    role. The metal *capacitance* is deliberately not totalled here: it
-    still needs the coupling deduction, so Pass 3 derives it from the raw
-    area recorded here. All physical conductors contribute to coupling,
-    the cut inventory and the graph, including those with unknown sheet R.
-
-    Returns the running top-cell accumulators ``top_c_ff``/``top_r_ohm``
-    (which :func:`_measure_non_metal_roles` started) with this net's metal
-    contributions added in level order."""
+    """Record per-level area, perimeter and sheet R, and extend the top-cell
+    C/R sums started by :func:`_measure_non_metal_roles`. Pass 3 computes
+    ground C after the coupling deductions. All physical metal contributes
+    to coupling, the cut inventory and the graph, including metal with
+    unknown sheet resistance."""
     for i in range(state.num_metals):
         layer_rc = parasitics_deck.metals[i]
         if i >= len(metal_index):
@@ -512,7 +489,7 @@ def _measure_metal_roles(
             region, dbu, port_region=metal_ports, drawn_region=metal_drawn
         )
         state.net_metal_r_ohm[(net, i)] = metal_r_ohm
-        state.base_r_ohm[net] += metal_r_ohm
+        state.base_r_ohm[net] = state.base_r_ohm.get(net, 0.0) + metal_r_ohm
         # `--parasitics-top-cell-only` (issue #1704): the metal role's
         # top-cell share, computed from this net's raw (pre-coupling-
         # deduction) metal region -- deliberately outside Pass 2/3's
@@ -597,7 +574,7 @@ def _measure_ground_roles(
     # Always on (issue #10571): counts and prices the cuts, no graph mesh or solve.
     landing_inventory = CutLandingInventory(l2n, deck, parasitics_deck)
 
-    for net in nets:
+    for net in counted("ground_rc", nets, unit="nets"):
         # This net's inter-layer landings, fetched once and shared by every role
         # they bound: contacts, `vias[i]` and the `sub_metals` cuts.
         net_contacts, net_vias = _net_port_regions(
@@ -607,7 +584,7 @@ def _measure_ground_roles(
         graph_collector.begin_net(net, net_contacts, net_vias, sub_landings)
         landing_inventory.begin_net(net, net_contacts, net_vias, sub_landings)
         state.sub_ports = landing_inventory.sub_metal_ports(metal_index)
-        c_ff, r_ohm, top_c_ff, top_r_ohm = _measure_non_metal_roles(
+        c_ff, top_c_ff, top_r_ohm = _measure_non_metal_roles(
             l2n,
             net,
             dbu,
@@ -622,7 +599,6 @@ def _measure_ground_roles(
         if gate_rows:  # gate edge / contact geometry, issue #11529
             measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)
         state.base_c_ff[net] = c_ff
-        state.base_r_ohm[net] = r_ohm
         top_c_ff, top_r_ohm = _measure_metal_roles(
             l2n,
             net,
@@ -640,6 +616,14 @@ def _measure_ground_roles(
             top_c_ff,
             top_r_ohm,
         )
+        # All layer terms are nonnegative. These sums catch both an overflowing
+        # sheet-times-squares product and overflow while adding finite terms.
+        if not (
+            math.isfinite(state.base_r_ohm.get(net, 0.0)) and math.isfinite(top_r_ohm)
+        ):
+            raise ExtractError(
+                f"non-finite parasitic resistance on net {_net_identity_name(net)!r}"
+            )
         state.net_cuts[net] = landing_inventory.finish_net()
         if parasitics_top_cell_only:
             state.top_cell_c_ff[net] = top_c_ff
@@ -730,11 +714,10 @@ def _compute_parasitics(
     recognised capacitor's top plate cut out first so the device's own capacitance
     is not double-counted (issue #3021) -- and two lateral passes, each for
     ``critical_nets`` only and *not* deducted from either net's ground term:
-    same-layer sidewall coupling (issue #976) and cross-layer coupling between
-    two conductor roles (issue #11237), in the coupling and cross modules named
-    above. The exact geometry, the edge cases each pass skips and why the
-    lateral passes are scoped to a caller-declared net set rather than run
-    unconditionally are documented on each module's ``compute_*`` functions.
+    same-layer sidewall (issue #976) and cross-layer (issue #11237) coupling.
+    A ``poly_capacitance`` deck adds poly overlap and sidewall terms (issue
+    #12312). Each pass's geometry and edge cases are documented in the
+    ``coupling``, ``cross`` and ``poly`` modules.
 
     **Scoping the ground pass itself (issue #1700, the cost half of issue
     #1699):** ``parasitics_nets`` (``klt extract --parasitics-net``,
@@ -939,7 +922,7 @@ def _compute_parasitics(
         parasitics_top_cell_only=parasitics_top_cell_only,
         excluded_metal=excluded_metal,
     )
-    deduction_um2, coupled_pairs = compute_coupling(
+    deduction_um2, coupled_pairs = compute_coupling_with_poly(
         circuit,
         parasitics_deck,
         dbu,
@@ -949,8 +932,9 @@ def _compute_parasitics(
         critical_nets=critical_nets,
         capacitor_top_regions=capacitor_top_regions,
         deck=deck,
+        poly=PolySource(l2n, layer_index, state.role_regions.get("poly", {}), drawn),
     )
-    for net in references:
+    for net in counted("gate_reference_geometry", references, unit="nets"):
         measure_coupling_regions(l2n, net, layer_index, parasitics_deck, state)
     coupled_pairs = add_cross_layer_coupling(
         coupled_pairs,
@@ -1008,12 +992,11 @@ def _build_net_by_layer(
     no geometry on this net is omitted entirely, exactly like the per-net
     inclusion test, so a net entirely on one layer gets a single-entry list.
 
-    Metal capacitance is the *effective* (post-coupling-deduction) term --
-    the one actually folded into ``capacitance_ff`` -- not the raw
-    pre-deduction area, so summing ``by_layer[].resistance_ohm``/
-    ``capacitance_ff`` across a net's entries reproduces that net's
-    ``resistance_ohm``/``capacitance_ff`` totals exactly (modulo ordinary
-    floating-point rounding).
+    Metal capacitance is the *effective* (post-coupling-deduction) term -- the
+    one actually folded into ``capacitance_ff`` -- not the raw pre-deduction
+    area, so summing ``by_layer[].resistance_ohm``/``capacitance_ff`` across a
+    net's entries reproduces that net's ``resistance_ohm``/``capacitance_ff``
+    totals exactly (modulo ordinary floating-point rounding).
 
     Not adjusted for a subsequent ``--mom-net``/``--mom-rlc-net``
     substitution: those overwrite the entry's ``resistance_ohm``/
@@ -1075,25 +1058,21 @@ def _build_ground_entries(
         or state.net_cuts[net]["unlisted_cut_count"]
     ]
     graph_collector.resolve_terminals(measured_nets)
-    for net in measured_nets:
+    for net in counted("ground_entries", measured_nets, unit="nets"):
         cuts = state.net_cuts[net]
         c_ff, metal_c_ff = _finalize_net_ground_c(
             net, parasitics_deck, state, deduction_um2
         )
+        by_layer = _build_net_by_layer(net, non_metal_roles, state, metal_c_ff)
         results.append(
             {
-                # Unescaped identity spelling (issue #1162) -- this feeds
-                # `_inject_parasitics`'s real net/instance-name construction
-                # below; the JSON `parasitics.nets[].net` value is derived
-                # from it via `spice_safe_net_name` at the point it enters
-                # the response, not baked in here.
+                # Keep the identity unescaped until the net enters the report (#1162).
                 "net": _net_identity_name(net),
                 "net_id": net.cluster_id,
                 "resistance_ohm": round(state.base_r_ohm.get(net, 0.0), 4),
                 "capacitance_ff": round(max(0.0, c_ff), 6),
-                "by_layer": _build_net_by_layer(
-                    net, non_metal_roles, state, metal_c_ff
-                ),
+                "by_layer": by_layer,
+                "capacitance_only": bool(by_layer) and net not in state.base_r_ohm,
                 # Additive fields (issue #1704): the top-cell-drawn share of
                 # this net's ground R/C -- see `_compute_parasitics`'s own
                 # "Top-cell-only hierarchy split" docstring paragraph.
@@ -1118,7 +1097,12 @@ def _build_ground_entries(
             results[-1]["poly_dead_end_ohm"] = round(
                 state.net_poly_dead_end_ohm[net], 4
             )
-        graph_collector.attach(results[-1], net, dbu)
+        try:
+            graph_collector.attach(results[-1], net, dbu)
+        except OverflowError as exc:
+            raise ExtractError(
+                f"resistance graph overflows on net {_net_identity_name(net)!r}"
+            ) from exc
 
     results.sort(key=lambda entry: (entry["net"], entry["net_id"]))
     return results
@@ -1401,7 +1385,7 @@ def _inject_parasitics(
 
     After the per-net hubs are built, emit one two-terminal ``C`` card per
     coupled pair. Its endpoints are the hubs looked up by net ID (issue
-    #9516), or the original substrate reference if a gate row reaches it.
+    #9516), or the original node of a coupling endpoint with no ground term.
     Duplicate card names receive a ``_dup<n>`` suffix.
 
     This is purely additive from the perspective of the schematic-equivalent
@@ -1508,7 +1492,7 @@ def _inject_parasitics(
             *_emit_single_net_parasitics(ctx, entry, net, instance_name, options),
         )
 
-    # Report the reference hubs before coupling emission adds them to the map.
+    # Report coupling-only endpoints before emission assigns their original hubs.
     acc.report_nets.extend(
         coupling_reference_rows(ctx, acc.hub_by_net, nets_by_id, acc.coupled_by_net)
     )
@@ -1632,11 +1616,20 @@ def _emit_single_net_parasitics(
     # legacy resistance (issue #11175).
     r_ohm = _lumped_resistance_ohm(entry, options.emit_selected_resistance)
     node = ctx.integ.add_node(net_escaped, origin_id)
-    r_ohm = max(r_ohm, _MIN_PARASITIC_R_OHM)
+    if (
+        entry.get("capacitance_only")
+        and not entry.get("mom_rlc_r_override")
+        and r_ohm == 0
+    ):
+        drop_r = True
+        hub_only = frozenset(range(len(refs)))
+    else:
+        r_ohm = max(r_ohm, _MIN_PARASITIC_R_OHM)
     site = NetSite(entry, net, node, origin_id, instance_name, refs, r_ohm)
     ladder = (
         options.distributed_rc_nets is not None
         and net_escaped in options.distributed_rc_nets
+        and r_ohm > 0
         and len(site.terminal_refs) >= 2
     )
     # The census is of the legs this net emits: a star leaves its `hub_only`
@@ -1702,6 +1695,10 @@ def _record_injected_net(
     c_dropped = drop_c and emission.rc_model == "lumped"
     emitted_c_ff = 0.0 if c_dropped else entry["capacitance_ff"]
     acc.total_r += 0.0 if r_dropped else emission.emitted_r_ohm
+    if not math.isfinite(acc.total_r):
+        raise ExtractError(
+            f"total parasitic resistance overflows at net {entry['net']!r}"
+        )
     acc.total_c_ff += emitted_c_ff
     acc.r_count += emission.r_count
     acc.c_count += emission.c_count

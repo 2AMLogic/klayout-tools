@@ -33,7 +33,7 @@ def _label_probe_targets(
     ``well_label``, ``poly`` for ``poly_label``, ``metals[i]`` for
     ``metal_labels[i]``. The input to every ``LayoutToNetlist.probe_net``
     label probe in :mod:`klayout_tools.extract` and this module
-    (:func:`_top_cell_label_net_ids`, ``_pin_source_cell_net_names``,
+    (:func:`_top_cell_label_nets`, ``_pin_source_cell_net_names``,
     ``_unpromoted_def_pin_geometry``), so they cannot drift apart."""
     return [
         (deck.well_label, [nwell, tap]),
@@ -93,7 +93,11 @@ def _top_cell_label_nets(
     tap: kdb.Region,
     metals: list[kdb.Region],
 ) -> dict[int, set[str]]:
-    """Map ``cluster_id`` -> top-cell text strings drawn directly in ``top_cell``."""
+    """Map each net's cluster ID to the labels drawn directly in ``top_cell``.
+
+    Probe every candidate conductor at the text origin. If a label touches
+    multiple nets, record it for each so all of their pins are kept.
+    """
     import klayout.db as kdb
 
     nets: dict[int, set[str]] = {}
@@ -111,25 +115,6 @@ def _top_cell_label_nets(
                 if net is not None:
                     nets.setdefault(net.cluster_id, set()).add(text.string)
     return nets
-
-
-def _top_cell_label_net_ids(
-    l2n: kdb.LayoutToNetlist,
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    deck: ExtractionDeck,
-    poly: kdb.Region,
-    nwell: kdb.Region,
-    tap: kdb.Region,
-    metals: list[kdb.Region],
-) -> set[int]:
-    """``cluster_id`` of every net a label drawn *directly* in ``top_cell``
-    sits on (issue #8236) -- the positional counterpart of
-    ``_label_layer_strings(recursive=False)``.
-    """
-    return set(
-        _top_cell_label_nets(l2n, layout, top_cell, deck, poly, nwell, tap, metals)
-    )
 
 
 def _below_top_only_net_ids(

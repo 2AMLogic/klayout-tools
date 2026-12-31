@@ -57,6 +57,7 @@ _POST_ROUTE_PASS_KEYS = (
     "post_route_spef",
     "post_route_sdf",
     "post_route_sdf_time_unit",
+    "post_route_sdf_preset_clear_arcs",
 )
 
 _REQUEST_HASH_EXCLUDE = (
@@ -120,8 +121,10 @@ def stage_input_hash(
     request: dict[str, Any],
     script_lines: list[str],
     input_files: list[str | None],
+    identities: dict[str, str | None] | None = None,
 ) -> str:
-    """Digest of everything the stage's output depends on."""
+    """Digest of everything the stage's output depends on. A file named in
+    ``identities`` contributes that ``sha256:`` digest and is not read here."""
     digest = hashlib.sha256()
     # The Tcl did not change when we began rejecting unconverged placement.
     # Invalidate pre-gate checkpoints and any descendants chained to them.
@@ -133,9 +136,13 @@ def stage_input_hash(
     trimmed = {k: v for k, v in request.items() if k not in _REQUEST_HASH_EXCLUDE}
     digest.update(json.dumps(trimmed, sort_keys=True, default=str).encode())
     digest.update("\n".join(script_lines).encode())
+    file_hash: str | None
     for path in input_files:
         try:
-            file_hash = sha256_file(path)
+            if identities and path in identities:
+                file_hash = (identities[path] or "").removeprefix("sha256:")
+            else:
+                file_hash = sha256_file(path)
         except OSError as exc:
             raise PlaceAndRouteError(
                 f"could not hash {stage} input '{path}': {exc}"

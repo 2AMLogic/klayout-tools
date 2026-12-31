@@ -151,6 +151,7 @@ def _checkpoint_fingerprint(
     netlist_closure: Sequence[dict[str, Any]] | None = None,
     snapshot: BatchNetlist | None = None,
     fingerprint_scheme: int = FINGERPRINT_SCHEME,
+    terminal_voltage: dict[str, dict[str, float]] | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a sweep's
     corners actually run -- the basis for deciding whether an on-disk
@@ -229,6 +230,8 @@ def _checkpoint_fingerprint(
             point.corner_id: point.nodeset for point in corner_points if point.nodeset
         }
     _key_in_initial_conditions(payload, corner_points)
+    # Issue #12146: the ratings decide each stored corner's verdict.
+    payload.update({"terminal_voltage": terminal_voltage} if terminal_voltage else {})
     if windows := _sao.windows_by_corner(corner_points):
         payload["analysis_overrides"] = windows  # issue #4970
     if corner_section_libs:
@@ -358,11 +361,13 @@ def resume_fingerprint(
     # #8390 changed the hash of a drawn Monte Carlo schedule only. Without one
     # the two schemes coincide, so an older client's map is not evidently ours.
     drawn = any(point.mc_seed for point in inputs["corner_points"])
+    staged = None if snapshot is None else snapshot.staged
     fingerprint = RunFingerprint(
         keyed,
         inputs["pdk_requirement"],
         closure_key,
         legacy=as_before_8390 if drawn else None,
+        worker_libraries=() if staged is None else staged.worker_libraries,
     )
     if snapshot is not None:
         # A batch member may need this identity even on its first, non-resume run.

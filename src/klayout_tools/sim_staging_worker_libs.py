@@ -32,11 +32,16 @@ class _IncompleteScan(Exception):
     """The staged bytes do not establish the file's dependencies."""
 
 
-def _include_target(line: str, directive: re.Match[str]) -> str:
+def _include_target(
+    line: str, directive: re.Match[str], *, strict: bool = False
+) -> str:
     match = _NETLIST_INCLUDE_RE.match(".include" + line[directive.end() :])
     if match is None:
         raise _IncompleteScan(f"cannot parse include {line.strip()!r}")
-    return _split_include_target(match)[1]
+    quote, target = _split_include_target(match)
+    if strict and quote and not match.group("target").endswith(quote):
+        raise _IncompleteScan("unterminated include filename")
+    return target
 
 
 def _staged_name(target: str) -> str:
@@ -106,14 +111,18 @@ def _join_backslash_lines(lines: Iterator[str]) -> Iterator[str]:
         raise _IncompleteScan("unterminated library continuation")
 
 
-def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[_Call]]:
-    """Index file calls by section after expanding inline includes."""
+def _library_calls(
+    lines: list[str], *, library: bool, strict: bool = False
+) -> dict[str | None, list[_Call]]:
+    """Index file calls after inline expansion, using ngspice's first definition
+    for a strict provenance observation or the union for staged reuse checks."""
     scope: str | None = None
     calls: dict[str | None, list[_Call]] = {None: []}
+    current = calls[None]
     for index, line in enumerate(lines):
         if _LIBRARY.match(line):
             args = spice_lib_tokens(lines, index, library=library)
-            if not args:
+            if not args or (strict and len(args) > 2):
                 raise _IncompleteScan(f"cannot parse library {line.strip()!r}")
             target = args[0][1].group()
             if library and len(args) == 1:
@@ -121,16 +130,23 @@ def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[
                 # inside the selected section. Only .endl closes that section.
                 if scope is None:
                     scope = spice_lib_section(target)
-                    calls.setdefault(scope, [])
+                    # ngspice selects the first definition. The staged reuse
+                    # check conservatively inspects calls in later ones too.
+                    current = (
+                        [] if strict and scope in calls else calls.setdefault(scope, [])
+                    )
             else:
                 section = (
                     spice_lib_section(args[1][1].group()) if len(args) > 1 else None
                 )
                 if target.startswith(("'", '"')):
                     target = target[1:-1]
-                calls[scope].append((target, section))
+                current.append((target, section))
         elif _END.match(line):
             scope = None
+            current = calls[None]
+    if strict and scope is not None:
+        raise _IncompleteScan(f"unterminated section {scope!r}")
     return calls
 
 

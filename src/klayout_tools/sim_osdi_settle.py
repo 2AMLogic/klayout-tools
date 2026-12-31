@@ -27,6 +27,7 @@ from typing import Any
 
 from ._broken_pipe import print_best_effort
 from .sim_errors import SimError
+from .sim_osdi_manifest import unavailable
 from .sim_osdi_pin import resolve_osdi_preload, resolve_request_osdi
 
 
@@ -144,12 +145,16 @@ def osdi_runner_environment_fields(
     which would describe the wrong bytes; ``null`` says "unknown" and cannot
     be mistaken for evidence. Entries are copied rather than annotated in
     place, so the settled list stays the record of what was settled.
+
+    ``build`` (issue #12279) is the runner's to report in the same way, and
+    is likewise joined on by ``batch``.
     """
     if not osdi_runner_environment:
         return {}
     return {
         "osdi_preload_runner_resolved": [
-            {**entry, "sha256": None} for entry in osdi_runner_environment
+            {**entry, "sha256": None, "build": unavailable("not_established")}
+            for entry in osdi_runner_environment
         ]
     }
 

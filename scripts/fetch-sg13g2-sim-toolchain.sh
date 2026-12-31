@@ -17,7 +17,11 @@
 #      `libs.tech/ngspice/osdi/*.osdi` by invoking the PDK's own
 #      `openvaf-compile-va.sh` (not a re-implementation of its four
 #      per-model command lines -- if the PDK adds a model, this script
-#      picks it up for free instead of silently drifting).
+#      picks it up for free instead of silently drifting). It passes the
+#      helper's `--compile-model-generic`, so the modules target a generic
+#      CPU: openvaf-r otherwise defaults to the build host's own, and a PDK
+#      copied to a host without those extensions (e.g. AVX-512) aborts
+#      ngspice with `illegal instruction` when a device is evaluated.
 #   4. Preflight-checks the ngspice on `PATH` against the OSDI ABI version
 #      openvaf-r emits, and actually loads each compiled `.osdi` in that
 #      ngspice (`pre_osdi` + `devhelp`) to confirm the ABI floor claim
@@ -26,9 +30,9 @@
 # Usage: scripts/fetch-sg13g2-sim-toolchain.sh [--force]
 #   Requires `scripts/fetch-ihp-sg13g2.sh` to have already been run (this
 #   script fails closed, not silently, if the PDK's `libs.tech/verilog-a/`
-#   isn't there). Idempotent: a prior successful compile with the same
-#   pinned openvaf-r tag is left in place unless --force is given (matches
-#   fetch-ihp-sg13g2.sh's own --force convention) -- but the ngspice
+#   isn't there). Idempotent: a prior successful generic-CPU compile with
+#   the same pinned openvaf-r tag is left in place unless --force is given
+#   (matches fetch-ihp-sg13g2.sh's own --force convention) -- but the ngspice
 #   ABI-floor preflight and the per-model load-verification in step 4 above
 #   always re-run, even when the compile itself is skipped, since the
 #   ngspice on PATH can change between runs independently of the PDK.
@@ -81,6 +85,7 @@ PDK_DIR="$REPO_ROOT/pdks/ihp-open-pdk/ihp-sg13g2"
 VA_DIR="$PDK_DIR/libs.tech/verilog-a"
 OSDI_DIR="$PDK_DIR/libs.tech/ngspice/osdi"
 MODELS_MARKER="$OSDI_DIR/.compiled-version"
+COMPILE_HELPER="openvaf-compile-va.sh"
 
 # Pinned openvaf-r release -- bump the tag/URL/checksum together in the
 # same change if this is ever refreshed. Fails closed on checksum
@@ -105,6 +110,9 @@ OPENVAF_R_SHA256="9c570bf8f3e29fed5bac66298bf0b631a40a9075c5fe1ce3f6754cadd106df
 # produced and reading its exported `OSDI_VERSION_MAJOR`/`OSDI_VERSION_MINOR`
 # symbols (0 / 4), not copied from documentation.
 OPENVAF_R_OSDI_ABI="0.4"
+# What MODELS_MARKER records. It names the CPU target as well as the
+# compiler tag, so a tag-only marker (a native-CPU build) is not a cache hit.
+MODELS_STAMP="$OPENVAF_R_TAG target_cpu=generic"
 
 # ngspice major-version floor for OpenVAF-Reloaded's OSDI >= 0.4 support --
 # see the header comment above for how this was verified (diffing
@@ -196,16 +204,27 @@ fetch_compiler() {
 }
 
 compile_models() {
-    echo "Compiling SG13G2 Verilog-A models with openvaf-r $OPENVAF_R_TAG ..."
+    echo "Compiling SG13G2 Verilog-A models for a generic CPU with openvaf-r $OPENVAF_R_TAG ..."
+    # The helper ignores arguments it does not know, so one without this
+    # option (e.g. from another IHP_OPEN_PDK_PIN_FILE release) would silently
+    # build for the native CPU.
+    if ! grep -qF -- '--compile-model-generic)' "$VA_DIR/$COMPILE_HELPER"; then
+        echo "error: $VA_DIR/$COMPILE_HELPER has no --compile-model-generic option; cannot build portable models" >&2
+        exit 1
+    fi
     mkdir -p "$OSDI_DIR"
+    # Invalidate first, so a failed or interrupted rebuild is retried.
+    rm -f "$MODELS_MARKER"
     (
         cd "$VA_DIR"
-        # Prepend, don't replace: openvaf-compile-va.sh itself falls back
-        # to a plain `openvaf` on PATH if `openvaf-r` isn't found, and a
-        # caller's own PATH may already have build tooling this needs.
-        PATH="$COMPILER_PREFIX/bin:$PATH" ./openvaf-compile-va.sh
+        # Prepend, don't replace: the helper itself falls back to a plain
+        # `openvaf` on PATH if `openvaf-r` isn't found, and a caller's own
+        # PATH may already have build tooling this needs.
+        # `bash -e`: the helper does not set it and ends with `echo done`, so
+        # a failed model compile would otherwise exit 0.
+        PATH="$COMPILER_PREFIX/bin:$PATH" bash -e "./$COMPILE_HELPER" --compile-model-generic
     )
-    echo "$OPENVAF_R_TAG" >"$MODELS_MARKER"
+    echo "$MODELS_STAMP" >"$MODELS_MARKER"
 }
 
 # verify_osdi_load <osdi-file>: load-verify a compiled model in the
@@ -260,8 +279,8 @@ fi
 preflight_ngspice_osdi_abi || exit 1
 
 NEED_COMPILE=1
-if [[ -f "$MODELS_MARKER" && $FORCE -eq 0 && "$(cat "$MODELS_MARKER" 2>/dev/null)" == "$OPENVAF_R_TAG" ]]; then
-    echo "SG13G2 OSDI models already compiled with openvaf-r $OPENVAF_R_TAG at $OSDI_DIR (use --force to rebuild)"
+if [[ -f "$MODELS_MARKER" && $FORCE -eq 0 && "$(cat "$MODELS_MARKER" 2>/dev/null)" == "$MODELS_STAMP" ]]; then
+    echo "SG13G2 OSDI models already compiled for a generic CPU with openvaf-r $OPENVAF_R_TAG at $OSDI_DIR (use --force to rebuild)"
     NEED_COMPILE=0
 fi
 

@@ -25,8 +25,13 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ._verilog_text import mask_verilog_comments_and_strings
 from .functional_verification_base import (
     FunctionalVerificationError,
+)
+from .functional_verification_sdf_module_index import (
+    _VERILOG_MODULE_CHUNK_TEMPLATE,
+    _may_declare,
 )
 from .functional_verification_sdf_rename import _sdf_divider
 
@@ -126,17 +131,20 @@ def _find_gate_level_module(
     gate-level grammar (notably an **ANSI-style** module header, which that
     grammar does not model).
     """
-    from .functional_verification_sdf import _VERILOG_MODULE_CHUNK_TEMPLATE
-
     chunk_re = re.compile(
         _VERILOG_MODULE_CHUNK_TEMPLATE.format(name=re.escape(hdl_toplevel)), re.DOTALL
     )
     for text in source_texts:
-        chunk_match = chunk_re.search(text)
-        if chunk_match is None:
+        # A commented-out declaration is not the module (issue #12086).
+        if not _may_declare(text, hdl_toplevel):
+            continue
+        found = chunk_re.search(mask_verilog_comments_and_strings(text))
+        if found is None:
             continue
         try:
-            modules = parse_module(chunk_match.group(0))
+            # The mask only locates the declaration: the parser reads the
+            # source, whose string operands may be part of an expression.
+            modules = parse_module(text[found.start() : found.end()])
         except Exception:
             # Not parseable as gate-level Verilog (a hand-written RTL top, a
             # construct outside verilog_netlist's narrow grammar) -- no
@@ -248,20 +256,13 @@ def _sdf_unresolvable_cell_instances(
     names: set[str],
     divider: str,
     *,
-    entries: list[tuple[str, int, str]] | None = None,
+    entries: list[tuple[str, int, str]],
 ) -> list[tuple[int, str]]:
     """``(line, instance path)`` for each ``CELL`` that carries
     ``INTERCONNECT`` entries but whose ``INSTANCE`` path starts at no
-    instance in ``names``. ``entries`` is
-    :func:`functional_verification_sdf._sdf_interconnect_entries`' walk of
-    ``text``, for a caller that already holds it."""
-    from .functional_verification_sdf import (
-        _sdf_interconnect_entries,
-        _sdf_split_unescaped,
-    )
+    instance in ``names``."""
+    from .functional_verification_sdf import _sdf_split_unescaped
 
-    if entries is None:
-        entries = _sdf_interconnect_entries(text)
     offenders: dict[str, int] = {}
     for cell_instance, entry_start, _entry in entries:
         if cell_instance in ("", "*") or cell_instance in offenders:
@@ -278,7 +279,7 @@ def _raise_sdf_unresolvable_cell_instances(
     names: set[str],
     divider: str,
     *,
-    entries: list[tuple[str, int, str]] | None = None,
+    entries: list[tuple[str, int, str]],
 ) -> None:
     """Raise over :func:`_sdf_unresolvable_cell_instances`'s offenders (issue
     #5002); a no-op when there are none."""
@@ -297,25 +298,6 @@ def _raise_sdf_unresolvable_cell_instances(
         "the design name -- or regenerate the SDF from the same netlist the "
         "simulation reads"
     )
-
-
-def _reject_sdf_unresolvable_cell_instance(
-    sdf_path: str,
-    source_paths: list[str],
-    hdl_toplevel: str,
-    scope: str | None = None,
-) -> None:
-    """Raise ``FunctionalVerificationError`` when a ``CELL`` with
-    ``INTERCONNECT`` entries is scoped to an instance that is not in the
-    annotation scope's module (issue #5002).
-
-    Conservative like its #3740 sibling: a no-op when the scope module's
-    instance list cannot be derived, when the ``DIVIDER`` is not ``.``/``/``,
-    and for the design's own root cell (empty or ``*`` ``INSTANCE``).
-    """
-    context = _load_sdf_scope_context(sdf_path, source_paths, hdl_toplevel, scope)
-    if context is not None:
-        _raise_sdf_unresolvable_cell_instances(*context)
 
 
 def _reject_sdf_unresolvable_scopes(

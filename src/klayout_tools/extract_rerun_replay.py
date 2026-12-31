@@ -16,6 +16,7 @@ from ._jsonnum import is_int
 from ._report_verify import resolve_committed_path
 from .deck_module_replay import recorded_deck_pin, replay_deck_file
 from .extract_spef import ExtractError
+from .parasitics_temperature import replay_temperature
 
 
 def _replay_safe_spice_names(committed: Mapping[str, Any]) -> bool:
@@ -229,6 +230,7 @@ def _replay_coefficient_file(
 def _replay_deck_args(committed: dict[str, Any], report_path: str) -> dict[str, Any]:
     """Restore the deck source and any file-backed coefficients for run_extract."""
     coefficients = _replay_coefficient_file(committed, report_path)
+    coefficients |= replay_temperature(committed, report_path)  # issue #12122
     deck_name = committed.get("deck")
     if not deck_name and not coefficients:
         raise ExtractError(

@@ -1,4 +1,4 @@
-"""Tests for `diff_pair`'s `pitch_x_um` override (issue #5764).
+"""Tests for `diff_pair`'s column-pitch override and row clearance.
 
 Split out of `test_gen.py` to stay under that file's frozen per-file size
 ceiling (the per-file size ratchet); mirrors its fixtures verbatim so the
@@ -18,6 +18,7 @@ import pytest
 
 from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools.drc import run_drc
 from klayout_tools.gen import GenError, generate
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
@@ -247,3 +248,39 @@ def test_diff_pair_pitch_override_grows_guard_ring_with_core(tmp_path, pdk_root)
     base_w = base["bbox_um"]["x1"] - base["bbox_um"]["x0"]
     wide_w = wide["bbox_um"]["x1"] - wide["bbox_um"]["x0"]
     assert wide_w == pytest.approx(base_w + delta)
+
+
+@pytest.mark.parametrize("add_guard_ring", [False, True])
+@pytest.mark.parametrize(("row_spacing_um", "poly_gap_dbu"), [(0.0, 240), (0.4, 400)])
+def test_gf180_diff_pair_keeps_rows_separate(
+    tmp_path, both_pdk_root, add_guard_ring, row_spacing_um, poly_gap_dbu
+):
+    import klayout.db as kdb
+
+    path = tmp_path / "pair.gds"
+    generate(
+        _diff_pair_pitch_request(
+            tmp_path,
+            both_pdk_root,
+            "gf180mcuD",
+            "pair",
+            voltage_flavor="medium_voltage",
+            row_spacing_um=row_spacing_um,
+            add_guard_ring=add_guard_ring,
+        )
+    )
+    layout = kdb.Layout()
+    layout.read(str(path))
+    assert layout.dbu == 0.001
+    top = layout.top_cell()
+    poly = kdb.Region(top.begin_shapes_rec(layout.layer(30, 0))).merged()
+    comp = kdb.Region(top.begin_shapes_rec(layout.layer(22, 0))).merged()
+    gates = sorted((p.bbox() for p in poly.each()), key=lambda box: box.bottom)
+    active = sorted(
+        (p.bbox() for p in comp.interacting(poly).each()), key=lambda box: box.bottom
+    )
+    assert len(gates) == len(active) == 4
+    assert gates[2].bottom - gates[1].top == poly_gap_dbu
+    assert active[2].bottom - gates[1].top >= 300
+    assert gates[2].bottom - active[1].top >= 300
+    assert run_drc(str(path), "gf180mcu")["violations"] == []

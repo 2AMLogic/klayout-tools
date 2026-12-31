@@ -145,6 +145,34 @@ def facing_gaps(boxes: Sequence[Box], gap: int) -> list[tuple[Box, Box]]:
     return found
 
 
+def merged_defect(boxes: Sequence[Box], width: int, hole_area: int) -> str | None:
+    """A neck narrower than ``width`` or a void under ``hole_area`` in the
+    union of ``boxes``, measured as DRC does; None where there is neither.
+
+    Boxes that are each wide enough can overlap at a corner in a narrow neck,
+    or close a small hole between them.
+    """
+    import klayout.db as kdb
+
+    region = kdb.Region()
+    for box in boxes:
+        region.insert(kdb.Box(*box))
+    region.merge()
+    for pair in region.width_check(width).each():
+        at = pair.bbox()
+        where = [at.left, at.bottom, at.right, at.top]
+        return f"a neck under the {width} DBU minimum width at {where}"
+    for hole in region.holes().each():
+        if hole.area() < hole_area:
+            at = hole.bbox()
+            where = [at.left, at.bottom, at.right, at.top]
+            return (
+                f"a hole of {hole.area()} square DBU at {where}, under the "
+                f"{hole_area} minimum area"
+            )
+    return None
+
+
 @dataclass
 class _Metal:
     rules: LayerRules

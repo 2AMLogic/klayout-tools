@@ -3,13 +3,11 @@ collected concurrently (issue #11772).
 
 Even a run without ``--resume`` keeps ``<artifacts_dir>/batch-shards.json``
 (#3896). Before the resumed dispatch is planned, the harvest collects every
-terminal job through the attach machinery and its corners are recorded in
-the checkpoint, so the dispatch covers only the outstanding units. Shards
-are collected at most :data:`HARVEST_MAX_CONCURRENT` at a time. A collection
-reads a job's status and downloads its outputs; taken one at a time, that
-cost grew with the campaign and held up the dispatch. A collection launches
-nothing, so ``batch.max_concurrent_jobs`` -- paid jobs in flight -- does not
-bound it.
+terminal job through the attach machinery and records its corners in the
+checkpoint, so the dispatch covers only the outstanding units. At most
+:data:`HARVEST_MAX_CONCURRENT` shards are collected at a time (one at a time
+held up large campaigns). A collection launches nothing, so
+``batch.max_concurrent_jobs`` -- paid jobs in flight -- does not bound it.
 
 Whatever order the shards complete in, the result is the serial harvest's:
 corners, ``fleet[]``, the engine version and the harvested indexes follow
@@ -19,15 +17,14 @@ from that merge -- ``probed``, ``replacement_jobs``, the held units and the
 checkpointed corners (#10613, #10670) -- so it launches exactly what the
 serial harvest would.
 
-Two things are written as each shard is collected, not once at the end:
-its corners into the checkpoint (``on_collected``), then ``collected`` on
-its map entry. The next resume skips a shard by its checkpointed units, so
-a session stopped part-way through a harvest downloads only the shards that
-had not been collected: a stop waits for the collectors in flight and keeps
-the shards that complete, and cancels the rest. The map's writes -- an
-observed launch published before its shard is collected, and the
-``collected`` stamp -- go through one lock, since every publish
-re-serialises the whole document.
+Two things are written as each shard is collected, not once at the end: its
+corners into the checkpoint (``on_collected``), then ``collected`` on its map
+entry. The next resume skips a shard by its checkpointed units, so a session
+stopped part-way through a harvest downloads only the uncollected shards: a
+stop waits for the collectors in flight, keeps the shards that complete and
+cancels the rest. The map's writes -- an observed launch published before its
+shard is collected, and the ``collected`` stamp -- go through one lock, since
+every publish re-serialises the whole document.
 """
 
 from __future__ import annotations
@@ -40,7 +37,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, NamedTuple
 
-from . import sim_batch, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch, sim_batch_owner, sim_batch_resume_status, sim_batch_shard_map
+from . import sim_batch_init_lines as init_lines
 from . import sim_batch_legacy_fingerprint as legacy
 from ._broken_pipe import print_diagnostic
 from .sim_batch_corner_recovery import SUBMISSION_FIELD
@@ -335,7 +333,7 @@ def _merge_harvest(
     path: str,
     recovered: bool,
     held: dict[str, dict[str, Any]] | None,
-    adoption: legacy.LegacyAdoption | None,
+    adoption: Any,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Fold the per-shard outcomes, in map order, into the harvest's return
     value and write the map's plan as the serial harvest did."""
@@ -406,34 +404,34 @@ def harvest_resume_shards(
     run: Any = None,
     on_collected: Callable[[_EntryResult, dict[str, Any] | None], None] | None = None,
     max_concurrent: int | None = None,
+    discard: Callable[[list[str]], None] | None = None,
     contested: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect terminal shards before dispatch (#5775).
 
-    Probe each launched job, retrying unreadable status (#7115). Leave pending
-    and submitted jobs for dispatch. Record probe results to keep running groups
-    intact (#10613) and persist observed launches before collection (#10670).
-    Attach to terminal jobs without waiting or launching. A failed lookup or
-    collection adds loss reports to ``held`` for this invocation only.
-    Refuse a retry if an uncollected job may still own a contested unit.
+    Refuse a live submitter (#12049). Probe launched jobs, retrying unreadable
+    status (#7115). Leave pending and submitted jobs for dispatch. Persist probe
+    results to keep groups intact (#10613) and record launches (#10670) before
+    collecting terminal jobs without waiting or launching. Failed lookups or
+    collections add loss reports to ``held`` for this invocation only. Refuse a
+    retry if an uncollected job may still own a contested unit.
 
-    Return corners, engine version and fleet provenance in map order. Only
-    shards with executed corners contribute provenance, possibly ``None``; a
-    held shard keeps a ``None`` slot. Checkpointing filters out unrun corners.
+    Return corners, engine version and fleet provenance in map order (only shards
+    with executed corners contribute; held shards keep a ``None`` slot).
     Nothing found returns ``([], None, None)``, but legacy adoption is
     reported even with no collected shards. A mismatched request raises
     ``batch_shard_manifest``, which ``run`` (a ``RunFingerprint``) only words.
-
-    Shards are collected :data:`HARVEST_MAX_CONCURRENT` at a time (or
-    ``max_concurrent``), and ``on_collected(result, fleet_entry)`` sees each
-    collected shard's result as soon as it is collected, with the job block
-    its ``fleet[]`` slot holds (``None`` when it keeps none)."""
+    Collect up to ``max_concurrent`` shards at once (default
+    :data:`HARVEST_MAX_CONCURRENT`). ``on_collected(result, fleet_entry)`` sees
+    each as it finishes (``fleet[]`` entry or ``None``), and ``discard`` forgets
+    results an init-line adoption sets aside (#11960)."""
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     loaded = load_resume_shard_map(path, fingerprint, request, run=run)
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
     adoption = legacy.recorded_adoption(document, path, fingerprint)
+    known = init_lines.settled_units(adoption, known, discard)
     config = config or sim_batch.resolve_batch_config(
         request,
         corner_count=len(corner_points),
@@ -441,6 +439,8 @@ def harvest_resume_shards(
         check_budget_ceiling=False,
     )
     verify_corner_location(path, document, request, config, "--resume")
+    if token := sim_batch_owner.admit(path, document, config, "--resume"):
+        document[sim_batch_owner.RECORD_KEY] = token
     by_id = {point.corner_id: point for point in corner_points}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     writes = _MapWrites(path, document)
@@ -476,7 +476,7 @@ def harvest_resume_shards(
             # limit was raised is dropped for the dispatch (#10610). Verify
             # first: it would report a dropped skip as unverified.
             corners = legacy.verified_entry(
-                adoption, result[0], scratch, by_id, measurements_spec, replacements
+                adoption, result[:3], scratch, by_id, measurements_spec, replacements
             )
             corners = reusable_reports(
                 corners, scratch["job_id"], config, request, timeout_s, replacements

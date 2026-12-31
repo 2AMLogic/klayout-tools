@@ -21,6 +21,7 @@ from . import sim_cmd, sim_regrade_cmd
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_check_text
 from .sim_check_models_cmd import reject_stray_pdk
+from .sim_find_completed import reuse_matching_misuse
 from .sim_submit_args import submit_token_misuse
 
 EXIT_MATCH = 0
@@ -39,6 +40,7 @@ _NO_CLOSURE_MODES = (
     ("--job-status", "job_status"),
     ("--cancel", "cancel"),
     ("--list-jobs", "list_jobs"),
+    ("--find-completed", "find_completed"),
     ("--check-models", "check_models"),
 )
 
@@ -126,7 +128,11 @@ def _render(result: dict) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    misuse = closure_ignored_paths_misuse(args) or submit_token_misuse(args)
+    misuse = (
+        closure_ignored_paths_misuse(args)
+        or submit_token_misuse(args)
+        or reuse_matching_misuse(args)
+    )
     if misuse is not None:
         return _emit_usage(misuse, args)
     if (misuse_code := _mode_misuse(args)) is not None:
@@ -196,4 +202,6 @@ def _check_misuse(args: argparse.Namespace, check_models: str | None) -> int | N
         )
     if check_models is not None:
         return _emit_usage("--check-models cannot be combined with --check", args)
+    if getattr(args, "find_completed", False):
+        return _emit_usage("--find-completed cannot be combined with --check", args)
     return None

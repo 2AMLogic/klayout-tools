@@ -86,6 +86,7 @@ from . import (
     sim_batch,
     sim_deck_expand,
     sim_decks_closure,
+    sim_decks_host_files,
     sim_decks_launch,
     sim_decks_layout,
     sim_decks_pool_width,
@@ -698,14 +699,12 @@ def run_deck_unit(
         write_deck_spiceinit(unit_dir, ngspice_init)
 
     deck_name = unit["deck"]["name"]
+    run_deck = sim_deck_expand.prepare_run_deck(unit, unit_dir=unit_dir)
+    hosted = sim_decks_host_files.capture(unit, unit_dir=unit_dir, run_deck=run_deck)
     diagnostics: list[dict[str, str]] = []
     started = time.monotonic()
     spawn = _spawn_engine(
-        [
-            ngspice_binary,
-            "-b",
-            sim_deck_expand.prepare_run_deck(unit, unit_dir=unit_dir),
-        ],
+        [ngspice_binary, "-b", run_deck],
         unit_dir=unit_dir,
         timeout_s=unit["timeout_s"],
         diagnostics=diagnostics,
@@ -748,6 +747,7 @@ def run_deck_unit(
         "outputs": outputs,
         "missing_outputs": missing_outputs,
         "host_resolved": list(unit.get("host_resolved", ())),
+        "host_resolved_files": hosted,
         "diagnostics": diagnostics,
     }
     sim_decks_record.write_unit_record(
@@ -1448,6 +1448,7 @@ def _run_decks_offhost(
     _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
+    from . import sim_decks_resume
     from .sim import apply_engine_host
 
     if not submit_only and request.get("engine_version") is not None:
@@ -1501,10 +1502,9 @@ def _run_decks_offhost(
             resume=resume,
         )
     if resume:
-        from . import sim_decks_resume
-
         sim_decks_resume._apply_resume(report, units, resumed)
-    apply_engine_host(report.setdefault("environment", {}), backend=backend)
+    environment = report.setdefault("environment", {})
+    apply_engine_host(environment, backend=backend, deck_units=report["units"])
     return report
 
 

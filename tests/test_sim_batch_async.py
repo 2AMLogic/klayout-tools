@@ -4,6 +4,7 @@ runner from `test_sim_batch.py`; nothing here reaches `aws` or S3."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 from datetime import UTC, datetime, timedelta
 
@@ -359,14 +360,14 @@ def test_wait_for_capacity_refused_on_a_non_batch_backend(tmp_path, monkeypatch)
     assert runner.calls == []
 
 
-def test_wait_for_capacity_refused_with_attach(tmp_path, monkeypatch):
+def test_a_bad_wait_for_capacity_is_refused_with_attach(tmp_path, monkeypatch):
     runner = _FakeRunner()
     path = _setup(tmp_path, monkeypatch, runner)
 
-    with pytest.raises(sim.SimError, match="--attach"):
-        sim.run_sim(str(path), attach_job_id="klt-sim-x", capacity_wait_s=10)
+    with pytest.raises(sim.SimError, match="capacity_wait_s"):  # a good one: #12097
+        sim.run_sim(str(path), attach_job_id="klt-sim-x", capacity_wait_s=-1)
 
-    assert runner.calls == []
+    assert not [c for c in runner.calls if "cp" in c or "launch" in c]
 
 
 def test_cli_wait_for_capacity_with_job_status_is_a_usage_error(
@@ -695,23 +696,22 @@ def test_sharded_resubmit_reuses_recorded_job_ids(tmp_path, monkeypatch, state):
         document = json.loads(path.read_text())
         document["shards"] = entries
         path.write_text(json.dumps(document))
-
     monkeypatch.undo()
     runner, _ = _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     monkeypatch.setattr(sb, "submit_job", _spy)
     # The pending shard was killed before its job.json upload.
     monkeypatch.setattr(sb, "job_exists", lambda *_a, **_k: False)
-    _, payload = _submit_shards(tmp_path)
-
-    assert [s["job_id"] for s in payload["shards"]] == first_ids
+    unconfirmed = pytest.raises(sim.SimError, match=f"{first_ids[1]} may still")
+    with unconfirmed if state == "launching" else contextlib.nullcontext():  # 12300
+        _, payload = _submit_shards(tmp_path)
+        assert [s["job_id"] for s in payload["shards"]] == first_ids
     assert sorted(submits) == sorted(set(submits))
     assert len(submits) == 3
     launches = len(runner.argvs_matching("launch", "--apply"))
     # shard 0 launched earlier; shard 1 launched here only if it never started.
     assert launches == (2 if state == "submitted" else 1)
-    document = json.loads(path.read_text())
-    assert [e["job_id"] for e in document["shards"]] == first_ids
+    assert [e["job_id"] for e in json.loads(path.read_text())["shards"]] == first_ids
 
 
 def test_unsharded_submit_only_payload_is_unchanged(tmp_path, monkeypatch):

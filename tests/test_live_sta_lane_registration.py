@@ -259,6 +259,19 @@ def test_the_live_lane_selects_by_marker_and_not_by_node_ids():
         )
 
 
+def test_the_live_lane_provisions_yosys_before_running_the_tests():
+    """Some live tests run `klt synthesize` ahead of P&R (issue #12220). The
+    lane is manual-only, so losing Yosys would otherwise surface only on the
+    next dispatch."""
+    text = LANE_WORKFLOW.read_text()
+    run_at = text.index("- name: Run the live klt sta engine tests")
+    for wiring in (
+        "run: scripts/install-yosys.sh",
+        'run: echo "$HOME/.cache/yosys-0.67/bin" >>"$GITHUB_PATH"',
+    ):
+        assert wiring in text[:run_at], f"the live lane lost: {wiring!r}"
+
+
 def _registered_marker_entries(pyproject_text: str) -> list[str]:
     """Flatten the `markers = [...]` list into its string entries.
 

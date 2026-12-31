@@ -103,8 +103,9 @@ class _Beat:
             self.timer._current = message["current"]
         elif "count" in message:
             if self.timer._current is not None:
-                name, started, _ = self.timer._current
-                self.timer._current = (name, started, message["count"])
+                name, started = self.timer._current[:2]
+                count, phase = message["count"], message["phase"]
+                self.timer._current = (name, started, count, phase)
             return
         # A stage change or a heartbeat from the parent resets the silence.
         self.due = (

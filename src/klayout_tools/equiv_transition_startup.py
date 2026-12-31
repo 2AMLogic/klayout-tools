@@ -21,12 +21,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from .equiv_transition_map import _init_index
+from .equiv_transition_map import Plan, _init_index
 from .equiv_transition_miter import (
     _EQX_PARAMETERS,
     MODULE,
     Comparison,
-    Plan,
     StateBit,
     _assert_equal,
     _max_bit,

@@ -99,15 +99,14 @@ class DerivedLayer:
     marker. ``0.0`` (the value both gf180mcu ``_LV``/``_MV`` pairs use, matching
     the PDK deck's own unsized marker) makes it a plain, unsized selection.
 
-    In ``"not_interacting"`` mode -- and only that mode --
-    :func:`~klayout_tools.drc.run_drc` treats an ``intersect_with`` layer
-    that is **absent** from the stream as an empty region rather than
-    skipping the rule: "``base`` polygons not touching a marker nobody
-    drew" is every ``base`` polygon, so a layout with no marker geometry at
-    all must still be fully checked against the unmarked column (this is the
-    overwhelmingly common case -- a thin-oxide-only design draws no
-    ``Dualgate`` at all). The other two modes derive an empty region from an
-    absent input layer, so they skip as any other missing-layer rule does.
+    An absent marker in ``"not_interacting"`` mode leaves every base polygon
+    selected. In ``"overlapping"`` and ``"sized_intersection"`` it selects none.
+
+    **``"implicit_implant"`` mode.** The unsized region is
+    ``(base & intersect_with) | (base - union(implicit_exclude))``. Only
+    ``base`` must be drawn. Explicit implant wins where it overlaps an
+    exclusion, and partial exclusions clip only the implicit branch. Both
+    branches are combined before the optional context stages below.
 
     **``"holes"`` mode (issue #1976).** A third, unrelated need: a DRM rule scoped not
     to a boolean/sized combination of two drawn layers, but to the *interior voids* of
@@ -186,7 +185,7 @@ class DerivedLayer:
     ``"near"`` or ``"far"`` from a *context* region: ``context_layers`` are joined
     (boolean OR) and oversized by ``context_sized_by_um``, then the derived region is
     split by whole polygon with ``interacting`` (``context="near"``) or
-    ``not_interacting`` (``context="far"``). This is how a rule pair expresses
+    ``not_interacting`` (``"far"``), or area (``"overlapping"``). A rule pair expresses
     gf180mcu's ``NP.3`` well-distance split -- e.g. a ``PCOMP`` (``Comp`` AND ``Pplus``)
     within 0.429 um of an ``Nwell``/``Dnwell`` keeps 0.16 um from ``Nplus`` and 0.08 um
     otherwise -- without a third chained derivation. The ``PP.5`` split selects edges
@@ -197,14 +196,11 @@ class DerivedLayer:
     polygon that is only partly within reach of the context is ``"near"``.
 
     **Second context stage (issue #3682).** ``context2_layers`` /
-    ``context2_sized_by_um`` / ``context2`` repeat the same partition as a
-    *sequential* stage applied to the stage-1 result, so the two stages AND
-    together and every combination is expressible: ``near`` then ``far`` is
-    "inside ThickGateOx but outside DigiBnd", and ``near`` then ``near`` its
-    exact complement within ``near``. Stage 2 requires stage 1, and is validated
-    like it (``context2`` and ``context2_layers`` set together). Absent layers
-    contribute an empty region (``near`` yields nothing, ``far`` keeps
-    everything) and never cause the rule to be skipped.
+    ``context2_sized_by_um`` / ``context2`` repeat the partition on the stage-1
+    result, so the stages AND together: ``near`` then ``far`` is "inside
+    ThickGateOx but outside DigiBnd", ``near`` then ``near`` its complement.
+    Stage 2 requires stage 1 and is validated like it. Absent layers are an
+    empty region and never cause the rule to be skipped.
     """
 
     base: tuple[int, int]
@@ -218,6 +214,10 @@ class DerivedLayer:
     context2_sized_by_um: float = 0.0
     context2: str | None = None
     subtract: tuple[tuple[int, int], ...] = ()
+    # Applied after `subtract`: keep the whole remaining polygons lying
+    # `Region.outside` these layers (touching counts as outside, #12046).
+    outside_layers: tuple[tuple[int, int], ...] = ()
+    implicit_exclude: tuple[tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)

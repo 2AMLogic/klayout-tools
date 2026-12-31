@@ -13,8 +13,15 @@ def list_sweep_corners(
     pdk_info: dict[str, Any],
     error_cls: type[Exception],
     sweep_corners: list[str] | None = None,
+    *,
+    field: str = "request.pdk.sweep_corners",
+    merge_hint: str = "; set pdk.sweep_corners: [] to disable the sweep",
 ) -> list[dict[str, str]]:
-    """Resolve only the selected decks, preserving descriptor or discovery order."""
+    """Resolve only the selected decks, preserving descriptor or discovery order.
+
+    ``field`` names the request entry an unknown-corner error reports and
+    ``merge_hint`` the way out of a corner whose Liberty files cannot be
+    merged; ``pdk.repair_corners`` (issue #12204) passes its own."""
     if sweep_corners == []:
         return []
     mapped = descriptor_corner_map(pdk_info, cell_library, error_cls)
@@ -31,7 +38,7 @@ def list_sweep_corners(
         unknown = sorted(requested - available)
         if unknown:
             raise error_cls(
-                "request.pdk.sweep_corners names unknown corner(s) "
+                f"{field} names unknown corner(s) "
                 f"{', '.join(unknown)} "
                 f"for cell_library '{cell_library}' -- available corners: "
                 + (", ".join(sorted(available)) or "(none shipped)")
@@ -45,7 +52,7 @@ def list_sweep_corners(
                 cell_library,
                 name,
                 error_cls,
-                merge_hint="; set pdk.sweep_corners: [] to disable the sweep",
+                merge_hint=merge_hint,
             ),
         }
         for name, deck in entries

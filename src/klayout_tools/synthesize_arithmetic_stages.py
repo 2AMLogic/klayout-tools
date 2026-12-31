@@ -40,6 +40,20 @@ class _EngineOptions:
     state: StateOptions = DEFAULT_STATE
     #: Issue #11667: the staged genlib every trial maps through, or `None`.
     genlib_path: str | None = None
+    #: Issue #11986: flatten the elaborated design before mapping.
+    flatten_command: str | None = None
+
+    def script_settings(self) -> dict[str, Any]:
+        """The :func:`klayout_tools.synthesize._write_script` arguments the
+        final, trial and variant scripts must all pass unchanged."""
+        return {
+            "abc_timeout_s": self.abc_timeout_s,
+            "abc_fast": self.abc_fast,
+            "abc_script_path": self.abc_script_path,
+            "state": self.state,
+            "flatten_command": self.flatten_command,
+            "genlib_path": self.genlib_path,
+        }
 
     @property
     def target_period_ns(self) -> float | None:
@@ -57,6 +71,7 @@ def _probe_add_widths(
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
+    liberty_path: str = "",
 ) -> list[int]:
     """Return the sorted, distinct result widths of the ``$add`` cells the
     elaborated design contains, filtered to ``>= min_width``.
@@ -78,6 +93,11 @@ def _probe_add_widths(
     ``hierarchy -check`` rejects the instance of a declared hard macro and
     ``arithmetic`` plus ``macros`` cannot be combined at all. ``()`` (every
     request without ``macros``) emits nothing and leaves the script unchanged.
+
+    ``liberty_path`` (issue #12332) is the run's own cell library, loaded
+    ``-lib`` ahead of the RTL as the mapping script loads it (issue #4205), so
+    RTL that instantiates a library cell by name passes ``hierarchy -check``
+    here too. ``""`` (the generic target) reads no library.
     """
     from .synthesize import SynthesizeError, _run_yosys
 
@@ -90,7 +110,8 @@ def _probe_add_widths(
 
     script_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.ys")
     json_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.json")
-    lines = synthesize_source_lines(resolved_sources, defines, parameters)
+    lines = [f"read_liberty -lib {liberty_path}"] if liberty_path else []
+    lines += synthesize_source_lines(resolved_sources, defines, parameters)
     lines += macro_blackbox_lines(macro_inputs)
     lines += chparam_lines(parameters or {}, hdl_toplevel)
     lines += [
@@ -365,10 +386,7 @@ def _measure_candidate(
         delay_target_ps=engine_options.delay_target_ps,
     )
     scripts = _write_script(
-        abc_timeout_s=engine_options.abc_timeout_s,
-        abc_fast=engine_options.abc_fast,
-        abc_script_path=engine_options.abc_script_path,
-        state=engine_options.state,
+        **engine_options.script_settings(),
         script_path=script_path,
         sources=resolved_sources,
         hdl_toplevel=hdl_toplevel,
@@ -386,7 +404,6 @@ def _measure_candidate(
         parameters=parameters,
         defines=defines,
         stats_capture=capture,
-        genlib_path=engine_options.genlib_path,
     )
 
     try:

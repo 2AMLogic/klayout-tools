@@ -10,11 +10,13 @@ the test suite keep importing them from there.
 from __future__ import annotations
 
 import argparse
+import os
 from typing import Any
 
 from .._jsonnum import is_int
 from ..extract import REQUEST_SCHEMA, ExtractError, load_request_arg
 from ..extract_on_resistance import on_resistance_option
+from ..extract_openrcx import OPENRCX_ENGINE
 from . import _request_document as reqdoc
 
 
@@ -105,6 +107,8 @@ _REQUEST_FIELD_DESTS = {
             "pdk_root",
             "parasitics",
             "parasitics_file",
+            "resistance_temperature_c",
+            "resistance_tempco_file",
             "mom_net",
             "substrate_spreading",
             "spef",
@@ -134,6 +138,7 @@ _REQUEST_FIELD_DESTS = {
             "on_resistance_channels",
             "on_resistance_current",
             "on_resistance_max_nodes",
+            "load_solve",
             "distributed_rc",
             "substrate_tie_ohms",
             "resistance_paths",
@@ -182,10 +187,10 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     Relative paths inside the document (``file``, ``output``, ``spef``,
     ``def_pins``, ``def_net_connections``, ``net_names_from_lvs``,
     ``abstract_cell_lef``, ``subcircuit_output``, ``parasitics_file``,
-    ``resistance_subcircuit``, ``pdk_root``) resolve against the document's
-    own directory for the file form, or the current working directory for the
-    stdin/inline forms -- ``klt lvs``'s convention, implemented by the same
-    shared helper.
+    ``resistance_tempco_file``, ``resistance_subcircuit``, ``pdk_root``) resolve
+    against the document's own directory for the file form, or the current working
+    directory for the stdin/inline forms -- ``klt lvs``'s convention, implemented
+    by the same shared helper.
 
     Structured fields are normalized back into the exact argv encodings
     (``deck_options`` -> ``["KEY=VALUE", ...]``, ``matched_groups`` ->
@@ -198,6 +203,16 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     reqdoc.check_schema(
         request, expected=REQUEST_SCHEMA, verb="extract", error_cls=ExtractError
     )
+    if request.get("engine") == OPENRCX_ENGINE:
+        # Issue #12076: a field set of its own (`lefs`, `corners`, ...), which
+        # `extract_openrcx` validates, so none of the mapping below applies.
+        reqdoc.reject_argv_flags(args, verb="extract", error_cls=ExtractError)
+        if args.file != "-" and os.path.isfile(args.file):
+            # The directory the document was read from: `base_dir` folds `..`
+            # textually, which after a symlink names a different one.
+            base_dir = os.path.realpath(os.path.dirname(args.file) or os.curdir)
+        openrcx = {"engine": OPENRCX_ENGINE, "openrcx_request": (request, base_dir)}
+        return argparse.Namespace(**{**vars(args), **openrcx})
     reqdoc.check_known_fields(
         request, tuple(_REQUEST_FIELD_DESTS), verb="extract", error_cls=ExtractError
     )
@@ -259,6 +274,8 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "pdk_root": _path("pdk_root"),
             "parasitics": _bool("parasitics"),
             "parasitics_file": _path("parasitics_file"),
+            "resistance_temperature_c": _number("resistance_temperature_c"),
+            "resistance_tempco_file": _path("resistance_tempco_file"),
             "mom_net": _str("mom_net"),
             "substrate_spreading": _str("substrate_spreading"),
             "spef": _path("spef"),
@@ -297,6 +314,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             "on_resistance_channels": request.get("on_resistance_channels"),
             "on_resistance_current": _number("on_resistance_current"),
             "on_resistance_max_nodes": _request_int(request, "on_resistance_max_nodes"),
+            "load_solve": _path("load_solve"),
             "distributed_rc": _bool("distributed_rc"),
             "substrate_tie_ohms": _number("substrate_tie_ohms"),
             "resistance_paths": _request_resistance_paths(request),

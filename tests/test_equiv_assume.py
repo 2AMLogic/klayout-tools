@@ -335,6 +335,25 @@ def _opaque_request(tmp_path: Path, **fields) -> str:
 
 
 @needs_tools
+def test_assumed_three_valued_proof_stops_at_inline_blackbox(tmp_path):
+    path = Path(_opaque_request(tmp_path, assume="a", three_valued=True))
+    request = json.loads(path.read_text())
+    for side in ("gold", "gate"):
+        del request[side]["blackbox_verilog"]
+    source = tmp_path / "m.v"
+    source.write_text(_HARD + source.read_text())
+    path.write_text(json.dumps(request))
+
+    report = run_equiv(str(path))
+
+    assert report["status"] == "inconclusive"
+    assert report["assume"] == "a"
+    assert report["three_valued"] is True
+    assert report["artifacts"]["netlist_path"] is None
+    assert [d["code"] for d in report["diagnostics"]] == ["opaque_cell_unprovable"] * 2
+
+
+@needs_tools
 @pytest.mark.parametrize(
     ("assume", "message"),
     [

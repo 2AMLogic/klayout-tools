@@ -374,7 +374,7 @@ def _drcfill_regions(
     return scanned["regions"] or None, scanned
 
 
-def _repair_placed_m1(kdb, layout, top, lef_to_gds, report):
+def _repair_placed_m1(kdb, layout, top, lef_to_gds, report, lef_step=1):
     """Recheck spacing and enclosure proposals after either changes a facing edge.
 
     Only once both add-only repairs refuse does the retracting pass run
@@ -388,9 +388,8 @@ def _repair_placed_m1(kdb, layout, top, lef_to_gds, report):
     totals = Counter()
     while True:
         counts, refused = {}, []
-        pads = repair_m1_landing_pairs(
-            kdb, layout, top, lef_to_gds, report=counts, refused=refused
-        )
+        options = {"report": counts, "refused": refused, "lef_step": lef_step}
+        pads = repair_m1_landing_pairs(kdb, layout, top, lef_to_gds, **options)
         enclosures, remaining, blocked = repair_m1_v1_enclosures(
             kdb, layout, top, lef_to_gds
         )
@@ -422,6 +421,7 @@ def trim_via_pads(
     lef_to_gds: dict[str, tuple[int, int]],
     def_path: str | None = None,
     max_placements: int | None = None,
+    lef_step: int = 1,
 ) -> dict[str, Any]:
     """:func:`_trim`'s report plus the ``tip_check`` sub-report: what the
     deck's own tip rules say about the merged geometry this pass leaves
@@ -471,7 +471,7 @@ def trim_via_pads(
             lef_to_gds=lef_to_gds,
         )
         if is_asap7:
-            _repair_placed_m1(kdb, layout, top_cell, lef_to_gds, report)
+            _repair_placed_m1(kdb, layout, top_cell, lef_to_gds, report, lef_step)
     drcfill_regions, drcfill_scan = _drcfill_regions(
         kdb, variant=variant, def_path=def_path, dbu_um=layout.dbu
     )

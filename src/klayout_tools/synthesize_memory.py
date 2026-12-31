@@ -102,33 +102,33 @@ def memory_evidence_script_text(
     repo_root: str | None = None,
     state: StateOptions = DEFAULT_STATE,
     tri_state_mux_dump_path: str | None = None,
+    flatten_command: str | None = None,
 ) -> str:
     """The side invocation's ``.ys`` text.
 
     Mirrors the production script (:func:`klayout_tools.synthesize.
-    _write_script`) up to -- and stopping before -- ``synth``'s ``fine``
-    label: the same ``read_verilog`` order (``-nowb``, so a ``(* whitebox *)``
-    source module is derived like any other and is not listed as a surviving
-    blackbox, issue #10949), the same ``hierarchy -check -top``, the same
-    arithmetic ``techmap`` insertion when the request's
-    ``arithmetic`` substitution is active, then ``synth -top <top> -run
-    :fine``. The extra ``proc`` before the first ``stat`` is the pass
-    ``synth``'s own ``coarse`` label (and the arithmetic insertion) would
-    run first anyway; ``proc`` is idempotent, and ``stat``/``select -list``/
-    ``dump`` never modify the design. No liberty is read for mapping -- nothing is
-    technology-mapped. The one exception (issue #4205): when ``liberty_path``
-    is given it is loaded ``-lib`` first, exactly as the production script
-    does, so RTL instantiating a library cell elaborates; the cells that load
-    declares are listed to ``library_cells_path`` so they are not reported as
-    surviving blackboxes (they carry area). Declared hard macros' blackbox
-    declarations (``macro_inputs``, issue #4368) are read exactly as the
-    production script reads them -- after the RTL, before ``hierarchy`` --
-    because otherwise ``hierarchy -check`` fails on the undeclared macro cell
-    and ``memory_mapping`` degrades to ``indeterminate`` on every
-    macro-bearing design.
-
-    ``state`` adds the production script's own ``synth`` flags and flip-flop
-    hiding (issues #11130, #12093), so both observe the same ``coarse`` passes.
+    _write_script`) up to -- and stopping before -- ``synth``'s ``fine`` label:
+    the same ``read_verilog`` order (``-nowb``, so a ``(* whitebox *)`` source
+    module is derived like any other and is not listed as a surviving blackbox,
+    issue #10949), the same ``hierarchy -check -top``, the same arithmetic
+    ``techmap`` insertion when the request's ``arithmetic`` substitution is
+    active, then ``synth -top <top> -run :fine``. The extra ``proc`` before the
+    first ``stat`` is the pass ``synth``'s own ``coarse`` label (and the
+    arithmetic insertion) would run first anyway; ``proc`` is idempotent, and
+    ``stat``/``select -list``/``dump`` never modify the design. No liberty is
+    read for mapping -- nothing is technology-mapped. The one exception (issue
+    #4205): when ``liberty_path`` is given it is loaded ``-lib`` first, exactly
+    as the production script does, so RTL instantiating a library cell
+    elaborates; the cells that load declares are listed to
+    ``library_cells_path`` so they are not reported as surviving blackboxes
+    (they carry area). Declared hard macros' blackbox declarations
+    (``macro_inputs``, issue #4368) are read exactly as the production script
+    reads them -- after the RTL, before ``hierarchy`` -- because otherwise
+    ``hierarchy -check`` fails on the undeclared macro cell and
+    ``memory_mapping`` degrades to ``indeterminate`` on every macro-bearing
+    design.
+    ``state`` (#11130, #12093) and ``flatten_command`` (#11986, run before the
+    first ``stat``) mirror the production script, so both see the same design.
 
     With ``repo_root`` set, every path that resolves inside it is written
     repo-relative (the main script's ``_script_path_text`` rule), so the
@@ -159,6 +159,7 @@ def memory_evidence_script_text(
     lines.append("proc")
     if tri_state_mux_dump_path is not None:
         lines.append(f"dump -o {rel(tri_state_mux_dump_path)} t:$mux t:$pmux")
+    lines += [flatten_command] if flatten_command else []  # after that dump
     lines.append(f"tee -q -o {elaborated_stats_path} stat -json")
     lines += state.hide_lines()  # After the count: it drops unread memories.
     if adder_techmap_path is not None:
@@ -409,6 +410,7 @@ def collect_memory_evidence(
     defines: dict[str, str | None] | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
     state: StateOptions = DEFAULT_STATE,
+    flatten_command: str | None = None,
 ) -> tuple[dict[str, Any], list[str] | None]:
     """Run the side evidence invocation and return ``(memory_mapping,
     blackbox_modules)`` for the response.
@@ -468,6 +470,7 @@ def collect_memory_evidence(
                 macro_inputs=macro_inputs,
                 repo_root=repo_root,
                 state=state,
+                flatten_command=flatten_command,
                 tri_state_mux_dump_path=tri_state_mux_dump_path,
             ),
         )

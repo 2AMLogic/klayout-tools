@@ -1,0 +1,59 @@
+* klt gen cmos_row corpus, sky130 primitive X cards (W/L in um).
+* The mux, latch and AOI21 use a longer channel: the wider gate pitch
+* gives the router the tracks it needs.
+
+* Inverter.
+.subckt inv A Y VPWR VGND
+XN Y A VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+XP Y A VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.15
+.ends inv
+
+* Two-input NAND.
+.subckt nand2 A B Y VPWR VGND
+XNA mid A VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+XNB Y B mid VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+XPA Y A VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.15
+XPB Y B VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.15
+.ends nand2
+
+* Two-input NOR.
+.subckt nor2 A B Y VPWR VGND
+XNA Y A VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+XNB Y B VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.15
+XPA mid A VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.15
+XPB Y B mid VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.15
+.ends nor2
+
+* Y = !((A & B) | C), a planner/scheduler oracle case.
+.subckt aoi21 A B C Y VPWR VGND
+XNA Y A mid VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XNB mid B VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XNC Y C VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XPA x A VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+XPB x B VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+XPC Y C x VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+.ends aoi21
+
+* 2:1 transmission-gate mux with its select inverter: Y = S ? B : A.
+.subckt mux2 A B S Y VPWR VGND
+XNA Y SB A VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XNB Y S B VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XNS SB S VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XPA Y S A VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+XPB Y SB B VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+XPS SB S VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+.ends mux2
+
+* Transmission-gate D-latch, transparent while CK is high.
+.subckt dlatch D CK Q VPWR VGND
+XNCK CKB CK VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XNI X CK D VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XNQB QB X VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XNQ Q QB VGND VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XNFB X CKB Q VGND sky130_fd_pr__nfet_01v8 w=0.65 l=0.5
+XPCK CKB CK VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+XPI X CKB D VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+XPQB QB X VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+XPQ Q QB VPWR VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+XPFB X CK Q VPWR sky130_fd_pr__pfet_01v8 w=1 l=0.5
+.ends dlatch

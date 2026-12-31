@@ -80,6 +80,7 @@ from .place_and_route_def_evidence import (
     read_special_routing,
     routed_def_power_block,
 )
+from .place_and_route_gds_grid import view_rounding_warnings
 from .place_and_route_gds_merge import _merge_def_to_gds
 from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_portable import portable_response
@@ -298,8 +299,8 @@ def run_merge_from_def(
     report fields
     (``layer_map``, ``def_net_names``, ``min_area_repair``,
     ``via_pad_trim`` with its nested ``tip_check``/``router_fill_scan``,
-    ``power_stack_repair``, ``m4_grid_repair``, ``pin_conductor``), the
-    artifact paths
+    ``power_stack_repair``, ``m4_grid_repair``, ``pin_conductor``,
+    ``gds_view_rounding``), the artifact paths
     (``def_path``/``gds_path``/``gds_dbu_um``), the ``power`` block measured
     from the DEF, and an additive ``from_def`` block reporting the actual
     merge inputs with the supplied DEF's content hash -- plus, with ``gds``,
@@ -451,7 +452,8 @@ def run_merge_from_def(
         "power_stack_repair": merge_info["power_stack_repair"],
         "m4_grid_repair": merge_info["m4_grid_repair"],
         "pin_conductor": merge_info["pin_conductor"],
-        "warnings": [],
+        "gds_view_rounding": merge_info["gds_view_rounding"],
+        "warnings": view_rounding_warnings(merge_info["gds_view_rounding"]),
     }
     if bindings:
         response["provenance"] = bindings

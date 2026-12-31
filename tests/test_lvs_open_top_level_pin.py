@@ -47,10 +47,11 @@ _UNUSED_INPUT_REFERENCE = ra._TWO_BUFFER_REFERENCE.replace(
     "XM IN WIRE WIRE OUT MID", "XM FLOAT WIRE WIRE OUT MID"
 )
 #: ``IN`` is touched by one pin-only ``STUB`` and nothing else, so flattening
-#: the stub away leaves it open on the reference side too.
+#: the stub away leaves it open on the reference side too. Its pin is named as
+#: a rail: a signal stub the layout lacks is never flattened away (#12245).
 _STUB_TOUCHED_REFERENCE = _UNUSED_INPUT_REFERENCE.replace(
     ".SUBCKT TOP IN OUT\n",
-    ".SUBCKT STUB P\n.ENDS STUB\n.SUBCKT TOP IN OUT\nXS IN STUB\n",
+    ".SUBCKT STUB VDD\n.ENDS STUB\n.SUBCKT TOP IN OUT\nXS IN STUB\n",
 )
 
 

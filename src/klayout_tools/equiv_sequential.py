@@ -75,6 +75,7 @@ from .equiv_stage import (
     write_partial_stage_record,
 )
 from .equiv_stage import UNPROVEN_EQUIV_RE as UNPROVEN_EQUIV_RE
+from .equiv_transition_register_map import resolve_register_map
 from .equiv_yosys import _decode_bin as _decode_bin
 from .equiv_yosys import _run_yosys_subprocess, _write_yosys_log
 from .equiv_yosys import _side_prep_lines as _side_prep_lines
@@ -234,6 +235,7 @@ def _run_sequential(
     checked against the flattened netlist once stage 1 has written it,
     live or resumed."""
     transition_first = _transition_first(request_doc)
+    register_map = resolve_register_map(request_doc, engine)
     output_dir = str(workspace.path)
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
@@ -296,6 +298,7 @@ def _run_sequential(
         run_yosys=run_yosys,
         pdk_liberty=pdk_liberty,
         reset=reset,
+        register_map=register_map,
     )
     report_ctx, preparation_elapsed, stopped = prepare_sequential_inputs(
         report_ctx, output_dir, started, stop

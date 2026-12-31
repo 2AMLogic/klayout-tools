@@ -241,6 +241,7 @@ def _insert_guard_ring(
         li_contact,
         dbu,
         info,
+        gap_contact_enclosure_um=pcell.gap_contact_enclosure_um,
     )
     return ring_well_mark_box
 

@@ -1,0 +1,1 @@
+- **LVS can resume the flat substrate-pin check on large gate-level layouts** (#12259). Progress identifies the triggering pins. `keep_extracted` retains the NMOS bulk nets and their cell paths so `resume_extract` can grade a new rail expectation from the same census.
