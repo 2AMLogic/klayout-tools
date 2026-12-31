@@ -4931,7 +4931,8 @@ when one was given, `submit_token`.
 | The client stopped during upload, or the upload failed | The record |
 | The client stopped during the paid command, or the launch timed out without confirmation | The record and the receipt naming the job. On a timeout, `--resume` checks the recorded job and keeps its id until it can confirm the launch |
 | A corner launch was refused, with `batch_no_capacity` for example, or the command could not be started | The record. The receipt from before the launch is taken back, leaving the earlier one, if any |
-| A deck list launch was refused, or the command could not be started | The record and the deck list's receipt, which names the staged job. Its `launch_state` is `"submitted"` after a refusal and `"launching"` when the command could not be started |
+| A deck list launch ended with `batch_no_capacity` or `batch_concurrency_cap` | The record and the deck receipt. Read `launch_refusal.code` for the final error and `job_id` to inspect the staged job |
+| A deck list launch was refused for an unconfirmed reservation, or the command could not be started | The record and the deck receipt. Its `launch_state` is `"submitted"` after the reservation refusal and `"launching"` when the command could not be started |
 | A corner submit found an earlier receipt it cannot read | The record and the earlier receipt, untouched. The launch was refused with `batch_receipt_unreadable` |
 | The receipt could not be written before the launch | The record. The job was staged and the launch was refused with `batch_receipt_unwritable`; a later `--resume` submits afresh, and the staged job does not strand the request |
 | The record cannot be written, or it or its directory entry cannot be synced to disk | Nothing. The submit is refused with `error.code: "batch_submit_record_unwritable"` before any upload. A file system that has no directory sync is accepted |
@@ -4985,9 +4986,19 @@ likewise). The deck receipt adds these fields:
 | field | meaning |
 | --- | --- |
 | `deck_inputs` | deck id -> digest of everything `--resume` compares for that deck: its files as uploaded, declared outputs and timeout, and the worker settings (`models` without `pdk_expect`, `options.ngspice_binary`, `options.ngspice_init`, `options.threads_per_worker`) |
-| `launch_state` | `launching` (`launch` started, outcome unknown), `launched`, or `submitted` (the fleet refused the launch) |
+| `launch_state` | `launching` (paid command started), `launched`, or `submitted` (job staged, launch refused). A receipt can read `submitted` between attempts or after an older client exited |
+| `launch_refusal` | Present when an unsharded `--submit-only` ends on a capacity refusal. `code` is `batch_no_capacity` or `batch_concurrency_cap`. `withdrawn: false` means this client left the job staged |
 | `launch_started_at` | ISO-8601 UTC |
 | `launch_outcome_unknown` | `true` from before the paid launch until its outcome is known, so after a timeout until confirmation. The startup grace cannot authorize a replacement for this job. |
+
+When `launch_refusal` is present, skip `--attach` for that attempt. Use
+`klt sim request.json --job-status JOB_ID` on the original fleet to inspect
+the job named by the receipt. It may still hold a launch reservation. To
+give it up after checking its state, use `klt sim request.json --cancel JOB_ID`.
+Deck `--resume` treats both this receipt and an older `submitted` receipt as
+a job this client never launched. A successful retry writes the usual success
+receipt with `launched_at` and an attachable `job_id`. A paid launch timeout
+with `launch_outcome_unknown: true` keeps the original job ID for recovery.
 
 `state` stays `null` until the job's outcome has been collected, by the run
 itself, by `--resume` or by `--attach`. How `--resume` uses this receipt is
