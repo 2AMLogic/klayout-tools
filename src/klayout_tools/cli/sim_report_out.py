@@ -30,18 +30,17 @@ from .sim_job_text import launch_recovery
 def _implicit_report_out(report: dict, args: argparse.Namespace) -> str | None:
     """The implicit ``<outdir>/report.json`` path (issue #5776), or ``None``.
 
-    An explicit ``-o`` on a single-request sweep now also receives the
-    report envelope -- the same filename ``--batch-set`` members write
-    (``sim_set.py``) -- so a completed run can no longer exit 0 having put
-    its evidence only on stdout. A run that only validated or only
-    submitted (``--dry-run``/``--submit-only``) has no completed envelope
-    to save and writes nothing.
+    Completed runs and eligible terminal errors publish to an explicit
+    ``-o``. A successful submission updates an existing report with its
+    receipt so a retry cannot leave an earlier refusal there (#12371).
+    A fresh submission and a dry run create no implicit report.
     """
-    if not getattr(args, "outdir", None):
+    if not getattr(args, "outdir", None) or report.get("dry_run"):
         return None
-    if report.get("dry_run") or report.get("status") == "submitted":
+    path = os.path.join(args.outdir, "report.json")
+    if report.get("status") == "submitted" and not os.path.isfile(path):
         return None
-    return os.path.join(args.outdir, "report.json")
+    return path
 
 
 def _explicit_report_in_outdir(report: dict, args: argparse.Namespace) -> bool:

@@ -32,8 +32,11 @@ this document (and the code) win.
   ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A run
   that ends in a terminal error after preflight saves the error envelope to
   the same destination
-  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)). Use an
-  explicit `--report-out` to save a successful dry-run plan or submission receipt.
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)).
+  With `-o` alone, a successful `--submit-only` updates an existing
+  `report.json` with the current submission receipt. Its `status: "submitted"`
+  means collection is still pending. A fresh submission creates no implicit
+  report. Use `--report-out` to always save the receipt or a dry-run plan.
   If an `engine_version` pin refuses a collected deck list, the envelope
   names the collected report at `<outdir>/report.unvouched.json`.
   See "Pinning the simulator version"
