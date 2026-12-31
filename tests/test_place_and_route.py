@@ -79,6 +79,7 @@ from helpers.place_and_route_merge import (
 )
 from helpers.subprocess_fakes import CLOCK_METRICS as _CLOCK_METRICS
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
+from helpers.sweep_load_fixtures import load_branches
 from klayout_tools import _paths, place_and_route, place_and_route_warnings
 from klayout_tools import extract as extract_module
 from klayout_tools import pdk as pdk_module
@@ -7480,21 +7481,20 @@ def test_corner_sweep_script_defines_every_shipped_corner(tmp_path, monkeypatch)
     run_place_and_route(request_path)
 
     sweep_lines = _script_lines(_corner_sweep_script(request_path))
-    define_corners_line = next(
-        line for line in sweep_lines if line.startswith("define_corners")
-    )
-    tags = define_corners_line.split()[1:]
+    define_corners, define_scene = load_branches(sweep_lines)
+    tags = define_corners[0].split()[1:]
     assert sorted(tags) == ["ff_n40C_1v95", "ss_100C_1v60", "tt_025C_1v80"]
     for tag in tags:
-        assert f"read_liberty -corner {tag} " in "\n".join(sweep_lines)
+        assert f"read_liberty -corner {tag} " in "\n".join(define_corners)
 
     # `define_corners` must precede every `read_liberty` in the session
-    # (OpenSTA's own `STA-482` ordering rule).
-    define_index = sweep_lines.index(define_corners_line)
-    read_liberty_indices = [
-        i for i, line in enumerate(sweep_lines) if line.startswith("read_liberty")
+    # (OpenSTA's own `STA-482` ordering rule); `define_scene` follows them.
+    assert define_corners[0].startswith("define_corners ")
+    assert [line.split()[0] for line in define_scene] == [
+        *["read_liberty"] * 3,
+        *["define_scene"] * 3,
     ]
-    assert all(define_index < i for i in read_liberty_indices)
+    assert [line.split()[1] for line in define_scene[3:]] == tags
 
     assert f"read_db {os.path.dirname(request_path)}" in "".join(
         line for line in sweep_lines if line.startswith("read_db")
@@ -7538,10 +7538,8 @@ def test_corner_sweep_excludes_ccsnoise_variant(tmp_path, monkeypatch):
     run_place_and_route(request_path)
 
     sweep_lines = _script_lines(_corner_sweep_script(request_path))
-    define_corners_line = next(
-        line for line in sweep_lines if line.startswith("define_corners")
-    )
-    assert define_corners_line == "define_corners tt_025C_1v80"
+    define_corners, _define_scene = load_branches(sweep_lines)
+    assert define_corners[0] == "define_corners tt_025C_1v80"
     assert not any("ccsnoise" in line for line in sweep_lines)
 
 
@@ -7740,10 +7738,8 @@ def test_sweep_corners_scopes_the_sweep_to_named_corners(tmp_path, monkeypatch):
     report = run_place_and_route(request_path)
 
     sweep_lines = _script_lines(_corner_sweep_script(request_path))
-    define_corners_line = next(
-        line for line in sweep_lines if line.startswith("define_corners")
-    )
-    tags = define_corners_line.split()[1:]
+    define_corners, _define_scene = load_branches(sweep_lines)
+    tags = define_corners[0].split()[1:]
     assert sorted(tags) == ["ff_n40C_1v95", "tt_025C_1v80"]
     assert "ss_100C_1v60" not in "\n".join(sweep_lines)
 
@@ -9456,10 +9452,10 @@ def test_merge_stamps_def_net_names_on_unrouted_single_pin_nets(tmp_path):
     }
     stamped = _stamped_def_net_names(out_path)
     assert set(stamped) == {"net_hi_1", "net_hi_2"}
-    # Each marker is the 2 dbu even-edged box nearest its own instance's placed
-    # pin centre (issue #9197) -- the LEF `PORT` centre (1.8, 0.5) um + its placement.
-    assert stamped["net_hi_1"] == (1800, 500, 1802, 502)
-    assert stamped["net_hi_2"] == (7800, 8500, 7802, 8502)
+    # Each marker is the even-edged (issue #9197) 0.005 um grid square (issue
+    # #12379) at its own placed pin centre -- LEF `PORT` centre (1.8, 0.5) um.
+    assert stamped["net_hi_1"] == (1800, 500, 1810, 510)
+    assert stamped["net_hi_2"] == (7800, 8500, 7810, 8510)
 
 
 def test_merge_single_pin_net_markers_survive_extraction(tmp_path):
@@ -11335,7 +11331,7 @@ def test_stubbed_macro_halo_with_power_emits_a_macro_pdn_grid(tmp_path, monkeypa
     )
     grid_line = (
         "define_pdn_grid -macro -name {macro_u_sram} -voltage_domains {CORE} "
-        "-instances {u_sram} -halo {2.0 1.84 2.0 2.0} -grid_over_boundary"
+        "-instances {^u_sram$} -halo {2.0 1.84 2.0 2.0} -grid_over_boundary"
     )
     connect_line = "add_pdn_connect -grid {macro_u_sram} -layers {met1 met4}"
     assert grid_line in lines
@@ -11352,8 +11348,8 @@ def test_stubbed_bracketed_macro_instance_is_escaped_for_pdn_instances(
     tmp_path, monkeypatch
 ):
     """Issues #4701/#4715: a bracketed instance (single backslash per bracket)
-    reaches `place_macro` literally, and `define_pdn_grid -instances` with the
-    glob + list escaping (six backslashes before each bracket)."""
+    reaches `place_macro` literally, and `define_pdn_grid -instances` anchored,
+    regex + list escaped (six backslashes per bracket, two before the dot)."""
     instance = "top/blk/gen\\[0\\].inst"
     _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer="met1")
     request_path = _setup_success_env(
@@ -11387,22 +11383,22 @@ def test_stubbed_bracketed_macro_instance_is_escaped_for_pdn_instances(
         f"place_macro -macro_name {{{instance}}} -location {{10.0 20.0}} "
         "-orientation R0 -exact"
     ) in lines
-    pdn_instance = "top/blk/gen\\\\\\\\\\\\[0\\\\\\\\\\\\].inst"
+    pdn_instance = "^top/blk/gen\\\\\\\\\\\\[0\\\\\\\\\\\\]\\\\.inst$"
     assert any(f"-instances {{{pdn_instance}}} -halo" in ln for ln in lines)
 
 
-def test_pdn_instances_arg_escapes_glob_and_list_metacharacters():
+def test_pdn_instances_arg_escapes_regex_and_list_metacharacters():
     from klayout_tools.place_and_route_pdn_script import _pdn_instances_arg
 
     bs = "\\"
-    assert _pdn_instances_arg("u_sram") == "u_sram"
-    assert _pdn_instances_arg(f"g{bs}[0{bs}]") == f"g{bs * 6}[0{bs * 6}]"
+    assert _pdn_instances_arg("u_sram") == "^u_sram$"
+    assert _pdn_instances_arg(f"g{bs}[0{bs}]") == f"^g{bs * 6}[0{bs * 6}]$"
     assert (
         _pdn_instances_arg(f"a{bs}[0{bs}].b{bs}[1{bs}]")
-        == f"a{bs * 6}[0{bs * 6}].b{bs * 6}[1{bs * 6}]"
+        == f"^a{bs * 6}[0{bs * 6}]{bs * 2}.b{bs * 6}[1{bs * 6}]$"
     )
-    assert _pdn_instances_arg("a*b?c") == f"a{bs * 2}*b{bs * 2}?c"
-    assert _pdn_instances_arg(f"x{bs}y") == f"x{bs * 4}y"
+    assert _pdn_instances_arg("a*b?c") == f"^a{bs * 2}*b{bs * 2}?c$"
+    assert _pdn_instances_arg(f"x{bs}y") == f"^x{bs * 4}y$"
 
 
 def test_stubbed_macro_halo_without_power_emits_no_macro_pdn_grid(

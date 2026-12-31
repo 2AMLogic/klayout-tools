@@ -135,11 +135,11 @@ _LIBRARY_RAILS: dict[str, tuple[str, str]] = {
 }
 
 
-def _may_rerail(rule: dict[str, Any], label: str, role: str) -> bool:
-    """True when a caller ``global_connections`` rule (issue #10923) can bind
-    ``label`` to the other rail's net: its pattern matches the label, or
-    cannot be read here and might."""
-    if rule["net_role"] == role:
+def _may_rerail(rule: dict[str, Any], label: str, rail_net: str, net: str) -> bool:
+    """True when a caller ``global_connections`` rule (issue #10923), binding
+    to ``net``, can take ``label`` off ``rail_net``: the two differ and its
+    pattern matches the label, or cannot be read here and might."""
+    if net == rail_net:
         return False
     try:
         return re.search(rule["pin_pattern"], label) is not None
@@ -158,11 +158,15 @@ def library_rail_labels(
     OpenROAD regular expressions stay opaque. A literal that only partly
     matches a rail is also inconclusive without the engine's matcher. So is a
     table a caller's ``global_connections`` rule may re-rail: one that can
-    match either rail and names the other role's net.
+    match either rail and binds another net than that rail's -- the other
+    role's, or a secondary one (issue #12386).
     """
     roles_by_rail = dict(zip(rails, ("power", "ground"), strict=True))
+    primary = {role: power[f"{role}_net"] for role in ("power", "ground")}
     if any(
-        _may_rerail(rule, label, role)
+        _may_rerail(
+            rule, label, primary[role], rule.get("net", primary[rule["net_role"]])
+        )
         for rule in power.get("global_connections", ())
         for label, role in roles_by_rail.items()
     ):

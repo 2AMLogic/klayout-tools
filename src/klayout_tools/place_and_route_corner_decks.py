@@ -16,7 +16,7 @@ module loads neither, so both may load it.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import partial
@@ -76,6 +76,47 @@ def extra_corner_liberties(
     corner: dict[str, Any], macros: list[dict[str, Any]] | None
 ) -> list[str]:
     return [*corner.get("io_liberties", ()), *_sweep_macro_libs(macros, corner["name"])]
+
+
+def sweep_load_lines(decks: Sequence[tuple[str, Sequence[str]]]) -> list[str]:
+    """Tcl loading each ``(corner name, liberty paths)`` entry of the post-route
+    sweep into its own corner, on either OpenSTA command set (issue #12383).
+
+    With ``define_corners``, the corners are declared first and each deck binds
+    as it is read (``read_liberty -corner``). OpenROAD 26Q4 builds have neither:
+    every deck is read, then ``define_scene`` binds each corner's own decks by
+    the file name they were read under. The script tests for ``define_corners``
+    because some builds that have it also have ``define_scene``.
+    """
+    corner_lines = [
+        "define_corners " + " ".join(tcl_literal(name) for name, _ in decks),
+        *(
+            f"read_liberty -corner {tcl_literal(name)} {tcl_literal(path)}"
+            for name, paths in decks
+            for path in paths
+        ),
+    ]
+    scene_lines = [
+        # A deck several corners share is read once and bound to each.
+        *(
+            f"read_liberty {tcl_literal(path)}"
+            for path in dict.fromkeys(path for _, paths in decks for path in paths)
+        ),
+        # `define_scene` deletes a lone scene named "default" when the next one
+        # is defined, so a corner of that name has to come last.
+        *(
+            f"define_scene {tcl_literal(name)} "
+            f"-liberty [list {' '.join(map(tcl_literal, paths))}]"
+            for name, paths in sorted(decks, key=lambda deck: deck[0] == "default")
+        ),
+    ]
+    return [
+        "if {[llength [info commands define_corners]]} {",
+        *(f"    {line}" for line in corner_lines),
+        "} else {",
+        *(f"    {line}" for line in scene_lines),
+        "}",
+    ]
 
 
 def requested_repair_corners(pdk_spec: Any) -> tuple[str, ...] | None:

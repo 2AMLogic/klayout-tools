@@ -26,7 +26,7 @@
       "properties": {
         "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_]*$", "description": "Fixed physical slot name (N01..W22 on the Chipathon die). The I/O cell instance in the ring, DEF and netlist is named after it, whatever cell occupies it."},
         "side": {"enum": ["N", "E", "S", "W"]},
-        "center_um": {"$ref": "#/$defs/point", "description": "Bond-pad centre of this slot, x y. Not a cell origin: the ring stage derives the cell origin from the I/O cell's bond landing so that its centre lands here."},
+        "center_um": {"$ref": "#/$defs/point", "description": "Bond-pad centre of this slot, x y. Not a cell origin: the ring stage derives the cell origin from the I/O cell's bond landing so that its centre lands here; for a split bond pad that is the centre of the companion pad's opening."},
         "mirror": {"type": "boolean", "default": false, "description": "Reflect the cell about its placed bounding box (the prior art's per-quadrant FLIP), for multi-project dies that want a slot's core terminals to face a particular block. Changes orientation only; the occupied slot is unchanged."}
       }},
     "corner_slot": {"type": "object", "additionalProperties": false, "required": ["name", "origin_um", "orientation"],

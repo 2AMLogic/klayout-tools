@@ -14,8 +14,8 @@ Two fixtures:
 
 - a synthetic `macro_block` with one `A -> Y` arc per corner (0.5 ns at
   `tt_025C_1v80`, 1.0 ns at `ss_100C_1v60`), so the slack drop names which
-  liberty each corner read -- the `read_liberty -corner` form is what binds
-  them;
+  liberty each corner read -- `read_liberty -corner` or `define_scene` is what
+  binds them, by the engine's command set (issue #12383);
 - the real `sky130_sram_1kbyte_1rw1r_32x256_8` (issue #9322's reproduction),
   whose `clk0 -> dout0[0]` arc then appears in the corner's own
   `report_checks`.
@@ -364,8 +364,9 @@ def test_live_sweep_times_the_real_sram_at_its_keyed_corner(tmp_path):
     report = timed_dir / "report.tcl"
     report.write_text(
         (timed_dir / "pnr_TOP_route_corners.tcl").read_text(encoding="utf-8")
+        # One path is the default; the flag naming it differs between builds.
         + "report_checks -path_delay max -through [get_pins u_sram/dout0[0]] "
-        "-format full_clock_expanded -group_count 1\n",
+        "-format full_clock_expanded\n",
         encoding="utf-8",
     )
     run = subprocess.run(
@@ -382,3 +383,110 @@ def test_live_sweep_times_the_real_sram_at_its_keyed_corner(tmp_path):
     # Its tables hold 0.339-0.484 ns; OpenSTA extrapolates past their last
     # index (0.52 ns measured live, 2026-12-07, OpenROAD 26Q3-1510-g6cb3f2b704).
     assert 0.3 < float(arc.group(1)) < 0.6
+
+
+#: The arc of `shared_block`, whose one liberty every corner reads.
+_SHARED_ARC_NS = 0.25
+
+
+def _with_shared_macro(lef: str) -> str:
+    """``lef`` with a second macro, `shared_block`, of the same shape."""
+    block = lef[lef.index("MACRO ") : lef.index("END LIBRARY")]
+    return lef.replace(
+        "END LIBRARY", block.replace("macro_block", "shared_block") + "END LIBRARY"
+    )
+
+
+#: `_LIVE_DEF` with `u_shared` in series ahead of `u_macro`.
+_SHARED_DEF = (
+    _LIVE_DEF.replace(
+        "COMPONENTS 3 ;\n",
+        "COMPONENTS 4 ;\n- u_shared shared_block + PLACED ( 5000 0 ) N ;\n",
+    )
+    .replace("NETS 5 ;\n", "NETS 6 ;\n- net_s ( u_shared Y ) ( u_macro A ) ;\n")
+    .replace("( u_macro A ) ( _124_ A )", "( u_shared A ) ( _124_ A )")
+)
+
+
+@_LIVE_ONLY
+def test_live_sweep_measures_each_corner_with_its_own_and_the_shared_decks(
+    tmp_path,
+):
+    """Issue #12383: a corner-specific macro liberty plus one shared by both
+    corners. `ss` alone misses setup and breaks `u_macro`'s own library
+    limits, so a swapped or nominal-only deck moves a number below. Both
+    OpenSTA command sets must give these."""
+    lef = tmp_path / "macros.lef"
+    lef.write_text(_with_shared_macro(_LIVE_MACRO_LEF), encoding="utf-8")
+    libs = {}
+    for corner, arc in _ARC_NS.items():
+        text = _LIVE_MACRO_LIB % {"arc": arc}
+        if corner == SS:
+            text = text.replace(
+                "capacitance : 0.0;",
+                "capacitance : 0.0;\n      max_transition : 0.001;",
+            ).replace("max_capacitance : 5.0;", "max_capacitance : 0.0001;")
+        libs[corner] = tmp_path / f"macro_block_{corner}.lib"
+        libs[corner].write_text(text, encoding="utf-8")
+    shared = tmp_path / "shared_block.lib"
+    shared.write_text(
+        (_LIVE_MACRO_LIB % {"arc": _SHARED_ARC_NS}).replace(
+            "macro_block", "shared_block"
+        ),
+        encoding="utf-8",
+    )
+    checkpoint, _ = _build_checkpoint(tmp_path, _SHARED_DEF, lef)
+    macros = [
+        {
+            "instance": "u_macro",
+            "cell_name": "macro_block",
+            "lib": {corner: str(path) for corner, path in libs.items()},
+        },
+        {
+            "instance": "u_shared",
+            "cell_name": "shared_block",
+            "lib": {"default": str(shared)},
+        },
+    ]
+    output_dir = tmp_path / "shared"
+    output_dir.mkdir()
+
+    result = pnr_sta._run_corner_sweep(
+        checkpoint_in=str(checkpoint),
+        corners=[{"name": corner, "path": _liberty(corner)} for corner in _ARC_NS],
+        io_spec={"layer_h": "met3", "layer_v": "met2"},
+        clocks=ClockConstraints(port="clk", period_ns=1.1),
+        output_dir=str(output_dir),
+        hdl_toplevel="TOP",
+        input_delay_ns=0.0,
+        output_delay_ns=0.0,
+        macros=macros,
+    )
+
+    worst_setup, worst_hold, entries, *violations, _report = result
+    by_name = {entry["name"]: entry for entry in entries}
+    assert set(by_name) == {TT, SS}
+    tt, ss = by_name[TT], by_name[SS]
+    # Both arcs in series, then one inverter (a few tens of ps).
+    for entry in (tt, ss):
+        arcs = _SHARED_ARC_NS + _ARC_NS[entry["name"]]
+        assert entry["setup_slack_ns"] == pytest.approx(1.1 - arcs, abs=0.05)
+    assert tt["total_negative_setup_slack_ns"] == 0.0
+    assert ss["total_negative_setup_slack_ns"] == pytest.approx(ss["setup_slack_ns"])
+    # The untimed-by-macros bypass decides hold, one inverter delay per corner.
+    assert 0 < tt["hold_slack_ns"] < ss["hold_slack_ns"]
+    assert worst_setup == ss["setup_slack_ns"]
+    assert worst_hold == tt["hold_slack_ns"]
+    combined = json.loads((output_dir / "TOP_route_corners_metrics.json").read_text())
+    assert combined["timing__setup__ws"] == pytest.approx(worst_setup, abs=0.001)
+    assert combined["timing__hold__ws"] == pytest.approx(worst_hold, abs=0.001)
+    # Effective, then library-only; the combined session sees `ss`'s limits.
+    keys = (
+        "max_transition_violation_count",
+        "max_capacitance_violation_count",
+        "max_transition_violation_count_vs_library",
+        "max_capacitance_violation_count_vs_library",
+    )
+    assert [tt[key] for key in keys] == [0, 0, 0, 0]
+    assert [ss[key] for key in keys] == [1, 1, 1, 1]
+    assert violations == [1, 1, 1, 1]

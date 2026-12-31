@@ -102,10 +102,10 @@ def fleet(monkeypatch, tmp_path_factory):
     return install_fleet(monkeypatch, tmp_path_factory.mktemp("uploads"))
 
 
-def _request(tmp_path: Path, **batch) -> Path:
+def _request(tmp_path: Path, *, poll_interval_s: float = 0.0, **batch) -> Path:
     """Four decks, one file each, that all ship with the job."""
     request = batch_deck_request(tmp_path)
-    request["batch"].update(poll_interval_s=0.0, **batch)
+    request["batch"].update(poll_interval_s=poll_interval_s, **batch)
     request["decks"] = []
     for i in IDS:
         (tmp_path / f"{i}.spice").write_text(f"* {i}\n")

@@ -81,10 +81,11 @@
     },
     "chip": {
       "kind": "verb",
-      "description": "`klt chip` implementation: the `check` stage's I/O library loader (issue #11567) -- `io_library` orchestrates; `io_library_description` owns the klt.io_library/1 vocabulary and chip.* finding codes, `io_library_description_rules` their hand validation; `io_library_views` resolves the source views and the Liberty corner; `io_library_stream` is the metal-and-vias-only extractor behind feeds/joins/keeps; `io_library_shapes` reads LEF pin geometry without losing polygon outlines; `io_library_cells` runs the LEF-side checks per cell, `io_library_cell_facts` the stream-, Liberty- and library-level checks; `chip_check` wraps them in the stage envelope. The `ring` stage (issue #11568): `chip_ring` orchestrates; `chip_model` holds the exact nanometre and orientation arithmetic; `chip_die` and `chip_request` validate the two documents; `chip_assign` selects slots and assigns pads; `chip_place` places corners, pads, fillers and breakers; `chip_rails` derives supply domains and rail nets; `chip_netlist` and `chip_def` write the netlists and DEF; `chip_ring_gds` writes the stream and runs `klt seam-check` and `klt ring-check` on it -- plus CLI adapter.",
+      "description": "`klt chip` implementation: the `check` stage's I/O library loader (issue #11567) -- `io_library` orchestrates; `io_library_description` owns the klt.io_library/1 vocabulary and chip.* finding codes, `io_library_description_rules` their hand validation; `io_library_views` resolves the source views and the Liberty corner; `io_library_stream` is the metal-and-vias-only extractor behind feeds/joins/keeps; `io_library_shapes` reads LEF pin geometry without losing polygon outlines; `io_library_cells` runs the LEF-side checks per cell, `io_library_companion` places and verifies the companion pad of a split bond pad (issue #12385), `io_library_cell_facts` the stream-, Liberty- and library-level checks; `chip_check` wraps them in the stage envelope. The `ring` stage (issue #11568): `chip_ring` orchestrates; `chip_model` holds the exact nanometre and orientation arithmetic; `chip_die` and `chip_request` validate the two documents; `chip_assign` selects slots and assigns pads; `chip_place` places corners, pads, fillers and breakers; `chip_rails` derives supply domains and rail nets; `chip_netlist` and `chip_def` write the netlists and DEF; `chip_ring_gds` writes the stream and runs `klt seam-check` and `klt ring-check` on it; `chip_companion` places a split pad's companion cells and checks their seams -- plus CLI adapter.",
       "modules": [
         "klayout_tools.chip_assign",
         "klayout_tools.chip_check",
+        "klayout_tools.chip_companion",
         "klayout_tools.chip_def",
         "klayout_tools.chip_die",
         "klayout_tools.chip_model",
@@ -99,6 +100,7 @@
         "klayout_tools.io_library",
         "klayout_tools.io_library_cell_facts",
         "klayout_tools.io_library_cells",
+        "klayout_tools.io_library_companion",
         "klayout_tools.io_library_description",
         "klayout_tools.io_library_description_rules",
         "klayout_tools.io_library_shapes",

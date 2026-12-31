@@ -5198,6 +5198,17 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   progress line, this is the name of the last rule or section it reached.
   Absent (not `null`) otherwise. See
   [`klt drc`](cli/drc.md#engine).
+- `error.progress`, `error.progress_omitted`, `error.peak_rss_bytes`,
+  `error.deck_execution` — **optional** (issue #12373), on the same
+  time-limit failure of a local `klt drc --engine klayout` run, each absent
+  (not `null`) when there is nothing to report. `progress` is an array of
+  `{"name": string, "elapsed_s": number}`, the deck's progress lines in order
+  with the seconds since launch at which each was seen (the latest 1000;
+  `progress_omitted`, an integer, counts earlier ones dropped).
+  `peak_rss_bytes` is an integer, the KLayout process's peak resident memory,
+  present only where it could be measured (Linux). `deck_execution` is the
+  report's object of the same name (packaged ASAP7 deck only). See
+  [`klt drc`](cli/drc.md#engine).
 - `error.code` — **optional**, a stable machine-readable classification of the
   failure, present **only** when the command classified it (absent — not
   `null` — otherwise). It lets a caller tell, e.g., a retryable infrastructure

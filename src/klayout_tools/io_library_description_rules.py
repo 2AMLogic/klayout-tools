@@ -5,7 +5,8 @@ split from :mod:`klayout_tools.io_library_description` (the vocabulary) so
 each stays small:
 the JSON guards (object, string, string list, unknown keys), the ``source``
 and ``pdk`` blocks, the library-level optionals, and the per-cell rules --
-pad terminal, bond landing, modes, core terminals, ``feeds``/``joins``/
+pad terminal, bond landing (and the companion pad of a split one), modes,
+core terminals, ``feeds``/``joins``/
 ``breaks``/``keeps`` against ``rail_roles``, ``pad_current`` (a ``liberty``
 current needs its corner; a ``curated`` one its citation) and ``esd``.
 Validation is by hand against ``docs/schemas/io-library.schema.json``; the
@@ -60,6 +61,13 @@ _CELL_KEYS = (
     "breaks",
     "keeps",
 )
+_COMPANION_KEYS = (
+    "gds_path",
+    "cell",
+    "outset_um",
+    "opening_layer",
+    "min_opening_um",
+)
 _SOURCE_KEYS = {
     "pdk_library": ("kind", "library"),
     "stream": (
@@ -102,14 +110,41 @@ def _reject_unknown(obj: dict[str, Any], allowed: Iterable[str], what: str) -> N
         _fail(f"{what} has unknown key(s) {', '.join(repr(k) for k in unknown)}")
 
 
+def _positive(value: Any, what: str) -> float:
+    if not is_finite_number(value) or value <= 0:
+        _fail(f"'{what}' must be a number greater than 0")
+    return float(value)
+
+
+def _validate_companion(value: Any, what: str) -> dict[str, Any]:
+    """The pad cell of a split bond pad (``bond_landing.companion``)."""
+    value = _require_object(value, f"'{what}'")
+    _reject_unknown(value, _COMPANION_KEYS, f"'{what}'")
+    return {
+        "gds_path": _require_string(value.get("gds_path"), f"'{what}.gds_path'"),
+        "cell": _require_string(value.get("cell"), f"'{what}.cell'"),
+        "outset_um": _positive(value.get("outset_um"), f"{what}.outset_um"),
+        "opening_layer": _validate_layer(
+            value.get("opening_layer"), f"{what}.opening_layer"
+        ),
+        "min_opening_um": _positive(
+            value.get("min_opening_um"), f"{what}.min_opening_um"
+        ),
+    }
+
+
 def validate_landing(value: Any, what: str) -> dict[str, Any]:
     value = _require_object(value, what)
-    _reject_unknown(value, ("layer", "min_side_um"), what)
+    _reject_unknown(value, ("layer", "min_side_um", "companion"), what)
     layer = _require_string(value.get("layer"), f"'{what}.layer'")
-    side = value.get("min_side_um")
-    if not is_finite_number(side) or side <= 0:
-        _fail(f"'{what}.min_side_um' must be a number greater than 0")
-    return {"layer": layer, "min_side_um": float(side)}
+    side = _positive(value.get("min_side_um"), f"{what}.min_side_um")
+    out: dict[str, Any] = {"layer": layer, "min_side_um": side}
+    if "companion" in value:
+        unquoted = what.strip("'")
+        out["companion"] = _validate_companion(
+            value["companion"], f"{unquoted}.companion"
+        )
+    return out
 
 
 def _validate_layer(value: Any, what: str) -> list[int]:

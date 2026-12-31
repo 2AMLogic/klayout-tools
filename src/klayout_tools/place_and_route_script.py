@@ -382,11 +382,11 @@ def _power_delivery_lines(
     the sequence starts at ``add_global_connection``. Every other line below
     is identical either way.
 
-    The ``add_global_connection`` rules are the pin table's, then the
-    caller's ``power.global_connections[]`` (issue #10923); behind ``pdngen``
-    a probe counts the supply pins still without a net, and those on the
-    opposite rail. Both are
-    :mod:`klayout_tools.place_and_route_power_supplies`'s.
+    The ``add_global_connection`` rules are the pin table's and the caller's
+    ``power.global_connections[]`` (issue #10923), in the order
+    :mod:`klayout_tools.place_and_route_power_supplies` gives them; behind
+    ``pdngen`` that module's probe counts the supply pins still without a net,
+    and those on the opposite rail.
 
     See :func:`_standard_cell_pdn_lines` for the standard-cell grid.
     """

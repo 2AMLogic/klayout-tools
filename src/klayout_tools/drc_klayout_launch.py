@@ -22,11 +22,13 @@ import re
 import shutil
 import signal
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from ._c_stdout import output_dbu_problem
 from ._layout import select_top_cells
+from .decks.asap7_execution import timed_out_execution_fields
 from .drc import CODE_KLAYOUT_UNAVAILABLE, CODE_MULTIPLE_TOP_CELLS, DrcError
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
@@ -35,11 +37,7 @@ from .drc_klayout_abort import (
     deck_aborted_error,
 )
 from .drc_klayout_artifacts import run_with_raw_logs
-from .drc_klayout_progress import (
-    KlayoutDeckTimeout,
-    strip_progress,
-    timeout_progress,
-)
+from .drc_klayout_progress import DeckWatch, KlayoutDeckTimeout, strip_progress
 from .pdk_native_drc import gf180_main_path
 
 
@@ -90,6 +88,17 @@ def deck_input(
     return input_path
 
 
+def _run_deck(
+    cmd: list[str], raw_log_dir: Path | None, timeout_s: float, watch: DeckWatch
+) -> subprocess.CompletedProcess[str]:
+    """Run the deck with its output in files ``watch`` can follow: the ones to
+    be retained in ``raw_log_dir``, else a scratch pair."""
+    if raw_log_dir is not None:
+        return run_with_raw_logs(cmd, raw_log_dir, timeout_s, watch)
+    with tempfile.TemporaryDirectory(prefix="klt-drc-deck-logs-") as scratch:
+        return run_with_raw_logs(cmd, Path(scratch), timeout_s, watch)
+
+
 def launch_klayout_deck(
     klayout_exe: str,
     deck_file: str,
@@ -130,10 +139,9 @@ def launch_klayout_deck(
     )
     for name, value in (deck_vars or {}).items():
         cmd.extend(["-rd", f"{name}={value}"])
+    watch = DeckWatch()
     try:
-        if raw_log_dir is not None:
-            return run_with_raw_logs(cmd, raw_log_dir, timeout_s)
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s)
+        return _run_deck(cmd, raw_log_dir, timeout_s, watch)
     except FileNotFoundError as exc:
         raise DrcError(
             "could not launch klayout: binary not found on PATH. "
@@ -157,7 +165,10 @@ def launch_klayout_deck(
             f"klayout did not complete within {timeout_s}s (raise "
             "--timeout-s, or timeout_s in the request document, to allow "
             "more time)",
-            timeout_progress(exc, raw_log_dir),  # issue #12297
+            watch,  # issues #12297, #12373
+            timed_out_execution_fields(
+                deck_file, deck_vars, [name for name, _ in watch.markers]
+            ),
         ) from exc
 
 

@@ -58,7 +58,7 @@ from .place_and_route_base import (
 )
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_corner_decks import _sweep_macro_libs as _sweep_macro_libs
-from .place_and_route_corner_decks import extra_corner_liberties
+from .place_and_route_corner_decks import extra_corner_liberties, sweep_load_lines
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
 from .place_and_route_post_route import (
     post_route_marked_pass,
@@ -108,9 +108,10 @@ def _corner_sweep_script_lines(
     already written its checkpoint, deliberately never folded into that
     script's own OpenSTA session.
 
-    OpenSTA requires ``define_corners`` before any ``read_liberty``
-    (STA-482). Its slack metrics aggregate every loaded corner. A separate
+    OpenSTA's slack metrics aggregate every loaded corner, so a separate
     process keeps the route stage's slack and violation metrics nominal-only.
+    The corners load through :func:`~klayout_tools.place_and_route_corner_decks.
+    sweep_load_lines`, on either OpenSTA command set.
 
     Reads the checkpoint the route stage's own ``write_db`` already
     produced -- no ``read_lef``/``read_verilog``/``link_design`` needed,
@@ -177,14 +178,9 @@ def _corner_sweep_script_lines(
     """
 
     lines = [f"read_db {_tcl_literal(checkpoint_in)}"]
-    lines += [
-        "define_corners " + " ".join(_tcl_literal(corner["name"]) for corner in corners)
-    ]
-    lines += [
-        f"read_liberty -corner {_tcl_literal(corner['name'])} {_tcl_literal(path)}"
-        for corner in corners
-        for path in (corner["path"], *extra_corner_liberties(corner, macros))
-    ]
+    lines += sweep_load_lines(
+        [(c["name"], [c["path"], *extra_corner_liberties(c, macros)]) for c in corners]
+    )
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
     lines += clocks.declaration_lines()
     if len(corners) == 1:

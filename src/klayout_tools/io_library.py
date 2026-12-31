@@ -28,7 +28,8 @@ The loader's halves, each a leaf this module orchestrates:
 (source resolution and the Liberty corner),
 :mod:`klayout_tools.io_library_stream` (the metal-and-vias-only extractor
 behind ``feeds``/``joins``), :mod:`klayout_tools.io_library_cells` (the
-LEF-side checks per cell) and :mod:`klayout_tools.io_library_cell_facts`
+LEF-side checks per cell), :mod:`klayout_tools.io_library_companion` (a split
+bond pad's companion cell) and :mod:`klayout_tools.io_library_cell_facts`
 (the stream-, Liberty- and library-level checks, and the per-cell order).
 The vocabulary and the hand validation are
 :mod:`klayout_tools.io_library_description` and
@@ -44,6 +45,7 @@ from ._digest import content_hash as _content_hash
 from ._layout import load_layout as _load_layout
 from .io_library_cell_facts import check_library_policy, load_cell
 from .io_library_cells import LoadContext
+from .io_library_companion import Companions
 from .io_library_description import (
     CHECKS,
     CURATED_LIMIT_KIND,
@@ -269,9 +271,16 @@ def _check_declared_hash(views: LibraryViews, findings: list[dict[str, Any]]) ->
 
 
 def _needs_model(description: dict[str, Any]) -> bool:
-    """Whether any cell claims connectivity the stream has to show."""
+    """Whether any cell claims connectivity the stream has to show, or has a
+    split pad whose companion's metal is read by layer."""
     return any(
-        "joins" in cell or "feeds" in cell or cell.get("keeps")
+        "joins" in cell
+        or "feeds" in cell
+        or cell.get("keeps")
+        or (
+            cell["role"] in PAD_ROLES
+            and "companion" in (cell.get("bond_landing") or description["bond_landing"])
+        )
         for cell in description["cells"]
     )
 
@@ -283,8 +292,9 @@ def _conductor_model(
         return None
     if views.pdk is None:
         raise IoLibraryError(
-            "verifying 'feeds'/'joins'/'keeps' against the stream needs the PDK's "
-            "conductor model; set pdk.variant in the description or pass --pdk"
+            "verifying 'feeds'/'joins'/'keeps' or a split pad's 'companion' against "
+            "the stream needs the PDK's conductor model; set pdk.variant in the "
+            "description or pass --pdk"
         )
     return conductor_model(views.pdk)
 
@@ -300,9 +310,10 @@ def load_io_library(
     """Load a validated description and verify every claim it makes.
 
     Returns ``{"io_library": <report block>, "findings": [...], "checks":
-    [...], "inputs": [...], "input_paths": [...], "pdk": <find_pdk payload
-    or None>}``. ``input_paths`` are the local view files, for a caller that
-    must not overwrite one; they are not for publication. The
+    [...], "inputs": [...], "input_paths": [...], "companions": {...}, "pdk":
+    <find_pdk payload or None>}``. ``input_paths`` are the local view files,
+    for a caller that must not overwrite one, and ``companions`` maps every
+    split pad's companion cell to its file; neither is for publication. The
     report block's ``cells[]`` carry the LEF-derived size, site, symmetry and
     pins of every cell, its selected bond landing and core accesses, the
     Liberty-derived ``pad_current`` and the verified ``joins``/``esd``.
@@ -323,7 +334,9 @@ def load_io_library(
     macros, headers = _read_lef(views.lef_paths, inputs)
     liberty, liberty_unit, corner = _read_liberty(views, desc, inputs, findings)
     inputs.append(_input(views.gds_path, "gds"))
+    companions = Companions(base_dir, views.gds_path)
     ctx = LoadContext(
+        companions=companions,
         macros=macros,
         headers=headers,
         layout=_load_layout(views.gds_path, IoLibraryError),
@@ -339,12 +352,15 @@ def load_io_library(
     )
     report_cells = [load_cell(ctx, cell) for cell in desc["cells"]]
     check_library_policy(ctx, desc)
+    inputs += [_input(path, "companion_gds") for path in companions.files()]
     return {
         "io_library": _library_report(desc, report_cells, views, base_dir),
         "findings": findings,
         "checks": checks_from_findings(findings),
         "inputs": inputs,
-        "input_paths": _input_paths(views, desc, base_dir, description_path),
+        "input_paths": _input_paths(views, desc, base_dir, description_path)
+        + companions.files(),
+        "companions": dict(companions.paths),
         "pdk": views.pdk,
     }
 
@@ -368,26 +384,38 @@ def _input_paths(
     return paths
 
 
+def _public_path(path: str, resolved: str) -> str:
+    """A declared path as a report states it: as written when relative and
+    below the description's directory, else repo-relative inside the repo and
+    the file name alone outside it."""
+    from .env_provenance_repo import repo_relative_path
+
+    climbs = os.path.normpath(path).split(os.sep)[0] == os.pardir
+    if not (os.path.isabs(path) or climbs):
+        return path
+    return repo_relative_path(resolved)["path"] or os.path.basename(path)
+
+
+def _report_landing(landing: dict[str, Any], base_dir: str) -> dict[str, Any]:
+    """The library's ``bond_landing`` with a companion's path made public."""
+    out = dict(landing)
+    if "companion" in out:
+        declared = out["companion"]["gds_path"]
+        public = _public_path(declared, os.path.join(base_dir, declared))
+        out["companion"] = {**out["companion"], "gds_path": public}
+    return out
+
+
 def _report_source(
     description: dict[str, Any], views: LibraryViews, base_dir: str
 ) -> dict[str, Any]:
-    """The ``source`` block without local paths: a relative path below the
-    description's directory is reported as written; an absolute or climbing
-    one as repo-relative inside the repo, else by its file name only."""
+    """The ``source`` block without local paths (:func:`_public_path`)."""
     source = {k: v for k, v in description["source"].items() if k != "content_hash"}
     if source["kind"] != "stream":
         return source
 
-    from .env_provenance_repo import repo_relative_path
-
-    def public(path: str, resolved: str) -> str:
-        climbs = os.path.normpath(path).split(os.sep)[0] == os.pardir
-        if not (os.path.isabs(path) or climbs):
-            return path
-        return repo_relative_path(resolved)["path"] or os.path.basename(path)
-
     declared = source["gds_path"]
-    source["gds_path"] = public(declared, views.gds_path)
+    source["gds_path"] = _public_path(declared, views.gds_path)
     resolved_lists = {
         "lef_paths": views.lef_paths,
         "liberty_paths": views.liberty_paths,
@@ -395,11 +423,11 @@ def _report_source(
     for key, resolved in resolved_lists.items():
         if key in source:
             source[key] = [
-                public(p, r) for p, r in zip(source[key], resolved, strict=True)
+                _public_path(p, r) for p, r in zip(source[key], resolved, strict=True)
             ]
     if "spice_paths" in source:
         source["spice_paths"] = [
-            public(p, os.path.join(base_dir, p)) for p in source["spice_paths"]
+            _public_path(p, os.path.join(base_dir, p)) for p in source["spice_paths"]
         ]
     return source
 
@@ -417,7 +445,7 @@ def _library_report(
         "source": _report_source(description, views, base_dir),
         "pdk": {"variant": (views.pdk or {}).get("variant")},
         "rail_roles": dict(description["rail_roles"]),
-        "bond_landing": dict(description["bond_landing"]),
+        "bond_landing": _report_landing(description["bond_landing"], base_dir),
         "cells": cells,
     }
     for key in ("pad_label", "core_label", "unused_cell", "filler_policy"):

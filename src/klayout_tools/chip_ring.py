@@ -21,6 +21,7 @@ from ._paths import load_request_json
 from ._provenance import INPUT_ROLE_SOURCE, build_provenance
 from .chip_assign import Pad, assign
 from .chip_check import CHIP_SCHEMA_VERSION, resolve_document
+from .chip_companion import bond_pads, placement_findings, seam_findings
 from .chip_def import Component, DefPin, render_def
 from .chip_die import Die, load_die
 from .chip_model import ChipError, placed_box, to_nm, um
@@ -76,6 +77,8 @@ class _Run:
         self.result: dict[str, Any] = {}
         self.name = ""
         self.pdk: dict[str, Any] | None = None
+        #: Companion cell name -> its stream, for a library with split pads.
+        self.companions: dict[str, str] = {}
 
     def read(self, path: str, role: str) -> None:
         self.inputs.append(_input(path, role))
@@ -130,6 +133,7 @@ class _Run:
             description_path=path,
         )
         self.pdk = loaded["pdk"]
+        self.companions = loaded["companions"]
         # The loader's first input is the description, already recorded.
         self.inputs += loaded["inputs"][1:]
         self.input_paths += loaded["input_paths"]
@@ -246,6 +250,16 @@ def _pins(items: list[Item], cells: dict, netlist: Ring) -> list[DefPin]:
     return pins
 
 
+def _companion_row(item: Item, companion: dict) -> dict[str, Any]:
+    """Where a split pad's companion cell stands in the die."""
+    at = _access(item, companion["position_um"] * 2)
+    return {
+        "cell": companion["cell"],
+        "orientation": item.orientation,
+        "position_um": [um(at[0]), um(at[1])],
+    }
+
+
 def _pad_row(item: Item, pad: Pad, cell: dict, netlist: Ring) -> dict[str, Any]:
     centre = cell["bond_center_um"]
     bond = _access(item, [*centre, *centre])
@@ -253,7 +267,10 @@ def _pad_row(item: Item, pad: Pad, cell: dict, netlist: Ring) -> dict[str, Any]:
     for core in cell.get("core_terminals", ()):
         x, y = _centre(_access(item, core["access_um"]))
         terminals.append({"name": core["name"], "layer": core["layer"], "x": x, "y": y})
+    split = cell.get("bond_companion")
+    extra = {"bond_companion": _companion_row(item, split)} if split else {}
     return {
+        **extra,
         "slot": item.name,
         "cell": item.cell,
         "orientation": item.orientation,
@@ -319,6 +336,8 @@ def _build(run: _Run, request: dict, die: Die, library: dict, views: Any) -> Non
             "pdk.variant or pass --pdk"
         )
     layers = conductor_model(views.pdk).by_name()
+    bonds = bond_pads(items, cells)
+    _check(run.findings, placement_findings(die.outline, items, bonds))
     os.makedirs(run.out_dir, exist_ok=True)
     paths = {
         "gds": run.target(f"{top}.gds"),
@@ -326,7 +345,7 @@ def _build(run: _Run, request: dict, die: Die, library: dict, views: Any) -> Non
         "verilog": run.target(f"{top}.v"),
         "spice": run.target(f"{top}.spice"),
     }
-    write_ring_gds(views.gds_path, top, items, paths["gds"])
+    write_ring_gds(views.gds_path, top, items, paths["gds"], bonds, run.companions)
     components = [Component(i.name, i.cell, i.origin, i.orientation) for i in items]
     pins = _pins(items, cells, netlist)
     _write_text(paths["def"], render_def(run.name, die.outline, components, pins))
@@ -352,7 +371,8 @@ def _build(run: _Run, request: dict, die: Die, library: dict, views: Any) -> Non
             stripe_cell,
             library["rail_roles"],
             layers,
-        ),
+        )
+        + seam_findings(paths["gds"], top, bonds, cells, layers),
     )
 
 
