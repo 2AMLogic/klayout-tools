@@ -269,7 +269,8 @@ def test_deck_submit_retry_replaces_refusal_with_new_job(
     assert json.loads(receipt.read_text())["job_id"] == error["job_id"]
 
     assert main(args) == 0
-    submitted = json.loads(capsys.readouterr().out)
+    stdout = capsys.readouterr().out
+    submitted = json.loads(stdout)
     assert submitted["status"] == "submitted"
     assert submitted["job_id"] == json.loads(receipt.read_text())["job_id"]
     assert submitted["job_id"] != error["job_id"]
@@ -278,9 +279,17 @@ def test_deck_submit_retry_replaces_refusal_with_new_job(
         error["job_id"],
         submitted["job_id"],
     ]
-    assert json.loads(report.read_text()) == submitted
+    saved = report.read_text()
     if explicit:
+        assert saved == stdout
         assert implicit_report.read_text() == '{"status": "pass"}\n'
+    else:
+        assert submitted["bucket"] not in saved
+        assert json.loads(saved) == {
+            "schema_version": submitted["schema_version"],
+            "status": "submitted",
+            "job_id": submitted["job_id"],
+        }
 
 
 @pytest.mark.parametrize("case", CASES)

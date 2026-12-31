@@ -11,11 +11,13 @@ preflight, a terminal error uses the same destinations (issue #11288).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from ..output_lock import OutputLockError, hold_output_dir
+from ..sim_batch_refusal import RETRYABLE_LAUNCH_CODES
 from ..sim_errors import SimError
 from ..sim_report_destination import (
     error_report_enabled,
@@ -31,9 +33,8 @@ def _implicit_report_out(report: dict, args: argparse.Namespace) -> str | None:
     """The implicit ``<outdir>/report.json`` path (issue #5776), or ``None``.
 
     Completed runs and eligible terminal errors publish to an explicit
-    ``-o``. A successful submission updates an existing report with its
-    receipt so a retry cannot leave an earlier refusal there (#12371).
-    A fresh submission and a dry run create no implicit report.
+    ``-o``. A submission can only refresh an existing file (#12371).
+    The writer checks the saved report's state while holding its lock.
     """
     if not getattr(args, "outdir", None) or report.get("dry_run"):
         return None
@@ -99,8 +100,47 @@ def _require_caller_path(path: str) -> None:
         raise OSError(exc.errno, exc.strerror) from exc
 
 
+def _can_refresh_submission(path: str) -> bool:
+    """Only replace a previous submission state or a retryable launch refusal."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        with open(path, encoding="utf-8") as handle:
+            previous = json.load(handle)
+    except (FileNotFoundError, ValueError, RecursionError):
+        return False
+    if not isinstance(previous, dict):
+        return False
+    if "status" in previous:
+        return previous["status"] == "submitted"
+    error = previous.get("error")
+    if not isinstance(error, dict) or error.get("command") != "sim":
+        return False
+    code = error.get("code")
+    return isinstance(code, str) and code in RETRYABLE_LAUNCH_CODES
+
+
+def _submission_state(report: dict) -> dict:
+    """Keep only job identities and status in the implicit evidence file."""
+    state = {"schema_version": report["schema_version"], "status": "submitted"}
+    if report.get("sharded"):
+        return {
+            **state,
+            "sharded": True,
+            "shards": [
+                {"index": shard["index"], "job_id": shard["job_id"]}
+                for shard in report["shards"]
+            ],
+        }
+    return {**state, "job_id": report["job_id"]}
+
+
 def _write_report(
-    report: dict, target: tuple[str, str | None], *, lock: bool = True
+    report: dict,
+    target: tuple[str, str | None],
+    *,
+    lock: bool = True,
+    refresh_submission: bool = False,
 ) -> None:
     path, outdir = target
     # A ".." after a symlink names the link target's parent; the lock's own
@@ -111,6 +151,10 @@ def _write_report(
         hold_output_dir(os.path.realpath(path)) if lock else nullcontext(path)
     ) as resolved:
         validate_report_path(resolved)
+        if refresh_submission:
+            if not _can_refresh_submission(resolved):
+                return
+            report = _submission_state(report)
         if outdir is not None:
             os.makedirs(outdir, exist_ok=True)
         _require_caller_path(path)
@@ -148,8 +192,13 @@ def _write_report_out(
     target = _report_target(report, args, implicit_outdir=implicit_outdir)
     if target is None:
         return None
+    refresh_submission = report.get("status") == "submitted" and not getattr(
+        args, "report_out", None
+    )
     try:
-        _write_report(report, target, lock=implicit_outdir)
+        _write_report(
+            report, target, lock=implicit_outdir, refresh_submission=refresh_submission
+        )
     except (OSError, OutputLockError, SimError) as exc:
         report_out = target[0]
         return emit_error(

@@ -33,10 +33,12 @@ this document (and the code) win.
   that ends in a terminal error after preflight saves the error envelope to
   the same destination
   ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)).
-  With `-o` alone, a successful `--submit-only` updates an existing
-  `report.json` with the current submission receipt. Its `status: "submitted"`
-  means collection is still pending. A fresh submission creates no implicit
-  report. Use `--report-out` to always save the receipt or a dry-run plan.
+  With `-o` alone, a successful `--submit-only` refreshes an existing
+  `report.json` that records a retryable launch refusal or a previous
+  submission. It saves `status: "submitted"` and the current job IDs without
+  fleet bucket details. Collected reports are preserved, including when a
+  split submission is replayed. Use `--report-out` to save the full receipt
+  for any submission, including a fresh one, or to save a dry-run plan.
   If an `engine_version` pin refuses a collected deck list, the envelope
   names the collected report at `<outdir>/report.unvouched.json`.
   See "Pinning the simulator version"
@@ -8244,9 +8246,10 @@ bucket name embeds the fleet's AWS account number, and `--report-out` reports
 are meant to be committed unmodified as evidence, so emitting it published
 that number from any public repo. `job_id` and `region` stay, which is enough
 to `--attach`; the receipt and shard-manifest files in the artifacts directory omit it
-too (issue #4079: canary repos commit them), while the
-`--submit-only` / `--status` stdout outputs still carry `bucket` (operational, not
-committed evidence). Report-bound text (poll-timeout and interrupt messages,
+too (issue #4079: canary repos commit them), as does the implicit `report.json`
+refreshed by a successful `--submit-only` retry. The `--submit-only` / `--status`
+stdout outputs and an explicit `--submit-only --report-out` copy carry `bucket`
+for operational use. Report-bound text (poll-timeout and interrupt messages,
 `harness_log`) shows `s3://<bucket>/...` literally in place of the name.
 
 ### Keeping only the report, deck and measurements from a batch run
