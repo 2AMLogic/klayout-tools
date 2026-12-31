@@ -408,4 +408,4 @@ def test_a_shared_deadline_leaves_requested_s_at_the_configured_budget(
     assert environment["fleet"][1]["capacity_wait"] == _wait(
         requested_s=100.0, source="request"
     )
-    assert [s for s in clock.sleeps if s > 0.0] == [30.0, 60.0, 10.0]
+    assert [s for s in clock.sleeps if s > 0.0] == [30.0, 40.0]  # 30 s kept (#12243)

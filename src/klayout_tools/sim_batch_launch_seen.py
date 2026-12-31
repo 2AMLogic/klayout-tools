@@ -10,15 +10,20 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
+from . import sim_batch_spawn
 from .sim_batch_contract import (
     BATCH_JOB_CANCELLED_CODE,
     BATCH_TERMINAL_STATES,
     BATCH_WAITING_STATES,
     BatchError,
 )
+from .sim_batch_launch import is_refusal
+from .sim_batch_oneshot import OPTIONAL_READ_TIMEOUT_S
+from .sim_batch_refusal import UNLAUNCHED_LAUNCH_CODES
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .remote_transport import CommandRunner
     from .sim_batch import BatchConfig, _ShardManifest
 
 #: Waits before each retry of a map write needed for safe dispatch.
@@ -104,12 +109,16 @@ def record_observed_launch(
         manifest._entries, manifest.unsaved = entries, False
 
 
-def _probe_state(config: BatchConfig, job_id: str) -> str:
+def _probe_state(config: BatchConfig, job_id: str, limit_s: float | None = None) -> str:
     """One best-effort read of the job's state, ``""`` when it supplies none."""
     from .sim_batch import _read_status, _run_subprocess  # it imports this
 
+    run: CommandRunner = _run_subprocess
+    if limit_s is not None:
+        end = time.monotonic() + limit_s
+        run = sim_batch_spawn.bounded_runner(run, end, time.monotonic)
     try:
-        status = _read_status(config, job_id, _run_subprocess)
+        status = _read_status(config, job_id, run)
     except Exception:  # - a diagnostic probe must never raise
         status = None
     return observed_state(status)
@@ -164,16 +173,23 @@ def lost_shard_error(
     index: int | None,
 ) -> BatchError:
     """Probe once for the diagnostic and the retry decision, including after
-    a fresh launch whose command failed before reporting success."""
-    state = _probe_state(config, job_id)
+    a fresh launch whose command failed before reporting success.
+
+    A confirmed refusal (nothing was launched), an unconfirmed reservation
+    included, settles both without a read. Under a capacity wait any other
+    failure gets only a short one: the wait and the recovery are bounded."""
+    unlaunched = exc.code in UNLAUNCHED_LAUNCH_CODES or is_refusal(exc)
+    limit_s = OPTIONAL_READ_TIMEOUT_S if config.capacity_wait_s > 0 else None
+    state = "" if unlaunched else _probe_state(config, job_id, limit_s)
     keep = isinstance(exc, JobStillAtWork) or (
         manifest is not None
         and index is not None
         and _keep_job(manifest, index, job_id, state, exc)
     )
     kind = JobStillAtWork if keep else BatchError
+    seen = "not launched" if unlaunched and not keep else state
     return kind(
-        f"shard {index}: {exc.detail}{_remote_state_note(config, job_id, state)}",
+        f"shard {index}: {exc.detail}{_remote_state_note(config, job_id, seen)}",
         code=exc.code,
         recovery_hint=exc.recovery_hint,
     )

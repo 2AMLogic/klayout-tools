@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterator
 from functools import partial
 from typing import TYPE_CHECKING
 
-from . import remote_transport, sim_batch_observer, sim_batch_transport
+from . import remote_transport, sim_batch_observer, sim_batch_spawn, sim_batch_transport
 from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import (
     _BATCH_LAUNCH_TIMEOUT_S,
@@ -29,6 +29,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_headroom import HeadroomWait
+from .sim_batch_launch_bounds import BatchLaunchBudgetExpired, LaunchBounds
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
 from .sim_batch_refusal import capacity_code, capacity_limit
 from .sim_batch_transport import (
@@ -118,32 +119,48 @@ def _verify_launch_limit(
     argv: list[str],
     run: remote_transport.CommandRunner,
     abort: Callable[[], None] | None = None,
+    bounds: LaunchBounds | None = None,
 ) -> None:
     limit = config.max_launch_attempts
     if limit is None:
         return
+    phase = "reading the launch report"
     delays = iter(CREDENTIAL_RETRY_DELAYS)
     while True:
         try:
-            with hold_launch(argv[3], abort, paid=False):  # argv[3] is the job id
-                report = _run_checked(
-                    run,
-                    argv,
-                    _BATCH_LAUNCH_TIMEOUT_S,
-                    "batch-fleet-provision.sh launch report",
-                    classify=_classify_launch_failure,
-                    launch_profile=config.image_profile,
-                    redact=config.bucket,
+            # argv[3] is the job id
+            with hold_launch(argv[3], abort, paid=False, bounds=bounds):
+                watching = (
+                    contextlib.nullcontext(_BATCH_LAUNCH_TIMEOUT_S)
+                    if bounds is None
+                    else bounds.watching(
+                        "launch report", _BATCH_LAUNCH_TIMEOUT_S, paid=False
+                    )
                 )
+                with watching as timeout_s:
+                    report = _run_checked(
+                        run,
+                        argv,
+                        timeout_s,
+                        "batch-fleet-provision.sh launch report",
+                        classify=_classify_launch_failure,
+                        launch_profile=config.image_profile,
+                        redact=config.bucket,
+                    )
             break
-        except BatchClientInterrupted:
+        except (BatchClientInterrupted, BatchLaunchBudgetExpired):
             raise
         except (BatchError, UnicodeError) as exc:
+            if bounds is not None:  # past the deadline, that is what ended it
+                bounds.observe(exc.__cause__ or exc)
+                bounds.checked_remaining(phase, paid=False)
             # The report launches nothing, so a lookup that timed out is replayed.
             transient = isinstance(exc, BatchCredentialError) and exc.transient
             delay = next(delays, None) if transient else None
             if delay is not None:
-                sim_batch_transport.sleep(delay)
+                sim_batch_transport.sleep(
+                    delay if bounds is None else bounds.cap(delay)
+                )
                 continue
             if isinstance(exc, BatchError) and (
                 exc.code in _RETRYABLE_LAUNCH_CODES
@@ -190,16 +207,23 @@ class RefusalWait:
         run: remote_transport.CommandRunner,
         sleep: Callable[[float], None],
         abort: Callable[[], None] | None = None,
+        *,
+        bounds: LaunchBounds | None = None,
     ) -> None:
         self._budget_s = config.capacity_wait_s
         self._monotonic = monotonic
         self._on_phase = on_phase
-        self._started = monotonic()
+        self._deadline = (
+            monotonic() + self._budget_s if bounds is None else bounds.deadline
+        )
         self._unconfirmed = 0
+        if bounds is not None and bounds.deadline is not None:
+            run = sim_batch_spawn.bounded_runner(run, bounds.deadline, monotonic)
         self._headroom = HeadroomWait(config, run, sleep, monotonic, abort)
 
-    def remaining_s(self, exc: BatchError, attempts: int) -> float:
-        """The budget left to sleep in before launching the same job again.
+    def remaining_s(self, exc: BatchError, attempts: int, need_s: float = 0.0) -> float:
+        """The budget left to sleep in before launching the same job again,
+        keeping ``need_s`` of it for that launch itself.
 
         ``attempts`` is the number of launches made so far. Raises ``exc``
         when it is not such a refusal or no wait was asked for, and ``exc``
@@ -219,15 +243,26 @@ class RefusalWait:
         if self._unconfirmed > RESERVATION_RETRY_LIMIT:
             spent = f"retry limit of {RESERVATION_RETRY_LIMIT} reached"
         else:
-            remaining = self._budget_s - (self._monotonic() - self._started)
+            assert self._deadline is not None
+            remaining = (self._deadline - need_s) - self._monotonic()
             if remaining > 0:
                 return remaining
             spent = f"capacity wait budget of {self._budget_s:g}s exhausted"
-        raise BatchError(
+        raise self._spent(exc, spent, attempts) from exc
+
+    def exhausted(self, exc: BatchError, attempts: int) -> BatchError:
+        """The refusal ``exc`` as the end of a launch whose deadline passed
+        before it could be tried again: it keeps its classification."""
+        spent = f"capacity wait budget of {self._budget_s:g}s exhausted"
+        return self._spent(exc, spent, attempts)
+
+    def _spent(self, exc: BatchError, spent: str, attempts: int) -> BatchError:
+        unconfirmed = exc.code == BATCH_RESERVATION_UNCONFIRMED_CODE
+        return BatchError(
             f"{exc.detail} ({spent} after {attempts} launch attempt(s))",
             code=exc.code,
-            recovery_hint=hint,
-        ) from exc
+            recovery_hint=RESERVATION_HINT if unconfirmed else exc.recovery_hint,
+        )
 
     def backoff(self, exc: BatchError, delay: float) -> float:
         """Sleep ``delay`` before the next launch of the same job, or less:
@@ -326,13 +361,14 @@ class LaunchGate:
         *,
         paid: bool = True,
         on_queue: Callable[[bool], None] | None = None,
+        bounds: LaunchBounds | None = None,
     ) -> Iterator[None]:
         """Run one launcher command; only a ``paid`` one that succeeds reopens
         the gate. ``abort`` raises once its client was interrupted; it is only
         ever called while waiting, so a launch that never queues is not held to
         it. ``on_queue`` is told ``True`` when the command has to wait and
         ``False`` when it no longer does."""
-        self._queue(abort, on_queue)
+        self._queue(abort, on_queue, bounds)
         try:
             yield
         except BatchError as exc:
@@ -353,6 +389,7 @@ class LaunchGate:
         self,
         abort: Callable[[], None] | None,
         on_queue: Callable[[bool], None] | None,
+        bounds: LaunchBounds | None,
     ) -> None:
         """Take a place under the gate, after every command queued before."""
         limit = launch_limit() if self._limit is None else self._limit
@@ -368,7 +405,9 @@ class LaunchGate:
                         self._active += 1
                         return
                     if waiting:
-                        self._cond.wait(timeout=self._poll_s)
+                        self._cond.wait(
+                            self._poll_s if bounds is None else bounds.cap(self._poll_s)
+                        )
                 if not waiting:
                     waiting = True
                     if on_queue is not None:
@@ -389,20 +428,28 @@ _launch_gate = LaunchGate()
 
 
 def hold_launch(
-    job_id: str, abort: Callable[[], None] | None = None, *, paid: bool = True
+    job_id: str,
+    abort: Callable[[], None] | None = None,
+    *,
+    paid: bool = True,
+    bounds: LaunchBounds | None = None,
 ) -> contextlib.AbstractContextManager[None]:
     """This process's :class:`LaunchGate`, held around one launcher command for
     ``job_id``: ``paid`` for ``launch --apply``, not for the report-only form.
-    A queued command leaves without running once the run is stopped or
-    ``abort`` raises."""
+    A queued command leaves without running once the run is stopped, ``abort``
+    raises, or the launch's ``bounds`` run out."""
 
     def _while_queued() -> None:
         launch_process.refuse_if_stopped(job_id)
+        if bounds is not None:
+            bounds.queued()
+            bounds.checked_remaining("queued at the launch gate", paid=paid)
         if abort is not None:
             abort()
 
     return _launch_gate.hold(
         _while_queued,
         paid=paid,
+        bounds=bounds,
         on_queue=partial(sim_batch_observer.report_launch_queued, job_id),
     )

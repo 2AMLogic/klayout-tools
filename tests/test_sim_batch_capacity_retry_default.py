@@ -254,7 +254,7 @@ def test_a_set_member_waiting_out_a_refusal_is_not_stalled_while_a_retry_is_due(
     # that the member's own report is in the aggregate, not ``report: null``.
     assert code == entry["exit_code"]
     assert sum(shard["last_state"] == "done" for shard in entry["shards"]) == 3
-    assert seen_sleeps == [0.5, sim_set.CAPACITY_RETRY_BACKOFF_S]
+    assert seen_sleeps == [0.25, sim_set.CAPACITY_RETRY_BACKOFF_S]
     assert len(runner.argvs_matching("launch")) == 5
     assert set_clock.scans >= len(seen_sleeps)
 
@@ -322,7 +322,7 @@ def test_an_explicit_cli_count_is_the_set_members_number_of_passes(
 
 
 @pytest.mark.parametrize(
-    ("retries", "waited_s"), [(0, 30.0), (None, 155.0)], ids=["off", "default"]
+    ("retries", "waited_s"), [(0, 15.0), (None, 95.0)], ids=["off", "default"]
 )
 def test_the_added_wait_of_the_default_passes_under_a_concurrency_cap(
     tmp_path, monkeypatch, retries, waited_s
@@ -331,8 +331,10 @@ def test_the_added_wait_of_the_default_passes_under_a_concurrency_cap(
     ``capacity_wait_s: 10``. Under a cap each shard has its own wait budget,
     and a pass re-launches its shards one wave at a time, so the default's
     three passes add ``5 + 10 + 20`` s of backoff plus three waves of three
-    10 s budgets each: 125 s, not three budgets (the figure the docs and the
-    changelog state, issue #9725)."""
+    10 s budgets each: at most 125 s, not three budgets (the figure the docs
+    and the changelog state, issue #9725). With refusals that take no time,
+    each shard backs off for half of its budget and keeps the other half for
+    its last attempt to answer (issue #12243)."""
 
     def refused_for_good(runner):
         runner.flaky_count, runner.refuse_while = 3, lambda: True

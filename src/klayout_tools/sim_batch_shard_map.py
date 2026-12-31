@@ -13,7 +13,7 @@ from typing import Any
 from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
 from .sim_batch_errored_retry import SUPERSEDED_FIELD
-from .sim_batch_launch_record import OUTCOME_UNKNOWN
+from .sim_batch_launch_record import ALLOCATION_STATES, OUTCOME_UNKNOWN
 from .sim_batch_legacy_fingerprint import ADOPTED_KEY
 from .sim_batch_owner import RECORD_KEY as OWNER_RECORD_KEY
 from .sim_batch_request_identity import SUBMITTED_TIMEOUT_KEY
@@ -201,7 +201,10 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
 
 
 def observed_launch(entry: dict[str, Any], state: str) -> dict[str, Any] | None:
-    """Record a launch observation. A recovered job starts a new interruption clock."""
+    """Only allocation evidence settles an unknown outcome. A recovered job
+    starts a new interruption clock."""
+    if entry.get(OUTCOME_UNKNOWN) and state not in ALLOCATION_STATES:
+        return None
     updated = advance_entry(entry, "launched")
     if state != "interrupted" and entry.get(INTERRUPTED_GRACE_EXPIRED):
         return {**(updated or entry), INTERRUPTED_GRACE_EXPIRED: None}

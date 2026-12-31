@@ -46,11 +46,11 @@ def test_calls_sharing_a_ledger_report_the_whole_wait_of_their_job(tmp_path):
 @pytest.mark.parametrize(
     ("refusals", "expected", "sleeps"),
     [
-        # The first pass spends all 100 s (30 + 60 + the 10 left) and loses
-        # shard 0; the retry pass launches the same job at once.
-        ({0: 4}, {"waited_s": 100.0, "attempts": 3}, [30.0, 60.0, 10.0, 5.0]),
-        # The retry pass waits once more before it launches: both count.
-        ({0: 5}, {"waited_s": 130.0, "attempts": 4}, [30.0, 60.0, 10.0, 5.0, 30.0]),
+        # The first pass backs off for 70 s (its last attempt keeps 30 s,
+        # #12243) and loses shard 0; the retry pass is refused once more.
+        ({0: 4}, {"waited_s": 100.0, "attempts": 3}, [30.0, 40.0, 5.0, 30.0]),
+        # The retry pass waits twice before it launches: both passes count.
+        ({0: 5}, {"waited_s": 140.0, "attempts": 4}, [30.0, 40.0, 5.0, 30.0, 40.0]),
     ],
     ids=["first-pass-exhausted", "retry-pass-waits-again"],
 )

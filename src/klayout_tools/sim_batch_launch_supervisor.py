@@ -4,7 +4,7 @@
 ``sim_batch_launch_process`` starts this file as a script, in a fresh
 interpreter and a **session of its own**::
 
-    python -I -S <this file> <lifeline-fd> <status-fd> <grace-s> <argv>...
+    python -I -S <this file> <lifeline-fd> <status-fd> <grace-s> <admit-by> <argv>...
 
 The launcher runs in a second process group, so the whole of it can be
 signalled from here without signalling this process. The client holds the only
@@ -15,7 +15,10 @@ provisioner releases its capacity reservation in one), then SIGKILL.
 SIGINT, SIGTERM and SIGHUP sent to this process mean the same.
 
 The launcher is admitted by the forked child itself, as its last step before
-``exec`` (:func:`_admit`): a stop seen by then means it never runs. A launcher
+``exec`` (:func:`_admit`): a stop seen by then, or ``admit-by`` (a
+``time.monotonic()`` instant, ``inf`` for none) reached, means it never runs.
+The client can be delayed after it starts this file, so its own deadline check
+is not enough (issue #12243). A launcher
 that exits leaves nothing behind either -- what is still in its group is ended
 the same way before the result is reported. That does not wait for its output
 to end: a child that inherited a stream may hold it open for good.
@@ -161,18 +164,20 @@ def _catch_signals() -> list[int]:
     return signalled
 
 
-def _admit(lifeline: int, signalled: list[int]) -> None:
-    """Refuse a launch that was withdrawn: ``preexec_fn``, so this runs in the
-    forked launcher as its last step before ``exec``. A lifeline cut by now is
-    ordered before the launch, which then never runs; one cut later stops a
-    launcher that had started."""
+def _admit(lifeline: int, signalled: list[int], admit_by: float = float("inf")) -> None:
+    """Refuse a launch that was withdrawn or is past ``admit_by``:
+    ``preexec_fn``, so this runs in the forked launcher as its last step before
+    ``exec``. A lifeline cut by now is ordered before the launch, which then
+    never runs; one cut later stops a launcher that had started."""
     poller = select.poll()
     poller.register(lifeline, select.POLLIN)
-    if signalled or poller.poll(0):
+    if signalled or poller.poll(0) or time.monotonic() >= admit_by:
         raise RuntimeError("launch withdrawn")
 
 
-def supervise(lifeline: int, grace_s: float, argv: list[str]) -> str:
+def supervise(
+    lifeline: int, grace_s: float, argv: list[str], admit_by: float = float("inf")
+) -> str:
     """Run ``argv`` until it ends or the lifeline closes; return the status."""
     signalled = _catch_signals()
     selector = selectors.DefaultSelector()
@@ -183,7 +188,7 @@ def supervise(lifeline: int, grace_s: float, argv: list[str]) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
-            preexec_fn=functools.partial(_admit, lifeline, signalled),
+            preexec_fn=functools.partial(_admit, lifeline, signalled, admit_by),
         )
     except subprocess.SubprocessError:  # what a raising ``preexec_fn`` becomes
         return "not-started"
@@ -194,7 +199,8 @@ def supervise(lifeline: int, grace_s: float, argv: list[str]) -> str:
 
 if __name__ == "__main__":
     lifeline_fd, status_fd = int(sys.argv[1]), int(sys.argv[2])
-    status = supervise(lifeline_fd, float(sys.argv[3]), sys.argv[4:])
+    grace, admit_by = float(sys.argv[3]), float(sys.argv[4])
+    status = supervise(lifeline_fd, grace, sys.argv[5:], admit_by)
     try:
         os.write(status_fd, status.encode("ascii"))
     except BrokenPipeError:  # nobody is left to tell

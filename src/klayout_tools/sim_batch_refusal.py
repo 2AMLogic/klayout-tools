@@ -18,6 +18,13 @@ from .sim_batch_contract import (
 from .sim_errors import SimError
 
 RETRYABLE_LAUNCH_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
+#: A ``klt sim`` launch whose capacity wait budget ran out before any paid
+#: command could be sent (issue #12243). Not a refusal: the fleet said nothing.
+BUDGET_EXPIRED_CODE = "batch_launch_budget_expired"
+#: Every way a launch ends with its job known unlaunched because the wait for
+#: the fleet ran out, so a later pass may launch it.
+UNLAUNCHED_LAUNCH_CODES = RETRYABLE_LAUNCH_CODES | {BUDGET_EXPIRED_CODE}
+_PROFILE_SLICE = re.compile(r"exceeds the [\w-]+ slice BATCH_[A-Z0-9_]+_MAX_VCPU=")
 LAUNCH_UNKNOWN = "batch_launch_unknown"
 _DESCRIPTIONS = {
     "spot_pools": "no instance from the Spot pools",
@@ -39,10 +46,22 @@ def capacity_limit(stderr: str, returncode: int) -> str | None:
     if "exceeds BATCH_MAX_VCPU" in stderr:
         return "shared_vcpu_budget"
     if returncode == 75:
-        if re.search(r"exceeds the [\w-]+ slice BATCH_[A-Z0-9_]+_MAX_VCPU=", stderr):
+        if _PROFILE_SLICE.search(stderr):
             return "profile_vcpu_slice"
         return "unidentified"
     return None
+
+
+def reported_limit(output: str) -> str | None:
+    """The fleet limit a launcher's output names, whether or not it has exited."""
+    limit = capacity_limit(output, 0)
+    if limit is None and _PROFILE_SLICE.search(output):
+        return "profile_vcpu_slice"
+    return limit
+
+
+def describe_limit(limit: str) -> str:
+    return _DESCRIPTIONS[limit]
 
 
 def capacity_code(limit: str) -> str:
@@ -56,7 +75,7 @@ def capacity_code(limit: str) -> str:
 _POOL_ROW = re.compile(r"([A-Za-z][\w.-]*)\s+([\w.\-?]+)/(subnet-[\w-]+|\?)")
 
 
-def _pool_error_counts(stdout: str) -> dict[str, int]:
+def pool_error_counts(stdout: str) -> dict[str, int]:
     counts: Counter[str] = Counter()
     seen: set[tuple[str, str, str]] = set()
     in_rows = False
@@ -78,7 +97,7 @@ def _pool_error_counts(stdout: str) -> dict[str, int]:
 
 
 def capacity_error(message: str, profile: str, limit: str, stdout: str) -> BatchError:
-    counts = _pool_error_counts(stdout) if limit == "spot_pools" else {}
+    counts = pool_error_counts(stdout) if limit == "spot_pools" else {}
     message = re.sub(r"\bsubnet-[A-Za-z0-9-]+", "<subnet>", message)
     message += f" (image profile {profile}: {_DESCRIPTIONS[limit]}"
     if limit == "spot_pools":

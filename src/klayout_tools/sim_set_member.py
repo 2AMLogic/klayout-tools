@@ -40,14 +40,21 @@ from .sim_batch_contract import (
 )
 from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
-from .sim_batch_refusal import shell_arg, sim_launch_error
+from .sim_batch_refusal import (
+    BUDGET_EXPIRED_CODE,
+    UNLAUNCHED_LAUNCH_CODES,
+    shell_arg,
+    sim_launch_error,
+)
 from .sim_batch_staged import _escaped, _ids, announce_staged_jobs
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
 
-#: Refusal codes ``capacity_retries`` re-submits; every other code is terminal.
-CAPACITY_CODES = frozenset({BATCH_NO_CAPACITY_CODE, BATCH_CONCURRENCY_CAP_CODE})
+#: Codes ``capacity_retries`` re-submits; every other code is terminal. All
+#: leave the job unlaunched: a refusal, or the capacity wait budget running out
+#: before the launch was sent (issue #12243).
+CAPACITY_CODES = UNLAUNCHED_LAUNCH_CODES
 
 #: Base backoff (seconds) between capacity retries and between the
 #: ``retry_interrupted`` resumes (issue #9310); doubles per attempt.
@@ -259,6 +266,7 @@ def _reported_stall_code(report: dict[str, Any]) -> str | None:
     for code in (
         BATCH_NO_CAPACITY_CODE,
         BATCH_CONCURRENCY_CAP_CODE,
+        BUDGET_EXPIRED_CODE,
         BATCH_POLL_TIMEOUT_CODE,
     ):
         if code in codes:

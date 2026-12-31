@@ -333,12 +333,26 @@ def test_a_released_slot_opens_inside_the_grace_window_and_the_rest_wait_it_out(
         assert by_index[index]["job_ids"] == [f"job-req{index}.2"]
 
 
+class _PerThreadClock(_FakeClock):
+    """Each thread has its own simulated time: one member's wait must not use up
+    the launch budget of another that is still setting its launch up."""
+
+    def __init__(self) -> None:
+        self._local = threading.local()
+        super().__init__()
+
+    now = property(
+        lambda self: getattr(self._local, "now", 0.0),
+        lambda self, value: setattr(self._local, "now", value),
+    )
+
+
 class _AdmissionFleet(_FakeRunner):
     """Real batch-set workers, with two exhausted members and two live jobs."""
 
     def __init__(self, release):
         super().__init__()
-        self.clock = _FakeClock()
+        self.clock = _PerThreadClock()
         self.release = release
         self.jobs = {}
         self.members = {}

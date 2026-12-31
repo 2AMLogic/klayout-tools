@@ -17,9 +17,14 @@ from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import ignore_closed_stderr, print_best_effort
 from .sim_batch_capacity import CapacityWaitLedger
 from .sim_batch_contract import BatchError
+from .sim_batch_launch_bounds import shared_deadline
 from .sim_batch_observer import current_job_observer, report_awaiting_retry
-from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
-from .sim_batch_refusal import one_line_reason, refusal_fields
+from .sim_batch_refusal import (
+    BUDGET_EXPIRED_CODE,
+    UNLAUNCHED_LAUNCH_CODES,
+    one_line_reason,
+    refusal_fields,
+)
 from .sim_batch_staged import staged_job_message
 
 if TYPE_CHECKING:
@@ -89,13 +94,16 @@ class _CapacityWatch:
         self,
         total: int,
         *,
-        monotonic: Callable[[], float] = time.monotonic,
+        monotonic: Callable[[], float] | None = None,
         emit: Callable[[str], None] | None = None,
     ) -> None:
+        from . import sim_batch
+
         self.passes: CapacityRetryPasses | None = None
         self._history = CapacityWaitLedger()
         self._total = total
-        self._monotonic = monotonic
+        self.monotonic = monotonic or sim_batch.time.monotonic
+        self._pass_started = self.monotonic()
         self._emit = emit if emit is not None else _progress
         self._lock = threading.Lock()
         self._waiting: set[int] = set()
@@ -134,7 +142,7 @@ class _CapacityWatch:
             if state == "launched":
                 self._launch_events += 1
                 if self._first_launch_at is None:
-                    self._first_launch_at = self._monotonic()
+                    self._first_launch_at = self.monotonic()
             self._states[index] = state
             self._progress_locked()
 
@@ -152,7 +160,7 @@ class _CapacityWatch:
         counts = self._counts()
         if counts == self._last_counts:
             return
-        now = self._monotonic()
+        now = self.monotonic()
         final = counts[1] == 0 and counts[2] == 0 and not self._final_emitted
         if (
             not final
@@ -217,7 +225,7 @@ class _CapacityWatch:
             evidence = _refusal_evidence(exc)
             if job_id is not None:
                 self._named[index] = (job_id, code, capacity_wait_s, evidence)
-            now = self._monotonic()
+            now = self.monotonic()
             if (
                 self._last_emit is not None
                 and self._waiting == self._last_waiting
@@ -276,7 +284,13 @@ class _CapacityWatch:
             )
 
         try:
-            kwargs: dict[str, Any] = dict(on_refusal=on_refusal, history=self._history)
+            kwargs: dict[str, Any] = dict(
+                on_refusal=on_refusal,
+                history=self._history,
+                shard=index,
+                monotonic=self.monotonic,
+                deadline=self.deadline(config),
+            )
             if self.sleep is not None:
                 kwargs["sleep"] = self.sleep
             if attached is not None:
@@ -292,11 +306,11 @@ class _CapacityWatch:
                 )
             else:
                 observed = sim_batch.launch_job(
-                    config, job_id, on_phase=on_phase, **kwargs
+                    config, job_id, on_phase=on_phase, bounded=True, **kwargs
                 )
                 launched_at = sim_batch._utc_now()
         except BatchError as exc:
-            if exc.code in _RETRYABLE_LAUNCH_CODES:
+            if exc.code in UNLAUNCHED_LAUNCH_CODES:
                 self.launch_abandoned(index, job_id, exc, config)
             raise
         self.launched(index)
@@ -320,22 +334,18 @@ class _CapacityWatch:
         heartbeat printed after this line does not count it."""
         reason = refusal_reason(exc, config.capacity_wait_s)
         evidence = _refusal_evidence(exc)
+        ended = "not sent" if exc.code == BUDGET_EXPIRED_CODE else "refused"
         with self._lock:
             self._forget_waiting(index)
             self._emit(
-                f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}]"
+                f"klt sim: shard {index} ({job_id}): launch {ended} [{exc.code}]"
                 + (f" ({', '.join(evidence)})" if evidence else "")
                 + f" -- {reason}; shard left submitted, not launched"
                 + (self.passes.refusal_notice() if self.passes is not None else "")
             )
 
-    def per_shard_budget(self, max_concurrent: int | None) -> bool:
-        """Whether each shard's ``capacity_wait_s`` starts with its own
-        launch (issue #8558): only under a ``max_concurrent_jobs`` cap below
-        the shard count, which queues shards and dispatches them one at a
-        time. With every shard in flight at once they all compete for the
-        same fleet slots, and the run-wide deadline stands (#4018)."""
-        return max_concurrent is not None and max(1, max_concurrent) < self._total
+    def deadline(self, config: BatchConfig) -> float | None:
+        return shared_deadline(config, self._total, self._pass_started)
 
     def summary(self) -> None:
         """The end-of-run launch summary (issue #8558): the progress line
@@ -378,6 +388,7 @@ class _CapacityWatch:
         emission throttling are run-wide and left alone; waiting membership
         is rebuilt by the pass's own refusals."""
         with self._lock:
+            self._pass_started = self.monotonic()
             self._finished = self._total - len(set(refused))
             self._waiting.clear()
             self._named.clear()
@@ -465,6 +476,7 @@ def launch_single_job(
     member ends. Every other keyword is :func:`sim_batch.launch_job`'s own."""
     from . import sim_batch
 
+    kwargs["bounded"] = True  # every ``klt sim`` launch (issue #12243)
     on_refusal: Callable[[BatchError, int], None] | None = kwargs.pop(
         "on_refusal", None
     )
@@ -478,7 +490,7 @@ def launch_single_job(
     try:
         return sim_batch.launch_job(config, job_id, on_refusal=on_refusal, **kwargs)
     except BatchError as exc:
-        if exc.code in _RETRYABLE_LAUNCH_CODES and current_job_observer() is None:
+        if exc.code in UNLAUNCHED_LAUNCH_CODES and current_job_observer() is None:
             print_best_effort(
                 staged_job_message(
                     job_id, exc.code, refusal_reason(exc, config.capacity_wait_s)

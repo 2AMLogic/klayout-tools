@@ -49,7 +49,9 @@ def test_resume_reports_the_launch_it_made_and_omits_the_job_it_only_collected(
 
     # Shard 1 was submitted but never launched; resume launches it.
     job_id = _unlaunch(manifest_path, 1, "submitted")
-    runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+    runner.queue(
+        f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+    )
     _, _, environment = fleet(request=request, resume=True)
 
     assert "capacity_wait" not in environment["fleet"][0]  # collected only
@@ -117,7 +119,8 @@ def test_a_shard_resubmitted_under_a_spent_deadline_reports_the_configured_budge
     real_launch = sb.launch_job
 
     def _launch(config, job_id, **kwargs):
-        budgets[job_id] = config.capacity_wait_s
+        budgets[job_id] = kwargs["deadline"] - clock.now
+        assert config.capacity_wait_s == 600.0
         return real_launch(config, job_id, **kwargs)
 
     monkeypatch.setattr(sb, "_run_subprocess", _run)

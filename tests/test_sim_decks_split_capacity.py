@@ -206,8 +206,8 @@ def test_the_budget_the_line_names_is_the_effective_one(tmp_path, monkeypatch, c
     report = _run(tmp_path, request, max_units_per_job=2, capacity_wait_s=45)
 
     job = _shards(report)[1]["job_id"]
-    # One 30 s backoff, in slices so that a stop can end it (issue #11158).
-    assert clock.sleeps == [1.0] * 30
+    # One backoff, keeping half of 45 s (#12243), sliced for a stop (#11158).
+    assert clock.sleeps == [1.0] * 22 + [0.5]
     assert _capacity_lines(_stderr(capsys)) == [
         _waiting("2 of 3", _waiter(1, job, budget=45))
     ]
@@ -236,7 +236,7 @@ def test_a_wait_that_outlives_its_budget_is_closed_with_one_terminal_line(
         "pass",
     ]
     assert report["units"][2]["diagnostics"][0]["code"] == "batch_no_capacity"
-    assert fleet.launcher.attempts[job] == 6 and clock.now == 600.0
+    assert fleet.launcher.attempts[job] == 6 and clock.now == 570.0
     assert _capacity_lines(_stderr(capsys)) == [
         _waiting("2 of 3", _waiter(1, job)),
         _waiting("2 of 3", _waiter(1, job)),

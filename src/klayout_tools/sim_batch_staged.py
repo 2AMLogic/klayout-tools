@@ -26,7 +26,12 @@ from __future__ import annotations
 from typing import Any
 
 from ._broken_pipe import print_best_effort
-from .sim_batch_refusal import LAUNCH_UNKNOWN, RETRYABLE_LAUNCH_CODES, shell_arg
+from .sim_batch_refusal import (
+    BUDGET_EXPIRED_CODE,
+    LAUNCH_UNKNOWN,
+    UNLAUNCHED_LAUNCH_CODES,
+    shell_arg,
+)
 
 
 def _escaped(value: object) -> str:
@@ -68,8 +73,9 @@ def staged_job_message(job_id: str, code: str, reason: str) -> str:
     """The stderr line for a lone job whose launch ended in ``code`` after
     ``reason`` (why nothing more was waited for), naming the job it leaves."""
     job = _ids([job_id])
+    ended = "launch not sent" if code == BUDGET_EXPIRED_CODE else "launch refused"
     return (
-        f"klt sim: batch job {job}: launch refused [{code}] -- {reason}; "
+        f"klt sim: batch job {job}: {ended} [{code}] -- {reason}; "
         f"batch job {job} {_QUEUED}; {staged_advice(None, job_id)}"
     )
 
@@ -86,7 +92,7 @@ def staged_member_message(
         evidence = "the launch was acknowledged but allocation is unconfirmed"
     elif code == LAUNCH_UNKNOWN:
         evidence = "the paid launch timed out and the job may still start"
-    elif code not in RETRYABLE_LAUNCH_CODES:
+    elif code not in UNLAUNCHED_LAUNCH_CODES:
         evidence = "the launch outcome is unconfirmed"
     else:
         evidence = None

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
-from . import _warn, sim_batch_pdk
+from . import _warn, sim_batch_pdk, sim_batch_spawn
 from .sim_batch_contract import BATCH_RUNNER_MISMATCH_CODE
 from .sim_batch_contract_spec import _runner_gate_release
 from .sim_batch_image import require_profile_carries_pdk, separate_image_profile
@@ -75,7 +75,7 @@ class RecoveryPreflight:
         lacks the PDK (issue #12105), is refused without a pointer read."""
         from .sim_batch import _check_published_runner
 
-        with self._lock:
+        with sim_batch_spawn.slot(self._lock):
             if not self._checked:
                 try:
                     if self._recovery_check is not None:

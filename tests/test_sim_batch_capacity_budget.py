@@ -167,12 +167,8 @@ def test_the_budget_clock_is_per_shard_only_when_the_cap_queues_shards(
         tmp_path, monkeypatch, clock, hosts=3, max_concurrent=max_concurrent, wait_s=600
     )
 
-    clock.now = 250.0
-    assert fleet.shard_config().capacity_wait_s == (600.0 if per_shard else 350.0)
-
-    clock.now = 700.0  # the run-wide deadline is spent
-    assert fleet.shard_config().capacity_wait_s == (600.0 if per_shard else 0.0)
-    assert fleet.budget_spent.is_set() is (not per_shard)
+    for clock.now in (0.0, 250.0, 700.0):
+        assert fleet.watch.deadline(fleet.config) == (None if per_shard else 600.0)
 
 
 def test_a_shards_launch_budget_never_rewrites_the_configured_one(
@@ -187,10 +183,8 @@ def test_a_shards_launch_budget_never_rewrites_the_configured_one(
     fleet.config = replace(fleet.config, capacity_wait=CapacityWait(600.0, "flag"))
 
     clock.now = 250.0
-    shard_config = fleet.shard_config()
-
-    assert shard_config.capacity_wait_s == 350.0
-    assert shard_config.capacity_wait == CapacityWait(600.0, "flag")
+    assert fleet.watch.deadline(fleet.config) - clock.now == 350.0
+    assert fleet.config.capacity_wait == CapacityWait(600.0, "flag")
 
 
 @pytest.mark.parametrize("max_concurrent", [1, None])
@@ -203,8 +197,7 @@ def test_no_capacity_wait_is_still_a_single_attempt(
     )
 
     clock.now = 700.0
-    assert fleet.shard_config().capacity_wait_s == 0.0
-    assert not fleet.budget_spent.is_set()
+    assert fleet.watch.deadline(fleet.config) is None
 
 
 def test_a_retry_pass_under_a_cap_gives_each_queued_shard_its_own_budget(
@@ -226,9 +219,10 @@ def test_a_retry_pass_under_a_cap_gives_each_queued_shard_its_own_budget(
     )
 
     assert _lost(corners) == [True, True]
-    # Two shards x two passes, each waiting out its own 100 s budget, plus
-    # the retry pass's 5 s backoff (poll sleeps are 0 s).
-    assert sum(clock.sleeps) == pytest.approx(405.0)
+    # Two shards x two passes, each backing off for 70 s of its own 100 s
+    # budget (its last attempt keeps 30 s to answer, #12243), plus the retry
+    # pass's 5 s backoff (poll sleeps are 0 s).
+    assert sum(clock.sleeps) == pytest.approx(285.0)
 
 
 # --------------------------------------------------------------------------- #

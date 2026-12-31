@@ -7,8 +7,6 @@ blocking poller's never-started diagnostic and timeout check (moved out of
 
 from __future__ import annotations
 
-import json
-import subprocess
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +17,7 @@ from .sim_batch_contract import (
     PROFILE_ENV,
     PROVISION_SCRIPT_ENV,
     REGION_ENV,
+    BatchError,
     BatchPollTimeout,
 )
 from .sim_batch_observer import current_job_observer
@@ -228,26 +227,17 @@ class JobStatusPayload(dict[str, Any]):
 def _reread_status(
     config: BatchConfig, job_id: str, run: CommandRunner
 ) -> tuple[dict[str, Any] | None, bool]:
-    """Read ``status.json`` once more: ``(record, confirmed_missing)``.
-    ``confirmed_missing`` is ``True`` only when S3 answers that there is no
-    such object; with no record either, the read was inconclusive."""
-    # Both import ``sim_batch``, which imports this module.
-    from . import sim_batch
-    from .sim_batch_cancel import _status_object_missing
+    """Read ``status.json`` once more, as the first read does:
+    ``(record, confirmed_missing)``. A read that neither names a state nor
+    confirms there is no such object is inconclusive: ``(None, False)``."""
+    # It imports ``sim_batch``, which imports this module.
+    from .sim_batch_oneshot import _read_stated_status
 
-    uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
-    argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
     try:
-        result = run(argv, sim_batch._BATCH_AWS_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        record, why = _read_stated_status(config, job_id, run)
+    except BatchError:  # a credential failure says nothing about the object
         return None, False
-    if result.returncode != 0:
-        return None, _status_object_missing(result.stderr or "", uri)
-    try:
-        record = json.loads(result.stdout or "")
-    except ValueError:
-        return None, False
-    return (record if isinstance(record, dict) else None), False
+    return record, record is None and why is None
 
 
 def confirm_unstarted(

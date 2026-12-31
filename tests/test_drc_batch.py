@@ -31,6 +31,7 @@ from klayout_tools import _provenance, drc, sim_batch
 from klayout_tools import drc_batch as db
 from klayout_tools.cli import main
 from klayout_tools.drc_checkpoint import CHECKPOINT_ENV, CHECKPOINT_FILENAME
+from test_sim_batch_fleet_status import inventory
 
 FAKE_BUCKET = "fake-batch-jobs-000000000000"
 CLIENT_VERSION = "0.7.0"
@@ -427,6 +428,20 @@ def test_launch_refusal_is_batch_error_never_local(
     assert rc == 1
     assert error["error"]["code"] == "batch_no_capacity"
     assert "no local fallback" in error["error"]["message"]
+
+
+def test_cancelled_job_after_launch_timeout(repo, fake, capsys):
+    fake.statuses = ['{"state":"cancelled"}']
+    fake.failures["--apply"] = subprocess.TimeoutExpired("launch", 900)
+    fake.failures["status --json"] = fake_completed(json.dumps(inventory()))
+    rc, error = _run(
+        capsys,
+        _argv(
+            repo / "layout" / "reference.gds", "--backend", "batch", "--format", "json"
+        ),
+    )
+    assert rc == 1 and error["error"]["code"] == "batch_job_cancelled"
+    assert sum("--apply" in argv for argv in fake.calls) == 1
 
 
 @pytest.mark.parametrize(

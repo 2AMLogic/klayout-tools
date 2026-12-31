@@ -28,7 +28,7 @@ from test_sim_commands import _request as command_request
 from test_sim_commands import fake as command_fleet  # noqa: F401 (pytest fixture)
 from test_sim_decks import batch_deck_request, write_request, write_stub_engine
 from test_sim_decks_batch_split import _install, _MultiFleet
-from test_sim_set_stall_retry import _fleet_job_store, _shards
+from test_sim_set_stall_retry import _fleet_job_store, _launch_clock, _shards
 
 
 class _SaturatedFleet(_FakeRunner):
@@ -127,6 +127,7 @@ def test_command_capacity_refusal_retries_with_only_a_request_wait_budget(
     monkeypatch,
     command_fleet,  # noqa: F811
 ):
+    _launch_clock(monkeypatch)
     path = Path(command_request(tmp_path))
     request = json.loads(path.read_text())
     request["batch"] = {"capacity_wait_s": 0.01}
@@ -183,6 +184,7 @@ def test_inconclusive_status_preserves_job_after_poll_timeout(
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
     runner = _NoStatusFleet(status_read)
     _install_fake_batch_transport(monkeypatch, runner=runner)
+    _launch_clock(monkeypatch)
     _write_body(tmp_path)
     request = _batch_request(tmp_path)
     request["batch"].update(poll_timeout_s=0.3, poll_interval_s=0.01)
@@ -329,8 +331,8 @@ def test_corner_capacity_refusals_survive_shard_merge_and_hold_admission(
     # Force worker-first delivery of the refused shard report. Admission still runs.
     monkeypatch.setattr(sim_set_runtime._ShardTracker, "scan_stall", lambda *_: None)
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
-    inner_sleeps = []
-    monkeypatch.setattr(sb, "_abortable_sleep", lambda abort: inner_sleeps.append)
+    clock = _launch_clock(monkeypatch)
+    monkeypatch.setattr(sb, "_abortable_sleep", lambda abort: clock.sleep)
     _write_body(tmp_path)
     paths = [
         str(
@@ -360,7 +362,7 @@ def test_corner_capacity_refusals_survive_shard_merge_and_hold_admission(
     assert len(original) == 2
     attempts = 2 if outcome == "exhausted" else 1
     assert (
-        inner_sleeps.count(sim_set.CAPACITY_RETRY_BACKOFF_S) == attempts * inner_retries
+        clock.sleeps.count(sim_set.CAPACITY_RETRY_BACKOFF_S) == attempts * inner_retries
     )
     assert all(
         sum(argv[3] == job for argv in launches) >= 1 + inner_retries

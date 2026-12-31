@@ -58,11 +58,14 @@ def dispatch_corner_shards(
     shards: list[list[CornerPoint]],
     uploads: dict[int, tuple[BatchJobSpec, str]],
     runner: remote_transport.CommandRunner | None = None,
+    *,
+    deadline: float | None,
 ) -> None:
     """Upload and launch every ``pending`` or ``submitted`` shard of a published
     plan, :func:`dispatch_width` at a time, taken in plan order. The launch gate
     still bounds the launcher commands and runs them one at a time after a
-    capacity refusal.
+    capacity refusal. A positive ``capacity_wait_s`` is one deadline for the
+    launches of every shard, uploads included (#12243).
 
     Each shard records ``launching`` in the map before its own paid command.
     Once one shard fails no further shard starts; those already started settle.
@@ -90,7 +93,9 @@ def dispatch_corner_shards(
             if failed.is_set() and not launch_process.stop_requested():
                 return
             try:
-                _launch_shard(config, manifest, shards, uploads, entry, sleep, runner)
+                _launch_shard(
+                    config, manifest, shards, uploads, entry, deadline, sleep, runner
+                )
             except (sim_batch.BatchError, SimError) as exc:
                 errors[index] = exc
                 failed.set()
@@ -144,6 +149,7 @@ def _launch_shard(
     shards: list[list[CornerPoint]],
     uploads: dict[int, tuple[BatchJobSpec, str]],
     entry: dict[str, Any],
+    deadline: float | None,
     sleep: Callable[[float], None],
     runner: remote_transport.CommandRunner | None,
 ) -> None:
@@ -172,6 +178,9 @@ def _launch_shard(
             runner=runner,
             sleep=sleep,
             on_phase=partial(manifest.mark, index),
+            bounded=True,
+            deadline=deadline,
+            shard=index,
         )
     manifest.mark(index, "launched")
 

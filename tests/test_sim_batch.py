@@ -27,7 +27,7 @@ import jsonschema
 import pytest
 
 from helpers.batch_owner_fakes import answers_heartbeats
-from helpers.batch_status_fakes import missing_until_launched
+from helpers.batch_status_fakes import missing_status, missing_until_launched
 from helpers.subprocess_fakes import (
     INPUTS_UPLOAD_ARGV,
     fail_shard_uploads,
@@ -7450,7 +7450,7 @@ def test_resume_launches_a_submitted_never_launched_shard_once(tmp_path, monkeyp
     fleet()
     job_id = _unlaunch(manifest_path, 1, "submitted")
     launches_before = len(_launches(runner))
-    runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+    runner.queue(f"{job_id}/status.json", missing_status())
 
     _, _, environment = fleet(resume=True)
 
@@ -7474,7 +7474,7 @@ def test_resume_never_relaunches_a_possibly_launched_shard(
     job_id = _unlaunch(manifest_path, 1, state)
     launches_before = len(_launches(runner))
     if not status_published:
-        runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+        runner.queue(f"{job_id}/status.json", missing_status())
 
     fleet(resume=True)
 
@@ -7785,8 +7785,8 @@ def test_fleet_capacity_wait_retries_a_refused_shard(tmp_path, monkeypatch, caps
 
 
 def test_fleet_capacity_wait_budget_is_per_shard_under_a_cap(tmp_path, monkeypatch):
-    # One worker, every launch refused, 100 s of wait: under a cap each shard
-    # waits its own budget (#8558), ~200 s in all -- not one run-wide ~100 s.
+    # One worker, every launch refused, 100 s of wait: under a cap each shard backs
+    # off for 70 s of its own budget (#8558, #12243), 140 s in all, not one ~70 s.
     runner, clock, (corners, _, environment) = _capacity_fleet(
         tmp_path, monkeypatch, hosts=2, refusals=50, wait_s=100
     )
@@ -7797,7 +7797,7 @@ def test_fleet_capacity_wait_budget_is_per_shard_under_a_cap(tmp_path, monkeypat
         assert "batch_concurrency_cap" in message
         assert "capacity wait budget" in message
     assert environment["unlaunched_shards"] == 2  # issue #4856: resumable signal
-    assert sum(clock.sleeps) == pytest.approx(200.0, abs=1.0)
+    assert sum(clock.sleeps) == pytest.approx(140.0, abs=1.0)
 
 
 def test_fleet_without_capacity_wait_is_one_attempt(tmp_path, monkeypatch, capsys):

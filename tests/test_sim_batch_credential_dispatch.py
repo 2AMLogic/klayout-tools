@@ -229,7 +229,9 @@ def test_resume_credential_failure_launches_only_the_recorded_job(
     fleet()
     job_id = _unlaunch(manifest_path, 1, "submitted")
     runner.calls.clear()
-    runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+    runner.queue(
+        f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+    )
     runner.queue(
         f"launch --job {job_id} --apply",
         fake_completed(returncode=255, stderr="Unable to locate credentials"),

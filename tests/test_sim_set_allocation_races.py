@@ -30,6 +30,7 @@ def test_sighting_after_owner_returns_survives_another_invocation(
     second.write_bytes(first.read_bytes())
     _clocked_polls(monkeypatch, clock)
     finished = threading.Event()
+    sibling_launched = threading.Event()
     run_one = sim_set._run_one
     jobs = {}
     resuming = False
@@ -43,11 +44,15 @@ def test_sighting_after_owner_returns_survives_another_invocation(
 
     def transport(argv, timeout):
         if argv[1] == "launch" and "--apply" in argv:
-            jobs[Path(current_job_observer().label).stem] = argv[3]
+            member = Path(current_job_observer().label).stem
+            jobs[member] = argv[3]
+            if member == "second":
+                sibling_launched.set()
         if argv[-2].endswith("/status.json"):
             job = argv[-2].split("/")[-2]
-            if not resuming and job == jobs.get("second"):
-                assert finished.wait(5)
+            if not resuming:
+                ready = finished if job == jobs.get("second") else sibling_launched
+                assert ready.wait(5)
             error = (
                 "AccessDenied"
                 if not resuming and job == jobs.get("request")

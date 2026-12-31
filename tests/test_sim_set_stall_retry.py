@@ -21,8 +21,10 @@ from test_sim_batch import (
     FAKE_BUCKET,
     _batch_request,
     _fake_report,
+    _FakeClock,
     _FakeRunner,
     _install_fake_batch_transport,
+    _SbTime,
     _write_body,
     _write_request,
     _write_set,
@@ -36,6 +38,13 @@ SET_SCHEMA_PATH = (
 )
 #: A launch budget short enough that several scheduler polls fit in a run.
 BUDGET_S = 0.05
+
+
+def _launch_clock(monkeypatch):
+    """Only simulated work consumes the fake fleet's launch budget."""
+    clock = _FakeClock()
+    monkeypatch.setattr(sb, "time", _SbTime(clock))
+    return clock
 
 
 def _fast_scan(monkeypatch, clock=None) -> threading.Event:

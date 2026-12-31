@@ -303,7 +303,9 @@ def test_attaching_the_map_launches_a_submitted_shard_and_records_it(
     _receipt_path(artifacts, job_id).unlink()
     # The attach probes the shard, then the launch confirms it is unstarted.
     for _ in range(2):
-        runner.queue(f"{job_id}/status.json", fake_completed(returncode=1))
+        runner.queue(
+            f"{job_id}/status.json", fake_completed(returncode=1, stderr="NoSuchKey")
+        )
     launches = len(_launches(runner))
 
     dispatch(keep_artifacts=True, resume=True, attach_only=True)  # --attach <map>

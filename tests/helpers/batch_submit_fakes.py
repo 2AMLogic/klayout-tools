@@ -92,7 +92,7 @@ class FakeBucket(_FakeRunner):
 
     def _read_status(self) -> object:
         if self.status is None:
-            return fake_completed("", returncode=1, stderr="(404): Not Found")
+            return fake_completed("", returncode=1, stderr="An error occurred (404)")
         return fake_completed(self.status)
 
     def _head(self, argv: list[str]) -> object:

@@ -740,11 +740,11 @@ def _side_status(measurement: dict[str, Any] | None) -> str:
     return measurement["status"] if measurement is not None else "error"
 
 
-#: Issue #3062: the failing stage of an errored ``delta[]`` row, keyed by the
-#: diagnostic or ``SimError`` code that names it.
+#: Issue #3062: errored ``delta[]`` row stage, by diagnostic/``SimError`` code.
 _ERROR_STAGE_BY_CODE = {
     "batch_no_capacity": "submit",
     "batch_concurrency_cap": "submit",
+    "batch_launch_budget_expired": "submit",
     "batch_launch_credentials": "submit",
     "batch_job_failed": "execute",
     "batch_job_timeout": "execute",

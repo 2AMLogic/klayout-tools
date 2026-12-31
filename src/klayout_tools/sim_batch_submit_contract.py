@@ -21,7 +21,6 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from ._digest import canonical_json_sha256, normalize_sha256
-from .sim_batch_contract import BATCH_WAITING_STATES
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_corner_recovery import IDENTITY_ENV, SUBMISSION_FIELD
 from .sim_batch_knobs import DEFAULT_BATCH_CAPACITY
@@ -29,9 +28,7 @@ from .sim_batch_request_identity import collection_request_sha256
 from .sim_batch_stale import _submitted_timeout_s
 from .sim_errors import SimError
 
-#: The ``status.json`` states only a job that got an instance reaches. A queued
-#: job can publish ``pending``, and ``cancelled`` can withdraw one that never ran.
-_RAN_STATES = (*BATCH_WAITING_STATES, "done", "failed", "timeout")
+UNSETTLED_STATES = ("pending", "submitted", "launching")
 
 
 def _read_contract(
@@ -72,13 +69,13 @@ def reconcile_launched(
     or pay for it twice. Such a job is unlaunched only when its ``status.json``
     is confirmed missing and the inventory accounts for every instance without
     listing it; anything else raises. A ``launching`` row moves only on an
-    instance or a status that says the job ran (:data:`_RAN_STATES`), and
-    otherwise stays as it is: the retry never launches it again
+    instance or a status that says the job ran. Otherwise it stays as it is:
+    the retry never launches it again
     (issue #12300)."""
     unsettled = {
         key: str(entry["job_id"])
         for key, entry in entries.items()
-        if entry.get("state") in ("pending", "submitted", "launching")
+        if entry.get("state") in UNSETTLED_STATES
     }
     if not unsettled:
         return
@@ -122,9 +119,12 @@ def _status_says_ran(
     cannot be read is no evidence."""
     try:
         status = sim_batch._read_status(config, job_id, run)
-    except sim_batch.BatchError:
+    except (sim_batch.BatchError, UnicodeError):
         return False
-    return status is not None and status.get("state") in _RAN_STATES
+    return (
+        status is not None
+        and status.get("state") in sim_batch_launch_record.ALLOCATION_STATES
+    )
 
 
 def _settings(document: dict[str, Any]) -> dict[str, Any]:

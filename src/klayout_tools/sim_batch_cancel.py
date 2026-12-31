@@ -30,7 +30,7 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
-from . import remote_transport, sim_batch
+from . import remote_transport, sim_batch, sim_batch_oneshot
 from .sim_batch_async import (
     _JOB_ID_RE,
     _MISSING_HEAD_CODES,
@@ -43,6 +43,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_observer import INSTANCE_LISTED_STATE
+from .sim_batch_transport import _SERVICE_ERROR
 from .sim_errors import SimError
 
 #: Machine-readable ``error.code`` when the fleet script refuses a cancel
@@ -69,8 +70,11 @@ _S3_READ_ERROR = re.compile(
     r"(?:aws: \[ERROR\]: )?An error occurred \(([^)]+)\)"
     r"(?= when calling the (?:HeadObject|GetObject) operation\b|:|$)"
 )
+#: How the AWS CLI opens a line that reports a failed command.
+_ERROR_LINES = ("aws: [ERROR]:", "fatal error:", "download failed:")
 
-#: One cancel is an instance listing, one S3 write and one terminate call.
+#: A set's queued-only withdrawal: an instance listing, one S3 write and one
+#: terminate call. ``--cancel`` is bounded much tighter (``sim_batch_oneshot``).
 _CANCEL_TIMEOUT_S = 900.0
 
 #: Schema version of the cancel envelope (a new document, so it starts at 1).
@@ -174,18 +178,30 @@ def _run_cancel(
     ]
     if config.region:
         argv += ["--region", config.region]
+    # The one-shot verb is time-bounded; a set's cancel-queued is not.
+    limited = sim_batch_oneshot.cancel_runner(run) if verb == "cancel" else None
     try:
         result = sim_batch._run_checked(
-            run,
+            limited or run,
             argv,
-            _CANCEL_TIMEOUT_S,
+            sim_batch_oneshot.CANCEL_COMMAND_TIMEOUT_S
+            if limited
+            else _CANCEL_TIMEOUT_S,
             f"batch-fleet-provision.sh {verb}",
             classify=_classify_cancel_failure,
             redact=config.bucket,
         )
+    except UnicodeError:  # raised decoding the answer of a command already sent
+        # ``from None``: the exception holds the provider's raw bytes.
+        raise sim_batch_oneshot.cancel_undecodable(job_id, verb) from None
     except BatchError as exc:
         if exc.code == CANCEL_NOTHING_TO_CANCEL_CODE:
-            raise _nothing_to_cancel(config, job_id, run, exc) from exc
+            if limited:
+                limited.optional()
+            raise _nothing_to_cancel(config, job_id, limited or run, exc) from exc
+        if limited:
+            failure = sim_batch_oneshot.cancel_failure(config, job_id, limited, exc)
+            raise failure from exc
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     return config, result
 
@@ -214,6 +230,9 @@ def cancel_job_with_destination(
     :class:`BatchCancelNothingToCancel` with a hint when the status check
     identifies a pending job. Other script failures raise :class:`SimError`
     with the bucket redacted from stderr.
+
+    The script and the follow-up reads share one time budget; a script stopped
+    by it is ``batch_cancel_unconfirmed`` and is not retried (issue #12243).
     """
     config, result = _run_cancel(request, job_id, "cancel", runner)
     payload: dict[str, Any] = {
@@ -279,6 +298,19 @@ def _status_object_missing(stderr: str, uri: str) -> bool:
     return (error[1] if error else detail) in _MISSING_HEAD_CODES
 
 
+def _status_object_confirmed_missing(stderr: str, uri: str) -> bool:
+    """Whether a download's whole report says the key is missing. The CLI may
+    print warnings around its error; another error beside it is a conflict,
+    which confirms nothing."""
+    missing = False
+    for line in stderr.strip().splitlines():
+        if _status_object_missing(line, uri):
+            missing = True
+        elif line.startswith(_ERROR_LINES) or _SERVICE_ERROR.search(line):
+            return False
+    return missing
+
+
 def _staged_state(
     config: sim_batch.BatchConfig, job_id: str, run: remote_transport.CommandRunner
 ) -> str | None:
@@ -291,9 +323,8 @@ def _staged_state(
             status = json.loads(result.stdout)
             state = status.get("state") if isinstance(status, dict) else None
             return state if isinstance(state, str) and state else None
-        if _status_object_missing(result.stderr or "", uri) and sim_batch.job_exists(
-            config, job_id, runner=run
-        ):
+        missing = _status_object_confirmed_missing(result.stderr or "", uri)
+        if missing and sim_batch.job_exists(config, job_id, runner=run):
             return PENDING_STATE
     except Exception:  # Transport or decoding failures leave the state unknown.
         return None

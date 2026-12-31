@@ -5,7 +5,7 @@ file-size ceiling."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_launch_process as launch_process
 from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
@@ -14,6 +14,12 @@ from .sim_batch_contract import (
     BATCH_WAITING_STATES,
     CANCELLED_STATE,
     BatchError,
+)
+from .sim_batch_launch_bounds import (
+    LaunchBounds,
+    admission_deadline,
+    admission_runner,
+    admitting,
 )
 from .sim_batch_launch_seen import CancelledUnlaunched, observed_state
 
@@ -42,7 +48,6 @@ def _attached_job_started(
     later, during this run's own wait, is polled like any other and not
     submitted again."""
     from . import sim_batch_cancel
-    from .sim_batch import _read_status
 
     if confirm_queued:
         # Workers can boot before status exists. Probe status on both sides
@@ -58,7 +63,8 @@ def _attached_job_started(
             return True
         return None
     if sharded:  # the shard map records that no launch was attempted
-        status = _read_status(config, job_id, run)
+        # Only a confirmed missing object shows that: a failed read raises.
+        status = sim_batch_launch_record.published_status(config, job_id, run)
         if (
             on_entry
             and observed_state(status) == CANCELLED_STATE
@@ -89,7 +95,7 @@ class UnlaunchedJob:
     ) -> None:
         self._config = config
         self._job_id = job_id
-        self._run = run
+        self._run = admission_runner(run)
         self._confirm_queued = confirm_queued
         self._record = record
         self._notify = notify
@@ -106,6 +112,30 @@ class UnlaunchedJob:
         if self._identified():
             raise AllocationIdentified
 
+    def admit(
+        self,
+        admit_dispatch: Callable[..., None] | None,
+        launch_kwargs: dict[str, Any],
+    ) -> None:
+        """The checks ahead of the launch, held to the deadline it will keep: a
+        fleet's shared one, else one that starts now. ``launch_kwargs`` takes it
+        on to :func:`sim_batch.launch_job`."""
+        from . import sim_batch
+
+        bounds = LaunchBounds(
+            self._config,
+            self._job_id,
+            launch_kwargs.get("monotonic") or sim_batch.time.monotonic,
+            launch_kwargs.get("shard"),
+            launch_kwargs.get("deadline"),
+        )
+        launch_kwargs["deadline"] = bounds.deadline
+        with admitting(bounds), admission_deadline():
+            self.confirm_unstarted()
+            if admit_dispatch is not None:
+                admit_dispatch(self.confirm_unstarted)
+
+    @admission_deadline()
     def confirm_unstarted(self) -> None:
         """Return only if the fleet shows the job still needs its launch.
         An inconclusive read keeps the submission instead of paying twice."""

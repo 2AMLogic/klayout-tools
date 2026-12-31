@@ -15,6 +15,7 @@ launch timed out is only ever confirmed, never launched
 from __future__ import annotations
 
 import contextlib
+import json
 import subprocess
 import time
 from collections.abc import Callable
@@ -26,10 +27,12 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import (
     _ATTACH_UNSTARTED_GRACE_S,
     _BATCH_AWS_TIMEOUT_S,
+    BATCH_WAITING_STATES,
     DEFAULT_POLL_INTERVAL_S,
     BatchError,
 )
 from .sim_batch_earlier_receipt import EarlierReceipt
+from .sim_batch_oneshot import read_failure
 from .sim_batch_refusal import (
     BatchLaunchUnknown,
     attach_through,
@@ -51,9 +54,12 @@ STATUS_UNREADABLE_CODE = "batch_job_status_unreadable"
 #: Receipt ``state`` from before the launch command until its outcome is known.
 LAUNCHING_STATE = "launching"
 
-# Receipts and shard map rows set it before spending, so a failed update cannot
-# make a timeout retryable. An outcome other than a timeout clears it.
+# Set before spending. A timeout or unreadable response leaves it set until
+# the inventory or a worker state confirms the allocation.
 OUTCOME_UNKNOWN = "launch_outcome_unknown"
+
+# A queued job can publish pending and be cancelled without getting an instance.
+ALLOCATION_STATES = (*BATCH_WAITING_STATES, "done", "failed", "timeout")
 
 _T = TypeVar("_T")
 
@@ -248,13 +254,21 @@ def _age_s(receipt: dict[str, Any], field: str) -> float:
 
 
 def status_published(config: BatchConfig, job_id: str, run: CommandRunner) -> bool:
-    """Whether ``job_id`` has a ``status.json``, which only a launched job does.
+    """Whether ``job_id`` has a ``status.json``, even if it is still queued.
+    Raises like :func:`published_status`."""
+    return published_status(config, job_id, run) is not None
 
-    ``False`` only when the bucket says the object is missing. Any other failed
+
+def published_status(
+    config: BatchConfig, job_id: str, run: CommandRunner
+) -> dict[str, Any] | None:
+    """``job_id``'s ``status.json``; ``{}`` when the object holds no record.
+
+    ``None`` only when the bucket says the object is missing. Any other failed
     read says nothing about the launch and raises the :class:`BatchError` to
     stop with, unless something else settles it."""
     from . import sim_batch
-    from .sim_batch_cancel import _status_object_missing
+    from .sim_batch_cancel import _status_object_confirmed_missing
 
     uri = f"{sim_batch.job_uri(config, job_id)}/status.json"
     argv = sim_batch._aws_argv(config, "s3", "cp", uri, "-")
@@ -265,19 +279,24 @@ def status_published(config: BatchConfig, job_id: str, run: CommandRunner) -> bo
         result = run_aws(run, argv, _BATCH_AWS_TIMEOUT_S, label)
     except BatchCredentialError as exc:
         cause, code, reason = exc, exc.code, str(exc)
-    except (OSError, UnicodeError, subprocess.TimeoutExpired) as exc:
-        cause, reason = exc, f"{label} failed: {exc}"
+    except subprocess.TimeoutExpired as exc:
+        cause, reason = exc, f"{label} got no answer in time"
+    except (OSError, UnicodeError) as exc:
+        cause, reason = exc, f"{label} could not run ({type(exc).__name__})"
     else:
         if result.returncode == 0:
-            return True
+            try:
+                record = json.loads(result.stdout or "")
+            except ValueError:
+                return {}
+            return record if isinstance(record, dict) else {}
         detail = (result.stderr or "").strip()
-        # The CLI may print warnings of its own before the error.
-        if any(_status_object_missing(line, uri) for line in detail.splitlines()):
-            return False
-        reason = f"{label} failed (exit {result.returncode}): {detail}"
+        if _status_object_confirmed_missing(detail, uri):
+            return None
+        reason = f"{label} {read_failure(result)}"  # never the provider's text
     raise BatchError(
         f"cannot tell whether batch job {job_id} was launched, so it was not "
-        f"launched again: {reason.replace(config.bucket, '<bucket>')}",
+        f"launched again: {reason}",
         code=code,
         recovery_hint=(
             "Run again with --resume once its status can be read, or collect it "
@@ -313,13 +332,18 @@ def instance_listed(
 
 
 def _probe_launch(
-    config: BatchConfig, job_id: str, run: CommandRunner
+    config: BatchConfig, job_id: str, run: CommandRunner, *, require_allocation: bool
 ) -> tuple[bool | None, BatchError | None]:
     sim_batch_observer.admit_dispatch()
     # An instance that leaves the inventory between reads has published its status.
     listed = instance_listed(config, job_id, run)
     try:
-        if listed or status_published(config, job_id, run):
+        if listed:
+            return True, None
+        status = published_status(config, job_id, run)
+        if status is not None and (
+            not require_allocation or status.get("state") in ALLOCATION_STATES
+        ):
             return True, None
     except BatchError as exc:
         return listed, exc
@@ -327,8 +351,8 @@ def _probe_launch(
 
 
 def launch_seen(config: BatchConfig, job_id: str, run: CommandRunner) -> bool:
-    """One look for evidence of a launch: a listed instance or a status."""
-    return _probe_launch(config, job_id, run)[0] is True
+    """One look for a listed instance or a state that requires one."""
+    return _probe_launch(config, job_id, run, require_allocation=True)[0] is True
 
 
 def unrecorded_launch(job_id: str, path: str) -> BatchError:
@@ -349,12 +373,14 @@ def wait_for_unknown_launch(
     sleep: Callable[[float], None] | None = None,
     way_out: str | None = None,
 ) -> None:
-    """Wait for evidence of a timed-out paid launch without authorizing a retry.
+    """Wait for evidence of an uncertain paid launch without authorizing a retry.
     ``way_out`` is appended to the refusal for a caller whose error is
     reported as is, with no command built from the request."""
     remaining_s = grace_s = min(_ATTACH_UNSTARTED_GRACE_S, config.poll_timeout_s)
     while True:
-        confirmed, unreadable = _probe_launch(config, job_id, run)
+        confirmed, unreadable = _probe_launch(
+            config, job_id, run, require_allocation=True
+        )
         if confirmed:
             return
         if remaining_s <= 0:

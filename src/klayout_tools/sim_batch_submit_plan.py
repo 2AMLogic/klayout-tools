@@ -23,6 +23,13 @@ from . import (
 )
 from .sim_batch_contract import BATCH_REQUEST_FILENAME
 from .sim_batch_contract_spec import BatchJobInput, BatchJobSpec
+from .sim_batch_launch_bounds import (
+    LaunchBounds,
+    admission_deadline,
+    admission_runner,
+    admitting,
+    shared_deadline,
+)
 from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
@@ -32,6 +39,7 @@ from .sim_batch_shards import (
     shard_map_mismatch,
 )
 from .sim_batch_submit_contract import (
+    UNSETTLED_STATES,
     reconcile_launched,
     retain_submission,
     verify_uploaded_contracts,
@@ -364,26 +372,45 @@ def submit_batch_shards(
 
     upload_copies: dict[int, tuple[BatchJobSpec, str]] = {}
     uploaded: dict[str, str] = {}
+    deadline: float | None = None
 
     def admit(
         staging: str,
         reusable: sim_batch._ShardEntries,
         pending: sim_batch._ShardEntries,
     ) -> None:
-        # First, so that a row whose job.json cannot be found is checked too.
-        reconcile_launched(reusable, config, runner=runner)
-        uploaded.update(uploaded_unlaunched(reusable, config, runner=runner))
-        verify_uploaded_contracts(
-            manifest.path,
-            reusable,
-            uploaded,
-            config,
-            job_bound_s,
-            request=request,
-            prepare=prepare,
-            request_changed=manifest.request_changed,
-            runner=runner,
-        )
+        nonlocal deadline
+        if reusable:
+            # A retry must decide whether it can pay for a retained job before
+            # dispatch. Those reads spend the same budget as the launches.
+            first = next(
+                (
+                    row
+                    for row in reusable.values()
+                    if row.get("state") in UNSETTLED_STATES
+                ),
+                next(iter(reusable.values())),
+            )
+            bounds = LaunchBounds(config, first["job_id"], sim_batch.time.monotonic)
+            deadline = bounds.deadline
+            read = admission_runner(
+                runner if runner is not None else sim_batch._run_subprocess
+            )
+            with admitting(bounds), admission_deadline():
+                reconcile_launched(reusable, config, runner=read)
+                uploaded.update(uploaded_unlaunched(reusable, config, runner=read))
+                verify_uploaded_contracts(
+                    manifest.path,
+                    reusable,
+                    uploaded,
+                    config,
+                    job_bound_s,
+                    request=request,
+                    prepare=prepare,
+                    request_changed=manifest.request_changed,
+                    runner=read,
+                )
+                bounds.checked_remaining("checking retained jobs", paid=False)
         entries = {**reusable, **pending}
         new_uploads = {
             key
@@ -424,7 +451,11 @@ def submit_batch_shards(
             )
         discard_record(os.path.dirname(manifest.path))
         enable_error_report()  # also when every upload is already there
-        dispatch_corner_shards(config, manifest, shards, upload_copies, runner)
+        if deadline is None:
+            deadline = shared_deadline(config, len(shards), sim_batch.time.monotonic())
+        dispatch_corner_shards(
+            config, manifest, shards, upload_copies, runner, deadline=deadline
+        )
     identities = [
         {
             "index": int(entry["index"]),

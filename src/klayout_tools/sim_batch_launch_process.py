@@ -30,6 +30,7 @@ from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, ParamSpec, TypeVar
 
+from . import sim_batch_launch_bounds as launch_bounds
 from ._broken_pipe import print_diagnostic
 from .remote_launcher import _signal_handlers_install, _signal_handlers_restore
 from .sim_batch_contract import BatchClientInterrupted
@@ -336,6 +337,7 @@ def run(
     """``subprocess.run`` with captured text, except that the process group of a
     launcher, or of a :func:`stoppable_transfers` command, is tied to this
     process."""
+    timeout_s = launch_bounds.capped_timeout(argv, timeout_s)
     supervised = argv[1:3] == ["launch", "--job"] or _transfer_job.get() is not None
     if not supervised or os.name != "posix":
         return subprocess.run(
@@ -368,12 +370,23 @@ def _interrupted(
     )
 
 
-def _withdrawn(status: io.BufferedIOBase | io.RawIOBase) -> bool:
+def _withdrawn(
+    status: io.BufferedIOBase | io.RawIOBase, wait_s: float | None = None
+) -> bool:
     """Whether the supervisor of an interrupted launch confirms that its
     launcher never ran; ``False`` when it cannot say."""
-    if not select.select([status], [], [], TERM_GRACE_S + _REPORT_SLACK_S)[0]:
+    if wait_s is None:
+        wait_s = TERM_GRACE_S + _REPORT_SLACK_S
+    if not select.select([status], [], [], wait_s)[0]:
         return False
     return os.read(status.fileno(), 64) == b"not-started"
+
+
+def _refuse_lapsed(kind: str, timeout_s: float, admit_by: float) -> None:
+    """Raise for a launcher the supervisor refused because ``admit_by`` passed."""
+    if kind == "not-started" and time.monotonic() >= admit_by:
+        if expired := launch_bounds.never_sent(timeout_s, lapsed=True):
+            raise expired
 
 
 def _run_launcher(
@@ -382,6 +395,7 @@ def _run_launcher(
     job_id = _transfer_job.get() or argv[3]
     lifeline_read, lifeline_write = os.pipe()
     status_read, status_write = os.pipe()
+    admit_by = launch_bounds.admit_by()
     with (
         os.fdopen(lifeline_write, "wb", buffering=0) as lifeline,
         os.fdopen(status_read, "rb") as status,
@@ -400,11 +414,11 @@ def _run_launcher(
                         str(lifeline_read),
                         str(status_write),
                         str(TERM_GRACE_S),
+                        str(admit_by),
                         *argv,
                     ],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
-                    text=True,
                     env=env,
                     pass_fds=(lifeline_read, status_write),
                     # Out of the client's group, so that killing that group
@@ -414,7 +428,16 @@ def _run_launcher(
             finally:
                 os.close(lifeline_read)
                 os.close(status_write)
-            stdout, stderr = _communicate(supervisor, lifeline, argv, timeout_s)
+            try:
+                stdout, stderr = _communicate(supervisor, lifeline, argv, timeout_s)
+            except subprocess.TimeoutExpired:
+                # ``_communicate`` already waited for the supervisor, so its
+                # receipt is in the pipe by now if it could write one.
+                if supervisor.poll() is not None and _withdrawn(status, 0):
+                    lapsed = time.monotonic() >= admit_by
+                    if expired := launch_bounds.never_sent(timeout_s, lapsed):
+                        raise expired from None
+                raise
             outcome = status.read().decode("ascii").split()
         except BatchClientInterrupted as exc:
             # A signal handler raised past the status read below. Keep what the
@@ -439,21 +462,35 @@ def _run_launcher(
             started=kind != "not-started",
             paid="--apply" in argv,
         )
-    return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+    _refuse_lapsed(kind, timeout_s, admit_by)
+    # Read the supervisor's receipt before decoding either stream. A broken
+    # encoding must not hide a confirmed withdrawal or a spawn failure.
+    return subprocess.CompletedProcess(
+        argv, returncode, _decode_output(stdout), _decode_output(stderr)
+    )
+
+
+def _decode_output(data: bytes) -> str:
+    """Keep the universal newlines of subprocess text mode."""
+    return data.decode().replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _communicate(
-    supervisor: subprocess.Popen[str],
+    supervisor: subprocess.Popen[bytes],
     lifeline: io.IOBase,
     argv: list[str],
     timeout_s: float,
-) -> tuple[str, str]:
+) -> tuple[bytes, bytes]:
     try:
-        return supervisor.communicate(timeout=timeout_s)
+        return launch_bounds.communicate(supervisor, timeout_s)
     except BaseException as exc:  # the launch timeout, Ctrl-C, a signal handler
         lifeline.close()
-        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
-            supervisor.communicate(timeout=TERM_GRACE_S + _REPORT_SLACK_S)
         if isinstance(exc, subprocess.TimeoutExpired):
-            raise subprocess.TimeoutExpired(argv, timeout_s) from None
+            launch_bounds.stopping()
+        output = None
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+            output = supervisor.communicate(timeout=TERM_GRACE_S + _REPORT_SLACK_S)
+        if isinstance(exc, subprocess.TimeoutExpired):
+            stdout, stderr = output or (exc.output, exc.stderr)
+            raise subprocess.TimeoutExpired(argv, timeout_s, stdout, stderr) from None
         raise
