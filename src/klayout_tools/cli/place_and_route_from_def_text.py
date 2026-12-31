@@ -18,7 +18,11 @@ def print_from_def_text(report: dict) -> None:
     print(f"def_content_hash: {inputs['def_content_hash']}")
     print(f"tech_lef: {inputs['tech_lef']}")
     print(f"cell_lef: {inputs['cell_lef']}")
-    print(f"cell_gds: {inputs['cell_gds']}")
+    if "master_gds" in inputs:
+        for master, path in inputs["master_gds"].items():
+            print(f"master_gds[{master}]: {path}")
+    else:
+        print(f"cell_gds: {inputs['cell_gds']}")
     gds = inputs.get("gds")
     if gds is not None:
         print()

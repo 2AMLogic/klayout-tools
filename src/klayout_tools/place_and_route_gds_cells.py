@@ -24,6 +24,7 @@ import math
 import os
 import tempfile
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any
 
@@ -32,6 +33,7 @@ from ._layout import write_layout
 from .gen_compose_dbu import DbuReconcileError, assert_scale_fits, dbu_matches
 from .gen_compose_dbu_grid import common_dbu_ratio, off_grid_cells
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_single_pin_nets import _DEF_INSTANCE_NAME_PROPERTY_ID
 
 
 def macro_gds_views(
@@ -81,6 +83,64 @@ def _reserved_cells_drawn(kdb: Any, gds_path: str, reserved: frozenset[str]) -> 
     return sum(1 for cell in cells if cell is not None and not _is_empty(cell))
 
 
+def clear_lef_abstracts(layout: Any, top: Any) -> tuple[frozenset[str], frozenset[str]]:
+    """Replace component abstracts while preserving DEF via and fill hierarchies.
+
+    Return the names of the placed masters and routed vias before library
+    cells enter the layout. Layout copies can change their cell indices.
+    """
+    placed: set[str] = set()
+    routing: set[int] = set()
+    for inst in top.each_inst():
+        if inst.property(_DEF_INSTANCE_NAME_PROPERTY_ID):
+            placed.add(inst.cell.name)
+        else:
+            routing.add(inst.cell_index)
+    for index in tuple(routing):
+        routing.update(layout.cell(index).called_cells())
+
+    vias = set()
+    for cell in layout.each_cell():
+        if cell.cell_index() in routing:
+            if cell.name.startswith("VIA_"):
+                vias.add(cell.name)
+        elif cell.cell_index() != top.cell_index():
+            cell.clear()
+    return frozenset(placed), frozenset(vias)
+
+
+@dataclass
+class PlacedCellSources:
+    """Ownership of the standard-cell masters actually placed by the DEF."""
+
+    masters: frozenset[str]
+    paths: dict[str, str] = field(default_factory=dict)
+
+    def record(self, kdb: Any, layout: Any, path: str) -> frozenset[str]:
+        """Match the original names and drawn geometry on the source grid."""
+        provided = set()
+        for cell in layout.each_cell():
+            name = cell.name
+            if name in self.masters and _draws_area(kdb, cell):
+                if name in self.paths:
+                    raise PlaceAndRouteError(
+                        f"placed master '{name}' is drawn in both "
+                        f"'{self.paths[name]}' and '{path}'"
+                    )
+                self.paths[name] = path
+                provided.add(name)
+        return frozenset(provided)
+
+    def require_complete(self) -> dict[str, str]:
+        missing = self.masters - self.paths.keys()
+        if missing:
+            raise PlaceAndRouteError(
+                "no drawn GDS definition for placed master(s): "
+                + ", ".join(sorted(missing))
+            )
+        return self.paths
+
+
 def _merge_gds_view(
     kdb: Any,
     main_layout: Any,
@@ -90,6 +150,7 @@ def _merge_gds_view(
     reserved: frozenset[str] = frozenset(),
     sources: dict[str, str] | None = None,
     rounded: list[dict[str, Any]] | None = None,
+    external: PlacedCellSources | None = None,
 ) -> None:
     """Merge a GDS view (the standard-cell library GDS, or a macro's own
     declared ``gds``) into ``main_layout``, preserving ``main_layout``'s own
@@ -113,10 +174,9 @@ def _merge_gds_view(
 
     A Magic view is refused (issue #10749) through the shared guarded reader.
 
-    ``provides`` marks a macro view (the standard-cell view, read first,
-    passes none): its cells are first settled against those the stream
-    already defines (:func:`resolve_shared_cells`, issue #11290), so
-    ``Layout.read`` never lays one definition over another.
+    Macro views declare the masters they provide. External cell views
+    discover them from each stream before grid conversion. In both cases
+    :func:`resolve_shared_cells` preserves private child definitions.
 
     A view finer than ``main_layout`` can draw off its grid, and scaling
     then rounds it. ``rounded`` gains one entry naming those cells, and
@@ -124,6 +184,9 @@ def _merge_gds_view(
     """
     scratch = kdb.Layout()
     read_layout(scratch, gds_path)
+    if external is not None:
+        provides = external.record(kdb, scratch, gds_path)
+        reserved = reserved | (external.masters - provides)
     view_dbu = scratch.dbu
     off_grid: list[Any] = []
     collapsed: list[Any] = []
