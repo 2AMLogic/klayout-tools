@@ -57,6 +57,23 @@ def test_a_growing_log_is_followed_and_each_marker_keeps_its_time(tmp_path):
     assert list(watch.markers) == [("A", 1.0), ("B", 3.0)]
 
 
+@pytest.mark.parametrize("size", [65_536, 65_537])
+@pytest.mark.parametrize("split", [0, 40_000, 65_536])
+def test_marker_length_limit_is_independent_of_poll_boundaries(tmp_path, size, split):
+    prefix = b"klt-drc-progress: "
+    name = b"x" * (size - len(prefix) - 1)
+    line = prefix + name + b"\n"
+    log = tmp_path / "log"
+    watch = DeckWatch()
+    with log.open("wb", buffering=0) as out, log.open("rb") as tail:
+        out.write(line[:split])
+        watch.read(tail, 1.0)
+        out.write(line[split:] + b"klt-drc-progress: next\n")
+        watch.read(tail, 2.0)
+    expected = [name.decode(), "next"] if size == 65_536 else ["next"]
+    assert [marker for marker, _ in watch.markers] == expected
+
+
 def test_only_the_latest_markers_are_listed_and_the_rest_counted(tmp_path):
     lines = "".join(f"klt-drc-progress: {i}\n" for i in range(MAX_MARKERS + 5))
     (tmp_path / "log").write_text(lines)

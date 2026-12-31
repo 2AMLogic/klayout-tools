@@ -26,9 +26,14 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import IO, Any
 
-from ._openroad_process import _group_has_live_members, _termination_signals
+from ._openroad_process import (
+    _communicate,
+    _group_has_live_members,
+    _termination_signals,
+)
 
 #: Seconds :func:`run_with_group_stop` waits after each signal for the group
 #: to empty before sending the next one.
@@ -182,6 +187,36 @@ def run_in_group(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
         _local.pids = previous
         for pid in pids:
             _kill_group(pid)
+
+
+def run_with_group_deadline(
+    argv: list[str],
+    *,
+    stdout: IO[bytes],
+    stderr: IO[bytes],
+    deadline: float,
+    on_timeout: Callable[[int], None],
+) -> int:
+    """Wait for a file-backed engine and its POSIX process group. At the
+    monotonic deadline, let the caller sample the group before killing it."""
+    with (
+        _termination_signals() as arm,
+        subprocess.Popen(
+            argv, stdout=stdout, stderr=stderr, start_new_session=os.name == "posix"
+        ) as process,
+    ):
+        try:
+            arm()
+            try:
+                _communicate(process, deadline)
+            except subprocess.TimeoutExpired:
+                on_timeout(process.pid)
+                raise
+        except BaseException:
+            _kill_group(process.pid)
+            process.kill()
+            raise
+        return process.wait()
 
 
 def run_with_group_stop(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess:

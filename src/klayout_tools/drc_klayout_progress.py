@@ -21,13 +21,18 @@ untouched.
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
+from threading import Event
 from typing import IO, Any
 
+from ._engine_proc import run_with_group_deadline
 from .drc import DrcError
 
 #: What starts a marker line.
@@ -36,6 +41,8 @@ PROGRESS_PREFIX = "klt-drc-progress: "
 _MARKER_LINE_RE = re.compile(
     rf"^{re.escape(PROGRESS_PREFIX)}([^\r\n]*)(?:\r?\n|\Z)", re.MULTILINE
 )
+# Raw logs use the same marker syntax. Their line limit is in bytes.
+_RAW_MARKER_RE = re.compile(_MARKER_LINE_RE.pattern.encode("ascii"), re.MULTILINE)
 
 
 def strip_progress(stdout: str) -> str:
@@ -50,8 +57,7 @@ _SCAN_LIMIT = 64 * 1024
 #: The most markers kept, the latest ones: a deck may print one per tile.
 MAX_MARKERS = 1000
 
-#: How often a running deck's output is read, and so how late a marker's time
-#: can be.
+#: Time between snapshots of a running deck's stdout.
 _POLL_S = 0.1
 
 
@@ -75,8 +81,8 @@ class DeckWatch:
         self.omitted = 0
         #: Set only when the time limit expires and it could be measured.
         self.peak_rss_bytes: int | None = None
-        self._partial = b""
-        self._in_long_line = False
+        # None means the unfinished line already exceeds the marker length limit.
+        self._partial: bytes | None = b""
 
     def run(
         self,
@@ -92,66 +98,88 @@ class DeckWatch:
 
         As :func:`subprocess.run` does, a process still running after
         ``timeout_s`` is killed and :class:`subprocess.TimeoutExpired` raised."""
-        with log.open("rb") as tail:
-            started = time.monotonic()
-            with subprocess.Popen(cmd, stdout=stdout, stderr=stderr) as process:
-                try:
-                    while True:
-                        left = started + timeout_s - time.monotonic()
-                        try:
-                            return process.wait(max(0.0, min(_POLL_S, left)))
-                        except subprocess.TimeoutExpired:
-                            elapsed = time.monotonic() - started
-                            self.read(tail, elapsed)
-                            if elapsed >= timeout_s:
-                                # Before the kill: a dead process has no memory.
-                                self.peak_rss_bytes = _peak_rss_bytes(process.pid)
-                                raise subprocess.TimeoutExpired(
-                                    cmd, timeout_s
-                                ) from None
-                except BaseException:
-                    process.kill()
-                    raise
+        started = time.monotonic()
+        stopped = Event()
+        timed_out = False
+
+        def sample_memory(pgid: int) -> None:
+            self.peak_rss_bytes = _peak_rss_bytes(pgid)
+
+        def follow() -> None:
+            # A failed diagnostic read must still leave the deck's outcome intact.
+            with suppress(OSError), log.open("rb") as tail:
+                while not stopped.wait(_POLL_S):
+                    self.read(tail, min(time.monotonic() - started, timeout_s))
+                if timed_out:
+                    # The group has been killed. Include lines flushed after
+                    # the last poll, even on a timeout shorter than one poll.
+                    self.read(tail, timeout_s)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            reader = pool.submit(follow)
+            try:
+                return run_with_group_deadline(
+                    cmd,
+                    stdout=stdout,
+                    stderr=stderr,
+                    deadline=started + timeout_s,
+                    on_timeout=sample_memory,
+                )
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                raise subprocess.TimeoutExpired(cmd, timeout_s) from None
+            finally:
+                stopped.set()
+                reader.result()
 
     def read(self, tail: IO[bytes], elapsed_s: float) -> None:
-        """Record the marker lines completed in ``tail`` since the last read."""
-        while piece := tail.readline(_SCAN_LIMIT):
-            complete = piece.endswith(b"\n")
-            if self._in_long_line:
-                self._in_long_line = not complete
+        """Record lines present at this poll. Bytes written during the scan
+        belong to a later timestamp."""
+        remaining = os.fstat(tail.fileno()).st_size - tail.tell()
+        while remaining > 0:
+            chunk = tail.read(min(remaining, _SCAN_LIMIT))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            self._scan_chunk(chunk, elapsed_s)
+
+    def _scan_chunk(self, chunk: bytes, elapsed_s: float) -> None:
+        if self._partial is None:
+            # Discard the rest of an oversized line, even across several polls.
+            _, newline, chunk = chunk.partition(b"\n")
+            if not newline:
+                return
+        else:
+            chunk = self._partial + chunk
+
+        end = chunk.rfind(b"\n") + 1
+        partial = chunk[end:]
+        self._partial = partial if len(partial) < _SCAN_LIMIT else None
+        for marker in _RAW_MARKER_RE.finditer(chunk, 0, end):
+            if marker.end() - marker.start() > _SCAN_LIMIT:
                 continue
-            line = self._partial + piece
-            self._partial = b""
-            if complete:
-                name = last_progress(line.decode(errors="replace"))
-                if name is not None:
-                    self.omitted += len(self.markers) == MAX_MARKERS
-                    self.markers.append((name, elapsed_s))
-            elif len(line) >= _SCAN_LIMIT:
-                self._in_long_line = True
-            else:
-                self._partial = line
+            name = marker[1].decode(errors="replace").strip()
+            if name:
+                self.omitted += len(self.markers) == MAX_MARKERS
+                self.markers.append((name, elapsed_s))
 
 
 _VM_HWM_RE = re.compile(r"^VmHWM:\s+(\d+) kB$", re.MULTILINE)
 
 
-def _peak_rss_bytes(pid: int) -> int | None:
-    """The peak resident set size of ``pid``, or of its largest descendant
-    (``klayout`` may be a wrapper script), from Linux's ``/proc``. ``None``
-    where that cannot be read."""
+def _peak_rss_bytes(pgid: int) -> int | None:
+    """Largest Linux VmHWM in the deck's group, including workers whose
+    launcher has already exited. A group with no readable sample yields None."""
     peaks: list[int] = []
-    pids = [pid]
-    while pids:
-        proc = Path("/proc") / str(pids.pop())
+    for proc in Path("/proc").glob("[0-9]*"):
         try:
+            if os.getpgid(int(proc.name)) != pgid:
+                continue
             status = (proc / "status").read_text(errors="replace")
             if found := _VM_HWM_RE.search(status):
                 peaks.append(int(found[1]) * 1024)
-            for children in proc.glob("task/*/children"):
-                pids.extend(int(child) for child in children.read_text().split())
         except OSError:
-            continue
+            continue  # The process was reaped or its status is inaccessible.
     return max(peaks, default=None)
 
 

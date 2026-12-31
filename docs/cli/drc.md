@@ -1324,15 +1324,18 @@ only, and needs a runner image that has this feature. The packaged ASAP7 deck
 prints a line once the input is loaded, one for the execution mode, one for
 each DRM table and one for each costly rule; any `--deck-file` deck may print
 its own. The lines are left out of `deck_output`; the raw `deck-stdout.log`
-keeps them.
+keeps them. On Linux and macOS the runner waits for the launcher's process
+group, including a worker that outlives its wrapper, and stops that group
+when the time limit expires.
 
 The envelope also carries what else the run showed, to help judge whether a
 longer limit would help (issue #12373):
 
 - `error.progress` lists the lines reached, in order, as
   `{"name", "elapsed_s"}`. `elapsed_s` is the time since KLayout was launched
-  at which `klt` saw the line, to within about 0.1 s; the difference between
-  two entries is what the first section took. Only the latest 1000 are listed,
+  at which `klt` saw the line. It polls stdout every 0.1 s. A large log
+  can delay observation, so the difference between two entries estimates
+  the first section's duration. Only the latest 1000 are listed,
   and `error.progress_omitted` counts any dropped before them.
 - `error.peak_rss_bytes` is the peak resident memory of the KLayout process
   (the largest process, if the binary is a wrapper script), read from Linux's
