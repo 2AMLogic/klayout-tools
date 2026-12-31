@@ -449,8 +449,9 @@ def drop_unrecorded_unaccounted_rules(
         lapse = detail.get("foundry_cell_exceptions")
         if not isinstance(lapse, dict):
             continue
-        old_detail = old.get("detail") if isinstance(old, Mapping) else None
-        recorded = (old_detail or {}).get("foundry_cell_exceptions")
+        recorded = old
+        for key in ("detail", "foundry_cell_exceptions"):
+            recorded = recorded.get(key) if isinstance(recorded, Mapping) else None
         recorded = recorded if isinstance(recorded, Mapping) else {}
         rest = {
             key: value

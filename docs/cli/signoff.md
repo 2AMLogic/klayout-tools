@@ -1045,8 +1045,8 @@ is item 3's `invalid_evidence` naming the accepted shape, never the value.
 | `redact_coverage_names` non-boolean | `unmet` / `invalid_evidence` for **item 3 alone** — and the report is still redacted, since a mistyped opt-in must not publish names. |
 
 *What a redacting report carries.* With the key on, no coverage name and no
-waived, excepted or unaccounted rule id reaches a `--manifest` or `--fleet` report, in
-JSON or in `--format text`, whatever graded the item — a `met` citation, a
+waived, excepted or unaccounted rule id reaches a `--manifest` or `--fleet`
+report, in JSON or in `--format text`, whatever graded the item — a `met` citation, a
 `check_failed` item's `cited_evidence`, every member of a per-cell report
 list, a refused declaration's echo:
 

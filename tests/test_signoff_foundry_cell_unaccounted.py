@@ -250,6 +250,17 @@ def test_check_accepts_a_report_that_predates_the_counts(
     assert result["doc_drift_fields"] == []
 
 
+@pytest.mark.parametrize("detail", [None, "x", {"foundry_cell_exceptions": []}])
+def test_check_reports_a_hand_edited_row_as_drift(tmp_path, detail):
+    """A committed row with no lapse block to compare is ordinary drift."""
+    report, exc = _mixed_case(tmp_path)
+    manifest = _manifest(report, exc)
+    committed = build_tier_report(manifest)
+    next(i for i in committed["items"] if i["id"] == 3)["detail"] = detail
+
+    assert _check(tmp_path, manifest, committed)["status"] == "drifted"
+
+
 def test_check_still_compares_committed_counts_and_lapse_tokens(tmp_path):
     report, exc = _mixed_case(tmp_path)
     manifest = _manifest(report, exc)
