@@ -5,6 +5,9 @@ extract.py`` and ``cli/parsers/sim.py``)."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
+from .._drc_batch_release_input import is_reference
 from .._jsonnum import is_int
 from ..deck_hash_assertion import EXPECTED_FORM
 from ..drc import DrcError
@@ -56,6 +59,27 @@ def _expect_deck_hash(request: dict) -> str | None:
             "`klt drc` request field 'expect_deck_hash' must be the "
             "'sha256:<64 hex>' string provenance.deck.content_hash emits "
             f"(got {value!r})"
+        )
+    return value
+
+
+def _request_layout(request: dict, path: Callable[[str], str | None]) -> str | None:
+    """``request["file"]``: a path, resolved by ``path`` like every other one,
+    or a layout URL (issue #12363) exactly as written."""
+    value = request.get("file")
+    return value if is_reference(value) else path("file")
+
+
+def _expect_input_hash(request: dict) -> str | None:
+    """``request["expect_input_hash"]`` (issue #12363), the layout URL's pin,
+    in the ``sha256:<64 hex>`` form of the argv flag, or ``None``."""
+    value = request.get("expect_input_hash")
+    if value is None:
+        return None
+    if not isinstance(value, str) or not EXPECTED_FORM.fullmatch(value):
+        raise DrcError(
+            "`klt drc` request field 'expect_input_hash' must be a "
+            f"'sha256:<64 hex>' string (got {value!r})"
         )
     return value
 

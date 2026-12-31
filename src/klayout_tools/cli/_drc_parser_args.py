@@ -5,6 +5,7 @@ import argparse
 
 from .. import drc_batch
 from .._batch_tree import MAX_BATCH_TREE_BYTES
+from ..deck_hash_assertion import EXPECTED_FORM
 from ._batch_parser_args import add_wait_for_capacity_arg
 
 #: Dests kept out of the request-document conflict table: the listing modes
@@ -28,6 +29,16 @@ DRC_ARGV_FLAG_EXCLUDE = (
 #: a literal ``%`` is doubled, because ``argparse`` runs every help string
 #: through ``%`` formatting.
 _DECK_TIMEOUT_SHARE = f"{drc_batch.DECK_TIMEOUT_SHARE:.0%}".replace("%", "%%")
+
+
+def _input_hash_arg_type(value: str) -> str:
+    """argparse ``type=`` for ``--expect-input-hash``: a malformed pin is a
+    usage error (exit 2) before anything is submitted."""
+    if not EXPECTED_FORM.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            f"must be 'sha256:<64 hex>' in lower case (got {value!r})"
+        )
+    return value
 
 
 def add_timeout_and_batch_args(drc_parser: argparse.ArgumentParser) -> None:
@@ -81,14 +92,31 @@ def add_timeout_and_batch_args(drc_parser: argparse.ArgumentParser) -> None:
     )
     add_wait_for_capacity_arg(drc_parser, "Request field: `batch.capacity_wait_s`.")
     drc_parser.add_argument(
+        "--expect-input-hash",
+        dest="expect_input_hash",
+        type=_input_hash_arg_type,
+        metavar="HASH",
+        default=None,
+        help=(
+            "--backend batch --engine klayout only, and required there when "
+            "the layout is an http(s) URL: the 'sha256:<64 hex>' digest of the "
+            "exact bytes the URL serves (the gzip file's, for a .gz layout). "
+            "The runner fetches the layout itself, so it is neither uploaded "
+            "nor capped with the source tree, and DRC starts only if the "
+            "digest matches. Request field: expect_input_hash. See "
+            "docs/cli/drc.md, 'Release layout by URL'"
+        ),
+    )
+    drc_parser.add_argument(
         "--batch-root",
         dest="batch_root",
         default=None,
         help=(
             "--backend batch only: the directory whose git-tracked files are "
             "uploaded as the job's input tree (default: the layout's git "
-            "checkout). The layout and every input file must be tracked "
-            "under it; the uncompressed total is capped at "
+            "checkout; for a layout URL, the deck file's, else the current "
+            "directory's). The layout path and every input file must be "
+            "tracked under it; the uncompressed total is capped at "
             f"{MAX_BATCH_TREE_BYTES // (1024 * 1024)} MiB"
         ),
     )

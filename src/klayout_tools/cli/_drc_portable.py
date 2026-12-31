@@ -12,8 +12,10 @@ fresh report.
 from __future__ import annotations
 
 import argparse
+import os
 from typing import Any
 
+from .. import _drc_batch_release_input as release_input
 from .. import drc_portable
 from ..drc import DrcError
 from . import _request_document as reqdoc
@@ -38,6 +40,10 @@ def apply(report: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     local run."""
     if not args.portable_paths:
         return report
+    input_path = args.file
+    if release_input.is_reference(input_path):  # no local layout (issue #12363):
+        root = report["environment"]["remote"]["batch_root"]  # the uploaded one
+        input_path = os.path.join(root, release_input.STAGE_DIR)
     return drc_portable.portable_report(
-        report, input_path=args.file, pdk_root=args.pdk_root
+        report, input_path=input_path, pdk_root=args.pdk_root
     )
