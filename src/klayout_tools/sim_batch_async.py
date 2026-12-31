@@ -311,6 +311,7 @@ def launch_prepared_job(
     runner: remote_transport.CommandRunner | None = None,
     submit_extra: dict[str, Any] | None = None,
     launch_extra: dict[str, Any] | None = None,
+    on_capacity_refused: Callable[[str], None] | None = None,
     submit_token: str | None = None,
     before_upload: Callable[[], None] = lambda: None,
 ) -> dict[str, Any]:
@@ -328,12 +329,9 @@ def launch_prepared_job(
     launch = dict(launch_extra or {})
     recorded = None
     if artifacts_dir is not None:
+        path = os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME)
         recorded = LaunchRecord.for_submit(
-            os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
-            config,
-            job_id,
-            receipt_identity,
-            launch.pop("on_phase", None),
+            path, config, job_id, receipt_identity, launch.pop("on_phase", None)
         )
     before_upload()  # the staged inputs and submit record are ready
     staged_identity = None
@@ -357,6 +355,8 @@ def launch_prepared_job(
         if staged_identity is not None and exc.code in RETRYABLE_LAUNCH_CODES:
             prefix = config.jobs_prefix.replace(config.bucket, "<bucket>")
             error.details = {**staged_identity, "jobs_prefix": prefix}
+            if on_capacity_refused is not None:
+                on_capacity_refused(exc.code)
         raise error from exc
     launched_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if recorded is not None:

@@ -5,7 +5,7 @@ import shutil
 
 import pytest
 
-from helpers.batch_submit_fakes import CASES, FakeBucket, corner_case, records
+from helpers.batch_submit_fakes import CASES, FakeBucket, deck_case, records
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
@@ -18,10 +18,12 @@ from test_sim_batch import (
     _FakeRunner,
     _install_fake_batch_transport,
     _provision_script,
+    _status,
 )
 from test_sim_batch_async import _stderr_json
 from test_sim_batch_capacity_exit import PROFILE_REFUSAL
 from test_sim_batch_capacity_provenance import _on_clock
+from test_sim_batch_launch_timeout import timed_out
 from test_sim_decks import write_request
 from test_sim_decks_batch_split import _request
 
@@ -213,6 +215,15 @@ def test_submit_only_refusal_identifies_the_staged_job(
     launches = bucket.argvs_matching("launch", "--apply")
     assert [argv[argv.index("--job") + 1] for argv in launches] == [job_id] * attempts
     assert all(argv[1] not in {"cancel", "cancel-queued"} for argv in bucket.calls)
+    receipt_path = out / sb.BATCH_RECEIPT_FILENAME
+    if case is deck_case:
+        receipt = json.loads(receipt_path.read_text())
+        assert receipt["job_id"] == job_id
+        assert receipt["launch_state"] == "submitted"
+        assert receipt["launch_refusal"] == {"code": code, "withdrawn": False}
+        assert not receipt.get("launch_outcome_unknown")
+    else:
+        assert not receipt_path.exists()
 
     path.unlink()
     shutil.rmtree(out)
@@ -225,7 +236,10 @@ def test_submit_only_refusal_identifies_the_staged_job(
     assert cancel[2] == job_id
 
 
-def test_refusal_during_upload_omits_the_minted_job(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("case", CASES)
+def test_refusal_during_upload_omits_the_minted_job(
+    tmp_path, monkeypatch, capsys, case
+):
     bucket = FakeBucket()
     _install_fake_batch_transport(monkeypatch, runner=bucket)
 
@@ -233,7 +247,7 @@ def test_refusal_during_upload_omits_the_minted_job(tmp_path, monkeypatch, capsy
         raise sb.BatchError("upload refused", code=sb.BATCH_NO_CAPACITY_CODE)
 
     bucket.on_upload = refuse_upload
-    path = corner_case(tmp_path)
+    path = case(tmp_path)
     out = tmp_path / "out"
     submit = ["sim", str(path), "--submit-only", "-o", str(out), "--format", "json"]
     assert main(submit) == 1
@@ -243,21 +257,72 @@ def test_refusal_during_upload_omits_the_minted_job(tmp_path, monkeypatch, capsy
     (record,) = records(out)
     assert record["job_id"] and not bucket.jobs
     assert bucket.argvs_matching("launch", "--apply") == []
+    assert not (out / sb.BATCH_RECEIPT_FILENAME).exists()
 
 
+@pytest.mark.parametrize("timeout", [False, True], ids=["launched", "unknown"])
+def test_deck_receipt_after_a_paid_retry(tmp_path, monkeypatch, capsys, timeout):
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    _on_clock(monkeypatch, _FakeClock())
+    runner.queue("--apply", fake_completed(stderr=_CAPACITY_REFUSAL, returncode=75))
+    if timeout:
+        runner.queue("--apply", timed_out())
+    request = _request(tmp_path, count=1)
+    path = write_request(tmp_path, request)
+    out = tmp_path / "out"
+    args = ["sim", str(path), "-o", str(out), "--format", "json"]
+
+    rc = main([*args, "--submit-only", "--wait-for-capacity", "5"])
+    receipt = json.loads((out / sb.BATCH_RECEIPT_FILENAME).read_text())
+    job = receipt["job_id"]
+    assert [argv[3] for argv in runner.argvs_matching("--apply")] == [job, job]
+    assert "launch_refusal" not in receipt
+    if timeout:
+        assert rc == 1
+        error = _stderr_json(capsys)["error"]
+        assert (error["code"], error["job_id"]) == ("batch_launch_unknown", job)
+        assert receipt["launch_state"] == "launching"
+        assert receipt["launch_outcome_unknown"] is True
+    else:
+        assert rc == 0 and json.loads(capsys.readouterr().out)["job_id"] == job
+        assert receipt["launched_at"] and receipt["state"] is None
+        runner.queue("/inputs/request.json -", fake_completed(json.dumps(request)))
+        runner.queue("/status.json -", fake_completed(_status("done", job_id=job)))
+        runner.outputs = {
+            "report.json": json.dumps(
+                {
+                    "mode": "decks",
+                    "status": "pass",
+                    "units": [{"id": "d0", "status": "pass"}],
+                }
+            )
+        }
+        assert main([*args, "--attach", job]) == 0
+        attached = json.loads(capsys.readouterr().out)
+        assert attached["environment"]["remote"]["job_id"] == job
+
+
+@pytest.mark.parametrize("submit_only", [False, True])
 def test_report_only_refusal_counts_rows_without_pool_identity(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, submit_only
 ):
     runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
     rows = f"{_POOL_HEADER}\n    Capacity.Aggregate ?/?\n    Capacity.Aggregate ?/?"
     runner.queue("launch", fake_completed(rows, returncode=1, stderr=_CAPACITY_REFUSAL))
     path = write_request(tmp_path, _request(tmp_path, count=3, max_launch_attempts=1))
-    assert main(["sim", str(path), "--format", "json"]) == 1
+    out = tmp_path / "out"
+    args = ["sim", str(path), "-o", str(out), "--format", "json"]
+    assert main([*args, "--submit-only"] if submit_only else args) == 1
     error = _stderr_json(capsys)["error"]
     assert error["pool_error_counts"] == {"Capacity.Aggregate": 2}
     assert "launch report failed" in error["message"]
     assert len(runner.argvs_matching("launch")) == 1
     assert runner.argvs_matching("--apply") == []
+    if submit_only:
+        receipt = json.loads((out / sb.BATCH_RECEIPT_FILENAME).read_text())
+        assert receipt["job_id"] == error["job_id"]
+        assert receipt["launch_refusal"] == {"code": error["code"], "withdrawn": False}
+        assert receipt["launch_state"] == "submitted"
 
 
 def test_split_submit_reports_pool_counts_for_the_shard_supplying_the_code(

@@ -157,6 +157,10 @@ def test_the_record_survives_a_stop_in_the_capacity_wait(
     [record] = records(tmp_path / "out")
     [staged] = bucket.jobs
     assert record["job_id"] == staged
+    if case is deck_case:
+        receipt = json.loads((tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).read_text())
+        assert receipt["launch_state"] == "submitted"
+        assert "launch_refusal" not in receipt
 
 
 def test_a_deck_submit_uses_the_default_output_directory(tmp_path, bucket):
@@ -241,9 +245,12 @@ def test_a_refused_launch_keeps_the_record_of_the_staged_job(tmp_path, bucket, c
     assert record["job_id"] == staged
 
 
-def test_a_retry_into_the_same_directory_keeps_the_earlier_record(tmp_path, bucket):
+@pytest.mark.parametrize("case", CASES)
+def test_a_retry_into_the_same_directory_keeps_the_earlier_record(
+    tmp_path, bucket, case
+):
     bucket.launches = [no_capacity()]
-    path = corner_case(tmp_path)
+    path = case(tmp_path)
     with pytest.raises(sim.SimError):
         _submit(path, tmp_path / "out")
     [refused] = bucket.jobs
@@ -251,6 +258,9 @@ def test_a_retry_into_the_same_directory_keeps_the_earlier_record(tmp_path, buck
     result = _submit(path, tmp_path / "out")
 
     assert result["job_id"] != refused
+    receipt = json.loads((tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).read_text())
+    assert receipt["job_id"] == result["job_id"] and receipt["launched_at"]
+    assert "launch_refusal" not in receipt
     assert [r["job_id"] for r in records(tmp_path / "out")] == [refused]
 
 

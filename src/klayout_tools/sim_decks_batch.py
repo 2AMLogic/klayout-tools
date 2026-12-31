@@ -468,6 +468,7 @@ def _submit_decks_batch_only(
                 artifacts_dir=outdir,
                 submit_extra={"staged_inputs_root": root},
                 launch_extra={"on_phase": receipt.mark},
+                on_capacity_refused=receipt.capacity_refused,
                 submit_token=submit_token,
             )
     except sim_batch.BatchError as exc:
