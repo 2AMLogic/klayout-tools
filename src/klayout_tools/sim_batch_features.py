@@ -283,7 +283,9 @@ def collected_report_env(
     reason plus ``runner_models_lib_sha256`` (#5321),
     ``runner_corner_section_libs`` (#5457) and ``runner_osdi_preload``
     (#5562) -- each ``None`` when unreported, so "unknown" is visible -- and
-    for the ``corners`` the job returned, their ``corner_ids`` (#10653)."""
+    for the ``corners`` the job returned, their ``corner_ids`` (#10653).
+    Section evidence comes from the runner's own ``report["corners"]``, not
+    from ``corners``, which may be synthesized failure rows."""
     return {
         **exit_reason_env(status, report),
         **collected_model_evidence(report, points),
