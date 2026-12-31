@@ -1,0 +1,47 @@
+*SPEF "IEEE 1481-1999"
+*DESIGN "top"
+*DATE "2026-12-31"
+*VENDOR "klt"
+*PROGRAM "sta netlist test"
+*VERSION "1.0"
+*DESIGN_FLOW "NAME_SCOPE LOCAL" "PIN_CAP NONE"
+*DIVIDER /
+*DELIMITER :
+*BUS_DELIMITER [ ]
+*T_UNIT 1 NS
+*C_UNIT 1 PF
+*R_UNIT 1 OHM
+*L_UNIT 1 HENRY
+
+*D_NET a 0.002
+*CONN
+*P a I
+*I b/first:A I
+*CAP
+1 a 0.001
+2 b/first:A 0.001
+*RES
+1 a b/first:A 10
+*END
+
+*D_NET b/mid 0.100
+*CONN
+*I b/first:Y O
+*I b/second:A I
+*CAP
+1 b/first:Y 0.050
+2 b/second:A 0.050
+*RES
+1 b/first:Y b/second:A 100
+*END
+
+*D_NET z 0.002
+*CONN
+*I b/second:Y O
+*P z O
+*CAP
+1 b/second:Y 0.001
+2 z 0.001
+*RES
+1 b/second:Y z 10
+*END

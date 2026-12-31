@@ -130,10 +130,9 @@ def _sta_provenance_hashes(
 
     The SPEF digests are keyed as :func:`_sta_spef_inputs.attach_hashes` records
     them: ``None`` for a scalar ``spef``, the interconnect corner for a map-form
-    one, empty for a request with no ``spef`` (and for ``verilog`` mode, where
-    ``run_sta`` rejects a ``spef``). ``multi_corner`` is whether the report this
-    request produces has the ``corners[]`` shape (``pdk.corners`` or a map-form
-    ``spef``). An ``artifact:`` input (issue #10185) is fetched and verified
+    one, empty for a request with no ``spef``. ``multi_corner`` indicates a
+    ``corners[]`` report (``pdk.corners`` or a SPEF map). An ``artifact:``
+    input (issue #10185) is fetched and verified
     through ``stored`` and hashed like any other file. Raises
     :class:`PostRouteStaError` for a request that cannot be resolved.
     """
@@ -151,9 +150,7 @@ def _sta_provenance_hashes(
 
     cell_library, requested_corner, requested_corners = _resolve_pdk_selection(request)
     spef = request.get("spef")
-    spef_hashes = (
-        _sta_spef_inputs.request_hashes(spef, request_dir, stored) if has_def else {}
-    )
+    spef_hashes = _sta_spef_inputs.request_hashes(spef, request_dir, stored)
     multi_corner = requested_corners is not None or isinstance(spef, dict)
     axes: list[str | None] = list(spef) if isinstance(spef, dict) and spef else [None]
     names = requested_corners if requested_corners is not None else [requested_corner]
