@@ -2427,8 +2427,7 @@ def run_extract(
     # split net labels, case-fold collisions, unbiased PMOS bodies,
     # fixed-value MiM capacitors, `--pdk` dropped parameters, single-terminal
     # nets, ignored layers and device-recognition-only layers. Moved verbatim
-    # into `extract_detect_block.py`; it appends to `warnings` in place, in the
-    # same order, and the locals below are unpacked under their former names.
+    # into `extract_detect_block.py`; it appends to `warnings` in place.
     (
         merged_net_labels,
         split_net_labels,
@@ -2450,6 +2449,7 @@ def run_extract(
 
     parasitics_report = build_parasitics_report(
         circuit=circuit,
+        pin_ties=(pin_renames or {}).get("ties", ()),
         critical_nets=critical_nets,
         critical_nets_set=critical_nets_set,
         deck=deck,

@@ -104,7 +104,9 @@ def _emitted_capacitance_ff(cap_device: Any) -> float:
     return cap_device.parameter("C") * 1e15
 
 
-def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> str:
+def _unique_net_name(
+    base: str, existing: set[str], suffix: str = "__par", *, casefolded: bool = False
+) -> str:
     """A SPICE-safe internal parasitic-node name derived from ``base`` that
     does not collide with any already-present net name (an underscore suffix,
     not a dot, so ngspice never mistakes it for a hierarchy separator).
@@ -112,14 +114,16 @@ def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> st
     ``suffix`` defaults to the original ``__par`` shunt-node suffix (issue
     #216/#283); the star topology (issue #592) also derives per-terminal
     "leg" net names from this same collision-avoidance logic with a
-    ``__t<i>``-style suffix."""
+    ``__t<i>``-style suffix. For a case-folded reservation set, compare the
+    folded candidate but keep its original spelling in the deck."""
     candidate = f"{base}{suffix}"
-    if candidate not in existing:
+    key = candidate.casefold() if casefolded else candidate
+    if key not in existing:
         return candidate
     counter = 2
-    while f"{base}{suffix}{counter}" in existing:
+    while f"{key}{counter}" in existing:
         counter += 1
-    return f"{base}{suffix}{counter}"
+    return f"{candidate}{counter}"
 
 
 def _deck_net_names(named: Iterable[tuple[int, str]]) -> dict[int, str]:

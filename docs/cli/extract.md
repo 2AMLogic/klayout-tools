@@ -8285,7 +8285,7 @@ weight, leg value, total or SPICE card changes.
 
 Never flagged:
 
-- a net with `rc_model` `"distributed"` or `"reduced"` (not a star);
+- a net with `rc_model` `"distributed"`, `"reduced"` or `"mesh"`;
 - `drop-r` / `drop-r-body` hub-only terminals, whose `resistance_ohm` is
   `0.0` (see "--parasitic-variant" below) -- a `drop-r` net has no leg
   terminals at all to group;
@@ -11885,7 +11885,7 @@ net in network mode, use the counts from its per-net diagnostics.
 
 ```bash
 klt pex block.gds --deck sky130 --top TOP --extract-only \
-  --resistance-graph --resistance-network \
+  --resistance-graph --resistance-network --resistance-graph-r-cut 0 \
   --resistance-graph-max-terminals 1001 --resistance-graph-max-cells 65536 \
   --resistance-graph-max-nodes 65536 --resistance-graph-max-edges 262144 \
   --resistance-graph-max-net-seconds 240 -o block.spice --format json
@@ -11893,9 +11893,11 @@ klt pex block.gds --deck sky130 --top TOP --extract-only \
 
 With at least 128 admitted graph ports, network mode keeps internal conductor
 nodes. It contracts ideal edges and ports held at the same card potential.
+It removes open-ended branches back to the first pin, card terminal or
+junction. These branches carry no current under any terminal load.
 Each remaining edge on the connected rail becomes one resistor, including
 parallel branches. The number of resistors is bounded by the graph's edge
-count. A positive branch below the writer's 0.001 Ω floor refuses the mesh
+count. A remaining branch below the writer's 0.001 Ω floor refuses the mesh
 with `singular_system` and a `writable_resistance` diagnostic check. A
 split-pin candidate that needs the finite point-probe check continues to
 use the pair matrix for verification.
@@ -11907,18 +11909,20 @@ pair arrays. The graph-only mode still computes those measurements. On a
 fallback, `diagnostics[].detail` identifies such checks as competing port
 placements, an unwritable branch, or disagreement between a reduced pair and
 the DC verification. Graph-size refusals retain the binding cap. Timeouts
-name the affected net and preserve the models of other nets.
+name the affected net and preserve the models of other nets. For a refused
+split-pin candidate, `network.pin_labels.diagnostics` carries the diagnostic
+matching its refusal reason when available.
 
 The checked-in SKY130 layout generator `_wide_parallel_fingers(N)` in
 `tests/test_extract_resistance_graph_admission.py` gives each MOS finger
 four contacts per drain and source. The table measures the whole PEX CLI
-run above with the terminal cap set to `N + 1`. Each of the three rails
+run above with ideal cuts and the terminal cap set to `N + 1`. Each of the three rails
 carries `N` distinct card terminals and one pin.
 
 | Fingers | Admitted ports per rail | Drain / gate / source resistors | Pair entries | Full PEX JSON bytes | Wall time |
 |---:|---:|---:|---:|---:|---:|
-| 300 | 301 | 14,702 / 1,509 / 14,702 | 0 | 213,020 | 4.07 s |
-| 1,000 | 1,001 | 49,002 / 5,009 / 49,002 | 0 | 672,482 | 12.59 s |
+| 300 | 301 | 14,702 / 1,209 / 14,702 | 0 | 212,925 | 7.38 s |
+| 1,000 | 1,001 | 49,002 / 4,009 / 49,002 | 0 | 672,387 | 23.25 s |
 
 On the same 300-finger layout, the terminal-matrix implementation at
 `ca7eec6d7` wrote 5,791 drain and 4,665 source resistors. Each of those
@@ -12897,13 +12901,13 @@ Per net, `nets[].integrity`:
 
 | Field | Type | Description |
 |---|---|---|
-| `open` | object | Terminal-connectivity status. `status` is `"pass"` (every required terminal in one DC component), `"open"` (some are not — `disconnected_count`/`disconnected_terminals[]` name them, first required terminal's component is the reference), or `"not_applicable"` (`reason` says why: a **lumped** net's star hangs every terminal leg off the hub by construction, so the model carries no measurable terminal-connectivity evidence — reported as `not_applicable`, never a pass; a net with no required terminals cannot support the check; a single required terminal is vacuously connected). Only a **distributed** net (over its emitted segment resistors) or a **reduced** net (issue #6899, over its emitted pair resistors) gets the real union-find. Zero/one-terminal behavior: zero terminals → `not_applicable`; one terminal → `pass`. |
+| `open` | object | Terminal-connectivity status. `status` is `"pass"` (every required terminal in one DC component), `"open"` (some are not — `disconnected_count`/`disconnected_terminals[]` name them, first required terminal's component is the reference), or `"not_applicable"` (`reason` says why: a **lumped** net's star hangs every terminal leg off the hub by construction, so the model carries no measurable terminal-connectivity evidence — reported as `not_applicable`, never a pass; a net with no required terminals cannot support the check; a single required terminal is vacuously connected). The connectivity check follows the emitted resistors for **distributed**, **reduced** and **mesh** nets. Zero/one-terminal behavior: zero terminals → `not_applicable`; one terminal → `pass`. |
 | `islands` | object | Connected components of the net's DC graph containing none of its required terminals: `count` (always complete), `details[]` (capped at `max_detail_items`, each `{"nodes": [...]}` with sorted members, islands ordered by first member), `details_truncated`, `reason` (`null`; a no-required-terminals net reports `count: 0` with the reason instead — with no main body, every component would be an island and the count would carry no finding value). |
 | `orphan_nodes` | object | Nodes of the net's universe with no element attached at all — same `{count, details[], details_truncated, reason}` shape, each detail `{"node": ...}`. A node attached even only by a capacitor is a legitimate capacitor endpoint, **not** an orphan. A fully detached node is both an orphan and (degenerately) an island. |
 | `suspicious_resistors` | object | Malformed resistors this net emitted, diagnosed before any graph arithmetic so a malformed value can neither crash the checker nor leak into the JSON: `negative`, `zero`, `non_finite` (NaN/±Inf — the value serializes as `null`), `self_loop` (a resistor with both endpoints on one node). Each detail: `{"device", "node_a", "node_b", "resistance_ohm", "issues"}` with `issues` sorted, details sorted by device name. Intentional substrate DC ties are excluded. |
 | `short_candidates` | object | Injected parasitic resistors whose endpoints resolve to **different owners** — a different original net, or the shared ground — at or below `short_threshold_ohm` (default `1.0`, comparison **inclusive**: exactly at the threshold is a candidate). Each detail adds `owner_a`/`owner_b` (net ids, or `"ground"`). Attributed to exactly the net that emitted the resistor — never double-reported. Ordinary within-net segments (including ones clamped to the extractor's `1e-3` Ω minimum), drawn functional resistors (which are not part of this network at all), and the `1e12` Ω substrate DC ties are never short candidates. |
 | `capacitance` | object | Ground-capacitance reconciliation: `declared_ff` (the net's declared total) vs `computed_ff` (the sum of its emitted ground-capacitor values — each read back from the created device's own `C` parameter, so a capacitor whose emitted value went wrong is caught rather than the declared total being compared to a copy of itself — **each capacitor counted exactly once**; coupling capacitance is kept separate and never enters the sum), `delta_ff` = computed − declared, `status` (`"pass"` when `|delta| <= max(absolute_ff, relative × |declared|)`; `"mismatch"` otherwise — including when either side is non-finite, which also serializes its value as `null`; `"not_applicable"` only for a replacement model that declares itself incomparable, with its `reason`), plus the echoed `tolerance`. The current MoM substitutions stay checkable: they rewrite the declared entry *before* emission, so declared and emitted still describe the same capacitance. |
-| `poly_dominance` | object | Additive (issue #9918). Whether poly dominates the series sum of a net that has terminals carrying current — the one check that reads the net's measured role terms (`by_layer[]`) rather than its emitted cards, and reports the measured condition whatever the emitted topology did with it. It applies to every net with a non-gate leg: `poly_resistance_ohm` (the net's `by_layer` poly term) exceeds `metal_resistance_ohm` (the sum of its `metal<i>` terms). `cause` says what that most likely is — `"gate_poly"` when the net also has a MOS gate leg (`gate_terminal_count` > 0: a gate lead or stub in the series sum, the possible error the star's gate split exists for) and `"resistor_routing"` when it has none (a poly resistor's node is poly-dominated by construction: expected). `status` follows the cause: `"flagged"` for `gate_poly`, a finding; `"expected"` for `resistor_routing`, reported and counted in `poly_dominant_nets` but not a finding, because a healthy extraction of a poly resistor trips nothing; `"pass"` when the poly term does not exceed the metal term (equality included; `cause` is `null`); `"not_applicable"` for a `reduced` net (its legs come from the solved resistance graph, not the lumped role sum), a net that emitted no leg resistor (`drop-r`, or no device terminal), a net with no non-gate leg (every leg is a gate, so the poly term is each leg's own lead resistance), or a non-finite role term (`suspicious_resistors` owns malformed values). `poly_dead_end_ohm` is the part of the poly term Pass 1 measured as dead-end gate branch (`null` when none was measured, e.g. a net with no gate leg); only a lumped star applies it, and the `reason` of a `flagged` net says which topology was written — the star's dead-end split, the distributed ladder that conserves the whole total with no correction, or a star that found nothing to move — with `--resistance-graph` named as the cross-check. `non_gate_terminals` lists each non-gate leg as `<device>.<terminal>` in emission order, capped at `max_detail_items` (`details_truncated`), while `non_gate_terminal_count` is always complete. `gate_terminal_count`, `non_gate_terminal_count` and `non_gate_terminals` are a census of the **legs the net emits**, not of its physical terminals: a terminal left on the hub with no leg (every terminal under `drop-r`, the body terminal under `drop-r-body`) is in none of them, so a net whose only terminals are a gate and a `drop-r-body` body is `not_applicable` (no non-gate leg), not a mixed-leg star. |
+| `poly_dominance` | object | Additive (issue #9918). Whether poly dominates the series sum of a net that has terminals carrying current — the one check that reads the net's measured role terms (`by_layer[]`) rather than its emitted cards, and reports the measured condition whatever the emitted topology did with it. It applies to every net with a non-gate leg: `poly_resistance_ohm` (the net's `by_layer` poly term) exceeds `metal_resistance_ohm` (the sum of its `metal<i>` terms). `cause` says what that most likely is — `"gate_poly"` when the net also has a MOS gate leg (`gate_terminal_count` > 0: a gate lead or stub in the series sum, the possible error the star's gate split exists for) and `"resistor_routing"` when it has none (a poly resistor's node is poly-dominated by construction: expected). `status` follows the cause: `"flagged"` for `gate_poly`, a finding; `"expected"` for `resistor_routing`, reported and counted in `poly_dominant_nets` but not a finding, because a healthy extraction of a poly resistor trips nothing; `"pass"` when the poly term does not exceed the metal term (equality included; `cause` is `null`); `"not_applicable"` for a `mesh` net (`reason` is `"mesh resistors come directly from the conductor graph"`), a `reduced` net (its legs come from the solved resistance graph, not the lumped role sum), a net that emitted no leg resistor (`drop-r`, or no device terminal), a net with no non-gate leg (every leg is a gate, so the poly term is each leg's own lead resistance), or a non-finite role term (`suspicious_resistors` owns malformed values). `poly_dead_end_ohm` is the part of the poly term Pass 1 measured as dead-end gate branch (`null` when none was measured, e.g. a net with no gate leg); only a lumped star applies it, and the `reason` of a `flagged` net says which topology was written — the star's dead-end split, the distributed ladder that conserves the whole total with no correction, or a star that found nothing to move — with `--resistance-graph` named as the cross-check. `non_gate_terminals` lists each non-gate leg as `<device>.<terminal>` in emission order, capped at `max_detail_items` (`details_truncated`), while `non_gate_terminal_count` is always complete. `gate_terminal_count`, `non_gate_terminal_count` and `non_gate_terminals` are a census of the **legs the net emits**, not of its physical terminals: a terminal left on the hub with no leg (every terminal under `drop-r`, the body terminal under `drop-r-body`) is in none of them, so a net whose only terminals are a gate and a `drop-r-body` body is `not_applicable` (no non-gate leg), not a mixed-leg star. |
 
 Example — a healthy lumped net (and the summary of a clean run) as emitted:
 

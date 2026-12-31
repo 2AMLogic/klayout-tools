@@ -7,18 +7,19 @@ from typing import TYPE_CHECKING, Any
 from .extract_graph_terminals import terminal_details
 from .extract_network_mapping import (
     _grouped_terminal_mismatch,
+    _map_extracted_terminals,
     _pair_ownership_mismatch,
     _with_selected_resistance,
 )
 from .extract_resistance_split import split_report
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     from .extract_graph_admission import PortGrouping
     from .extract_graph_terminals import ResistorEnds
     from .extract_mesh_network import MeshCandidate
-    from .extract_network_mapping import PortOwner
+    from .extract_network_mapping import PortOwner, TerminalMapping
     from .extract_resistance_graph import PortInput, ResistanceGraph
 
 
@@ -129,6 +130,43 @@ def _attachment_check(
     ):
         return "grouped_terminal_count"
     return None
+
+
+def map_report_terminals(
+    report: dict[str, Any],
+    refs: list[Any],
+    owners: Sequence[PortOwner],
+    external_pins: int,
+    *,
+    max_pins: int = 1,
+) -> tuple[TerminalMapping | None, str | None]:
+    """Keep mapping refusals on the graph whose ports were tested."""
+    detail: dict[str, Any] = {}
+    mapping, reason = _map_extracted_terminals(
+        report["terminals"],
+        refs,
+        owners,
+        external_pins,
+        max_pins=max_pins,
+        detail=detail,
+    )
+    if reason is not None:
+        record_refusal(report, reason, "terminal_mapping", detail)
+    return mapping, reason
+
+
+def record_refusal(
+    report: dict[str, Any], reason: str, stage: str, detail: dict[str, Any]
+) -> None:
+    diagnostics = report.setdefault("diagnostics", [])
+    diagnostics.append(
+        {
+            "code": reason,
+            "message": f"{stage} refused the network",
+            "detail": {"stage": stage, **detail},
+        }
+    )
+    diagnostics.sort(key=lambda d: (d["code"], d.get("message", "")))
 
 
 def network_written_report(

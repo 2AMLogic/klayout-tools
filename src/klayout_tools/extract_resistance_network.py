@@ -20,13 +20,13 @@ from ._time_budget import checked
 from .extract_base import _MIN_PARASITIC_R_OHM
 from .extract_graph_budget import bounded_network_plan
 from .extract_graph_result import _legacy_fallback_reason as _legacy_fallback_reason
+from .extract_graph_result import map_report_terminals, record_refusal
 from .extract_graph_result import network_written_report as network_written_report
 from .extract_mesh_network import NetworkResistor, mesh_network
 from .extract_mesh_network import ResistorNetwork as ReducedNetwork
 from .extract_network_mapping import (
     PAIR_RESISTANCE_REL_TOL,
     TerminalMapping,
-    _map_extracted_terminals,
     distinct_ports,
     electrical_nodes,
     leave_out_isolated_faces,
@@ -408,20 +408,6 @@ def mapped_network(
     return network, mapping, reason
 
 
-def record_refusal(
-    report: dict[str, Any], reason: str, stage: str, detail: dict[str, Any]
-) -> None:
-    diagnostics = report.setdefault("diagnostics", [])
-    diagnostics.append(
-        {
-            "code": reason,
-            "message": f"{stage} refused the network",
-            "detail": {"stage": stage, **detail},
-        }
-    )
-    diagnostics.sort(key=lambda d: (d["code"], d.get("message", "")))
-
-
 @bounded_network_plan
 def reduced_network_plan(
     entry: dict[str, Any],
@@ -465,20 +451,16 @@ def reduced_network_plan(
         and graph_report.get("resistance_source_reason") == "terminal_count_not_two"
         and terminal_refs
     ):
-        detail: dict[str, Any] = {}
-        mapping, reason = _map_extracted_terminals(
-            graph_report["terminals"],
+        mapping, reason = map_report_terminals(
+            graph_report,
             terminal_refs,
             entry.get("_device_port_owners", ()),
             entry.get("_network_external_pins", 0),
-            detail=detail,
         )
         if mapping is not None:
             network, mapping, reason = mapped_network(
                 graph_report, entry.get("_network_mesh"), mapping
             )
-        elif reason is not None:
-            record_refusal(graph_report, reason, "terminal_mapping", detail)
     if isinstance(graph_report, dict):
         reduced_network_report(
             graph_report,

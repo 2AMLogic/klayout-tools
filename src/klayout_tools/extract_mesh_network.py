@@ -7,13 +7,13 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from ._time_budget import checked
+from ._time_budget import checked, checkpoint
 from ._unionfind import UnionFind
 from .extract_base import _MIN_PARASITIC_R_OHM
 
 if TYPE_CHECKING:
     from .extract_network_mapping import TerminalMapping
-    from .extract_resistance_graph import ResistanceGraph
+    from .extract_resistance_graph import GraphEdge, ResistanceGraph
 
 # Below this size the public pair measurements and the compact Kron network
 # are useful. This crossover acts only after the user's size caps admit a net.
@@ -110,8 +110,9 @@ def mesh_network(
 
     Check connectivity *before* applying card shorts: a device must not
     bridge disconnected conductors. Components with no ports draw no DC
-    current. Copying every remaining edge preserves KCL at every retained
-    node, including parallel paths, for arbitrary terminal currents.
+    current, as do open-ended branches with no card or pin. Copying the
+    remaining edges preserves KCL at every retained node, including parallel
+    paths, for arbitrary terminal currents.
     """
     if len(mapping.device_groups) + len(mapping.pin_indices) < 2:
         detail.update(
@@ -148,6 +149,28 @@ def mesh_network(
     return network, mapping, reason
 
 
+def _retained_nodes(
+    branches: list[tuple[str, str, GraphEdge]], holders: dict[str, list[int]]
+) -> set[str]:
+    """Peel unloaded leaves of the contracted graph. Ground and coupling C
+    attach only to held nodes. A leaf at its sole neighbour's potential
+    draws zero current, including through parallel branches to that neighbour.
+    """
+    neighbours: dict[str, set[str]] = defaultdict(set)
+    for a, b, _ in checked(branches):
+        neighbours[a].add(b)
+        neighbours[b].add(a)
+    leaves = [n for n in neighbours if n not in holders and len(neighbours[n]) == 1]
+    while leaves:
+        checkpoint()
+        leaf = leaves.pop()
+        (parent,) = neighbours.pop(leaf)
+        neighbours[parent].remove(leaf)
+        if parent not in holders and len(neighbours[parent]) == 1:
+            leaves.append(parent)
+    return set(neighbours)
+
+
 def _mesh_resistors(
     graph: ResistanceGraph,
     components: UnionFind,
@@ -156,19 +179,24 @@ def _mesh_resistors(
     holders: dict[str, list[int]],
     detail: dict[str, Any],
 ) -> tuple[ResistorNetwork | None, str | None]:
+    branches = []
+    for edge in checked(graph.edges):
+        a, b = shorts.find(edge.a), shorts.find(edge.b)
+        if a != b and components.find(a) == component:
+            branches.append((a, b, edge))
+    retained = _retained_nodes(branches, holders)
     nodes = {root: held[0] for root, held in holders.items()}
     internal = 0
     for vertex in checked(graph.nodes):
         root = shorts.find(vertex.id)
-        if components.find(vertex.id) == component and root not in nodes:
+        if root in retained and root not in nodes:
             nodes[root] = len(graph.terminals) + internal
             internal += 1
     resistors = []
-    for edge in checked(graph.edges):
-        a, b = nodes.get(shorts.find(edge.a)), nodes.get(shorts.find(edge.b))
-        if a is None or b is None or a == b:
-            continue
+    for a, b, edge in checked(branches):
         ohm = edge.resistance_ohm
+        if 0 < ohm < math.inf and (a not in nodes or b not in nodes):
+            continue
         if not math.isfinite(ohm) or ohm < _MIN_PARASITIC_R_OHM:
             # Clamping this branch would change the graph being simulated.
             detail.update(
@@ -178,6 +206,6 @@ def _mesh_resistors(
                 minimum_ohm=_MIN_PARASITIC_R_OHM,
             )
             return None, "singular_system"
-        resistors.append(NetworkResistor(a, b, ohm))
+        resistors.append(NetworkResistor(nodes[a], nodes[b], ohm))
     coincident = tuple(tuple(group) for group in holders.values() if len(group) > 1)
     return ResistorNetwork(tuple(resistors), 0, coincident, "mesh", internal), None

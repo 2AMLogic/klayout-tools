@@ -444,7 +444,7 @@ def test_point_split_stays_joined_if_emission_would_short_verified_paths(monkeyp
     # Emission would short them and invalidate the comparison of raw pairs.
     monkeypatch.setattr(
         extract_pin_split,
-        "_map_extracted_terminals",
+        "map_report_terminals",
         lambda *_, **__: (TerminalMapping(((0, 1),), None), None),
     )
     pins = (SplitPin("AIN", ("AIN",), "pin:AIN"), SplitPin("PAD", ("PAD",), "pin:PAD"))

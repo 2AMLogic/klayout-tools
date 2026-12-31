@@ -664,6 +664,9 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   exactly as before, and **the resistance between those labels is not in the
   netlist**. Every net with two or more admitted labels reports which case
   applied, in `network.pin_labels`: `{labels, separate_pins, reason, pins}`.
+  When the split graph has a diagnostic for its refusal reason, this block
+  also includes `diagnostics` with the evidence from that candidate. The
+  net's top-level graph diagnostics describe the graph selected for the report.
   `reason` is `null` for separate pins, otherwise one of these or a
   `network.fallback_reason` value:
 

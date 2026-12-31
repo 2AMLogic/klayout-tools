@@ -16,11 +16,11 @@ from typing import TYPE_CHECKING, Any
 from .extract_base import SPICE_HIERARCHY_SEPARATOR, spice_safe_net_name
 from .extract_graph_mesh import reference_mesh_cuts
 from .extract_graph_ports import PinSite, add_promoted_pin_port, pin_label_sites
+from .extract_graph_result import _legacy_fallback_reason, map_report_terminals
 from .extract_mesh_network import MeshCandidate
 from .extract_network_mapping import (
     PortOwner,
     TerminalMapping,
-    _map_extracted_terminals,
     distinct_ports,
 )
 
@@ -217,7 +217,7 @@ class SplitPins:
         """The additive ``resistance_graph.network.pin_labels`` block.
         ``override`` is the fallback that kept the net off this path."""
         pins = self.pins if self.written else ()
-        return {
+        report = {
             "labels": [spice_safe_net_name(label) for label in self.labels],
             "separate_pins": self.written,
             "reason": None if self.written else self.reason or override,
@@ -230,6 +230,13 @@ class SplitPins:
                 for pin in pins
             ],
         }
+        if self.graph and self.reason and not self.written:
+            notes = [
+                n for n in self.graph.get("diagnostics", ()) if n["code"] == self.reason
+            ]
+            if notes:
+                report["diagnostics"] = notes
+        return report
 
 
 class _StaysJoined(Exception):
@@ -319,8 +326,6 @@ def _place_pins(
 
 
 def _point_graph_refusal(graph: Mapping[str, Any]) -> str | None:
-    from .extract_resistance_network import _legacy_fallback_reason
-
     if (
         graph["status"] != "ok"
         or graph.get("resistance_source_reason") == "terminal_mismatch"
@@ -387,8 +392,7 @@ def _point_reason(
 
 
 def split_pin_names(entries: Iterable[Mapping[str, Any]]) -> set[str]:
-    """Every pin name a split may write, so no internal node is minted under
-    one of them first."""
+    """Every pin name a split may write, to reserve before minting internal nodes."""
     return {
         pin.name
         for entry in entries
@@ -402,7 +406,7 @@ def split_pin_plan(
 ) -> tuple[ReducedNetwork | None, TerminalMapping | None]:
     """Reduce the split graph and install it on success. An isolated device
     face can be omitted (#10576). A disconnected pin refuses the split."""
-    from .extract_resistance_network import _legacy_fallback_reason, mapped_network
+    from .extract_resistance_network import mapped_network
 
     split: SplitPins | None = entry.get("_split_pins")
     if split is None or split.graph is None:
@@ -415,12 +419,9 @@ def split_pin_plan(
         split.reason = _legacy_fallback_reason(graph)
         return None, None
     terminals = graph["terminals"]
-    mapping, split.reason = _map_extracted_terminals(
-        terminals,
-        terminal_refs,
-        split.owners,
-        len(split.pins),
-        max_pins=len(split.pins),
+    pin_count = len(split.pins)
+    mapping, split.reason = map_report_terminals(
+        graph, terminal_refs, split.owners, pin_count, max_pins=pin_count
     )
     if mapping is None:
         return None, None

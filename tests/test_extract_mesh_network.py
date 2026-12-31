@@ -12,7 +12,8 @@ from klayout_tools import (
 )
 from klayout_tools.extract_network_mapping import TerminalMapping
 from klayout_tools.extract_resistance_graph import GraphEdge, GraphNode, ResistanceGraph
-from test_extract_pin_split import _Run, _wire
+from test_extract_deck_net_names import _relabelled
+from test_extract_pin_split import _label, _Run, _wire
 from test_extract_pin_split_pads import _pad_and_wire
 from test_extract_resistance_graph_admission import (
     _net,
@@ -26,12 +27,11 @@ from test_extract_resistance_network_fingers import _cards
 from test_pex_resistance_graph import _cli_pex
 
 
-def _large_run(directory, capsys, fingers):
-    directory.mkdir()
-    flags = [
+def _mesh_flags(terminals):
+    return [
         "--resistance-network",
         "--resistance-graph-max-terminals",
-        str(fingers + 1),
+        str(terminals),
         "--resistance-graph-max-cells",
         "65536",
         "--resistance-graph-max-nodes",
@@ -41,7 +41,13 @@ def _large_run(directory, capsys, fingers):
         "--resistance-graph-max-net-seconds",
         "240",
     ]
-    report = _cli_pex(capsys, directory, _wide_parallel_fingers(fingers), flags)
+
+
+def _large_run(directory, capsys, fingers):
+    directory.mkdir()
+    report = _cli_pex(
+        capsys, directory, _wide_parallel_fingers(fingers), _mesh_flags(fingers + 1)
+    )
     echo = report["extraction"]["resistance_graph"]
     cards = _cards(directory / "pex.spice")
     mos = [c for c in cards if c[0].startswith("M$")]
@@ -97,6 +103,31 @@ def test_sparse_rails_grow_with_the_mesh(tmp_path, capsys, monkeypatch):
     for a, b in zip(small, large, strict=True):
         # 3.33x as many taps, vs 11x entries for a pair representation.
         assert a < b < 4 * a
+
+
+@pytest.mark.parametrize("kind", ["existing", "split", "tied"])
+def test_mesh_node_respects_case_of_existing_pin(tmp_path, capsys, kind):
+    layout = _wide_parallel_fingers(127)
+    flags = _mesh_flags(128)
+    pins = {"d__M0"}
+    if kind == "split":
+        flags = _mesh_flags(130)
+        for name, x in (("d__M0", 1000), ("d__M02", 4000)):
+            _label(layout.top_cell(), name, x, -900, layer=(67, 5))
+        pins.update(("S", "d__M02"))
+    elif kind == "tied":
+        _label(layout.top_cell(), "d__M0", 2000, -900, layer=(67, 5))
+        flags.extend(("--pins", "D,G,S,d__M0", "--tie-declared-pins"))
+        pins.add("S")
+    else:
+        _relabelled(layout, "S", "d__M0")
+    report = _cli_pex(capsys, tmp_path, layout, flags)
+    assert report["extraction"]["resistance_graph"]["graph_derived_nets"] == 3
+    cards = _cards(tmp_path / "pex.spice")
+    assert pins <= set(next(c[2:] for c in cards if c[0] == ".SUBCKT"))
+    drain = {n.casefold() for c in cards if c[0].startswith("RD_g") for n in c[1:3]}
+    assert "d" in drain and drain.isdisjoint(pin.casefold() for pin in pins)
+    assert all(any(c[0].startswith("R") and p in c[1:3] for c in cards) for p in pins)
 
 
 def _parallel_layers():
@@ -267,8 +298,28 @@ def test_mesh_refuses_a_branch_below_the_writers_floor():
     }
 
 
-def test_many_pin_labels_write_distinct_mesh_nodes(tmp_path, clock):
-    labels = [(f"P{i:03}", 2500 + 150 * i, 500) for i in range(128)]
+def test_mesh_peels_an_unloaded_chain_after_shorts_and_keeps_parallel_paths():
+    network, _, reason, _ = _mesh(
+        [("pin:A@0,0", "a"), ("pin:B@1,0", "b")],
+        [
+            ("a", "x", 1.0),
+            ("a", "x", 2.0),
+            ("x", "b", 3.0),
+            ("x", "stub", 0.0005),
+            ("stub", "via", 0.0),
+            ("via", "end", 4.0),
+        ],
+        TerminalMapping((), 0, (1,)),
+    )
+    assert reason is None and network.internal_node_count == 1
+    assert [
+        (r.terminal_a, r.terminal_b, r.resistance_ohm) for r in network.resistors
+    ] == [(0, 2, 1.0), (0, 2, 2.0), (2, 1, 3.0)]
+
+
+@pytest.mark.parametrize("start", [2500, 1902], ids=["interior", "subfloor_stub"])
+def test_many_pin_labels_write_distinct_mesh_nodes(tmp_path, clock, start):
+    labels = [(f"P{i:03}", start + 150 * i, 500) for i in range(128)]
     run = _Run(
         tmp_path,
         _wire(*labels),
@@ -284,6 +335,26 @@ def test_many_pin_labels_write_distinct_mesh_nodes(tmp_path, clock):
     resistors = [c for c in run.cards if c[0].startswith("RP000")]
     assert len(resistors) == net["network"]["resistor_count"]
     assert set(run.ports) - {"VSS", "vsubs"} <= {n for c in resistors for n in c[1:3]}
+
+
+def test_refused_pin_mesh_keeps_its_numerical_diagnostic(tmp_path):
+    labels = [(f"P{i:03}", 2500 + 15 * i, 500) for i in range(128)]
+    run = _Run(tmp_path, _wire(*labels), resistance_graph_caps={"max_terminals": 128})
+    joined = "|".join(name for name, _, _ in labels)
+    assert joined in run.ports
+    net = run.net(joined)
+    assert net["network"]["fallback_reason"] == "graph_status_skipped"
+    assert any(note["code"] == "too_few_terminals" for note in net["diagnostics"])
+    split = net["network"]["pin_labels"]
+    assert split["reason"] == "singular_system"
+    note = next(n for n in split["diagnostics"] if n["code"] == "singular_system")
+    detail = note["detail"]
+    assert (
+        detail["stage"] == "mesh_emission" and detail["check"] == "writable_resistance"
+    )
+    assert len(set(detail["graph_nodes"])) == 2
+    assert detail["resistance_ohm"] == pytest.approx(0.000675)
+    assert detail["minimum_ohm"] == 0.001
 
 
 def test_contested_diffusion_reports_the_failed_attachment(tmp_path, capsys):

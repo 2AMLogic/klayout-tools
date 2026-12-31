@@ -12,7 +12,7 @@ The stage appends diagnostics to ``warnings``.
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from .extract_base import (
@@ -51,6 +51,7 @@ def _in_parasitics_inject_stage(
 def build_parasitics_report(
     *,
     circuit: Any,
+    pin_ties: Sequence[Mapping[str, Any]],
     critical_nets: Any,
     critical_nets_set: Any,
     deck: Any,
@@ -218,12 +219,12 @@ def build_parasitics_report(
                 # `--subcircuit` (issue #2245) only: tag each injected node
                 # with the original net it descends from, so the slice below
                 # can attribute every parasitic element to one electrical net.
-                # `False` (every other run) writes no property at all.
                 record_slice_topology=subcircuit_cell is not None,
                 variants=variants,
                 emit_selected_resistance=emit_selected_resistance,
                 emit_resistance_network=emit_resistance_network,
                 safe_spice_names=bool(safe_spice_names),
+                tied_ports={pin for tie in pin_ties for pin in tie["tied_pins"]},
             )
             attach_star_leg_spread(parasitics_report, warnings, circuit)
         else:
