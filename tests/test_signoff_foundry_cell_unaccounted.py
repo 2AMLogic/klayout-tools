@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import signoff_foundry_cell as foundry_cell
 from klayout_tools.signoff import build_tier_report
 from klayout_tools.signoff_fleet_check import check_tier_report
 from test_signoff_foundry_cell_bare_match import (
@@ -175,6 +176,19 @@ def test_an_incomplete_count_is_left_out(tmp_path, damage):
     detail = _detail(report, *damage(tmp_path, report, exc))
     assert OUTSIDE_CELL in detail["lapsed"]
     assert COUNTS not in detail
+
+
+def test_a_block_snapshot_that_cannot_be_made_is_not_counted(tmp_path, monkeypatch):
+    report, exc = _mixed_case(tmp_path)
+
+    def unavailable(paths, expected):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(foundry_cell, "_verified_block", unavailable)
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", OUTSIDE_CELL],
+    }
 
 
 def test_a_capped_block_report_is_not_counted(tmp_path):
