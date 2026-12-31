@@ -218,3 +218,74 @@ def test_switched_substrate_preserves_the_biased_cell_timing(tmp_path):
         strict=True,
     ):
         assert measured == pytest.approx(expected, rel=1e-3)
+
+
+def _assert_same_measurements(ours: dict, theirs: dict) -> None:
+    for measured, expected in zip(
+        ours["leakage"]["states"], theirs["leakage"]["states"], strict=True
+    ):
+        assert measured["value_pw"] == pytest.approx(expected["value_pw"], rel=1e-3)
+    for table in ("cell_rise", "cell_fall"):
+        for measured, expected in zip(
+            ours["arcs"][0][table]["values"],
+            theirs["arcs"][0][table]["values"],
+            strict=True,
+        ):
+            assert measured == pytest.approx(expected, rel=1e-3)
+
+
+def test_declaration_order_does_not_move_an_offset_bias(tmp_path):
+    """No tie is added to either side, so both spellings are the same circuit."""
+    models = tmp_path / "body-effect.lib"
+    models.write_text(
+        _EXAMPLE_MODELS.read_text().replace("nmos level=1", "nmos level=1 gamma=0.5")
+    )
+    bias = "Voffset vsubs vref 0.3\nRref vref 0 1T\nEbody body 0 vsubs 0 1\n"
+
+    def measure(name, order):
+        netlist = _inverter(head=f".global {order}\n", tail=bias)
+        netlist = netlist.replace("VSS VSS nfet", "VSS body nfet")
+        report = _characterize(tmp_path, name, netlist, models.name)
+        assert "tied_global_nodes" not in report["simulation"]
+        assert {w["category"] for w in report["warnings"]} == {"floating_global_node"}
+        return report
+
+    _assert_same_measurements(
+        measure("first", "vsubs vref"), measure("second", "vref vsubs")
+    )
+
+
+@pytest.mark.parametrize("where", ["param_file", "lib"])
+def test_a_global_declared_by_a_model_input_is_tied(tmp_path, where):
+    netlist = _inverter(head="")
+    if where == "param_file":
+        (tmp_path / "globals.inc").write_text(".global vsubs\n")
+        report = _characterize(tmp_path, "declared", netlist, param_file="globals.inc")
+    else:
+        library = tmp_path / "pdk.lib"
+        library.write_text(
+            _EXAMPLE_MODELS.read_text().replace(".endl tt", ".global vsubs\n.endl tt")
+        )
+        report = _characterize(tmp_path, "declared", netlist, library.name)
+    assert report["simulation"]["tied_global_nodes"] == ["vsubs"]
+    by_hand = _characterize(tmp_path, "tied", _inverter(tail="Vtie vsubs 0 0\n"))
+    _assert_same_measurements(report, by_hand)
+
+
+@pytest.mark.parametrize(
+    "tie",
+    [
+        "Rsub vsubs 0 1T m=1e8\n",
+        ".subckt anchor B\nRa B 0 1T\n.ends\nXsub vsubs anchor m=1e8\n",
+    ],
+    ids=["resistor", "instance"],
+)
+def test_a_multiplied_resistor_measures_like_its_effective_value(tmp_path, tie):
+    multiplied = _characterize(tmp_path, "multiplied", _inverter("", tail=tie))
+    explicit = _characterize(
+        tmp_path, "explicit", _inverter("", tail="Rsub vsubs 0 10k\n")
+    )
+    assert "tied_global_nodes" not in multiplied["simulation"]
+    [warning] = multiplied["warnings"]
+    assert warning["category"] == "floating_global_node"
+    _assert_same_measurements(multiplied, explicit)

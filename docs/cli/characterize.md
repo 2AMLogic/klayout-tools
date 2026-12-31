@@ -224,15 +224,24 @@ The generated simulation request lives in the output directory, so
 `characterize` resolves these paths before writing it. For `.lib` cards
 inside the netlist, use an absolute file path with ngspice-42.
 The testbench already drives `0`, `gnd` and `vdd`.
+A `.global` card counts wherever the active circuit declares it: the cell
+netlist, `models.param_file` or the selected `models.lib` section.
 
 | The netlist has on the node | What happens |
 |---|---|
 | a voltage source (`V`, `E`, `H`, or `B` with `v=`), or a resistor of at most 1 ohm, leading (directly or through more of the same) to ground or a supply rail | nothing: left as written, nothing reported |
-| only resistors of 1e12 ohm or more to ground (a DC anchor) | every generated deck (main sweep, `--split-grid` legs, constraint and async decks) adds `Vklt_gtie<i> <node> 0 DC 0`; the node is listed in `simulation.tied_global_nodes` |
-| a resistor between those thresholds, an expression-valued resistance, a branch to another net, an uncertain drive, or no DC bias connection | the deck preserves the node's connections and reports the reason in a `floating_global_node` warning in JSON and on stderr |
+| only resistors of 1e12 ohm or more to ground (a DC anchor), with nothing but 0 V `V` sources and resistors of at most 1 ohm between the nodes so joined | every generated deck (main sweep, `--split-grid` legs, constraint and async decks) adds `Vklt_gtie<i> <node> 0 DC 0`; the node is listed in `simulation.tied_global_nodes` |
+| a resistor between those thresholds, a resistance that cannot be told, a source other than a 0 V `V` source joining an anchored node, a branch to another net, an uncertain drive, or no DC bias connection | the deck preserves the node's connections and reports the reason in a `floating_global_node` warning in JSON and on stderr |
+
+Resistance thresholds apply to the effective value, the card's value times
+`scale` over `m`. It cannot be told for a model-based or expression-valued
+resistor, a nonzero temperature coefficient, or a resistor inside an `X`
+instance with an `m=` other than 1.
 
 A source whose other end floats, such as a 0 V probe to a sense node, holds
-nothing. The sense node is judged together with the global one. If a switch
+nothing. The sense node is judged together with the global one. A source with
+an offset or a waveform there (or a controlled source) blocks the tie, because
+grounding one of its sides moves the other. If a switch
 can connect the substrate to a bias rail, its operating state matters.
 `characterize` preserves the switch and reports a `floating_global_node`
 warning. Other devices with uncertain DC drive, conditional sources, ambiguous

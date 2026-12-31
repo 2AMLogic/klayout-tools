@@ -2,9 +2,9 @@
 
 Follow voltage sources and hard resistors through instance port bindings to
 find nodes held by the testbench rails. Only add a 0 V tie when every DC path
-out of the group is a high-resistance anchor to ground. A device with unknown
-drive, an unresolved instance or an unread model file leaves the circuit
-intact and produces a warning.
+out of the group is a high-resistance anchor to ground and only 0 V sources
+join its nodes. A device with unknown drive, an unresolved instance or an
+unread model file leaves the circuit intact and produces a warning.
 """
 
 from __future__ import annotations
@@ -61,27 +61,52 @@ class _Branch:
 
     a: str
     b: str
-    ohm: float | None  # 0 for a voltage source, None when not a plain number
+    ohm: float | None  # 0 for a voltage source, None when it cannot be told
     name: str
+    offset: bool = False  # a source that is not known to be 0 V
 
     @property
     def stiff(self) -> bool:
         return self.ohm is not None and self.ohm <= HARD_TIE_MAX_OHM
 
 
+def _number(text: str) -> float | None:
+    """A value that is a plain number, whether or not it is braced or quoted."""
+    return parse_spice_number(text.strip("{}'\""))
+
+
 def _resistance(tokens: list[str]) -> float | None:
-    """A resistor card's plain numeric value, else ``None`` (a model-based or
-    expression-valued resistor)."""
+    """A resistor card's effective DC value, ``value * scale / m``; ``None``
+    when that cannot be told: a model-based or expression-valued resistor, an
+    unknown multiplier, or a temperature coefficient."""
+    ohm: float | None = None
+    scale = multiplier = 1.0
     for token in tokens[3:]:
         name, separator, value = token.partition("=")
-        if not separator:
-            value = name
-        elif name.lower() not in ("r", "resistance"):
-            continue
-        parsed = parse_spice_number(value.strip("{}'\""))
-        if parsed is not None:
-            return parsed
-    return None
+        name = name.lower() if separator else ""
+        number = _number(value if separator else token)
+        if name in ("", "r", "resistance"):
+            ohm = number if ohm is None else ohm
+        elif name in ("m", "scale"):
+            if number is None or number <= 0:
+                return None
+            if name == "m":
+                multiplier = number
+            else:
+                scale = number
+        elif name in ("tc", "tc1", "tc2", "tce") and number != 0:
+            return None
+    return None if ohm is None or ohm < 0 else ohm * scale / multiplier
+
+
+def _multiplied(card: str) -> bool:
+    """Does an ``X`` card carry a multiplier other than 1? ngspice pushes it
+    onto the devices inside, by precedence rules this reader does not model."""
+    for token in split_spice_tokens(card):
+        name, separator, value = token.partition("=")
+        if separator and name.lower() == "m" and _number(value) != 1:
+            return True
+    return False
 
 
 def _element_tokens(card: str) -> list[str]:
@@ -107,15 +132,26 @@ def _is_source(tokens: list[str]) -> bool:
     return letter in _VOLTAGE_SOURCES
 
 
+def _constant_volts(tokens: list[str]) -> float | None:
+    """A ``V`` card's plain DC value, ``None`` for any other source."""
+    if tokens[0][0].lower() != "v":
+        return None
+    values = [token.lower() for token in tokens[3:]]
+    if not values:
+        return 0.0
+    if values[0] == "dc":
+        values = values[1:]
+    if len(values) != 1:
+        return None
+    return parse_spice_number(values[0].removeprefix("dc="))
+
+
 def _may_drive_below_ground(tokens: list[str], node: Callable[[str], str]) -> bool:
     """Can this source put an NMOS channel below a grounded substrate?"""
     letter = tokens[0][0].lower()
     if letter != "v":
         return letter in "befghi"  # A current or controlled source can do so.
-    values = tokens[3:]
-    if values and values[0].lower() == "dc":
-        values = values[1:]
-    dc = parse_spice_number(values[0]) if len(values) == 1 else None
+    dc = _constant_volts(tokens)
     if dc is None:
         return True
     if dc == 0:
@@ -146,6 +182,7 @@ class _Deck:
         binding: dict[str, str] | None = None,
         conditional: bool = False,
         parents: frozenset[str] = frozenset(),
+        scaled: bool = False,
     ) -> None:
         """Add ``name``'s cards, its ports bound to the nodes in ``binding``."""
         definition = self.netlist.definitions[name]
@@ -173,14 +210,19 @@ class _Deck:
                     node,
                     unsure,
                     parents | {name},
+                    scaled or _multiplied(card),
                 )
             else:
                 if _may_drive_below_ground(tokens, node):
                     self.possible_negative_supply = tokens[0]
-                self._element(tokens, node, unsure)
+                self._element(tokens, node, unsure, scaled)
 
     def _element(
-        self, tokens: list[str], node: Callable[[str], str], conditional: bool
+        self,
+        tokens: list[str],
+        node: Callable[[str], str],
+        conditional: bool,
+        scaled: bool,
     ) -> None:
         """Record a known DC branch, or the pins an uncertain device can drive."""
         letter = tokens[0][0].lower()
@@ -189,9 +231,14 @@ class _Deck:
         pins = tokens[1:3]
         if len(pins) == 2 and (letter == "r" or _is_source(tokens)):
             if not conditional:
-                ohm = _resistance(tokens) if letter == "r" else 0.0
+                ohm: float | None = 0.0
+                offset = False
+                if letter == "r":
+                    ohm = None if scaled else _resistance(tokens)
+                else:
+                    offset = _constant_volts(tokens) != 0
                 self.branches.append(
-                    _Branch(node(pins[0]), node(pins[1]), ohm, tokens[0])
+                    _Branch(node(pins[0]), node(pins[1]), ohm, tokens[0], offset)
                 )
                 return
             why = f"whether `{tokens[0]}` is active cannot be told"
@@ -238,6 +285,7 @@ class _Deck:
         node: Callable[[str], str],
         conditional: bool,
         parents: frozenset[str],
+        scaled: bool,
     ) -> None:
         """Expand one ``X`` card: ``positional`` is its actuals, then the name."""
         if not positional:
@@ -253,7 +301,7 @@ class _Deck:
         if len(actuals) != len(definition.ports) or definition.redefined:
             self.unresolved.add(f"subcircuit `{callee}`")
             conditional = True
-        self.expand(callee, prefix, binding, conditional, parents)
+        self.expand(callee, prefix, binding, conditional, parents, scaled)
 
     def joined(self, node: str) -> set[str]:
         """The nodes sources and hard resistors make one with ``node``."""
@@ -291,6 +339,24 @@ def _classify(node: str, deck: _Deck) -> tuple[str, str]:
     return _resistive_bias(deck, node, group)
 
 
+def _tie_hazard(deck: _Deck, group: set[str]) -> str | None:
+    """Why grounding one of the anchored nodes would still change the circuit."""
+    if deck.possible_negative_supply and group.intersection(deck.nmos_bulks):
+        return (
+            f"source `{deck.possible_negative_supply}` may forward-bias "
+            "an NMOS body junction if the substrate is grounded"
+        )
+    # Grounding one side of an offset moves the other. Which side the anchor
+    # holds is not told apart here, so neither is grounded.
+    for branch in deck.branches:
+        if branch.offset and branch.a in group:
+            return (
+                f"source `{branch.name}` is not a plain 0 V source, so which "
+                "of the nodes it joins should be grounded cannot be told"
+            )
+    return None
+
+
 def _resistive_bias(deck: _Deck, node: str, group: set[str]) -> tuple[str, str]:
     """Assess every branch leaving the joined nodes before offering a tie."""
     ground: list[float] = []
@@ -313,12 +379,8 @@ def _resistive_bias(deck: _Deck, node: str, group: set[str]) -> tuple[str, str]:
         lowest = min(ground)
         if lowest < DC_ANCHOR_MIN_OHM:
             return "floating", f"its smallest resistor to ground is {lowest:g} ohm"
-        if deck.possible_negative_supply and group.intersection(deck.nmos_bulks):
-            return "floating", (
-                f"source `{deck.possible_negative_supply}` may forward-bias "
-                "an NMOS body junction if the substrate is grounded"
-            )
-        return "tie", ""
+        hazard = _tie_hazard(deck, group)
+        return ("floating", hazard) if hazard else ("tie", "")
     if any(b.a in group for b in deck.branches):
         return (
             "floating",
@@ -348,13 +410,14 @@ def resolve_global_nodes(
     the cell to the testbench net (``vdd`` or ``0``) it is bound to."""
     netlist = Netlist()
     netlist.read(netlist_path, [])
+    if models is not None:
+        netlist.include_models(models.netlist)
+    # The request's model and parameter files can declare globals too.
     declared = {
         key: name for key, name in netlist.declared.items() if key not in _DECK_DRIVEN
     }
     if not declared:
         return GlobalNodes()
-    if models is not None:
-        netlist.include_models(models.netlist)
     deck = _Deck(netlist)
     deck.expand("")
     bound = {terminal.lower(): net for terminal, net in rails.items()}
