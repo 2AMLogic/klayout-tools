@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -198,11 +197,14 @@ _WRITE_INDEX_NET = "$0$bitselwrite$pos$"
 _UNMODELLED_ACCESS = {
     "memory_read_unsupported": "a memory read whose address can be x or out of "
     "range (only an address wired to inputs or constants, always in range, is "
-    "known not to)",
+    "known not to, and an unpacked array lowered to individual registers no "
+    "longer records the full dynamic index)",
     "variable_write_unsupported": "a write through a bit index that can be x "
     "(only an index wired to inputs or constants is known not to)",
     "casex_unsupported": "casex, where an x selector matches several arms and "
     "the first one wins (write it as casez or if/else)",
+    "casez_priority_unsupported": "casez labels that cannot be shown to be "
+    "disjoint, where lowering can lose the first matching arm",
     "casez_undriven_unsupported": "casez in a design with an undriven net or a "
     "z inside logic, which casez treats as a wildcard in simulation",
     "two_state_unsupported": "a two-state type such as bit or int, which turns x "
@@ -210,7 +212,7 @@ _UNMODELLED_ACCESS = {
 }
 
 
-def _unmodelled_accesses(module: dict[str, Any], narrow_signed: bool) -> set[str]:
+def _unmodelled_accesses(module: dict[str, Any], facts: SourceFacts) -> set[str]:
     """The :data:`_UNMODELLED_ACCESS` codes ``module`` earns. Only a signal
     wired to input bits and constants is known to be defined. With
     ``narrow_signed`` an address is known not to be negative only where its
@@ -222,11 +224,16 @@ def _unmodelled_accesses(module: dict[str, Any], narrow_signed: bool) -> set[str
         for bit in port["bits"]
     }
     defined = inputs | {"0", "1"}
+    nets = module.get("netnames", {}).items()
     found = {
         "variable_write_unsupported"
-        for name, net in module.get("netnames", {}).items()
+        for name, net in nets
         if _WRITE_INDEX_NET in name and not defined.issuperset(net["bits"])
     }
+    # After scalarization a read can be a switch on a truncated index,
+    # or a single word if Yosys has already folded the index.
+    if any(facts.unchecked_array_read(name, net["hide_name"]) for name, net in nets):
+        found.add("memory_read_unsupported")
     for cell in module.get("cells", {}).values():
         kind = cell["type"]
         if not kind.startswith("$mem") or kind.startswith("$meminit"):
@@ -241,7 +248,7 @@ def _unmodelled_accesses(module: dict[str, Any], narrow_signed: bool) -> set[str
         first = memory["start_offset"]
         if (
             not defined.issuperset(address)
-            or (narrow_signed and address[-1] != "0")
+            or (facts.narrow_signed and address[-1] != "0")
             or low < first
             or high >= first + memory["size"]
         ):
@@ -286,11 +293,13 @@ def access_diagnostics(
             with open(path, encoding="utf-8") as handle:
                 modules = json.load(handle)["modules"]
             for module in modules.values():
-                found |= _unmodelled_accesses(module, facts.narrow_signed)
+                found |= _unmodelled_accesses(module, facts)
                 if facts.casez and (_reads_undriven(module) or _feeds_z(module)):
                     found.add("casez_undriven_unsupported")
     except (OSError, ValueError, KeyError) as exc:
         raise EquivError(f"could not read the designs yosys wrote: {exc}") from exc
+    if facts.casez_priority_unknown:
+        found.add("casez_priority_unsupported")
     if facts.casex:
         found.add("casex_unsupported")
     if facts.two_state:
@@ -307,38 +316,23 @@ def access_diagnostics(
     ]
 
 
-def refuse_unmodelled(
+def model_diagnostics(
     status: str,
-    diagnostics: list[dict[str, str]],
     sides_path: str | None,
     access_paths: list[str],
-    scan: Callable[[], SourceFacts],
-) -> tuple[str, list[dict[str, str]], float]:
-    """``inconclusive`` for a verdict an indexed access, a ``casex`` or a
-    two-state type (``access_paths``, empty unless unknowns are modelled, and
-    then ``scan`` reads the sources) or a three-valued ``z``
-    (``sides_path``, ``None`` outside that mode) undermines. A counterexample
-    the replay confirmed does not stand either: the replay runs the netlists
-    in which these are already lowered. A ``scan`` that timed out leaves the
-    verdict unchecked. The last item returned is the time ``scan`` took."""
-    if status == "inconclusive":
-        return status, diagnostics, 0.0
-    facts = scan() if access_paths else None
-    elapsed_s = 0.0 if facts is None else facts.elapsed_s
-    found: list[dict[str, str]] = []
-    if facts is not None and facts.timed_out:
-        found = [
+    facts: SourceFacts,
+) -> list[dict[str, str]]:
+    """Check that the lowered model can supply a proof, replay or gold-x scan."""
+    if facts.timed_out:
+        return [
             {"severity": "error", "code": "process_timeout", "message": facts.timed_out}
         ]
-    elif facts is not None:
-        found = access_diagnostics(access_paths, facts)
-    if not found and sides_path is not None:
-        wired = facts is not None and facts.wired_primitive
-        diagnostic = tristate_diagnostic(sides_path, status, wired)
-        found = [] if diagnostic is None else [diagnostic]
-    if not found:
-        return status, diagnostics, elapsed_s
-    return "inconclusive", [*diagnostics, *found], elapsed_s
+    problems = access_diagnostics(access_paths, facts)
+    if not problems and sides_path is not None:
+        diagnostic = tristate_diagnostic(sides_path, status, facts.wired_primitive)
+        if diagnostic is not None:
+            problems.append(diagnostic)
+    return problems
 
 
 def _literal_z_bits(module: dict[str, Any]) -> set[tuple[str, int]]:

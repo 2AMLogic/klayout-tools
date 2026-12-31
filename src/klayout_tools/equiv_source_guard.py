@@ -3,7 +3,8 @@ and cannot read from the elaborated netlist, which has already dropped it:
 
 * ``casex``: an ``x`` selector matches any item, so the first matching arm
   wins. Lowering compares the listed values literally, so that order is lost.
-  ``casez`` does the same with ``z``, which an undriven net is in simulation.
+  ``casez`` does the same with ``z``. Wildcard labels can also overlap even
+  when the selector is fully defined.
 * signedness: ``$memrd`` keeps only the address wires, so a negative index
   (``x`` in simulation) reads back as a stored word.
 * two-state types: a ``bit`` or ``int`` turns ``x``/``z`` into 0, and Yosys
@@ -11,7 +12,7 @@ and cannot read from the elaborated netlist, which has already dropped it:
 * gate primitives: ``buf`` turns ``z`` into ``x``, and Yosys can lower it to a
   wire that keeps the ``z``.
 
-Both are read from the front end's own dump of what it parsed
+The checks read the front end's own dump of what it parsed
 (``read_verilog -dump_ast1``), so includes and macros are already expanded.
 """
 
@@ -19,7 +20,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -29,7 +30,11 @@ from .equiv_opaque_sources import preprocessed_units, wire_lowered_primitives
 from .equiv_opaque_types import overrides_parameters, two_state_type
 
 _NODE_RE = re.compile(r"^(\s*)(AST_[A-Z_]+) <[^>]*>(.*)$")
+_LITERAL_BITS = re.compile(r"(?<!\S)bits='([01xz?]+)'")
+_FIXED_BITS = str.maketrans("01xz?", "11000")
+_ONE_BITS = str.maketrans("01xz?", "01000")
 _SIGNED_RE = re.compile(r"(?<!\S)signed(?!\S)")
+_WORD_SUFFIX = re.compile(r"\[-?[0-9]+\]$")
 _NAME_RE = re.compile(r"(?<!\S)str='([^']*)'")
 #: A request override holding an ``x`` or ``z`` digit.
 _UNKNOWN_LITERAL_RE = re.compile(r"'[^']*[xXzZ?]")
@@ -51,32 +56,99 @@ class SourceFacts:
     casez: bool = False
     two_state: bool = False
     wired_primitive: bool = False
+    casez_priority_unknown: bool = False
+    unchecked_subscripts: frozenset[str] = frozenset()
     timed_out: str = ""
     elapsed_s: float = 0.0
+
+    def unchecked_array_read(self, name: str, hidden: bool) -> bool:
+        """A dynamic read decoder, or a scalarized word whose subscript was
+        not a defined literal in the source. Check the latter even when the
+        front end folded the subscript and produced no decoder."""
+        if hidden and "$mem2reg_rd$" in name:
+            return True
+        suffix = _WORD_SUFFIX.search(name)
+        return bool(
+            suffix and _unqualified(name[: suffix.start()]) in self.unchecked_subscripts
+        )
+
+
+def _children(nodes: list[re.Match[str]], index: int) -> Iterator[int]:
+    """Positions of the immediate children of a node in the indented dump."""
+    depth = len(nodes[index][1])
+    for position in range(index + 1, len(nodes)):
+        indent = len(nodes[position][1]) - depth
+        if indent <= 0:
+            break
+        if indent == 2:
+            yield position
 
 
 def _integer_typed(nodes: list[re.Match[str]], index: int) -> bool:
     """Whether the declaration at ``index`` is an ``integer`` or ``int``, which
     a parameter shows only on the implicit range among its children. ``byte``
     and ``shortint`` show one too, so its upper bound has to be 31."""
-    depth = len(nodes[index][1])
-    for position, node in enumerate(nodes[index + 1 :], start=index + 1):
-        if len(node[1]) <= depth:
-            break
-        if (
-            len(node[1]) == depth + 2
-            and node[2] == "AST_RANGE"
-            and _SIGNED_RE.search(node[3])
-        ):
+    for position in _children(nodes, index):
+        node = nodes[position]
+        if node[2] == "AST_RANGE" and _SIGNED_RE.search(node[3]):
             bound = nodes[position + 1 : position + 2]
             return any("int=31" in upper[3].split() for upper in bound)
     return False
 
 
+def _casez_labels(
+    nodes: list[re.Match[str]], arm: int
+) -> Iterator[tuple[int, int] | None]:
+    """The (mask, value) of each literal label. Only fixed binary bits prove
+    disjointness. Aligning their low bits also works across literal widths."""
+    for position in _children(nodes, arm):
+        _, kind, flags = nodes[position].groups()
+        if kind in ("AST_BLOCK", "AST_DEFAULT"):
+            continue
+        bits = _LITERAL_BITS.search(flags) if kind == "AST_CONSTANT" else None
+        if not bits:
+            yield None
+            continue
+        mask = int(bits[1].translate(_FIXED_BITS), 2)
+        value = int(bits[1].translate(_ONE_BITS), 2)
+        yield mask, value
+
+
+def _casez_priority_unknown(nodes: list[re.Match[str]], case: int) -> bool:
+    """Can two arms match the same selector? proc_mux -ifx can treat those
+    arms as parallel. Compare only labels in different arms of the same case.
+    Bucket by mask so a table of exact literals takes linear time."""
+    seen: dict[int, set[int]] = {}
+    for arm in _children(nodes, case):
+        if nodes[arm][2] != "AST_CONDZ":
+            continue
+        current = set()
+        for label in _casez_labels(nodes, arm):
+            if label is None:
+                return True
+            mask, value = label
+            if value in seen.get(mask, ()):
+                return True
+            for prior_mask, values in seen.items():
+                common = mask & prior_mask
+                if prior_mask != mask and any(
+                    (v ^ value) & common == 0 for v in values
+                ):
+                    return True
+            current.add(label)
+        for mask, value in current:
+            seen.setdefault(mask, set()).add(value)
+    return False
+
+
+def _unqualified(name: str) -> str:
+    return re.split(r"\.|::|\\", name)[-1]
+
+
 def _base_name(flags: str) -> str:
     """A node's name without its scope, so every way to refer to it matches."""
     match = _NAME_RE.search(flags)
-    return re.split(r"\.|::|\\", match[1])[-1] if match else ""
+    return _unqualified(match[1]) if match else ""
 
 
 def _inside(nodes: list[re.Match[str]], kinds: tuple[str, ...]) -> list[bool]:
@@ -107,6 +179,36 @@ def _signed_word_index(nodes: list[re.Match[str]]) -> bool:
     )
 
 
+def _literal_subscript(nodes: list[re.Match[str]], index: int) -> bool:
+    """A single, defined, nonnegative literal can select a word directly."""
+    children = list(_children(nodes, index))
+    if nodes[index][2] != "AST_RANGE" or len(children) != 1:
+        return False
+    _, kind, flags = nodes[children[0]].groups()
+    bits = _LITERAL_BITS.search(flags) if kind == "AST_CONSTANT" else None
+    return bool(
+        bits
+        and set(bits[1]) <= {"0", "1"}
+        and not (bits[1][0] == "1" and _SIGNED_RE.search(flags))
+    )
+
+
+def _unchecked_subscripts(nodes: list[re.Match[str]]) -> frozenset[str]:
+    """Names selected by anything other than a defined literal. A matching
+    scalarized array in the netlist has already lost the original index, even
+    when elaboration folded it to a constant and generated no address net."""
+    return frozenset(
+        _base_name(node[3])
+        for i, node in enumerate(nodes)
+        if node[2] == "AST_IDENTIFIER"
+        and any(
+            nodes[j][2] in ("AST_RANGE", "AST_MULTIRANGE")
+            and not _literal_subscript(nodes, j)
+            for j in _children(nodes, i)
+        )
+    )
+
+
 def read_source_facts(dump: str) -> SourceFacts:
     """The facts in one side's AST dump. Any node marked ``signed`` counts,
     unless it is known to be harmless: a 32-bit value (``integer``, ``int``, a
@@ -133,7 +235,19 @@ def read_source_facts(dump: str) -> SourceFacts:
             )
     narrow_signed = narrow_signed or _signed_word_index(nodes)
     wired = next(wire_lowered_primitives(dump), None) is not None
-    return SourceFacts(casex, narrow_signed, casez, wired_primitive=wired)
+    ambiguous = casez and any(
+        _casez_priority_unknown(nodes, i)
+        for i, node in enumerate(nodes)
+        if node[2] == "AST_CASE"
+    )
+    return SourceFacts(
+        casex=casex,
+        narrow_signed=narrow_signed,
+        casez=casez,
+        wired_primitive=wired,
+        casez_priority_unknown=ambiguous,
+        unchecked_subscripts=_unchecked_subscripts(nodes),
+    )
 
 
 def _two_state(lines: list[str], output: str, overrides: list[str], label: str) -> bool:
@@ -205,7 +319,11 @@ def scan_sources(
         casex=any(facts.casex for facts in found),
         narrow_signed=any(facts.narrow_signed for facts in found),
         casez=any(facts.casez for facts in found),
+        casez_priority_unknown=any(facts.casez_priority_unknown for facts in found),
         two_state=any(facts.two_state for facts in found),
         wired_primitive=any(facts.wired_primitive for facts in found),
+        unchecked_subscripts=frozenset().union(
+            *(f.unchecked_subscripts for f in found)
+        ),
         elapsed_s=elapsed_s,
     )

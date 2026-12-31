@@ -11,9 +11,11 @@
   drift, and `"yosys-sequential"` refuses both. Both combine with
   `ignore_gold_x` (#11742). Under either of those two, a `case` without a
   `default` is refused as a latch, and a memory read whose address can be `x`
-  or out of range (including a signed index that may be negative), or a
+  or out of range (including a negative signed index or an index lost when
+  Yosys converts an unpacked array to registers), or a
   bit-index write whose index can be `x`, is `"inconclusive"`, as is any
-  `casex`, a `casez` beside an undriven net or a `z` in logic, or a two-state
+  `casex`, a `casez` with potentially overlapping arms, a `casez` beside
+  an undriven net or a `z` in logic, or a two-state
   SystemVerilog type (a constant set to a literal that nothing can override
   excepted). Note that both names were
   previously ignored: a request that already carried one now has it applied.

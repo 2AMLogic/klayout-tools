@@ -238,3 +238,39 @@ def test_a_signed_memory_counts_where_a_word_is_an_index(reference, found):
 def test_a_script_that_cannot_be_written_is_an_error(tmp_path):
     with pytest.raises(EquivError, match="could not write"):
         _scan(tmp_path, _run(), output_dir=tmp_path / "missing")
+
+
+@pytest.mark.parametrize(
+    ("second", "ambiguous"),
+    [
+        ("AST_CONSTANT <m.v> bits='0?'(2)", True),
+        ("AST_CONSTANT <m.v> bits='1?'(2)", False),
+        ("AST_IDENTIFIER <m.v> str='\\PATTERN'", True),
+    ],
+    ids=["duplicate", "disjoint", "nonliteral"],
+)
+def test_casez_priority_requires_disjoint_literal_arms(second, ambiguous):
+    dump = _dump(
+        "AST_CASE <m.v>",
+        "  AST_CONDZ <m.v>",
+        "    AST_CONSTANT <m.v> bits='0?'(2)",
+        "    AST_BLOCK <m.v>",
+        "  AST_CONDZ <m.v>",
+        f"    {second}",
+        "    AST_BLOCK <m.v>",
+    )
+    assert read_source_facts(dump).casez_priority_unknown is ambiguous
+
+
+def test_nested_casez_arms_have_their_own_priority():
+    dump = _dump(
+        "AST_CASE <m.v>",
+        "  AST_CONDZ <m.v>",
+        "    AST_CONSTANT <m.v> bits='0?'(2)",
+        "    AST_BLOCK <m.v>",
+        "      AST_CASE <m.v>",
+        "        AST_CONDZ <m.v>",
+        "          AST_CONSTANT <m.v> bits='?0'(2)",
+        "          AST_BLOCK <m.v>",
+    )
+    assert read_source_facts(dump) == SourceFacts(casez=True)

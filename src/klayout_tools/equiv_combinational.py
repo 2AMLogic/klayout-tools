@@ -31,7 +31,7 @@ from .equiv_policy import (
     UNDEF_SAT_FLAGS,
     X_LATCH_HINT,
     ComparisonPolicy,
-    refuse_unmodelled,
+    model_diagnostics,
 )
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_report import _build_report
@@ -302,75 +302,31 @@ def _run_checked_proof(
     return _Proof(run, plan, script_path, netlist_path, log_path, elapsed_s, [])
 
 
-def _classify_proof(
-    stdout: str, plan: AssumptionPlan | None
-) -> tuple[str, list[dict[str, str]], str]:
-    """``(status, diagnostics, proof text)`` of a completed proof run; the
-    text is where a counterexample table is read from."""
-    if plan is not None:
-        return classify_assumed_result(stdout)
-    return *_classify_sat_result(stdout), stdout
-
-
-def _judge_proof(
+def _classify_run(
     run: _YosysRunResult,
     plan: AssumptionPlan | None,
-    *,
     gold: dict[str, Any],
     gate: dict[str, Any],
-    ignore_gold_x: bool,
-    three_valued: bool,
-    netlist_path: str,
-    output_dir: str,
     timeout_s: float,
-    sim_backend: str,
-    request_doc: dict[str, Any],
-    request_dir: str,
-    confirm_fn: Callable[..., None],
-) -> tuple[str, dict[str, Any] | None, list[dict[str, str]]]:
-    """``(status, counterexample, diagnostics)`` of a proof run, replaying a
-    counterexample with ``confirm_fn``."""
-    status = "inconclusive"
-    counterexample = None
-    diagnostics: list[dict[str, str]] = []
+    keep_x: bool,
+) -> tuple[str, list[dict[str, str]], str]:
+    """Classify the solver run and isolate its witness table, before checking
+    whether the lowering is faithful enough to use that result."""
     if run.timed_out:
-        diagnostics = [_timeout_diagnostic(timeout_s)]
-    elif run.returncode != 0:
-        # Issue #9652: stopped at a declared opaque instance -> "inconclusive".
+        return "inconclusive", [_timeout_diagnostic(timeout_s)], ""
+    if run.returncode != 0:
         opaque = opaque_cell_diagnostic(run.stdout, run.stderr, gold, gate)
-        if opaque is None:
-            message = _sequential_error_message(run.stdout, run.stderr)
-            if message is None:
-                message = yosys_error_message(run.stdout, run.stderr, run.returncode)
-            elif ignore_gold_x or three_valued:
-                message += X_LATCH_HINT
-            raise EquivError(message)
-        diagnostics = [opaque]
-    else:
-        status, diagnostics, proof = _classify_proof(run.stdout, plan)
-
-        if status == "counterexample":
-            signals = _parse_signal_table(proof)
-            counterexample = _build_counterexample(signals, ignore_gold_x)
-            confirm_fn(
-                counterexample=counterexample,
-                netlist_path=netlist_path,
-                output_dir=output_dir,
-                diagnostics=diagnostics,
-                sim_backend=sim_backend,
-                request_doc=request_doc,
-                request_dir=request_dir,
-                # Only when on: a strict replay is called as it always was.
-                **({"ignore_gold_x": True} if ignore_gold_x else {}),
-                **({"three_valued": True} if three_valued else {}),
-            )
-            if replay_evidence_is_untrustworthy(counterexample):
-                # An attempted replay failed to reproduce the divergence or
-                # the backends disagreed. An unavailable replay leaves the
-                # solver's verdict intact.
-                status = "inconclusive"
-
-    return status, counterexample, diagnostics
+        if opaque is not None:
+            return "inconclusive", [opaque], ""
+        message = _sequential_error_message(run.stdout, run.stderr)
+        if message is None:
+            message = yosys_error_message(run.stdout, run.stderr, run.returncode)
+        elif keep_x:
+            message += X_LATCH_HINT
+        raise EquivError(message)
+    if plan is not None:
+        return classify_assumed_result(run.stdout)
+    return *_classify_sat_result(run.stdout), run.stdout
 
 
 def run_combinational(
@@ -424,51 +380,56 @@ def run_combinational(
     engine_version = yosys_version(yosys_binary)
 
     status, counterexample, diagnostics = "inconclusive", None, proof.diagnostics
+    gold_x_outputs = None
     if run is not None:
-        status, counterexample, diagnostics = _judge_proof(
-            run,
-            proof.plan,
-            gold=gold,
-            gate=gate,
-            ignore_gold_x=ignore_gold_x,
-            three_valued=policy.three_valued,
-            netlist_path=proof.netlist_path,
-            output_dir=output_dir,
-            timeout_s=effective_timeout_s,
-            sim_backend=sim_backend,
-            request_doc=request_doc,
-            request_dir=request_dir,
-            confirm_fn=confirm_fn,
+        keep_x = ignore_gold_x or policy.three_valued
+        status, diagnostics, proof_text = _classify_run(
+            run, proof.plan, gold, gate, effective_timeout_s, keep_x
         )
-        labels = ("gold", "gate") if ignore_gold_x or policy.three_valued else ()
-        status, diagnostics, scan_s = refuse_unmodelled(
-            status,
-            diagnostics,
-            sides_path,
-            [accesses_path(proof.netlist_path, label) for label in labels],
-            partial(
-                scan_sources,
+        if keep_x and run.returncode == 0 and not run.timed_out:
+            facts = scan_sources(
                 (inputs.gold, inputs.gate),
                 output_dir=output_dir,
                 timeout_s=effective_timeout_s,
                 yosys_binary=yosys_binary,
                 run_yosys=run_yosys,
-            ),
-        )
-        elapsed_s = round(elapsed_s + scan_s, 3)
+            )
+            elapsed_s = round(elapsed_s + facts.elapsed_s, 3)
+            paths = [
+                accesses_path(proof.netlist_path, side) for side in ("gold", "gate")
+            ]
+            problems = model_diagnostics(status, sides_path, paths, facts)
+            if problems:
+                status = "inconclusive"
+                diagnostics.extend(problems)
+            elif miter_path is not None:
+                gold_x_outputs, scan_diagnostics, scan_elapsed_s = scan_gold_x_outputs(
+                    miter_json_path=miter_path,
+                    output_dir=output_dir,
+                    timeout_s=effective_timeout_s,
+                    yosys_binary=yosys_binary,
+                    run_yosys=run_yosys,
+                )
+                diagnostics.extend(scan_diagnostics)
+                elapsed_s = round(elapsed_s + scan_elapsed_s, 3)
 
-    gold_x_outputs = None
-    proved = run is not None and not run.timed_out and run.returncode == 0
-    if miter_path is not None and proved:
-        gold_x_outputs, scan_diagnostics, scan_elapsed_s = scan_gold_x_outputs(
-            miter_json_path=miter_path,
-            output_dir=output_dir,
-            timeout_s=effective_timeout_s,
-            yosys_binary=yosys_binary,
-            run_yosys=run_yosys,
-        )
-        diagnostics = diagnostics + scan_diagnostics
-        elapsed_s = round(elapsed_s + scan_elapsed_s, 3)
+        if status == "counterexample":
+            counterexample = _build_counterexample(
+                _parse_signal_table(proof_text), ignore_gold_x
+            )
+            confirm_fn(
+                counterexample=counterexample,
+                netlist_path=proof.netlist_path,
+                output_dir=output_dir,
+                diagnostics=diagnostics,
+                sim_backend=sim_backend,
+                request_doc=request_doc,
+                request_dir=request_dir,
+                **({"ignore_gold_x": True} if ignore_gold_x else {}),
+                **({"three_valued": True} if policy.three_valued else {}),
+            )
+            if replay_evidence_is_untrustworthy(counterexample):
+                status = "inconclusive"
 
     report = _build_report(
         input_hashes=inputs.verified_hashes(),
