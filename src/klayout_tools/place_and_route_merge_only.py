@@ -64,7 +64,6 @@ from .place_and_route_def_evidence import (
     read_special_routing,
     routed_def_power_block,
 )
-from .place_and_route_gds_grid import view_rounding_warnings
 from .place_and_route_gds_merge import _merge_def_to_gds
 from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_portable import portable_response
@@ -76,7 +75,7 @@ from .place_and_route_request import (
     _validate_post_route_spef,
 )
 from .place_and_route_request_checks import _validate_merge_options
-from .place_and_route_single_pin_nets import off_grid_marker_warnings
+from .place_and_route_warnings import merge_warnings
 
 #: Suffix of the GDS a merge-only run writes, next to the ``.def`` stem it is
 #: merged from -- deliberately *not* the full flow's own ``<top>.gds`` name,
@@ -478,8 +477,7 @@ def run_merge_from_def(
         "m4_grid_repair": merge_info["m4_grid_repair"],
         "pin_conductor": merge_info["pin_conductor"],
         "gds_view_rounding": merge_info["gds_view_rounding"],
-        "warnings": view_rounding_warnings(merge_info["gds_view_rounding"])
-        + off_grid_marker_warnings(merge_info["def_net_names"]),
+        "warnings": merge_warnings(merge_info),
     }
     if bindings:
         response["provenance"] = bindings
