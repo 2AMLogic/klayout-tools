@@ -9,12 +9,20 @@ import threading
 
 import pytest
 
-from helpers.cancel_map_fakes import destination, install, records, row, write_map
+from helpers.cancel_map_fakes import (
+    destination,
+    install,
+    records,
+    refused,
+    row,
+    write_map,
+)
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shards, sim_decks_shard_map
 from klayout_tools.cli import main
 from klayout_tools.output_lock import hold_output_dir
-from test_sim_batch import _batch_request, _write_request
+from test_sim_batch import _batch_request, _FakeRunner, _status, _write_request
 from test_sim_batch_async import _stderr_json
 
 
@@ -101,6 +109,73 @@ def test_a_map_under_another_name_is_refused(tmp_path, monkeypatch, capsys):
 
     assert error["code"] == sb.BATCH_SHARD_FILENAME_CODE
     assert error["message"].startswith("--cancel ")
+
+
+def test_harvested_job_is_skipped_even_if_still_launched(tmp_path, monkeypatch, capsys):
+    runner = install(tmp_path, monkeypatch)
+    path = write_map(
+        tmp_path,
+        [row(0, "old"), row(1, "live"), row(2, "old")],
+        hosts=2,
+        replacement_jobs=["old"],
+        probed={"old": "cancelled"},
+    )
+
+    assert main(["sim", "--cancel", str(path), "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert runner.cancelled == ["live"]
+    assert records(path) == {"live": "cancelled"}
+    assert payload["skipped"] == [
+        {"index": 0, "job_id": "old", "shard_state": "launched", "reason": "replaced"}
+    ]
+
+
+def test_json_job_id_is_not_a_map_path(tmp_path, monkeypatch, capsys):
+    runner = install(tmp_path, monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "nightly.json").write_text("{}")
+
+    assert main(["sim", "--cancel", "nightly.json", "--format", "json"]) == 0
+    assert runner.cancelled == ["nightly.json"]
+    assert json.loads(capsys.readouterr().out)["job_id"] == "nightly.json"
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        (
+            refused(
+                "An error occurred (AccessDenied) when calling the GetObject operation"
+            ),
+            None,
+        ),
+        (fake_completed("not JSON"), None),
+        (fake_completed(_status("running")), "running"),
+        (fake_completed(_status("unrecognized")), None),
+    ],
+)
+def test_refusal_without_terminal_evidence_is_unresolved(
+    tmp_path, monkeypatch, capsys, status, state
+):
+    install(tmp_path, monkeypatch)
+    runner = _FakeRunner()
+    monkeypatch.setattr(sb, "_run_subprocess", runner)
+    runner.queue("cancel", refused("nothing to cancel"))
+    runner.queue("status.json", status)
+    path = write_map(tmp_path, [row(0, "a", "submitted")])
+
+    assert main(["sim", "--cancel", str(path), "--format", "json"]) == 4
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "incomplete"
+    assert payload["unresolved"] == 1
+    job = payload["jobs"][0]
+    assert job["outcome"] == "nothing_to_cancel"
+    assert job["status_state"] == state
+    assert job["resolved"] is False
+    assert "hint" not in job
+    assert records(path) == {"a": "nothing_to_cancel"}
 
 
 @pytest.mark.parametrize(
@@ -224,6 +299,18 @@ def test_a_split_deck_map_is_cancelled(tmp_path, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert runner.cancelled == ["a"]
     assert [(i["job_id"], i["reason"]) for i in payload["skipped"]] == [("b", "failed")]
+
+
+@pytest.mark.parametrize("header", [{"mode": "decks"}, {"deck_slices": [["d0"]]}])
+def test_deck_mode_and_slices_must_agree(tmp_path, monkeypatch, capsys, header):
+    runner = install(tmp_path, monkeypatch)
+    shard = row(0, "a", units_sha256=sim_decks_shard_map.units_digest(["d0"]))
+    path = write_map(tmp_path, [shard], **header)
+
+    error = _refusal(runner, capsys, path)
+
+    assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+    assert runner.calls == []
 
 
 @pytest.mark.parametrize(

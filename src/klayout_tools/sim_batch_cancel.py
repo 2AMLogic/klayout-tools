@@ -32,10 +32,9 @@ from typing import Any
 
 from . import remote_transport, sim_batch
 from .sim_batch_async import (
-    _JOB_ID_RE,
     _MISSING_HEAD_CODES,
-    BATCH_JOB_ID_INVALID_CODE,
     PENDING_STATE,
+    _check_job_id,
 )
 from .sim_batch_contract import (
     BATCH_JOB_CANCELLED_CODE,
@@ -77,10 +76,15 @@ _CANCEL_TIMEOUT_S = 900.0
 CANCEL_SCHEMA_VERSION = 1
 
 
+class BatchCancelDestinationMismatch(SimError):
+    """The provisioner's destination changed or could not be verified."""
+
+
 class BatchCancelNothingToCancel(SimError):
     """The fleet's cancel verb found nothing live to terminate (issue #4351).
 
-    ``hint`` (issue #8359) is set when one follow-up read of the job's
+    ``status_state`` carries the recognized state from the follow-up read, or
+    ``None`` if inconclusive. ``hint`` (issue #8359) is set when the job's
     ``status.json`` positively shows the job is queued, on either of two
     paths: (a) the read succeeds, parses to an object and its ``state`` is
     ``pending``; or (b) the read fails with a missing-object error
@@ -92,9 +96,12 @@ class BatchCancelNothingToCancel(SimError):
     so. ``None`` for every other state and for an inconclusive read (any
     other failure or exception)."""
 
-    def __init__(self, message: str, *, hint: str | None = None) -> None:
+    def __init__(
+        self, message: str, *, hint: str | None = None, status_state: str | None = None
+    ) -> None:
         super().__init__(message, code=CANCEL_NOTHING_TO_CANCEL_CODE)
         self.hint = hint
+        self.status_state = status_state
 
 
 #: The envelope's additive ``error.hint`` for a refused cancel whose job
@@ -130,10 +137,31 @@ def provisioner_owns_store(config: sim_batch.BatchConfig) -> bool:
     """Whether ``config``'s job store is the one the provisioner reads. Its
     cancel verb has no bucket or prefix argument, so it can reach no other."""
     fleet = sim_batch._read_fleet_config(config.provision_script)
+    return _matches_store(config, fleet)
+
+
+def _matches_store(config: sim_batch.BatchConfig, fleet: dict[str, str]) -> bool:
     return (fleet.get("BATCH_JOB_BUCKET"), fleet.get("BATCH_JOBS_PREFIX")) == (
         config.bucket,
         config.jobs_prefix,
     )
+
+
+def _require_destination(config: sim_batch.BatchConfig) -> None:
+    # The provisioner reads the job store from its own fleet config.
+    fleet = sim_batch._read_fleet_config(config.provision_script)
+    if not _matches_store(config, fleet):
+        raise BatchCancelDestinationMismatch(
+            "cannot cancel: the job store must match BATCH_JOB_BUCKET and "
+            "BATCH_JOBS_PREFIX in batch-fleet.env beside the provision script; "
+            "check the fleet configuration and any batch bucket or prefix override"
+        )
+    # With no --region argument the provisioner uses its own default. Refuse
+    # a newly configured region that would bypass the pinned destination.
+    if config.region is None and fleet.get("BATCH_REGION"):
+        raise BatchCancelDestinationMismatch(
+            "cannot cancel: the fleet region changed after resolving the destination"
+        )
 
 
 def resolve_cancel_config(request: dict[str, Any]) -> sim_batch.BatchConfig:
@@ -146,13 +174,7 @@ def resolve_cancel_config(request: dict[str, Any]) -> sim_batch.BatchConfig:
         check_runner=False,
         check_budget_ceiling=False,
     )
-    # The provisioner reads the job store from its own fleet config.
-    if not provisioner_owns_store(config):
-        raise SimError(
-            "cannot cancel: the job store must match BATCH_JOB_BUCKET and "
-            "BATCH_JOBS_PREFIX in batch-fleet.env beside the provision script; "
-            "check the fleet configuration and any batch bucket or prefix override"
-        )
+    _require_destination(config)
     return config
 
 
@@ -166,20 +188,13 @@ def job_already_finished(job_id: str, refusal: str) -> bool:
 
 
 def _run_cancel(
-    request: dict[str, Any],
+    config: sim_batch.BatchConfig,
     job_id: str,
     verb: str,
     runner: remote_transport.CommandRunner | None,
-) -> tuple[sim_batch.BatchConfig, subprocess.CompletedProcess[str]]:
-    if not _JOB_ID_RE.match(job_id):
-        raise SimError(
-            f"invalid batch job id {job_id!r} "
-            "(allowed: letters, digits, '.', '_', '-')",
-            code=BATCH_JOB_ID_INVALID_CODE,
-        )
+) -> subprocess.CompletedProcess[str]:
     # Resolved at call time so a patched default transport is honoured.
     run = runner if runner is not None else sim_batch._run_subprocess
-    config = resolve_cancel_config(request)
     argv = [
         config.provision_script,
         verb,
@@ -190,6 +205,9 @@ def _run_cancel(
     ]
     if config.region:
         argv += ["--region", config.region]
+    # A previous cancel can take minutes. Recheck the store immediately before
+    # each apply, keeping the validated script, profile and region pinned.
+    _require_destination(config)
     try:
         result = sim_batch._run_checked(
             run,
@@ -203,7 +221,7 @@ def _run_cancel(
         if exc.code == CANCEL_NOTHING_TO_CANCEL_CODE:
             raise _nothing_to_cancel(config, job_id, run, exc) from exc
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return config, result
+    return result
 
 
 def cancel_job_with_destination(
@@ -231,7 +249,19 @@ def cancel_job_with_destination(
     identifies a pending job. Other script failures raise :class:`SimError`
     with the bucket redacted from stderr.
     """
-    config, result = _run_cancel(request, job_id, "cancel", runner)
+    _check_job_id(job_id)
+    return cancel_job_with_config(resolve_cancel_config(request), job_id, runner=runner)
+
+
+def cancel_job_with_config(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> tuple[dict[str, Any], str, str | None]:
+    """Cancel one job on an already resolved destination."""
+    _check_job_id(job_id)
+    result = _run_cancel(config, job_id, "cancel", runner)
     payload: dict[str, Any] = {
         "schema_version": CANCEL_SCHEMA_VERSION,
         "job_id": job_id,
@@ -272,7 +302,8 @@ def withdraw_queued_job(request: dict[str, Any], job_id: str) -> None:
     A provisioner that does not know the verb raises
     :data:`CANCEL_UNSUPPORTED_CODE`; the manual ``cancel`` verb is never a
     substitute, because it also terminates a running instance."""
-    _, result = _run_cancel(request, job_id, "cancel-queued", None)
+    _check_job_id(job_id)
+    result = _run_cancel(resolve_cancel_config(request), job_id, "cancel-queued", None)
     if failed := _FAILED_TERMINATION.findall(result.stderr or ""):
         raise SimError(f"fleet could not terminate {', '.join(failed)}")
     try:
@@ -356,10 +387,17 @@ def _nothing_to_cancel(
     """Add the hint for an explicit pending state or a confirmed missing
     status object with an existing job.json. An inconclusive read leaves
     the original fleet refusal intact."""
-    hint = (
-        QUEUED_JOB_HINT if _staged_state(config, job_id, run) == PENDING_STATE else None
+    state = _staged_state(config, job_id, run)
+    if state not in (
+        *sim_batch.BATCH_TERMINAL_STATES,
+        *sim_batch.BATCH_WAITING_STATES,
+        PENDING_STATE,
+    ):
+        state = None
+    hint = QUEUED_JOB_HINT if state == PENDING_STATE else None
+    return BatchCancelNothingToCancel(
+        f"batch backend failed: {exc}", hint=hint, status_state=state
     )
-    return BatchCancelNothingToCancel(f"batch backend failed: {exc}", hint=hint)
 
 
 def _classify_cancel_failure(stderr: str, _returncode: int) -> str | None:

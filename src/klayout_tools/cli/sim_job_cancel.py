@@ -2,7 +2,7 @@
 ``sim_job_status.py`` pattern (issue #4351) to respect that module's
 per-file size ceiling.
 
-A value ending in ``.json`` is a shard map, whose jobs are all cancelled
+The canonical ``batch-shards.json`` name or a path selects a shard map
 (issue #12375, :mod:`~klayout_tools.sim_batch_cancel_map`): exit ``0`` when
 every job is settled and recorded, ``4`` when any is not.
 
@@ -23,10 +23,12 @@ for an authorized cancel (issue #9724).
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 from functools import partial
 from typing import Any
 
+from .. import sim_batch
 from ..output_lock import OutputLockError
 from ..sim import SimError, load_request
 from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job_with_destination
@@ -82,7 +84,7 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
             args.format,
             exit_code=EXIT_USAGE_ERROR,
         )
-    if args.cancel.endswith(".json"):
+    if args.cancel == sim_batch.BATCH_SHARDS_FILENAME or os.path.dirname(args.cancel):
         return _run_map_cancel(args)
     try:
         request = load_request(args.request) if args.request is not None else {}
@@ -199,7 +201,11 @@ def _run_map_cancel(args: argparse.Namespace) -> int:
 def _print_map_cancel_text(payload: dict, *, request: str | None, profile: str) -> None:
     print(f"shard map: {payload['manifest_path']}")
     for job in payload["jobs"]:
-        earlier = "" if job["attempted"] else ", recorded by an earlier run"
+        earlier = ""
+        if not job["attempted"]:
+            earlier = (
+                ", recorded by an earlier run" if job["resolved"] else ", not sent"
+            )
         print(
             f"{job['outcome']}: {job['job_id']}  "
             f"(shard {job['index']}, {job['shard_state']}{earlier})"

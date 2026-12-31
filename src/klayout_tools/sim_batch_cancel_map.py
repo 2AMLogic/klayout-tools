@@ -4,7 +4,7 @@ shard map records (issue #12375).
 The whole map is checked before the first cancel: its shape and job ids, the
 destination it records and, when a request is supplied, the request identity it
 records. Each job is then cancelled through the single-job path
-(:func:`~klayout_tools.sim_batch_cancel.cancel_job_with_destination`). One
+(:func:`~klayout_tools.sim_batch_cancel.cancel_job_with_config`). One
 job's failure does not stop the rest, and a run sends each cancel once.
 
 Each outcome is written to its map row as ``cancel``: as ``unknown`` before the
@@ -36,8 +36,9 @@ from ._batch_common import is_job_id
 from ._broken_pipe import print_diagnostic
 from .output_lock import hold_output_dir
 from .sim_batch_cancel import (
+    BatchCancelDestinationMismatch,
     BatchCancelNothingToCancel,
-    cancel_job_with_destination,
+    cancel_job_with_config,
     job_already_finished,
     resolve_cancel_config,
 )
@@ -64,6 +65,7 @@ _RECORD_KEYS = (
     "detail",
     "error_code",
     "hint",
+    "status_state",
     "warnings",
     "unterminated_instances",
 )
@@ -90,16 +92,24 @@ def cancel_shard_map(
     sim_batch_shards.check_shard_map_filename(path, flag="--cancel")
     target = os.path.realpath(path)
     with hold_output_dir(os.path.dirname(target)):
-        document = _read(path)
-        if request is not None:
-            _check_request(path, document, request)
-        config = resolve_cancel_config(request or {})
-        _check_destination(path, document, config)
+        try:
+            document = _read(path)
+            if request is not None:
+                _check_request(path, document, request)
+            config = resolve_cancel_config(request or {})
+            _check_destination(document, config)
+        except ValueError as exc:
+            raise _refusal(path, str(exc)) from exc
         rows, skipped = _plan(document)
-        jobs = [
-            _cancel_row(config, request or {}, target, row, f"{number}/{len(rows)}")
-            for number, row in enumerate(rows, start=1)
-        ]
+        jobs = []
+        for number, row in enumerate(rows, start=1):
+            report = _cancel_row(
+                config, target, document["fingerprint"], row, f"{number}/{len(rows)}"
+            )
+            if "reason" in report:
+                skipped.append(report)
+            else:
+                jobs.append(report)
     unresolved = sum(not job["resolved"] for job in jobs)
     unrecorded = [job["job_id"] for job in jobs if not job["recorded"]]
     envelope = {
@@ -128,14 +138,14 @@ def _read(path: str) -> dict[str, Any]:
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
+        if isinstance(document, dict) and document.get("mode") == sim_decks.DECK_MODE:
+            # Validate the same deck document whose rows we will act on.
+            document = sim_decks_shard_map.read_document(path, action="--cancel")
         _check_shape(document)
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        raise _refusal(
-            path, f"is missing, unreadable, unsupported or inconsistent ({exc})"
+        raise ValueError(
+            f"is missing, unreadable, unsupported or inconsistent ({exc})"
         ) from exc
-    if sim_decks_shard_map.SLICES_KEY in document:
-        # A deck-list map is complete, and each row matches its recorded decks.
-        sim_decks_shard_map.read_document(path, action="--cancel")
     return document
 
 
@@ -154,7 +164,10 @@ def _check_shape(document: Any) -> None:
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
         raise ValueError("shards must be a list of objects")
     states: tuple[str | None, ...] = (None, "pending", "collected", *_CANCELLABLE)
-    if sim_decks_shard_map.SLICES_KEY in document:
+    is_deck_map = document.get("mode") == sim_decks.DECK_MODE
+    if is_deck_map != (sim_decks_shard_map.SLICES_KEY in document):
+        raise ValueError("deck mode and deck_slices must agree")
+    if is_deck_map:
         states = (*states, "failed")  # a deck shard held back before launch
     for row in rows:
         _check_row(row, states)
@@ -218,9 +231,7 @@ def _check_request(
         )
 
 
-def _check_destination(
-    path: str, document: dict[str, Any], config: sim_batch.BatchConfig
-) -> None:
+def _check_destination(document: dict[str, Any], config: sim_batch.BatchConfig) -> None:
     """Every part of the destination the map records, in its header or in a
     row, must be the one this command resolves to."""
     resolved = sim_decks_shard_map.job_location(config)
@@ -234,12 +245,22 @@ def _check_destination(
         }
     )
     if differ:
-        raise _refusal(
-            path,
+        raise ValueError(
             f"records a different batch {', '.join(differ)} from the one this "
             "command resolves to. Pass the request file the jobs were submitted "
             "with, or restore its KLT_BATCH_* settings",
         )
+
+
+def _skip_reason(
+    row: dict[str, Any], hosts: int, replaced: frozenset[str]
+) -> str | None:
+    if row["job_id"] in replaced:
+        return "replaced"
+    if row["index"] >= hosts or row.get(SUPERSEDED_FIELD):
+        return "retired"
+    state = row.get("state") or "launched"  # an older map's launched shard
+    return None if state in _CANCELLABLE else state
 
 
 def _plan(
@@ -247,24 +268,21 @@ def _plan(
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The rows to cancel, in shard order, and what is left alone and why."""
     rows: list[dict[str, Any]] = []
-    skipped: list[dict[str, Any]] = []
+    skipped: dict[str, dict[str, Any]] = {}
+    replaced = sim_batch_shard_map.replacement_job_ids(document)
     for row in sorted(document["shards"], key=lambda row: row["index"]):
-        state = row.get("state") or "launched"  # an older map's launched shard
-        if row["index"] >= document["hosts"] or row.get(SUPERSEDED_FIELD):
-            reason = "retired"
-        elif state not in _CANCELLABLE:
-            reason = state
-        else:
+        reason = _skip_reason(row, document["hosts"], replaced)
+        if reason is None:
             rows.append(row)
             continue
-        skipped.append(_skipped(row["job_id"], row["index"], state, reason))
+        job = row["job_id"]
+        state = row.get("state") or "launched"
+        skipped.setdefault(job, _skipped(job, row["index"], state, reason))
+    for job in sorted(replaced - skipped.keys()):
+        skipped[job] = _skipped(job, None, None, "replaced")
+    # An active row takes priority over a retired copy of the same ID.
     taken = {row["job_id"] for row in rows}
-    skipped = [item for item in skipped if item["job_id"] not in taken]
-    listed = {row["job_id"] for row in document["shards"]}
-    # Jobs a --resume cleared for replacement that no row names any more.
-    replaced = sim_batch_shard_map.replacement_job_ids(document) - listed
-    skipped += [_skipped(job, None, None, "replaced") for job in sorted(replaced)]
-    return rows, skipped
+    return rows, [item for job, item in skipped.items() if job not in taken]
 
 
 def _skipped(
@@ -275,8 +293,8 @@ def _skipped(
 
 def _cancel_row(
     config: sim_batch.BatchConfig,
-    request: dict[str, Any],
     path: str,
+    fingerprint: str,
     row: dict[str, Any],
     progress: str,
 ) -> dict[str, Any]:
@@ -288,7 +306,33 @@ def _cancel_row(
         "shard_state": row.get("state") or "launched",
         "job_uri": sim_batch.job_uri(config, job_id),
     }
-    previous = row.get(CANCEL_FIELD)
+    try:
+        document = _read(path)
+        if document["fingerprint"] != fingerprint:
+            raise ValueError("the shard map fingerprint changed before cancellation")
+        _check_destination(document, config)
+        current = _current_row(document, row)
+        reason = _skip_reason(
+            current,
+            document["hosts"],
+            sim_batch_shard_map.replacement_job_ids(document),
+        )
+        if reason is not None:
+            return _skipped(
+                job_id, current["index"], current.get("state") or "launched", reason
+            )
+        if current.get("state") != row.get("state"):
+            raise ValueError("the shard state changed before cancellation")
+    except (SimError, ValueError) as exc:
+        return {
+            **report,
+            "outcome": "failed",
+            "attempted": False,
+            "resolved": False,
+            "recorded": False,
+            "record_error": str(exc),
+        }
+    previous = current.get(CANCEL_FIELD)
     if isinstance(previous, dict) and previous.get("job_id") == job_id:
         if previous.get("outcome") in _SETTLED:
             kept = {key: previous[key] for key in _RECORD_KEYS if key in previous}
@@ -310,21 +354,27 @@ def _cancel_row(
     }
     # Written first: a client stopped mid-command leaves the outcome unknown.
     # A failure here is reported by the write of the result below.
-    _persist(
-        path,
-        job_id,
-        {**record, "outcome": "unknown", "detail": "sent; no result was recorded"},
-    )
-    result = _attempt(request, job_id)
-    error = _persist(path, job_id, {**record, **result})
+    current[CANCEL_FIELD] = {
+        **record,
+        "outcome": "unknown",
+        "detail": "sent; no result was recorded",
+    }
+    try:
+        sim_batch_shard_map._publish_batch_json(path, document)
+    except OSError:
+        # The row was verified. Still try the cancel and the final write.
+        pass
+    result = _attempt(config, job_id)
+    attempted = result.pop("attempted", True)
+    error = _persist(path, fingerprint, row, {**record, **result})
     resolved = result["outcome"] in _SETTLED or (
-        # A queued job (the hint) can still launch: the fleet did not stop it.
-        result["outcome"] == "nothing_to_cancel" and "hint" not in result
+        result["outcome"] == "nothing_to_cancel"
+        and result["status_state"] in sim_batch.BATCH_TERMINAL_STATES
     )
     report.update(
         result,
         attempted_at=record["attempted_at"],
-        attempted=True,
+        attempted=attempted,
         resolved=resolved,
         recorded=error is None,
     )
@@ -333,13 +383,20 @@ def _cancel_row(
     return report
 
 
-def _attempt(request: dict[str, Any], job_id: str) -> dict[str, Any]:
+def _attempt(config: sim_batch.BatchConfig, job_id: str) -> dict[str, Any]:
     """One cancel of ``job_id``, as the outcome fields of its record."""
     try:
-        envelope = cancel_job_with_destination(request, job_id)[0]
+        envelope = cancel_job_with_config(config, job_id)[0]
+    except BatchCancelDestinationMismatch as exc:
+        return {"outcome": "failed", "detail": str(exc), "attempted": False}
     except BatchCancelNothingToCancel as exc:
         hint = {"hint": exc.hint} if exc.hint else {}
-        return {"outcome": "nothing_to_cancel", "detail": str(exc), **hint}
+        return {
+            "outcome": "nothing_to_cancel",
+            "detail": str(exc),
+            "status_state": exc.status_state,
+            **hint,
+        }
     except SimError as exc:
         if job_already_finished(job_id, str(exc)):
             outcome = "finished"
@@ -372,17 +429,26 @@ def _outcome_unknown(exc: BaseException) -> bool:
     return status is not None and not 0 <= int(status[1]) < 128
 
 
-def _persist(path: str, job_id: str, record: dict[str, Any]) -> str | None:
-    """Set ``record`` on ``job_id``'s rows of the map as it is on disk now, and
-    change nothing else. Returns why it could not be written, else ``None``."""
+def _current_row(document: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """Only the original shard can receive this job's cancellation record."""
+    for current in document["shards"]:
+        if current["index"] == row["index"] and current["job_id"] == row["job_id"]:
+            if current["units_sha256"] != row["units_sha256"]:
+                raise ValueError("the shard's units changed before cancellation")
+            return current
+    raise ValueError("the shard map no longer lists this job at its original index")
+
+
+def _persist(
+    path: str, fingerprint: str, row: dict[str, Any], record: dict[str, Any]
+) -> str | None:
+    """Merge the result into the latest map, preserving changes during the call."""
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
-        rows = [row for row in document["shards"] if row.get("job_id") == job_id]
-        if not rows:
-            return "the shard map no longer lists this job"
-        for row in rows:
-            row[CANCEL_FIELD] = record
+        if document["fingerprint"] != fingerprint:
+            return "the shard map fingerprint changed during cancellation"
+        _current_row(document, row)[CANCEL_FIELD] = record
         sim_batch_shard_map._publish_batch_json(path, document)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
         return f"could not write the shard map: {exc}"

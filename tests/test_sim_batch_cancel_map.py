@@ -95,6 +95,45 @@ def test_a_mixed_map_cancels_each_possibly_live_job_once(tmp_path, monkeypatch, 
     assert not runner.argvs_matching("status --json")
 
 
+@pytest.mark.parametrize("change", ["profile", "store", "new_region"])
+def test_cancel_keeps_validated_destination(tmp_path, monkeypatch, capsys, change):
+    runner = install(tmp_path, monkeypatch)
+    monkeypatch.delenv(sb.REGION_ENV)
+    fleet = tmp_path / "batch-fleet.env"
+    region = None if change == "new_region" else "us-east-1"
+    if region:
+        fleet.write_text(FLEET_ENV + "BATCH_REGION=us-east-1\n")
+    path = write_map(tmp_path, [row(0, "a"), row(1, "b")], region=region)
+
+    def change_fleet():
+        store = FLEET_ENV.replace("jobs", "other") if change == "store" else FLEET_ENV
+        fleet.write_text(
+            store + "BATCH_REGION=eu-west-1\nBATCH_SUBMIT_PROFILE=profile-b\n"
+        )
+        return fake_completed()
+
+    runner.cancel_answers["a"] = change_fleet
+    code, payload = _cancel(path, capsys)
+
+    assert payload["region"] == region
+    if change != "profile":
+        assert code == 4
+        assert runner.cancelled == ["a"]
+        assert payload["attempted"] == 1
+        assert payload["jobs"][1]["attempted"] is False
+        assert "cannot cancel" in payload["jobs"][1]["detail"]
+    else:
+        assert code == 0
+        assert runner.cancelled == ["a", "b"]
+        assert runner.calls[1][3:] == [
+            "--apply",
+            "--profile",
+            sb.DEFAULT_BATCH_PROFILE,
+            "--region",
+            "us-east-1",
+        ]
+
+
 def test_an_empty_eligible_set_succeeds_with_no_attempts(tmp_path, monkeypatch, capsys):
     runner = install(tmp_path, monkeypatch)
     path = write_map(tmp_path, [row(0, "j-done", "collected")])
@@ -122,7 +161,7 @@ def _fleet_of_failures(runner):
         "queued": refused("job queued has no instance — nothing to cancel"),
         "stuck": fake_completed("", stderr="WARNING: could not terminate i-0abc"),
     }
-    runner.states = {"queued": "pending"}
+    runner.states = {"queued": "pending", "idle": "done"}
     return jobs
 
 
@@ -160,6 +199,7 @@ def test_one_failure_does_not_stop_the_others(tmp_path, monkeypatch, capsys):
     assert "timed out" in by_job["slow"]["detail"]
     assert "queued but not launched" in by_job["queued"]["hint"]
     assert "hint" not in by_job["idle"]
+    assert by_job["idle"]["status_state"] == "done"
     assert by_job["idle"]["detail"]
     assert by_job["stuck"]["unterminated_instances"] == ["i-0abc"]
     assert by_job["stuck"]["warnings"] == ["WARNING: could not terminate i-0abc"]
@@ -231,8 +271,9 @@ def test_a_record_that_cannot_be_written_is_reported(tmp_path, monkeypatch, caps
     assert path.read_text() == before
 
 
+@pytest.mark.parametrize("change", ["removed", "reassigned", "units", "state"])
 def test_a_change_made_during_a_cancel_is_not_overwritten(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, change
 ):
     runner = install(tmp_path, monkeypatch)
     path = write_map(tmp_path, [row(0, "a"), row(1, "b"), row(2, "c")])
@@ -240,7 +281,14 @@ def test_a_change_made_during_a_cancel_is_not_overwritten(
     def edit():
         document = json.loads(path.read_text())
         document["shards"][2]["collected_at"] = "later"
-        document["shards"][1]["job_id"] = "b-replacement"
+        if change == "removed":
+            del document["shards"][1]
+        elif change == "reassigned":
+            document["shards"][1]["job_id"] = "b-replacement"
+        elif change == "units":
+            document["shards"][1]["units_sha256"] = "1" * 64
+        else:
+            document["shards"][1]["state"] = "launching"
         path.write_text(json.dumps(document))
         return fake_completed("cancelled job a")
 
@@ -249,12 +297,39 @@ def test_a_change_made_during_a_cancel_is_not_overwritten(
     code, payload = _cancel(path, capsys)
 
     assert code == 4
+    assert runner.cancelled == ["a", "c"]
+    assert payload["jobs"][1]["attempted"] is False
     assert payload["unrecorded_job_ids"] == ["b"]
-    assert "no longer lists" in payload["jobs"][1]["record_error"]
+    assert payload["jobs"][1]["record_error"]
     rows = json.loads(path.read_text())["shards"]
-    assert rows[2]["collected_at"] == "later"
-    assert "cancel" not in rows[1]
+    assert rows[-1]["collected_at"] == "later"
     assert records(path) == {"a": "cancelled", "c": "cancelled"}
+
+
+@pytest.mark.parametrize("reason", ["collected", "retired", "replaced"])
+def test_row_that_became_ineligible_is_skipped(tmp_path, monkeypatch, capsys, reason):
+    runner = install(tmp_path, monkeypatch)
+    path = write_map(tmp_path, [row(0, "a"), row(1, "b")])
+
+    def edit():
+        document = json.loads(path.read_text())
+        if reason == "collected":
+            document["shards"][1]["state"] = "collected"
+        elif reason == "retired":
+            document["hosts"] = 1
+        else:
+            document["replacement_jobs"] = ["b"]
+        path.write_text(json.dumps(document))
+        return fake_completed()
+
+    runner.cancel_answers["a"] = edit
+    code, payload = _cancel(path, capsys)
+
+    assert code == 0
+    assert runner.cancelled == ["a"]
+    assert payload["attempted"] == 1
+    assert payload["skipped"][0]["reason"] == reason
+    assert records(path) == {"a": "cancelled"}
 
 
 def test_text_output_names_each_job_and_outcome(tmp_path, monkeypatch, capsys):
