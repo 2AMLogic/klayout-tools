@@ -115,6 +115,32 @@ class _SupervisedEngine:
         return self._returncode
 
 
+def spawn_reducer_process(
+    argv: list[str],
+    *,
+    cwd: str,
+    stdout: BinaryIO,
+    stderr: BinaryIO,
+    env: Mapping[str, str] | None = None,
+) -> subprocess.Popen | _SupervisedEngine:
+    """Start a deck reducer (issue #12336) leading its own process group.
+
+    The handle's ``kill``, a cancelling signal, the runner's death and the
+    reducer's own exit each kill the whole group, so work a reducer delegated
+    to children stops with it. A child that starts its own session escapes.
+    Without POSIX process groups only the reducer itself is killed."""
+    if os.name != "posix":
+        return subprocess.Popen(argv, cwd=cwd, stdout=stdout, stderr=stderr, env=env)
+    return _spawn_supervised(
+        argv,
+        cwd=cwd,
+        stdout=stdout,
+        stderr=stderr,
+        env=env,
+        own_group=True,
+    )
+
+
 def _spawn_supervised(
     argv: list[str],
     *,
@@ -122,6 +148,7 @@ def _spawn_supervised(
     stdout: BinaryIO,
     stderr: BinaryIO,
     env: Mapping[str, str] | None = None,
+    own_group: bool = False,
 ) -> _SupervisedEngine:
     read_fd, write_fd = os.pipe()
     stop = os.fdopen(write_fd, "wb")
@@ -136,6 +163,7 @@ def _spawn_supervised(
                     __file__,
                     str(read_fd),
                     str(stdout.fileno()),
+                    "group" if own_group else "child",
                     *argv,
                 ],
                 cwd=cwd,
@@ -160,20 +188,46 @@ def _spawn_supervised(
         raise
 
 
-def _supervise(stop_fd: int, stdout_fd: int, argv: list[str]) -> None:
+def _supervise(
+    stop_fd: int, stdout_fd: int, argv: list[str], wake_fd: int | None = None
+) -> None:
+    """Run ``argv`` until it exits or ``stop_fd`` closes. With ``wake_fd``
+    (a reducer) it leads its own session, and a byte there -- a cancelling
+    signal -- stops it too; every stop kills its whole process group."""
+    import select
+    import signal
+    from contextlib import suppress
     from threading import Thread
+
+    grouped = wake_fd is not None
 
     # Only the runner owns the write end. Neither the engine nor a sibling
     # unit inherits it. EOF therefore works even after a runner-only SIGKILL.
     try:
-        engine = subprocess.Popen(argv, stdout=stdout_fd)
+        engine = subprocess.Popen(
+            argv,
+            stdout=stdout_fd,
+            stdin=subprocess.DEVNULL if grouped else None,
+            start_new_session=grouped,
+        )
     except OSError as exc:
         os.write(1, f"{exc.errno}\n".encode("ascii"))
         return
 
+    def kill() -> None:
+        if not grouped:
+            engine.kill()
+            return
+        # Members can outlive the leader; an empty group is not an error.
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(engine.pid, signal.SIGKILL)
+
     def watch_runner() -> None:
-        os.read(stop_fd, 1)
-        engine.kill()
+        if wake_fd is None:
+            os.read(stop_fd, 1)
+        else:
+            select.select([stop_fd, wake_fd], [], [])
+        kill()
 
     try:
         Thread(target=watch_runner, daemon=True).start()
@@ -181,7 +235,7 @@ def _supervise(stop_fd: int, stdout_fd: int, argv: list[str]) -> None:
         code = engine.wait()
         os.write(1, f"{code}\n".encode("ascii"))
     finally:
-        engine.kill()
+        kill()
         engine.wait()
 
 
@@ -250,13 +304,20 @@ if __name__ == "__main__":
     import signal
 
     # A group signal reaches the engine directly. Keep its supervisor alive
-    # to reap it or enforce cancellation. Caught handlers reset on exec.
+    # to reap it or enforce cancellation. Caught handlers reset on exec. A
+    # reducer is in its own group, so its supervisor passes the signal on.
     for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
         if signal.getsignal(sig) != signal.SIG_IGN:
             signal.signal(sig, lambda *_: None)
 
+    wake_fd = None
+    if sys.argv[3] == "group":  # buffered, so no signal is lost before select
+        wake_fd, signalled = os.pipe()
+        os.set_blocking(signalled, False)
+        signal.set_wakeup_fd(signalled)
+
     # A dead runner has also closed the reader for launch/exit status.
     try:
-        _supervise(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:])
+        _supervise(int(sys.argv[1]), int(sys.argv[2]), sys.argv[4:], wake_fd)
     except BrokenPipeError:
         pass

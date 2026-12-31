@@ -12,8 +12,8 @@ The trust model is the command-list one (:mod:`sim_commands`):
 
 1. **Approval comes from outside the request** (``--command-approvals`` /
    ``$KLT_SIM_COMMAND_APPROVALS``): exact interpreter and arguments, plus
-   ``bound_inputs``. A reducer's entry must bind at least one input -- the
-   staged code -- and every input its arguments name.
+   ``bound_inputs``. A reducer's entry must bind the staged code -- the input
+   the first non-option argument names -- and every input its arguments name.
 2. **Refused before any upload**, and checked again on the worker: the client
    ships the matched entries as a job input, and the bound files are hashed
    once more after the simulation, before the reducer starts.
@@ -33,13 +33,17 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from . import _provenance, sim_decks_layout, sim_include_env
-from .sim_decks_engine import spawn_engine_process
+from .sim_decks_engine import spawn_reducer_process
 from .sim_decks_record import DECK_STDERR_FILENAME, DECK_STDOUT_FILENAME
+from .sim_decks_record import REDUCER_STDERR_FILENAME as STDERR_FILENAME
+from .sim_decks_record import REDUCER_STDOUT_FILENAME as STDOUT_FILENAME
 from .sim_errors import SimError, ensure_fresh_dir, positive_seconds
 
 # The runner-feature registry imports this module, so ``sim_batch`` and
@@ -53,10 +57,6 @@ FIELD = "reduce"
 #: Unit-plan field holding the approved ``{input name: content hash}``. Only
 #: :func:`approve` sets it; it is never read from a request.
 APPROVED = "reduce_approved_inputs"
-
-#: The reducer's own streams, published beside the engine's.
-STDOUT_FILENAME = "reducer_stdout.bin"
-STDERR_FILENAME = "reducer_stderr.bin"
 
 #: Job input carrying the approvals the worker checks again.
 APPROVALS_FILENAME = "reducer-approvals.json"
@@ -175,19 +175,25 @@ def _approval_for(
     }
     argv = unit[FIELD]["argv"]
     named = {arg.removeprefix("./") for arg in argv} & hashes.keys()
+    # The code the interpreter reads. The approval itself must pin it: one that
+    # pins data alone says nothing about what runs.
+    operand = next((arg for arg in argv[1:] if not arg.startswith("-")), "")
+    reducer = operand.removeprefix("./")
     for approval in approvals:
         bound = {name for name, _ in approval.bound_inputs}
         if (
-            bound
+            reducer in hashes
+            and reducer in bound
             and named <= bound
             and sim_commands._match_step([approval], argv, hashes)
         ):
             return approval, hashes
     raise SimError(
         f"deck unit {unit['id']!r}: reducer ({shlex.join(argv)}) matches no "
-        "operator approval -- the interpreter and exact arguments must match an "
-        "entry whose bound_inputs pin, by content hash, the staged reducer and "
-        "every input the arguments name",
+        "operator approval -- the first argument after the interpreter that is "
+        "not an option must name the staged reducer (an 'inputs' file), and the "
+        "interpreter and exact arguments must match an entry whose bound_inputs "
+        "pin, by content hash, that reducer and every input the arguments name",
         code=sim_commands.CODE_NOT_APPROVED,
     )
 
@@ -310,6 +316,8 @@ def after_engine(
         "duration_s": None,
         "stdout": None,
         "stderr": None,
+        "stdout_sha256": None,
+        "stderr_sha256": None,
     }
 
     def fail(code: str, message: str) -> str:
@@ -334,10 +342,13 @@ def after_engine(
         else:
             block["status"] = "timeout" if failure[0] == "reducer_timeout" else "error"
             status = fail(*failure)
-    try:
-        _publish(run_dir, publish_dir, unit["outputs"])
-    except OSError as exc:
-        status = fail("reducer_publish_failed", f"could not publish an output: {exc}")
+    for stream, name in (("stdout", STDOUT_FILENAME), ("stderr", STDERR_FILENAME)):
+        if block[stream] is not None:  # what a resume verifies them against
+            with suppress(OSError):
+                path = os.path.join(publish_dir, name)
+                block[f"{stream}_sha256"] = _provenance.sha256_file(path)
+    for problem in _publish(run_dir, publish_dir, unit["outputs"]):
+        status = fail("reducer_publish_failed", f"could not publish {problem}")
     return status, {FIELD: block}
 
 
@@ -380,7 +391,7 @@ def _reduce(
         open(stderr_path, "wb") as err,
     ):
         try:
-            process = spawn_engine_process(
+            process = spawn_reducer_process(
                 spec["argv"],
                 cwd=run_dir,
                 stdout=out,
@@ -431,12 +442,25 @@ def _tail(path: str) -> str:
     return f"; stderr tail: {text}" if text else ""
 
 
-def _publish(run_dir: str, publish_dir: str, outputs: list[str]) -> None:
+def _publish(run_dir: str, publish_dir: str, outputs: list[str]) -> list[str]:
     """Copy the declared outputs that exist -- and nothing else -- into the
-    published unit directory."""
+    published unit directory, each all or nothing. Returns one message for each
+    that could not be copied; that output is left missing."""
+    failures = []
     for name in outputs:
         source = os.path.join(run_dir, name)
-        if os.path.isfile(source):
-            dest = os.path.join(publish_dir, name)
+        if not os.path.isfile(source):
+            continue
+        dest = os.path.join(publish_dir, name)
+        partial = os.path.join(os.path.dirname(dest), f".klt-{uuid.uuid4().hex}")
+        try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
-            shutil.copyfile(source, dest)
+            try:
+                shutil.copyfile(source, partial)
+                os.replace(partial, dest)
+            finally:
+                with suppress(FileNotFoundError):  # renamed, or never made
+                    os.unlink(partial)
+        except OSError as exc:
+            failures.append(f"{name}: {exc}")
+    return failures

@@ -2065,9 +2065,9 @@ there is no evidence, which differs from a known empty map under
 
 **Deck-list worker-side reduction (issue #12336).** A unit that declares
 `decks[].reduce` also carries the additive `reduce`, in `schema_version: 4`:
-`{"status", "exit_code", "duration_s", "stdout", "stderr"}`, where `status` is
-`pass`, `error`, `timeout` or `skipped` and the other four are `null` for a
-reducer that never started. A reducer failure makes the unit
+`{"status", "exit_code", "duration_s", "stdout", "stderr", "stdout_sha256",
+"stderr_sha256"}`, where `status` is `pass`, `error`, `timeout` or `skipped` and
+the other six are `null` for a reducer that never started. A reducer failure makes the unit
 `status: "error"` with a `reducer_*` diagnostic. Refusals before anything runs
 use the existing `command_approvals_missing`, `command_not_approved` and
 `command_approvals_invalid` codes. A unit without `reduce` has no such field.

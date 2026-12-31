@@ -55,6 +55,14 @@ if mode == "fail":
     sys.exit("cannot reduce this trace")
 if mode == "hang":
     time.sleep(60)
+if mode.startswith("child:"):
+    import subprocess
+
+    command = [sys.executable, "-c", "import time; time.sleep(60)"]
+    child = subprocess.Popen(command)
+    with open(mode[len("child:") :], "w") as handle:
+        handle.write(str(child.pid))
+    child.wait()
 if mode != "omit":
     with open("summary.json", "w") as handle:
         json.dump({"bytes": len(data), "sum": sum(data)}, handle)

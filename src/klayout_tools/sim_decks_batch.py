@@ -221,6 +221,9 @@ def preflight_deck_member(
         request_dir=os.path.dirname(os.path.abspath(request_path)),
         allow_worker_form=False,
     )
+    if check_budget_ceiling:  # not an attach, which collects and runs nothing
+        # The set takes no --command-approvals: the environment governs.
+        sim_decks_reduce.approve(units, None, backend="batch")
     config, largest = assess_deck_list(
         request,
         units,

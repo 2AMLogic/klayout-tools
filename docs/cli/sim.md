@@ -9666,7 +9666,10 @@ a `batch` download; declaring `reduce` does.
 }
 ```
 
-**Stage the reducer** as an ordinary `inputs[]` file. It starts with the unit
+**Stage the reducer** as an ordinary `inputs[]` file and name it as the first
+argument after the interpreter that is not an option (`python3 -I reduce.py`,
+`awk -f reduce.awk trace.raw`). Inline code (`-c`), modules (`-m`) and an option
+value written as a separate word before the reducer are refused. It starts with the unit
 directory as its working directory, so it reads what the deck wrote there (the
 rawfile, and the engine's `stdout.bin`/`stderr.bin`) and writes the declared
 `outputs[]`. Staged files are copied without execute permission, so name an
@@ -9677,7 +9680,8 @@ library it imports come from the executing host's image.
 `--command-approvals FILE` or set `$KLT_SIM_COMMAND_APPROVALS`; the file has the
 format of "Operator-approved commands" below, with one extra rule: an entry
 used for a reducer must have `bound_inputs` that pin the staged reducer, and
-every input that `argv` names, by content hash.
+every input that `argv` names, by content hash. An entry that pins only data
+files approves no reducer.
 
 ```json
 {"schema_version": 1, "approvals": [
@@ -9702,8 +9706,9 @@ backend (`command_approvals_missing`, `command_not_approved`,
 entries, the worker checks them again, and the bound files are hashed once more
 after the simulation: a deck that rewrote one gets `reducer_not_approved` and
 the reducer does not start. `--attach` collects and runs nothing, so it needs no
-approvals. `--batch-set` does not forward `--command-approvals`; set the
-environment variable there.
+approvals. `--batch-set` refuses `--command-approvals`; set the environment
+variable there. A set's preflight and dry run apply the same refusal to each
+reducing member.
 
 This is a **trusted-code policy, not isolation**. A deck can itself run shell
 commands (`.control` / `shell`), and a reducer runs with the job's network and
@@ -9718,7 +9723,7 @@ executing host (under `$TMPDIR`), which is removed afterwards. Its
 | ---- | ------- |
 | declared `outputs[]` | Those that exist, byte-for-byte. A rawfile listed here is returned too. |
 | `stdout.bin`, `stderr.bin` | The engine's streams, written as it prints. |
-| `reducer_stdout.bin`, `reducer_stderr.bin` | The reducer's streams, when it started. Both names are reserved. Keep them small: they are returned. |
+| `reducer_stdout.bin`, `reducer_stderr.bin` | The reducer's streams, when it started. Both names are reserved. Keep them small: they are returned. `--resume` reruns a unit whose recorded streams are gone or changed. |
 | `unit.json` | The completion record `--resume` reads. |
 
 The intermediate rawfile, anything else the deck or reducer wrote, and the
@@ -9731,7 +9736,8 @@ rawfile in `outputs[]`.
 
 ```json
 {"status": "pass", "exit_code": 0, "duration_s": 0.4,
- "stdout": "tt_27c/reducer_stdout.bin", "stderr": "tt_27c/reducer_stderr.bin"}
+ "stdout": "tt_27c/reducer_stdout.bin", "stderr": "tt_27c/reducer_stderr.bin",
+ "stdout_sha256": "<64 hex>", "stderr_sha256": "<64 hex>"}
 ```
 
 `reduce.status` is `pass`, `error`, `timeout`, or `skipped` (the simulation
@@ -9742,14 +9748,16 @@ units are unaffected and their results are collected.
 | Diagnostic code | Meaning |
 | --------------- | ------- |
 | `reducer_failed` | Non-zero exit; the message carries the end of its stderr. |
-| `reducer_timeout` | Killed at `reduce.timeout_s`. |
+| `reducer_timeout` | Killed at `reduce.timeout_s`, with the children in its process group. |
 | `reducer_missing_output` | Exit 0 without every declared output. |
 | `reducer_launch_failed` | `argv[0]` could not be started. |
 | `reducer_not_approved` | A bound input changed during the simulation. |
-| `reducer_publish_failed` | A declared output could not be copied into the unit directory. |
+| `reducer_publish_failed` | A declared output could not be copied into the unit directory. It is left missing, never partial; the others are still published. |
 
 A row for a unit whose job never ran it (a failed or killed job) has no `reduce`
-block. The unit's `timeout_s` still bounds only ngspice. The batch job's time
+block. On POSIX the reducer leads its own process group, which is killed when it
+exits, times out or is cancelled; a child that starts its own session escapes.
+The unit's `timeout_s` still bounds only ngspice. The batch job's time
 bound and its whole-job-ceiling assessment count **both** `timeout_s` and
 `reduce.timeout_s` for each reducing unit.
 
@@ -9824,7 +9832,8 @@ Commands run only if **every step's argv** matches an entry of an
 operator-supplied approvals file (`--command-approvals FILE` or
 `$KLT_SIM_COMMAND_APPROVALS`) -- on every backend. The request cannot approve
 itself; without a trusted source the request is refused with
-`command_approvals_missing`.
+`command_approvals_missing`. `--batch-set` refuses `--command-approvals`, so its
+members take the file from the environment variable.
 
 ```json
 {"schema_version": 1, "approvals": [

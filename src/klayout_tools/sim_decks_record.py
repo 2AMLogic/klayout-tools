@@ -18,6 +18,10 @@ from ._digest import normalize_sha256
 DECK_STDOUT_FILENAME = "stdout.bin"
 DECK_STDERR_FILENAME = "stderr.bin"
 
+#: A deck reducer's own streams (issue #12336), published beside the engine's.
+REDUCER_STDOUT_FILENAME = "reducer_stdout.bin"
+REDUCER_STDERR_FILENAME = "reducer_stderr.bin"
+
 #: Unit-relative completion record (issue #3957): written atomically after a
 #: unit's streams and declared outputs are on disk, and consulted by
 #: ``--resume`` to decide whether a valid result already exists.
@@ -222,6 +226,29 @@ def _host_files(value: Any) -> dict[str, Any] | None:
     return {"complete": complete, "sha256": digests}
 
 
+def _streams_intact(result: dict[str, Any], unit_dir: str) -> bool:
+    """Both engine streams are beside the record, and a started reducer's too,
+    each matching its digest when one was recorded."""
+    streams = [
+        (DECK_STDOUT_FILENAME, result, "stdout_sha256"),
+        (DECK_STDERR_FILENAME, result, "stderr_sha256"),
+    ]
+    reduced = result.get("reduce") or {}  # ordinary decks have no block
+    for stream, name in (
+        ("stdout", REDUCER_STDOUT_FILENAME),
+        ("stderr", REDUCER_STDERR_FILENAME),
+    ):
+        if reduced.get(stream) is not None:  # else the reducer never started
+            streams.append((name, reduced, f"{stream}_sha256"))
+    for name, recorded, field in streams:
+        path = os.path.join(unit_dir, name)
+        if not os.path.isfile(path):
+            return False
+        if field in recorded and _provenance.sha256_file(path) != recorded[field]:
+            return False
+    return True
+
+
 def verified_unit_record(
     unit: dict[str, Any],
     *,
@@ -234,8 +261,9 @@ def verified_unit_record(
     agrees with the tree beside it: the recorded hashes cover exactly the
     reported ``outputs``, those and ``missing_outputs`` partition the unit's
     declared outputs, every hashed output is there with its hash, and both
-    streams exist and match their digests when recorded. Incomplete or
-    inconsistent records are ineligible for resume and recovery."""
+    streams exist and match their digests when recorded -- as do a started
+    reducer's. Incomplete or inconsistent records are ineligible for resume and
+    recovery."""
     try:
         with open(
             os.path.join(unit_dir, UNIT_RECORD_FILENAME), encoding="utf-8"
@@ -261,15 +289,8 @@ def verified_unit_record(
                 or _provenance.sha256_file(os.path.join(unit_dir, relative)) != digest
             ):
                 return None
-        for stream, field in (
-            (DECK_STDOUT_FILENAME, "stdout_sha256"),
-            (DECK_STDERR_FILENAME, "stderr_sha256"),
-        ):
-            path = os.path.join(unit_dir, stream)
-            if not os.path.isfile(path):
-                return None
-            if field in result and _provenance.sha256_file(path) != result[field]:
-                return None
+        if not _streams_intact(result, unit_dir):
+            return None
         fields = content_hashes(unit.get("outputs", ()), record)
         if any(
             name in result and result[name] != value for name, value in fields.items()

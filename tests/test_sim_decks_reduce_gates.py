@@ -9,11 +9,14 @@ S3 or makes a network call.
 from __future__ import annotations
 
 import hashlib
+import json
+from pathlib import Path
 
 import pytest
 
-from klayout_tools import sim
+from klayout_tools import sim, sim_set
 from klayout_tools import sim_batch as sb
+from klayout_tools.cli import main
 from klayout_tools.sim_errors import SimError
 from test_sim_decks import (
     _FakeFleet,
@@ -87,6 +90,99 @@ def test_an_approval_that_does_not_cover_the_reducer_is_refused(
 
     assert error.code == "command_not_approved"
     assert "'a'" in str(error)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["python3", "written_by_the_deck.py"],
+        ["python3", "-c", "pass"],
+        ["python3", "-m", "reduce"],
+        ["python3", "-I"],
+        ["python3"],
+    ],
+    ids=["unstaged", "inline", "module", "options-only", "bare"],
+)
+def test_an_approval_that_pins_data_alone_approves_no_reducer(
+    tmp_path, monkeypatch, argv
+):
+    unit = _unit(tmp_path, "a", 300, "ok")
+    unit["reduce"]["argv"] = argv
+    unit["inputs"].append("extra.spice")
+    request = _request(tmp_path, unit)  # writes extra.spice
+    digest = hashlib.sha256((tmp_path / "extra.spice").read_bytes()).hexdigest()
+    entry = {
+        "id": "data-only",
+        "interpreter": "python3",
+        "allowed_arguments": [argv[1:]],
+        "bound_inputs": {"extra.spice": f"sha256:{digest}"},
+    }
+    approvals = tmp_path / "approvals.json"
+    approvals.write_text(
+        json.dumps({"schema_version": 1, "approvals": [entry]}), encoding="utf-8"
+    )
+
+    error = _refused(tmp_path, monkeypatch, request, command_approvals=str(approvals))
+
+    assert error.code == "command_not_approved"
+
+
+def test_interpreter_options_may_precede_the_approved_reducer(tmp_path):
+    unit = _unit(tmp_path, "a", 300, "ok")
+    unit["reduce"]["argv"] = ["python3", "-I", "./reduce.py", "ok"]
+    request = _request(tmp_path, unit, backend="local")
+    approvals = _approve(tmp_path, "ok")
+    document = json.loads(Path(approvals).read_text())
+    document["approvals"][0]["allowed_arguments"] = [["-I", "./reduce.py", "ok"]]
+    Path(approvals).write_text(json.dumps(document), encoding="utf-8")
+    write_request(tmp_path, request)
+
+    report = sim.run_sim(
+        str(tmp_path / "request.json"),
+        artifacts_dir=str(tmp_path / "out"),
+        command_approvals=approvals,
+    )
+
+    assert report["status"] == "pass", report["units"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_a_batch_set_preflight_applies_the_reducer_gate(tmp_path, monkeypatch, dry_run):
+    path = str(
+        write_request(tmp_path, _request(tmp_path, _unit(tmp_path, "a", 300, "ok")))
+    )
+    fleet = install_fake_batch(monkeypatch, _FakeFleet(dict(_DONE)))
+
+    with pytest.raises(SimError, match="command_approvals_missing") as raised:
+        sim_set.run_sim_set([path], dry_run=dry_run, outdir=str(tmp_path / "set"))
+    assert raised.value.code == "batch_set_preflight_failed"
+    assert fleet.spec is None
+
+    if dry_run:  # the same set passes once the environment approves it
+        monkeypatch.setenv("KLT_SIM_COMMAND_APPROVALS", _approve(tmp_path, "ok"))
+        report = sim_set.run_sim_set([path], dry_run=True)
+        assert [r["status"] for r in report["requests"]] == ["dry_run"]
+
+
+def test_batch_set_refuses_the_approvals_flag_it_would_drop(tmp_path, capsys):
+    code = main(
+        [
+            "sim",
+            "--batch-set",
+            str(tmp_path / "a.json"),
+            str(tmp_path / "b.json"),
+            "--command-approvals",
+            str(tmp_path / "approvals.json"),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert code != 0
+    captured = capsys.readouterr()
+    assert "cannot be combined with --command-approvals" in (
+        captured.out + captured.err
+    )
 
 
 def test_remote_backend_and_stray_approvals_are_refused(tmp_path, monkeypatch):
