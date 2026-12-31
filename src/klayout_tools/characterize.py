@@ -94,11 +94,11 @@ from .characterize_instances import (
 )
 from .characterize_netlist import (
     netlist_lines,
-    read_subckt_terminals,
     resolve_global_nodes,
     tie_report,
     warning_report,
 )
+from .characterize_netlist_reader import ModelInputs, read_subckt_terminals
 from .characterize_osdi import resolve_osdi_preload
 from .characterize_pool import run_cells_partitioned
 from .characterize_probe import probe_netlist_cells as _probe_netlist_cells
@@ -239,8 +239,9 @@ def run_characterize(
     # Resolve *every* cell before simulating *any*: a typo in the fifth
     # cell's pin list must not cost the first four cells' simulation time.
     resolved: list[tuple[dict[str, Any], tuple[DerivedArc, ...]]] = []
+    model_inputs = ModelInputs(request.get("models"), corner["process"], request_dir)
     for where, spec in _cell_entries(request, tuple(cells) if cells else None):
-        cell = _resolve_cell_spec(spec, request_dir, where)
+        cell = _resolve_cell_spec(spec, request_dir, where, model_inputs)
         if batch:
             arcs = _resolve_arcs_for(spec.get("arcs"), cell, f"{where}.arcs")
         else:
@@ -544,7 +545,10 @@ def _cell_entries(
 
 
 def _resolve_cell_spec(
-    spec: dict[str, Any], request_dir: str, where: str
+    spec: dict[str, Any],
+    request_dir: str,
+    where: str,
+    model_inputs: ModelInputs | None = None,
 ) -> dict[str, Any]:
     name = spec.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -598,7 +602,7 @@ def _resolve_cell_spec(
         "subckt": subckt,
         "netlist_path": netlist_path,
         "global_nodes": resolve_global_nodes(
-            netlist_path, subckt, _rail_nodes({"power_pins": power})
+            netlist_path, subckt, _rail_nodes({"power_pins": power}), model_inputs
         ),
         "terminals": terminals,
         "pins": pins,
@@ -1357,26 +1361,16 @@ def _build_sim_request(
 
 
 def _rebase_models(models: dict[str, Any], request_dir: str) -> dict[str, Any]:
-    """Re-anchor a relative ``models.lib`` onto the **characterize** request's
-    own directory.
-
-    ``klt sim`` resolves a relative ``models.lib`` against *its* request
-    file's directory, and this command's generated sim request lives in the
-    output directory, not beside the caller's request -- so a request saying
-    ``"lib": "models.lib"`` would otherwise be looked for under
-    ``.klt/characterize/``. Absolutising here keeps "paths resolve against the
-    request file's own directory" true for every path in a `klt characterize`
-    request, which is the convention every other request-taking verb states.
-    Left untouched when ``pdk``/``pdk_root`` is given: `klt sim` then joins
-    ``lib`` against the resolved PDK variant directory, which has nothing to
-    do with either request's location.
-    """
-    lib = models.get("lib")
-    if not isinstance(lib, str) or not lib.strip():
-        return models
+    """Anchor model files at the caller's request before writing the sim request.
+    PDK-relative paths are resolved against the variant by the simulator."""
     if models.get("pdk") is not None or models.get("pdk_root") is not None:
         return models
-    return {**models, "lib": resolve_relative(lib, request_dir)}
+    rebased = dict(models)
+    for field in ("lib", "param_file"):
+        ref = models.get(field)
+        if isinstance(ref, str) and ref.strip():
+            rebased[field] = resolve_relative(ref, request_dir)
+    return rebased
 
 
 def _extract_measurements(

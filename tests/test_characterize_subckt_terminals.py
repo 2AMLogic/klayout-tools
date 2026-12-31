@@ -1,4 +1,4 @@
-"""`characterize_netlist.read_subckt_terminals` under the shared ngspice
+"""`characterize_netlist_reader.read_subckt_terminals` under the shared ngspice
 inline-comment rule (issue #5417).
 
 The header strip used to be ``line.split("$")[0]`` -- any ``$`` ended the
@@ -15,7 +15,7 @@ each terminal appears in here.
 
 from __future__ import annotations
 
-from klayout_tools.characterize_netlist import read_subckt_terminals
+from klayout_tools.characterize_netlist_reader import read_subckt_terminals
 
 
 def test_read_subckt_terminals_keeps_klayout_anonymous_net_pins(tmp_path):

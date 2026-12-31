@@ -213,10 +213,12 @@ couples into the others. `klt extract --parasitics` writes this by default,
 Left floating, leakage can be wrong by orders of magnitude, and energy and
 timing shift.
 
-For each `.GLOBAL` node the characterized subcircuit references (`0`, `gnd`
-and `vdd` are driven by the testbench and skipped). The cell is read as the deck
-flattens it: instance port bindings are followed, and so are `.include`/`.inc`
-files and the sections selected by `.lib <file> <section>` in the netlist.
+For each `.GLOBAL` node declared in the cell netlist or its includes,
+`characterize` follows instance port bindings, `.include`/`.inc` files and
+the sections selected by `.lib <file> <section>`. It also reads the request's
+`models.param_file` and the section of `models.lib` selected by
+`corner.process`, where an instance may get its bias source. The testbench
+already drives `0`, `gnd` and `vdd`.
 Write `.lib` targets as absolute paths: a relative one is read here from beside
 the netlist, but ngspice-42 does not look there, and the run fails with
 `Could not find library file`.
@@ -228,18 +230,17 @@ the netlist, but ngspice-42 does not look there, and the run fails with
 | anything else: a resistive tie in between, or no resistor to ground | left as written, with a `floating_global_node` entry in `warnings`, repeated on stderr |
 
 A source whose other end floats, such as a 0 V probe to a sense node, holds
-nothing: the sense node is judged together with the global one. A node is also
-left untied, with a warning, when the answer cannot be decided without
-evaluating the netlist: a source or resistor on it is inside an `.if` block (the
-condition is not evaluated), in a redefined `.subckt` or behind a mismatched
-instance, or it is shorted to a signal terminal of the cell.
+nothing. The sense node is judged together with the global one. If a switch
+can connect the substrate to a bias rail, its operating state matters.
+`characterize` preserves the switch and reports a `floating_global_node`
+warning. Other devices with uncertain DC drive, conditional sources, ambiguous
+instance bindings and shorts to signal terminals also leave the circuit intact.
 
 Tying gives the same circuit as appending `Vtie vsubs 0 0` to the netlist, so
 a netlist that already does that is unchanged. A node is also left untied, with
 a warning, when an `.include` or `.lib` section could not be read, because the
-unread text may already drive it. The request's own `models` library is not
-scanned, and an `X` card whose subcircuit is not defined in what was read is
-taken for a model-library device that drives none of its pins.
+unread text may already drive it. An unresolved `X` instance can drive a
+global internally, even if that node does not appear in its port list.
 
 A resistive tie such as `klt extract --substrate-tie-ohms 1e4` is a modelling
 choice and is not overridden, but the instances still share the node through

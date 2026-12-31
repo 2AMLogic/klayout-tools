@@ -2,8 +2,8 @@
 
 Every instance of a characterization deck shares a global node, so an
 extracted netlist's floating ``vsubs`` couples them. The classification and
-the decks are tested with no simulator; `sim.run_sim` is stubbed for the
-response fields, and one ``ngspice`` run pins the numbers.
+the decks are tested here with a stubbed simulator. The companion ngspice
+tests exercise the same circuits through the complete characterization run.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
 from klayout_tools import (
     characterize,
     characterize_async,
@@ -25,12 +24,9 @@ from klayout_tools import (
     sim,
 )
 from klayout_tools.characterize_netlist import GlobalNodes, resolve_global_nodes
+from klayout_tools.characterize_netlist_reader import ModelInputs
 from klayout_tools.cli import main
 from test_characterize import _inverter_request, _plan_for, _write_request
-
-_EXAMPLE_MODELS = (
-    Path(__file__).parent.parent / "examples" / "characterize" / "models.lib"
-)
 
 _ANCHOR = "Rvsubs_dctie vsubs 0 1e+12\n"
 _RAILS = {"VDD": "vdd", "VSS": "0"}
@@ -342,43 +338,6 @@ def test_one_warning_covers_every_cell_sharing_a_node():
     assert "c0, c1, c2, c3, c4, +2 more" in warning["text"]
 
 
-# --------------------------------------------------------------------------- #
-# The numbers, through ngspice
-# --------------------------------------------------------------------------- #
-
-
-def _characterize(tmp_path: Path, name: str, netlist_text: str) -> dict:
-    netlist = tmp_path / f"{name}.spice"
-    netlist.write_text(netlist_text)
-    request = _inverter_request(tmp_path, models={"lib": str(_EXAMPLE_MODELS)})
-    request["cell"]["netlist"] = str(netlist)
-    request["corner"]["process"] = "tt"
-    path = _write_request(tmp_path, request, f"{name}.json")
-    return characterize.run_characterize(
-        str(path), outdir=str(tmp_path / name), backend="local"
-    )
-
-
-@_SKIP_NO_NGSPICE
-def test_floating_substrate_measures_like_the_hand_tied_netlist(tmp_path):
-    floating = _characterize(tmp_path, "floating", _inverter())
-    by_hand = _characterize(tmp_path, "by_hand", _inverter(tail="Vtie vsubs 0 0\n"))
-
-    assert floating["simulation"]["tied_global_nodes"] == ["vsubs"]
-    assert "tied_global_nodes" not in by_hand["simulation"]
-    for ours, theirs in zip(
-        floating["leakage"]["states"], by_hand["leakage"]["states"], strict=True
-    ):
-        assert ours["value_pw"] == pytest.approx(theirs["value_pw"], rel=1e-3)
-    for table in ("cell_rise", "cell_fall", "rise_power", "fall_power"):
-        for ours, theirs in zip(
-            floating["arcs"][0][table]["values"],
-            by_hand["arcs"][0][table]["values"],
-            strict=True,
-        ):
-            assert ours == pytest.approx(theirs, rel=1e-3)
-
-
 # Port bindings, ``.lib`` sections, ``.if`` blocks and floating references.
 
 _BIAS_CELL = ".subckt bias B\nVref B 0 0.2\n.ends\n"
@@ -468,37 +427,65 @@ def test_a_short_to_a_signal_terminal_is_reported(tmp_path):
     assert "signal terminal" in why
 
 
-@_SKIP_NO_NGSPICE
 @pytest.mark.parametrize(
-    "netlist_text", [_BIAS_INSTANCE, _LIB_SOURCE], ids=["port", "lib-section"]
+    "card",
+    [
+        "Sbias tap bias en 0 swbias",
+        "Wbias tap bias Vcontrol swbias",
+        "Ibias tap 0 1n",
+        "Dclamp tap vdd dbias",
+        "Abridge %vd(tap bias) %d(out) bridge",
+    ],
 )
-def test_an_already_driven_substrate_still_simulates(tmp_path, netlist_text):
-    """A tie beside either source would make the matrix singular.
-
-    The ``.lib`` target is made absolute: the deck runs from another directory,
-    and ngspice-42 does not look beside the netlist for a relative one.
-    """
-    parts = tmp_path / "parts.lib"
-    parts.write_text(_PARTS_LIB)
-    netlist_text = netlist_text.replace("parts.lib", str(parts))
-    report = _characterize(tmp_path, "driven", netlist_text)
-    assert "tied_global_nodes" not in report["simulation"]
-    assert "warnings" not in report
+def test_possible_dc_drive_reached_through_a_probe_blocks_the_tie(tmp_path, card):
+    found = _resolve(tmp_path, _inverter(tail=f"Vprobe vsubs tap 0\n{card}\n"))
+    assert not found.tie
+    [(node, why)] = found.floating
+    assert node == "vsubs"
+    assert card.split()[0] in why
 
 
-@_SKIP_NO_NGSPICE
-def test_an_inactive_source_is_not_silent(tmp_path):
-    report = _characterize(tmp_path, "inactive", _INACTIVE)
-    assert "tied_global_nodes" not in report["simulation"]
-    assert report["warnings"][0]["category"] == "floating_global_node"
+def test_switch_sensing_the_substrate_does_not_drive_it(tmp_path):
+    found = _resolve(tmp_path, _inverter(tail="S1 out bias vsubs 0 swbias\n"))
+    assert found == GlobalNodes(tie=("vsubs",))
 
 
-@_SKIP_NO_NGSPICE
-def test_a_floating_reference_probe_measures_like_the_hand_tied_netlist(tmp_path):
-    probed = _characterize(tmp_path, "probed", _PROBE)
-    by_hand = _characterize(tmp_path, "tied", _PROBE + "Vtie vsubs 0 0\n")
-    assert probed["simulation"]["tied_global_nodes"] == ["vsubs"]
-    for ours, theirs in zip(
-        probed["leakage"]["states"], by_hand["leakage"]["states"], strict=True
-    ):
-        assert ours["value_pw"] == pytest.approx(theirs["value_pw"], rel=1e-3)
+@pytest.mark.parametrize("pin", ["vsubs", "other"])
+def test_unresolved_instance_can_drive_global_internally(tmp_path, pin):
+    found = _resolve(tmp_path, _inverter(tail=f"Xref {pin} unknown_bias\n"))
+    assert not found.tie
+    [(node, why)] = found.floating
+    assert node == "vsubs" and "unknown_bias" in why
+
+
+def test_parenthesized_ports_bind_actuals_before_parameters(tmp_path):
+    text = _inverter(
+        tail=(
+            ".subckt bias (A B) params: v=0.2\nVref A B {v}\n.ends\n"
+            "Xref (vsubs, 0) bias v=0.25\n"
+        )
+    )
+    assert _resolve(tmp_path, text) == GlobalNodes()
+
+
+def test_unread_runner_pdk_cannot_hide_a_bias_source(tmp_path):
+    cell = tmp_path / "cell.spice"
+    cell.write_text(_inverter())
+    inputs = ModelInputs(
+        {"pdk": "remote-only", "pdk_root": str(tmp_path / "absent"), "lib": "pdk.lib"},
+        "tt",
+        str(tmp_path),
+    )
+    result = resolve_global_nodes(str(cell), "inv_demo", _RAILS, inputs)
+    assert not result.tie
+    [(node, why)] = result.floating
+    assert node == "vsubs" and "pdk.lib" in why
+
+
+def test_processless_corner_ignores_unselected_library(tmp_path):
+    cell = tmp_path / "cell.spice"
+    cell.write_text(_inverter())
+    inputs = ModelInputs({"lib": "unused.lib"}, None, str(tmp_path))
+    assert resolve_global_nodes(str(cell), "inv_demo", _RAILS, inputs) == GlobalNodes(
+        tie=("vsubs",)
+    )
