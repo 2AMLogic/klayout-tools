@@ -128,7 +128,7 @@ def add_sim_parser(
     add_store_read_args(sim_parser)
     sim_parser.add_argument(
         "--cancel",
-        metavar="JOB_ID",
+        metavar="JOB_ID_OR_SHARD_MAP",
         help=(
             "cancel one batch job by id through 2am's "
             "batch-fleet-provision.sh cancel --apply: its pending/running "
@@ -141,7 +141,14 @@ def add_sim_parser(
             "file. --dry-run conflicts with --cancel. A refusal saying "
             "nothing to cancel has error.code "
             "batch_cancel_nothing_to_cancel; a finished job's refusal has "
-            "none. See docs/cli/sim.md."
+            "none. A batch-shards.json path instead cancels, one at a time, "
+            "each job the map records as submitted, launching or launched, "
+            "skipping the rest, and writes each outcome into the map (issue "
+            "#12375). With the request, repeat the split and override flags "
+            "of the submit. A repeat skips jobs recorded cancelled or "
+            "finished and sends the cancel again for every other one. Exit 0 "
+            "when every job is settled and recorded, else 4. See "
+            "docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(

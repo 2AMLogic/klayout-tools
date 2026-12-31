@@ -136,20 +136,9 @@ def provisioner_owns_store(config: sim_batch.BatchConfig) -> bool:
     )
 
 
-def _run_cancel(
-    request: dict[str, Any],
-    job_id: str,
-    verb: str,
-    runner: remote_transport.CommandRunner | None,
-) -> tuple[sim_batch.BatchConfig, subprocess.CompletedProcess[str]]:
-    if not _JOB_ID_RE.match(job_id):
-        raise SimError(
-            f"invalid batch job id {job_id!r} "
-            "(allowed: letters, digits, '.', '_', '-')",
-            code=BATCH_JOB_ID_INVALID_CODE,
-        )
-    # Resolved at call time so a patched default transport is honoured.
-    run = runner if runner is not None else sim_batch._run_subprocess
+def resolve_cancel_config(request: dict[str, Any]) -> sim_batch.BatchConfig:
+    """The destination a cancel of ``request``'s jobs acts on, refused unless
+    its job store is the provisioner's own."""
     config = sim_batch.resolve_batch_config(
         request,
         corner_count=0,
@@ -164,6 +153,33 @@ def _run_cancel(
             "BATCH_JOBS_PREFIX in batch-fleet.env beside the provision script; "
             "check the fleet configuration and any batch bucket or prefix override"
         )
+    return config
+
+
+def job_already_finished(job_id: str, refusal: str) -> bool:
+    """Whether ``refusal`` is the provisioner declining to cancel ``job_id``
+    because the job already finished."""
+    return (
+        re.search(rf"\bjob {re.escape(job_id)} already finished \(", refusal)
+        is not None
+    )
+
+
+def _run_cancel(
+    request: dict[str, Any],
+    job_id: str,
+    verb: str,
+    runner: remote_transport.CommandRunner | None,
+) -> tuple[sim_batch.BatchConfig, subprocess.CompletedProcess[str]]:
+    if not _JOB_ID_RE.match(job_id):
+        raise SimError(
+            f"invalid batch job id {job_id!r} "
+            "(allowed: letters, digits, '.', '_', '-')",
+            code=BATCH_JOB_ID_INVALID_CODE,
+        )
+    # Resolved at call time so a patched default transport is honoured.
+    run = runner if runner is not None else sim_batch._run_subprocess
+    config = resolve_cancel_config(request)
     argv = [
         config.provision_script,
         verb,
