@@ -203,8 +203,8 @@ _UNMODELLED_ACCESS = {
     "(only an index wired to inputs or constants is known not to)",
     "casex_unsupported": "casex, where an x selector matches several arms and "
     "the first one wins (write it as casez or if/else)",
-    "casez_undriven_unsupported": "casez in a design with an undriven net, which "
-    "simulation reads as z and casez treats as a wildcard",
+    "casez_undriven_unsupported": "casez in a design with an undriven net or a "
+    "z inside logic, which casez treats as a wildcard in simulation",
     "two_state_unsupported": "a two-state type such as bit or int, which turns x "
     "into 0 in simulation only (use logic or integer)",
 }
@@ -261,6 +261,15 @@ def _reads_undriven(module: dict[str, Any]) -> bool:
     return any(isinstance(bit, int) for bit in read - driven)
 
 
+def _feeds_z(module: dict[str, Any]) -> bool:
+    """Whether some cell of ``module`` is connected to a ``z`` constant."""
+    return any(
+        "z" in bits
+        for cell in module.get("cells", {}).values()
+        for bits in cell.get("connections", {}).values()
+    )
+
+
 def access_diagnostics(
     json_paths: list[str], facts: SourceFacts
 ) -> list[dict[str, str]]:
@@ -278,7 +287,7 @@ def access_diagnostics(
                 modules = json.load(handle)["modules"]
             for module in modules.values():
                 found |= _unmodelled_accesses(module, facts.narrow_signed)
-                if facts.casez and _reads_undriven(module):
+                if facts.casez and (_reads_undriven(module) or _feeds_z(module)):
                     found.add("casez_undriven_unsupported")
     except (OSError, ValueError, KeyError) as exc:
         raise EquivError(f"could not read the designs yosys wrote: {exc}") from exc
@@ -300,7 +309,6 @@ def access_diagnostics(
 
 def refuse_unmodelled(
     status: str,
-    counterexample: dict[str, Any] | None,
     diagnostics: list[dict[str, str]],
     sides_path: str | None,
     access_paths: list[str],
@@ -310,13 +318,11 @@ def refuse_unmodelled(
     two-state type (``access_paths``, empty unless unknowns are modelled, and
     then ``scan`` reads the sources) or a three-valued ``z``
     (``sides_path``, ``None`` outside that mode) undermines. A counterexample
-    the replay confirmed stands beside a ``z``, but not beside the others: the
-    replay runs the netlists in which they are already lowered. A ``scan``
-    that timed out leaves the verdict unchecked. The last item returned is
-    the time ``scan`` took."""
+    the replay confirmed does not stand either: the replay runs the netlists
+    in which these are already lowered. A ``scan`` that timed out leaves the
+    verdict unchecked. The last item returned is the time ``scan`` took."""
     if status == "inconclusive":
         return status, diagnostics, 0.0
-    confirmed = (counterexample or {}).get("confirmed_by_simulation") is True
     facts = scan() if access_paths else None
     elapsed_s = 0.0 if facts is None else facts.elapsed_s
     found: list[dict[str, str]] = []
@@ -326,8 +332,9 @@ def refuse_unmodelled(
         ]
     elif facts is not None:
         found = access_diagnostics(access_paths, facts)
-    if not found and sides_path is not None and not confirmed:
-        diagnostic = tristate_diagnostic(sides_path, status)
+    if not found and sides_path is not None:
+        wired = facts is not None and facts.wired_primitive
+        diagnostic = tristate_diagnostic(sides_path, status, wired)
         found = [] if diagnostic is None else [diagnostic]
     if not found:
         return status, diagnostics, elapsed_s
@@ -343,13 +350,17 @@ def _literal_z_bits(module: dict[str, Any]) -> set[tuple[str, int]]:
     }
 
 
-def tristate_diagnostic(sides_json_path: str, status: str) -> dict[str, str] | None:
+def tristate_diagnostic(
+    sides_json_path: str, status: str, wired_primitive: bool = False
+) -> dict[str, str] | None:
     """The ``tristate_unsupported`` diagnostic when the three-valued proof
     cannot stand for a high-impedance value in the elaborated designs, else
     ``None``. ``sat`` has no ``z``:
 
     * a ``z`` constant feeding any cell (``a ? 1'bz : 1'b0``) is not kept
       apart from the other values, whatever the ``status``;
+    * with ``wired_primitive`` (the sources hold a ``buf`` or ``bufif1`` that
+      may now be a plain wire), neither is any ``z`` or undriven net;
     * one wired straight to an output is compared as written only when the
       whole port is constant; beside a signal on a bus it is solved as ``0``.
       An ``equivalent`` verdict therefore does not stand if only one side has
@@ -357,11 +368,10 @@ def tristate_diagnostic(sides_json_path: str, status: str) -> dict[str, str] | N
     try:
         with open(sides_json_path, encoding="utf-8") as handle:
             modules = json.load(handle)["modules"]
-        conditional = any(
-            "z" in bits
+        conditional = any(map(_feeds_z, modules.values()))
+        floating = wired_primitive and any(
+            _literal_z_bits(module) or _reads_undriven(module)
             for module in modules.values()
-            for cell in module.get("cells", {}).values()
-            for bits in cell.get("connections", {}).values()
         )
         one_sided = status == "equivalent" and (
             _literal_z_bits(modules["gold"]) != _literal_z_bits(modules["gate"])
@@ -372,6 +382,11 @@ def tristate_diagnostic(sides_json_path: str, status: str) -> dict[str, str] | N
         reason = (
             "a high-impedance value that passes through logic "
             "(tri-state, e.g. a ? 1'bz : b)"
+        )
+    elif floating:
+        reason = (
+            "a gate primitive that Yosys can lower to a plain wire (buf, bufif1, "
+            "one-input and/or/xor) in a design with a z or undriven net"
         )
     elif one_sided:
         reason = "a literal z on an output bit where the other side has none"

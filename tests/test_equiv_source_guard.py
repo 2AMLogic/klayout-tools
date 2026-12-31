@@ -166,27 +166,46 @@ def test_two_state_types_count_in_systemverilog_only(tmp_path, source, path, fou
 
 
 @pytest.mark.parametrize(
-    ("dump", "parameters", "found"),
+    ("source", "parameters", "found"),
     [
-        (None, {"W": "1'bx"}, True),
-        (None, {"W": "8'h1f"}, False),
-        (
-            _dump("AST_LOCALPARAM <m.v>", "  AST_CONSTANT <m.v> bits='x'(1)"),
-            None,
-            True,
-        ),
-        (_dump("AST_CONSTANT <m.v> bits='x'(1)"), None, False),
+        ("parameter int W = 8;", {"W": "1'bx"}, True),
+        ("parameter int W = 8;", {"W": "8'h1f"}, False),
+        ("localparam bit [3:0] A = 4'hf, B = '1;", None, False),
+        ("module m #(parameter int A = 8, int B = 32 'd 2)();", None, False),
+        ("localparam int A = 0, logic B = 1'bx;", None, False),
+        ("localparam bit P = C[2];", None, True),
+        ("localparam int D = 1 / 0;", None, True),
+        ("localparam int A = 0, B = C[2];", None, True),
+        ("localparam bit K = 1'bx;", None, True),
+        ("localparam int K = 'x;", None, True),
+        ("parameter bit P = 0; c #(.P(1'bx)) u();", None, True),
+        ("parameter bit P = 0; c #(1'bx) u();", None, True),
+        ("parameter bit P = 0; defparam u.P = 1'bx;", None, True),
+        ("module \\m ;\\c #(1'bx) u(); parameter bit P = 0;", None, True),
+        ("module m #(parameter W = 1)(); c #(W) u(); endmodule", None, False),
     ],
-    ids=["override-x", "override-hex", "constant-x", "literal-x"],
 )
-def test_a_two_state_constant_counts_beside_an_unknown_one(
-    tmp_path, dump, parameters, found
+def test_a_two_state_constant_passes_only_where_it_is_certainly_defined(
+    tmp_path, source, parameters, found
 ):
-    run = _run(stdout=_output("parameter int W = 8;", dump))
+    run = _run(stdout=_output(source))
 
     facts, _ = _scan(tmp_path, run, parameters=parameters, source="m.sv")
 
     assert facts.two_state is found
+
+
+@pytest.mark.parametrize(
+    ("gate", "arguments", "found"),
+    [("buf", 2, True), ("bufif1", 3, True), ("and", 2, True), ("and", 3, False)],
+)
+def test_primitives_that_can_become_wires_are_noticed(gate, arguments, found):
+    dump = _dump(
+        f"AST_PRIMITIVE <m.v:2.1-2.9> str='{gate}'",
+        *["  AST_ARGUMENT <m.v>"] * arguments,
+    )
+
+    assert read_source_facts(dump).wired_primitive is found
 
 
 def test_output_without_the_preprocessed_source_is_an_error(tmp_path):

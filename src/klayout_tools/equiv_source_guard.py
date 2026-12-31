@@ -8,6 +8,8 @@ and cannot read from the elaborated netlist, which has already dropped it:
   (``x`` in simulation) reads back as a stored word.
 * two-state types: a ``bit`` or ``int`` turns ``x``/``z`` into 0, and Yosys
   lowers it to an ordinary wire that keeps them.
+* gate primitives: ``buf`` turns ``z`` into ``x``, and Yosys can lower it to a
+  wire that keeps the ``z``.
 
 Both are read from the front end's own dump of what it parsed
 (``read_verilog -dump_ast1``), so includes and macros are already expanded.
@@ -23,14 +25,13 @@ from typing import Any
 
 from ._verilog_params import equiv_source_lines
 from .equiv_errors import EquivError
-from .equiv_opaque_sources import preprocessed_units
-from .equiv_opaque_types import two_state_type
+from .equiv_opaque_sources import preprocessed_units, wire_lowered_primitives
+from .equiv_opaque_types import overrides_parameters, two_state_type
 
 _NODE_RE = re.compile(r"^(\s*)(AST_[A-Z_]+) <[^>]*>(.*)$")
 _SIGNED_RE = re.compile(r"(?<!\S)signed(?!\S)")
 _NAME_RE = re.compile(r"(?<!\S)str='([^']*)'")
-#: A constant node, or a request override, holding an ``x`` or ``z`` digit.
-_UNKNOWN_BITS_RE = re.compile(r"(?<!\S)bits='[01]*[xz]")
+#: A request override holding an ``x`` or ``z`` digit.
 _UNKNOWN_LITERAL_RE = re.compile(r"'[^']*[xXzZ?]")
 
 
@@ -49,6 +50,7 @@ class SourceFacts:
     narrow_signed: bool = False
     casez: bool = False
     two_state: bool = False
+    wired_primitive: bool = False
     timed_out: str = ""
     elapsed_s: float = 0.0
 
@@ -105,15 +107,6 @@ def _signed_word_index(nodes: list[re.Match[str]]) -> bool:
     )
 
 
-def _unknown_constant(nodes: list[re.Match[str]]) -> bool:
-    """Whether some parameter's value holds an ``x`` or ``z``."""
-    inside = _inside(nodes, ("AST_PARAMETER", "AST_LOCALPARAM"))
-    return any(
-        in_constant and _UNKNOWN_BITS_RE.search(match[3])
-        for match, in_constant in zip(nodes, inside, strict=True)
-    )
-
-
 def read_source_facts(dump: str) -> SourceFacts:
     """The facts in one side's AST dump. Any node marked ``signed`` counts,
     unless it is known to be harmless: a 32-bit value (``integer``, ``int``, a
@@ -139,22 +132,25 @@ def read_source_facts(dump: str) -> SourceFacts:
                 full_width or _integer_typed(nodes, index)
             )
     narrow_signed = narrow_signed or _signed_word_index(nodes)
-    return SourceFacts(casex, narrow_signed, casez)
+    wired = next(wire_lowered_primitives(dump), None) is not None
+    return SourceFacts(casex, narrow_signed, casez, wired_primitive=wired)
 
 
 def _two_state(lines: list[str], output: str, overrides: list[str], label: str) -> bool:
     """Whether one side's SystemVerilog sources declare or cast to a two-state
-    type. A two-state constant converts nothing unless some constant holds an
-    ``x`` or ``z``, so ``parameter int W = 8`` passes."""
+    type. A two-state constant converts nothing where its value is certainly
+    defined: set to a defined literal that nothing can override. So
+    ``parameter int W = 8`` passes; a computed value does not."""
     reads = [line for line in lines if line.startswith("read_verilog ")]
     units = preprocessed_units(output)
     if len(units) != len(reads):
         raise EquivError(f"could not isolate the preprocessed {label} sources")
-    unknown = _unknown_constant(
-        [match for line in output.splitlines() if (match := _NODE_RE.match(line))]
-    ) or any(_UNKNOWN_LITERAL_RE.search(value) for value in overrides)
+    overridden = any(map(overrides_parameters, units)) or any(
+        _UNKNOWN_LITERAL_RE.search(value) for value in overrides
+    )
     return any(
-        two_state_type(unit, exempt_constants=not unknown) is not None
+        two_state_type(unit, exempt_constants=not overridden, literal_constants=True)
+        is not None
         for read, unit in zip(reads, units, strict=True)
         # Without -sv these keywords are ordinary identifiers.
         if "-sv" in read.split()[1:-1]
@@ -210,5 +206,6 @@ def scan_sources(
         narrow_signed=any(facts.narrow_signed for facts in found),
         casez=any(facts.casez for facts in found),
         two_state=any(facts.two_state for facts in found),
+        wired_primitive=any(facts.wired_primitive for facts in found),
         elapsed_s=elapsed_s,
     )

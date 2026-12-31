@@ -394,3 +394,82 @@ def test_source_check_timeout_is_an_inconclusive_report(tmp_path, monkeypatch, s
     assert [d["code"] for d in report["diagnostics"]] == ["process_timeout"]
     assert f"parsing the {side} sources" in report["diagnostics"][0]["message"]
     assert report["elapsed_s"] >= 100.0
+
+
+_COMPUTED_UNKNOWN = (
+    f"{_AB_HEAD}localparam [1:0] C = 2'b11;\n  localparam bit P = C[2];\n"
+    "  assign y = a ? P : b;\nendmodule\n"
+)
+_OVERRIDDEN_UNKNOWN = (
+    "module c(input a, input b, output y);\n"
+    "  parameter bit P = 0;\n  assign y = a ? P : b;\nendmodule\n"
+    f"{_AB_HEAD}c #(.P(1'bx)) u(.a(a), .b(b), .y(y));\nendmodule\n"
+)
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    "gold", [_COMPUTED_UNKNOWN, _OVERRIDDEN_UNKNOWN], ids=["computed", "override"]
+)
+def test_two_state_parameter_holding_an_unknown_is_never_certified(tmp_path, gold):
+    gate = f"{_AB_HEAD}assign y = a ? 1'bx : b;\nendmodule\n"
+    assert _simulate(tmp_path, gold, 1, 0, "sv") == "0"
+
+    report = run_equiv(_sv_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "inconclusive"
+    assert [d["code"] for d in report["diagnostics"]] == ["two_state_unsupported"]
+
+
+@needs_tools
+@pytest.mark.parametrize("field", ["three_valued", "ignore_gold_x"])
+def test_casez_over_a_written_z_takes_no_verdict_from_the_netlists(tmp_path, field):
+    """The replay runs the netlists, where the wildcard is already lost, so a
+    counterexample it confirms proves nothing."""
+    gold = (
+        "module m(input a, input b, output reg y);\n  wire [1:0] s = {1'bz, a};\n"
+        "  always @* casez (s) 2'b1?: y = b ? 1'bx : 1'b0; 2'b0?: y = 1'b0;\n"
+        "    default: y = 1'b0; endcase\nendmodule\n"
+    )
+    gate = f"{_AB_HEAD}assign y = b ? 1'bx : 1'b0;\nendmodule\n"
+    assert _simulate(tmp_path, gold, 0, 1) == "x"
+
+    report = run_equiv(_request(tmp_path, gold, gate, **{field: True}))
+
+    assert report["status"] == "inconclusive"
+    codes = [d["code"] for d in report["diagnostics"]]
+    assert codes == ["casez_undriven_unsupported"]
+
+
+@needs_tools
+@pytest.mark.parametrize(
+    ("gold_body", "gate_body"),
+    [
+        ("bufif1 (y, 1'bz, 1'b1);", "assign y = 1'bz;"),
+        ("and (y, 1'bz);", "assign y = 1'bz;"),
+        ("wire w; or (y, w);", "wire w; assign y = w;"),
+    ],
+    ids=["bufif1", "and", "undriven"],
+)
+def test_primitive_lowered_to_a_wire_beside_z_is_never_certified(
+    tmp_path, gold_body, gate_body
+):
+    gold = f"{_AB_HEAD}{gold_body}\nendmodule\n"
+    gate = f"{_AB_HEAD}{gate_body}\nendmodule\n"
+    assert _simulate(tmp_path, gold, 0, 0) == "x"
+    assert _simulate(tmp_path, gate, 0, 0) == "z"
+
+    report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "inconclusive"
+    assert [d["code"] for d in report["diagnostics"]] == ["tristate_unsupported"]
+
+
+@needs_tools
+def test_primitive_over_defined_nets_is_certified(tmp_path):
+    gold = f"{_AB_HEAD}buf (y, a);\nendmodule\n"
+    gate = f"{_AB_HEAD}assign y = a;\nendmodule\n"
+
+    report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
+
+    assert report["status"] == "equivalent"

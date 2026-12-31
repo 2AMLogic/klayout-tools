@@ -443,7 +443,6 @@ def run_combinational(
         labels = ("gold", "gate") if ignore_gold_x or policy.three_valued else ()
         status, diagnostics, scan_s = refuse_unmodelled(
             status,
-            counterexample,
             diagnostics,
             sides_path,
             [accesses_path(proof.netlist_path, label) for label in labels],

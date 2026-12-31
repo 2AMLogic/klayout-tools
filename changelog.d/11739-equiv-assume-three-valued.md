@@ -13,6 +13,7 @@
   `default` is refused as a latch, and a memory read whose address can be `x`
   or out of range (including a signed index that may be negative), or a
   bit-index write whose index can be `x`, is `"inconclusive"`, as is any
-  `casex`, a `casez` beside an undriven net, or a two-state SystemVerilog
-  type. Note that both names were
+  `casex`, a `casez` beside an undriven net or a `z` in logic, or a two-state
+  SystemVerilog type (a constant set to a literal that nothing can override
+  excepted). Note that both names were
   previously ignored: a request that already carried one now has it applied.

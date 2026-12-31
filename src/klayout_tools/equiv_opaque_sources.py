@@ -129,25 +129,31 @@ def preprocessed_units(output: str) -> list[str]:
     return [part.split(_PP_END)[0] for part in output.split(_PP_START)[1:]]
 
 
+def wire_lowered_primitives(dump: str) -> Iterator[tuple[str, str]]:
+    """``(gate, where)`` of each primitive in a syntax-tree dump that the
+    frontend can lower to an ordinary connection: ``buf``, ``and``/``or``/
+    ``xor`` with one input, and ``bufif0``/``bufif1`` with a constant enable.
+    """
+    for match in _PRIMITIVE.finditer(dump):
+        indent, where, gate, body = match.groups()
+        # Its own arguments only, not those of a call inside one. Beyond
+        # an output and one input, the gate stays a cell.
+        arguments = re.findall(rf"^{indent}  AST_ARGUMENT ", body, re.M)
+        if gate not in ("and", "or", "xor") or len(arguments) <= 2:
+            yield gate, where
+
+
 def refuse_ambiguous_feedback(logs: list[Path], label: str) -> None:
     """Require four-state wire evidence before accepting direct macro wiring.
 
-    The frontend can lower a gate primitive to an ordinary connection:
-    ``buf``, ``and``/``or``/``xor`` with one input, and ``bufif0``/``bufif1``
-    with a constant enable. The flattened design then cannot establish
-    whether a path that looks like a wire actually preserves Z.
+    After :func:`wire_lowered_primitives` the flattened design cannot
+    establish whether a path that looks like a wire actually preserves Z.
     """
     for log in logs:
         with log.open(encoding="utf-8") as handle:
             _capture_unit(handle, None)
             dump = handle.read()
-        for match in _PRIMITIVE.finditer(dump):
-            indent, where, gate, body = match.groups()
-            # Its own arguments only, not those of a call inside one. Beyond
-            # an output and one input, the gate stays a cell.
-            arguments = re.findall(rf"^{indent}  AST_ARGUMENT ", body, re.M)
-            if gate in ("and", "or", "xor") and len(arguments) > 2:
-                continue
+        for gate, where in wire_lowered_primitives(dump):
             raise EquivError(
                 f"{CUT_FIELD}: {label} contains a Verilog {gate} primitive at "
                 f"{where}. Yosys can lower it to a plain wire, although it turns "

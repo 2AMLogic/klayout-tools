@@ -162,15 +162,17 @@ def test_conditional_z_is_never_certified_equivalent(tmp_path, body):
 
 
 @needs_tools
-def test_confirmed_counterexample_stands_beside_a_conditional_z(tmp_path):
+def test_confirmed_counterexample_does_not_stand_beside_a_conditional_z(tmp_path):
+    """The replay runs the lowered netlists, so it cannot vouch for a ``z``."""
     head = "module m(input a, output p, output q);\n  assign p = a ? 1'bz : 1'b0;\n"
     gold = head + "  assign q = a;\nendmodule\n"
     gate = head + "  assign q = ~a;\nendmodule\n"
 
     report = run_equiv(_request(tmp_path, gold, gate, three_valued=True))
 
-    assert report["status"] == "counterexample"
+    assert report["status"] == "inconclusive"
     assert report["counterexample"]["confirmed_by_simulation"] is True
+    assert [d["code"] for d in report["diagnostics"]] == ["tristate_unsupported"]
 
 
 @needs_tools
