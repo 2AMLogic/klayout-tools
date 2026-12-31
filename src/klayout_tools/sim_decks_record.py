@@ -87,6 +87,8 @@ def unit_input_key(
         "outputs": sorted(unit.get("outputs", ())),
         "timeout_s": unit["timeout_s"],
     }
+    if "reduce" in unit:  # the reducer's bytes are among ``inputs``
+        key["reduce"] = unit["reduce"]
     paths = unit.get("host_resolved_paths") if hash_host_resolved else None
     if paths:
         key["host_resolved"] = [

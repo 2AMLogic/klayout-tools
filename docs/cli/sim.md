@@ -7330,6 +7330,7 @@ release segment:
 | `osdi_pdk_relative` | The worker receives a PDK-relative preload object. The mandatory preflight checks the installed CLI. | `0.9.3` release segment |
 | `filesource_data` ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656)) | The job ships a `filesource` data file. The mandatory preflight checks that the installed CLI links it. | `0.10.15` release segment |
 | `checks.terminal_voltage` ([#12146](https://github.com/2AMLogic/klayout-tools/issues/12146)) | `checks.terminal_voltage` is declared; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would not run the check). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
+| `decks[].reduce` ([#12336](https://github.com/2AMLogic/klayout-tools/issues/12336)) | a `decks[]` entry declares `reduce`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would skip the reduction and return the rawfiles). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `options.stage_model_inputs` | `options.stage_model_inputs` is set | `0.7.0` |
 
 The rows from `measurements[].expr` down are the released entries of
@@ -8468,12 +8469,13 @@ in the deck path), exactly as corner jobs do.
 
 | Field | Type | Description |
 | ----- | ---- | ----------- |
-| `decks[]` | array\<object\>, required | The units to run. Each entry: `id`, `deck`, optional `inputs[]`, `outputs[]`, `timeout_s`. Every rejectable condition below fails before any upload, SSH push, or fleet launch (exit 1). |
+| `decks[]` | array\<object\>, required | The units to run. Each entry: `id`, `deck`, optional `inputs[]`, `outputs[]`, `timeout_s`, `reduce`. Every rejectable condition below fails before any upload, SSH push, or fleet launch (exit 1). |
 | `decks[].id` | string, required | Unique unit identifier; doubles as the unit's directory name under `outdir`, so it must be a single path segment (no `/`, no `..`). Uniqueness ignores letter case and Unicode normalization ([#10418](https://github.com/2AMLogic/klayout-tools/issues/10418)): `A` and `a`, or the precomposed and the decomposed spelling of `é`, can be one directory on a case-insensitive filesystem (the macOS default), where the later unit's run removed the earlier unit's outputs while the report listed both units as `pass`. Such a pair is refused on every backend and every filesystem, before anything runs or uploads, with exit `1` and an error naming both entries; an exact repeat keeps its `duplicates an earlier deck id` message. Even a single id is refused if it contains a code point unassigned in the running Python’s Unicode tables (category `Cn`). A filesystem with newer tables could treat that character as a case variant of another name. Two ids match if their `casefold()` strings are equal or if they are a Unicode canonical caseless match (NFD, `casefold()`, NFD). It is wider than some filesystems' own (`straße` and `STRASSE` match), and it does not join dotless `ı` and `i`, which uppercasing maps to one `I`. |
 | `decks[].deck` | string, required | Path to the pre-composed deck. Relative paths resolve against the request file's directory. **Shipped byte-for-byte** — never rewritten. |
 | `decks[].inputs[]` | array\<string \| {path, name}\> | Extra input files copied into the unit directory. A bare string lands at its basename; the object form names the destination explicitly. Destinations must be relative and traversal-free. |
 | `decks[].outputs[]` | array\<string\> | Unit-relative paths the deck is expected to write (parent directories are created up front). After the run each is reported as present (`outputs`) or absent (`missing_outputs`) — a missing output is evidence, never a silent drop. Outputs must not name a staged input. |
 | `decks[].timeout_s` | number | Per-unit wall-clock budget. Defaults to `options.timeout_s`, then `120` (the corner default). Must be positive and finite. Exceeding it kills the engine; whatever it emitted first is kept. |
+| `decks[].reduce` | object | Optional worker-side reduction ([#12336](https://github.com/2AMLogic/klayout-tools/issues/12336)): `argv` (non-empty list of strings) and an optional `timeout_s` (default: the unit's own). Needs operator approval and at least one `outputs[]` entry. See "Reducing large outputs on the worker". |
 | `engine` | string | Must be `"ngspice"` (the default). Deck transport composes and grades nothing, so there is no `xyce` deck path. |
 | `models.pdk` / `models.pdk_root` | string | Image selection for `remote`/`batch` — the same field, semantics, and validation as corner requests (`remote` refuses to provision without `models.pdk`; `batch` validates it against the published fleet images). Independent of any corner axis; PDK model files stay on the image. |
 | `options.timeout_s` | number | Default per-unit timeout (see `decks[].timeout_s`); positive and finite. |
@@ -9576,6 +9578,127 @@ collection brought its record. **An instance lost without a surviving upload
 cannot be recovered this way**: with nothing under the job's `outputs/`
 prefix there is no transcript to recover, and the unit reports as before.
 
+### Reducing large outputs on the worker (`decks[].reduce`, [#12336](https://github.com/2AMLogic/klayout-tools/issues/12336))
+
+A transient rawfile is often large while the values a harness needs from it are
+small. A unit with a `reduce` object runs its reduction **beside the deck, on
+the executing host**, and returns only the declared results. Each unit's
+reducer runs in the deck-list worker pool, after that unit's `ngspice -b`
+exits 0. Omitting a rawfile from `outputs[]` alone does **not** keep it out of
+a `batch` download; declaring `reduce` does.
+
+```json
+{
+  "backend": "batch",
+  "models": { "pdk": "sky130A" },
+  "decks": [
+    {
+      "id": "tt_27c",
+      "deck": "rendered/tt_27c.spice",
+      "inputs": ["reduce.py"],
+      "outputs": ["summary.json"],
+      "timeout_s": 600,
+      "reduce": { "argv": ["python3", "-I", "reduce.py"], "timeout_s": 120 }
+    }
+  ]
+}
+```
+
+**Stage the reducer** as an ordinary `inputs[]` file. It starts with the unit
+directory as its working directory, so it reads what the deck wrote there (the
+rawfile, and the engine's `stdout.bin`/`stderr.bin`) and writes the declared
+`outputs[]`. Staged files are copied without execute permission, so name an
+interpreter in `argv[0]` (`python3`, `sh`, `awk`). The interpreter and any
+library it imports come from the executing host's image.
+
+**Approve it.** The request cannot approve its own code. Pass
+`--command-approvals FILE` or set `$KLT_SIM_COMMAND_APPROVALS`; the file has the
+format of "Operator-approved commands" below, with one extra rule: an entry
+used for a reducer must have `bound_inputs` that pin the staged reducer, and
+every input that `argv` names, by content hash.
+
+```json
+{"schema_version": 1, "approvals": [
+  {"id": "tran-summary", "interpreter": "python3",
+   "allowed_arguments": [["-I", "reduce.py"]],
+   "bound_inputs": {"reduce.py": "sha256:<64 hex>"}}
+]}
+```
+
+```bash
+klt sim request.json --backend batch --command-approvals approvals.json -o out
+```
+
+```bash
+# the hash to put in bound_inputs
+printf 'sha256:%s\n' "$(sha256sum reduce.py | cut -d' ' -f1)"
+```
+
+An unapproved reducer is refused before anything runs or uploads, on every
+backend (`command_approvals_missing`, `command_not_approved`,
+`command_approvals_invalid`; exit 1). A `batch` job receives only the matched
+entries, the worker checks them again, and the bound files are hashed once more
+after the simulation: a deck that rewrote one gets `reducer_not_approved` and
+the reducer does not start. `--attach` collects and runs nothing, so it needs no
+approvals. `--batch-set` does not forward `--command-approvals`; set the
+environment variable there.
+
+This is a **trusted-code policy, not isolation**. A deck can itself run shell
+commands (`.control` / `shell`), and a reducer runs with the job's network and
+S3 role. Prefer `python3 -I`, which keeps the unit directory off the import
+path, so another staged file cannot stand in for a library the reducer imports.
+
+**What comes back.** A reducing unit runs in a temporary directory on the
+executing host (under `$TMPDIR`), which is removed afterwards. Its
+`<outdir>/<id>/`, and on `batch` the job's upload, hold only:
+
+| File | Content |
+| ---- | ------- |
+| declared `outputs[]` | Those that exist, byte-for-byte. A rawfile listed here is returned too. |
+| `stdout.bin`, `stderr.bin` | The engine's streams, written as it prints. |
+| `reducer_stdout.bin`, `reducer_stderr.bin` | The reducer's streams, when it started. Both names are reserved. Keep them small: they are returned. |
+| `unit.json` | The completion record `--resume` reads. |
+
+The intermediate rawfile, anything else the deck or reducer wrote, and the
+staged copies of the deck, inputs and includes are **not** published, whether
+the unit passes or fails. This holds on `local` and `local-parallel` too; to
+debug a reducer against its rawfile, run the unit without `reduce`, or list the
+rawfile in `outputs[]`.
+
+**Failures.** The unit's report row gains `reduce`:
+
+```json
+{"status": "pass", "exit_code": 0, "duration_s": 0.4,
+ "stdout": "tt_27c/reducer_stdout.bin", "stderr": "tt_27c/reducer_stderr.bin"}
+```
+
+`reduce.status` is `pass`, `error`, `timeout`, or `skipped` (the simulation
+errored or timed out, so the reducer never started). A reducer failure makes the
+unit `status: "error"` (exit 4) with one diagnostic naming the unit; the other
+units are unaffected and their results are collected.
+
+| Diagnostic code | Meaning |
+| --------------- | ------- |
+| `reducer_failed` | Non-zero exit; the message carries the end of its stderr. |
+| `reducer_timeout` | Killed at `reduce.timeout_s`. |
+| `reducer_missing_output` | Exit 0 without every declared output. |
+| `reducer_launch_failed` | `argv[0]` could not be started. |
+| `reducer_not_approved` | A bound input changed during the simulation. |
+| `reducer_publish_failed` | A declared output could not be copied into the unit directory. |
+
+A row for a unit whose job never ran it (a failed or killed job) has no `reduce`
+block. The unit's `timeout_s` still bounds only ngspice. The batch job's time
+bound and its whole-job-ceiling assessment count **both** `timeout_s` and
+`reduce.timeout_s` for each reducing unit.
+
+**Backends and runner support.** `batch`, `local` and `local-parallel` accept
+`reduce`; `remote` refuses it by name. A `batch` worker needs the
+`decks[].reduce` runner feature, which is mandatory: a published image known to
+predate it is refused before launch, and otherwise the job's own preflight
+probes the installed `klt` and exits with `batch_runner_feature_unsupported`
+before simulating, also under `runner_version_check: "warn"`. It never runs the
+decks with the reduction skipped. A request without `reduce` behaves as before.
+
 ### Exit codes (deck mode)
 
 | Code | Meaning |
@@ -9634,6 +9757,7 @@ or output may claim.
 
 ### Approvals (the trust gate)
 
+The same file approves a deck list's [worker-side reducer](#reducing-large-outputs-on-the-worker-decksreduce-12336).
 Commands run only if **every step's argv** matches an entry of an
 operator-supplied approvals file (`--command-approvals FILE` or
 `$KLT_SIM_COMMAND_APPROVALS`) -- on every backend. The request cannot approve

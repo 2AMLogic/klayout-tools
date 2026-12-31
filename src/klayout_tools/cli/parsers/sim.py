@@ -222,8 +222,9 @@ def add_sim_parser(
         metavar="FILE",
         default=None,
         help=(
-            "trusted approvals file for a command-list request (`commands`; "
-            "default: $KLT_SIM_COMMAND_APPROVALS). Every step's argv must "
+            "trusted approvals file for a command-list request (`commands`) "
+            "or a deck list's `decks[].reduce` step (default: "
+            "$KLT_SIM_COMMAND_APPROVALS). Every step's or reducer's argv must "
             "match an approval or the request is refused before anything "
             "runs or uploads. See docs/cli/sim.md."
         ),

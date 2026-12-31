@@ -1,4 +1,5 @@
-"""Launch a deck engine with the runner's lifetime on POSIX."""
+"""Launch a deck engine with the runner's lifetime on POSIX, and grade how
+it ended."""
 
 from __future__ import annotations
 
@@ -6,7 +7,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Mapping
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 # Run in a fresh interpreter before exec, since preexec_fn is unsafe in the
 # runner's thread pool. The parent's launch-error pipe closes at exec, just as
@@ -182,6 +183,67 @@ def _supervise(stop_fd: int, stdout_fd: int, argv: list[str]) -> None:
     finally:
         engine.kill()
         engine.wait()
+
+
+def unit_status(spawn: Any, diagnostics: list[dict[str, str]]) -> str:
+    """Evidence-first grading: a timeout is its own status, a nonzero
+    engine exit is an error (with the code on a diagnostic), exit 0 is a
+    pass. The raw streams remain the caller's real evidence either way --
+    klt never grades the circuit."""
+    if spawn.timed_out:
+        return "timeout"
+    if spawn.exit_code == 0:
+        return "pass"
+    if spawn.exit_code is not None:
+        diagnostics.append(
+            {
+                "severity": "error",
+                "code": "engine_exit",
+                "message": f"ngspice exited with code {spawn.exit_code}",
+            }
+        )
+    return "error"
+
+
+#: Bytes of each captured stream read for failure classification, and the
+#: size of the fallback tail when nothing classifies (issue #4603).
+_ENGINE_FAILURE_HEAD_BYTES = 256 * 1024
+_ENGINE_FAILURE_TAIL_LINES = 12
+_ENGINE_FAILURE_TAIL_CHARS = 1500
+
+
+def engine_failure_diagnostics(spawn: Any) -> list[dict[str, str]]:
+    """Evidence for a non-zero engine exit (issue #4603): the ngspice
+    deck-abort diagnostics ``classify_diagnostics`` finds in the captured
+    streams, else a bounded tail of stderr (then stdout) so the cause is
+    never only in ``stderr.bin``. Evidence only -- grading is unchanged."""
+    from .sim import _NGSPICE_FATAL_CODES, classify_diagnostics
+
+    def decode(payload: bytes) -> str:
+        return payload[:_ENGINE_FAILURE_HEAD_BYTES].decode("utf-8", errors="replace")
+
+    stderr_text, stdout_text = decode(spawn.stderr), decode(spawn.stdout)
+    combined = f"{stderr_text}\n{stdout_text}"
+    fatal = [
+        d
+        for d in classify_diagnostics(combined)
+        if d.get("code") in _NGSPICE_FATAL_CODES
+    ]
+    if fatal:
+        return fatal
+    for label, text in (("stderr", stderr_text), ("stdout", stdout_text)):
+        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+        if lines:
+            tail = "\n".join(lines[-_ENGINE_FAILURE_TAIL_LINES:])
+            tail = tail[-_ENGINE_FAILURE_TAIL_CHARS:]
+            return [
+                {
+                    "severity": "error",
+                    "code": "engine_output_tail",
+                    "message": f"ngspice {label} tail: {tail}",
+                }
+            ]
+    return []
 
 
 if __name__ == "__main__":

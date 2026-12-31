@@ -48,6 +48,7 @@ from typing import TYPE_CHECKING, Any
 from . import _warn
 from ._jsonnum import is_finite_number, is_int
 from .sim_batch_contract_worker import bounded_ngspice_init, bounded_threads_per_worker
+from .sim_decks_timeout import unit_budget_s
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -356,7 +357,7 @@ def deck_pool_width_warning(
     bound_s = config.job_timeout_s
     if bound_s is None or request is None or _explicit_width(request):
         return None
-    budgets = [unit["timeout_s"] for unit in units]
+    budgets = [unit_budget_s(unit) for unit in units]
     limit_s = min(bound_s, config.max_job_seconds)
     if not budgets or max(budgets) > limit_s:
         return None
