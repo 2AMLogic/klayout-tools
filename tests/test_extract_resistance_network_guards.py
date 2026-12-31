@@ -148,6 +148,12 @@ def test_plan_reports_terminal_mismatch_for_co_located_terminals():
         "fallback_reason": "terminal_mismatch",
     }
 
+    (note,) = entry["resistance_graph"]["diagnostics"]
+    assert note["detail"]["stage"] == "terminal_mapping"
+    assert note["detail"]["check"] == "placement_tie"
+    assert set(note["detail"]["graph_ports"]) <= set(GRAPH)
+    assert note["detail"]["card_indices"]
+
     control = _plan_entry()
     network, mapping = _plan(control, [(1.0, 1.5), (5.0, 1.5), (9.0, 1.5)])
     assert network is not None and mapping is not None

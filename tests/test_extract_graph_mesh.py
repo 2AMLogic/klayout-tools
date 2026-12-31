@@ -362,6 +362,12 @@ def test_reduced_mesh_is_not_the_reason_a_failed_solve_falls_back(
     graph = _cli_plate_graph(tmp_path, capsys)
     codes = [d["code"] for d in graph["diagnostics"]]
     assert codes == ["singular_system", "spreading_mesh_reduced"]
+    detail = graph["diagnostics"][0]["detail"]
+    assert (
+        detail["stage"] == "graph_solve" and detail["check"] == "unit_current_transfer"
+    )
+    assert detail["reference"] != detail["source"]
+    assert {detail["source"], detail["reference"]} <= set(graph["terminals"])
     assert _resistance_graph_fallback_reason(graph) == "singular_system"
 
 

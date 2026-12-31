@@ -11722,8 +11722,8 @@ skipped or unsupported graph keeps its own status reason, as before.) A
 two-terminal net whose plate does attach writes the solved pair as its
 scalar.
 
-The graph report retains the full `pair_resistance_ohm` matrix. Reduction
-applies the terminal ties and selects the retained pairs. For `T` retained
+For a Kron reduction the graph report retains the full `pair_resistance_ohm`
+matrix. Reduction applies the terminal ties and selects the retained pairs. For `T` retained
 terminals the network has at most `T(T-1)/2` resistors. A grounded DC solve
 checks the resulting resistors against those pairs to 1e-6 relative
 tolerance. Any other disconnected graph (`pair_resistance_unavailable`) or
@@ -11731,9 +11731,9 @@ inaccurate reduction (`singular_system`) keeps the legacy network. On a net
 that contact grouping admitted (next section) each card terminal already is
 one graph port, so no tie remains to apply and the matrix is sized to the
 grouped terminals.
-Ground capacitance splits equally across the emitted nodes. The additive
-`resistance_graph.network` block reports `written`
-(`reduced`/`scalar`/`legacy`), `resistor_count` and `fallback_reason`,
+Ground capacitance splits equally across the distinct card and pin nodes.
+The additive `resistance_graph.network` block reports `written`
+(`mesh`/`reduced`/`scalar`/`legacy`), `resistor_count` and `fallback_reason`,
 including `mom_rlc_override` and `parasitic_variant`. PEX aggregates
 those outcomes in its graph coverage counts. The mode requires
 `--resistance-graph`, cannot be combined with `--spef` (the SPEF writer
@@ -11743,7 +11743,7 @@ When the writer keeps the legacy star, `resistance_graph.legacy_star_comparison`
 gives the whole-net series sum and the largest solved resistance between two
 graph terminals, naming both terminals. A skipped or unsupported graph, or
 even one disconnected pair, makes the comparison `null`. It is also `null`
-when the writer used a reduced network or a scalar.
+when the writer used a graph-derived network or omitted the pair matrix.
 
 **Raising the build caps (`--resistance-graph-max-*`, issue #6964).** A net
 over any builder cap is `graph_too_large` and keeps the legacy scalar -- which
@@ -11865,8 +11865,8 @@ the cap nothing is grouped and the report is unchanged.
 | `build_limit` | The connectivity check was over a build cap, named in `adjusted_terminals_limits` (`max_cells`, `max_nodes`, `max_edges`). | Raise the named cap and run again. |
 | `unsupported_geometry` | A conductor polygon has no exact decomposition into rectangles. | The net has no graph at any cap. |
 
-**Choosing caps for a net with hundreds of card terminals.** No default cap
-grows with the net. To have such a net reduced:
+**Choosing caps for a net with hundreds of card terminals.** To admit a large
+net in network mode, use the counts from its per-net diagnostics.
 
 1. Run once at the defaults with `--resistance-graph`. Take the largest
    `adjusted_terminals` of the nets you want.
@@ -11884,34 +11884,64 @@ grows with the net. To have such a net reduced:
    (`graph_time_budget_exceeded`); see "Bounding run time per net" above.
 
 ```bash
-klt pex block.gds --deck sky130 --top BLOCK --extract-only \
+klt pex block.gds --deck sky130 --top TOP --extract-only \
   --resistance-graph --resistance-network \
-  --resistance-graph-max-terminals 201 --resistance-graph-max-cells 65536 \
+  --resistance-graph-max-terminals 1001 --resistance-graph-max-cells 65536 \
   --resistance-graph-max-nodes 65536 --resistance-graph-max-edges 262144 \
-  --resistance-graph-max-net-seconds 600
+  --resistance-graph-max-net-seconds 240 -o block.spice --format json
 ```
 
-A net with `T` terminals emits at most `T(T-1)/2` resistors. Measured with
-those options on the parallel-finger fixture `_wide_parallel_fingers(N)` of
-`tests/test_extract_resistance_graph_admission.py` (sky130, `N` fingers with
-four contacts per source and drain face, so nets `D` and `S` have `4N + 1` raw
-ports and `N + 1` card and pin terminals; the whole run, both nets):
+With at least 128 admitted graph ports, network mode keeps internal conductor
+nodes. It contracts ideal edges and ports held at the same card potential.
+Each remaining edge on the connected rail becomes one resistor, including
+parallel branches. The number of resistors is bounded by the graph's edge
+count. A positive branch below the writer's 0.001 Ω floor refuses the mesh
+with `singular_system` and a `writable_resistance` diagnostic check. A
+split-pin candidate that needs the finite point-probe check continues to
+use the pair matrix for verification.
 
-| `N` | `T` (`D`, `S`) | `T(T-1)/2` | Resistors written (`D` / `S`) | Wall time | CPU time |
+Read `network.written` for the model that made it into SPICE and
+`network.resistor_count` for its resistor count. A mesh candidate reports
+`pair_matrix_status: "omitted_for_mesh"` and empty resistance, sheet and cut
+pair arrays. The graph-only mode still computes those measurements. On a
+fallback, `diagnostics[].detail` identifies such checks as competing port
+placements, an unwritable branch, or disagreement between a reduced pair and
+the DC verification. Graph-size refusals retain the binding cap. Timeouts
+name the affected net and preserve the models of other nets.
+
+The checked-in SKY130 layout generator `_wide_parallel_fingers(N)` in
+`tests/test_extract_resistance_graph_admission.py` gives each MOS finger
+four contacts per drain and source. The table measures the whole PEX CLI
+run above with the terminal cap set to `N + 1`. Each of the three rails
+carries `N` distinct card terminals and one pin.
+
+| Fingers | Admitted ports per rail | Drain / gate / source resistors | Pair entries | Full PEX JSON bytes | Wall time |
 |---:|---:|---:|---:|---:|---:|
-| 105 | 106 | 5565 | 1891 / 1545 | 5.6 s | 4.5 s |
-| 200 | 201 | 20100 | 3791 / 3065 | 18 s | 14 s |
-| 300 | 301 | 45150 | 5791 / 4665 | 59 s | 38 s |
+| 300 | 301 | 14,702 / 1,509 / 14,702 | 0 | 213,020 | 4.07 s |
+| 1,000 | 1,001 | 49,002 / 5,009 / 49,002 | 0 | 672,482 | 12.59 s |
 
-Times are from one run each on a shared 16-thread host at a load average of 37
-to 53, so read them as upper figures for these layouts. `--extract-only`
-compares nothing, so the command above exits `4` (`nothing_checked`) after
-writing the netlist. These are small, regular cells. A real block with wide
-rails has many more mesh pieces per terminal, so use the table for the order of
-growth, not as a prediction.
+On the same 300-finger layout, the terminal-matrix implementation at
+`ca7eec6d7` wrote 5,791 drain and 4,665 source resistors. Each of those
+rails contributed 90,601 entries to each of the three pair arrays. Retaining
+the mesh trades a larger SPICE network here for a smaller report and zero
+terminal-pair solves.
 
-**Cost of raising them.** The defaults are resource bounds, not accuracy
-limits: raising them costs time and output size, never a different model.
+These are single-worker measurements with KLayout 0.30.14. Both runs reported
+`spreading_mesh_reduced` for the drain and source geometry. The retained
+network represents the admitted mesh at that resolution. To generate
+`block.gds` for the second row from the repository root, run
+
+```bash
+PYTHONPATH=tests uv run --extra dev python -c \
+  'from test_extract_resistance_graph_admission import _wide_parallel_fingers; _wide_parallel_fingers(1000).write("block.gds")'
+```
+
+Reproduce the
+card counts and report-size comparison with
+`uv run --extra dev pytest tests/test_extract_mesh_network.py -k sparse_rails`.
+The CLI exits `4` (`nothing_checked`) after writing an extract-only netlist.
+
+**Cost of raising the limits**
 
 - *Polygon grid.* A polygon's candidate cell count is
   `(x lines - 1) * (y lines - 1)`. A strap's cut array adds two lines per
@@ -11923,8 +11953,8 @@ limits: raising them costs time and output size, never a different model.
   piece has at most four neighbours and each edge is shared), plus one edge
   per port attachment and per via landing; `--resistance-graph-max-nodes` and
   `--resistance-graph-max-edges` bound the assembled graph of one net.
-- *Terminal matrix.* `pair_resistance_ohm` is `T x T`, quadratic in the
-  terminal count, from `sum(T_c - 1)` unit injections per net over its
+- *Terminal matrix.* Where pair measurements are requested, the
+  `pair_resistance_ohm` array is `T x T`, quadratic in the terminal count, from `sum(T_c - 1)` unit injections per net over its
   terminal-bearing components (64 for a 65-terminal connected rail, one for a
   two-terminal net). Each net's graph is factorised once and every injection
   is then a substitution (issue #11174), so solve time is mostly the
@@ -11942,7 +11972,7 @@ limits: raising them costs time and output size, never a different model.
   (issue #11173), so a net with many vias and few terminals costs the
   factorisation of its shape and no more; keeping them made a block that
   fills in, cubic in the via count. Three or more terminals never select a
-  scalar (`terminal_count_not_two`); the matrix is the result.
+  scalar (`terminal_count_not_two`).
 - `klt extract` adds no field for the caps: the diagnostics above carry the
   applied values. `klt pex` records all four effective caps under
   `extraction.resistance_graph.caps` when any cap flag was given.

@@ -110,11 +110,13 @@ def _resistance_graph_echo(
             detail.get("site") == "resistor_contacted_end"
             for detail in net_echo["terminal_details"] or []
         )
+        if "pair_matrix_status" in graph:
+            net_echo["pair_matrix_status"] = graph["pair_matrix_status"]
         if resistance_network:
             network = graph.get("network") or {}
             net_echo["network"] = graph.get("network")
             net_echo["legacy_star_comparison"] = graph.get("legacy_star_comparison")
-            graph_derived += network.get("written") in ("reduced", "scalar")
+            graph_derived += network.get("written") in ("reduced", "mesh", "scalar")
         else:
             graph_derived += graph.get("resistance_source") == "graph"
         nets.append(net_echo)

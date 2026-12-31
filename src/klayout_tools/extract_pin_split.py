@@ -16,12 +16,12 @@ from typing import TYPE_CHECKING, Any
 from .extract_base import SPICE_HIERARCHY_SEPARATOR, spice_safe_net_name
 from .extract_graph_mesh import reference_mesh_cuts
 from .extract_graph_ports import PinSite, add_promoted_pin_port, pin_label_sites
+from .extract_mesh_network import MeshCandidate
 from .extract_network_mapping import (
     PortOwner,
     TerminalMapping,
     _map_extracted_terminals,
     distinct_ports,
-    leave_out_isolated_faces,
 )
 
 if TYPE_CHECKING:
@@ -104,10 +104,11 @@ class PinLabelScope:
 
         def add_pins(ports: list[PortInput], roles: list[RoleInput]) -> None:
             split.pins, split.pointed = _place_pins(ports, roles, usable, dbu, tied)
+            split.mesh.enabled = not split.pointed  # point probes verify every pair
 
         try:
             usable = _usable_sites(net, sites, self, tied)
-            candidate = build(add_pins=add_pins)
+            candidate = build(add_pins=add_pins, mesh=split.mesh)
             if split.pointed and (
                 reason := _point_reason(build, candidate, usable, dbu, tied)
             ):
@@ -210,6 +211,7 @@ class SplitPins:
     owners: Sequence[PortOwner] = field(default_factory=tuple)
     pointed: bool = False
     written: bool = False
+    mesh: MeshCandidate = field(default_factory=MeshCandidate)
 
     def report(self, override: str | None) -> dict[str, Any]:
         """The additive ``resistance_graph.network.pin_labels`` block.
@@ -400,10 +402,7 @@ def split_pin_plan(
 ) -> tuple[ReducedNetwork | None, TerminalMapping | None]:
     """Reduce the split graph and install it on success. An isolated device
     face can be omitted (#10576). A disconnected pin refuses the split."""
-    from .extract_resistance_network import (
-        _legacy_fallback_reason,
-        _reduce_mapped_network,
-    )
+    from .extract_resistance_network import _legacy_fallback_reason, mapped_network
 
     split: SplitPins | None = entry.get("_split_pins")
     if split is None or split.graph is None:
@@ -425,20 +424,20 @@ def split_pin_plan(
     )
     if mapping is None:
         return None, None
-    pairs = graph["pair_resistance_ohm"]
-    mapping = leave_out_isolated_faces(mapping, terminals, pairs)
-    hub, *others = (terminals.index(pin.terminal) for pin in split.pins)
+    port_index = {name: i for i, name in enumerate(terminals)}
+    hub, *others = (port_index[pin.terminal] for pin in split.pins)
     mapping = replace(
         mapping,
         pin_index=hub,
         other_pins=tuple(others),
         pin_names=tuple(pin.name for pin in split.pins),
     )
-    network, split.reason = _reduce_mapped_network(pairs, mapping)
+    network, mapping, split.reason = mapped_network(graph, split.mesh.graph, mapping)
     if network is None:
         return None, None
     if split.pointed and any(
-        len(distinct_ports(pairs, (group,))) > 1 for group in mapping.connected_groups
+        len(distinct_ports(graph["pair_resistance_ohm"], (group,))) > 1
+        for group in mapping.connected_groups
     ):
         # Reduction shorts each card's ports together. The verified pair
         # resistances only apply if it adds no new conducting paths.

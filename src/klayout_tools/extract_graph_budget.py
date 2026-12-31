@@ -134,6 +134,7 @@ def _fall_back(entry: dict[str, Any], budget_s: float, key: NetKey) -> None:
         decisions.skipped.add(key)
     entry["resistance_graph"] = _over_budget_report(entry["resistance_ohm"], budget_s)
     entry.pop(_ALLOWANCE_KEY, None)
+    entry.pop("_network_mesh", None)
     entry.pop("_network_external_pins", None)
     entry.pop("_device_port_owners", None)
     if "_split_pins" in entry:
@@ -143,6 +144,7 @@ def _fall_back(entry: dict[str, Any], budget_s: float, key: NetKey) -> None:
         split.reason = TIME_BUDGET_CODE
         split.pins = ()
         split.graph = None
+        split.mesh.graph = None
         split.owners = ()
         split.written = False
 

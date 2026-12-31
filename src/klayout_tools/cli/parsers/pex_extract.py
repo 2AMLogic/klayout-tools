@@ -245,10 +245,11 @@ def add_pex_extraction_args(
         dest="resistance_network",
         action="store_true",
         help=(
-            "write the Kron-reduced terminal network of --resistance-graph "
-            "in place of the star for every net whose graph solved ok with "
-            "3+ terminals and whose graph ports can be mapped to the emitted "
-            "terminals. Faces and landings owned by the same card terminal "
+            "write a graph-derived resistor network on mapped multi-terminal nets. "
+            "At 128 or more admitted ports, retain the conductor mesh and skip "
+            "the pair matrix. Point-probe verification still uses the matrix. "
+            "Smaller nets use the Kron-reduced terminal network. Faces and "
+            "landings owned by the same card terminal "
             "are held at one potential. Pin labels at different positions on "
             "one net become separate .SUBCKT pins with the route resistance "
             "between them. Other "

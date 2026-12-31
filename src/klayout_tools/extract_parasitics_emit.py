@@ -253,34 +253,14 @@ def emit_reduced_branch(
     a :class:`NetEmission`. ``mapping`` and the graph report are non-None
     whenever ``reduced_network_plan`` returned a plan."""
     hub, hub_name, leg_uids, terminal_reports, device_count, emitted_r_ohm = (
-        emit_reduced_network(
-            ctx.circuit,
-            ctx.res_class,
-            ctx.cap_class,
-            ctx.ground,
-            ctx.ground_uid,
-            ctx.integ,
-            site.entry,
-            site.net,
-            site.net_uid,
-            site.terminal_refs,
-            site.entry["resistance_graph"],
-            network,
-            mapping,
-            ctx.existing_names,
-            site.instance_name,
-            site.origin_id,
-            ctx.record_slice_topology,
-            read_capacitance_ff=ctx.read_capacitance_ff,
-            leg_base=ctx.leg_base(site.origin_id, site.entry["net"]),
-        )
+        emit_reduced_network(ctx, site, network, mapping)
     )
     return NetEmission(
         hub,
         hub_name,
         site.net_uid,
         emitted_r_ohm,
-        rc_model="reduced",
+        rc_model=network.model,
         leg_uids=leg_uids,
         terminal_reports=terminal_reports,
         r_count=len(network.resistors),

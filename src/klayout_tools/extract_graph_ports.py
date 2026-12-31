@@ -39,6 +39,7 @@ from .extract_graph_pin_sites import (  # noqa: F401  (moved here, #11573)
     pin_label_sites,
     promoted_pin_site,
 )
+from .extract_graph_result import graph_port_result
 from .extract_graph_terminals import (
     GraphCut,
     ResistorEnds,
@@ -47,16 +48,12 @@ from .extract_graph_terminals import (
     index_resistor_bodies,
     resistor_ends,
     resistor_heads,
-    terminal_details,
 )
-from .extract_network_mapping import (
-    _grouped_terminal_mismatch,
-    _pair_ownership_mismatch,
-)
+from .extract_mesh_network import MeshCandidate, large_terminal_set
+from .extract_network_mapping import _pair_ownership_mismatch
 from .extract_network_mapping import (
     _with_selected_resistance as _with_selected_resistance,
 )
-from .extract_resistance_split import split_report
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -310,7 +307,10 @@ class ResistanceGraphCollector:
                     self._l2n, net, dbu, self._resistor_bodies, self._end_classes
                 ),
             )
-            graph, port_owners = build(pin_site=promoted_pin_site(*labels))
+            mesh = MeshCandidate() if scope is not None else None
+            graph, port_owners = build(pin_site=promoted_pin_site(*labels), mesh=mesh)
+            if mesh is not None and mesh.graph is not None:
+                entry["_network_mesh"] = mesh.graph
             entry["resistance_graph"] = graph
             entry["_network_external_pins"] = external_pins
             if port_owners:
@@ -406,12 +406,13 @@ def _resistance_graph_and_owners(
     caps: ResistanceGraphCaps | None = None,
     add_pins: Callable[[list[PortInput], list[RoleInput]], None] | None = None,
     unattached_plates: int = 0,
+    mesh: MeshCandidate | None = None,
     probe_bound: Literal["upper", "lower"] | None = None,
     heads: Sequence[ResistorHead] = (),
     sub_metals: Sequence[SubMetalLanding] = (),
 ) -> tuple[dict[str, Any], list[PortOwner]]:
     """Build the graph at physical terminals and keep their card ownership."""
-    from .extract_resistance_graph import RoleInput, terminal_resistance_matrix
+    from .extract_resistance_graph import RoleInput
 
     resolver = cut_resistance_resolver(r_cut_ohm, deck)
     joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver, sub_metals)
@@ -441,6 +442,7 @@ def _resistance_graph_and_owners(
         device_to_pin
         or lone_face
         or ambiguous_pair
+        or (mesh is not None and external_pins and large_terminal_set(len(ports) + 1))
         or len(ports) > max(2, device_count)
     ):
         add_promoted_pin_port(ports, role_inputs, pin_site, dbu)
@@ -453,48 +455,17 @@ def _resistance_graph_and_owners(
 
         graph = probe_mesh(graph, role_inputs, size_caps(caps), probe_bound)
         budget.note_graph_size(len(graph.terminals), len(graph.nodes))
-    matrix = terminal_resistance_matrix(graph, dbu=dbu)
-    grouped_mismatch = False
-    if grouping is not None and grouping.owners is not None:
-        port_owners = list(grouping.owners)
-        if len(grouping.ports) < len(ports):
-            grouped_mismatch = _grouped_terminal_mismatch(
-                matrix.terminals, port_owners, device_count, external_pins
-            )
-    terminal_mismatch = (
-        grouped_mismatch
-        or (unattached_plates > 0 and matrix.status == "ok")
-        or (len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners))
-        or (
-            device_to_pin
-            and len(matrix.terminals) == 2
-            and _grouped_terminal_mismatch(
-                matrix.terminals, port_owners, device_count, external_pins
-            )
-        )
+    return graph_port_result(
+        graph,
+        grouping,
+        ports,
+        port_owners,
+        ends,
+        mesh=mesh,
+        dbu=dbu,
+        legacy_ohm=legacy_resistance_ohm,
+        device_count=device_count,
+        external_pins=external_pins,
+        unattached_plates=unattached_plates,
+        device_to_pin=device_to_pin,
     )
-    reported = (
-        graph.diagnostics
-        if graph.status != "ok"
-        else (*graph.diagnostics, *matrix.diagnostics)
-    )
-    diagnostics = [
-        {"code": d.code, "message": d.message, "detail": d.detail} for d in reported
-    ]
-    diagnostics.sort(key=lambda d: (d["code"], d["message"]))
-    report = {
-        "status": matrix.status,
-        "terminals": list(matrix.terminals),
-        "pair_resistance_ohm": [list(row) for row in matrix.pair_resistance_ohm],
-        **split_report(matrix),
-        "terminal_details": terminal_details(
-            matrix.terminals, ports if grouping is None else grouping.ports, ends
-        ),
-        "legacy_resistance_ohm": legacy_resistance_ohm,
-        "nodes": len(graph.nodes),
-        "edges": len(graph.edges),
-        "diagnostics": diagnostics,
-    }
-    return _with_selected_resistance(
-        report, terminal_mismatch=terminal_mismatch
-    ), port_owners
