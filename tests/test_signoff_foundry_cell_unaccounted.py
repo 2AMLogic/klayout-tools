@@ -15,7 +15,8 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools import signoff_foundry_cell as foundry_cell
-from klayout_tools._provenance import sha256_file
+from klayout_tools._provenance import cell_geometry_digest, sha256_file
+from klayout_tools.drc import run_drc
 from klayout_tools.signoff import build_tier_report
 from klayout_tools.signoff_fleet_check import check_tier_report
 from test_signoff_foundry_cell_bare_match import (
@@ -76,9 +77,10 @@ def test_an_overlap_marker_that_misses_its_bare_match_is_counted_too(tmp_path):
     assert _detail(report, exc)[COUNTS] == {"met4.2": 1, "other": 1}
 
 
-def test_a_duplicate_marker_leaves_one_occurrence_unaccounted(tmp_path):
+@pytest.mark.parametrize("cell", ["TOP", "PAD"])
+def test_a_duplicate_marker_leaves_one_occurrence_unaccounted(tmp_path, cell):
     bare = [_marker(BARE, "PAD"), _marker(ELSEWHERE_ON_PAD, "PAD")]
-    report, exc = _case(tmp_path, [_under_overlap(BARE)] * 2, bare)
+    report, exc = _case(tmp_path, [{**_under_overlap(BARE), "cell": cell}] * 2, bare)
     assert _detail(report, exc) == {
         "applied": False,
         "lapsed": [OUTSIDE_CELL],
@@ -93,6 +95,78 @@ def test_occurrences_are_summed_across_report_cells(tmp_path):
         tmp_path, [stray, stray, {**stray, "cell": "MID"}], nested=True
     )
     assert _detail(report, exc)[COUNTS] == {"met4.2": 3}
+
+
+def _two_top_case(tmp_path, *, top=None, bare_rules=None):
+    """PAD and OTHER each hold a narrow wire. Each report names the child
+    as the source and its parent as the coordinate frame."""
+    bare, block = tmp_path / "bare.gds", tmp_path / "block.gds"
+    layout = kdb.Layout()
+    for parent, child, layer, path in [
+        ("PAD", "WIRE", 68, bare),
+        ("OTHER", "STRAY", 70, block),
+    ]:
+        wire = layout.create_cell(child)
+        wire.shapes(layout.layer(layer, 20)).insert(kdb.Box(100, 100, 200, 200))
+        layout.create_cell(parent).insert(
+            kdb.CellInstArray(wire.cell_index(), kdb.Trans())
+        )
+        layout.write(str(path))
+
+    bare_drc = run_drc(str(bare), "sky130", rules=bare_rules)
+    bare_report = tmp_path / "bare.json"
+    bare_report.write_text(json.dumps(bare_drc))
+    report = tmp_path / "block.json"
+    report.write_text(json.dumps(run_drc(str(block), "sky130", top=top)))
+    return report, {
+        "cell": "PAD",
+        "cell_hash": cell_geometry_digest(str(bare), "PAD"),
+        "rules": bare_drc["rule_counts"],
+        "bare_cell_layout": str(bare),
+        "bare_cell_report": str(bare_report),
+        "layout": str(block),
+    }
+
+
+def test_bare_markers_match_in_the_report_cell_itself(tmp_path):
+    assert _detail(*_two_top_case(tmp_path)) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", OUTSIDE_CELL],
+        COUNTS: {"met3.area.1": 1, "met3.width.1": 2},
+    }
+
+
+def test_only_same_frame_matches_preserve_the_outside_lapse(tmp_path):
+    assert _detail(*_two_top_case(tmp_path, top="PAD")) == {
+        "applied": False,
+        "lapsed": [OUTSIDE_CELL],
+        COUNTS: {},
+    }
+
+
+def test_a_bare_run_that_skipped_a_block_rule_leaves_no_count(tmp_path):
+    assert _detail(*_two_top_case(tmp_path, bare_rules=["met1.width.1"])) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", OUTSIDE_CELL],
+    }
+
+
+@pytest.mark.parametrize(
+    ("selection", "counts"),
+    [
+        (None, {}),
+        ({"subset": True, "omitted": []}, {}),
+        ({"subset": False, "omitted": []}, {COUNTS: {"other": 1}}),
+    ],
+)
+def test_bare_rule_selection_uses_full_deck_semantics(tmp_path, selection, counts):
+    report, exc = _mixed_case(tmp_path)
+    _rewrite(exc["bare_cell_report"], rule_selection=selection)
+    assert _detail(report, exc) == {
+        "applied": False,
+        "lapsed": ["block_counts_differ", OUTSIDE_CELL],
+        **counts,
+    }
 
 
 def test_markers_attributed_to_or_beneath_the_cell_are_not_counted(tmp_path):

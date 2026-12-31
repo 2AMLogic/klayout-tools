@@ -6,6 +6,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 
+from .signoff_drc_selection import drc_rule_subset
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -69,11 +71,19 @@ def serialized_in_full(report: dict[str, Any]) -> bool:
     )
 
 
-def bare_markers(rows: list[dict[str, Any]], cell: str) -> tuple[Counter[Marker], bool]:
-    """The rows that can be placed, and whether that is every row. Only a
-    locatable row reported in the excepted cell's own frame can be."""
+def bare_markers(report: dict[str, Any], cell: str) -> tuple[Counter[Marker], bool]:
+    """Placeable rows, and whether this run supplies complete matching evidence."""
+    rows = report.get("violations", [])
     found = [_marker(row) if row.get("cell") == cell else None for row in rows]
-    return Counter(m for m in found if m is not None), None not in found
+    complete = (
+        bool(rows)
+        and None not in found
+        and not report.get("violations_truncated")
+        and not report.get("waived_count")
+        and not drc_rule_subset(report)
+        and serialized_in_full(report)
+    )
+    return Counter(m for m in found if m is not None), complete
 
 
 def _needs_match(row: dict[str, Any], cells: set[str]) -> bool:
@@ -120,15 +130,14 @@ def _placements(
             it.next()
 
 
-def unaccounted_rule_counts(
+def placement_deficits(
     layout: kdb.Layout,
     outside: dict[str, Counter[Marker]],
     bare: dict[str, Counter[Marker]],
-) -> Counter[str] | None:
-    """Per rule, the outside markers no placement accounts for, counting each
-    bare marker once per placement across all identical block rows. Return None
-    when the layout lacks a report cell, so nothing can be placed in it."""
-    unaccounted: Counter[str] = Counter()
+) -> dict[str, Counter[Marker]] | None:
+    """Markers left after matching descendant placements, grouped by report
+    cell. These deficits determine the historical outside-cell lapse."""
+    deficits = {}
     for cell, needed in outside.items():
         top = layout.cell(cell)
         if top is None:
@@ -139,6 +148,19 @@ def unaccounted_rule_counts(
                 placed = marker.transformed(trans)
                 if placed in needed:
                     found[placed] += copies
-        for marker, copies in (needed - found).items():
+        if missing := needed - found:
+            deficits[cell] = missing
+    return deficits
+
+
+def unaccounted_rule_counts(
+    deficits: dict[str, Counter[Marker]], bare: dict[str, Counter[Marker]]
+) -> dict[str, int]:
+    """Also credit the report cell's own bare markers at the identity."""
+    unaccounted: Counter[str] = Counter()
+    for cell, missing in deficits.items():
+        if cell in bare:
+            missing = missing - bare[cell]
+        for marker, copies in missing.items():
             unaccounted[marker.rule] += copies
-    return unaccounted
+    return dict(sorted(unaccounted.items()))

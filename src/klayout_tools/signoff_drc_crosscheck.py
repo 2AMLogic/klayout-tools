@@ -37,6 +37,7 @@ from collections.abc import Mapping
 from typing import Any, TypeGuard
 
 from .coverage import coverage_state
+from .signoff_drc_selection import drc_rule_subset
 
 #: The projected envelope's key for the cross-check envelope it was built
 #: from. Purely grader-internal: no producer emits it, no grading rule reads
@@ -75,21 +76,6 @@ def _is_drc_shaped(report: Any) -> TypeGuard[Mapping[str, Any]]:
     )
 
 
-def _declares_rule_subset(selection: Any) -> bool:
-    """Whether one side's ``rule_selection`` block declares a deliberate
-    ``--rules`` subset -- mirroring ``signoff._drc_rule_subset``'s rule
-    (issue #2768): a non-object block, a non-list ``omitted``, a non-empty
-    ``omitted`` or ``subset`` not explicitly ``False`` all count. Duplicated
-    here rather than imported because ``signoff`` imports this module, and
-    the merge decision must never drift from the grading rule beside it."""
-    if not isinstance(selection, Mapping):
-        return True
-    omitted = selection.get("omitted")
-    if not isinstance(omitted, list):
-        return True
-    return bool(omitted) or selection.get("subset") is not False
-
-
 def _merged_rule_selection(
     curated: Mapping[str, Any], native: Mapping[str, Any] | None
 ) -> tuple[bool, Any]:
@@ -104,12 +90,7 @@ def _merged_rule_selection(
         *((native,) if native is not None else ()),
     )
     declaring = next(
-        (
-            side["rule_selection"]
-            for side in sides
-            if "rule_selection" in side
-            and _declares_rule_subset(side["rule_selection"])
-        ),
+        (side["rule_selection"] for side in sides if drc_rule_subset(side)),
         _MISSING,
     )
     if declaring is not _MISSING:
