@@ -3554,7 +3554,9 @@ example setup at a slow corner and hold at a fast one:
 ```
 
 Each session runs `define_corners` and reads every corner's standard-cell deck
-and every `macros[].lib` resolved for it with `read_liberty -corner`.
+and every `macros[].lib` resolved for it with `read_liberty -corner`. OpenROAD
+26Q4 builds have neither command, so `repair_corners` does not work on them yet
+(issue #12392).
 `pdk.corner` is always loaded and comes first, whether or not the list names
 it. Corner names are the ones `pdk.sweep_corners` takes.
 
@@ -4123,14 +4125,13 @@ checkpoint back. For a library mapped in `klt-pdk.json`, the descriptor's
 corner names define the sweep. A list of Liberty members forms one merged
 deck for that corner, including when the members live outside the library's
 `lib/` directory. Other libraries use the conventional filename discovery.
-The session declares the selected corners with `define_corners`, loads each
-deck with `read_liberty -corner`, and re-estimates parasitics
-(`estimate_parasitics -global_routing`, the same estimate the single-corner
-`worst_slack_ns` is already based on) before calling
+The session loads each selected corner's deck into that corner and re-estimates
+parasitics (`estimate_parasitics -global_routing`, the same estimate the
+single-corner `worst_slack_ns` is already based on) before calling
 `report_worst_slack_metric -setup`/`-hold`. Its clocks are in the `route`
-stage's own [clock mode](#clock-mode-clock_mode-issue-10681). Right after each corner's deck it
-reads every `request.macros[].lib` resolved for that corner with the same
-`read_liberty -corner` form, in request order (issue #9340), so a hard macro
+stage's own [clock mode](#clock-mode-clock_mode-issue-10681). Along with each
+corner's deck it loads every `request.macros[].lib` resolved for that corner
+into the same corner, in request order (issue #9340), so a hard macro
 is timed in every swept corner — in the combined session and in each
 corner's own single-corner session — instead of staying an untimed black box
 in that corner's slack, TNS and library-limit verdicts. A macro `lib` with
@@ -4153,9 +4154,14 @@ response does not use that session's slack: the two aggregates are the worst
 of the per-corner sessions' values (issue #10681, see "Which session the
 aggregates come from" below).
 
+- **Both OpenSTA command sets load the corners (issue #12383).** The script
+  checks for `define_corners` when it runs. Where it exists, the session
+  declares the corners and reads each deck with `read_liberty -corner`.
+  OpenROAD 26Q4 builds removed both, so there the session reads every deck with
+  `read_liberty` and binds each corner's own with `define_scene <corner>
+  -liberty`. Checked live on 2026-12-31 against `26Q3-1510-g6cb3f2b704`
+  (`define_corners`) and `26Q4-4490-g51b519df38` (`define_scene`).
 - **A separate session, not more Tcl in the route stage's own script.**
-  `define_corners` must run before any `read_liberty` in a session
-  (OpenSTA's own `STA-482` ordering rule) — but more importantly,
   `report_worst_slack_metric` has no way to scope its result back to one
   corner once more than one is loaded (live-verified), so folding the sweep
   into the route stage's own session would silently turn the existing
@@ -4206,8 +4212,8 @@ aggregates come from" below).
   follows for a route-stage-only metric.
 - **A hard macro is timed at a swept corner only once its `lib` is read
   there** (issue #9340): the session reads each `request.macros[].lib` for
-  a corner right after that corner's standard-cell deck, with the same
-  `read_liberty -corner` form. Measured live on 2026-12-07 (OpenROAD
+  a corner along with that corner's standard-cell deck, into the same corner.
+  Measured live on 2026-12-07 (OpenROAD
   `26Q3-1510-g6cb3f2b704`, the pinned `openroad/orfs` image, sky130A). On a
   three-cell design with one macro whose liberty declares a single arc of
   0.5 ns at `tt_025C_1v80` and 1.0 ns at `ss_100C_1v60`, the setup slack of

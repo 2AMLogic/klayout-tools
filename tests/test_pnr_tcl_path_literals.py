@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from helpers.sweep_load_fixtures import load_branches
 from klayout_tools import place_and_route_script as script
 from klayout_tools import place_and_route_sta as sta
 
@@ -57,6 +58,7 @@ def commands(request):
         clock_port="clk",
         clock_period_ns=10.0,
     )
+    define_corners, define_scene = load_branches(corners)
     spef = sta._spef_sta_script_lines(
         checkpoint_in=value,
         liberty_path=value,
@@ -111,12 +113,13 @@ def commands(request):
             f"-output_maze {prefix}{maze} -or_seed 1",
         ),
         (corners[0], [value], f"read_db {quoted}"),
-        (corners[1], [value, "tt"], f"define_corners {quoted} tt"),
+        (define_corners[0], [value, "tt"], f"define_corners {quoted} tt"),
         (
-            corners[2],
+            define_corners[1],
             ["-corner", value, value],
             f"read_liberty -corner {quoted} {quoted}",
         ),
+        (define_scene[0], [value], f"read_liberty {quoted}"),
         (spef[0], [value], f"read_db {quoted}"),
         (spef[1], [value], f"read_liberty {quoted}"),
         (
@@ -128,7 +131,7 @@ def commands(request):
 
 
 @pytest.fixture(
-    params=range(11),
+    params=range(12),
     ids=[
         "floorplan-def",
         "route-def",
@@ -138,6 +141,7 @@ def commands(request):
         "corner-db",
         "corner-names",
         "corner-liberty",
+        "scene-liberty",
         "spef-db",
         "spef-liberty",
         "spef",
