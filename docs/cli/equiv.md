@@ -1503,8 +1503,7 @@ which. Both engines record it, additively (no `schema_version` bump):
   echo (or the top-level `fsm_encoding`) spells it, with symlinks not
   followed. It never names the private copy Yosys read.
 - **`sha256`** is the bare hex digest of the bytes captured for the run, the
-  ones `aux_content_hash` is built from. It is `null` if the file could not be
-  hashed, and `aux_content_hash` is then `null` too.
+  ones `aux_content_hash` is built from. A report's entries always carry one.
 - **`fsm_encoding`** appears only when the engine reads the map, that is,
   under `"yosys-sequential"`. The `"yosys"` engine ignores the field.
 - **No auxiliary input.** The `aux_hashes` key is absent, as
@@ -1516,6 +1515,20 @@ alone. Full `--rerun` diffs the entries once the committed report carries
 them, so a changed file is named as, for example,
 `provenance.input.aux_hashes.gate.0.sha256` (or as the whole list when the
 number of files in a group changed).
+
+**An auxiliary input that cannot be read is an error, not a `null` digest.** A
+missing file is refused while the request is resolved (for example `gate
+liberty file not found: cells.lib`). A liberty or blackbox file that is there
+but cannot be opened stops the run while its inputs are captured (`could not
+copy equivalence inputs: ...`). An FSM map that cannot be opened is refused
+earlier, while the request is resolved (`could not read request.fsm_encoding
+...`). Each exits `1` with the error envelope and writes no report.
+
+A `null` aggregate belongs to cheap `--check` alone: it is the `actual` of a
+`drifted` `provenance.input.aux_content_hash` entry, for a file that passed
+request resolution and was gone when it was hashed. The check reads no
+auxiliary file after that one. A file already missing when the check starts is
+the request error above.
 
 ### Counterexample shape
 

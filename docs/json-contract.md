@@ -3296,13 +3296,17 @@ stability statement, concrete precedents, and drift-detection guidance, and
     named the file (`liberty`, `liberty_fallback`, `blackbox_verilog` or
     `blackbox_liberty` under a side; `fsm_encoding` under `request`, only when
     the engine reads the map). `path` is the original resolved absolute path,
-    and `sha256` the bare hex digest of the bytes captured for the run
-    (`null` if unreadable, which also nulls the aggregate). With no auxiliary
-    input the key is absent. Cheap-mode `--check` compares the aggregate
-    alone; full-mode `--rerun` diffs the entries once a report carries them,
-    and leaves them out against a report committed before #12330. Additive; no
-    `schema_version` bump. See [`cli/equiv.md`](cli/equiv.md)'s "Per-file
-    auxiliary evidence".
+    and `sha256` the bare hex digest of the bytes captured for the run. A
+    report's digests are never `null`: a missing auxiliary file is a request
+    error, and one that cannot be opened is an error too (at input capture for
+    a liberty or blackbox file, at request resolution for the FSM map). Each
+    exits `1` with no report. (A cheap `--check` can report `actual: null` on
+    a drifted `aux_content_hash` entry, for a file that went after the request
+    was resolved.) With no auxiliary input the key is absent. Cheap-mode
+    `--check` compares the aggregate alone; full-mode `--rerun` diffs the
+    entries once a report carries them, and leaves them out against a report
+    committed before #12330. Additive; no `schema_version` bump. See
+    [`cli/equiv.md`](cli/equiv.md)'s "Per-file auxiliary evidence".
   - `source_hashes` (issue #11252, `klt equiv` only) — **always present**
     beside `content_hash`: `{"gold": [{path, sha256}, ...], "gate": [...]}`,
     one entry per `sources` file of each side in request order, with the

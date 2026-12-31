@@ -100,7 +100,8 @@ def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
 
 def _aux_hashes_by_side(gold: dict[str, Any], gate: dict[str, Any]) -> dict[str, Any]:
     """``{role, path, sha256}`` for each aux file of each side, in
-    :func:`_equiv_aux_files`'s order; ``sha256`` is ``None`` if unreadable."""
+    :func:`_equiv_aux_files`'s order; ``sha256`` is ``None`` for a path that is
+    not a file."""
     return {
         label: [
             {"role": role, "path": path, "sha256": sha256_file(path)}
@@ -110,23 +111,32 @@ def _aux_hashes_by_side(gold: dict[str, Any], gate: dict[str, Any]) -> dict[str,
     }
 
 
-def _aux_digest(by_side: dict[str, Any], fsm_encoding_digest: str | None) -> str | None:
-    """The aggregate of ``by_side``'s per-file digests and the FSM map's, or
-    ``None`` when there is no file: one file is its own content hash, several
-    the combined digest."""
-    digests = [entry["sha256"] for entry in by_side["gold"] + by_side["gate"]]
+def _aux_digest(
+    digests: Iterable[str | None], fsm_encoding_digest: str | None
+) -> str | None:
+    """The aggregate of the per-file ``digests`` and the FSM map's, or ``None``
+    when there is no file or one has no digest: one file is its own content
+    hash, several the combined digest. ``digests`` is read no further than the
+    first ``None``, so a lazy iterable opens no file after that one."""
+    known: list[str] = []
+    for digest in digests:
+        if digest is None:
+            return None
+        known.append(digest)
     if fsm_encoding_digest is not None:
-        digests.append(fsm_encoding_digest.removeprefix("sha256:"))
-    return _combined_digest(digests) if digests else None
+        known.append(fsm_encoding_digest.removeprefix("sha256:"))
+    return _combined_digest(known) if known else None
 
 
 def _equiv_aux_hash(
     gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
 ) -> str | None:
     """The report's ``provenance.input.aux_content_hash``, or ``None`` when the
-    request has no aux input file or one is unreadable. The map digest comes
-    from the captured bytes."""
-    return _aux_digest(_aux_hashes_by_side(gold, gate), fsm_encoding_digest)
+    request has no aux input file or one is gone. Cheap ``--check`` then stops
+    at that file: a later one may not be readable. The map digest comes from
+    the captured bytes."""
+    digests = (sha256_file(path) for path in _equiv_aux_files(gold, gate))
+    return _aux_digest(digests, fsm_encoding_digest)
 
 
 def _equiv_aux_provenance(
@@ -136,9 +146,9 @@ def _equiv_aux_provenance(
 ) -> dict[str, Any]:
     """What :func:`klayout_tools.equiv_report._build_report` adds to
     ``provenance.input``: when the request has an aux file, the per-file
-    ``aux_hashes`` (issue #12330) and their aggregate (``null`` if one is
-    unreadable); nothing -- not even the keys -- when none does. The FSM map
-    belongs to the request, not to a side."""
+    ``aux_hashes`` (issue #12330) and their aggregate; nothing -- not even the
+    keys -- when none does. The FSM map belongs to the request, not to a
+    side."""
     if fsm_encoding is None and not _equiv_aux_files(gold, gate):
         return {}
     by_side = _aux_hashes_by_side(gold, gate)
@@ -152,8 +162,9 @@ def _equiv_aux_provenance(
                 "sha256": digest.removeprefix("sha256:"),
             }
         )
+    entries = by_side["gold"] + by_side["gate"]
     return {
-        _AUX_HASH_KEY: _aux_digest(by_side, digest),
+        _AUX_HASH_KEY: _aux_digest((entry["sha256"] for entry in entries), digest),
         _AUX_HASHES_KEY: {**by_side, "request": request},
     }
 
@@ -446,8 +457,9 @@ def _equiv_aux_check(
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]] | None]:
     """The cheap-mode ``(checks, skipped)`` contribution of the aux digest.
 
-    A report carrying it is compared (``drifted`` once a side's file is gone,
-    ``actual: null``; a deleted request-level map is a request error instead).
+    A report carrying it is compared (``drifted``, ``actual: null``, if a
+    side's file goes after the request is resolved; one already missing, like a
+    deleted request-level map, is a request error instead).
     One without it, against a request that names a request-level file, is
     ``drifted`` (``expected: null``): every run that read an ``fsm_encoding``
     map recorded the digest, so this one proved without it. One that predates

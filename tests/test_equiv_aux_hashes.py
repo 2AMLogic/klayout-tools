@@ -31,6 +31,8 @@ from klayout_tools import equiv_aux
 from klayout_tools._digest import sha256_file
 from klayout_tools._provenance import combined_content_hash
 from klayout_tools.equiv import check_equiv_report, rerun_equiv_report, run_equiv
+from klayout_tools.equiv_errors import EquivError
+from klayout_tools.equiv_snapshot import PinnedReads
 from test_equiv_fsm_encoding import (
     _COUNTER_MAP,
     _COUNTER_RTL,
@@ -99,17 +101,24 @@ def test_every_occurrence_is_recorded_with_its_side_role_and_original_path(tmp_p
     )
 
 
-def test_an_unreadable_file_has_a_null_digest(tmp_path):
-    missing = str(tmp_path / "gone.lib")
+@pytest.mark.parametrize("engine", sorted(SCRIPT_BY_ENGINE))
+def test_a_file_that_cannot_be_opened_ends_the_run_without_a_report(
+    tmp_path, monkeypatch, engine
+):
+    install_fake_yosys(monkeypatch)
+    local = write_local_liberty(tmp_path)
+    request = write_request(tmp_path, engine=engine, gate_liberty=local)
+    real_open = PinnedReads.open
 
-    block = equiv_aux._equiv_input_provenance(
-        {"sources": [], "liberty": missing}, {"sources": []}
-    )
+    def denied(self, path):
+        if path == local:
+            raise PermissionError(13, "Permission denied", path)
+        return real_open(self, path)
 
-    assert block["aux_content_hash"] is None
-    assert block["aux_hashes"]["gold"] == [
-        {"role": "liberty", "path": missing, "sha256": None}
-    ]
+    monkeypatch.setattr(PinnedReads, "open", denied)
+
+    with pytest.raises(EquivError, match="could not copy equivalence inputs"):
+        run_equiv(request)
 
 
 @pytest.mark.parametrize("engine", sorted(SCRIPT_BY_ENGINE))
@@ -173,6 +182,27 @@ def test_a_report_predating_the_field_still_checks_and_reruns_as_a_match(
         "report": cheap["report"]
     }
     assert (full["status"], full["drift"]) == ("match", [])
+
+
+def test_cheap_check_reads_no_file_after_one_that_is_gone(tmp_path, monkeypatch):
+    install_fake_yosys(monkeypatch)
+    gold_lib = write_local_liberty(tmp_path)
+    gate_lib = tmp_path / "gate.lib"
+    gate_lib.write_text(liberty("gate"), encoding="utf-8")
+    request = write_request(tmp_path, gold_liberty=gold_lib, gate_liberty=str(gate_lib))
+    committed = commit(tmp_path, run_equiv(request))
+
+    def read(path):
+        if path == gold_lib:
+            return None  # gone since the request was resolved
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(equiv_aux, "sha256_file", read)
+    result = check_equiv_report(committed, request)
+
+    assert result["status"] == "drifted"
+    entry = next(c for c in result["checks"] if c["field"] == AGGREGATE_FIELD)
+    assert (entry["actual"], entry["match"]) == (None, False)
 
 
 def test_rerun_locates_a_changed_file(tmp_path, monkeypatch):
