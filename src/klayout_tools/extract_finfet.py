@@ -223,18 +223,14 @@ class _Channel:
 
 
 def _ordered_source_drain(neighbours: Iterable[Any]) -> tuple[Any, Any]:
-    """The channel's two S/D neighbours as ``(source, drain)``, ordered by
-    geometry rather than by region iteration order.
+    """The channel's two S/D neighbours as ``(source, drain)``: the one whose
+    bbox sorts first by ``(left, bottom, right, top)`` is the source.
 
-    A merged :class:`klayout.db.Region` iterates in an order that is an
-    implementation detail of its storage -- it differs between the macOS and
-    Linux ``klayout`` wheels -- so taking the neighbours "as iterated" made
-    the S/D assignment (and with it the emitted ``M… D G S B`` card and the
-    JSON ``nets``) depend on the host platform (issue #3154). The rule here
-    is fixed: the neighbour whose bbox sorts first by ``(left, bottom,
-    right, top)`` is the source. S/D interchange stays electrically legal
-    (LVS and the parallel-finger combiner both accept it); this only makes
-    the choice reproducible.
+    A merged :class:`klayout.db.Region` iterates in storage order, which
+    differs between the macOS and Linux ``klayout`` wheels, so taking the
+    neighbours "as iterated" made the S/D assignment (and the emitted card and
+    JSON ``nets``) host-dependent (issue #3154). Interchange stays legal to
+    LVS and the parallel-finger combiner; this only makes it reproducible.
     """
 
     def key(polygon: Any) -> tuple[int, int, int, int]:
@@ -323,6 +319,7 @@ def _make_extractor(
     class_name: str,
     deck: FinFETExtractionDeck,
     findings: list[dict[str, Any]],
+    record_fingers: bool,
 ) -> Any:
     import klayout.db as kdb
 
@@ -371,7 +368,8 @@ def _make_extractor(
             device.set_parameter(NFIN_PARAM, float(ch.fins.count()))
             device.set_parameter(FINGERS_PARAM, 1.0)
             source, drain = _ordered_source_drain(ch.neighbours.each())
-            record_terminal_points(device, ch.dbu, S=source, D=drain, G=ch.polygon)
+            if record_fingers:
+                record_terminal_points(device, ch.dbu, source, drain, ch.polygon)
             self.define_terminal(device, cls.terminal_id("S"), 0, source)
             self.define_terminal(device, cls.terminal_id("D"), 0, drain)
             self.define_terminal(device, cls.terminal_id("G"), 2, ch.polygon)
@@ -628,6 +626,7 @@ def _extract_devices(
     layers: _Layers,
     deck: FinFETExtractionDeck,
     findings: list[dict[str, Any]],
+    record_fingers: bool,
 ) -> None:
     sides = (
         (0, layers.nchannel, layers.nsd, layers.nbody),
@@ -639,7 +638,7 @@ def _extract_devices(
                 continue
             layers.register(part, f"channel_{polarity}_{tag}")
             l2n.extract_devices(
-                _make_extractor(classes[polarity], deck, findings),
+                _make_extractor(classes[polarity], deck, findings, record_fingers),
                 {"SD": sd, "G": part, "P": layers.gate, "W": body, "FIN": layers.fin},
             )
 
@@ -868,7 +867,8 @@ def _extract_with_parasitics(
 
     findings = _layer_findings(layers, layout.dbu)
     _raise_findings(findings, deck_name)
-    _extract_devices(l2n, layers, deck, findings)
+    fingers = bool(parasitics_options.get("emit_resistance_network"))  # rewires cards
+    _extract_devices(l2n, layers, deck, findings, fingers)
     _raise_findings(findings, deck_name)
     _extract_passives(l2n, layers)
 

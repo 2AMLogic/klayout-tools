@@ -137,6 +137,7 @@ def _fall_back(entry: dict[str, Any], budget_s: float, key: NetKey) -> None:
     entry.pop("_network_mesh", None)
     entry.pop("_network_external_pins", None)
     entry.pop("_device_port_owners", None)
+    entry.pop("_unverified_terminals", None)
     if "_split_pins" in entry:
         # Keep the admitted labels for reporting, but discard any
         # completed split graph and release its candidate pin names.

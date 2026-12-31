@@ -20,7 +20,7 @@ from . import extract_graph_budget as budget
 from ._time_budget import checked
 from .decks.finfet import FinFETExtractionDeck
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
-from .extract_finfet_owners import finfet_contact_owners
+from .extract_finfet_owners import contact_owner_rule
 from .extract_graph_admission import build_admitted_graph
 from .extract_graph_mesh import boundary_lookup
 from .extract_graph_mos import (
@@ -28,7 +28,6 @@ from .extract_graph_mos import (
     capacitor_plate_ports,
     device_ports_for_role,
     graph_port_name,
-    mos_contact_owners,
     mos_graph_inputs,
     mos_sd_layers,
     plate_attachments,
@@ -297,12 +296,9 @@ class ResistanceGraphCollector:
                 self._l2n, net, self._plates, dbu
             )
             external_pins = net.pin_count() + net.subcircuit_pin_count()
-            contact_owners = (
-                partial(mos_contact_owners, self._l2n, net, dbu=dbu)
-                if self._finfet is None
-                else partial(
-                    finfet_contact_owners, self._l2n, net, self._finfet, dbu=dbu
-                )
+            unverified: set[tuple[int, int]] = set()
+            contact_owners = contact_owner_rule(
+                self._l2n, net, self._finfet, dbu, unverified
             )
             build = partial(
                 _resistance_graph_and_owners,
@@ -333,6 +329,8 @@ class ResistanceGraphCollector:
             entry["_network_external_pins"] = external_pins
             if port_owners:
                 entry["_device_port_owners"] = port_owners
+            if unverified:
+                entry["_unverified_terminals"] = sorted(unverified)
             if scope is not None and plan is not None:
                 scope.solve(*plan, net, dbu, build)
 

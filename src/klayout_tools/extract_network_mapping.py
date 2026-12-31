@@ -428,11 +428,27 @@ def _map_extracted_terminals(
     external_pins: int,
     *,
     max_pins: int = 1,
+    unverified: Sequence[tuple[int, int]] = (),
     detail: dict[str, Any] | None = None,
 ) -> tuple[TerminalMapping | None, str | None]:
+    """``unverified`` names the (device ID, terminal ID) pairs whose drawn
+    geometry reaches no port: placement must not choose one for them."""
     from .extract_terminal_topology import _terminal_star_positions_um
 
     evidence = {} if detail is None else detail
+    if unverified:
+        held = set(unverified)
+        cards = [
+            (i, ref.terminal_def().name)
+            for i, ref in enumerate(refs)
+            if (ref.device().id(), ref.terminal_id()) in held
+        ]
+        evidence.update(
+            check="unverified_attachment",
+            card_indices=[i for i, _ in cards],
+            card_terminals=sorted({name for _, name in cards}),
+        )
+        return None, "terminal_mismatch"
     pin_count = sum(name.startswith("pin:") for name in graph_terminals)
     if len(graph_terminals) > len(refs) and external_pins != pin_count:
         evidence.update(

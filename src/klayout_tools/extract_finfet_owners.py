@@ -1,70 +1,106 @@
-"""Which FinFET card terminals the drawn local interconnect joins to each V0.
+"""Which FinFET card terminals the drawn geometry joins to each V0.
 
 An ASAP7 source, drain or gate reaches metal through local interconnect (SDT,
 LISD, LIG) that the parasitics deck has no resistance for, so the resistance
-graph sees only the V0s. A card can attach to a written network only at a V0
-its own geometry is joined to; placement does not show which one that is.
+graph sees only the V0s. A body reaches them through its n-well and an N+ tap.
+A card can attach to a written network only at a V0 its own geometry is joined
+to; placement does not show which one that is.
 
-Each device records a point on the shape of every finger's S, D and G, because
-a merged device keeps the extractor's terminal shapes for one finger alone.
+In network mode each device records a point on the shape of every finger's S,
+D and G, because a merged device keeps the extractor's terminal shapes for one
+finger alone. Ordinary extraction records nothing.
 """
 
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from ._time_budget import checked
 from ._unionfind import UnionFind
-from .extract_graph_mos import graph_port_name
+from .extract_graph_mos import graph_port_name, mos_contact_owners
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
     import klayout.db as kdb
 
     from .decks.finfet import FinFETExtractionDeck
     from .extract_network_mapping import PortOwner
 
-#: Device property prefix; the value is a list of ``[x, y]`` points in um, in
-#: the device's own frame (``Device.trans`` places it in the cell).
-_POINTS_PROPERTY = "klt_finfet_points_"
+#: Device properties: the finger count, then per finger a list
+#: ``[Sx, Sy, Dx, Dy, Gx, Gy]`` in um, in the device's own frame
+#: (``Device.trans`` places it in the cell). One property per finger keeps a
+#: merge from rewriting the points already held.
+_COUNT_PROPERTY = "klt_finfet_fingers"
+_FINGER_PROPERTY = "klt_finfet_finger_"
+_POINT_OFFSET = {"S": 0, "D": 2, "G": 4}
 _SOURCE_DRAIN_LAYERS = ("nsd", "psd")
 _GATE_LAYERS = ("gate",)
+#: The well, and the diffusion that taps it (N+ in the n-well).
+_WELL, _TAP = "well", "nsd"
 
 
 def record_terminal_points(
-    device: kdb.Device, dbu: float, **shapes: kdb.Polygon
+    device: kdb.Device,
+    dbu: float,
+    source: kdb.Polygon,
+    drain: kdb.Polygon,
+    gate: kdb.Polygon,
 ) -> None:
-    """Keep one boundary point of each terminal's shape on ``device``."""
-    for name, shape in shapes.items():
-        point = next(iter(shape.each_point_hull()))
-        device.set_property(_POINTS_PROPERTY + name, [[point.x * dbu, point.y * dbu]])
+    """Keep one boundary point of each terminal shape of ``device``'s finger."""
+    points = [next(iter(shape.each_point_hull())) for shape in (source, drain, gate)]
+    device.set_property(_COUNT_PROPERTY, 1)
+    device.set_property(
+        _FINGER_PROPERTY + "0",
+        [value * dbu for point in points for value in (point.x, point.y)],
+    )
+
+
+def _fingers(device: kdb.Device) -> Iterator[list[float]]:
+    for index in range(device.property(_COUNT_PROPERTY) or 0):
+        yield device.property(_FINGER_PROPERTY + str(index))
 
 
 def terminal_points(device: kdb.Device, terminal: str) -> list[kdb.DPoint]:
     """Cell coordinates (um) of the recorded points of ``terminal``'s fingers."""
     import klayout.db as kdb
 
+    at = _POINT_OFFSET[terminal]
     return [
-        device.trans * kdb.DPoint(x, y)
-        for x, y in device.property(_POINTS_PROPERTY + terminal) or []
+        device.trans * kdb.DPoint(finger[at], finger[at + 1])
+        for finger in _fingers(device)
     ]
 
 
 def merge_terminal_points(a: kdb.Device, b: kdb.Device, *, swapped: bool) -> None:
-    """Give ``a`` the finger points of ``b``, whose S and D may be reversed."""
-    theirs = {"S": "D", "D": "S"} if swapped else {}
-    into_a = a.trans.inverted()
-    for name in ("S", "D", "G"):
-        held = a.property(_POINTS_PROPERTY + name) or []
-        added = [into_a * p for p in terminal_points(b, theirs.get(name, name))]
-        a.set_property(_POINTS_PROPERTY + name, held + [[p.x, p.y] for p in added])
+    """Give ``a`` the finger points of ``b``, whose S and D may be reversed.
+    Only ``b``'s fingers are written; without recorded points, nothing is."""
+    import klayout.db as kdb
+
+    count = a.property(_COUNT_PROPERTY)
+    if count is None:
+        return
+    order = ("D", "S", "G") if swapped else ("S", "D", "G")
+    into_a = a.trans.inverted() * b.trans
+    for finger in _fingers(b):
+        moved = [
+            into_a * kdb.DPoint(finger[at], finger[at + 1])
+            for at in (_POINT_OFFSET[name] for name in order)
+        ]
+        a.set_property(
+            _FINGER_PROPERTY + str(count),
+            [value for point in moved for value in (point.x, point.y)],
+        )
+        count += 1
+    a.set_property(_COUNT_PROPERTY, count)
 
 
 def _interconnect_joins(deck: FinFETExtractionDeck) -> set[frozenset[str]]:
     """The deck's layer connections below metal 1, as ``extract_finfet`` makes
-    them (the well carries no signal between a card's terminals)."""
+    them. The well is left out: it is not an ideal conductor, so it joins no
+    two tap conductors; bodies are traced through it separately."""
     contact = "lisd" if deck.sd_contact is None else "sd_contact"
     pairs = [(layer, contact) for layer in _SOURCE_DRAIN_LAYERS]
     pairs += [(contact, "lisd"), ("gate", "lig"), ("lisd", "v0"), ("lig", "v0")]
@@ -125,31 +161,83 @@ def _point_lookup(
     return at
 
 
+def _net_polygons(
+    l2n: kdb.LayoutToNetlist, net: kdb.Net, names: Sequence[str]
+) -> list[tuple[str, kdb.Polygon]]:
+    """``(layer name, polygon)`` of ``net`` on each registered layer of ``names``."""
+    registered = l2n.layer_names()
+    return [
+        (name, polygon)
+        for name in names
+        if name in registered
+        for polygon in checked(
+            l2n.polygons_of_net(net, l2n.layer_index(name)).merged().each()
+        )
+    ]
+
+
+def _body_lookup(
+    wells: Sequence[tuple[str, kdb.Polygon]],
+    pieces: Sequence[tuple[str, kdb.Polygon]],
+    conductors: UnionFind,
+    landings: Mapping[Any, list[str]],
+) -> Callable[[kdb.Point], set[Any]]:
+    """Find the tap conductors with a V0 on the well island under a point."""
+    taps = [i for i, (name, _) in enumerate(pieces) if name == _TAP]
+    joined = [*wells, *(pieces[i] for i in taps)]
+    tapped: dict[int, set[Any]] = {}
+    for pair in _touching(joined, {frozenset((_WELL, _TAP))}):
+        island, tap = sorted(pair)
+        root = conductors.find(taps[tap - len(wells)])
+        if root in landings:
+            tapped.setdefault(island, set()).add(root)
+    island_at = _point_lookup(wells, (_WELL,))
+
+    def at(point: kdb.Point) -> set[Any]:
+        return {root for i in island_at(point) for root in tapped.get(i, ())}
+
+    return at
+
+
+def _terminal_roots(
+    points: Sequence[kdb.Point],
+    reach: Callable[[kdb.Point], Iterable[Any]],
+    *,
+    one_per_finger: bool,
+) -> set[Any]:
+    """Conductors the fingers of one terminal reach. A body is resistive well up
+    to its tap, so with ``one_per_finger`` a finger that reaches no tap, or two
+    separate ones, leaves the whole terminal unverified (an empty set)."""
+    found: set[Any] = set()
+    for point in points:
+        roots = set(reach(point))
+        if one_per_finger and len(roots) != 1:
+            return set()
+        found |= roots
+    return found
+
+
 def finfet_contact_owners(
     l2n: kdb.LayoutToNetlist,
     net: kdb.Net,
     deck: FinFETExtractionDeck,
     cuts: kdb.Region,
     dbu: float,
+    unverified: set[tuple[int, int]] | None = None,
 ) -> list[PortOwner]:
-    """Claim each V0 of ``cuts`` for every MOS S, D or G of ``net`` that the
-    local interconnect joins to it. Terminal mapping refuses a V0 with two
-    claims: which card it feeds cannot be established. One V0 alone leaves no
-    choice to make, and gets no claim."""
+    """Claim each V0 of ``cuts`` for every MOS S, D, G or B of ``net`` that the
+    drawn geometry joins to it: S, D and G through the local interconnect, B
+    through its well and a physical tap. Terminal mapping refuses a V0 with two
+    claims: which card it feeds cannot be established. A MOS terminal that
+    reaches no V0 this way is added to ``unverified`` as ``(device id,
+    terminal id)``, so that mapping does not place its card by distance. One V0
+    alone leaves no choice to make: no claim, and nothing unverified."""
     import klayout.db as kdb
 
     if cuts.count() < 2:
         return []
     joins = _interconnect_joins(deck)
-    registered = l2n.layer_names()
-    pieces: list[tuple[str, kdb.Polygon]] = [
-        (name, polygon)
-        for name in sorted({name for pair in joins for name in pair})
-        if name in registered
-        for polygon in checked(
-            l2n.polygons_of_net(net, l2n.layer_index(name)).merged().each()
-        )
-    ]
+    pieces = _net_polygons(l2n, net, sorted({name for pair in joins for name in pair}))
     conductors = UnionFind(range(len(pieces)))
     for i, j in _touching(pieces, joins):
         conductors.union(i, j)
@@ -161,25 +249,53 @@ def finfet_contact_owners(
         for i in via_at(next(iter(cut.each_point_hull()))):
             landings.setdefault(conductors.find(i), []).append(port)
 
-    shape_at = {
-        "S": _point_lookup(pieces, _SOURCE_DRAIN_LAYERS),
-        "G": _point_lookup(pieces, _GATE_LAYERS),
+    def joined_at(layers: tuple[str, ...]) -> Callable[[kdb.Point], Iterator[Any]]:
+        piece_at = _point_lookup(pieces, layers)
+        return lambda point: (
+            root for i in piece_at(point) if (root := conductors.find(i)) in landings
+        )
+
+    diffusion = joined_at(_SOURCE_DRAIN_LAYERS)
+    reach = {
+        "S": diffusion,
+        "D": diffusion,
+        "G": joined_at(_GATE_LAYERS),
+        # The channel points (recorded as G) lie in the body's well.
+        "B": _body_lookup(
+            _net_polygons(l2n, net, (_WELL,)), pieces, conductors, landings
+        ),
     }
-    shape_at["D"] = shape_at["S"]
     owners: list[PortOwner] = []
     for ref in checked(net.each_terminal()):
         terminal = ref.terminal_def().name
         device = ref.device()
-        roots = {
-            conductors.find(i)
-            for where in terminal_points(device, terminal)
-            for i in shape_at[terminal](
-                kdb.Point(round(where.x / dbu), round(where.y / dbu))
-            )
-        }
+        if device.property(_COUNT_PROPERTY) is None:
+            continue  # a resistor or capacitor owns its ports elsewhere
+        points = [
+            kdb.Point(round(where.x / dbu), round(where.y / dbu))
+            for where in terminal_points(device, "G" if terminal == "B" else terminal)
+        ]
+        roots = _terminal_roots(points, reach[terminal], one_per_finger=terminal == "B")
+        if not roots and unverified is not None:
+            unverified.add((device.id(), ref.terminal_id()))
         owners.extend(
             (device.id(), ref.terminal_id(), port)
             for root in sorted(roots)
-            for port in landings.get(root, ())
+            for port in landings[root]
         )
     return owners
+
+
+def contact_owner_rule(
+    l2n: kdb.LayoutToNetlist,
+    net: kdb.Net,
+    finfet: FinFETExtractionDeck | None,
+    dbu: float,
+    unverified: set[tuple[int, int]],
+) -> Callable[[kdb.Region], list[PortOwner]]:
+    """The contact ownership rule of ``net``'s deck: ``finfet``, or planar."""
+    if finfet is None:
+        return partial(mos_contact_owners, l2n, net, dbu=dbu)
+    return partial(
+        finfet_contact_owners, l2n, net, finfet, dbu=dbu, unverified=unverified
+    )

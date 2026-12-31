@@ -140,6 +140,7 @@ def map_report_terminals(
     external_pins: int,
     *,
     max_pins: int = 1,
+    unverified: Sequence[tuple[int, int]] = (),
 ) -> tuple[TerminalMapping | None, str | None]:
     """Keep mapping refusals on the graph whose ports were tested."""
     detail: dict[str, Any] = {}
@@ -149,6 +150,7 @@ def map_report_terminals(
         owners,
         external_pins,
         max_pins=max_pins,
+        unverified=unverified,
         detail=detail,
     )
     if reason is not None:

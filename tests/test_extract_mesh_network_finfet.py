@@ -12,9 +12,23 @@ from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract_finfet import _extract_with_parasitics
 from klayout_tools.extract_finfet_owners import (
     finfet_contact_owners,
+    merge_terminal_points,
+    record_terminal_points,
     terminal_points,
 )
-from test_asap7_finfet import LISD, M1, M1_PIN, V0, _draw_device
+from test_asap7_finfet import (
+    ACTIVE,
+    GATE_PIN,
+    LISD,
+    M1,
+    M1_PIN,
+    NSEL,
+    SDT,
+    V0,
+    WELL,
+    WELL_PIN,
+    _draw_device,
+)
 from test_extract_mesh_network import _mesh_flags
 from test_extract_pin_split import _label
 from test_extract_resistance_graph_admission import _net
@@ -189,6 +203,115 @@ def test_drain_cards_follow_their_local_interconnect(tmp_path, capsys, monkeypat
     assert swapped_drops == pytest.approx([far, near], rel=1e-6)
 
 
+def _well_rail(*, swapped=False):
+    """128 pFETs, each body in its own well with one N+ tap whose LISD reaches
+    a V0 on the VDD rail. ``swapped`` exchanges the first two taps' V0s."""
+    layout = _draw_device(polarity="p", fins=2)
+    unit = layout.top_cell()
+    unit.name = "FET"
+    for layer in (GATE_PIN, M1_PIN, WELL_PIN):
+        unit.shapes(layout.layer(*layer)).clear()
+    top = layout.create_cell("TOP")
+    array = (kdb.Vector(2000, 0), kdb.Vector(0, 0), 128, 1)
+    top.insert(kdb.CellInstArray(unit.cell_index(), kdb.Trans(), *array))
+    top.flatten(True)
+    for i in range(128):
+        x, h = 2000 * i, (1270 if i == 0 else 2070)
+        tap = (x + 910, 100, x + 970, 180)
+        _boxes(layout, WELL, (x + 700, 0, x + 1120, 650))
+        _boxes(layout, NSEL, (x + 880, 70, x + 1000, 210))
+        for layer in (ACTIVE, SDT):
+            _boxes(layout, layer, tap)
+        _boxes(layout, V0, (x + 1420, h - 50, x + 1460, h - 10))
+        _boxes(layout, M1, (x + 1410, h - 60, x + 1470, 2560))
+        if not swapped or i > 1:
+            _boxes(layout, LISD, (x + 910, 100, x + 970, h))
+            _boxes(layout, LISD, (x + 910, h - 60, x + 1470, h))
+    if swapped:  # The two routes stay apart: one passes above the other.
+        _boxes(layout, LISD, (910, 100, 970, 2070), (910, 2010, 3470, 2070))
+        _boxes(layout, LISD, (2910, 100, 2970, 1270), (1410, 1210, 2970, 1270))
+    _boxes(layout, M1, (-2000, 2500, 127 * 2000 + 1470, 2560))
+    _label(top, "VDD", -1900, 2530, layer=M1_PIN)
+    return layout
+
+
+def test_body_cards_follow_their_well_tap(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(_time_budget, "clock", lambda: 0.0)
+    drops = []
+    for swapped in (False, True):
+        directory = tmp_path / str(swapped)
+        directory.mkdir()
+        report, cards = _run_pex(directory, capsys, _well_rail(swapped=swapped))
+        assert _net(report, "VDD")["network"]["written"] == "mesh"
+        mos = {c[0]: c for c in cards if c[0].startswith("M$")}
+        bodies = [mos[m][4] for m in ("M$1", "M$2")]
+        drops.append([_resistance(cards, "RVDD_g", "VDD", n) for n in bodies])
+    (first, second), swapped_drops = drops
+    assert second > 1.2 * first  # the two V0s sit at distinct points of the rail
+    assert swapped_drops == pytest.approx([second, first], rel=1e-6)
+
+
+def test_body_without_one_tap_of_its_own_refuses_the_mesh(
+    tmp_path, capsys, monkeypatch
+):
+    # One well holds two taps: the counts match, but which tap either body
+    # reaches through the resistive well is not drawn.
+    monkeypatch.setattr(_time_budget, "clock", lambda: 0.0)
+    layout = _well_rail()
+    _boxes(layout, WELL, (700, 0, 3120, 60))
+    report, cards = _run_pex(tmp_path, capsys, layout)
+    rail = _net(report, "VDD")
+    assert rail["network"]["written"] == "legacy"
+    assert rail["network"]["fallback_reason"] == "terminal_mismatch"
+    (refusal,) = (d for d in rail["diagnostics"] if d["code"] == "terminal_mismatch")
+    assert refusal["detail"]["check"] == "unverified_attachment"
+    assert refusal["detail"]["card_terminals"] == ["B"]
+    assert len(refusal["detail"]["card_indices"]) == 2
+    assert not [c for c in cards if c[0].startswith("RVDD_g")]
+
+
+# ``klt extract`` forwards the option as ``False``, other callers omit it.
+@pytest.mark.parametrize("options", [{}, {"emit_resistance_network": False}])
+def test_ordinary_extraction_records_no_finger_points(options):
+    layout = _draw_device(fins=2, fingers=4)
+    deck = get_extraction_deck("asap7")
+    netlist, _, _ = _extract_with_parasitics(
+        layout, layout.top_cell(), deck, "asap7", None, **options
+    )
+    (circuit,) = netlist.each_circuit()
+    (device,) = circuit.each_device()
+    assert device.parameter("FINGERS") == 4
+    assert [terminal_points(device, t) for t in "SDG"] == [[], [], []]
+
+
+class _Finger:
+    """Just enough of a ``kdb.Device`` to count the points written to it."""
+
+    def __init__(self, x):
+        self.trans, self.held, self.writes = kdb.DCplxTrans(), {}, 0
+        shapes = [kdb.Polygon(kdb.Box(x + n, 0, x + n + 1, 1)) for n in (0, 2, 4)]
+        record_terminal_points(self, 1.0, *shapes)
+
+    def property(self, key):
+        return self.held.get(key)
+
+    def set_property(self, key, value):
+        self.held[key], self.writes = value, self.writes + 1
+
+
+def test_a_merge_writes_only_the_absorbed_fingers():
+    device = _Finger(0)
+    before = device.writes
+    for i in range(1, 100):
+        merge_terminal_points(device, _Finger(10 * i), swapped=i % 2 == 1)
+    # One point list and one count per merge, however many are already held.
+    assert device.writes - before == 2 * 99
+    for terminal, even, odd in (("S", 0, 2), ("D", 2, 0), ("G", 4, 4)):
+        assert [p.x for p in terminal_points(device, terminal)] == [
+            10 * i + (odd if i % 2 else even) for i in range(100)
+        ]
+
+
 def test_drains_joined_below_metal_refuse_the_mesh(tmp_path, capsys, monkeypatch):
     # One LISD strap joins two drains' V0s: neither V0 has one card.
     monkeypatch.setattr(_time_budget, "clock", lambda: 0.0)
@@ -215,7 +338,13 @@ def test_every_merged_finger_owns_its_v0(fingers):
     deck = get_extraction_deck("asap7")
     extractor = []
     netlist, _, _ = _extract_with_parasitics(
-        layout, layout.top_cell(), deck, "asap7", None, extractor_out=extractor
+        layout,
+        layout.top_cell(),
+        deck,
+        "asap7",
+        None,
+        extractor_out=extractor,
+        emit_resistance_network=True,
     )
     l2n = extractor[0]
     (circuit,) = netlist.each_circuit()

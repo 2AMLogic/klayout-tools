@@ -11909,12 +11909,20 @@ network with `terminal_mismatch` and the `external_pin_count` check.
 
 **Which `asap7` card a `V0` feeds.** The graph sees only the `V0`s above the
 local interconnect (SDT, LISD, LIG). Network mode attaches a MOS source, drain
-or gate to the `V0`s its own drawn interconnect reaches, for every finger of a
-merged device, and never picks between them by placement. A `V0` that two card
-terminals reach has no single owner: with two or more `V0`s on the net, it
-refuses the network with `terminal_mismatch` and the `exclusive_ownership`
-check. A diffusion column shared by two devices does that, as does one local
-interconnect strap joining their contacts.
+or gate to the `V0`s its own drawn interconnect reaches, and a body to the
+`V0`s of the N+ tap in its n-well, for every finger of a merged device. It
+never picks between them by placement. A `V0` that two card terminals reach has
+no single owner: with two or more `V0`s on the net, it refuses the network with
+`terminal_mismatch` and the `exclusive_ownership` check. A diffusion column
+shared by two devices does that, as does one local interconnect strap joining
+their contacts, or one tap serving two bodies.
+
+A terminal that reaches no `V0` this way refuses the network with
+`terminal_mismatch` and the `unverified_attachment` check, again only with two
+or more `V0`s on the net. A body is in that state when a finger's well holds no
+tap with a `V0`, or holds several that the local interconnect does not join,
+since the well is resistive. NMOS bodies sit on the synthesized substrate net,
+which has no drawn tap.
 
 Read `network.written` for the model that made it into SPICE and
 `network.resistor_count` for its resistor count. A mesh candidate reports

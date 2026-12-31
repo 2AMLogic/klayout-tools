@@ -456,6 +456,7 @@ def reduced_network_plan(
             terminal_refs,
             entry.get("_device_port_owners", ()),
             entry.get("_network_external_pins", 0),
+            unverified=entry.get("_unverified_terminals", ()),
         )
         if mapping is not None:
             network, mapping, reason = mapped_network(
