@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from ._verilog_text import split_top_level, split_verilog_modules
+from .openroad_verilog import parameter_override_blocks
 from .synthesize_abc_stages import SynthesizeError
 
 #: OpenROAD's hierarchy divider in the flat names it writes.
@@ -122,6 +123,60 @@ def _objects(
                 pending.append((cell, (*scope, name)))
 
 
+def _netlist_text(mapped: Path) -> str:
+    try:
+        return mapped.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise SynthesizeError(f"cannot read netlist '{mapped}': {exc}") from exc
+
+
+def _modules(mapped: Path, text: str, top: str) -> dict[str, _Module]:
+    """Every module of the ``mapped`` netlist's ``text``, ``top`` among them."""
+    masked, escaped = _mask(text)
+    chunks = split_verilog_modules(masked)[:-1]
+    modules = dict(_read_module(chunk, escaped) for chunk in chunks)
+    if top not in modules:
+        raise SynthesizeError(f"netlist '{mapped}' has no module '{top}'")
+    return modules
+
+
+def flat_parameter_overrides(mapped: Path, top: str) -> dict[str, tuple[str, str]]:
+    """``{flat instance name: (cell, "#( ... )")}``: the parameter overrides of
+    the instances below ``top`` of the ``mapped`` netlist, under the names
+    OpenROAD's flat export gives them (issue #11877). A submodule instantiated
+    twice yields one entry per instance. Empty without overrides.
+
+    Raises :class:`SynthesizeError` for an override that no instance takes.
+    """
+    text = _netlist_text(mapped)
+    blocks = parameter_override_blocks(text)
+    if not blocks:
+        return {}
+    modules = _modules(mapped, text, top)
+    overrides: dict[str, tuple[str, str]] = {}
+    reached: set[str] = set()
+    placed: set[tuple[str, str]] = set()
+    pending = [(top, "")]
+    while pending:
+        module, prefix = pending.pop()
+        reached.add(module)
+        for name, cell in modules[module][1]:
+            if override := blocks.get((module, name)):
+                overrides[prefix + name] = override
+                placed.add((module, name))
+            if cell in modules:
+                pending.append((cell, f"{prefix}{name}{SEPARATOR}"))
+    # A module outside the design has no instance in the export to lose one.
+    unused = modules.keys() - reached
+    if lost := sorted(key for key in blocks.keys() - placed if key[0] not in unused):
+        module, name = lost[0]
+        raise SynthesizeError(
+            "cannot tie the parameter override of instance "
+            f"'{name}' in module '{module}' to an instance of netlist '{mapped}'"
+        )
+    return overrides
+
+
 def hierarchy_separator(mapped: Path, top: str, *, strict: bool) -> str | None:
     """The separator the proof must flatten with: :data:`SEPARATOR` when
     ``top`` of the ``mapped`` netlist instantiates a module it defines, else
@@ -131,14 +186,7 @@ def hierarchy_separator(mapped: Path, top: str, *, strict: bool) -> str | None:
     the same flat name. ``strict`` also rejects that within one scope (a bus
     bit and an escaped scalar spelled alike), which only a proof can tell apart.
     """
-    try:
-        text, escaped = _mask(mapped.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError) as exc:
-        raise SynthesizeError(f"cannot read netlist '{mapped}': {exc}") from exc
-    chunks = split_verilog_modules(text)[:-1]
-    modules = dict(_read_module(chunk, escaped) for chunk in chunks)
-    if top not in modules:
-        raise SynthesizeError(f"netlist '{mapped}' has no module '{top}'")
+    modules = _modules(mapped, _netlist_text(mapped), top)
 
     seen: dict[str, tuple[tuple[str, ...], str]] = {}
     for flat, scope, description in _objects(modules, top):

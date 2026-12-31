@@ -238,10 +238,14 @@ one `proc`/`setattr` pair carrying `(* keep *)` from a register to its flop
 adds lines around `synth`, not shown here:
 
 ```
-read_verilog -nowb <source-1>  # `read_verilog -nowb -sv` for .sv/.svh sources
+read_liberty -lib <liberty path>          # cell library; absent for the generic target
+read_verilog -nowb <source-1>             # `-nowb -sv` for .sv/.svh sources
 read_verilog -nowb <source-2>
 ...
 setattr -mod -unset whitebox =A:whitebox
+read_verilog -lib <macro blackbox>        # one line per `request.macros` entry, in
+read_liberty -lib <macro liberty>         #   request order; the entry picks the reader
+chparam -set <name> <value> <module>      # only with `request.parameters`
 hierarchy -check -top <hdl_toplevel>
 proc
 setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i
@@ -383,6 +387,76 @@ issue #9249) stages the statistics-dump capture (issue #7010), and only then
 do the executed top-level script and each arithmetic-candidate trial script
 run from their own run directory, with absolute paths, because ABC writes
 the dump to its working directory.
+
+### Read order and generated-name numbers
+
+The script's read order is fixed; the request cannot change it:
+
+1. the cell library (`read_liberty -lib`);
+2. `sources`, in request order, then the `whitebox` `setattr`;
+3. each [hard macro](#hard-macros-requestmacros) declaration, in `macros`
+   order;
+4. `chparam`, then `hierarchy`.
+
+The mapping script, the memory-evidence script and the elaborated-design
+scripts all follow it. The arithmetic probe reads no cell library and otherwise
+matches. The second elaborated-design script loads each liberty with
+`read_rtlil` at the same position.
+
+Yosys numbers the names it generates, such as the `1` in
+`inc$func$src/top.v:5$1.a`, from one counter for the whole run:
+
+- A number assigned **while a source is read** comes before any macro model is
+  parsed, so the model does not move it.
+- A number assigned **when `chparam` or `hierarchy` elaborates a module** comes
+  after every read, so the macro models count towards it. This applies to a
+  `chparam` override, a parameterised instance, and every module when a
+  module-qualified `parameters` key adds `-defer`.
+
+To get the same numbers from a separate Yosys run, read the same files with the
+same flags in the same order. The retained `synth_<top>.ys` lists them. For
+example, take `src/top.v`:
+
+```verilog
+module top(input clk, input [3:0] d, output reg [3:0] q, output [3:0] m);
+  function [3:0] inc(input [3:0] a);
+    inc = a + 4'd1;
+  endfunction
+  always @(posedge clk) q <= inc(d);
+  mymacro u_m(.clk(clk), .a(q), .y(m));
+endmodule
+```
+
+and the macro model `src/mymacro.v`:
+
+```verilog
+module mymacro (input clk, input [3:0] a, output reg [3:0] y);
+  reg [3:0] mem [0:3];
+  always @(posedge clk) begin
+    mem[a[1:0]] <= a;
+    y <= mem[a[3:2]];
+  end
+endmodule
+```
+
+With `"sources": ["src/top.v"]`, `"macros": [{"cell": "mymacro",
+"verilog_blackbox": "src/mymacro.v"}]` and `synthesis.preserve_state`,
+`netlist_name_map` reports `inc$func$src/top.v:5$1.a`. This script, run with
+`yosys -s` from the same directory, lists that name:
+
+```
+read_liberty -lib <liberty path>
+read_verilog -nowb src/top.v
+setattr -mod -unset whitebox =A:whitebox
+read_verilog -lib src/mymacro.v
+hierarchy -check -top top
+proc
+select -list w:inc*
+```
+
+Moving the `src/mymacro.v` read above `src/top.v` gives `$2.a` instead. How far
+a model moves the counter depends on its body: a model with an empty body does
+not move it here (measured on Yosys 0.67).
 
 ### Artifacts written to `.klt/synthesize/<run_id>/`
 
@@ -839,7 +913,10 @@ order and elaboration settings. That run writes the paths you give
 `read_verilog`, so match the directory part of a value against your own
 spelling of the same file. The number after the line in a name such as
 `bump$func$src/ex.v:14$2.x` comes from a global Yosys counter. Reading an
-extra file first can change it. Yosys also assigns private wires, including
+extra file first, a macro model included, can change it: this command reads
+macro declarations **after** `sources` (see
+[Read order and generated-name numbers](#read-order-and-generated-name-numbers)).
+Yosys also assigns private wires, including
 some loop-header variables, numbered names such as `_05_` at `write_verilog`.
 Those numbers can differ between a standalone `proc` export and a mapped
 netlist.
@@ -2024,6 +2101,24 @@ and a `{path, scope}` in `repaired_netlist_path` for
 uses escaped hierarchical names. The top-level `netlist_path` and its
 digests continue to describe the original mapped netlist.
 
+### Parameter overrides (`#(...)`)
+
+A mapped netlist keeps the overrides on instances of a parameterised black box
+(`ram #(.P(32'sd4)) u0 (...)`), and OpenROAD's Verilog reader rejects the form.
+Every session of this stage therefore reads a copy without them
+(`<netlist stem>.engine.v`, beside the netlist it copies). A netlist without
+overrides is read as it is.
+
+OpenROAD's export has no overrides either, so the stage puts each instance's
+`#( ... )` block from the mapped netlist back on it, under the instance's flat
+name (`u_bank/u0`). A submodule instantiated twice contributes to both of its
+copies. This happens before the reload and verification steps below, so they see
+the published bytes, and `klt equiv` reads both sides with their values. If an
+override cannot be placed on exactly one instance of its cell, synthesis fails
+and no `<top>_preplacement.v` is written. `klt sta` and `klt place-and-route`
+accept the published netlist as it is (see
+[`klt sta`](sta.md#parameter-overrides--issue-11854)).
+
 ### Verification of the repaired netlist
 
 The reload check proves the limits hold; it does not prove the repair left the
@@ -2255,9 +2350,10 @@ it did before this field existed, and `response.arithmetic` is `null`.
 
 ### How the substitution works
 
-1. **Probe.** One extra, cheap Yosys pass (`read_verilog` → `hierarchy` →
-   `proc` → `opt_expr`/`opt_clean` → `write_json`) dumps the elaborated
-   design and reads the `Y_WIDTH` of every `$add` cell. This is deliberately
+1. **Probe.** One extra, cheap Yosys pass (`read_liberty -lib` →
+   `read_verilog` → `hierarchy` → `proc` → `opt_expr`/`opt_clean` →
+   `write_json`) dumps the elaborated design and reads the `Y_WIDTH` of every
+   `$add` cell. This is deliberately
    *not* regexed out of the RTL: a `+` in the source can be constant-folded
    away, widened by context, or shared, and only the elaborated netlist knows
    the width Yosys will actually build. The sources are read as the production
@@ -2269,6 +2365,12 @@ it did before this field existed, and `response.arithmetic` is `null`.
    production script does (after the RTL, before `hierarchy`), so
    `arithmetic` and `macros` combine and a macro instance survives into
    every trial netlist (issue #11766).
+
+   A `pdk.cell_library` cell the RTL instantiates by name resolves the same
+   way: the probe first loads the resolved liberty with `read_liberty -lib`,
+   as the production and trial scripts do, so no stub is needed and the
+   instance stays in the netlist (issue #12332). The generic target has no
+   library to load.
 2. **Generate.** Each candidate architecture is generated at every probed
    width by [`klt arith-gen`](arith-gen.md)'s own generator, into
    `.klt/synthesize/<run_id>/arith/<architecture>/rtl/`.
@@ -3634,7 +3736,9 @@ and the opposite of what feeding the vendor's behavioural Verilog through
 `\<cell>' referenced in module `\<top>' in cell `\<inst>' is not part of the
 design` — this command's own error message appends a hint naming the
 `request.macros` entry that would fix it, rather than leaving a caller to
-guess between "missing RTL source" and "undeclared hard macro". The stub is
+guess between "missing RTL source" and "undeclared hard macro". Every
+declaration is read after the cell library and all of `sources`
+([Read order](#read-order-and-generated-name-numbers)). The stub is therefore
 read after the sources' `setattr -mod -unset whitebox =A:whitebox`
 ("Generated `.ys` script"), so a `verilog_blackbox` file marked
 `(* whitebox *)` keeps the attribute and the macro stays opaque: its stub

@@ -71,6 +71,7 @@ def _probe_add_widths(
     parameters: dict[str, int | str] | None = None,
     defines: dict[str, str | None] | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
+    liberty_path: str = "",
 ) -> list[int]:
     """Return the sorted, distinct result widths of the ``$add`` cells the
     elaborated design contains, filtered to ``>= min_width``.
@@ -92,6 +93,11 @@ def _probe_add_widths(
     ``hierarchy -check`` rejects the instance of a declared hard macro and
     ``arithmetic`` plus ``macros`` cannot be combined at all. ``()`` (every
     request without ``macros``) emits nothing and leaves the script unchanged.
+
+    ``liberty_path`` (issue #12332) is the run's own cell library, loaded
+    ``-lib`` ahead of the RTL as the mapping script loads it (issue #4205), so
+    RTL that instantiates a library cell by name passes ``hierarchy -check``
+    here too. ``""`` (the generic target) reads no library.
     """
     from .synthesize import SynthesizeError, _run_yosys
 
@@ -104,7 +110,8 @@ def _probe_add_widths(
 
     script_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.ys")
     json_path = os.path.join(output_dir, f"probe_{hdl_toplevel}.json")
-    lines = synthesize_source_lines(resolved_sources, defines, parameters)
+    lines = [f"read_liberty -lib {liberty_path}"] if liberty_path else []
+    lines += synthesize_source_lines(resolved_sources, defines, parameters)
     lines += macro_blackbox_lines(macro_inputs)
     lines += chparam_lines(parameters or {}, hdl_toplevel)
     lines += [

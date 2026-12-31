@@ -194,6 +194,7 @@ def _run_arithmetic_selection(
         parameters=parameters,
         defines=defines,
         macro_inputs=macro_inputs,
+        liberty_path=engine_options.liberty_path,
     )
     report["adder_widths"] = widths
     if not widths:

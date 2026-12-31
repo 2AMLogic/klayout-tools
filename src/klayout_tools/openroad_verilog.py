@@ -10,6 +10,10 @@ The supplied netlist is never modified: it keeps the overrides, which are design
 information that simulation and equivalence checking still need, and it stays
 the file every report hashes. A netlist without overrides is not copied at all.
 
+A netlist OpenROAD *writes* from such a copy has no overrides either. The
+preplacement repair publishes one, so it puts them back with
+:func:`restore_parameter_overrides` (issue #11877).
+
 Only the ``#( ... )`` form on a module instantiation is rewritten. The text is
 tokenised first, so ``#(`` inside a comment, string, attribute or escaped
 identifier is never touched.
@@ -19,7 +23,8 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable
+from collections import defaultdict
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 from ._digest import content_hash
@@ -142,22 +147,11 @@ def _parameters(
     return parameters
 
 
-def strip_parameter_overrides(text: str) -> tuple[str, list[dict[str, Any]]]:
-    """``(new_text, removed)`` with every instantiation's ``#( ... )`` gone.
-
-    ``removed`` has one ``{module, instance, cell, parameters}`` entry per
-    affected instance, in netlist order, and is empty exactly when
-    ``new_text`` is ``text``. Each removed block is replaced by a space plus
-    the newlines it spanned, so an engine diagnostic's line number still
-    points at the same line of the supplied netlist.
-    """
-    if "#" not in text:
-        return text, []
-    tokens = _tokens(text)
+def _override_blocks(tokens: list[_Token]) -> Iterator[tuple[str, int, int, list[str]]]:
+    """``(module, hash, closing, instances)`` for each instantiation's
+    ``#( ... )``. ``hash`` and ``closing`` index its first and last token, and
+    ``tokens[hash - 1]`` is the cell."""
     module = ""
-    removed: list[dict[str, Any]] = []
-    pieces: list[str] = []
-    copied = 0
     for index, token in enumerate(tokens):
         if token.text in ("module", "macromodule") and _is_identifier(
             tokens, index + 1
@@ -174,9 +168,26 @@ def strip_parameter_overrides(text: str) -> tuple[str, list[dict[str, Any]]]:
         closing = _closing(tokens, index + 1)
         if closing is None:
             continue
-        instances = _instance_names(tokens, closing + 1)
-        if not instances:
-            continue
+        if instances := _instance_names(tokens, closing + 1):
+            yield module, index, closing, instances
+
+
+def strip_parameter_overrides(text: str) -> tuple[str, list[dict[str, Any]]]:
+    """``(new_text, removed)`` with every instantiation's ``#( ... )`` gone.
+
+    ``removed`` has one ``{module, instance, cell, parameters}`` entry per
+    affected instance, in netlist order, and is empty exactly when
+    ``new_text`` is ``text``. Each removed block is replaced by a space plus
+    the newlines it spanned, so an engine diagnostic's line number still
+    points at the same line of the supplied netlist.
+    """
+    if "#" not in text:
+        return text, []
+    tokens = _tokens(text)
+    removed: list[dict[str, Any]] = []
+    pieces: list[str] = []
+    copied = 0
+    for module, index, closing, instances in _override_blocks(tokens):
         cell = _name(tokens[index - 1])
         parameters = _parameters(text, tokens, index + 1, closing)
         removed.extend(
@@ -188,14 +199,86 @@ def strip_parameter_overrides(text: str) -> tuple[str, list[dict[str, Any]]]:
             }
             for instance in instances
         )
-        end = tokens[closing].end
-        pieces.append(text[copied : token.start])
-        pieces.append(" " + "\n" * text.count("\n", token.start, end))
+        start, end = tokens[index].start, tokens[closing].end
+        pieces.append(text[copied:start])
+        pieces.append(" " + "\n" * text.count("\n", start, end))
         copied = end
     if not removed:
         return text, []
     pieces.append(text[copied:])
     return "".join(pieces), removed
+
+
+def parameter_override_blocks(text: str) -> dict[tuple[str, str], tuple[str, str]]:
+    """``{(module, instance): (cell, "#( ... )")}``: every override of ``text``,
+    each block exactly as written."""
+    if "#" not in text:
+        return {}
+    tokens = _tokens(text)
+    return {
+        (module, instance): (
+            _name(tokens[index - 1]),
+            text[tokens[index].start : tokens[closing].end],
+        )
+        for module, index, closing, instances in _override_blocks(tokens)
+        for instance in instances
+    }
+
+
+def restore_parameter_overrides(
+    path: str,
+    overrides: Mapping[str, tuple[str, str]],
+    *,
+    error_cls: type[Exception],
+) -> None:
+    """Put ``#( ... )`` blocks on the instances of the flat netlist at ``path``.
+
+    ``overrides`` is ``{instance: (cell, block)}``. Each entry must name exactly
+    one instance of ``cell``; otherwise ``error_cls`` is raised and the file is
+    left as it was. With no overrides the file is not even read.
+    """
+    if not overrides:
+        return
+    try:
+        with open(
+            path, encoding="utf-8", errors="surrogateescape", newline=""
+        ) as handle:
+            text = handle.read()
+        tokens = _tokens(text)
+        # ``cell instance (``: where each instance name starts.
+        places: dict[tuple[str, str], list[int]] = defaultdict(list)
+        for index in range(1, len(tokens) - 1):
+            if (
+                tokens[index + 1].text == "("
+                and _is_identifier(tokens, index)
+                and _is_identifier(tokens, index - 1)
+            ):
+                key = (_name(tokens[index - 1]), _name(tokens[index]))
+                places[key].append(tokens[index].start)
+        inserts: list[tuple[int, str]] = []
+        for instance, (cell, block) in overrides.items():
+            found = places.get((cell, instance), [])
+            if len(found) != 1:
+                raise error_cls(
+                    f"cannot restore the parameter override of instance "
+                    f"'{instance}' ({cell}): '{path}' has {len(found)} such "
+                    "instances"
+                )
+            inserts.append((found[0], block))
+        pieces: list[str] = []
+        copied = 0
+        for start, block in sorted(inserts):
+            pieces.extend((text[copied:start], block, " "))
+            copied = start
+        pieces.append(text[copied:])
+        with open(
+            path, "w", encoding="utf-8", errors="surrogateescape", newline=""
+        ) as handle:
+            handle.write("".join(pieces))
+    except OSError as exc:
+        raise error_cls(
+            f"could not restore parameter overrides in the netlist '{path}': {exc}"
+        ) from exc
 
 
 class EngineNetlist(NamedTuple):

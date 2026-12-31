@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +29,7 @@ from ._verilog_params import yosys_filename
 from ._yosys_script import yosys_path_token
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
+from .openroad_verilog import restore_parameter_overrides
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_equiv_declarations import equiv_declarations
 from .synthesize_preplacement_names import SEPARATOR, hierarchy_separator
@@ -230,8 +231,13 @@ def _repeat_repairs(
     candidate: Path,
     *,
     top: str,
+    overrides: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Repeat the repair at fixed thread counts; every export must match."""
+    """Repeat the repair at fixed thread counts; every export must match.
+
+    Each export gets the parameter ``overrides`` the candidate got, so the
+    recorded digest is the published file's.
+    """
     reference = _digest(candidate)
     for threads in _DETERMINISM_THREADS:
         export = candidate.parent / f"{top}_preplacement.threads{threads}.v"
@@ -241,6 +247,10 @@ def _repeat_repairs(
             repair_commands=repair_commands(export),
             threads=threads,
         )
+        if export.is_file():
+            restore_parameter_overrides(
+                str(export), overrides or {}, error_cls=SynthesizeError
+            )
         if not export.is_file() or _digest(export) != reference:
             raise SynthesizeError(
                 f"preplacement repair is not deterministic: the export at "
@@ -325,13 +335,15 @@ def verify_repair(
     top: str,
     equiv_timeout_s: float | None,
     structural_fallback: bool = False,
+    overrides: Mapping[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Check the unpublished ``candidate`` against the flat reference and prove
     equivalence against the original, potentially hierarchical mapped netlist.
 
     ``violators`` is the report of the session that found the violations;
     ``repair_commands(path)`` rebuilds that session's repair with a new export
-    path. Cheap comparisons come first so a damaged export fails fast.
+    path, and ``overrides`` are the parameter overrides already restored on
+    ``candidate``. Cheap comparisons come first so a damaged export fails fast.
     """
     # A name shared across the hierarchy makes both flat netlists ambiguous, so
     # it fails before anything compares them.
@@ -380,6 +392,11 @@ def verify_repair(
         "equivalence": equivalence,
         "deltas": deltas,
         "determinism": _repeat_repairs(
-            run_session, repair_commands, repair_input, candidate, top=top
+            run_session,
+            repair_commands,
+            repair_input,
+            candidate,
+            top=top,
+            overrides=overrides,
         ),
     }

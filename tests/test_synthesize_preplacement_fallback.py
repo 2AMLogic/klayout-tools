@@ -328,6 +328,7 @@ def test_the_stage_passes_the_option_and_discloses_an_unproven_export(
 
     monkeypatch.setattr(preplacement, "_session", session)
     monkeypatch.setattr(preplacement, "verify_repair", verify_repair)
+    (tmp_path / "top_synth.v").write_text("module top(); endmodule\n")
 
     stage = preplacement.repair_fields(
         config,
