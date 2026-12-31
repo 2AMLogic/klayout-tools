@@ -50,6 +50,13 @@ _OBSERVATION = (
 )
 
 
+def unit_budget_s(unit: dict[str, Any]) -> float:
+    """The most wall time one planned unit may take: its engine's
+    ``timeout_s``, plus its reducer's own when it declares one (#12336)."""
+    reduce = unit.get("reduce")
+    return unit["timeout_s"] + (reduce["timeout_s"] if reduce else 0)
+
+
 def diagnostic(timeout_s: float) -> tuple[str, str]:
     """The ``timeout`` diagnostic's code and message for a unit killed at
     ``timeout_s`` seconds: the wall budget and the preserved streams."""

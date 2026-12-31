@@ -77,6 +77,7 @@ import uuid
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
+from functools import partial
 from typing import Any
 
 from . import (
@@ -91,6 +92,7 @@ from . import (
     sim_decks_layout,
     sim_decks_pool_width,
     sim_decks_record,
+    sim_decks_reduce,
     sim_decks_staging,
     sim_decks_timeout,
     sim_decks_unit_files,
@@ -103,7 +105,9 @@ from . import (
 )
 from ._jsonnum import is_int
 from .remote_launcher import RemoteLauncher
+from .sim_decks_engine import engine_failure_diagnostics as _engine_failure_diagnostics
 from .sim_decks_engine import spawn_engine_process
+from .sim_decks_engine import unit_status as _unit_status
 from .sim_decks_record import (
     DECK_STDERR_FILENAME,
     DECK_STDOUT_FILENAME,
@@ -384,6 +388,7 @@ def _plan_one_unit(
         )
     occupied |= _RESERVED_UNIT_NAMES
     unit["outputs"] = _validated_outputs(entry, occupied=occupied, where=where)
+    sim_decks_reduce.parse(entry, unit, where=where)
     return unit
 
 
@@ -626,6 +631,7 @@ def stage_deck_job(
                 "timeout_s": unit["timeout_s"],
                 "host_resolved": unit.get("host_resolved", []),
                 **sim_decks_layout.worker_fields(unit),
+                **sim_decks_reduce.worker_fields(unit),
             }
         )
     options = request.get("options") or {}
@@ -653,6 +659,7 @@ def run_deck_unit(
     ngspice_binary: str,
     ngspice_init: tuple[str, ...] = (),
     prune_staged_includes: bool = False,
+    publish_dir: str | None = None,
 ) -> dict[str, Any]:
     """Run one deck unit in isolation and return its evidence-first result.
 
@@ -674,7 +681,9 @@ def run_deck_unit(
     before the kill. A spawn failure leaves empty stream files. Engine
     failures are reported as evidence. Raises ``SimError`` if the unit
     directory cannot be created; ``prune_staged_includes`` (issue #11730)
-    removes the staged closure copies once the engine is gone.
+    removes the staged closure copies once the engine is gone. A reducing
+    unit (:mod:`sim_decks_reduce`) runs in ``unit_dir`` and leaves its
+    streams, record and declared outputs in ``publish_dir``.
     """
     from .sim import _probe_engine_version
 
@@ -706,6 +715,7 @@ def run_deck_unit(
     spawn = _spawn_engine(
         [ngspice_binary, "-b", run_deck],
         unit_dir=unit_dir,
+        stream_dir=publish_dir,
         timeout_s=unit["timeout_s"],
         diagnostics=diagnostics,
         binary=ngspice_binary,
@@ -726,7 +736,15 @@ def run_deck_unit(
     status = _unit_status(spawn, diagnostics)
     if status == "error" and spawn.exit_code is not None:
         diagnostics.extend(_engine_failure_diagnostics(spawn))
-    outputs, missing_outputs = _resolve_declared_outputs(unit, unit_dir=unit_dir)
+    status, reduced = sim_decks_reduce.after_engine(
+        unit,
+        run_dir=unit_dir,
+        publish_dir=publish_dir,
+        status=status,
+        diagnostics=diagnostics,
+    )
+    report_dir = publish_dir or unit_dir
+    outputs, missing_outputs = _resolve_declared_outputs(unit, unit_dir=report_dir)
     if prune_staged_includes:  # before the record, so it carries the diagnostics
         sim_decks_unit_files.prune_staged_includes(
             unit, unit_dir=unit_dir, diagnostics=diagnostics
@@ -749,9 +767,10 @@ def run_deck_unit(
         "host_resolved": list(unit.get("host_resolved", ())),
         "host_resolved_files": hosted,
         "diagnostics": diagnostics,
+        **reduced,
     }
     sim_decks_record.write_unit_record(
-        unit_dir,
+        report_dir,
         key={**input_key, "engine_version": engine_version},
         result=result,
         diagnostics=diagnostics,
@@ -768,6 +787,8 @@ def _keys_match(recorded: Any, current: dict[str, Any]) -> bool:
     """Equal on every field; ``engine_version`` only when the current side
     knows it (the batch fleet's engine cannot be probed before submit)."""
     if not isinstance(recorded, dict):
+        return False
+    if recorded.get("reduce") != current.get("reduce"):
         return False
     for field, value in current.items():
         if field == "engine_version" and value is None:
@@ -828,9 +849,11 @@ def _spawn_engine(
     diagnostics: list[dict[str, str]],
     binary: str,
     env: Mapping[str, str] | None = None,
+    stream_dir: str | None = None,
 ) -> _EngineSpawn:
     """Run ``ngspice -b <deck>`` in ``unit_dir``, its stdout and stderr going
-    straight into the unit's ``stdout.bin`` / ``stderr.bin`` (issue #10199):
+    straight into ``stream_dir``'s (default ``unit_dir``) ``stdout.bin`` /
+    ``stderr.bin`` (issue #10199):
     both are open before the engine spawns and are written as it prints, so a
     runner killed from outside still leaves the transcript in the uploaded
     tree. Read back once it is gone, never reopened for writing. A timeout
@@ -838,13 +861,14 @@ def _spawn_engine(
     both empty. Never raises for anything the engine (or its absence) did."""
     exit_code: int | None = None
     timed_out = False
+    stream_dir = stream_dir or unit_dir
 
     def fail(code: str, message: str) -> None:
         diagnostics.append({"severity": "error", "code": code, "message": message})
 
     with (
-        open(os.path.join(unit_dir, DECK_STDOUT_FILENAME), "wb") as out,
-        open(os.path.join(unit_dir, DECK_STDERR_FILENAME), "wb") as err,
+        open(os.path.join(stream_dir, DECK_STDOUT_FILENAME), "wb") as out,
+        open(os.path.join(stream_dir, DECK_STDERR_FILENAME), "wb") as err,
     ):
         try:
             process = spawn_engine_process(
@@ -863,8 +887,8 @@ def _spawn_engine(
                 process.kill()
                 process.wait()
     return _EngineSpawn(
-        stdout=_read_stream(unit_dir, DECK_STDOUT_FILENAME),
-        stderr=_read_stream(unit_dir, DECK_STDERR_FILENAME),
+        stdout=_read_stream(stream_dir, DECK_STDOUT_FILENAME),
+        stderr=_read_stream(stream_dir, DECK_STDERR_FILENAME),
         exit_code=exit_code,
         timed_out=timed_out,
     )
@@ -879,67 +903,6 @@ def _read_stream(unit_dir: str, name: str) -> bytes | None:
             return handle.read()
     except (FileNotFoundError, IsADirectoryError):
         return None
-
-
-def _unit_status(spawn: _EngineSpawn, diagnostics: list[dict[str, str]]) -> str:
-    """Evidence-first grading: a timeout is its own status, a nonzero
-    engine exit is an error (with the code on a diagnostic), exit 0 is a
-    pass. The raw streams remain the caller's real evidence either way --
-    klt never grades the circuit."""
-    if spawn.timed_out:
-        return "timeout"
-    if spawn.exit_code == 0:
-        return "pass"
-    if spawn.exit_code is not None:
-        diagnostics.append(
-            {
-                "severity": "error",
-                "code": "engine_exit",
-                "message": f"ngspice exited with code {spawn.exit_code}",
-            }
-        )
-    return "error"
-
-
-#: Bytes of each captured stream read for failure classification, and the
-#: size of the fallback tail when nothing classifies (issue #4603).
-_ENGINE_FAILURE_HEAD_BYTES = 256 * 1024
-_ENGINE_FAILURE_TAIL_LINES = 12
-_ENGINE_FAILURE_TAIL_CHARS = 1500
-
-
-def _engine_failure_diagnostics(spawn: _EngineSpawn) -> list[dict[str, str]]:
-    """Evidence for a non-zero engine exit (issue #4603): the ngspice
-    deck-abort diagnostics ``classify_diagnostics`` finds in the captured
-    streams, else a bounded tail of stderr (then stdout) so the cause is
-    never only in ``stderr.bin``. Evidence only -- grading is unchanged."""
-    from .sim import _NGSPICE_FATAL_CODES, classify_diagnostics
-
-    def decode(payload: bytes) -> str:
-        return payload[:_ENGINE_FAILURE_HEAD_BYTES].decode("utf-8", errors="replace")
-
-    stderr_text, stdout_text = decode(spawn.stderr), decode(spawn.stdout)
-    combined = f"{stderr_text}\n{stdout_text}"
-    fatal = [
-        d
-        for d in classify_diagnostics(combined)
-        if d.get("code") in _NGSPICE_FATAL_CODES
-    ]
-    if fatal:
-        return fatal
-    for label, text in (("stderr", stderr_text), ("stdout", stdout_text)):
-        lines = [line.rstrip() for line in text.splitlines() if line.strip()]
-        if lines:
-            tail = "\n".join(lines[-_ENGINE_FAILURE_TAIL_LINES:])
-            tail = tail[-_ENGINE_FAILURE_TAIL_CHARS:]
-            return [
-                {
-                    "severity": "error",
-                    "code": "engine_output_tail",
-                    "message": f"ngspice {label} tail: {tail}",
-                }
-            ]
-    return []
 
 
 def _resolve_declared_outputs(
@@ -1035,29 +998,22 @@ def _run_decks_local(
     sim_decks_layout.check_placement(units, outdir)
     ensure_outdir(outdir)
     results: list[dict[str, Any] | None] = [None] * len(units)
+    run = partial(
+        sim_decks_reduce.run_unit,
+        run_deck_unit,
+        staging_root=staging_root,
+        ngspice_binary=ngspice_binary,
+        ngspice_init=ngspice_init,
+        prune_staged_includes=prune_staged_includes,
+    )
     if max_workers <= 1 or len(units) <= 1:
         for index, unit in enumerate(units):
-            results[index] = run_deck_unit(
-                unit,
-                unit_dir=os.path.join(outdir, unit["id"]),
-                staging_root=staging_root,
-                ngspice_binary=ngspice_binary,
-                ngspice_init=ngspice_init,
-                prune_staged_includes=prune_staged_includes,
-            )
+            results[index] = run(unit, unit_dir=os.path.join(outdir, unit["id"]))
     else:
         enable_error_report()  # pool threads do not carry the destination
         with ThreadPoolExecutor(max_workers=min(max_workers, len(units))) as pool:
             futures = {
-                pool.submit(
-                    run_deck_unit,
-                    unit,
-                    unit_dir=os.path.join(outdir, unit["id"]),
-                    staging_root=staging_root,
-                    ngspice_binary=ngspice_binary,
-                    ngspice_init=ngspice_init,
-                    prune_staged_includes=prune_staged_includes,
-                ): index
+                pool.submit(run, unit, unit_dir=os.path.join(outdir, unit["id"])): index
                 for index, unit in enumerate(units)
             }
             for future in as_completed(futures):
@@ -1417,6 +1373,7 @@ def _deck_dry_run_report(
                 "id": unit["id"],
                 "deck": unit["deck"]["name"],
                 "outputs": list(unit.get("outputs", ())),
+                **sim_decks_reduce.worker_fields(unit),
             }
             for unit in units
         ],
@@ -1525,6 +1482,7 @@ def run_deck_request(
     report_out: str | None = None,
     submit_token: str | None = None,
     _ownership: ExitStack | None = None,
+    command_approvals: str | None = None,
 ) -> dict[str, Any]:
     """Run a deck list and return the report emitted by ``klt sim``.
 
@@ -1542,6 +1500,7 @@ def run_deck_request(
     Batch ``submit_only`` returns a receipt for ``attach_job_id`` (#3958, #9978),
     alone takes ``submit_token`` (#10745), checks ``report_out`` against the shard
     map and keeps the ``_ownership`` lock through publication.
+    ``command_approvals`` gates ``decks[].reduce`` (#12336).
     """
     from . import sim_batch_submit_record, sim_decks_resume
     from .sim import _resolve_ngspice_binary, apply_engine_host
@@ -1564,6 +1523,8 @@ def run_deck_request(
         request_dir=request_dir,
         allow_worker_form=backend not in ("remote", "batch"),
     )
+    if attach_job_id is None:  # an attach collects and runs nothing
+        sim_decks_reduce.approve(units, command_approvals, backend=backend)
     ngspice_binary = _resolve_ngspice_binary(options, request_dir)
     # Issue #11730: validated by plan_deck_units; this re-read threads it in.
     prune_staged_includes = sim_decks_unit_files.option(options)

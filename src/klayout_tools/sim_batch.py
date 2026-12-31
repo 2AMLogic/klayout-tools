@@ -147,6 +147,7 @@ from .sim_batch_launch_seen import (
 from .sim_batch_log import _BATCH_ENGINE_LOG_TAIL_CHARS as _BATCH_ENGINE_LOG_TAIL_CHARS
 from .sim_batch_log import _engine_log_note, _surface_log_fatal
 from .sim_batch_log import _fatal_log_diagnostic as _fatal_log_diagnostic
+from .sim_batch_model_evidence import collected_model_evidence
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist, receipt_for
 from .sim_batch_paid_launch import run_paid_launch
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
@@ -1703,8 +1704,7 @@ def _recover_failed_job_corners(
     include_sources: Callable[[], dict[str, str]],
     recorded_submission: object,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Collect outputs once. Recover verified corners on a ceiling kill and
-    describe the remaining units using the job failure and its log evidence."""
+    """Read outputs once to recover verified timeout results and diagnose failures."""
     _, runner_error = classify_collected_report({"error": status.get("runner_error")})
     sim_batch_observer.report_failure(job_id, runner_error)
     note: str | None = None
@@ -1712,10 +1712,10 @@ def _recover_failed_job_corners(
     log_diagnostic: dict[str, Any] | None = None
     recovered: dict[int, dict[str, Any]] = {}
     identity = _read_job_identity(None)
+    report = None
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
             collect_outputs(config, job_id, collected, runner=runner)
-            report = None
             try:
                 report = read_collected_report(collected)
                 kind, report_error = classify_collected_report(report)
@@ -1788,6 +1788,9 @@ def _recover_failed_job_corners(
             identity, _runner_gate_release, BATCH_RUNNER_MISMATCH_CODE
         )
         identity = {**identity, "runner_version_diagnostic": d} if d else identity
+    identity.update(
+        collected_model_evidence(report or {}, corner_points, recovered.values())
+    )
     return [recovered.get(i, corner) for i, corner in enumerate(corners)], identity
 
 
@@ -2381,14 +2384,11 @@ def _poll_and_collect(
     recorded_submission: object = None,
     allow_missing_units: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """The wait-and-collect tail shared by a fresh submit and ``--attach``.
-    ``timestamps`` records any submit/recovery launch; terminal and collection
-    times are filled in here. Ran-and-errored units go to stderr (#11689).
+    """Collect a fresh or attached job and update its timestamps and receipt.
 
-    ``receipt_path``/``receipt`` (issues #3065, #11678) describe the receipt
-    from a fresh submit or recovery launch. ``on_state`` runs before each
-    progress line for a state change. ``capacity_wait`` (issue #9729) is
-    what the launch waited through; ``None`` for a job only collected."""
+    Report units that ran and errored to stderr. Call ``on_state`` before
+    status progress. ``capacity_wait`` carries the launch observation, if any.
+    """
     try:
         status = _poll_status_interruptibly(
             config,
@@ -2488,7 +2488,7 @@ def _poll_and_collect(
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
         corners = failed or report.get("corners") or []
-        environment.update(collected_report_env(status, report, corners))
+        environment.update(collected_report_env(status, report, corners, corner_points))
         environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.

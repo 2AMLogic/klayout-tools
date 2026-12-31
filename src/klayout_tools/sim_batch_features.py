@@ -9,6 +9,7 @@ non-empty ``missing`` list.
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import Any
 
 from . import _warn, sim_osdi_manifest
@@ -27,6 +28,11 @@ from .sim_batch_fleet_rollups import attach_fleet_rollups, comparison_blocks
 from .sim_batch_fleet_rollups import (
     fleet_runner_compatibility as fleet_runner_compatibility,
 )
+from .sim_batch_model_evidence import (
+    UNREPORTED_SECTION_FIELDS,
+    collected_model_evidence,
+    pop_section_diagnostic,
+)
 from .sim_batch_version_remedy import older_client_remedy
 from .sim_batch_worker_engine_build import (
     apply_worker_engine_build as apply_worker_engine_build,
@@ -34,9 +40,9 @@ from .sim_batch_worker_engine_build import (
 from .sim_batch_worker_engine_build import (
     worker_ngspice_binary as worker_ngspice_binary,
 )
+from .sim_corner_point import CornerPoint
 from .sim_exit_reason import exit_reason_env
 from .sim_include_digest import attach_runner_include_digests
-from .sim_model_closure import runner_closure
 
 #: The worker-observed simulator cluster (issues #3110, #5566) moved to
 #: :mod:`klayout_tools.sim_batch_worker_engine_build` (size ratchet) and is
@@ -158,27 +164,28 @@ def refusal_diagnostic(
 
 
 #: The findings a job block carries only until the report lifts them out.
-REMOTE_DIAGNOSTIC_KEYS = (
+_FIRST_DIAGNOSTIC_KEYS = (
     "request_feature_diagnostic",
     "engine_minimum_diagnostic",
     "runner_version_diagnostic",
 )
+REMOTE_DIAGNOSTIC_KEYS = (*_FIRST_DIAGNOSTIC_KEYS, UNREPORTED_SECTION_FIELDS)
 
 
 def pop_remote_diagnostics(remote: Any) -> list[dict[str, Any]]:
-    """Lift ``request_feature_diagnostic`` (#2901), the pre-launch
-    ``engine_minimum_diagnostic`` (#11264) and
-    ``runner_version_diagnostic`` (#5061) out of ``environment.remote`` and
-    every ``remote.fleet[]`` member, one entry per kind so a sharded run
-    reports a single diagnostic, not one per shard."""
+    """Lift one diagnostic per kind from the single job or its fleet members.
+    Request and version findings are shared across jobs. Model evidence can
+    differ by job, so its warning identifies each affected runner."""
     if not isinstance(remote, dict):
         return []
     members = remote.get("fleet")
     blocks = [remote, *(members if isinstance(members, list) else [])]
     lifted = []
-    for key in REMOTE_DIAGNOSTIC_KEYS:
+    for key in _FIRST_DIAGNOSTIC_KEYS:
         found = [b.pop(key, None) for b in blocks if isinstance(b, dict)]
         lifted.extend([d for d in found if d][:1])
+    if diagnostic := pop_section_diagnostic(blocks):
+        lifted.append(diagnostic)
     return lifted
 
 
@@ -267,17 +274,22 @@ def runner_osdi_preload(report: dict[str, Any] | None) -> list[dict[str, Any]] |
 
 
 def collected_report_env(
-    status: Any, report: dict[str, Any], corners: Any = ()
+    status: Any,
+    report: dict[str, Any],
+    corners: Any = (),
+    points: Sequence[CornerPoint] = (),
 ) -> dict[str, Any]:
     """Environment keys derived from the collected inner report: the exit
     reason plus ``runner_models_lib_sha256`` (#5321),
     ``runner_corner_section_libs`` (#5457) and ``runner_osdi_preload``
     (#5562) -- each ``None`` when unreported, so "unknown" is visible -- and
-    for the ``corners`` the job returned, their ``corner_ids`` (#10653)."""
+    for the ``corners`` the job returned, their ``corner_ids`` (#10653).
+    Section evidence comes from the runner's own ``report["corners"]``, not
+    from ``corners``, which may be synthesized failure rows."""
     return {
         **exit_reason_env(status, report),
+        **collected_model_evidence(report, points, report.get("corners") or []),
         "runner_models_lib_sha256": runner_models_lib_sha256(report),
-        "runner_model_library_closure": runner_closure(report),
         "runner_corner_section_libs": runner_corner_section_libs(report),
         "runner_osdi_preload": runner_osdi_preload(report),
         "corner_ids": [corner["corner_id"] for corner in corners],

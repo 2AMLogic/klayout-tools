@@ -14,6 +14,7 @@ from typing import Any
 
 from . import (
     remote_transport,
+    sim_decks_reduce,
     sim_eye,
     sim_mismatch_scale,
     sim_op_check,
@@ -275,14 +276,8 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
         (0, 9, 3),
         lambda request: sim_post_commands.is_declared(request.get("analysis")),
     ),
-    "stimulus": (
-        (0, 7, 1),
-        lambda request: request.get("stimulus") is not None,
-    ),
-    "dual_injection": (
-        (0, 7, 1),
-        lambda request: _uses_dual_injection(request),
-    ),
+    "stimulus": ((0, 7, 1), lambda r: r.get("stimulus") is not None),
+    "dual_injection": ((0, 7, 1), lambda r: _uses_dual_injection(r)),
     "complex_vectors": (
         (0, 7, 1),
         lambda request: (
@@ -300,6 +295,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     "mismatch_params": ((0, 9, 3), sim_mismatch_scale.wire_uses_scanned_cards),
     "filesource_data": ((0, 10, 15), lambda r: bool(r.get("_staged_data_files"))),
     "checks.terminal_voltage": ((0, 10, 17), sim_terminal_voltage.is_declared),
+    "decks[].reduce": ((0, 10, 17), sim_decks_reduce.declared),
     # No entry for `options.measurement_cases` (#5731): `load_request` expands it
     # (`sim_measurement_template.expand_request`) and drops the key client-side.
 }
@@ -335,6 +331,7 @@ _MANDATORY_RUNNER_FEATURES = frozenset(
         "mismatch_params",
         "filesource_data",
         "checks.terminal_voltage",
+        "decks[].reduce",  # #12336: an older worker would skip the reduction
         "_regrade",
         "transfer",
         "snm",
