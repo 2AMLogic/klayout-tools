@@ -14,6 +14,7 @@ import pytest
 
 from helpers.cancel_map_fakes import (
     FLEET_ENV,
+    CancelFleet,
     install,
     records,
     refused,
@@ -21,10 +22,13 @@ from helpers.cancel_map_fakes import (
     write_map,
 )
 from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shard_map
 from klayout_tools.cli import main
 from test_sim_batch import FAKE_BUCKET
 from test_sim_batch_resume_cancelled_shard import _Cloud, _lost_messages
+from test_sim_decks import write_request
+from test_sim_decks_batch_split import _submit_split
 
 
 def _cancel(path, capsys, *extra, request=None):
@@ -313,3 +317,31 @@ def test_attach_reads_an_updated_map(tmp_path, monkeypatch, capsys):
 
     assert [c["status"] for c in report["corners"]] == ["pass"] * 4
     assert set(records(cloud.fleet.map_path).values()) == {"cancelled"}
+
+
+def test_a_map_written_by_a_split_deck_run_is_read(tmp_path, monkeypatch, capsys):
+    """The real writer's deck-list map, with the split flag the run used."""
+    _fleet, request = _submit_split(tmp_path, monkeypatch)
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    document = json.loads(path.read_text())
+    for entry in document["shards"]:
+        entry.update(state="launched", collected_at=None)  # as if abandoned
+    path.write_text(json.dumps(document))
+    (tmp_path / "batch-fleet.env").write_text(
+        "BATCH_JOB_BUCKET=fake-bucket\nBATCH_JOBS_PREFIX=jobs\n"
+    )
+    runner = CancelFleet()
+    monkeypatch.setattr(sb, "_run_subprocess", runner)
+
+    code, payload = _cancel(
+        path,
+        capsys,
+        "--max-units-per-job",
+        "2",
+        request=write_request(tmp_path, request),
+    )
+
+    assert code == 0
+    assert runner.cancelled == [entry["job_id"] for entry in document["shards"]]
+    assert payload["status"] == "complete"
+    assert _without_records(path) == document
