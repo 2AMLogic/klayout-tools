@@ -124,13 +124,18 @@ def _analysis_lines(
 
     ``blacklist_path`` is the ``-blacklist`` file of the stage-1 proof. The
     start has to establish what that induction assumed, so it compares the
-    same pairs: a wire stage 1 stopped pairing is not compared here either."""
+    same pairs: a wire stage 1 stopped pairing is not compared here either.
+    ``named_design`` is the re-encoded proof's own pairing (issue #12355)."""
 
-    lines = paired_design_lines(
-        report_ctx.inputs.gold,
-        report_ctx.inputs.gate,
-        report_ctx.port_map or {},
-        report_ctx.elaborated_path,
+    lines = (
+        read_json_lines(*report_ctx.named_design)
+        if report_ctx.named_design
+        else paired_design_lines(
+            report_ctx.inputs.gold,
+            report_ctx.inputs.gate,
+            report_ctx.port_map or {},
+            report_ctx.elaborated_path,
+        )
     )
     options = _equiv_make_options(blacklist_path, report_ctx.encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate {MODULE}")

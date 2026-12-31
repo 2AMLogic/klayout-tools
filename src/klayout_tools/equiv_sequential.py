@@ -75,6 +75,7 @@ from .equiv_stage import (
     write_partial_stage_record,
 )
 from .equiv_stage import UNPROVEN_EQUIV_RE as UNPROVEN_EQUIV_RE
+from .equiv_transition_fsm import fit_encoding_map
 from .equiv_transition_register_map import resolve_register_map
 from .equiv_yosys import _decode_bin as _decode_bin
 from .equiv_yosys import _run_yosys_subprocess, _write_yosys_log
@@ -303,6 +304,8 @@ def _run_sequential(
     )
     if stopped is not None:
         return stopped
+    report_ctx = fit_encoding_map(report_ctx)  # (#12355)
+    encfile = report_ctx.encfile
     checked_s = stop.elapsed_s if stop else 0.0
     total_elapsed_s = round(preparation_elapsed + checked_s, 3)
     if transition_first:

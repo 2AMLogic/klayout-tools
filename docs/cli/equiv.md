@@ -98,7 +98,8 @@ timing is out of scope for both, see "Out of scope" below.
 
   The engine also supports a state machine synthesis **re-encoded** when
   `request.fsm_encoding` describes the state correspondence (#10176, see
-  "FSM encoding map" below). General sequential equivalence, including
+  "FSM encoding map" below), also in a netlist with generated names when
+  `request.register_map` states the flip-flops (#12355). General sequential equivalence, including
   retiming, register cloning, and unmapped recoding, is out of scope. See
   the survey's §4.4 for the staged follow-on.
 
@@ -532,8 +533,8 @@ guesses a latch: it pairs nothing while one is left over. Flip-flops beside
 named latches are still paired that way, but the simulation reads a latch's
 output as its stored value, so it can miss a pair whose next values agree only
 because the latch is open. Such a miss leaves the map incomplete and proves
-nothing. Latch support does not change what the check reads: it does not read
-`fsm_encoding`, so a re-encoded state machine still leaves the map incomplete.
+nothing. A re-encoded state register held in latches is not re-encoded by the
+check ("A re-encoded state machine with generated names" below).
 
 A `proven` transition check establishes equivalence for a cut. For a mapped
 run the reset base case must also pass. A model that violates a comparison
@@ -666,6 +667,82 @@ usual. An entry naming no flip-flop, or more than one, makes the check
 `unsupported` and names the entry. Two gate flip-flops stated as one gold
 register pair only if they prove duplicates, as two same-named ones do.
 A malformed field is exit `1`. The `"yosys"` engine ignores it.
+
+##### A re-encoded state machine with generated names (issue #12355)
+
+A one-hot state register has more bits than the RTL's, so no one-to-one
+statement describes it, and a netlist with generated names has no `state` net
+for the [encoding map](#fsm-encoding-map-requestfsm_encoding-10176) alone to
+apply to. Give **both** fields:
+
+```json
+{
+  "engine": "yosys-sequential",
+  "gold": {"sources": ["ctrl.v"], "top": "ctrl"},
+  "gate": {"sources": ["ctrl_synth.v"], "top": "ctrl", "liberty": "cells.lib"},
+  "fsm_encoding": "ctrl_fsm.enc",
+  "register_map": {
+    "_20_": "state[0]", "_21_": "state[1]", "_22_": "state[2]", "_23_": "busy"
+  }
+}
+```
+
+**The state-bit statement.** With `fsm_encoding`, a `register_map` value
+`<signal>[<bit>]` naming a state machine the map lists is a bit of that
+register **as the map encodes it**, not as the RTL declares it: `<bit>`
+counts from the least significant end of the map's *gate* pattern, its
+rightmost character being bit 0. Under
+
+```
+.fsm ctrl state
+.map 00 --1
+.map 10 -1-
+.map 01 1--
+```
+
+`state[0]` is the flip-flop that is set in RTL state `00`, `state[1]` in `10`
+and `state[2]` in `01`; `state` has three encoded bits although the RTL
+declares two. State every encoded bit, and pair the other registers as
+before. A netlist that does keep its `state` nets needs no entry for them:
+their `state[<bit>]` names pair.
+
+**What the check does.** It re-encodes gold's state register: one flip-flop
+per encoded bit, gold's logic reading the RTL's code decoded from them, and
+each next value the encoding of gold's next state. These are then paired and
+compared like any other register. Two conditions are added to the SAT proof:
+
+- the shared state is one that **exactly one** `.map` row matches. A zero-hot
+  or two-hot value stands for no RTL state and is not assumed to be one;
+- every state bit's next value is defined, which fails when gold's next
+  state is one the map does not list.
+
+So the induction preserves "gate holds a listed code and gold holds the state
+it decodes to", and a netlist that can leave the listed codes is
+`not_proven`. A wildcard bit of a gate pattern is encoded as `0`, as Yosys's
+own encoder does. The proven pairs are then spelled as names for the
+[reset base case](#fsm-encoding-map-requestfsm_encoding-10176), which runs
+its faithfulness proof and start proof over exactly those pairs
+(`reset_check`), on an asynchronous or a synchronous reset. A verdict needs
+both; neither is skipped. The attempt directory keeps the two designs:
+`equiv_seq_transition_recoded.json` (gold re-encoded) and
+`equiv_seq_transition_named.json` (the pairs as names).
+
+The check is `unsupported`, with a reason naming the register or flip-flops,
+when a listed state register cannot be re-encoded (its width is not the
+map's; its bits are not one flip-flop each, on one clock and reset; it is a
+top-level port; its reset or initial value has no code; the map lists one RTL
+code twice, uses a wildcard in an RTL code, or gives a state a gate code
+another row also matches) and when the statement is incomplete or names a
+flip-flop that does not exist. A signal of the map that is no register of the
+flattened gold is left alone, so a state machine in a submodule still needs
+the map rewritten to the flattened name. A request giving only one of the two
+fields behaves as it does without this.
+
+Yosys 0.67's `equiv_make -encfile` crashes on a mapped signal that only one
+side has a net for. A request giving both fields therefore passes stage 1 and
+stage 2 only the entries both sides have (the file
+`equiv_seq_fsm_encoding_paired-*.enc` in the attempt directory). A request
+with `fsm_encoding` alone on such a netlist still fails in Yosys (exit `1`).
 
 #### Latches: a clock gate built from a mapped latch (issue #10870)
 
@@ -905,11 +982,14 @@ With a map, and only then, the engine changes in three ways:
 3. **The re-encoding and the start are proven** (below) before any
    map-based `"equivalent"` verdict is returned.
 
-The register-transition check (issue #8185) does not read the map: for a
-re-encoded pair its name-based register map is still incomplete and it
-reports `unsupported` as before, and stage 2 decides as before. A map
-that matches no state register in the flattened pair is silently ignored
-by Yosys — which is what happens for a state machine in a **submodule**:
+The register-transition check (issue #8185) reads the map only when the
+request also gives `register_map` (issue #12355, "A re-encoded state machine
+with generated names" above). Without it, for a re-encoded pair whose names
+do not already match, the check's register map is incomplete and it reports
+`unsupported`, and stage 2 decides. With it, the check also runs when stage 1
+proves a pair whose state register has no net under its signal's name, since
+the reset base case then takes the state bits' names from the check's proof. A map that matches no state register in the flattened pair is
+silently ignored by Yosys — which is what happens for a state machine in a **submodule**:
 `synth -encfile` names the submodule's bare signal (`state`), the
 flattened netlists carry the instance-qualified one (`u.state`), and the
 pair then stays unproven, i.e. `"inconclusive"`. Hierarchical designs need
@@ -1315,7 +1395,7 @@ already wrap their own port lists.
 | `gold.flatten_separator` / `gate.flatten_separator` | string \| omitted | Issue #11118. The character `flatten` joins hierarchy levels with on that side: `"/"` or `"."` (Yosys's default when omitted). `equiv_make` (stage 1) pairs wires **by name**, so for stage 1 to prove a hierarchical netlist against a flat one whose names are `inst/object` — OpenROAD's `write_verilog` form — give `"/"` on **both** sides (it also names the insides of expanded liberty cells, which must match). Without it, `engine: "yosys-sequential"` may still prove such a pair through the register-transition check, which reads `/` as `.` in its register map only (issue #11218, `transition_check.hierarchy_separator_normalised`). A wrong or missing value can cost a proof, but never makes a non-equivalent pair `equivalent`. Names that collide once joined are not detected here: Yosys renames one of them. |
 | `pdk` | object \| omitted \| `null` | Issue #10194. `{"cell_library": "<library>", "corner": "<corner>"}` — the Liberty of an installed PDK, resolved exactly as `klt synthesize` resolves its own `pdk` block, used as the `liberty` of **either side that omits its own**. No other key is accepted; `null` is the same as omitted. See "Resolving a side's liberty from the PDK" below. |
 | `port_map` | object\<string,string\> \| null | The **I/O mapping** between the two sides, `{"<gate_port_name>": "<gold_port_name>"}` — only needed when a port was renamed between the two representations (e.g. by a synthesis or netlist-rewriting step that does not preserve top-level port names). Ports not listed are assumed identically named on both sides. Omit (or `null`) when both sides already share the same port names — the common case. |
-| `register_map` | object\<string,string\> \| omitted | Issue #12115. **`"yosys-sequential"` only:** `{"<gate flip-flop>": "<gold flip-flop>"}`, the register pairs the register-transition check cannot find by name. Each name is a cell instance holding one flip-flop, or a net on the flip-flop's Q (`name[index]`). See "Stating the register map" above for identifiers and polarity. `null` and `{}` are the same as omitted; anything else but an object of non-empty strings is exit `1`. Ignored by the `"yosys"` engine. |
+| `register_map` | object\<string,string\> \| omitted | Issue #12115. **`"yosys-sequential"` only:** `{"<gate flip-flop>": "<gold flip-flop>"}`, the register pairs the register-transition check cannot find by name. Each name is a cell instance holding one flip-flop, or a net on the flip-flop's Q (`name[index]`). See "Stating the register map" above for identifiers and polarity. With `fsm_encoding`, `<signal>[<bit>]` of a state machine the map lists names a bit of its **encoded** register (#12355, "A re-encoded state machine with generated names"). `null` and `{}` are the same as omitted; anything else but an object of non-empty strings is exit `1`. Ignored by the `"yosys"` engine. |
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
 | `ignore_gold_x` | boolean \| omitted | Issue #11742. **`"yosys"` only.** `true` treats a gold output bit that is `x` as don't-care; default `false`. See [Don't-care `x` on the gold side](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742). |
@@ -1325,7 +1405,7 @@ already wrap their own port lists.
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
 | `opaque_cut` | string \| string[] \| omitted | Issue #10869. **`"yosys-sequential"` only** (the `"yosys"` engine refuses it, exit `1`). The *flattened* instance name of one instance of a declared blackbox: `u_sram`, or `u_a.u_sram` for a nested one (`u_a/u_sram` under `flatten_separator: "/"`) -- simple identifiers joined by `.` or `/`, no wildcards -- **or a non-empty list of such names** (issue #11639) cutting every instance it names, of one declared module or of several: `"opaque_cut": ["u_mem_a", "u_mem_b"]`. A list is read in name order, whatever order it spells them in; an empty list, a repeated name or an element that is not a valid name is refused (exit `1`), as is an explicit `null`, which is not read as omitted. Each named instance is cut out of the proof on both sides, so the logic *around* the macros is proven instead of the run stopping at them: each macro output becomes one shared, unconstrained input and each macro input is compared like a design output. Every named instance is validated against both elaborated sides before any proof is built (see "Proving around one macro or several"), and a path between two cut macros is refused unless it is a direct wire both sides draw from the same bit. It cannot be combined with `fsm_encoding` (exit `1`). Omit it for the behavior of issue #9652 (`"inconclusive"`). |
 | `opaque_cut_two_state_outputs` | boolean \| omitted | Issue #12039. **Needs `opaque_cut`** (so `"yosys-sequential"`). `true` states that no output of a cut macro is ever `z` or `x`, which lifts the refusals that rest on that possibility -- see "Assuming two-state macro outputs" below. Omitted or `false`, nothing changes. A non-boolean (`null` included), or `true` without `opaque_cut`, is exit `1`. |
-| `fsm_encoding` | string \| omitted | #10176. Path to an FSM **encoding map** — Yosys's `.fsm`/`.map` text that `synth -encfile` writes and `klt synthesize` reports as `fsm_encoding_path` — naming the recoding of every state machine synthesis detected. **`"yosys-sequential"` only:** `equiv_make` decodes the gate's re-encoded state registers back onto the gold's code through it (see "FSM encoding map" above); ignored (no effect) for the `"yosys"` engine. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). Validated when read: a malformed line, a pattern of the wrong width or a file naming no state machine is exit `1` naming the line; so is a file that cannot be read as UTF-8 text, naming the path. Its contents are covered by `provenance.input.aux_content_hash`, the stage fingerprint and `--check`. |
+| `fsm_encoding` | string \| omitted | #10176. Path to an FSM **encoding map** — Yosys's `.fsm`/`.map` text that `synth -encfile` writes and `klt synthesize` reports as `fsm_encoding_path` — naming the recoding of every state machine synthesis detected. **`"yosys-sequential"` only:** `equiv_make` decodes the gate's re-encoded state registers back onto the gold's code through it (see "FSM encoding map" above), and with `register_map` the register-transition check re-encodes gold's state register through it (#12355); ignored (no effect) for the `"yosys"` engine. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). Validated when read: a malformed line, a pattern of the wrong width or a file naming no state machine is exit `1` naming the line; so is a file that cannot be read as UTF-8 text, naming the path. Its contents are covered by `provenance.input.aux_content_hash`, the stage fingerprint and `--check`. |
 | `reset` | object \| omitted | Issue #11563. `{"input": "<port name>", "active_level": 0 \| 1}` — the reset the stage-2 search starts from: an **input port of `gold`** (one bit wide; after `port_map`, so by its gold name) and the level that asserts it. The bounded search holds it active for three cycles while every clock input toggles, and proves the `induction_depth` cycles after them; the trace it reports begins with those cycles, and the replay reaches the reset state through the design's own reset logic. See "Starting stage 2 from a reset" above. **`"yosys-sequential"` only:** ignored (no effect) for the `"yosys"` engine, which has no register to reset. Validated for either engine: a value that is not such an object, or an `active_level` other than the integers `0` and `1`, is exit `1` naming `request.reset`; a name that is not a one-bit `input` port of the flattened `gold` module is exit `1` naming `request.reset.input`. A request without it is byte-identical to before the field existed. |
 | `yosys_binary` / `iverilog_binary` / `vvp_binary` | string \| omitted | Issue #2423. Explicit binary name or path for the corresponding tool, overriding `$KLT_YOSYS_BINARY`/`$KLT_IVERILOG_BINARY`/`$KLT_VVP_BINARY` and the bare name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. See "Engine" above. |
 
@@ -1725,6 +1805,7 @@ Present on every run that reached the check (see "Engine", the
 | `hierarchy_separator_normalised` | boolean | **Additive (issue #11218).** `true` only when the register map was built with every `/` of a stable name read as `.` because the exact names left no usable map -- a flattened gate netlist's `u_c/q` is the flattened gold's `u_c.q`. `false` on every other block, including those that stopped before a map. When `true`, the `mapping` names and the `reg.<name>` violation labels are the read, `.`-separated form, and the `equiv_transition_proven` message says so. The reading is the register map's alone: it does not change stage 1's matching or top-level port names. |
 | `inactive_controls` | array | Present when a mapped set/reset flip-flop was reduced to a single-control type (#12354). Each entry gives the `side` (`gold` or `gate`), `register`, and original Yosys `control` pin (`S` or `R`) proven inactive. The pin name refers to the stored bit, which may be the complement of the Liberty cell’s output. |
 | `complemented_registers` | array \| null | **Additive (issue #12065).** `proven` only: the labels of the register bits proven to be stored inverted in gate relative to gold (`q[0]`; the gold flip-flop's cell name if it has no stable name), in `mapping` order. `[]` when the proof needed none, `null` on every other status. |
+| `recoded_registers` | array | **Additive (issue #12355), present only when the check re-encoded a state register** (a request with `fsm_encoding` and `register_map`, and a map that got as far as the register pairing): the signal names. Their pairs are the encoded bits, so `registers.gold` counts those, not the RTL's flip-flops. |
 | `elapsed_s` | number | **Additive (issue #8204).** Wall-clock seconds the check itself took on every path: all of its Yosys runs *and* the post-processing between them — the design JSON load, the register map, any duplicate-proof circuits and the comparison circuit, built and written — which are charged against the same `timeout_s` (issue #10996). The envelope also includes elapsed time from other stages that ran, including opaque-cut planning. Run-scoped bookkeeping: excluded from the `--rerun` diff like the envelope's `elapsed_s`. |
 
 For a successful check of an `all_proven` cut, the evidence is in

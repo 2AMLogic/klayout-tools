@@ -38,6 +38,9 @@ a pair that is equivalent. This stage proves such a pair from the
    (:mod:`klayout_tools.equiv_transition_inversion`), also only as a hint.
    What is not established, and anything else the map cannot handle, is
    unsupported and the existing fallback (stage 2) runs unchanged.
+   With ``fsm_encoding`` and ``register_map`` both given, gold's state
+   registers are first re-encoded per the map (issue #12355,
+   :mod:`klayout_tools.equiv_transition_fsm`).
 3. **Prove.** Remove every flip-flop or latch (:mod:`.equiv_transition_latch`),
    make each pair's Q one shared input and assert case-equality of every output
    bit and input bit (D, C, R, E) of each. ``sat -set-def-inputs
@@ -77,16 +80,15 @@ from functools import partial
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
-from ._yosys_script import yosys_path_token
-from .equiv_elaboration import paired_design_lines
 from .equiv_reset_start import check_reset_port
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
+from .equiv_transition_fsm import Recoder
 from .equiv_transition_groups import progress, proof_summary, prove
 from .equiv_transition_inversion import SimulatedPairing
 from .equiv_transition_latch import input_kind, model_latches
 from .equiv_transition_map import Plan, duplicate_groups, plan
-from .equiv_transition_miter import MODULE, Sharing, build_miter
+from .equiv_transition_miter import Sharing, build_miter
 from .equiv_transition_outcome import (
     TransitionOutcome,
     _details,
@@ -96,6 +98,7 @@ from .equiv_transition_outcome import (
     proven_block,
     proven_message,
 )
+from .equiv_transition_scripts import _write_analysis_script, _write_proof_script
 from .equiv_transition_startup import (
     require_defined,
     reset_problem,
@@ -119,57 +122,6 @@ PROOF_SCRIPT = "equiv_seq_transition.ys"
 PROOF_LOG = "equiv_seq_transition.log"
 
 
-def _write_lines(path: str, lines: list[str]) -> None:
-    with open(path, "w", encoding="utf-8") as handle:
-        handle.write("\n".join(lines) + "\n")
-
-
-def _write_analysis_script(
-    path: str,
-    *,
-    gold: dict[str, Any],
-    gate: dict[str, Any],
-    port_map: dict[str, str],
-    json_path: str,
-    elaborated_path: str | None = None,
-    coalesce: bool = True,
-) -> None:
-    """Stage 1's own preparation of both sides, then ``simplemap`` (one-bit
-    flip-flop cells), ``check -assert`` (no combinational loop, no conflicting
-    driver, no used-but-undriven wire: a circuit whose functions are not well
-    defined is unsupported, never proven) and the JSON export the mapping is
-    computed from. Every path is absolute, like stage 1's own scripts. The
-    stored analysis also exports the cells before ``simplemap``."""
-
-    lines = paired_design_lines(
-        gold, gate, port_map, elaborated_path, coalesce=coalesce
-    )
-    if not coalesce:
-        lines.append(f"write_json {yosys_path_token(unmapped_path(json_path))}")
-    lines += ["simplemap", "check -assert", f"write_json {yosys_path_token(json_path)}"]
-    _write_lines(path, lines)
-
-
-def _write_proof_script(
-    path: str, *, miter_path: str, sat_timeout_s: int, merge_cells: bool = False
-) -> None:
-    """``-set-def-inputs`` makes every module input -- the shared primary
-    inputs *and* the shared state bits -- a defined Boolean, so the proof
-    covers every state; ``-show-public`` lists the comparison wires so a found
-    model names exactly which bits differ. ``merge_cells`` shares identical
-    combinational cells across the sides first, assertions excepted: without
-    ``opt -noff`` nothing has, and a wide operator then dominates the run."""
-
-    lines = [f"read_json {yosys_path_token(miter_path)}"]
-    if merge_cells:
-        lines.append("opt_merge * t:$assert %d")
-    lines.append(
-        "sat -set-def-inputs -prove-asserts -show-public "
-        f"-timeout {sat_timeout_s} {MODULE}"
-    )
-    _write_lines(path, lines)
-
-
 # --------------------------------------------------------------------------- #
 # Driver
 # --------------------------------------------------------------------------- #
@@ -190,6 +142,18 @@ def _load_analysis(path: str) -> tuple[dict[str, Any], str | None]:
     return document, None
 
 
+def _model(
+    document: dict[str, Any], recoder: Recoder | None, stdout: str, json_path: str
+) -> str | None:
+    """Rewrite the export's latches, then its re-encoded state registers;
+    returns why the pair is unsupported, or ``None``."""
+
+    refusal = model_latches(document)
+    if refusal or recoder is None:
+        return refusal
+    return recoder.apply(document, stdout, json_path)
+
+
 def _analyze(
     *,
     gold: dict[str, Any],
@@ -203,6 +167,7 @@ def _analyze(
     elaborated_path: str | None,
     stored_path: str | None,
     stored: bool = False,
+    recoder: Recoder | None = None,
 ) -> _Outcome:
     """Run the analysis script and load its design export:
     ``("planned", document, elapsed)`` or ``(status, reason, elapsed)``.
@@ -229,6 +194,7 @@ def _analyze(
             json_path=json_path,
             elaborated_path=stored_path if stored else elaborated_path,
             coalesce=not stored,
+            keep_counter=recoder is not None,
         )
     except OSError as exc:
         return "inconclusive", f"could not write the analysis script ({exc})", 0.0
@@ -261,7 +227,7 @@ def _analyze(
     problem = problem or expired
     if problem:
         return "inconclusive", problem, budget.elapsed
-    if refusal := reset or model_latches(document):
+    if refusal := reset or _model(document, recoder, analysis.stdout, json_path):
         return "unsupported", refusal, budget.elapsed
     return "planned", document, budget.elapsed
 
@@ -275,6 +241,7 @@ def _map(
     budget: Budget,
     read_stored: Callable[[], _Outcome],
     register_map: dict[str, str] | None = None,
+    recoder: Recoder | None = None,
 ) -> _Outcome:
     """Map the registers, proving duplicates where one stable name covers
     several flip-flops on a side (issue #11227): ``("planned", plan,
@@ -302,8 +269,9 @@ def _map(
             else []
         )
         if isinstance(mapped, str) and not readings:  # no duplicate proof left
+            export = os.path.join(output_dir, STORED_JSON if stored else ANALYSIS_JSON)
             pairer = SimulatedPairing(
-                os.path.join(output_dir, STORED_JSON if stored else ANALYSIS_JSON),
+                (recoder and recoder.recoded_path) or export,
                 output_dir=output_dir,
                 yosys_binary=yosys_binary,
                 run_yosys=run_yosys,
@@ -354,6 +322,7 @@ def _prove(
     run_yosys: Callable[..., Any],
     budget: Budget,
     paths: dict[str, str | None],
+    recoder: Recoder | None = None,
 ) -> TransitionOutcome:
     """Write the comparison circuit and script and have :func:`prove` ask
     ``sat``, in groups if the whole circuit is too much (issue #12078). A
@@ -372,6 +341,8 @@ def _prove(
     miter, comparisons = build_miter(gold, gate, pairs)
     if as_stored:
         require_defined(miter, comparisons)
+    if recoder is not None:
+        recoder.restrict(miter, comparisons, pairs)
     expired = budget.spent("building the comparison circuit")
     if not comparisons:
         return _fallback(
@@ -442,6 +413,7 @@ def run_transition_check(
     stored_path: str | None = None,
     reset: dict[str, Any] | None = None,
     register_map: dict[str, str] | None = None,
+    recoder: Recoder | None = None,
 ) -> TransitionOutcome:
     """Try the register-transition proof within its own wall-clock budget.
     When this check runs first, validate the requested reset against the
@@ -465,6 +437,7 @@ def run_transition_check(
         budget=budget,
         elaborated_path=elaborated_path,
         stored_path=stored_path,
+        recoder=recoder,
     )
     status, document, elapsed = analyze()
     if status != "planned":
@@ -477,6 +450,7 @@ def run_transition_check(
         budget=budget,
         read_stored=partial(analyze, stored=True),
         register_map=register_map,
+        recoder=recoder,
     )
     if status != "planned":
         return _fallback(status, mapped, elapsed, paths)
@@ -493,6 +467,9 @@ def run_transition_check(
         run_yosys=run_yosys,
         budget=budget,
         paths=paths,
+        recoder=recoder,
     )
     outcome.block["hierarchy_separator_normalised"] = mapped.separator_normalised
+    if recoder is not None:
+        outcome = recoder.finish(outcome, mapped.pairs)
     return outcome

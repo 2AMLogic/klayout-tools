@@ -43,6 +43,9 @@ class TransitionOutcome:
     miter_path: str | None = None
     script_path: str | None = None
     log_path: str | None = None
+    #: ``(path, autoidx)`` of the analyzed design with a re-encoded pair's
+    #: proven correspondence spelled as names, for the reset base case.
+    named_design: tuple[str, int] | None = None
 
     def terminal_diagnostic(self) -> dict[str, str]:
         """Explain a fallback when the stage-1 timeout rules out stage 2; a
