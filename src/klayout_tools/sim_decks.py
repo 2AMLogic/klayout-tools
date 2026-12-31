@@ -1448,6 +1448,7 @@ def _run_decks_offhost(
     _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
+    from . import sim_decks_resume
     from .sim import apply_engine_host
 
     if not submit_only and request.get("engine_version") is not None:
@@ -1501,10 +1502,9 @@ def _run_decks_offhost(
             resume=resume,
         )
     if resume:
-        from . import sim_decks_resume
-
         sim_decks_resume._apply_resume(report, units, resumed)
-    apply_engine_host(report.setdefault("environment", {}), backend=backend)
+    environment = report.setdefault("environment", {})
+    apply_engine_host(environment, backend=backend, deck_units=report["units"])
     return report
 
 
