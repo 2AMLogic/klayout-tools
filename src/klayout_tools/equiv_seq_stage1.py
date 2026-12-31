@@ -30,6 +30,7 @@ from .equiv_stage import (
     write_stage_record,
 )
 from .equiv_transition import TransitionOutcome, run_transition_check
+from .equiv_transition_fsm import prepare_start, recoder_for
 from .equiv_transition_register_map import with_register_map_echo
 from .equiv_yosys import _run_yosys_subprocess, _YosysRunResult
 
@@ -210,6 +211,10 @@ class _SequentialReportContext:
     stage1_completed: bool = True
     reset: dict[str, Any] | None = None
     register_map: dict[str, str] | None = None
+    #: A re-encoded proof's ``TransitionOutcome.named_design``, and whether a
+    #: mapped register has no net of its name, which only that design supplies.
+    named_design: tuple[str, int] | None = None
+    unnamed_state: bool = False
 
     # A non-proven check tried before stage 1; later stages reuse its evidence.
     early_transition: TransitionOutcome | None = None
@@ -232,6 +237,9 @@ class _SequentialReportContext:
             stored_path=self.stored_path,
             reset=reset,
             register_map=self.register_map,
+            recoder=recoder_for(
+                self.fsm_encoding, self.register_map, self.output_dir or "."
+            ),
         )
         return transition, round(elapsed_s + transition.elapsed_s, 3)
 
@@ -275,7 +283,11 @@ class _SequentialReportContext:
             ]
         reset = None
         if status == "equivalent" and self.fsm_encoding is not None:
-            reset = run_reset_check(self, stage1_blacklist_path)
+            # An unnamed state register is paired by its proof (#12355).
+            start, transition, elapsed_s, diagnostics = prepare_start(
+                self, transition, elapsed_s, diagnostics
+            )
+            reset = run_reset_check(start, stage1_blacklist_path)
             elapsed_s = round(elapsed_s + reset.elapsed_s, 3)
             if reset.status in ("failed", "inconclusive"):
                 status = "inconclusive"
