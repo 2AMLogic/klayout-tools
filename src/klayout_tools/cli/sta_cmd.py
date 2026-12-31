@@ -243,6 +243,8 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     print(f"{indent}hold_violation_count: {fields['hold_violation_count']}")
     _print_constraint_completeness(fields.get("constraint_completeness"), indent=indent)
     _print_liberty_warnings(fields.get("liberty_warnings"), indent=indent)
+    if missing := fields.get("io_library", {}).get("missing_liberty_cells"):
+        print(f"{indent}I/O cells missing Liberty: {', '.join(missing)}")
     for key in ("worst_setup_path", "worst_hold_path"):
         _print_path_record(f"{indent}{key}", fields.get(key))
     for port, entry in (fields.get("port_paths") or {}).items():

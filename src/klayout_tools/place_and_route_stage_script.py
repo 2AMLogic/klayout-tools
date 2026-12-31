@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from .place_and_route_clock import ClockConstraints
@@ -28,6 +28,13 @@ if TYPE_CHECKING:
     Compose = Callable[[str, ClockConstraints, str | None, int | None], list[str]]
 
 
+def sweep_io_inputs(stage: str, corners: list[dict[str, Any]]) -> list[str]:
+    """The route checkpoint includes the sweep results for these pad models."""
+    if stage != "route":
+        return []
+    return [path for corner in corners for path in corner.get("io_liberties", ())]
+
+
 def script_composer(
     build: Callable[..., list[str]],
     checks: _RequestLevelChecks,
@@ -37,6 +44,7 @@ def script_composer(
     macro_liberty_paths: list[str],
     views: MacroViews,
     repair_corners: RepairCorners,
+    io_lefs: tuple[str, ...] = (),
 ) -> Compose:
     """Bind one run's resolved inputs to ``build`` (``_stage_script_lines``,
     passed in so the caller's namespace -- and a test's patch of it -- is the
@@ -52,6 +60,7 @@ def script_composer(
         build,
         instance_groups=checks.instance_groups,
         tech_lef=tech_lef,
+        io_lefs=io_lefs,
         cell_lef=cell_lef,
         liberty_path=liberty_path,
         netlist_path=checks.netlist_path,

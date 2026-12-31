@@ -32,6 +32,7 @@ from ._provenance import content_hash
 from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_corner_decks import extra_corner_liberties
 from .place_and_route_macro_views import (
     PARASITICS_ESTIMATE,
     PARASITICS_SPEF,
@@ -44,7 +45,6 @@ from .place_and_route_macro_views import (
 )
 from .place_and_route_post_route import post_route_step
 from .place_and_route_script import _wire_rc_lines
-from .place_and_route_sta import _sweep_macro_libs
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
 
 
@@ -153,7 +153,7 @@ def write_timing_models(
             views,
             corner,
             checkpoint_in=checkpoint_in,
-            macro_libs=_sweep_macro_libs(macros, corner["name"]),
+            macro_libs=extra_corner_liberties(corner, macros),
             clocks=clocks,
             spef_path=spef_path,
             io_spec=io_spec,

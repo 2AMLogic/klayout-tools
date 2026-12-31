@@ -224,7 +224,14 @@ from dataclasses import dataclass
 from dataclasses import field as _dataclass_field
 from typing import Any
 
-from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, _warn, env_provenance
+from . import (
+    _liberty_warnings,
+    _sta_spef_inputs,
+    _sta_wire_load,
+    _warn,
+    env_provenance,
+    pdk_io_library,
+)
 from . import _macros_blackbox as macro_blackbox
 from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
@@ -758,6 +765,7 @@ def run_sta(
     run = _StaRunConfig(
         report_paths=report_paths,
         macro_digests=MacroInputDigests(),
+        io_library=pdk_io_library.io_library(request["pdk"], PostRouteStaError),
         cell_library=cell_library,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
@@ -999,6 +1007,7 @@ class _StaRunConfig:
 
     report_paths: _ReportPaths
     macro_digests: MacroInputDigests
+    io_library: pdk_io_library.IoLibrary | None
     cell_library: str
     pdk_variant: str | None
     pdk_root: str | None
@@ -1198,6 +1207,7 @@ def _dispatch_sta(
 
     # These fields are present only when the corner session produced them.
     for field in (
+        "io_library",
         "wire_load",
         "port_paths",
         "instance_paths",
@@ -1301,7 +1311,13 @@ def _run_corner_session(
     )
     tech_lef, cell_lef = _resolve_lef(run.cell_library, pdk_info)
     macro_files = session_macro_files(run, corner, script_tag)
-    decks = (liberty_path, *macro_files.liberty_paths)
+    io = pdk_io_library.with_io_corner(
+        {"name": corner},
+        pdk_io_library.physical_views(run.io_library, pdk_info, PostRouteStaError),
+        PostRouteStaError,
+    )
+    extras = [*io.get("io_liberties", ()), *macro_files.liberty_paths]
+    decks = (liberty_path, *extras)
     scrub = report_paths.scrub
 
     script_path = os.path.join(output_dir, f"sta_{script_stem(script_tag)}.tcl")
@@ -1357,8 +1373,9 @@ def _run_corner_session(
         clock_duty_pct=clock_duty_pct,
         input_delay_ns=constraints.input_delay_ns,
         output_delay_ns=constraints.output_delay_ns,
-        macro_lefs=macro_files.lefs,
-        macro_liberty_paths=macro_files.liberty_paths,
+        macro_lefs=[*io.get("io_lefs", ()), *macro_files.lefs],
+        macro_liberty_paths=extras,
+        io_lefs=io.get("io_lefs", ()),
         macro_cells=[macro["cell"] for macro in run.macros],
         input_delays=input_delays,
         output_delays=output_delays,
@@ -1457,6 +1474,7 @@ def _run_corner_session(
         "constraint_completeness": _parse_constraint_completeness(stdout, arrivals),
         # Additive field (issue #7411): see `_liberty_warnings`.
         "liberty_warnings": _liberty_warnings.parse(completed, report_paths, decks),
+        **pdk_io_library.timing_report(io, stdout),
         "macro_liberties": macro_files.liberties,  # issue #11038
         "setup_violation_count": setup_violation_count,
         "hold_violation_count": hold_violation_count,
@@ -2003,32 +2021,10 @@ def _resolve_pdk_selection(
 
 
 def _validate_corners(value: Any) -> list[str] | None:
-    """Optional ``request.pdk.corners`` (issue #1871) -- the additive,
-    multi-corner alternative to the scalar ``request.pdk.corner``: a list of
-    corner names to characterize the *same* loaded geometry against, in one
-    request/response round trip, instead of a caller hand-rolling an
-    external loop of N single-corner ``klt sta`` invocations (each of which
-    re-reads the same LEF/DEF from scratch and can never itself assert that
-    the N runs shared identical geometry).
+    """Validate the explicit list of distinct corners for one geometry.
 
-    ``None`` (omitted, the default) preserves this command's original
-    scalar-only behaviour exactly -- :func:`run_sta` falls back to
-    ``request.pdk.corner`` (or the nominal corner when that is also
-    omitted).
-
-    Unlike ``place_and_route.py``'s ``request.pdk.sweep_corners`` (which
-    *narrows* an already-enumerated shipped-corner set, so an explicit
-    ``[]`` meaningfully means "sweep zero of them"), this field *is* the
-    primary corner selection for a command whose only other option is a
-    single scalar corner -- there is no broader set for ``[]`` to narrow.
-    An empty list is therefore rejected outright as a request error, not
-    treated as "characterize nothing".
-
-    Raises :class:`PostRouteStaError` for anything other than a non-empty
-    list of non-empty, mutually-distinct strings -- a duplicate corner name
-    would silently run (and pay for) the identical OpenSTA session twice
-    under two identical ``corners[]`` entries, which is never what a caller
-    asking to characterize N *distinct* corners meant.
+    Omission selects the scalar or nominal corner. An empty list requests
+    no characterization, and a duplicate would repeat a session (#1871).
     """
     if value is None:
         return None
@@ -2376,6 +2372,7 @@ def _build_sta_session_lines(
     timing_derate: dict[str, float | None] | None = None,
     false_path_edges: list[dict[str, str]] | None = None,
     macro_cells: list[str] | None = None,
+    io_lefs: tuple[str, ...] = (),
 ) -> list[str]:
     """Assemble constraints, parasitics and reports in their engine order.
 
@@ -2389,7 +2386,9 @@ def _build_sta_session_lines(
         f"read_liberty {_tcl_literal(path)}"
         for path in [liberty_path, *(macro_liberty_paths or [])]
     ]
-    lines = design.load_lines(lefs, liberties)
+    lines = design.load_lines(lefs, liberties) + pdk_io_library.timing_gap_lines(
+        io_lefs
+    )
     ports = _propagation.port_clocks(clock_port, clock_extras)
     lines += _clock_port_check_lines(ports)  # issue #11853: before create_clock
     lines += _clock_lines(clock_port, clock_period_ns, clock_duty_pct)

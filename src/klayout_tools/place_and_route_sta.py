@@ -35,6 +35,7 @@ from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
 from ._sta_request_diag import SPEF_SKIP_EXEMPT_NET
 from ._tcl import tcl_literal as _tcl_literal
+from .pdk_io_library import timing_gap_lines, timing_report
 from .place_and_route_base import (
     _HOLD_VIOLATIONS_BEGIN,
     _HOLD_VIOLATIONS_END,
@@ -56,7 +57,8 @@ from .place_and_route_base import (
     reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
-from .place_and_route_corner_decks import _sweep_macro_libs
+from .place_and_route_corner_decks import _sweep_macro_libs as _sweep_macro_libs
+from .place_and_route_corner_decks import extra_corner_liberties
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
 from .place_and_route_post_route import (
     post_route_marked_pass,
@@ -85,7 +87,7 @@ def _read_stage_metrics(path: str, stage: str) -> dict[str, Any]:
 def _corner_sweep_script_lines(
     *,
     checkpoint_in: str,
-    corners: list[dict[str, str]],
+    corners: list[dict[str, Any]],
     io_spec: dict[str, str],
     clock_port: str | None = None,
     clock_period_ns: float | None = None,
@@ -146,19 +148,8 @@ def _corner_sweep_script_lines(
     extra ``klt sta`` run (and OpenSTA session) per corner, re-reading the
     same ODB/DEF and liberty this session already has loaded.
 
-    The trailing ``report_check_types`` pair (issue #1709's "Two smaller
-    things found alongside" item 1, folded into that issue's own Builder
-    scope by its 2026-09-15 revision -- see
-    :func:`~klayout_tools.place_and_route._design_rule_check_lines`) is the
-    **design-rule** counterpart of the two slack metrics above, and rides in
-    this same session for exactly the same reason they do: this is the only
-    session that loads every swept deck's own ``max_transition``/
-    ``max_capacitance`` limits, so it is the only place a max-transition /
-    max-capacitance verdict at those decks can be measured at all. Run
-    **after** ``estimate_parasitics``, since a slew/capacitance check against
-    an un-estimated network is not a meaningful number. Adds no OpenROAD
-    invocation of its own -- only report calls inside an invocation the
-    ``"route"`` stage already pays for.
+    After estimating parasitics, measure design-rule violations against
+    the swept liberties' own slew and capacitance limits (issue #1709).
 
     Issue #2357: that trailing pair alone cannot tell a caller *which* limit
     a reported violation actually broke -- OpenSTA checks each pin against
@@ -192,10 +183,12 @@ def _corner_sweep_script_lines(
     lines += [
         f"read_liberty -corner {_tcl_literal(corner['name'])} {_tcl_literal(path)}"
         for corner in corners
-        for path in (corner["path"], *_sweep_macro_libs(macros, corner["name"]))
+        for path in (corner["path"], *extra_corner_liberties(corner, macros))
     ]
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
     lines += clocks.declaration_lines()
+    if len(corners) == 1:
+        lines += timing_gap_lines(corners[0].get("io_lefs", ()))
     # read_db restores no SDC, including the boundary delays (#1865).
     lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
     lines += multicycle_lines(multicycle, mode="apply")
@@ -497,6 +490,7 @@ def _post_route_spef_metrics(
     macros: list[dict[str, Any]] | None = None,
     pdk_info: dict[str, Any] | None = None,
     cell_lef: str | None = None,
+    io_lefs: tuple[str, ...] = (),
     library: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """``request.post_route_spef``'s own pipeline (issue #948, Epic #700
@@ -614,8 +608,8 @@ def _post_route_spef_metrics(
     device-terminal pin correlation").
 
     ``abstract_cell_kwargs`` abstracts macros with resolvable pins (#9312) and
-    the standard cells in ``cell_lef`` (#9324), and forwards ``pdk_info`` only for
-    a macro LEF pin source (#9323); a FinFET deck is refused all three (#10309).
+    the core and I/O library cells (#9324, #12387). Macro and I/O LEF pins use
+    the resolved PDK (#9323). FinFET decks extract flat (#10309).
 
     Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` when no
     `klt extract --deck` is known (no ``library["extract_deck"]``, #11834, and no
@@ -640,6 +634,7 @@ def _post_route_spef_metrics(
         macros=macros,
         pdk_info=pdk_info,
         cell_lef=cell_lef,
+        io_lefs=io_lefs,
     )
 
     parasitics = extraction["parasitics"]
@@ -779,7 +774,7 @@ def _worst_corner_slack(corners: list[dict[str, Any]], key: str) -> float | None
 def _run_corner_sweep(
     *,
     checkpoint_in: str,
-    corners: list[dict[str, str]],
+    corners: list[dict[str, Any]],
     io_spec: dict[str, str],
     clocks: ClockConstraints,
     output_dir: str,
@@ -968,6 +963,7 @@ def _run_corner_sweep(
         corner_breakdown = [
             {
                 "name": corners[0]["name"],
+                **timing_report(corners[0], completed.stdout or ""),
                 "setup_slack_ns": worst_setup,
                 "hold_slack_ns": worst_hold,
                 "total_negative_setup_slack_ns": tns_setup,
@@ -1042,6 +1038,7 @@ def _run_corner_sweep(
         corner_breakdown.append(
             {
                 "name": corner_name,
+                **timing_report(corner, corner_completed.stdout or ""),
                 "setup_slack_ns": corner_setup,
                 "hold_slack_ns": corner_hold,
                 "total_negative_setup_slack_ns": (

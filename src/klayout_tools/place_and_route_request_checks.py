@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 
 from . import sdf_export as _sdf_export
 from ._power_activity import validate_power_activity
+from .pdk_io_library import IoLibrary, io_library
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
 from .place_and_route_clock import _UNIT_PIN_LINE, ClockConstraints
@@ -154,6 +155,7 @@ class _RequestLevelChecks(NamedTuple):
     hdl_toplevel: str
     cell_library: str
     requested_corner: str | None
+    io_library: IoLibrary | None
     interconnect_corner: str
     sweep_corners: list[str] | None
     floorplan: dict[str, Any]
@@ -421,6 +423,7 @@ def _validate_request_level(
         hdl_toplevel=hdl_toplevel,
         cell_library=cell_library,
         requested_corner=requested_corner,
+        io_library=io_library(pdk_spec, PlaceAndRouteError),
         interconnect_corner=interconnect_corner,
         sweep_corners=sweep_corners,
         floorplan=floorplan,

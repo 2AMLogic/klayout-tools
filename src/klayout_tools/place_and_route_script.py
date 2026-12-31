@@ -18,6 +18,7 @@ from ._dont_use import hold_repair_exclusions
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
+from .pdk_io_library import preserve_placements
 from .place_and_route_antenna import _antenna_diode_absent as _antenna_diode_absent
 from .place_and_route_antenna import _repair_iterations as _repair_iterations
 from .place_and_route_antenna import _route_diode_cell as _route_diode_cell
@@ -639,6 +640,7 @@ def _stage_script_lines(
     antenna_repair_ratio_margin: int = 0,
     route_from_pass: int | None = None,
     repair_corners: RepairCorners = NO_REPAIR_CORNERS,
+    io_lefs: tuple[str, ...] = (),
 ) -> list[str]:
     """One stage's Tcl; ``route_from_pass`` (issue #11979) resumes the route
     stage from a pass checkpoint: ``checkpoint_in`` is that checkpoint, so the
@@ -646,13 +648,7 @@ def _stage_script_lines(
     from ._power_activity import power_activity_lines
 
     clocks = clocks or ClockConstraints(clock_port, clock_period_ns)
-    # Issue #2635: `request.macros[].lib`, resolved to this run's own
-    # corner. Read immediately after the standard-cell `read_liberty` in
-    # *every* stage (the floorplan stage's own load, and every later stage's
-    # post-`read_db` reload) -- a macro whose timing is only loaded in some
-    # stages would make this verb's own `-metrics`/repair steps see a
-    # different design than the floorplan did. Empty for every pre-#2635
-    # request, leaving each stage script byte-identical.
+    # Every OpenROAD session reloads the same nominal macro and I/O models.
     macro_liberty_lines = [
         f"read_liberty {_tcl_literal(path)}" for path in macro_liberty_paths or []
     ]
@@ -667,6 +663,7 @@ def _stage_script_lines(
             f"read_lef {_tcl_literal(tech_lef)}",
             f"read_lef {_tcl_literal(cell_lef)}",
         ]
+        lines += [f"read_lef {_tcl_literal(path)}" for path in io_lefs]
         macro_lefs = dict.fromkeys(macro["lef"] for macro in macros)
         lines += [f"read_lef {_tcl_literal(path)}" for path in macro_lefs]
         lines += link_design_lines(netlist_path, hdl_toplevel)
@@ -677,6 +674,7 @@ def _stage_script_lines(
         lines += clocks.delay_lines(input_delay_ns, output_delay_ns)
         lines += multicycle_lines(multicycle, mode="validate")
         lines += _floorplan_init_lines(floorplan)
+        lines += preserve_placements(io_lefs)
         lines += macro_placement_lines(macros, io_spec)
         # Issue #2635: `request.macros[].halo` -- a hard placement blockage
         # over each halo'd macro's footprint plus its margin. After

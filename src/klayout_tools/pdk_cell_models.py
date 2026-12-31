@@ -134,25 +134,37 @@ def resolve_cell_models_for_cell_library(
             code="pdk_ambiguous_install",
         )
 
+    return cell_models_in_install(cell_library, info, error_cls), info
+
+
+def cell_models_in_install(
+    cell_library: str,
+    info: dict[str, Any],
+    error_cls: Callable[..., Exception],
+    *,
+    library_kind: str = "standard-cell",
+) -> list[str]:
+    """Ordered model files in an already selected install."""
     try:
         described = descriptor_views(info, cell_library).get("verilog")
     except PdkNotFoundError as exc:
         raise error_cls(str(exc)) from exc
     if described is not None:
-        return list(described), info
+        return list(described)
 
     libs_ref = info["assets"]["libs_ref"]
     if libs_ref is None:
+        target = f" for I/O library '{cell_library}'" if library_kind == "I/O" else ""
         raise error_cls(
             f"cell models not found: resolved PDK install '{info['variant']}' "
-            f"at '{info['root']}' ships no libs_ref asset",
+            f"at '{info['root']}' ships no libs_ref asset{target}",
             code="pdk_no_verilog_view",
         )
 
     lib_dir = os.path.join(libs_ref, cell_library)
     if not os.path.isdir(lib_dir):
         raise error_cls(
-            f"cell models not found: standard-cell library '{cell_library}' "
+            f"cell models not found: {library_kind} library '{cell_library}' "
             f"not found under resolved PDK install '{info['variant']}' at "
             f"'{info['root']}'",
             code="pdk_no_verilog_view",
@@ -161,7 +173,7 @@ def resolve_cell_models_for_cell_library(
     view_dir = os.path.join(lib_dir, "verilog")
     if not os.path.isdir(view_dir):
         raise error_cls(
-            f"cell models not found: standard-cell library '{cell_library}' "
+            f"cell models not found: {library_kind} library '{cell_library}' "
             f"ships no verilog/ view under resolved PDK install "
             f"'{info['variant']}' at '{info['root']}' -- it has no "
             "behavioural simulation models",
@@ -185,4 +197,4 @@ def resolve_cell_models_for_cell_library(
     first_name: dict[tuple[int, int] | str, str] = {}
     for path in models:
         first_name.setdefault(file_identity(path), path)
-    return list(first_name.values()), info
+    return list(first_name.values())
