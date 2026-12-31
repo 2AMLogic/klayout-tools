@@ -193,11 +193,16 @@ def resolve_dont_use_request(
 #: gf180mcu's ``__dly*`` cells (``dlya``..``dlyd`` at ``_1``/``_2``/``_4``, 12
 #: per track variant) are logically buffers, so ABC could take one as an
 #: ordinary buffer. The PDK's LibreLane ``synth_exclude.cells`` does not list
-#: them; its sky130_fd_sc_hd counterpart does exclude that library's delay
-#: buffers from synthesis.
+#: them. The sky130_fd_sc_hd LibreLane ``synth_excluded.cells`` lists its
+#: signal and clock delay buffers for PnR timing (issue #12063).
 SYNTH_ONLY_DONT_USE_GLOBS: dict[str, tuple[str, ...]] = {
-    library: (f"{library}__dly*",)
-    for library in ("gf180mcu_fd_sc_mcu7t5v0", "gf180mcu_fd_sc_mcu9t5v0")
+    "gf180mcu_fd_sc_mcu7t5v0": ("gf180mcu_fd_sc_mcu7t5v0__dly*",),
+    "gf180mcu_fd_sc_mcu9t5v0": ("gf180mcu_fd_sc_mcu9t5v0__dly*",),
+    "sky130_fd_sc_hd": (
+        "sky130_fd_sc_hd__dlygate*",
+        "sky130_fd_sc_hd__dlymetal*",
+        "sky130_fd_sc_hd__clkdlybuf*",
+    ),
 }
 
 

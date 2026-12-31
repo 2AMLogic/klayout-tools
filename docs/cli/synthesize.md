@@ -1019,31 +1019,40 @@ anywhere in this flow.
   `sg13cmos5l_sdfbbp_1`, `sg13cmos5l_dfrbp_2`. `klt place-and-route` reads
   the same table, so it applies these exclusions too (see
   [Library cell exclusions](place-and-route.md#library-cell-exclusions)).
-- **gf180mcu delay cells, synthesis only** (issue #12036). For
-  `gf180mcu_fd_sc_mcu7t5v0` and `gf180mcu_fd_sc_mcu9t5v0` the built-in
-  exclusion is `<cell_library>__dly*`: the `dlya`/`dlyb`/`dlyc`/`dlyd` cells
-  (`_1`, `_2`, `_4`). They are logically buffers, so without it ABC can take
-  one as an ordinary buffer. It is listed in `cell_exclusions.library_defaults`
-  and `effective` and follows `constraints.dont_use_mode` like any other
-  built-in entry. `klt place-and-route` does **not** read it, so
-  `repair_timing -hold` can still insert delay cells (a delay cell is not
-  excluded there unless `library.dont_use` says so). Reproduction: a
-  registered 64-bit add/sub/logic/shift datapath on `mcu9t5v0`
-  `ss_125C_4v50` (`clock_period_ns: 5`, `abc_constr` driver `buf_2`, load
-  13.43 fF; Yosys 0.67+post, gf180mcuD) maps five `dlya_1`/`dlya_2` cells
-  with `dont_use_mode: "none"` and none by default, at the same instance count
-  (1545). ABC's `critical_path_ps` was 31763 and 31759 respectively, so this
-  example shows the mapping and not a delay gain. The test is
-  `tests/test_synthesize_delay_cells.py`. A delay cell can still reach the
-  netlist: a Yosys build without `abc -dont_use` drops the default, and an
-  instance written by name in the source or `latch_map` is not rewritten.
-  While the default is active (`dont_use_mode: "additive"`), a
-  `delay_cell_mapped` warning then names each such cell type and its instance
-  count; `"replace"` and `"none"` turn the warning off with the default. The
-  other libraries have no such
-  default; in particular `sky130_fd_sc_hd`'s delay buffers (`dlygate*`,
-  `dlymetal*`, `clkdlybuf*`) are still mappable unless the request excludes
-  them.
+- **Delay cells reserved for PnR hold repair** (issues #12036 and #12063).
+  Synthesis excludes the following cells from mapping by default.
+
+  - `sky130_fd_sc_hd` excludes `sky130_fd_sc_hd__dlygate*`,
+    `sky130_fd_sc_hd__dlymetal*` and `sky130_fd_sc_hd__clkdlybuf*`. LibreLane's
+    `synth_excluded.cells` lists them as signal and clock delay buffers for PnR timing.
+  - `gf180mcu_fd_sc_mcu7t5v0` and `gf180mcu_fd_sc_mcu9t5v0` exclude
+    `<cell_library>__dly*` (the `dlya`/`dlyb`/`dlyc`/`dlyd` cells at
+    `_1`, `_2` and `_4` drive strengths).
+
+  ABC can map these cells as ordinary buffers. The patterns appear in
+  `cell_exclusions.library_defaults` and, when applied, in `effective`.
+  `constraints.dont_use_mode: "none"` turns off all exclusions. In
+  `"replace"` mode only the caller's list applies. A request naming an
+  excluded `abc_constr.driving_cell` is rejected. Synthesis preplacement
+  repair receives the effective list. In `klt place-and-route`, hold repair
+  can use these cells unless the caller excludes them with `library.dont_use`.
+
+  If a delay cell reaches the netlist under the default `"additive"` mode,
+  the `delay_cell_mapped` warning names each cell type and its instance count.
+  This can happen when Yosys lacks `abc -dont_use` or the source or
+  `latch_map` instantiates the cell directly. The `"replace"` and `"none"`
+  modes turn off this warning.
+
+  For example, a registered 64-bit add/sub/logic/shift datapath on `mcu9t5v0`
+  `ss_125C_4v50` (`clock_period_ns: 5`, driver `buf_2`, load 13.43 fF,
+  Yosys 0.67+post, gf180mcuD) maps five `dlya_1`/`dlya_2` cells with
+  `dont_use_mode: "none"` and zero by default. Both runs used 1545 instances.
+  ABC reported `critical_path_ps` of 31763 and 31759 respectively.
+  On `sky130_fd_sc_hd` at `ss_100C_1v60`, the 128-bit datapath with
+  driver `buf_1` and load 33.442 fF mapped two `clkdlybuf4s50_2` cells
+  with the former defaults and zero with all five exclusions. Both runs
+  used 3155 cells (Yosys 0.67+post, sky130A f6eeac7d).
+  `tests/test_synthesize_delay_cells.py` exercises both datapaths.
 - **`-dont_use <glob>` from the request**, once per
   `constraints.dont_use` entry (issue #2382) — see the sub-section
   immediately below.
@@ -1800,9 +1809,9 @@ across those boundaries.
   "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
   "wire_load_reported": true,
   "wire_load": null,
-  "critical_path_ps": 2485.93,
+  "critical_path_ps": 2482.53,
   "delay_target_ps": null,
-  "regions": [{"module": "top", "critical_path_ps": 2485.93}]
+  "regions": [{"module": "top", "critical_path_ps": 2482.53}]
 }
 ```
 
@@ -2757,13 +2766,10 @@ steps and its `stime -p` report both run and `timing` is still populated;
 only `-D` is omitted, leaving ABC's mapper and sizers to optimize
 untargeted exactly as they did before this field was consumed.
 `timing.delay_target_ps` is `null` in that case, so a caller can always tell
-a targeted run from an untargeted one. Measured effect of the target on
-`gcd` (sky130, issue #807; re-verified against CI's own pinned, from-source
-Yosys 0.67+post build — `scripts/install-yosys.sh` — per issue #967, see the
-note below on build-platform sensitivity): untargeted maps to 3238.11 µm² at
-2485.93 ps; `clock_period_ns: 10` maps to 3001.63 µm² at 3072.40 ps — a
-relaxed target buys area back at the cost of delay, so the value is a real
-caller decision rather than something this command should pick.
+a targeted run from an untargeted one. With the sky130 synthesis defaults,
+the untargeted GCD worked example maps to 3119.24 µm² at 2482.53 ps.
+Setting `clock_period_ns: 10` gives 3001.63 µm² at 3072.40 ps on the
+same Yosys 0.67+post build and typical-corner Liberty.
 
 ### Yosys budget overrides (issue #5773)
 
@@ -2839,7 +2845,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
   "run_id": "run-example",
   "status": "ok",
   "instance_count": 347,
-  "area_um2": 3238.1056,
+  "area_um2": 3119.2416,
   "sequential_area_um2": 1251.2,
   "instance_counts_by_type": {
     "sky130_fd_sc_hd__a211o_1": 1,
@@ -2849,7 +2855,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
     {
       "module": "gcd",
       "instances": 1,
-      "area_um2": 3238.1056,
+      "area_um2": 3119.2416,
       "sequential_area_um2": 1251.2,
       "instance_count": 347
     }
@@ -2879,7 +2885,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
     "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
     "wire_load_reported": true,
     "wire_load": null,
-    "critical_path_ps": 2485.93,
+    "critical_path_ps": 2482.53,
     "delay_target_ps": null
   },
   "sta": {
@@ -2908,8 +2914,14 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
   "cell_exclusions": {
     "mode": "additive",
     "requested": [],
-    "library_defaults": ["sky130_fd_sc_hd__lpflow_*", "sky130_fd_sc_hd__probe*"],
-    "effective": ["sky130_fd_sc_hd__lpflow_*", "sky130_fd_sc_hd__probe*"],
+    "library_defaults": [
+      "sky130_fd_sc_hd__lpflow_*", "sky130_fd_sc_hd__probe*",
+      "sky130_fd_sc_hd__dlygate*", "sky130_fd_sc_hd__dlymetal*", "sky130_fd_sc_hd__clkdlybuf*"
+    ],
+    "effective": [
+      "sky130_fd_sc_hd__lpflow_*", "sky130_fd_sc_hd__probe*",
+      "sky130_fd_sc_hd__dlygate*", "sky130_fd_sc_hd__dlymetal*", "sky130_fd_sc_hd__clkdlybuf*"
+    ],
     "validated": null,
     "engine_supports_dont_use": true
   },
@@ -4812,7 +4824,7 @@ $ klt synthesize request.json --format json
   "run_id": "run-example",
   "status": "ok",
   "instance_count": 347,
-  "area_um2": 3238.1056,
+  "area_um2": 3119.2416,
   "sequential_area_um2": 1251.2,
   "timing": {
     "source": "abc_stime",
@@ -4820,7 +4832,7 @@ $ klt synthesize request.json --format json
     "scope_note": "ABC uses the configured output load in place of actual sink load across region boundaries. Design-wide timing closure requires a separate check even when every region meets the target.",
     "wire_load_reported": true,
     "wire_load": null,
-    "critical_path_ps": 2485.93,
+    "critical_path_ps": 2482.53,
     "delay_target_ps": null
   },
   "structural": {
@@ -4840,11 +4852,11 @@ $ klt synthesize request.json --format json
 }
 ```
 
-347 standard-cell instances, 3238.1056 µm² total (1251.2 µm² sequential),
-2485.93 ps ABC-estimated critical path, and **zero** `lpflow_*`/`probe*`
-cells — measured live on Yosys 0.67+post, CI's own pinned, from-source
-build (`scripts/install-yosys.sh`, run in CI's Linux/x86_64/gcc
-environment), against a volare `sky130A` install. Note this particular
+347 standard-cell instances, 3119.2416 µm² total (1251.2 µm² sequential),
+2482.53 ps ABC-estimated critical path, and **zero** cells matching any of
+the five default exclusions. These values were measured on Linux x86_64 with
+Yosys 0.67+post (GCC) and the CI-pinned `sky130A` typical-corner Liberty
+from `scripts/fetch-sky130-liberty.sh`. Note this particular
 design is **sequential** (it has a clocked `always` block) — see
 "Equivalence gate" above, `--verify-equivalence` needs
 `--equiv-engine yosys-sequential` on it. GCD
@@ -4852,18 +4864,16 @@ carries no latches/comb loops/multi-driven nets, so `structural.has_critical`
 is `false` and the exit code is `0`.
 
 **Build-platform sensitivity (issue #967):** ABC's greedy sizing
-heuristics are sensitive to the compiler/OS a given Yosys build was
-compiled with, not just its version — the identical Yosys 0.67 source tag,
-built locally on macOS ARM64/AppleClang, maps this same design to
-`area_um2=3126.7488` at `2485.44 ps` instead. The numbers above are CI's
-own measurement and are what `tests/test_synthesize.py`'s exact-number
-golden asserts; treat them as anchored to CI's specific build platform, not
-as a general "Yosys 0.67" invariant reproducible from any machine.
+heuristics depend on the compiler and OS used to build Yosys. For example,
+with the former two exclusions, the same Yosys 0.67 source mapped GCD to
+3126.7488 µm² at 2485.44 ps on macOS ARM64/AppleClang and 3238.1056 µm²
+at 2485.93 ps on Linux x86_64/GCC. The worked-example regression in
+`tests/test_synthesize.py` uses the Linux measurement with the current exclusions.
 
 Before the ABC constraint/exclusion flags landed (issue #807), the same
 request — issue #807's own pre-change measurement — mapped to
 **335 instances / 2951.5808 µm²** with no delay number at all and 19
-`lpflow_*` power-isolation instances in the netlist. The ~10% area
+`lpflow_*` power-isolation instances in the netlist. The ~6% area
 difference is the cost of ABC's `buffer`/`upsize`/`dnsize` sizing plus the
 exclusion list; supplying `constraints.clock_period_ns` gives the caller
 the knob to trade it back (see the request table above). Yosys's own

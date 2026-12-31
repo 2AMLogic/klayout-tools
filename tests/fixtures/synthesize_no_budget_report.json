@@ -11,12 +11,18 @@
   "cell_exclusions": {
     "effective": [
       "sky130_fd_sc_hd__lpflow_*",
-      "sky130_fd_sc_hd__probe*"
+      "sky130_fd_sc_hd__probe*",
+      "sky130_fd_sc_hd__dlygate*",
+      "sky130_fd_sc_hd__dlymetal*",
+      "sky130_fd_sc_hd__clkdlybuf*"
     ],
     "engine_supports_dont_use": true,
     "library_defaults": [
       "sky130_fd_sc_hd__lpflow_*",
-      "sky130_fd_sc_hd__probe*"
+      "sky130_fd_sc_hd__probe*",
+      "sky130_fd_sc_hd__dlygate*",
+      "sky130_fd_sc_hd__dlymetal*",
+      "sky130_fd_sc_hd__clkdlybuf*"
     ],
     "mode": "additive",
     "requested": [],
