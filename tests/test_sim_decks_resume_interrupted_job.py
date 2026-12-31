@@ -125,6 +125,20 @@ def test_a_job_that_comes_back_keeps_its_id(tmp_path, fleet, monkeypatch, reads)
     assert report["environment"]["remote"]["job_id"] == first
 
 
+def test_a_job_cancelled_during_the_wait_is_replaced(tmp_path, fleet, monkeypatch):
+    path = _timed_request(tmp_path)
+    _run(path, resume=False, submit_only=True)
+    (first,) = fleet.launched
+    _real_polls(monkeypatch)
+    _script(monkeypatch, fleet, "interrupted", "interrupted", "cancelled")
+
+    report = _run(path)
+
+    (_, replacement) = fleet.launched
+    assert _statuses(report) == dict.fromkeys(IDS, "pass")
+    assert report["environment"]["remote"]["job_id"] == replacement != first
+
+
 def test_a_disabled_grace_keeps_waiting_on_the_reclaimed_job(
     tmp_path, fleet, monkeypatch
 ):
