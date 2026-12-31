@@ -86,7 +86,9 @@ from ._drc_negative_control_args import (
 )
 from ._drc_request_fields import (
     _expect_deck_hash,
+    _expect_input_hash,
     _expect_rule_categories,
+    _request_layout,
     _request_rules,
     _request_violation_caps,
 )
@@ -143,6 +145,7 @@ def run(args: argparse.Namespace) -> int:
         request_arg = args.file
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
+        _drc_batch_cmd.refuse_release_input(args)
         if args.keep_deck_artifacts is not None and args.engine == "curated":
             raise DrcError("--keep-deck-artifacts requires --engine klayout or both")
         _drc_deck_output.check_engine(args)
@@ -227,6 +230,7 @@ _REQUEST_FIELD_DESTS = {
     "expect_rule_categories": "expect_rule_categories",
     "expect_rule_categories_file": "expect_rule_categories_file",
     "expect_deck_hash": "expect_deck_hash",
+    "expect_input_hash": "expect_input_hash",
     "min_klayout_version": "min_klayout_version",
     "klayout_binary": "klayout_binary",
     "negative_control": "negative_control",
@@ -284,7 +288,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
     return argparse.Namespace(
         **{
             **vars(args),
-            "file": _path("file"),
+            "file": _request_layout(request, _path),
             "deck": _str("deck"),
             "top": _str("top"),
             # `args.engine` (still its parser default; `reject_argv_flags`
@@ -313,6 +317,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             # directory, like every other path field.
             "expect_rule_categories_file": _path("expect_rule_categories_file"),
             "expect_deck_hash": _expect_deck_hash(request),
+            "expect_input_hash": _expect_input_hash(request),
             "min_klayout_version": _str("min_klayout_version"),
             "klayout_binary": _path("klayout_binary"),
             "keep_deck_artifacts": _path("keep_deck_artifacts"),

@@ -300,7 +300,8 @@ no `$feol`; see "Overriding a deck constant"):
 | ----- | ---- | --------------- |
 | `schema` | string | — (optional contract identifier; omit it, or set it to `klt.drc.request/1`. A document declaring any *other* value is rejected rather than reinterpreted.) |
 | `_comment` | any | — (optional annotation, issue #10096; accepted and ignored — any JSON value, never read, validated or echoed) |
-| `file` | string | `<file>` — **required**; the only required field. A relative value resolves against the request document's directory, not the cwd (see [Relative paths](#relative-paths)); a missing file's error names that base directory. |
+| `file` | string | `<file>` — **required**; the only required field. A relative value resolves against the request document's directory, not the cwd (see [Relative paths](#relative-paths)); a missing file's error names that base directory. Under `--backend batch --engine klayout` it may instead be an `http(s)` URL, used as written (see [Release layout by URL](#release-layout-by-url)). |
+| `expect_input_hash` | string | `--expect-input-hash` (`sha256:<64 hex>`). The pin of a `file` URL: required with one, refused without one and on a local run. See [Release layout by URL](#release-layout-by-url). |
 | `deck` | string | `--deck` |
 | `top` | string | `--top` |
 | `engine` | string | `--engine` (`"curated"` or `"klayout"`) |
@@ -818,7 +819,8 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   `--list-rule-categories` run on this host; with an explicit
   `--backend batch` they are refused (exit `1`).
 - **What is uploaded.** The git-tracked files under the layout's checkout
-  (narrow with `--batch-root` / `--batch-include` / `--batch-exclude`, as for
+  (for a [layout URL](#release-layout-by-url), which has none, see there;
+  narrow with `--batch-root` / `--batch-include` / `--batch-exclude`, as for
   `klt extract`; capped at 64 MiB uncompressed) plus a generated
   `request.json`: the run's own [request document](#request-document), field
   for field, executed on the runner as `klt drc request.json` with
@@ -959,6 +961,57 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   `error.code` where the transport assigns one, or the runner's own error,
   and names the job id (`error.job_id`); DRC is never run on this host
   instead.
+
+### Release layout by URL
+
+A layout above the 64 MiB source-tree cap cannot be uploaded: narrowing
+`--batch-root` or the globs does not help when the layout is the large file.
+Give the layout as a URL with the SHA-256 of its bytes instead (issue #12363),
+and the runner fetches it itself:
+
+```bash
+klt drc https://github.com/<org>/<repo>/releases/download/<tag>/top.gds.gz \
+    --expect-input-hash sha256:<64 hex, e.g. from `sha256sum top.gds.gz`> \
+    --backend batch --engine klayout --pdk sky130A \
+    --deck-file decks/signoff.drc --max-violations 0 \
+    --wait-for-capacity 600 --format json -o drc.json
+```
+
+The request-document form sets `file` to the URL and `expect_input_hash` to
+the digest. No local copy of the layout or Git entry for it is needed.
+
+- **Supported references.** `http://` or `https://` URLs that download without
+  credentials (redirects are followed, as release downloads need). The URL
+  must be percent-encoded and carry no user info, query or fragment: it is
+  written into the job and the report, so it must not hold a token. That rules
+  out pre-signed URLs and private-repository assets. Only `--engine klayout`
+  takes a URL, only under `--backend batch`.
+- **The pin is required** (`sha256:` plus 64 lower-case hex digits) and covers
+  the exact bytes served -- for a compressed layout, the gzip file, not what it
+  inflates to. A missing or malformed pin is refused before anything is
+  uploaded; so is a pin given with a layout path.
+- **On the runner.** After the deck pin check, if any, the job fetches the URL
+  with `curl` into `.klt-release-input/` in its scratch directory, hashes the
+  file and starts `klt drc` on it only when the digest matches. Deck options
+  and verdict exit codes are unchanged. The runner's klt needs no support for
+  the feature: its `request.json` names an ordinary file.
+- **Failures** are exit `1`, name the job id and leave DRC unrun:
+  `batch_input_fetch_failed` (with `curl`'s exit status and the HTTP status)
+  or `batch_input_digest_mismatch` (with the expected and fetched digests). An
+  instance is still launched, since only the runner reads the URL.
+- **Time.** The fetch spends from `--batch-timeout-s`: `klt drc` gets what is
+  left of it.
+- **The source tree** holds the other tracked inputs, under the same 64 MiB
+  cap. With no layout to anchor it, the default root is the checkout of
+  `deck_file`, else of the current directory; `--batch-root`,
+  `--batch-include` and `--batch-exclude` apply as usual. A tracked copy of
+  the layout inside the selected files is still uploaded and counted.
+- **Report provenance.** `environment.remote.release_input` records
+  `{"url": ..., "content_hash": "sha256:..."}`, and
+  `provenance.input.content_hash` is the runner's own hash of the file it ran
+  -- the client fails the run if the two differ. `file` is
+  `{"path": null, "scope": "external"}`, as on every batch report, so
+  `klt drc --check drc.json <local copy>` needs the downloaded layout named.
 
 ### Partial results after a timeout
 

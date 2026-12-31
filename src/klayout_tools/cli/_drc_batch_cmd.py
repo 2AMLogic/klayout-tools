@@ -23,6 +23,7 @@ import json
 import os
 from typing import Any
 
+from .. import _drc_batch_release_input as release_input
 from .. import drc_batch
 from .._paths import looks_like_request_document
 from ..drc import REQUEST_SCHEMA, DrcError, load_request_arg
@@ -37,6 +38,7 @@ BATCH_ONLY_DEFAULTS: dict[str, Any] = {
     "batch_root": None,
     "batch_include": None,
     "batch_exclude": None,
+    "expect_input_hash": None,
 }
 
 #: Request fields that hold a path, resolved against a request document's
@@ -73,6 +75,8 @@ def maybe_run(args: argparse.Namespace) -> int | None:
             batch_spec = request.pop("batch", None)
             for key in _PATH_FIELDS:
                 value = request.get(key)
+                if key == "file" and release_input.is_reference(value):
+                    continue
                 if isinstance(value, str) and not os.path.isabs(value):
                     request[key] = os.path.join(base_dir, value)
             args = drc_cmd._apply_request(
@@ -103,6 +107,16 @@ def maybe_run(args: argparse.Namespace) -> int | None:
     # normalized by ``_apply_request`` in the request-document branch, so
     # ``args.portable_paths`` and ``args.file`` are set exactly as locally.
     return drc_cmd._emit_report(_drc_portable.apply(report, args), args)
+
+
+def refuse_release_input(args: argparse.Namespace) -> None:
+    """Refuse, on the local path, the batch-only layout URL and its pin (issue
+    #12363) -- including from a request document, which only now is read."""
+    if args.expect_input_hash is not None or release_input.is_reference(args.file):
+        raise DrcError(
+            "a layout URL and expect_input_hash require --backend batch; "
+            "download the layout and give its path to run locally"
+        )
 
 
 def _refuse_batch_only_flags(args: argparse.Namespace) -> None:
