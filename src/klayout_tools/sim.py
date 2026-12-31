@@ -111,6 +111,7 @@ from . import (
     sim_cycle_mean,
     sim_dc_waveform,
     sim_decks,
+    sim_decks_reduce,
     sim_decks_resume,
     sim_derive,
     sim_energy,
@@ -1385,12 +1386,11 @@ def run_sim(
       clamped by a set ``$KLT_SIM_MAX_WORKERS`` (:data:`MAX_WORKERS_ENV`)
       for library callers exactly as for the CLI. Sizing: the guide's
       "Execution backends".
-    - ``hosts`` (``--hosts``): shard the expanded unit list (corners x
-      Monte Carlo samples) across this many hosts, ``1`` by default. See
-      the guide's "Fleet sharding (`remote.hosts`)".
-    - ``max_units_per_job``, ``max_concurrent_jobs``: ``batch`` job
-      splitting and in-flight bound. See the guide's
-      "Three budgets, and the fleet's whole-job ceiling".
+    - ``hosts`` (``--hosts``): shard the expanded unit list (corners x Monte Carlo
+      samples) across this many hosts, ``1`` by default. See the guide's
+      "Fleet sharding (`remote.hosts`)".
+    - ``max_units_per_job``, ``max_concurrent_jobs``: ``batch`` job splitting and
+      in-flight bound. See "Three budgets, and the fleet's whole-job ceiling".
     - ``budget_s`` overrides ``options.wall_clock_budget_s``. Passing
       ``None`` uses the request's budget, which defaults to unbounded.
       Remote and batch workers enforce the effective budget from each
@@ -1401,13 +1401,12 @@ def run_sim(
     - ``plot_dir`` (``--plot``): directory for per-signal waveform SVGs;
       forces waveforms and kept artifacts on for the run. See the guide's
       "Waveform plots".
-    - ``fail_fast_probe``: abort the whole grid up front when a
-      calibration slice says ``options.timeout_s`` cannot cover the
-      analysis window. See the guide's "Timeout-budget preflight".
-    - ``fail_on_diagnostic``: diagnostic codes that grade a corner
-      ``status: "inconclusive"``; an unrecognised code raises
-      :class:`SimError`. See the guide's
-      "Grading a recovered diagnostic as inconclusive".
+    - ``fail_fast_probe``: abort the whole grid up front when a calibration
+      slice says ``options.timeout_s`` cannot cover the analysis window. See
+      the guide's "Timeout-budget preflight".
+    - ``fail_on_diagnostic``: diagnostic codes that grade a corner ``status:
+      "inconclusive"``; an unrecognised code raises :class:`SimError`. See the
+      guide's "Grading a recovered diagnostic as inconclusive".
     - ``require_pdk_match``: ``batch`` corner and deck-list requests -- grade
       each unit against its worker's PDK revision; an unpinned blocking run
       with no local stamp is refused. See "Requiring a PDK revision match".
@@ -1432,9 +1431,9 @@ def run_sim(
       ``capacity_retries`` (``--capacity-retries``): ``batch`` capacity
       refusals: launch wait budget and extra passes on sharded corner or
       deck runs. See the guide's "Capacity refusal and `batch_no_capacity`".
-    - ``command_approvals`` (``--command-approvals``): command lists only
-      -- the trusted approvals file, else ``$KLT_SIM_COMMAND_APPROVALS``;
-      refused on any other form.
+    - ``command_approvals`` (``--command-approvals``): command lists and deck
+      ``reduce`` steps -- the trusted approvals file, else
+      ``$KLT_SIM_COMMAND_APPROVALS``; refused on any other request.
     - ``collect_partial`` (``--collect-partial``): with ``attach_job_id``
       naming a shard map, return the finished shards without waiting.
     - ``adopt_legacy_fingerprint``: adopt an older client's corner-request shard
@@ -1517,10 +1516,8 @@ def run_sim(
             command_approvals=command_approvals,
             _ownership=_ownership,
         )
-    if command_approvals is not None:
-        raise SimError(
-            "--command-approvals only applies to command-list requests (`commands`)"
-        )
+    if command_approvals is not None and not sim_decks_reduce.declared(request):
+        raise SimError("--command-approvals is for command-list and `reduce` requests")
     if sim_decks.DECKS_FIELD in request:
         return _dispatch_deck_request(
             request,
@@ -1537,6 +1534,7 @@ def run_sim(
             max_units_per_job=max_units_per_job,
             max_concurrent_jobs=max_concurrent_jobs,
             collect_partial=collect_partial,
+            command_approvals=command_approvals,
             dry_run=dry_run,
             submit_only=submit_only,
             attach_job_id=attach_job_id,
@@ -1664,6 +1662,7 @@ def _dispatch_deck_request(
     collect_partial: bool = False,
     report_out: str | None = None,
     submit_token: str | None = None,
+    command_approvals: str | None = None,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
@@ -1752,6 +1751,7 @@ def _dispatch_deck_request(
         report_out=report_out,
         submit_token=submit_token,
         _ownership=_ownership,
+        command_approvals=command_approvals,
     )
     settle_deck_engine_version_pin(
         engine_version_pin, resolved_backend, report, dry_run, submit_only, request_dir

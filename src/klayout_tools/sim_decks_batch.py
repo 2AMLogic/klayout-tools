@@ -43,6 +43,7 @@ from . import (
     sim_deck_init_provenance,
     sim_decks,
     sim_decks_pool_width,
+    sim_decks_reduce,
     sim_decks_resume,
     sim_decks_thread_pin,
     sim_remote,
@@ -54,6 +55,7 @@ from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_corner_keys import remote_key_warnings
 from .sim_decks import DECKS_FIELD
+from .sim_decks_timeout import unit_budget_s
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
 
@@ -107,6 +109,7 @@ def _deck_batch_command(
         + f'{sim_decks_pool_width.POOL_RECORD_DIR_ENV}="$EDA_OUTPUT_DIR" '
         + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
         "--backend local-parallel --format json"
+        + sim_decks_reduce.job_flag(worker_request)
         + physical_cores_worker_flag(worker_request.get("options"))
         + f' --outdir "$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}"'
         f' > "$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"'
@@ -139,7 +142,7 @@ def balanced_slices(
     serial = sim_batch_plan.deck_serial_worst_s
     if fits(serial(units)):
         return [units]
-    if fits(max(unit["timeout_s"] for unit in units)):
+    if fits(max(map(unit_budget_s, units))):
         # Boundaries move with the job count, so a binary search could skip
         # the first fitting partition when neighboring decks have unequal budgets.
         for jobs in range(2, len(units)):
@@ -218,6 +221,9 @@ def preflight_deck_member(
         request_dir=os.path.dirname(os.path.abspath(request_path)),
         allow_worker_form=False,
     )
+    if check_budget_ceiling:  # not an attach, which collects and runs nothing
+        # The set takes no --command-approvals: the environment governs.
+        sim_decks_reduce.approve(units, None, backend="batch")
     config, largest = assess_deck_list(
         request,
         units,
@@ -254,7 +260,7 @@ def describe_deck_units(
     ``job_unit_count`` stays absent, as it does for a corner request."""
     described = sim_batch.assess_job_ceiling(
         unit_count=len(units),
-        per_unit_timeout_s=max(unit["timeout_s"] for unit in units),
+        per_unit_timeout_s=max(map(unit_budget_s, units)),
         config=config,
     )
     fields = ("unit_count", "job_unit_count", "per_unit_timeout_s", "max_units_per_job")
@@ -325,6 +331,7 @@ def _prepare_decks_batch(
         max_launch_attempts=config.max_launch_attempts,
         inputs=(
             *(_job_input(item, expected) for item in files),
+            *sim_decks_reduce.job_inputs(units, local_paths),
             sim_batch.BatchJobInput(
                 name=remote_transport.REMOTE_REQUEST_FILENAME,
                 label="request",

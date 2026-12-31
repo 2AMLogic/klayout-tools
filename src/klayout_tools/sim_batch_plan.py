@@ -26,14 +26,15 @@ from .sim_batch import (
 from .sim_batch_capacity import CapacityWait
 from .sim_batch_job_timeout import deck_serial_ceiling_warning
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
+from .sim_decks_timeout import unit_budget_s
 
 
 def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
-    """Fully-serial worst case of a deck list: every unit's own ``timeout_s``,
-    one after another. The single definition shared by the submit path
-    (``sim_decks_batch._prepare_decks_batch``), the attach path and the
-    ``--batch-set`` preflight (issue #5337), so they cannot drift."""
-    return sum(unit["timeout_s"] for unit in units)
+    """Fully-serial worst case of a deck list: every unit's own
+    :func:`unit_budget_s`, one after another. The single definition shared by the
+    submit path (``sim_decks_batch._prepare_decks_batch``), the attach path and
+    the ``--batch-set`` preflight (issue #5337), so they cannot drift."""
+    return sum(unit_budget_s(unit) for unit in units)
 
 
 def deck_job_timeout_s(config: BatchConfig, serial_worst_s: float) -> int:
@@ -68,21 +69,22 @@ def deck_unit_over_bound_warning(
     if bound_s is None:
         return None
     over = sorted(
-        (unit for unit in units if unit["timeout_s"] > bound_s),
-        key=lambda unit: unit["timeout_s"],
+        (unit for unit in units if unit_budget_s(unit) > bound_s),
+        key=unit_budget_s,
         reverse=True,
     )
     if not over:
         return None
     largest = over[0]
-    unit_s = largest["timeout_s"]
+    unit_s = unit_budget_s(largest)
+    reducer = " with its reducer" if "reduce" in largest else ""
     ceiling_s = config.max_job_seconds
     message = (
-        f"decks[] unit {largest['id']!r} states timeout_s {unit_s:g}s, over the "
-        f"stated batch.job_timeout_s of {bound_s:g}s ({len(over)} of {len(units)} "
-        "unit(s) over the bound): a job still running at its bound is killed and "
-        "every unit it holds is reported batch_job_timeout, so a unit budgeted "
-        "above the bound can never use its budget -- "
+        f"decks[] unit {largest['id']!r} states timeout_s {unit_s:g}s{reducer}, "
+        f"over the stated batch.job_timeout_s of {bound_s:g}s ({len(over)} of "
+        f"{len(units)} unit(s) over the bound): a job still running at its bound is "
+        "killed and every unit it holds is reported batch_job_timeout, so a unit "
+        "budgeted above the bound can never use its budget -- "
     )
     if unit_s > ceiling_s:
         message += (

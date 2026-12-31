@@ -269,6 +269,8 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             ("a positional request", args.request),
             ("--attach", getattr(args, "attach_job_id", None)),
             ("--attach-deck", getattr(args, "attach_decks", None)),
+            # Members read $KLT_SIM_COMMAND_APPROVALS (issue #12336).
+            ("--command-approvals", getattr(args, "command_approvals", None)),
             ("--plot", args.plot),
             ("--op-lint", getattr(args, "op_lint", False)),
             ("--submit-only", getattr(args, "submit_only", False)),
