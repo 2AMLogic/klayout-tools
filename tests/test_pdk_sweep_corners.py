@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.sweep_load_fixtures import load_branches
 from klayout_tools.pdk_cells import _descriptor_liberty, list_lib_corners
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from test_place_and_route import (
@@ -64,12 +65,10 @@ def test_route_sweeps_one_merged_descriptor_corner(tmp_path, monkeypatch, select
         "max_capacitance_violation_count_vs_library",
     } <= corner.keys()
     script = Path(_corner_sweep_script(request)).read_text().splitlines()
-    assert [line for line in script if line.startswith("define_corners ")] == [
-        "define_corners TT"
-    ]
-    assert [line for line in script if line.startswith("read_liberty -corner ")] == [
-        f"read_liberty -corner TT {selected}"
-    ]
+    assert load_branches(script) == (
+        ["define_corners TT", f"read_liberty -corner TT {selected}"],
+        [f"read_liberty {selected}", f"define_scene TT -liberty [list {selected}]"],
+    )
 
 
 def test_string_decks_use_descriptor_order_and_safe_artifact_names(

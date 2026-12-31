@@ -79,6 +79,7 @@ from helpers.place_and_route_merge import (
 )
 from helpers.subprocess_fakes import CLOCK_METRICS as _CLOCK_METRICS
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
+from helpers.sweep_load_fixtures import load_branches
 from klayout_tools import _paths, place_and_route, place_and_route_warnings
 from klayout_tools import extract as extract_module
 from klayout_tools import pdk as pdk_module
@@ -7480,21 +7481,20 @@ def test_corner_sweep_script_defines_every_shipped_corner(tmp_path, monkeypatch)
     run_place_and_route(request_path)
 
     sweep_lines = _script_lines(_corner_sweep_script(request_path))
-    define_corners_line = next(
-        line for line in sweep_lines if line.startswith("define_corners")
-    )
-    tags = define_corners_line.split()[1:]
+    define_corners, define_scene = load_branches(sweep_lines)
+    tags = define_corners[0].split()[1:]
     assert sorted(tags) == ["ff_n40C_1v95", "ss_100C_1v60", "tt_025C_1v80"]
     for tag in tags:
-        assert f"read_liberty -corner {tag} " in "\n".join(sweep_lines)
+        assert f"read_liberty -corner {tag} " in "\n".join(define_corners)
 
     # `define_corners` must precede every `read_liberty` in the session
-    # (OpenSTA's own `STA-482` ordering rule).
-    define_index = sweep_lines.index(define_corners_line)
-    read_liberty_indices = [
-        i for i, line in enumerate(sweep_lines) if line.startswith("read_liberty")
+    # (OpenSTA's own `STA-482` ordering rule); `define_scene` follows them.
+    assert define_corners[0].startswith("define_corners ")
+    assert [line.split()[0] for line in define_scene] == [
+        *["read_liberty"] * 3,
+        *["define_scene"] * 3,
     ]
-    assert all(define_index < i for i in read_liberty_indices)
+    assert [line.split()[1] for line in define_scene[3:]] == tags
 
     assert f"read_db {os.path.dirname(request_path)}" in "".join(
         line for line in sweep_lines if line.startswith("read_db")
@@ -7538,10 +7538,8 @@ def test_corner_sweep_excludes_ccsnoise_variant(tmp_path, monkeypatch):
     run_place_and_route(request_path)
 
     sweep_lines = _script_lines(_corner_sweep_script(request_path))
-    define_corners_line = next(
-        line for line in sweep_lines if line.startswith("define_corners")
-    )
-    assert define_corners_line == "define_corners tt_025C_1v80"
+    define_corners, _define_scene = load_branches(sweep_lines)
+    assert define_corners[0] == "define_corners tt_025C_1v80"
     assert not any("ccsnoise" in line for line in sweep_lines)
 
 
@@ -7740,10 +7738,8 @@ def test_sweep_corners_scopes_the_sweep_to_named_corners(tmp_path, monkeypatch):
     report = run_place_and_route(request_path)
 
     sweep_lines = _script_lines(_corner_sweep_script(request_path))
-    define_corners_line = next(
-        line for line in sweep_lines if line.startswith("define_corners")
-    )
-    tags = define_corners_line.split()[1:]
+    define_corners, _define_scene = load_branches(sweep_lines)
+    tags = define_corners[0].split()[1:]
     assert sorted(tags) == ["ff_n40C_1v95", "tt_025C_1v80"]
     assert "ss_100C_1v60" not in "\n".join(sweep_lines)
 

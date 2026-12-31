@@ -2,19 +2,17 @@
 (issue #9340).
 
 `_corner_sweep_script_lines` seeds the post-route multi-corner sweep with
-`read_db`, `define_corners` and one `read_liberty -corner` per swept corner for
-the standard-cell deck only. A `read_db` carries no library state, so a hard
-macro that declares a `lib` was an untimed black box in every swept corner's
-slack, TNS and library-limit verdicts, while every stage script reloads that
-`lib` after its own `read_db` (issue #2635).
+`read_db` and each swept corner's standard-cell deck. A `read_db` carries no
+library state, so a hard macro that declares a `lib` was an untimed black box in
+every swept corner's slack, TNS and library-limit verdicts, while every stage
+script reloads that `lib` after its own `read_db` (issue #2635).
 
 Two tiers:
 
-- **Direct script-text tests** on `_corner_sweep_script_lines`: one
-  `read_liberty -corner <name> <macro lib>` per macro declaring a `lib`, in
-  request order, right after that corner's standard-cell deck; the
-  corner-mismatch error; and a byte-identical script when there is nothing to
-  add.
+- **Direct script-text tests** on `_corner_sweep_script_lines`: one read per
+  macro declaring a `lib`, in request order, right after that corner's
+  standard-cell deck; the corner-mismatch error; and a byte-identical script
+  when there is nothing to add.
 - **Stubbed-engine runs** through `run_place_and_route`: the combined
   all-corners session and each per-corner session read the macro liberties, a
   request whose sweep covers a corner the macro `lib` has no entry for fails
@@ -24,7 +22,8 @@ Two tiers:
 The engine is stubbed exactly as in `tests/test_place_and_route.py`: these
 tests assert the script text the real session is handed, not the timing it
 reports. The real session is
-`tests/test_place_and_route_corner_sweep_macro_lib_live.py`.
+`tests/test_place_and_route_corner_sweep_macro_lib_live.py`, and
+`tests/test_place_and_route_corner_sweep_load.py` runs the load commands.
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.sweep_load_fixtures import load_branches
 from klayout_tools import place_and_route_sta as pnr_sta
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_clock import ClockConstraints
@@ -79,9 +79,14 @@ def _liberty_reads(lines: list[str]) -> list[tuple[str, str]]:
     """`(corner, basename)` for each `read_liberty -corner <corner> <path>`."""
     return [
         (line.split()[2], os.path.basename(line.rsplit(" ", 1)[1]))
-        for line in lines
+        for line in load_branches(lines)[0]
         if line.startswith("read_liberty -corner ")
     ]
+
+
+def _after_loads(lines: list[str]) -> list[str]:
+    """The script from the line after its load block."""
+    return lines[lines.index("}", lines.index("} else {")) + 1 :]
 
 
 def _first_clock_line() -> str:
@@ -99,13 +104,21 @@ def test_no_macros_leaves_the_sweep_script_byte_identical():
 
     assert _sweep_lines(macros=None) == before
     assert _sweep_lines(macros=[]) == before
-    assert before[:5] == [
-        "read_db /tmp/x.odb",
-        f"define_corners {_TT} {_SS}",
-        f"read_liberty -corner {_TT} /pdk/std_tt.lib",
-        f"read_liberty -corner {_SS} /pdk/std_ss.lib",
-        _first_clock_line(),
-    ]
+    assert before[0] == "read_db /tmp/x.odb"
+    assert load_branches(before) == (
+        [
+            f"define_corners {_TT} {_SS}",
+            f"read_liberty -corner {_TT} /pdk/std_tt.lib",
+            f"read_liberty -corner {_SS} /pdk/std_ss.lib",
+        ],
+        [
+            "read_liberty /pdk/std_tt.lib",
+            "read_liberty /pdk/std_ss.lib",
+            f"define_scene {_TT} -liberty [list /pdk/std_tt.lib]",
+            f"define_scene {_SS} -liberty [list /pdk/std_ss.lib]",
+        ],
+    )
+    assert _after_loads(before)[0] == _first_clock_line()
 
 
 def test_macro_liberties_follow_each_corners_standard_cell_deck_in_request_order():
@@ -122,8 +135,8 @@ def test_macro_liberties_follow_each_corners_standard_cell_deck_in_request_order
 
     lines = _sweep_lines(macros=macros)
 
-    assert lines[:9] == [
-        "read_db /tmp/x.odb",
+    assert lines[0] == "read_db /tmp/x.odb"
+    assert load_branches(lines)[0] == [
         f"define_corners {_TT} {_SS}",
         f"read_liberty -corner {_TT} /pdk/std_tt.lib",
         f"read_liberty -corner {_TT} /libs/analog_tt.lib",
@@ -131,11 +144,9 @@ def test_macro_liberties_follow_each_corners_standard_cell_deck_in_request_order
         f"read_liberty -corner {_SS} /pdk/std_ss.lib",
         f"read_liberty -corner {_SS} /libs/analog_ss.lib",
         f"read_liberty -corner {_SS} /libs/sram_ss.lib",
-        _first_clock_line(),
     ]
-    assert not any(
-        line.startswith("read_liberty ") and "-corner" not in line for line in lines
-    )
+    assert _after_loads(lines)[0] == _first_clock_line()
+    assert not any(line.startswith("read_liberty") for line in _after_loads(lines))
 
 
 def test_macro_without_lib_adds_no_line():
@@ -148,15 +159,14 @@ def test_macro_without_lib_adds_no_line():
     mixed = _sweep_lines(macros=[lef_only, keyed])
 
     assert mixed == _sweep_lines(macros=[keyed])
-    assert mixed[:7] == [
-        "read_db /tmp/x.odb",
+    assert load_branches(mixed)[0] == [
         f"define_corners {_TT} {_SS}",
         f"read_liberty -corner {_TT} /pdk/std_tt.lib",
         f"read_liberty -corner {_TT} /libs/a.lib",
         f"read_liberty -corner {_SS} /pdk/std_ss.lib",
         f"read_liberty -corner {_SS} /libs/a.lib",
-        _first_clock_line(),
     ]
+    assert _after_loads(mixed)[0] == _first_clock_line()
 
 
 def test_macro_lib_keyed_only_by_default_is_read_at_every_corner():
@@ -317,13 +327,16 @@ def test_stubbed_sweep_reads_each_corners_macro_lib_in_both_session_kinds(
     ]
     for corner, lines in per_corner.items():
         assert _liberty_reads(lines) == expected(corner)
-    for lines in (combined, *per_corner.values()):
-        define = next(
-            i for i, line in enumerate(lines) if line.startswith("define_corners")
-        )
-        assert define < min(
-            i for i, line in enumerate(lines) if line.startswith("read_liberty")
-        )
+    for corner, lines in ((None, combined), *per_corner.items()):
+        corner_names = [_SS, _TT] if corner is None else [corner]
+        define_corners, define_scene = load_branches(lines)
+        assert define_corners[0] == "define_corners " + " ".join(corner_names)
+        # The same decks under the same corners on the `define_scene` side.
+        scenes = [line for line in define_scene if line.startswith("define_scene ")]
+        assert [line.split()[1] for line in scenes] == corner_names
+        for name, line in zip(corner_names, scenes, strict=True):
+            paths = line.split("[list ", 1)[1].rstrip("]").split()
+            assert [(name, os.path.basename(path)) for path in paths] == expected(name)
     assert [entry["name"] for entry in report["corners"]] == [_SS, _TT]
 
 
