@@ -5,12 +5,15 @@ from __future__ import annotations
 import mmap
 import os
 import re
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from . import sim_cause
 from .sim_batch_contract import BATCH_ARTIFACTS_DIRNAME
 from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES,
+    _BATCH_ENGINE_LOG_NAMES,
     _find_engine_logs,
     attribute_modelname,
     engine_log_unavailable_note,
@@ -97,10 +100,28 @@ def _fatal_log_diagnostic(
     return None
 
 
+def _corner_log(
+    corner: dict[str, Any], collected: str, reused: Mapping[Path, Path]
+) -> str | None:
+    """The readable copy of the log ``corner`` reports: the collected file, or
+    the local one that was verified in place and so not collected."""
+    marker = f"/{BATCH_ARTIFACTS_DIRNAME}/"
+    remote = (corner.get("artifacts") or {}).get("log")
+    if not isinstance(remote, str) or marker not in remote:
+        return None
+    name = remote[remote.index(marker) + len(marker) :]
+    candidate = os.path.join(collected, BATCH_ARTIFACTS_DIRNAME, name)
+    if os.path.isfile(candidate):
+        return candidate
+    local = reused.get(Path(name))
+    return None if local is None else str(local)
+
+
 def _surface_log_fatal(
     corners: list[dict[str, Any]],
     collected: str,
     worker_environment: dict[str, Any] | None = None,
+    reused: Mapping[Path, Path] | None = None,
 ) -> None:
     """Add the ngspice deck-abort diagnostic (``missing_include``,
     ``netlist``, ``model_bin_range``, ``ngspice_fatal``) to every errored
@@ -111,27 +132,22 @@ def _surface_log_fatal(
     ``artifacts.log`` (``<$EDA_OUTPUT_DIR>/artifacts/<rel>``); with exactly one
     log in the tree it applies to every such corner. A no-op when no log was
     collected. ``worker_environment`` (issue #5593) feeds the modelname
-    attribution of :func:`_fatal_log_diagnostic`."""
+    attribution of :func:`_fatal_log_diagnostic`. ``reused`` maps the job's
+    files that were verified in place and so left out of ``collected`` (issue
+    #12551) to their local copies: they are the job's logs like any other, both
+    for the match and for the count that decides whether there is exactly one."""
+    kept = reused or {}
     logs = _find_engine_logs(collected)
+    logs += [str(p) for rel, p in kept.items() if rel.name in _BATCH_ENGINE_LOG_NAMES]
     if not logs:
         return
-    marker = f"/{BATCH_ARTIFACTS_DIRNAME}/"
     for corner in corners:
         if corner.get("status") != "error":
             continue
         diagnostics = corner.setdefault("diagnostics", [])
         if hint_existing_fatal(diagnostics):
             continue
-        log_path = None
-        remote = (corner.get("artifacts") or {}).get("log")
-        if isinstance(remote, str) and marker in remote:
-            candidate = os.path.join(
-                collected,
-                BATCH_ARTIFACTS_DIRNAME,
-                remote[remote.index(marker) + len(marker) :],
-            )
-            if os.path.isfile(candidate):
-                log_path = candidate
+        log_path = _corner_log(corner, collected, kept)
         if log_path is None and len(logs) == 1:
             log_path = logs[0]
         if log_path is None:

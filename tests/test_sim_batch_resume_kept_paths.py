@@ -170,9 +170,20 @@ class _Run:
     one-unit jobs, run through the CLI into one output directory. Until
     :meth:`release`, the fleet has capacity for the first launch only."""
 
-    def __init__(self, tmp_path, monkeypatch, capsys, *, kept=True, split=True):
+    def __init__(
+        self,
+        tmp_path,
+        monkeypatch,
+        capsys,
+        *,
+        kept=True,
+        split=True,
+        fleet=None,
+        batch=None,
+        temperatures=(-40, 27, 125),
+    ):
         self.fleet = _install_fake_batch_transport(
-            monkeypatch, runner=_Fleet(kept=kept)
+            monkeypatch, runner=fleet or _Fleet(kept=kept)
         )
         self.capsys = capsys
         self.netlist = _write_body(tmp_path)
@@ -180,9 +191,9 @@ class _Run:
             tmp_path,
             options={"timeout_s": 1800, "keep_artifacts": kept, "waveforms": kept},
             measurements=[_MEASUREMENT],
-            corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [-40, 27, 125]},
+            corners={"supply_v": {"vdd": [1.8]}, "temperature_c": list(temperatures)},
         )
-        request["batch"]["capacity_retries"] = 0
+        request["batch"].update(batch or {}, capacity_retries=0)
         if split:
             request["batch"].update(max_job_seconds=3600, job_ceiling_check="split")
         self.request = _write_request(tmp_path, request)

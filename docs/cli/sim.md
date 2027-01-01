@@ -8708,7 +8708,9 @@ listing that cannot be read verifies nothing: those files are downloaded again,
 into the same directory. `corner.cir` is normally among them, because klt
 rewrote its netlist include for this host (below) and it no longer equals the
 job's copy. At most 2000 files are reused per collection; the rest are
-downloaded.
+downloaded. A reused engine log is read for an errored corner's abort cause
+exactly as a downloaded one is, so the corner's `diagnostics` are the same on
+every run.
 
 A client older than this change installed a harvested shard's files at
 `DIR/<corner-dir>/`. Those files are neither moved nor removed, and a report

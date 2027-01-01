@@ -2497,7 +2497,7 @@ def _poll_and_collect(
         environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
-        _surface_log_fatal(corners, collected, identity.get("worker_environment"))
+        _surface_log_fatal(corners, collected, identity["worker_environment"], reused)
         _install_batch_artifacts(
             corners,
             collected_dir=collected,
