@@ -9316,9 +9316,9 @@ directory of the request is left alone.
 | Field | Description |
 | ----- | ----------- |
 | `mode` | `"decks"` |
-| `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. |
+| `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. An exit 0 is the engine process's, not each analysis's: see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487). |
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
-| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; an `info` named `transient_op_recovery`, with `recovered_via: "transient_op"` and an `occurrences` count, when the unit's streams hold ngspice's successful transient operating-point fallback line ([#12424](https://github.com/2AMLogic/klayout-tools/issues/12424)) -- evidence only, on any `status` and changing none, see [A transient operating-point fallback in a unit's streams](#a-transient-operating-point-fallback-in-a-units-streams-transient_op_recovery-12424); a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
+| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; an `info` named `transient_op_recovery`, with `recovered_via: "transient_op"` and an `occurrences` count, when the unit's streams hold ngspice's successful transient operating-point fallback line ([#12424](https://github.com/2AMLogic/klayout-tools/issues/12424)) -- evidence only, on any `status` and changing none, see [A transient operating-point fallback in a unit's streams](#a-transient-operating-point-fallback-in-a-units-streams-transient_op_recovery-12424); an `error` named `timestep_too_small`, with `time_s`, `timestep_s`, `node` and an `occurrences` count, when the unit's streams hold ngspice's `doAnalyses: … Timestep too small` abort line ([#12487](https://github.com/2AMLogic/klayout-tools/issues/12487)) -- evidence only, on any `status` and changing none, so a `pass` unit can carry it, see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487); a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
 | `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure; their files are under `host_resolved_files`. |
@@ -9381,10 +9381,10 @@ transient op that only started or that failed, and a longer line containing
 the phrase are not counted. Neither is the deck's own title: ngspice prints
 it after `Circuit:` and repeats it alone on a line above each `print` table,
 so a line that reads exactly as a title the engine printed after `Circuit:`
-is left out. ngspice 47 lowercases the title, so under a deck titled with the
-note's own text its capitalised note is still counted; an engine that printed
-such a title unchanged would leave nothing to tell the two apart, and the
-unit would report no entry.
+on the same stream is left out. ngspice 47 prints both echoes on stdout and
+the note on stderr, so under a deck titled with the note's own text the note
+is still counted. Only a note on the same stream as a title spelled exactly
+like it cannot be told from the echo, and is not counted.
 
 **Effect on status: none.** The entry changes nothing else. The unit's
 `status` and `exit_code`, the report's `status` and counts, the CLI exit
@@ -9404,6 +9404,101 @@ A runner released at `0.10.18` or earlier does not emit the entry, and
 neither does a `unit.json` such a runner wrote that `--resume` reuses: an
 empty `diagnostics[]` from either says nothing about a fallback, and the
 unit's streams are the evidence.
+
+### An aborted analysis in a unit that passed (`timestep_too_small`, [#12487](https://github.com/2AMLogic/klayout-tools/issues/12487))
+
+A unit's `status` says how its engine process ended, not whether each
+analysis in the deck completed. In `-b` mode ngspice carries on to the next
+command of a `.control` block after an analysis aborts, and it can still
+exit 0. Measured with ngspice 47 on a source that feeds back on its own node
+from 1 ns on: `tran 10p 2n` alone aborts at 1 ns and the engine exits 1, so
+the unit is `error`. With `tran 10p 500p` after it, which completes, the same
+abort goes to stderr and the engine exits 0, so the unit is `pass`. With the
+two in the other order the engine exits 1 again. The aborted transient has
+no results past 1 ns in any of the three.
+
+Once the engine is gone the runner reads the unit's two streams, and when they
+hold ngspice's timestep abort line it appends one entry to the unit's
+`diagnostics[]` (additive; no `schema_version` bump):
+
+```json
+{
+  "severity": "error",
+  "code": "timestep_too_small",
+  "time_s": 1e-09,
+  "timestep_s": 1.25e-23,
+  "node": "x",
+  "occurrences": 1,
+  "message": "ngspice aborted 1 analysis with a timestep too small at time = 1e-09 s (trouble with node \"x\"); an aborted analysis has no results past its abort, and the unit's status reports only how the engine exited (engine log: doAnalyses: TRAN:  Timestep too small; time = 1e-09, timestep = 1.25e-23: trouble with node \"x\")"
+}
+```
+
+**Reading the fields.** `occurrences` is the number of abort lines in
+`stderr.bin` and `stdout.bin` together, and a unit gets one entry however
+many there are: a deck that runs the failing transient twice before the one
+that completes reports `2`. `time_s`, `timestep_s` and `node` describe the
+first abort line, `stderr.bin` read before `stdout.bin` because ngspice
+reports an abort on stderr. They are read by the pattern a corner report's
+`timestep_too_small` uses, and each is `null` when the line does not state
+that part in that form. A time or timestep too large for a double (`1e400`,
+which only a line the deck printed itself can hold) is `null` too, because
+JSON has no infinity; the line is still counted and quoted. An abort at the
+initial timepoint (`Timestep too small; initial timepoint: …`) and the abort
+of a `dc` sweep (measured:
+`doAnalyses: DC:  Timestep too small;  v1 = 2: trouble with node "x"`) name
+no time, and all three fields are `null` for them. `message` quotes the first
+400 characters of the line either way. The entry carries no analysis index.
+To see which analyses aborted, and what the later abort lines say, find them
+in the streams.
+
+**What counts.** A line that starts with `doAnalyses:`, names the analysis or
+not (`TRAN:`, `DC:`), and goes on `Timestep too small`, spelled as ngspice
+prints it: the report the engine writes when an analysis gives up. Leading
+blanks are ignored. A bare carriage return starts a line too, because
+ngspice 47 ends each `Reference value` progress record on stdout with one.
+Not counted:
+
+- the phrase inside a longer line, or in another letter case;
+- stepping narration without that report (`Warning: source stepping failed`,
+  `Error: Transient op failed, timestep too small`). Stepping that ended in a
+  successful recovery is reported as before, by `transient_op_recovery`;
+- the deck's own title. ngspice prints it after `Circuit:` and repeats it
+  alone on a line above each `print` table, so a line that reads exactly as a
+  title the engine printed after `Circuit:` on the same stream is left out.
+  Measured with ngspice 47: a title on the deck's first line is echoed
+  lowercased and one set by a `.title` directive as written, both echoes are
+  on stdout, and the abort report is on stderr. Under a deck titled with the
+  abort line itself a real abort is therefore still counted, whichever way
+  the title was set. Only an abort line on the same stream as a title spelled
+  exactly like it cannot be told from the echo, and is not counted.
+
+**What it does not cover.** Only this abort is classified. An analysis that
+ended another way, such as `doAnalyses: iteration limit reached`, leaves no
+entry, so an empty `diagnostics[]` on a passing unit does not say that every
+analysis completed. ngspice 47 follows each aborted analysis with a line such
+as `tran simulation(s) aborted` on stderr, and the unit's streams remain the
+evidence for those.
+
+**Effect on status: none.** The severity is `error`, as it is for this code
+on a corner report, because an analysis failed. It does not make the unit
+`error`: the unit's `status` and `exit_code`, the report's `status` and
+counts, the CLI exit code, the raw streams, the outputs and every hash are
+what they are without the entry. A unit that failed or timed out carries it
+too, behind the engine's own diagnostics (`engine_exit` and its classified
+cause or output tail, or `timeout`), which are unchanged, and ahead of a
+`transient_op_recovery`. klt grades nothing on it for a deck list:
+`--fail-on-diagnostic` is refused for deck requests, and naming the code in
+`options.fail_on_diagnostic` leaves the unit passing. A caller that must not
+take a unit with a timestep abort for a completed one checks each unit's
+`diagnostics[]` for the code as well as its `status`.
+
+**Where it appears.** The runner writes the entry into the unit's row and
+into the `result` of its `unit.json` from the same object, so a `--resume`
+that reuses the unit and a `batch` or `remote` collection report the entry the
+runner recorded, once. Nothing re-reads the streams on the reporting host.
+A runner released at `0.10.18` or earlier does not emit the entry, and
+neither does a `unit.json` such a runner wrote that `--resume` reuses: an
+empty `diagnostics[]` from either says nothing about an abort.
 
 ### Files the executing host supplied (#12323)
 
@@ -10419,7 +10514,7 @@ decks with the reduction skipped. A request without `reduce` behaves as before.
 
 | Code | Meaning |
 | ---- | ------- |
-| `0` | Every unit ran to completion with engine exit 0 (`status: "pass"`). |
+| `0` | Every unit ran to completion with engine exit 0 (`status: "pass"`). The engine's exit does not say each analysis completed: see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487). |
 | `1` | Failed to run at all — bad deck list, unstageable include, unsupported engine/image selection, backend failure before or during dispatch. |
 | `2` | Usage error (argparse), as always. |
 | `4` | At least one unit errored or timed out (`status: "error"`) — the run is incomplete. Per-unit exit codes, streams, and missing-output lists say which and why. |
@@ -20967,7 +21062,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `code`             | Detected from                                                              |
 | ------------------ | --------------------------------------------------------------------------- |
 | `singular_matrix`  | A `Warning: singular matrix` line.                                          |
-| `timestep_too_small` | ngspice's own transient abort, `Timestep too small; time = <t>, timestep = <dt>: trouble with node "<node>"` (issue [#2918](https://github.com/2AMLogic/klayout-tools/issues/2918)). Carries additional `time_s` (number \| null: simulation time of the abort), `timestep_s` (number \| null: the timestep ngspice had shrunk to) and `node` (string \| null: the node/branch ngspice blamed, e.g. `"vctl#branch"`) fields — each `null` when ngspice's line omitted that part — repeated in `message`. Surfaced from the log the classifier already reads, so `keep_artifacts` is not needed to see it. Always `error`, **never** downgraded by the stepping-recovery rule below: it is a terminal abort, not recovery narration. Previously such a run surfaced only as one `measurement` diagnostic per `.meas`. See "Known limitation: `trnoise()` with non-DC control sources" below for the commonest trigger, and "Transient startup failure after source stepping" for a transient that never started. |
+| `timestep_too_small` | ngspice's own transient abort, `Timestep too small; time = <t>, timestep = <dt>: trouble with node "<node>"` (issue [#2918](https://github.com/2AMLogic/klayout-tools/issues/2918)). Carries additional `time_s` (number \| null: simulation time of the abort), `timestep_s` (number \| null: the timestep ngspice had shrunk to) and `node` (string \| null: the node/branch ngspice blamed, e.g. `"vctl#branch"`) fields — each `null` when ngspice's line omitted that part — repeated in `message`. Surfaced from the log the classifier already reads, so `keep_artifacts` is not needed to see it. Always `error`, **never** downgraded by the stepping-recovery rule below: it is a terminal abort, not recovery narration. Previously such a run surfaced only as one `measurement` diagnostic per `.meas`. See "Known limitation: `trnoise()` with non-DC control sources" below for the commonest trigger, and "Transient startup failure after source stepping" for a transient that never started. A deck-list unit reports the code ungraded, once per unit with an `occurrences` count, and can carry it while `pass` ([#12487](https://github.com/2AMLogic/klayout-tools/issues/12487)): see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487). |
 | `nonconvergence`   | Iteration-limit / gmin-stepping / source-stepping / time-step-too-small text (Xyce's `Time step too small`; ngspice's own `Timestep too small` abort is `timestep_too_small` above). |
 | `dc_homotopy_recovery` | **Emitted, never selectable.** ngspice explicitly completed a DC operating-point stepping method. The `recovered_via` field names the last completed method (`dynamic_gmin_stepping`, `true_gmin_stepping`, `spice3_gmin_stepping`, or `source_stepping`). For a named analysis step, `step` identifies the step. The message lists earlier attempts from the same step since the previous recovery, in engine order. This informational diagnostic is appended after grading, so it never changes status and cannot be selected in `options.fail_on_diagnostic`. |
 | `transient_op_recovery` | ngspice reported that its transient operating-point fallback finished successfully. The resulting point may differ from a DC equilibrium. This `info` diagnostic carries `recovered_via: "transient_op"`. A scalar analysis reports it once per corner. In an `analysis_steps[]` request, each affected step gets a diagnostic with its name in `step`. Select `--fail-on-diagnostic transient_op_recovery` or add the code to `options.fail_on_diagnostic` to grade an otherwise passing or failing corner `inconclusive`. Ordinary gmin or source stepping alone does not trigger this code. A deck-list unit reports the code ungraded, once per unit with an `occurrences` count ([#12424](https://github.com/2AMLogic/klayout-tools/issues/12424)): see [A transient operating-point fallback in a unit's streams](#a-transient-operating-point-fallback-in-a-units-streams-transient_op_recovery-12424). |

@@ -114,6 +114,11 @@ _TITLE_ECHO_STDOUT_47 = (
     + b"-" * 80
     + b"\n0\t1.000000e-06\t1.000000e-03\t\nngspice-47 done\n"
 )
+#: The same deck with the title set by a ``.title`` directive, which ngspice 47
+#: echoes as written (issue #12487).
+_KEPT_TITLE_STDOUT_47 = _TITLE_ECHO_STDOUT_47.replace(
+    b"note: transient op", b"Note: Transient op"
+)
 #: Everything the acceptance criteria list as *not* a recovery, in one unit:
 #: the title quoted by the engine, gmin and source stepping that completed,
 #: and a transient op that started and failed.
@@ -189,6 +194,8 @@ def _sha256(payload: bytes) -> str:
         ((_RECOVERED_SINGULAR_MATRIX_LOG.encode(),), 1),  # the corner suite's log
         # A real fallback under a title that quotes it: the note, not the echoes.
         ((_TITLE_ECHO_STDOUT_47, _STDERR_47), 1),
+        # So too when a ``.title`` is echoed as written: it is stdout's alone.
+        ((_KEPT_TITLE_STDOUT_47, _STDERR_47), 1),
     ],
 )
 def test_occurrences_count_success_lines_over_all_streams(streams, count):
@@ -205,6 +212,7 @@ def test_occurrences_count_success_lines_over_all_streams(streams, count):
         ],
         *[(b"", log.encode()) for log in _NOT_A_COMPLETED_TRANSIENT_OP],
         (_TITLE_ECHO_STDOUT_47, b""),  # the title above a print table
+        (_KEPT_TITLE_STDOUT_47, b""),
         (_CONTROL_STDOUT, _CONTROL_STDERR),
     ],
 )
