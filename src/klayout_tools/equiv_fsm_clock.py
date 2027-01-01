@@ -16,8 +16,10 @@ Two changes, for map-based runs only:
   undefined gate bit. This is what makes the proof sound, whatever is paired
   and however the ``x`` reaches the clock.
 - :func:`paired_clock_nets` finds the paired nets that can pass the gold's
-  ``x`` to a gate clock: logic on the way to the clock in the gate, which an
-  ``x`` can reach in the gold. On a retry the gate then reads its own. Every
+  ``x`` to the clock of a gate register whose comparison failed: logic on the
+  way to the clock in the gate, which an ``x`` can reach in the gold. On a
+  retry the gate then reads its own. A failure that no such clock can explain
+  unpairs none of them, so an unrelated retry leaves the clock alone. Every
   other net stays paired, and so does one that stores a value on either side:
   induction needs stored values to agree, and a netlist can hold the
   complement of a register, whose name is then on an inverter's output.
@@ -34,6 +36,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ._yosys_script import yosys_path_token
+from .equiv_fsm_encoding import yosys_signal_name
 
 #: The two modules as stage 1 pairs them, written beside the stage's netlist.
 PAIR_DESIGN = "equiv_seq_pair.json"
@@ -41,9 +44,7 @@ PAIR_DESIGN = "equiv_seq_pair.json"
 #: Marks the ``$eqx`` cells the designs bring themselves, which keep their type.
 _SOURCE_EQX = "klt_source_eqx"
 
-#: Cells whose output can be ``x`` while every input is defined: a select out
-#: of range, and a division by zero.
-_MAKES_X = frozenset({"$shiftx", "$div", "$mod", "$divfloor", "$modfloor"})
+_DIVISIONS = frozenset({"$div", "$mod", "$divfloor", "$modfloor"})
 
 _PAIRED_RE = re.compile(r"^Presumably equivalent wires: .* -> (\S+)$", re.MULTILINE)
 
@@ -120,20 +121,64 @@ def _port_bits(cell: dict[str, Any], way: str) -> list[Any]:
     return [bit for port in ports if ways.get(port) == way for bit in ports[port]]
 
 
-def _clock_logic(module: dict[str, Any]) -> set[Any]:
-    """Bits that logic or a latch drives on the way to a clock. A latch's
-    inputs count because it passes them on while it is open."""
+def _clock_logic(
+    module: dict[str, Any], registers: Iterable[str] | None = None
+) -> set[Any]:
+    """Bits that logic or a latch drives on the way to a clock of the cells
+    named in ``registers``, or of any cell. A latch's inputs count because it
+    passes them on while it is open."""
 
     sources: dict[Any, list[Any]] = {}
     clock_bits: list[Any] = []
-    for cell in module.get("cells", {}).values():
+    for name, cell in module.get("cells", {}).items():
         ports = cell.get("connections", {})
         if clocks := _clock_ports(ports):
-            clock_bits.extend(bit for port in clocks for bit in ports[port])
+            if registers is None or name in registers:
+                clock_bits.extend(bit for port in clocks for bit in ports[port])
             continue
         inputs = _port_bits(cell, "input")
         sources.update(dict.fromkeys(_port_bits(cell, "output"), inputs))
     return reachable(clock_bits, sources).intersection(sources)
+
+
+def _cells_behind(
+    module: dict[str, Any], nets: Iterable[str], paired: set[Any]
+) -> set[str] | None:
+    """The cells that the gate's own value of ``nets`` depends on, through
+    registers too. The search ends at a ``paired`` bit, as its readers read
+    the gold's value. ``None`` if a net is not in the module, or none is
+    given: the cells are then unknown."""
+
+    named = [module.get("netnames", {}).get(name) for name in nets]
+    if not named or None in named:
+        return None
+    inputs: dict[Any, list[Any]] = {}
+    driver: dict[Any, list[Any]] = {}
+    for name, cell in module.get("cells", {}).items():
+        inputs["cell", name] = _port_bits(cell, "input")
+        driver.update(dict.fromkeys(_port_bits(cell, "output"), [("cell", name)]))
+    start = [
+        node for net in named for bit in net["bits"] for node in driver.get(bit, ())
+    ]
+    own = {bit: node for bit, node in driver.items() if bit not in paired}
+    return {node[1] for node in reachable(start, inputs | own) if node in inputs}
+
+
+def _makes_x(cell: dict[str, Any]) -> bool:
+    """Whether the output can be ``x`` while every input is defined: a select
+    that can be out of range, or a division that can be by zero."""
+
+    ports = cell.get("connections", {})
+    operand = ports.get("B", ())
+    if cell.get("type") in _DIVISIONS:
+        return "1" not in operand
+    if cell.get("type") != "$shiftx":
+        return False
+    signed = "1" in str(cell.get("parameters", {}).get("B_SIGNED", 0))
+    if signed and operand[-1:] != ["0"]:  # It can be negative.
+        return True
+    highest = sum(1 << place for place, bit in enumerate(operand) if bit != "0")
+    return highest + len(ports.get("Y", ())) > len(ports.get("A", ()))
 
 
 def _undefined_bits(module: dict[str, Any]) -> set[Any]:
@@ -160,7 +205,7 @@ def _undefined_bits(module: dict[str, Any]) -> set[Any]:
             undriven.difference_update(*ports.values())
         if _clock_ports(ports):
             continue
-        if cell.get("type") in _MAKES_X:
+        if _makes_x(cell):
             start.update(outputs)
         # Through a node per cell, as a wide cell has inputs x outputs edges.
         edges["cell", name] = outputs
@@ -176,28 +221,29 @@ def _held_bits(module: dict[str, Any]) -> set[Any]:
     return {bit for cell in cells for bit in cell.get("connections", {}).get("Q", ())}
 
 
-def paired_clock_nets(netlist_path: str, stdout: str) -> set[str]:
-    """Paired nets that can pass the gold's ``x`` to a gate clock, without
-    those that pair stored values. The caller protects ports and mapped
-    registers."""
+def paired_clock_nets(netlist_path: str, stdout: str, failed: set[str]) -> set[str]:
+    """Paired nets that can pass the gold's ``x`` to the clock of a gate
+    register that a comparison in ``failed`` depends on, without those that
+    pair stored values. The caller protects ports and mapped registers."""
 
     gold, gate = (_module(netlist_path, side) for side in ("gold", "gate"))
     gold_held, gate_held = _held_bits(gold), _held_bits(gate)
     undefined = _undefined_bits(gold) - gold_held
-    clock_logic = _clock_logic(gate) - gate_held
+    pairs = {}
+    for name in _PAIRED_RE.findall(stdout):
+        key = yosys_signal_name(name)
+        nets = [module.get("netnames", {}).get(key, {}) for module in (gold, gate)]
+        if not any(net.get("hide_name", 1) for net in nets):
+            pairs[name] = [net.get("bits", ()) for net in nets]
+    read_from_gold = {bit for _, right in pairs.values() for bit in right}
+    registers = _cells_behind(gate, failed, read_from_gold)
+    clock_logic = _clock_logic(gate, registers) - gate_held
     # The modules number their bits separately.
     held = {("gold", bit) for bit in gold_held} | {("gate", bit) for bit in gate_held}
     # equiv_make blacklists entire wires. Keep a mixed bus unless every
     # stored bit in it also has a pair outside the candidates.
     candidates = {}
-    for name in _PAIRED_RE.findall(stdout):
-        nets = [
-            module.get("netnames", {}).get(name.removeprefix("\\"), {})
-            for module in (gold, gate)
-        ]
-        if any(net.get("hide_name", 1) for net in nets):
-            continue
-        left, right = (net.get("bits", ()) for net in nets)
+    for name, (left, right) in pairs.items():
         bits = {("gold", bit) for bit in left} | {("gate", bit) for bit in right}
         if any(
             a in undefined and b in clock_logic

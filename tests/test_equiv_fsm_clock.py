@@ -14,6 +14,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from klayout_tools import equiv_sequential
 from klayout_tools.equiv_fsm_clock import (
     PAIR_DESIGN,
@@ -149,6 +151,12 @@ def _log(names: tuple[str, ...] = _PAIRED) -> str:
     )
 
 
+def _to_unpair(netlist: str, stdout: str, failed: tuple[str, ...] = ("q",)) -> set:
+    """What a retry unpairs after the comparisons in ``failed`` failed."""
+
+    return paired_clock_nets(netlist, stdout, set(failed))
+
+
 # --------------------------------------------------------------------------- #
 # The script
 # --------------------------------------------------------------------------- #
@@ -228,27 +236,58 @@ def test_clock_logic_crosses_latches_but_keeps_their_outputs_paired(tmp_path):
     # Reach D (en) through lat. Keep the state in lat, state and tog, and
     # skip the hidden `$and` between the registers and en. The gold never
     # leaves nclk undefined, so the gate may go on reading it.
-    assert paired_clock_nets(netlist, _log()) == {"en", "wide"}
-    assert paired_clock_nets(netlist, _log((*_PAIRED, "gclk", "lat", "nclk"))) == {
+    assert _to_unpair(netlist, _log()) == {"en", "wide"}
+    assert _to_unpair(netlist, _log((*_PAIRED, "gclk", "lat", "nclk"))) == {
         "en",
         "wide",
         "gclk",
     }
-    assert paired_clock_nets(netlist, "") == set()
+    assert _to_unpair(netlist, "") == set()
 
 
 def test_a_mixed_bus_keeps_the_last_pair_for_a_latch_bit(tmp_path):
     netlist = _export(tmp_path)
 
-    assert paired_clock_nets(netlist, _log(("mixed",))) == set()
-    assert paired_clock_nets(netlist, _log(("mixed", "lat"))) == {"mixed"}
+    assert _to_unpair(netlist, _log(("mixed",))) == set()
+    assert _to_unpair(netlist, _log(("mixed", "lat"))) == {"mixed"}
 
 
 def test_a_net_the_gold_always_defines_stays_paired(tmp_path):
     defined = _cell("$mux", {"A": [101], "B": ["0"], "S": [102]}, {"Y": [103]})
     netlist = _export(tmp_path, gold_cells={"en": defined})
 
-    assert paired_clock_nets(netlist, _log((*_PAIRED, "gclk", "lat"))) == set()
+    assert _to_unpair(netlist, _log((*_PAIRED, "gclk", "lat"))) == set()
+
+
+def test_only_a_failure_behind_the_clock_unpairs_its_logic(tmp_path):
+    """`n` reads `r`, which the plain clock loads, and `o` reads `q`."""
+
+    cells = {
+        "r_ff": _flop(_CLK, [_D], [40]),
+        "n": _cell("$and", {"A": [40], "B": [_D]}, {"Y": [41]}),
+        "o": _cell("$not", {"A": [_Q]}, {"Y": [42]}),
+        "late_ff": _flop(_CLK, [42], [43]),
+    }
+    nets = {"r": [40], "n": [41], "o": [42], "late": [43]}
+    netlist = _export(tmp_path, _CELLS | cells, nets=nets)
+    log = _log()
+
+    assert _to_unpair(netlist, log, ("n",)) == set()
+    assert _to_unpair(netlist, log, ("n", "q")) == {"en", "wide"}
+    # A reader of a paired `q` reads the gold's, whatever clocks the gate's.
+    for reader in ("o", "late"):
+        assert _to_unpair(netlist, log, (reader,)) == set()
+        unpaired_q = _log(tuple(name for name in _PAIRED if name != "q"))
+        assert _to_unpair(netlist, unpaired_q, (reader,)) == {"en", "wide"}
+    # The cause of a failure that cannot be located may be any clock.
+    for unknown in ((), ("gone",), ("n", "gone")):
+        assert _to_unpair(netlist, log, unknown) == {"en", "wide"}
+
+
+def test_the_lookup_keeps_the_escapes_that_yosys_prints(tmp_path):
+    for name in ("\\0en", "\\$en", "\\\\en"):
+        netlist = _export(tmp_path, nets={name: [_EN]}, gold_nets={name: [103]})
+        assert _to_unpair(netlist, _log((name,))) == {name}
 
 
 def test_an_undriven_bit_and_a_cell_that_makes_x_leave_a_net_undefined(tmp_path):
@@ -257,17 +296,40 @@ def test_an_undriven_bit_and_a_cell_that_makes_x_leave_a_net_undefined(tmp_path)
         netlist = _export(
             tmp_path, gold_cells={"en": mux, **cells}, gold_nets={"b": [120]}
         )
-        return paired_clock_nets(netlist, _log())
+        return _to_unpair(netlist, _log())
 
     inputs = {"A": [107, 108], "B": [106]}
     box = {"type": "macro", "connections": {"O": [120]}}
     assert unpaired("0") == set()
     assert unpaired(120) == {"en", "wide"}
-    for kind in ("$shiftx", "$div", "$modfloor"):
+    for kind in ("$div", "$modfloor"):
         assert unpaired(120, b=_cell(kind, inputs, {"Y": [120]})) == {"en", "wide"}
+        constant = inputs | {"B": ["0", "1"]}
+        assert unpaired(120, b=_cell(kind, constant, {"Y": [120]})) == set()
     # Anything else that may drive the bit defines it.
     for driver in (_cell("$shr", inputs, {"Y": [120]}), _flop(104, ["x"], [120]), box):
         assert unpaired(120, b=driver) == set()
+
+
+@pytest.mark.parametrize(
+    ("index", "width", "signed", "defined"),
+    [
+        ([106], 1, False, True),  # 0 or 1, into two bits
+        ([106, "0", "0"], 1, True, True),
+        (["1", "0"], 1, False, True),
+        ([106, 107], 1, False, False),  # up to 3
+        ([106], 2, False, False),  # the upper bit of a slice at 1
+        ([106], 1, True, False),  # 0 or -1
+    ],
+)
+def test_a_select_makes_an_x_only_if_it_can_be_out_of_range(
+    tmp_path, index, width, signed, defined
+):
+    select = _cell("$shiftx", {"A": [107, 108], "B": index}, {"Y": [103, 120][:width]})
+    select["parameters"] = {"B_SIGNED": f"{int(signed):032b}"}
+    netlist = _export(tmp_path, gold_cells={"en": select})
+
+    assert _to_unpair(netlist, _log()) == (set() if defined else {"en", "wide"})
 
 
 def test_a_name_that_stores_a_value_on_either_side_stays_paired(tmp_path):
@@ -294,7 +356,7 @@ def test_a_name_that_stores_a_value_on_either_side_stays_paired(tmp_path):
             gold_cells=gold,
             gold_nets={"mode": [130], "copy": [130]},
         )
-        assert paired_clock_nets(netlist, log) == {"en"}
+        assert _to_unpair(netlist, log) == {"en"}
 
     # As plain logic in the gold that an `x` reaches, it is a candidate.
     logic = {"mode": _cell("$not", {"A": ["x"]}, {"Y": [130]})}
@@ -305,7 +367,7 @@ def test_a_name_that_stores_a_value_on_either_side_stays_paired(tmp_path):
         gold_cells=logic,
         gold_nets={"mode": [130]},
     )
-    assert paired_clock_nets(netlist, log) == {"en", "mode"}
+    assert _to_unpair(netlist, log) == {"en", "mode"}
 
 
 def test_a_gate_level_flip_flop_and_a_memory_port_start_a_cone(tmp_path):
@@ -314,29 +376,29 @@ def test_a_gate_level_flip_flop_and_a_memory_port_start_a_cone(tmp_path):
 
     for clocked in (fine, memory):
         netlist = _export(tmp_path, _CELLS | {"q_ff": clocked})
-        assert paired_clock_nets(netlist, _log()) == {"en", "wide"}
+        assert _to_unpair(netlist, _log()) == {"en", "wide"}
 
 
 def test_a_data_input_named_c_and_a_memory_output_start_no_cone(tmp_path):
     mux = _cell("$_AOI3_", {"A": [_D], "B": [_LAT], "C": [_GCLK]}, {"Y": [_Q]})
-    assert paired_clock_nets(_export(tmp_path, _CELLS | {"q_ff": mux}), _log()) == set()
+    assert _to_unpair(_export(tmp_path, _CELLS | {"q_ff": mux}), _log()) == set()
 
     # The clock is read from a memory: what the memory reads is not its logic.
     read = _cell("$mem_v2", {"WR_CLK": [_CLK], "RD_ADDR": [_EN]}, {"RD_DATA": [_LAT]})
     netlist = _export(tmp_path, _CELLS | {"latch": read})
-    assert paired_clock_nets(netlist, _log((*_PAIRED, "lat", "gclk"))) == {"gclk"}
+    assert _to_unpair(netlist, _log((*_PAIRED, "lat", "gclk"))) == {"gclk"}
 
 
 def test_a_cell_of_unknown_direction_ends_the_path(tmp_path):
     box = {"type": "macro", "connections": {"I": [_EN], "O": [_LAT]}}
     netlist = _export(tmp_path, _CELLS | {"latch": box})
 
-    assert paired_clock_nets(netlist, _log((*_PAIRED, "gclk"))) == {"gclk"}
+    assert _to_unpair(netlist, _log((*_PAIRED, "gclk"))) == {"gclk"}
 
 
 def test_no_readable_export_unpairs_nothing(tmp_path):
     netlist = str(tmp_path / "equiv_seq_netlist.v")
-    assert paired_clock_nets(netlist, _log()) == set()
+    assert _to_unpair(netlist, _log()) == set()
 
     for text in (
         "{",
@@ -346,7 +408,7 @@ def test_no_readable_export_unpairs_nothing(tmp_path):
         '{"modules": {}}',
     ):
         (tmp_path / PAIR_DESIGN).write_text(text, encoding="utf-8")
-        assert paired_clock_nets(netlist, _log()) == set()
+        assert _to_unpair(netlist, _log()) == set()
         assert clock_port_diagnostics(netlist, "map.enc") == []
 
 
@@ -367,11 +429,23 @@ def test_a_failed_mapped_pass_unpairs_the_clock_logic_before_the_unproven(tmp_pa
     candidates = equiv_sequential._new_blacklist_candidates
 
     assert candidates(stdout, netlist, set()) == {"acc"}
-    # `acc` may be unproven because of its clock, and is tried again first.
+    # `acc` is not in the export, so its clock may be why it is unproven.
     assert candidates(stdout, netlist, set(), frozenset(), "map.enc") == {"en", "wide"}
     assert candidates(stdout, netlist, {"en", "wide"}, encfile="m") == {"acc"}
     # Already unpaired: the loop has reached its fixpoint.
     assert candidates(stdout, netlist, {"acc", "en", "wide"}, encfile="m") is None
+
+
+def test_a_failure_the_clock_cannot_explain_is_unpaired_at_once(tmp_path):
+    cells = _CELLS | {"n": _cell("$not", {"A": [_D]}, {"Y": [41]})}
+    netlist = _export(tmp_path, cells, nets={"n": [41]})
+    _gold_netlist(tmp_path)
+    stdout = _log() + "  Unproven $equiv $y: \\n_gold \\n_gate\n"
+    candidates = equiv_sequential._new_blacklist_candidates
+
+    assert candidates(stdout, netlist, set(), encfile="map.enc") == {"n"}
+    stdout += "  Unproven $equiv $z: \\q_gold \\q_gate\n"
+    assert candidates(stdout, netlist, set(), encfile="map.enc") == {"en", "wide"}
 
 
 def test_a_port_or_a_mapped_register_in_the_clock_logic_stays_paired(tmp_path):

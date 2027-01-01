@@ -2,8 +2,9 @@
   reports `equivalent` when a gated clock loads a register in a state where
   the RTL holds the register and leaves the enable undefined (`x`) (#12502).
   Stage 1 propagates an undefined clock when loading and holding could
-  differ. A retry first unpairs the logic that can pass the RTL's `x` to a
-  gate clock, so that the gate reads its own enable. Nets that store a value
+  differ. If a gated register stays unproven, a retry first unpairs the logic
+  that can pass the RTL's `x` to its clock, so that the gate reads its own
+  enable. Other retries leave the clock logic paired. Nets that store a value
   on either side stay paired, including a register the netlist stores
   inverted. Output ports stay paired too. If the RTL leaves such a port
   undefined, the run can be `inconclusive` with the new warning

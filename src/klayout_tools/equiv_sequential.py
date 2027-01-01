@@ -107,15 +107,16 @@ def _new_blacklist_candidates(
     ``protected`` (issue #10176) names the mapped state registers of an
     FSM encoding map: dropping one would drop the very correspondence the
     map supplies, so a retry never blacklists them. With ``encfile`` nets that
-    pass an ``x`` to a gate clock (#12502) go first: a register may need both
-    their removal and its own pairing."""
+    pass an ``x`` to the clock behind a failure (#12502) go first: a register
+    may need both their removal and its own pairing."""
 
     try:
         ports = _parse_module_ports(netlist_path, "gold")
     except EquivError:
         return None
-    clocked = paired_clock_nets(netlist_path, stdout) if encfile else set()
-    for names in (clocked, _parse_unproven_equiv_signals(stdout)):
+    failed = _parse_unproven_equiv_signals(stdout)
+    clocked = paired_clock_nets(netlist_path, stdout, failed) if encfile else set()
+    for names in (clocked, failed):
         names = names - blacklisted - protected
         if new := {name for name in names if name.removeprefix("\\") not in ports}:
             return new

@@ -1010,13 +1010,17 @@ was reported `"equivalent"`. With a map, stage 1 therefore does two things:
   value. This holds on both sides and for a memory's write port, and an `===`
   written in a design keeps its meaning. It is what makes the verdict sound,
   whatever is paired and however the `x` reaches the clock.
-- **A retry lets the gate read its own enable.** If any cells remain
-  unproven, cut-point refinement first drops the paired nets that can pass
-  the gold's `x` to a gate clock. Such a net is logic on the way to a clock
-  in the gate, and an `x` can reach it in the gold: from an `x` or `z`
-  constant, a net nothing drives, an indexed part-select or a division. Both
+- **A retry lets the gate read its own enable.** If a cell that depends on a
+  gated register remains unproven, cut-point refinement first drops the
+  paired nets that can pass the gold's `x` to that register's clock. Such a
+  net is logic on the way to the clock in the gate, and an `x` can reach it in
+  the gold: from an `x` or `z` constant, a net nothing drives, an indexed
+  select that can be out of range, or a division whose divisor can be 0. Both
   searches pass through latches, which are transparent while open, and stop
-  at flip-flops and memories. Each mapped pass writes the two modules it
+  at flip-flops and memories. An unproven cell depends on the registers its
+  gate side reads, directly or through other registers, up to the next paired
+  net. If stage 1 cannot find the cell's net in the gate, every gate clock
+  counts. Each mapped pass writes the two modules it
   searched to `equiv_seq_pair.json` beside its script. The
   `equiv_cutpoint_refinement` diagnostic reports a retry and
   `artifacts.stage1_blacklist_path` lists the nets it unpaired. A first-pass
@@ -1028,14 +1032,15 @@ therefore stays paired if it is the output of a flip-flop or latch on
 *either* side. Synthesis can store the complement of a register, for example
 when the register resets to 1 and the library has no flip-flop that does. The
 gate's net of that name is then an inverter's output, but the gold's is the
-register. A net that the gold always defines also stays paired, so nothing
-extra is unpaired when the gold has no `x`. Yosys unpairs a whole wire at a
+register. A net that no `x` can reach in the gold also stays paired, and so
+does all clock logic while only unrelated cells are unproven. Nothing extra is
+therefore unpaired when the gold has no `x`. Yosys unpairs a whole wire at a
 time. If a bus mixes storage and logic, it stays paired unless each stored
 bit has a separate pairing. Mapped state registers and top-level ports are
 always protected.
 
-Wires whose own comparison failed are dropped only when there is no such net
-left to drop. A register behind an undefined clock is unproven in the first
+Wires whose own comparison failed are dropped when there is no such net to
+drop. A register behind an undefined clock is unproven in the first
 pass, and may need its pair once the gate reads its own enable.
 
 Some correct gates still end `"inconclusive"`. None of these cases alone
@@ -1049,8 +1054,10 @@ produces a `"counterexample"`:
   such a pair proves.
 - A dropped net was the only pair relating two registers. This needs a net
   that is logic on both sides, that an `x` can reach in the gold, and
-  registers with different names behind it. The search does not check whether
-  the `x` can occur, so the unused default of a full `case` counts.
+  registers with different names behind it. Apart from the index and divisor
+  checks above, the search does not check whether the `x` can occur. So once a
+  gated register is unproven, the unused default of a full `case` in its clock
+  logic counts.
 
 The register-transition check (issue #8185) reads the map only when the
 request also gives `register_map` (issue #12355, "A re-encoded state machine
