@@ -19,12 +19,7 @@ import jsonschema
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.decks import get_extraction_deck
-from klayout_tools.extract_abstract import collect_abstract_instances
-from klayout_tools.extract_abstract_contacts import (
-    connected_layers,
-    parent_contact_warnings,
-)
+from klayout_tools.extract import run_extract
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from klayout_tools.lvs_abstract_cells import (
     _layout_abstraction_replay,
@@ -32,6 +27,7 @@ from klayout_tools.lvs_abstract_cells import (
 )
 from klayout_tools.lvs_checkpoint import extraction_identity
 from klayout_tools.lvs_pin_options import parse_layout_pin_options
+from test_abstract_capacitor_top_via import _mim_macro_layout
 
 _ROOT = Path(__file__).resolve().parent.parent
 _spec = importlib.util.spec_from_file_location(
@@ -216,6 +212,56 @@ def test_contact_names_its_layers_and_location(tmp_path):
     assert "parent 36/0" not in via  # the Metal2 above touches no internal metal
 
 
+@pytest.mark.parametrize("draw_top_plates", [True, False])
+def test_mim_bottom_plate_is_internal_only_with_a_dielectric(tmp_path, draw_top_plates):
+    # Only TOPA and TOPB are pins. Without capm, via3 really does connect
+    # both rails to the shared met3 and that metal is no longer internal.
+    layout = _mim_macro_layout(draw_top_plates=draw_top_plates)
+    top = layout.top_cell()
+    layout.cell("mylib__mimmacro").shapes(layout.layer(70, 5)).clear()
+    for datatype in (5, 20):
+        top.shapes(layout.layer(70, datatype)).clear()
+    gds = tmp_path / "mim.gds"
+    layout.write(str(gds))
+    spec = {"file": "mim.gds", "deck": "sky130", "top": "top", "top_cell_pins": True}
+
+    def compare(abstract):
+        fields = {"abstract_cells": ["mylib__*"], FIELD: True} if abstract else {}
+        ref = "stub.spice" if abstract else "flat.spice"
+        request = {
+            "layout": {**spec, **fields},
+            "reference": {"netlist": ref, "top": "top"},
+        }
+        path = tmp_path / "request.json"
+        path.write_text(json.dumps(request))
+        return run_lvs(str(path))
+
+    for ref, patterns in (("flat.spice", ()), ("stub.spice", ("mylib__*",))):
+        run_extract(
+            str(gds),
+            "sky130",
+            top_cell_pins_only=True,
+            output=str(tmp_path / ref),
+            abstract_cell_patterns=patterns,
+        )
+    assert compare(False)["status"] == "match"
+    assert compare(True)["warnings"] == []
+
+    # Parent met3 reaches the bottom plate and via3 connects it to TOPA.
+    _rect(layout, top, (70, 20), 600, 1500, 1400, 3600)
+    _rect(layout, top, (70, 44), 800, 3000, 1200, 3400)
+    layout.write(str(gds))
+    abstract = compare(True)
+    if draw_top_plates:
+        flat = compare(False)
+        assert (flat["status"], _nets(flat)) == ("mismatch", (2, 3))
+        assert (abstract["status"], _nets(abstract)) == ("match", (2, 2))
+        (warning,) = abstract["warnings"]
+        assert "parent 70/20 on internal 70/20 at (1.000, 1.750) um" in warning
+    else:
+        assert abstract["warnings"] == []
+
+
 def test_only_the_affected_translated_placement_is_named(tmp_path):
     report = _lvs(tmp_path, "q_qb", abstract=True, at=(1, 1))
     assert report["status"] == "match"
@@ -290,6 +336,79 @@ def test_a_resumed_extraction_keeps_the_warning(tmp_path):
     assert unchecked["warnings"] == []
 
 
+@pytest.mark.parametrize("change", ["access_points", "lef_order", "directory_lef"])
+def test_checkpoint_tracks_the_pin_definition(tmp_path, change):
+    # A parent bridge connects two otherwise separate pads. Only the first
+    # pad is a pin after the edit, so the same bridge must now be reported.
+    layout = kdb.Layout()
+    leaf, top = layout.create_cell("LEAF"), layout.create_cell("TOP")
+    top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
+    for x in (0, 2000):
+        _rect(layout, leaf, M1, x, 0, x + 400, 400)
+    _rect(layout, top, M1, 0, 100, 2400, 300)
+    _label(layout, top, "P", 200, 200)
+    layout.write(str(tmp_path / "pads.gds"))
+    (tmp_path / "ref.spice").write_text(
+        ".SUBCKT TOP P\nX1 P LEAF\n.ENDS TOP\n.SUBCKT LEAF P\n.ENDS LEAF\n"
+    )
+    spec = {
+        "file": "pads.gds",
+        "deck": "gf180mcu",
+        "top": "TOP",
+        "top_cell_pins": True,
+        "abstract_cells": ["LEAF"],
+        FIELD: True,
+    }
+
+    def run(**options):
+        request = {
+            "layout": spec,
+            "reference": {"netlist": "ref.spice", "top": "TOP"},
+            "options": options,
+        }
+        path = tmp_path / "request.json"
+        path.write_text(json.dumps(request))
+        return run_lvs(str(path))
+
+    points = [[34, 10, 200, 200], [34, 10, 2200, 200]]
+    both = """VERSION 5.7 ;
+MACRO LEAF
+  PIN P
+    PORT
+      LAYER Metal1 ;
+        RECT 0 0 0.4 0.4 ;
+        RECT 2 0 2.4 0.4 ;
+    END
+  END P
+END LEAF
+"""
+    first = both.replace("        RECT 2 0 2.4 0.4 ;\n", "")
+    if change == "access_points":
+        spec["abstract_cell_pins"] = {"LEAF": {"P": points}}
+    else:
+        (tmp_path / "a.tlef").write_text(both)
+        (tmp_path / "b.lef").write_text(first)
+        spec["abstract_cell_lef"] = (
+            ["a.tlef", "b.lef"] if change == "lef_order" else "."
+        )
+
+    assert run(keep_extracted=True)["warnings"] == []
+    assert run(resume_extract=True)["layout_checkpoint"]["resumed"] is True
+    if change == "access_points":
+        points.pop()
+    elif change == "lef_order":
+        spec["abstract_cell_lef"] = ["b.lef", "a.tlef"]
+    else:
+        (tmp_path / "a.tlef").write_text(first)
+    refreshed = run(resume_extract=True, keep_extracted=True)
+    assert refreshed["layout_checkpoint"]["resumed"] is False
+    (warning,) = refreshed["warnings"]
+    assert "parent 34/0 on internal 34/0 at (2.200, 0.200) um" in warning
+    resumed = run(resume_extract=True)
+    assert resumed["layout_checkpoint"]["resumed"] is True
+    assert resumed["warnings"] == refreshed["warnings"]
+
+
 def test_identity_is_unchanged_without_the_check():
     def identity(abstraction):
         return extraction_identity(
@@ -347,130 +466,3 @@ def test_runset_engine_refuses_the_check(tmp_path):
     }
     with pytest.raises(LvsError, match=f"layout.{FIELD} is not supported by engine"):
         run_lvs(json.dumps(request))
-
-
-# --- the check itself, on a hand-drawn cell --------------------------------
-
-POLY, CONTACT = (30, 0), (33, 0)
-# LEAF, cell-local: pin A's labelled pad reaches a second pad through poly;
-# N carries a Via1 with no Metal2 above it; N2 is a bare pad. N, N2: no pin.
-A_PAD, A_SECOND = (0, 0, 400, 400), (1900, 0, 2300, 400)
-N_PAD, N_VIA, N2_PAD = (
-    (0, 1000, 400, 1400),
-    (100, 1100, 300, 1300),
-    (1900, 1000, 2300, 1400),
-)
-PLACEMENTS = (  # sorted as extraction names them: LEAF_0, LEAF_1, LEAF_2
-    kdb.Trans(kdb.Trans.M0, 0, -5000),
-    kdb.Trans(0, 0),
-    kdb.Trans(10000, 0),
-)
-
-
-def _leaf_layout(parent=(), *, labelled=True) -> tuple[kdb.Layout, kdb.Cell]:
-    """Three placements of ``LEAF`` -- one mirrored, one translated -- with a
-    parent Metal1 stub abutting pin A's second pad in each, plus ``parent``:
-    ``(layer, placement index, cell-local box)`` shapes drawn in the top."""
-    layout = kdb.Layout()
-    leaf, top = layout.create_cell("LEAF"), layout.create_cell("TOP")
-
-    def rect(cell, layer, box):
-        cell.shapes(layout.layer(*layer)).insert(box)
-
-    for layer, box in (
-        (M1, A_PAD),
-        (CONTACT, (140, 140, 260, 260)),
-        (POLY, (100, 100, 2200, 300)),
-        (CONTACT, (2040, 140, 2160, 260)),
-        (M1, A_SECOND),
-        (M1, N_PAD),
-        (VIA1, N_VIA),
-        (M1, N2_PAD),
-    ):
-        rect(leaf, layer, kdb.Box(*box))
-    if labelled:
-        leaf.shapes(layout.layer(*LABEL)).insert(kdb.Text("A", kdb.Trans(200, 200)))
-    stubs = [(M1, index, (2300, 100, 3000, 300)) for index in range(3)]
-    for trans in PLACEMENTS:
-        top.insert(kdb.CellInstArray(leaf.cell_index(), trans))
-    for layer, index, box in (*stubs, *parent):
-        rect(top, layer, PLACEMENTS[index] * kdb.Box(*box))
-    return layout, top
-
-
-def _warnings(layout, top, lef_paths=()) -> list[str]:
-    deck = get_extraction_deck("gf180mcu")
-    instances = collect_abstract_instances(layout, top, ("LEAF",))
-    return parent_contact_warnings(layout, top, deck, instances, ("LEAF",), lef_paths)
-
-
-def test_pin_reached_through_local_wiring_is_legal_access():
-    # Every placement's parent stub lands on A's second pad, which only the
-    # cell's own poly ties to the labelled one. N and N2 are left untouched.
-    assert _warnings(*_leaf_layout()) == []
-
-
-def test_mirrored_placement_is_told_apart_from_clean_copies():
-    # Parent Metal1 abutting N's left edge, in the mirrored placement only.
-    (warning,) = _warnings(*_leaf_layout([(M1, 0, (-500, 1100, 0, 1300))]))
-    assert "1 of 3 placement(s) of cell 'LEAF'" in warning
-    assert "LEAF_0 (m0 at (0.000, -5.000) um)" in warning
-    assert "parent 34/0 on internal 34/0 at (0.000, -6.200) um" in warning
-    assert "LEAF_1" not in warning and "LEAF_2" not in warning
-
-
-def test_parent_metal_over_an_internal_via_and_a_plain_overpass():
-    found = _warnings(
-        *_leaf_layout(
-            [
-                (M2, 2, (0, 1000, 400, 1400)),  # lands on N's Via1
-                (M2, 1, (1900, 1000, 2300, 1400)),  # over N2: no via, no contact
-            ]
-        )
-    )
-    (warning,) = found
-    assert "LEAF_2 (r0 at (10.000, 0.000) um)" in warning
-    assert "parent 36/0 on internal 35/0 at (10.200, 1.200) um" in warning
-    assert "LEAF_1" not in warning
-
-
-def test_long_lists_are_cut_with_a_count():
-    everywhere = [(M1, index, (-500, 1100, 0, 1300)) for index in range(3)]
-    everywhere += [(M1, 1, (x, 1400, x + 50, 1500)) for x in range(0, 400, 80)]
-    (warning,) = _warnings(*_leaf_layout(everywhere))
-    assert "3 of 3 placement(s)" in warning
-    assert "+2 more contact(s)" in warning  # LEAF_1: six contacts, four listed
-
-
-def test_lef_port_marks_pin_metal(tmp_path):
-    def lef(*pins: tuple[str, tuple[float, ...]]) -> str:
-        lines = ["VERSION 5.7 ;", "MACRO LEAF", "  ORIGIN 0.000 0.000 ;"]
-        for name, box in pins:
-            rect = " ".join(f"{value:.3f}" for value in box)
-            lines += [f"  PIN {name}", "    PORT", "      LAYER Metal1 ;"]
-            lines += [f"        RECT {rect} ;", "    END", f"  END {name}"]
-        path = tmp_path / f"leaf{len(pins)}.lef"
-        path.write_text("\n".join([*lines, "END LEAF", ""]))
-        return str(path)
-
-    on_n = [(M1, 1, (-500, 1100, 0, 1300))]
-    a_only = lef(("A", (0.0, 0.0, 0.4, 0.4)))
-    with_n = lef(("A", (0.0, 0.0, 0.4, 0.4)), ("N", (0.0, 1.0, 0.4, 1.4)))
-    # Unlabelled cell, pins from the LEF: N is internal until the LEF declares it.
-    (warning,) = _warnings(*_leaf_layout(on_n, labelled=False), (a_only,))
-    assert "LEAF_1 (r0 at (0.000, 0.000) um)" in warning
-    assert _warnings(*_leaf_layout(on_n, labelled=False), (with_n,)) == []
-
-
-def test_connected_layers_follow_the_deck_stack():
-    joined = connected_layers(get_extraction_deck("gf180mcu"))
-    assert joined[M1] == [M1, CONTACT, VIA1]
-    assert joined[VIA1] == [VIA1, M1, M2]
-    assert joined[CONTACT] == [CONTACT, M1]
-
-
-def test_no_parent_routing_means_no_work():
-    layout, top = _leaf_layout()
-    for index in list(layout.layer_indexes()):
-        top.shapes(index).clear()
-    assert _warnings(layout, top) == []

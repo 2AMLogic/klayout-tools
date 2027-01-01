@@ -5750,10 +5750,15 @@ for tens of minutes with no output, which looks identical to a hang.
   block below. Run with `options.keep_extracted: true`: the extracted
   netlist is retained at `<request-dir>/.klt/lvs/<top>.spice`, and a
   `<top>.spice.checkpoint.json` beside it records SHA-256 digests of the
-  layout and the retained netlist, the deck and its content hash, every request input that shapes the
-  extraction (`layout.hierarchical` and each `abstract_cell_lef` file's
-  content hash among them), and the klt and KLayout versions that produced it. Re-run the
-  same request with `options.resume_extract: true` and the netlist is read
+  layout and the retained netlist, the deck and its content hash, the request
+  inputs that shape extraction, and the klt and KLayout versions that produced
+  it. These inputs include `layout.hierarchical`, every declared pin access
+  point and the content hash of each `abstract_cell_lef` file in request
+  order. A directory contributes its `.lef` and `.tlef` files in filename
+  order. The first definition of each macro wins. Changing a pin point, LEF
+  content or file order causes fresh extraction and recomputes any requested
+  contact warnings. Re-run the same request with
+  `options.resume_extract: true` and the netlist is read
   back instead of extracting: `klt lvs: extract_layout resumed from <path>`
   on stderr (any progress mode but `--no-progress`), and the report's
   `layout_checkpoint` block says so in JSON. The checkpoint is used only
@@ -6013,9 +6018,10 @@ connections: [...]
   origin.
 - `parent 34/0 on internal 34/0, 35/0 at (28.975, 20.025) um` is one
   contact: the GDS layer/datatype of the parent shape, the layer of each
-  internal shape it touches there, and the centre of the contact in top-cell
-  micrometres. A parent shape over a pad and the via on that pad is one
-  contact.
+  internal shape it touches there, and the location in top-cell micrometres.
+  For an overlap the location is the centre of its bounding box. For shapes
+  that only touch, it is the midpoint of the shared edge or the corner
+  itself. A parent shape over a pad and the via on that pad is one contact.
 - At most 10 placements per cell type and 4 contacts per placement are
   written out; the rest are counted (`+2 more contact(s)`).
 
@@ -6030,10 +6036,12 @@ see what a contact joins, compare those placements without abstraction.
 **What counts as internal metal.** Before the cell's devices are erased, the
 check traces the cell's own wiring from each pin extraction resolves for it
 (in-cell labels, `abstract_cell_pins`, `abstract_cell_lef` ports), through
-diffusion (split at each gate), poly, contacts, metals and vias. The shapes
-on the deck's contact, metal and via layers that the trace does not reach
-are internal. So a parent wire that reaches a pin through the cell's own
-wiring, away from its label, is not reported.
+diffusion (split at each gate), poly, drawn taps, contacts, metals and
+routing vias. On SKY130, two pads joined through a drawn tap can both reach
+a metal pin. A MiM capacitor's top-plate via does not connect to the bottom
+plate just because they overlap. The contact, metal and routing via shapes
+that the trace does not reach are internal. A parent wire that reaches a
+pin through the cell's own wiring, away from its label, is not reported.
 
 **What counts as a contact.** A shape drawn outside every abstracted cell
 that overlaps or abuts an internal shape on the same layer, or on a layer

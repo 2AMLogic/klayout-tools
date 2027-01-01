@@ -189,6 +189,7 @@ from .evidence_canonicalize import rerun_result_for
 # `_sanitize_instance_name` because the test suite imports it from here.
 from .extract_abstract import DEF_NET_NAME_PROPERTY_ID as DEF_NET_NAME_PROPERTY_ID
 from .extract_abstract import (
+    LefMacros,
     _abstract_cell_body_identity_cover,
     _abstract_cell_global_net_ports,
     _abstract_cell_mask_layers,
@@ -3474,7 +3475,7 @@ def extract_netlist_from_layout(
     # Issue #9145: `abstract_cell_pins` is validated against this selection,
     # even an empty one, then drawn into each matched cell before the reads.
     abstract_instances: list[tuple[int, kdb.ICplxTrans]] = []
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] = {}
+    lef_macros: LefMacros = {}
     abstract_cell_local_candidates: dict[int, CellLabels] = {}
     abstract_cell_global_net_ports: dict[int, int] = {}
     abstract_cell_lef_layer_roles: dict[str, str] = {}
@@ -3490,6 +3491,11 @@ def extract_netlist_from_layout(
         abstract_cell_file_labels = apply_declared_pin_labels(
             layout, deck, abstract_instances, abstract_cell_pins
         )
+        if abstract_cell_lef_paths:
+            lef_macros = load_abstract_cell_lefs(abstract_cell_lef_paths)
+            # Issue #2658: probe each PORT on its mapped metal first. Without
+            # a PDK layer map the points remain role-free.
+            abstract_cell_lef_layer_roles = lef_layer_probe_roles(deck, pdk_info)
         if abstract_instances:
             mask_layers = _abstract_cell_mask_layers(deck)
             matched_cell_indices = dict.fromkeys(
@@ -3503,7 +3509,8 @@ def extract_netlist_from_layout(
                     deck,
                     abstract_instances,
                     abstract_cell_patterns,
-                    abstract_cell_lef_paths,
+                    lef_macros,
+                    abstract_cell_lef_layer_roles,
                 )
             # Computed *before* erasure (issue #1183): the erasure below removes
             # the poly/diffusion/contact connectivity that ties a disjoint metal
@@ -3548,15 +3555,6 @@ def extract_netlist_from_layout(
                 layout, top_cell, deck
             )
             _erase_abstracted_cell_geometry(layout, matched_cell_indices, mask_layers)
-        if abstract_cell_lef_paths:
-            lef_macros = load_abstract_cell_lefs(abstract_cell_lef_paths)
-            # Issue #2658: the LEF layer name -> deck metal level lookup
-            # that lets each `PORT` box be probed on its own metal first.
-            # Resolved here, beside the LEF read it serves, and only when
-            # there is an `--abstract-cell-lef` to apply it to -- an empty
-            # dict (no `--pdk`, or a PDK shipping no KLayout `.map` file)
-            # leaves every LEF point role-free, exactly as before.
-            abstract_cell_lef_layer_roles = lef_layer_probe_roles(deck, pdk_info)
 
     (
         netlist,
@@ -4776,7 +4774,7 @@ def _extract_netlist(
     apply_resistor_fixed_offset: bool = True,
     abstract_cell_patterns: tuple[str, ...] = (),
     abstract_instances: list[tuple[int, kdb.ICplxTrans]] | None = None,
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] | None = None,
+    lef_macros: LefMacros | None = None,
     abstract_cell_local_candidates: dict[int, CellLabels] | None = None,
     abstract_cell_global_net_ports: dict[int, int] | None = None,
     abstract_cell_lef_layer_roles: dict[str, str] | None = None,

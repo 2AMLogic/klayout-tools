@@ -386,3 +386,15 @@ def test_an_edited_abstract_cell_lef_changes_the_identity(tmp_path):
     assert _identity(abstraction=abstraction) == before
     lef.write_text("MACRO pad\n  PIN A\n  END A\nEND pad\n")
     assert _identity(abstraction=abstraction) != before
+
+
+def test_lef_directory_read_error_is_an_lvs_error(tmp_path, monkeypatch):
+    from klayout_tools.lvs_abstract_cells import _LayoutAbstraction
+
+    def deny_listing(path):
+        raise PermissionError(path)
+
+    abstraction = _LayoutAbstraction(("pad*",), (str(tmp_path),), {}, {}, True)
+    monkeypatch.setattr("os.listdir", deny_listing)
+    with pytest.raises(LvsError, match="could not read layout.abstract_cell_lef"):
+        _identity(abstraction=abstraction)

@@ -682,41 +682,36 @@ def _texts_excluding_abstract_cells(
     return kdb.Texts(shapes)
 
 
-def load_abstract_cell_lefs(
-    lef_paths: tuple[str, ...],
-) -> dict[str, tuple[str, dict[str, list[dict[str, Any]]]]]:
-    """Read every ``--abstract-cell-lef`` file into ``{<MACRO name>: (<lef
-    path>, {<pin name>: [port box, ...]})}``.
+LefMacros = dict[str, tuple[str, dict[str, list[dict[str, Any]]]]]
 
-    A path may be a LEF file or a directory (every ``*.lef``/``*.tlef`` file
-    directly inside it is read, sorted by name for determinism). A macro
-    declared by more than one LEF resolves to the **first** path given, so
-    the flag's order is the precedence order -- an explicit block abstract
-    passed ahead of a PDK's merged standard-cell LEF wins, rather than the
-    result depending on directory iteration order.
 
-    Raises :class:`ExtractError` for an unreadable path -- a mistyped LEF
-    path must not silently degrade to "this cell has no LEF fallback".
-    """
-    macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] = {}
+def abstract_cell_lef_files(lef_paths: tuple[str, ...]) -> Iterable[str]:
+    """Files in macro precedence order, also used by the LVS checkpoint."""
     for path in lef_paths:
         if os.path.isdir(path):
-            entries = sorted(
-                os.path.join(path, name)
-                for name in os.listdir(path)
-                if name.endswith((".lef", ".tlef"))
-            )
+            for name in sorted(os.listdir(path)):
+                if name.endswith((".lef", ".tlef")):
+                    yield os.path.join(path, name)
         else:
-            entries = [path]
-        for entry in entries:
-            try:
-                parsed = read_lef_macro_pin_ports(entry)
-            except OSError as exc:
-                raise ExtractError(
-                    f"could not read --abstract-cell-lef '{entry}': {exc}"
-                ) from exc
-            for macro_name, pins in parsed.items():
-                macros.setdefault(macro_name, (entry, pins))
+            yield path
+
+
+def load_abstract_cell_lefs(lef_paths: tuple[str, ...]) -> LefMacros:
+    """Read ``--abstract-cell-lef`` files into ``{macro: (path, {pin: boxes})}``.
+
+    The first definition wins. Directories contribute their immediate
+    ``*.lef`` and ``*.tlef`` files in filename order at that argument's position.
+    """
+    macros: LefMacros = {}
+    for entry in abstract_cell_lef_files(lef_paths):
+        try:
+            parsed = read_lef_macro_pin_ports(entry)
+        except OSError as exc:
+            raise ExtractError(
+                f"could not read --abstract-cell-lef '{entry}': {exc}"
+            ) from exc
+        for macro_name, pins in parsed.items():
+            macros.setdefault(macro_name, (entry, pins))
     return macros
 
 
@@ -1107,7 +1102,7 @@ def _bus_bit_alias_key(pin_name: str) -> tuple[str, tuple[int, ...]]:
 def _merge_lef_pins(
     layout: kdb.Layout,
     cell: kdb.Cell,
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
+    lef_macros: LefMacros,
     lef_layer_roles: dict[str, str] | None,
     labelled: dict[str, Any],
     pins: list[tuple[str, list[tuple[kdb.Point, str | None]]]],
@@ -1183,7 +1178,7 @@ def _resolve_abstract_cell_pins(
     layout: kdb.Layout,
     cell: kdb.Cell,
     deck: ExtractionDeck,
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
+    lef_macros: LefMacros,
     local_candidates: CellLabels | None = None,
     lef_layer_roles: dict[str, str] | None = None,
     from_file: CellLabels | None = None,
@@ -1655,7 +1650,7 @@ def _wire_abstract_cells(
     netlist: kdb.Netlist,
     top_circuit: kdb.Circuit,
     instances: list[tuple[int, kdb.ICplxTrans]],
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
+    lef_macros: LefMacros,
     probe_layers: list[tuple[str, kdb.Region]],
     local_candidates_by_cell: dict[int, CellLabels] | None = None,
     global_net_ports_by_cell: dict[int, int] | None = None,

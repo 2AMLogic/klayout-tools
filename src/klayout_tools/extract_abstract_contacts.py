@@ -12,8 +12,8 @@ before the cell's device layers are erased, while the cell's own connectivity
 can still say which of its metal reaches a pin:
 
 1. Per matched cell type, a cell-local connectivity pass (diffusion, poly,
-   contact, metals, vias) finds the conductors that carry one of the cell's
-   resolved pins. Every other contact, metal and via shape is *internal*.
+   drawn taps, contacts, metals, routing vias) finds the conductors that
+   carry one of the cell's resolved pins. Other routing shapes are *internal*.
 2. Per placement, each internal shape is tested against the shapes drawn
    outside every abstracted cell, on the same layer and on the layers the
    deck connects to it (a via to the metal above and below, the contact to
@@ -27,21 +27,22 @@ a deliberate connection to an undeclared node.
 from __future__ import annotations
 
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from ._layout import region as _region
 from .extract_abstract import (
     _matches_abstract_pattern,
     _resolve_abstract_cell_pins,
     _sanitize_instance_name,
-    load_abstract_cell_lefs,
 )
-from .extract_core_connectivity import connect_metal_stack
+from .extract_cap_top_plate import _exclude_capacitor_top_via_overlap
+from .extract_core_connectivity import connect_metal_stack, connect_tap_ties
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
+    from .extract_abstract import LefMacros
 
     Layer = tuple[int, int]
     #: One contact: (parent layer, internal layers, where in top-cell dbu).
@@ -71,16 +72,16 @@ def internal_conductors(
     layout: kdb.Layout,
     cell: kdb.Cell,
     deck: ExtractionDeck,
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
+    lef_macros: LefMacros,
+    lef_layer_roles: dict[str, str] | None = None,
 ) -> dict[Layer, kdb.Region]:
     """The contact, metal and via shapes of ``cell`` that its own wiring
     connects to none of its pins, per layer, in cell-local coordinates.
 
-    Must run before the cell's device layers are erased. Connectivity is the
-    ordinary-conductor subset :func:`~klayout_tools.extract_abstract.
-    indexed_pin_candidate_points` uses: diffusion split at the gate, poly,
-    contact, metals and vias. A pin's access point marks the conductor on its
-    own layer; a LEF port with no layer role marks every metal and the poly
+    Must run before the cell's device layers are erased. Trace diffusion
+    split at the gate, poly, drawn taps, contacts, metals and routing vias.
+    A pin's access point marks the conductor on its own layer. A LEF port
+    with no layer role marks every metal and the poly
     under it. A pin bound to a well or the substrate marks no metal.
     """
     import klayout.db as kdb
@@ -90,6 +91,9 @@ def internal_conductors(
     contact = _region(layout, cell, deck.contact)
     metals = [_region(layout, cell, layer) for layer in deck.metals]
     vias = [_region(layout, cell, layer) for layer in deck.vias]
+    # A MiM top-plate via can legally overlap the bottom metal without
+    # connecting to it. Use the same cut as the flat extractor (#364).
+    vias = _exclude_capacitor_top_via_overlap(layout, cell, deck, vias)
     gate = active & poly
     source_drain = active - poly
 
@@ -99,6 +103,11 @@ def internal_conductors(
     l2n.connect(gate, poly)
     l2n.connect(source_drain, contact)
     l2n.connect(poly, contact)
+    if deck.tap is not None:
+        tap = _region(layout, cell, deck.tap)
+        nwell = _region(layout, cell, deck.nwell)
+        l2n.connect(nwell)
+        connect_tap_ties(l2n, nwell, tap, contact, ())
     connect_metal_stack(l2n, contact, metals, vias, [])
     l2n.extract_netlist()
 
@@ -108,7 +117,10 @@ def internal_conductors(
     probed_by_role["poly"] = [poly]
     pin_metal = {layer: kdb.Shapes() for layer in routed}
     pin_nets: set[int] = set()
-    for _name, points in _resolve_abstract_cell_pins(layout, cell, deck, lef_macros)[0]:
+    pins = _resolve_abstract_cell_pins(
+        layout, cell, deck, lef_macros, lef_layer_roles=lef_layer_roles
+    )[0]
+    for _name, points in pins:
         for point, role in points:
             probed = [*metals, poly] if role is None else probed_by_role.get(role, [])
             for conductor in probed:
@@ -136,10 +148,10 @@ def _placement_contacts(
     trans: kdb.ICplxTrans,
 ) -> list[Contact]:
     """Where shapes outside every abstracted cell touch one placement's
-    internal shapes: the overlap, or the shared edge when they only abut."""
+    internal shapes, including shared edges and single points."""
     import klayout.db as kdb
 
-    met: dict[Layer, dict[Layer, kdb.Region]] = {}
+    met: dict[Layer, dict[Layer, tuple[kdb.Region, kdb.Edges]]] = {}
     for layer, local in internal.items():
         mine = local.transformed(trans)
         for other in joined[layer]:
@@ -154,25 +166,37 @@ def _placement_contacts(
             parent = kdb.Region(nearby).interacting(mine)
             if parent.is_empty():
                 continue
-            meeting = parent & mine
-            if meeting.is_empty():  # abutting: centre the spot on the shared edge
-                meeting = parent.sized(1) & mine.sized(1)
-            met.setdefault(other, {})[layer] = meeting
+            # Edge intersections include corner touches as zero-length edges.
+            # Sizing either side here would turn small gaps into contacts.
+            boundary = parent.edges().intersections(mine.edges())
+            met.setdefault(other, {})[layer] = (parent & mine, boundary)
 
     # One parent shape over a pad and the via on it is one contact, not two.
     contacts: list[Contact] = []
     for other, by_layer in met.items():
         spots = kdb.Region()
-        for meeting in by_layer.values():
-            spots += meeting
+        boundaries = kdb.Edges()
+        for overlap, boundary in by_layer.values():
+            spots += overlap
+            boundaries += boundary
         for spot in spots.merged().each():
             here = kdb.Region(spot)
             layers = [
                 layer
-                for layer, meeting in by_layer.items()
-                if not meeting.interacting(here).is_empty()
+                for layer, (overlap, boundary) in by_layer.items()
+                if not overlap.interacting(here).is_empty()
+                or not boundary.interacting(here).is_empty()
             ]
             contacts.append((other, sorted(layers), spot.bbox().center()))
+        # Crossings and coincident edges of an overlap already belong to
+        # that spot. Keep independent abutments even on the same layer pair.
+        for edge in boundaries.not_interacting(spots).merged().each():
+            layers = [
+                layer
+                for layer, (_, boundary) in by_layer.items()
+                if not boundary.interacting(kdb.Edges(edge)).is_empty()
+            ]
+            contacts.append((other, sorted(layers), edge.bbox().center()))
     return sorted(contacts, key=lambda c: (c[0], c[2].x, c[2].y))
 
 
@@ -225,7 +249,8 @@ def parent_contact_warnings(
     deck: ExtractionDeck,
     instances: list[tuple[int, kdb.ICplxTrans]],
     patterns: tuple[str, ...],
-    lef_paths: tuple[str, ...] = (),
+    lef_macros: LefMacros | None = None,
+    lef_layer_roles: dict[str, str] | None = None,
 ) -> list[str]:
     """One warning per abstracted cell type with a placement whose internal
     metal is touched by a shape outside every abstracted cell (#12497).
@@ -235,7 +260,6 @@ def parent_contact_warnings(
     extracted netlist names it (``<cell>_<index>``). Call before
     :func:`~klayout_tools.extract_abstract._erase_abstracted_cell_geometry`.
     """
-    lef_macros = load_abstract_cell_lefs(lef_paths) if lef_paths else {}
     abstracted = [
         index
         for index in top_cell.called_cells()
@@ -243,6 +267,9 @@ def parent_contact_warnings(
     ]
     joined = connected_layers(deck)
     parent_layers = _parent_layers(layout, top_cell, abstracted, list(joined))
+    if not parent_layers:
+        return []
+
     grouped: dict[int, list[kdb.ICplxTrans]] = {}
     for cell_index, trans in instances:
         grouped.setdefault(cell_index, []).append(trans)
@@ -250,11 +277,13 @@ def parent_contact_warnings(
     warnings: list[str] = []
     for cell_index, transforms in grouped.items():
         cell = layout.cell(cell_index)
-        internal = (
-            internal_conductors(layout, cell, deck, lef_macros) if parent_layers else {}
+        internal = internal_conductors(
+            layout, cell, deck, lef_macros or {}, lef_layer_roles
         )
+        if not internal:
+            continue
         affected: list[str] = []
-        for index, trans in enumerate(transforms if internal else ()):
+        for index, trans in enumerate(transforms):
             contacts = _placement_contacts(
                 top_cell, abstracted, parent_layers, joined, internal, trans
             )

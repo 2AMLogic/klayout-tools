@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from ._digest import sha256_file, sha256_file_required
+from .lvs_abstract_cells import _abstract_cell_pins_echo
 from .lvs_base import LvsError
 from .lvs_portable import lvs_artifacts_dir
 
@@ -96,9 +97,21 @@ def extraction_identity(
 
     Two requests with the same identity extract the same netlist from the
     same layout under the same deck and KLayout, so one's checkpoint stands
-    for the other's extraction. An ``abstract_cell_lef`` file is named by path
-    and content hash, since editing it in place changes the pins extracted.
+    for the other's extraction. Both the pin nets and the contact warnings
+    depend on every declared access point and the first LEF defining a macro.
     """
+    from .extract_abstract import abstract_cell_lef_files
+
+    try:
+        lefs = [
+            [path, sha256_file(path)]
+            for path in abstract_cell_lef_files(
+                abstraction.lef_paths if abstraction else ()
+            )
+        ]
+    except OSError as exc:
+        raise LvsError(f"could not read layout.abstract_cell_lef: {exc}") from exc
+    pins = _abstract_cell_pins_echo(abstraction.pins if abstraction else {})
     return {
         "deck": deck,
         "deck_options": dict(sorted((deck_options or {}).items())),
@@ -107,14 +120,8 @@ def extraction_identity(
             for role, pair in sorted((label_layers or {}).items())
         },
         "abstract_cells": sorted(abstraction.patterns) if abstraction else [],
-        "abstract_cell_lef": [
-            [path, sha256_file(path)]
-            for path in sorted(abstraction.lef_paths if abstraction else ())
-        ],
-        "abstract_cell_pins": {
-            cell: sorted(texts)
-            for cell, texts in sorted((abstraction.pins if abstraction else {}).items())
-        },
+        "abstract_cell_lef": lefs,
+        "abstract_cell_pins": pins.get("abstract_cell_pins", {}),
         # Issue #12497: the check's warnings are stored with the checkpoint.
         **(
             {"abstract_cell_contact_check": True}
