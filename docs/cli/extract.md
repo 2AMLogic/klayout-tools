@@ -11724,12 +11724,12 @@ default. The selected value is reported only in the additive
   and the reason one of `graph_status_unsupported`, `graph_status_skipped`
   (fewer than two terminals), `terminal_count_not_two` (three or more terminals:
   keep the full `pair_resistance_ohm` matrix rather than a unique scalar),
-  `terminal_mismatch` (both ports belong to the same card terminal, a port
+  `terminal_mismatch` (both ports belong to a single unshared card terminal, a port
   has conflicting owners, or a MiM capacitor plate has no identified
-  attachment to a modelled conductor), `shared_diffusion_region` (one of the
-  two ports is a diffusion region that several card terminals share, so the
-  pair is not a resistance between two terminals and the star has no scalar
-  to take; see "Shared diffusion regions" below), `pair_resistance_unavailable`
+  attachment to a modelled conductor), `shared_diffusion_region` (one or both
+  ports belong to a diffusion region that several card terminals share, so
+  the star has no scalar to take, as described below under "Shared diffusion
+  regions"), `pair_resistance_unavailable`
   (disconnected pair), or `declared_ports` (a net measured between
   `--resistance-port` ports, below). The graph's own
   `diagnostics` still say why the graph was unsupported or disconnected.
@@ -11803,13 +11803,16 @@ located keeps the star with `terminal_mismatch`. A region whose contacts
 reach separate conductors keeps the `null` pairs between them and the star
 (`pair_resistance_unavailable`). A solved two-port graph, such as one region
 and the pin, reports `resistance_source_reason` `shared_diffusion_region`
-and is written as a network all the same.
+and is written as a network all the same. If the two ports are the only
+contacts on an internal shared region, both cards share one node and
+`resistor_count` is `0`.
 
-Sharing is accepted only when it is verified: every card terminal claiming
-the contact has the same extracted diffusion polygon, and those terminals
-claim the same contacts. A port with several owners for any other reason has
-conflicting owners. Examples are a contact that lands on two separate active
-islands and a gate face that two gates claim.
+To verify sharing, the extractor checks that every terminal claiming a
+contact has the same diffusion polygon, polarity and set of contacts.
+A threshold marker can put the two gates in different extraction passes
+without changing their common diffusion. A port with several owners for
+any other reason has conflicting owners. Examples are a contact that lands
+on two separate active islands and a gate face that two gates claim.
 
 Conflicting owners, an unmatched face, a tied placement or a placement
 beyond the graph's span keep the star with `terminal_mismatch`.

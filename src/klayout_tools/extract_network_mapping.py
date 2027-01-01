@@ -5,7 +5,10 @@ from __future__ import annotations
 import math
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import combinations
 from typing import Any, NamedTuple
+
+from ._time_budget import checked
 
 #: Two device-to-graph-terminal distances closer than this (micrometres) are
 #: a tie. Graph terminal names round positions to 1e-4 um
@@ -70,12 +73,19 @@ def shared_port_holders(
     return holders
 
 
-def _pair_ownership_mismatch(owners: Sequence[PortOwner]) -> bool:
-    """Whether a two-port graph has a grouped terminal or a contested port.
-    Card terminals on one shared diffusion region do not contest its port."""
-    claims = set(owners)
-    claimed_terminals = {(device, terminal) for device, terminal, _ in claims}
-    return len(claims) > len(claimed_terminals) or shared_port_holders(owners) is None
+def _pair_ownership_reason(owners: Sequence[PortOwner]) -> str | None:
+    """Why a pair cannot supply a scalar, if ownership rules one out."""
+    shared = shared_port_holders(owners)
+    if shared is None:
+        return "terminal_mismatch"
+    if shared:
+        # Both raw contacts can belong to the same verified region. The
+        # network then ties all its cards together without a resistor.
+        return SHARED_REGION_REASON
+    cards = {(device, terminal) for device, terminal, _ in owners}
+    if len(set(owners)) > len(cards):
+        return "terminal_mismatch"  # both ports belong to one ordinary terminal
+    return None
 
 
 def _owners_need_pin(
@@ -85,11 +95,9 @@ def _owners_need_pin(
     a grouped reduction keeps the pin independent of every card: more ports
     than card terminals, a two-port graph with a grouped terminal or a
     contested port, or card terminals sharing a diffusion region."""
-    return (
-        port_count > max(2, device_count)
-        or (port_count == 2 and _pair_ownership_mismatch(owners))
-        or bool(shared_port_holders(owners))
-    )
+    if port_count == 2:
+        return _pair_ownership_reason(owners) is not None
+    return port_count > max(2, device_count) or bool(shared_port_holders(owners))
 
 
 def _grouped_terminal_mismatch(
@@ -126,19 +134,21 @@ def _with_selected_resistance(
     terminals = report["terminals"]
     pair = report["pair_resistance_ohm"]
     selected: float | None = None
-    if terminal_mismatch and report["status"] in ("ok", "skipped"):
+    ownership = _pair_ownership_reason(owners) if len(terminals) == 2 else None
+    mismatch = terminal_mismatch or ownership == "terminal_mismatch"
+    if mismatch and report["status"] in ("ok", "skipped"):
         reason = "terminal_mismatch"
     elif report["status"] != "ok":
         reason = f"graph_status_{report['status']}"
     elif len(terminals) != 2:
         reason = "terminal_count_not_two"
-    elif shared_port_holders(owners):
-        reason = SHARED_REGION_REASON
+    elif pair[0][1] is None:
+        reason = "pair_resistance_unavailable"
+    elif ownership:
+        reason = ownership
     else:
         selected = pair[0][1]
-        reason = (
-            "pair_resistance_unavailable" if selected is None else "two_terminal_graph"
-        )
+        reason = "two_terminal_graph"
     if selected is None:
         report["selected_resistance_ohm"] = report["legacy_resistance_ohm"]
         report["resistance_source"] = "legacy"
@@ -200,6 +210,8 @@ class TerminalMapping:
     @property
     def connected_groups(self) -> tuple[tuple[int, ...], ...]:
         """``device_groups`` without the isolated faces."""
+        if not self.isolated_faces:
+            return self.device_groups
         return tuple(
             tuple(port for port in group if port not in self.isolated_faces)
             for group in self.device_groups
@@ -250,20 +262,21 @@ def electrical_nodes(
 
     ``None`` when ports 0 ohm apart disagree about their resistance to a third
     port, which no resistor network can produce."""
-    ports = [port for terminal in terminals for port in terminal]
-    for position, a in enumerate(ports):
-        for b in ports[position + 1 :]:
-            if pairs[a][b] == 0 and not all(
-                math.isclose(
-                    pairs[a][port] or 0.0,
-                    pairs[b][port] or 0.0,
-                    rel_tol=PAIR_RESISTANCE_REL_TOL,
-                )
-                for port in ports
-            ):
-                return None
+    # A shared region repeats its ports for every card, but each port has
+    # only one row in the matrix. Keep all the cards when forming nodes below.
+    ports = sorted({port for terminal in terminals for port in terminal})
+    for a, b in checked(combinations(ports, 2)):
+        if pairs[a][b] == 0 and not all(
+            math.isclose(
+                pairs[a][port] or 0.0,
+                pairs[b][port] or 0.0,
+                rel_tol=PAIR_RESISTANCE_REL_TOL,
+            )
+            for port in ports
+        ):
+            return None
     nodes: list[list[tuple[int, ...]]] = []
-    for terminal in terminals:
+    for terminal in checked(terminals):
         joined: list[list[tuple[int, ...]]] = []
         apart: list[list[tuple[int, ...]]] = []
         for node in nodes:
@@ -282,7 +295,7 @@ def distinct_ports(
     """One port of ``node`` per point of the conductor, so that every short
     applied between them has a nonzero resistance to remove."""
     distinct: list[int] = []
-    for terminal in node:
+    for terminal in dict.fromkeys(node):
         for port in terminal:
             if all(pairs[port][other] != 0 for other in distinct):
                 distinct.append(port)

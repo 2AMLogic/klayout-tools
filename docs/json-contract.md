@@ -1001,10 +1001,9 @@ candidate whose ports have the same owner or conflicting ownership. It also
 covers a grouped graph that cannot represent an external pin. The
 field is opt-in and the `schema_version` stays the same.
 Issue #12535 adds the `resistance_source_reason` (and so `fallback_reason`)
-value `shared_diffusion_region`: a solved two-port graph in which one port is
-a diffusion region that several MOS card terminals share, so the pair is not
-a resistance between two terminals and no scalar is selected. Under
-`--resistance-network` such a net is still written as a network
+value `shared_diffusion_region` for a solved two-port graph where several
+MOS card terminals share a diffusion region at one or both ports. No
+scalar is selected. With `--resistance-network` the net can still be reduced
 (`network.written` `reduced`). Card terminals on one shared region are no
 longer conflicting owners. For a port with several owners, `terminal_mismatch`
 and `conflicting_owners` (below) now mean that its card terminals do not share
@@ -6155,9 +6154,10 @@ every net whose graph solved `ok` with three or more terminals and whose
 graph ports can be mapped to its emitted terminals. Several owned faces or
 landings can share a card terminal. The card terminals on one diffusion
 region shared by abutting fingers own its contacts together and are written
-on one node (issue #12535); a two-port graph with such a region is reduced as
-well. Other one-sided landings can remain
-internal to the reduction. The flag adds the following fields.
+on one node (issue #12535). A two-port graph with such a region is reduced
+as well, with zero resistors if both contacts belong to the same region.
+Other one-sided landings can remain internal to the reduction. The flag
+adds the following fields.
 
 - `parasitics.nets[].resistance_graph.network` (from `klt extract`, echoed
   verbatim into `extraction.resistance_graph.nets[].network`):

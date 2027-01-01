@@ -26,6 +26,7 @@ from test_extract_resistance_graph_admission import (
     _net_resistors,
     _network_run,
     _shared_diffusion_fingers,
+    _single_cell,
     _sky130_fingers,
 )
 from test_extract_resistance_network import _run_pex_trunk
@@ -178,11 +179,18 @@ def _written(path, net):
 
 
 @pytest.mark.parametrize("caps", [None, {"max_terminals": 3}], ids=["default", "cap3"])
-def test_shared_region_is_written_from_the_graph(tmp_path, caps):
+@pytest.mark.parametrize("mixed_flavour", [False, True], ids=["same", "lvt"])
+def test_shared_region_is_written_from_the_graph(tmp_path, caps, mixed_flavour):
     """Both cards' terminals sit on the node of the region's contacts, one
     resistor from the pin, under the cap and with the region grouped over
     it. The unshared source and the gate are written as before."""
-    report, path = _network_run(tmp_path, "shared", _shared_diffusion_fingers(), caps)
+    layout = _shared_diffusion_fingers()
+    if mixed_flavour:
+        # Only the first gate is low-Vt. Both passes see the same drain.
+        _single_cell(layout.top_cell(), layout, 125, 44, -150, -150, 3000, 1150)
+    report, path = _network_run(tmp_path, "shared", layout, caps)
+    note = report["extraction"]["model"]["resistance_network"]
+    assert "two-port graphs with shared diffusion" in note
     drain = _net(report, "D")
     assert drain["terminals"] == ([PIN, *REGION] if caps is None else [GROUPED, PIN])
     assert drain["diagnostics"] == []
@@ -212,6 +220,39 @@ def test_shared_region_is_written_from_the_graph(tmp_path, caps):
     gate = _net(report, "G")
     assert gate["terminals"] == ["device@1.6000,0.0000", "device@4.4000,0.0000"]
     assert gate["network"]["written"] == "scalar"
+
+
+@pytest.mark.parametrize(
+    ("pins", "island", "reason"),
+    [
+        ((), False, None),
+        ((), True, "pair_resistance_unavailable"),
+        ((3000, 4000), False, "terminal_mismatch"),
+    ],
+    ids=["internal", "disconnected", "ambiguous-pin"],
+)
+def test_two_raw_contacts_on_one_shared_region(tmp_path, pins, island, reason):
+    """Only a connected pair on an internal net may collapse to one node."""
+    layout = _shared_diffusion_fingers(
+        drain_pins=pins, drain_rows=(250,), island=island
+    )
+    report, path = _network_run(tmp_path, "pair", layout)
+    nets = report["extraction"]["resistance_graph"]["nets"]
+    drain = next(n for n in nets if n["terminals"] == REGION[::2])
+    assert drain["resistance_source"] == "legacy"
+    assert drain["selected_resistance_ohm"] == drain["legacy_resistance_ohm"]
+    assert (drain["pair_resistance_ohm"][0][1] is None) == island
+    first, second = _sd_nodes(_cards(path), drain["net"])
+    assert drain["network"]["fallback_reason"] == reason
+    if reason is None:
+        assert drain["fallback_reason"] == SHARED_REGION_REASON
+        assert drain["network"]["written"] == "reduced"
+        assert drain["network"]["resistor_count"] == 0
+        assert first == second == drain["net"]
+    else:
+        assert drain["fallback_reason"] == reason
+        assert drain["network"]["written"] == "legacy"
+        assert first != second
 
 
 @pytest.mark.parametrize("caps", [None, {"max_terminals": 3}], ids=["default", "cap3"])

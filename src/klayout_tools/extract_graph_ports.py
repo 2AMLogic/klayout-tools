@@ -52,7 +52,6 @@ from .extract_graph_terminals import (
 from .extract_network_mapping import (
     _grouped_terminal_mismatch,
     _owners_need_pin,
-    _pair_ownership_mismatch,
 )
 from .extract_network_mapping import (
     _with_selected_resistance as _with_selected_resistance,
@@ -450,23 +449,18 @@ def _resistance_graph_and_owners(
         graph = probe_mesh(graph, role_inputs, size_caps(caps), probe_bound)
         budget.note_graph_size(len(graph.terminals), len(graph.nodes))
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
-    grouped_mismatch = False
+    grouped = False
     if grouping is not None and grouping.owners is not None:
         port_owners = list(grouping.owners)
-        if len(grouping.ports) < len(ports):
-            grouped_mismatch = _grouped_terminal_mismatch(
-                matrix.terminals, port_owners, device_count, external_pins
-            )
-    terminal_mismatch = (
-        grouped_mismatch
-        or (unattached_plates > 0 and matrix.status == "ok")
-        or (len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners))
-        or (
-            device_to_pin
-            and len(matrix.terminals) == 2
-            and _grouped_terminal_mismatch(
-                matrix.terminals, port_owners, device_count, external_pins
-            )
+        grouped = len(grouping.ports) < len(ports)
+    # Two raw shared contacts may be one internal node, but they cannot
+    # stand in for a pin whose position was ambiguous.
+    needs_pin = external_pins > 0 and (device_to_pin or owners_need_pin)
+    check_endpoints = grouped or (len(matrix.terminals) == 2 and needs_pin)
+    terminal_mismatch = (unattached_plates > 0 and matrix.status == "ok") or (
+        check_endpoints
+        and _grouped_terminal_mismatch(
+            matrix.terminals, port_owners, device_count, external_pins
         )
     )
     reported = (

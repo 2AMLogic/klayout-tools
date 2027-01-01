@@ -10,25 +10,63 @@ holders on one node. A port with several plain claims stays contested.
 
 from __future__ import annotations
 
+import math
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import klayout.db as kdb
 import pytest
 
+from klayout_tools import extract_graph_mos
 from klayout_tools.extract_graph_admission import (
     build_admitted_graph,
     group_owned_ports,
 )
+from klayout_tools.extract_graph_mos import _diffusion_role, _same_diffusion
 from klayout_tools.extract_network_mapping import (
     SHARED_REGION_REASON,
     SharedPortOwner,
     _owners_need_pin,
     _with_selected_resistance,
+    electrical_nodes,
     map_device_terminals,
     shared_port_holders,
 )
 from klayout_tools.extract_resistance_network import reduced_network_plan
-from test_extract_resistance_graph_admission import DBU, _contact, _strips
+from test_extract_resistance_graph_admission import (
+    DBU,
+    _contact,
+    _network_run,
+    _shared_diffusion_fingers,
+    _strips,
+)
+
+
+def test_four_contacts_compare_the_same_two_polygons_once(tmp_path):
+    with patch.object(
+        extract_graph_mos, "_same_diffusion", wraps=_same_diffusion
+    ) as compare:
+        _network_run(tmp_path, "shared", _shared_diffusion_fingers())
+    compare.assert_called_once()
+
+
+def test_only_matching_physical_diffusion_can_cross_flavour_passes():
+    polygon = kdb.Region(kdb.Box(0, 0, 100, 100))
+    default = [("nfet_sd", polygon)]
+    assert _same_diffusion(default, [(_diffusion_role("nfet_sd_lvt", "lvt"), polygon)])
+    for layer in ("pfet_sd_lvt", "nfet_sd_recognition_lvt", "nfet_sd_other"):
+        assert not _same_diffusion(default, [(_diffusion_role(layer, "lvt"), polygon)])
+
+
+def test_zero_ohm_checks_compare_distinct_ports_once():
+    """More cards on the region must not multiply the row comparisons."""
+    pairs = [[0.0, 0.0, 5.0], [0.0, 0.0, 5.0], [5.0, 5.0, 0.0]]
+    cards = [(0, 1)] * 20
+    with patch.object(math, "isclose", wraps=math.isclose) as compare:
+        assert electrical_nodes(pairs, [*cards, (2,)]) == [cards, [(2,)]]
+    assert compare.call_count <= len(pairs)
+    pairs[1][2] = pairs[2][1] = 6.0
+    assert electrical_nodes(pairs, [*cards, (2,)]) is None
 
 
 def test_shared_port_holders_needs_every_claim_verified():
@@ -139,6 +177,15 @@ def test_two_ports_with_a_shared_region_select_no_scalar():
     assert result["resistance_source_reason"] == SHARED_REGION_REASON
     assert result["selected_resistance_ohm"] == 42.0
     assert _selected([region, pin], [(0, 1, region)])["resistance_source"] == "graph"
+
+
+def test_two_contacts_with_unverified_claims_keep_the_star():
+    ports = ["via@1,0", "via@2,0"]
+    owners = [(card, 1, port) for card in (0, 1) for port in ports]
+    assert _selected(ports, owners)["resistance_source_reason"] == "terminal_mismatch"
+    assert (
+        _selected(ports, owners[:2])["resistance_source_reason"] == "terminal_mismatch"
+    )
 
 
 def _plan(owners, external_pins):

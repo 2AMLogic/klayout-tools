@@ -60,13 +60,17 @@ def _sky130_fingers(labels):
     return layout, rect
 
 
-def _shared_diffusion_fingers(*, island=False):
+def _shared_diffusion_fingers(
+    *, island=False, drain_pins=(3000,), drain_rows=(250, 750)
+):
     """Two fingers on one active bar. The drain region between the gates is
     both cards' terminal, so both own each of its contacts; the source
     regions belong to one card each. ``island`` leaves half the drain
-    contacts on an li1 island of their own."""
+    contacts on an li1 island of their own. Each drain label is at the
+    given x coordinate, and each row of drain cuts at the given y."""
     layout, rect = _sky130_fingers(
-        [(67, "S", 3000, -900), (67, "D", 3000, 2650), (66, "G", 3000, 1550)]
+        [(67, "S", 3000, -900), (66, "G", 3000, 1550)]
+        + [(67, "D", x, 2650) for x in drain_pins]
     )
     rect(65, 20, 0, 0, 6000, 1000)  # active
     rect(93, 44, -150, -150, 6150, 1150)  # N+ implant
@@ -74,7 +78,7 @@ def _shared_diffusion_fingers(*, island=False):
         rect(66, 20, x, -300, x + 200, 1700)  # gate finger
     rect(66, 20, 1500, 1500, 4500, 1700)  # common gate
     for x in (500, 2500, 3500, 5500):
-        for y in (250, 750):
+        for y in drain_rows if x in (2500, 3500) else (250, 750):
             rect(66, 44, x - 85, y - 85, x + 85, y + 85)
     rect(67, 20, 400, -1050, 600, 930)  # source stub, finger 1
     rect(67, 20, 5400, -1050, 5600, 930)  # source stub, finger 2
