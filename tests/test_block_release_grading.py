@@ -107,7 +107,13 @@ def test_an_ignored_grading_input_prevents_a_release(tmp_path, monkeypatch):
     grade_at_t1(monkeypatch, repo)
     (repo / ".gitignore").write_text("build/\n")
     (repo / "build").mkdir()
-    (repo / "build/char.json").write_text('{"status":"pass","schema_version":1}')
+    characterization = {
+        "schema_version": 1,
+        "kind": "generic",
+        "status": "pass",
+        "summary": "Characterization complete",
+    }
+    (repo / "build/char.json").write_text(json.dumps(characterization))
     edit_json(
         repo / EXAMPLE / "manifest.json",
         lambda m: m["evidence"].update({"8": "build/char.json"}),
@@ -115,6 +121,9 @@ def test_an_ignored_grading_input_prevents_a_release(tmp_path, monkeypatch):
     commit(repo, "cite an ignored report")
     out = tmp_path / "pkg"
     report = pack(repo, out, monkeypatch)
+    rows = json.loads((out / SIGNOFF_REPORT).read_text())["items"]
+    item = next(row for row in rows if row.get("id") == 8)
+    assert item["citation"]["file"] == "build/char.json"
     assert report["source"]["dirty"] is False
     assert report["source"]["untracked_inputs"] == ["build/char.json"]
     assert report["release_status"] == "prerelease"

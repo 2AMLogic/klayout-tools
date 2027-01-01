@@ -1,1 +1,14 @@
-- **New verb `klt release`: pack, check and publish a block's tagged release** (#12407). `klt release pack --manifest M --layout L -o DIR` writes one flat directory from a block's committed files: the layout as gzip-compressed GDSII and as OASIS, the netlist the LVS reports compared against, three renders (overview, full physical stream, dummy fill removed — `klt render`, with `--preset showcase` for the overview), the signoff manifest, the `klt signoff --manifest --reproducible` report graded from it, every DRC and LVS report it was graded from (each member of a list, and failed ones), `provenance.json` (block, PDK and revision, source commit, tool versions, layout hash), `RELEASE_NOTES.md` generated from those files, and `SHA256SUMS`. The same commit packs to the same bytes in every file. A block that does not pass T1 is still packed, as a pre-release: the report and the provenance say `release_status: "prerelease"` and the notes open by saying so and list each unmet item. `klt release check DIR` — or `--repo OWNER/NAME --tag TAG` for a published release, via `gh` — fails (exit `3`, one `code` per failure) on a missing file, a hash mismatch or a file with no checksum entry, a packaged stream that is not the one the DRC, LVS, extract or item 2 evidence describes, a netlist that is not the whole LVS reference, a file list or checklist that does not match the files, a binding that cannot be verified, a block or PDK other than `--expect-block` / `--expect-pdk`, and for a published release a draft, or a tag that does not resolve (through an annotated tag) to the provenance commit. `klt release publish` creates the release and refuses a tag that already has one unless `--replace-existing` is given, which withdraws the release to a draft until its new assets are in place. Block repos call the reusable workflow `.github/workflows/block-release.yml`; the caller to copy is in `docs/cli/release.md`. The `klt verify` action's rolling `publish-release-tag` is unchanged.
+- **Pack, check and publish a block's tagged release with `klt release`** (#12407).
+  `klt release pack` builds a reproducible package with compressed GDSII,
+  OASIS, the LVS reference netlist, three renders, the signoff manifest
+  and report, the DRC and LVS reports cited for T1 items 3 and 4, provenance,
+  release notes and checksums. A full release requires the build's complete
+  T1 checklist and committed inputs, including evidence used only for grading.
+  Other packages carry a pre-release notice and flag.
+  `klt release check` verifies local or published assets, including geometry
+  under each top cell, the evidence tying the layout and netlist to their
+  reports, and the expected block and PDK. For a published package it also
+  checks the tag's commit and the release flags. `klt release publish`
+  refuses to replace an existing release unless given `--replace-existing`.
+  See `docs/cli/release.md` for a caller of the reusable
+  `.github/workflows/block-release.yml` workflow.
