@@ -167,6 +167,9 @@ def install_fake_batch(monkeypatch, fleet):
     def run(argv, _timeout_s):
         if str(argv[-2]).endswith("/status.json"):
             return _status_read(fleet, argv[-2].split("/")[-2])
+        if str(argv[-2]).endswith("/outputs/runner_identity.json"):
+            assert argv[-4:-2] == ["s3", "cp"] and argv[-1] == "-"
+            return fake_completed(returncode=1, stderr="NoSuchKey")
         if "--recursive" in argv:
             source, local_dir = argv[argv.index("cp") + 1 :][:2]
             assert source.endswith("/inputs/")
