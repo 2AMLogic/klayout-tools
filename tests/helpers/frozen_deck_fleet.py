@@ -11,6 +11,7 @@ points the stored spec at the copies.
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -106,3 +107,32 @@ def watch_input_downloads(monkeypatch, damage=None) -> list[str]:
 
     monkeypatch.setattr(sb, "_run_subprocess", run)
     return seen
+
+
+def drop_uploaded(name: str):
+    """Remove one file from the recursive download, keeping its manifest entry."""
+
+    def damage(directory: Path) -> None:
+        (path,) = directory.glob(f"*-{name}")
+        path.unlink()
+
+    return damage
+
+
+def limit_evidence(monkeypatch, *, rows=True, records=True) -> None:
+    """Simulate missing report hashes or unavailable completion records."""
+    collect = sb.collect_outputs
+
+    def limited(config, job_id, local_dir, **kwargs):
+        collect(config, job_id, local_dir, **kwargs)
+        path = Path(local_dir) / sb.BATCH_REPORT_FILENAME
+        report = json.loads(path.read_text(encoding="utf-8"))
+        for row in report["units"]:
+            if not rows:
+                row.update(deck_sha256=None, input_sha256=None, include_sha256=None)
+            if not records:
+                unit = Path(local_dir) / sb.BATCH_ARTIFACTS_DIRNAME / row["id"]
+                (unit / "unit.json").unlink()
+        path.write_text(json.dumps(report), encoding="utf-8")
+
+    monkeypatch.setattr(sb, "collect_outputs", limited)

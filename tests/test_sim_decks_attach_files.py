@@ -18,13 +18,16 @@ import pytest
 import test_sim_decks
 from helpers.frozen_deck_fleet import (
     FILES,
+    drop_uploaded,
     edit,
     freeze,
+    limit_evidence,
     request_with_own_files,
     run,
     watch_input_downloads,
 )
 from helpers.subprocess_fakes import fake_completed
+from klayout_tools import _provenance, sim_decks_inputs
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks_attach_files as files
 from klayout_tools.sim import SimError
@@ -219,73 +222,133 @@ def _drop_request(directory: Path) -> None:
     (directory / "request.json").unlink()
 
 
-def _rewrite_d1(change):
-    """Damage that applies ``change`` to deck ``d1`` of the uploaded request."""
-
-    def damage(directory: Path) -> None:
-        path = directory / "request.json"
-        document = json.loads(path.read_text(encoding="utf-8"))
-        change(document["decks"][1], directory)
-        path.write_text(json.dumps(document), encoding="utf-8")
-
-    return damage
-
-
-def _outside(deck: dict, directory: Path) -> None:
-    (directory.parent / "elsewhere.spice").write_bytes(
-        (directory / deck["deck"]["staged"]).read_bytes()
-    )
-    deck["deck"]["staged"] = "../elsewhere.spice"
-
-
 @pytest.mark.parametrize(
-    ("damage", "uncompared"),
+    "damage",
     [
-        pytest.param(_drop_request, ["d0", "d1"], id="no-request-document"),
-        pytest.param(
-            _rewrite_d1(lambda deck, d: (d / deck["deck"]["staged"]).unlink()),
-            ["d1"],
-            id="a-file-is-missing",
-        ),
-        pytest.param(
-            _rewrite_d1(lambda deck, d: deck.pop("includes")),
-            ["d1"],
-            id="no-include-list",
-        ),
-        pytest.param(_rewrite_d1(_outside), ["d1"], id="a-name-leading-outside"),
-        pytest.param(
-            _rewrite_d1(lambda deck, d: deck.update(id="other")),
-            ["d1"],
-            id="deck-not-in-the-upload",
-        ),
+        pytest.param(drop_uploaded("stim1.txt"), id="missing-input"),
+        pytest.param(_drop_request, id="missing-recursive-request"),
     ],
 )
-def test_a_deck_whose_uploaded_files_cannot_be_read_is_collected_with_a_warning(
-    tmp_path, monkeypatch, damage, uncompared
+def test_an_incomplete_upload_does_not_hide_a_known_change(
+    tmp_path, monkeypatch, damage, outdir
 ):
-    """Nothing shows what the job ran for that deck, so nothing is refused.
-    The row says that its files were not compared, even though ``d1`` was
-    edited here."""
     request = request_with_own_files(tmp_path)
     submitted, calls = _submit(tmp_path, monkeypatch, request)
     edit(tmp_path, "deck", 1)
     watch_input_downloads(monkeypatch, damage)
+    limit_evidence(monkeypatch, rows=False, records=False)
+    _collected_trees(tmp_path / outdir, ["d0", "d1"])
+    before = _tree(tmp_path / outdir)
+
+    with pytest.raises(SimError) as err:
+        run(tmp_path, request, outdir, attach_job_id=submitted["job_id"])
+
+    assert err.value.code == _MISMATCH
+    assert f"d1: deck d1.spice, batch job {submitted['job_id']}" in str(err.value)
+    assert calls == [] and _tree(tmp_path / outdir) == before
+
+
+@pytest.mark.parametrize("kind", sorted(FILES))
+@pytest.mark.parametrize("evidence", ["report", "record"])
+def test_missing_upload_is_compared_against_collected_evidence(
+    tmp_path, monkeypatch, kind, evidence, outdir
+):
+    request = request_with_own_files(tmp_path)
+    submitted, calls = _submit(tmp_path, monkeypatch, request)
+    label = edit(tmp_path, kind, 1)
+    watch_input_downloads(monkeypatch, drop_uploaded(FILES[kind][0].format(1)))
+    limit_evidence(monkeypatch, rows=evidence == "report", records=evidence == "record")
+    _collected_trees(tmp_path / outdir, ["d0", "d1"])
+    before = _tree(tmp_path / outdir)
+
+    with pytest.raises(SimError) as err:
+        run(tmp_path, request, outdir, attach_job_id=submitted["job_id"])
+
+    assert err.value.code == _MISMATCH
+    assert f"d1: {label}, batch job {submitted['job_id']}" in str(err.value)
+    assert calls == ["poll", "collect"]
+    assert _tree(tmp_path / outdir) == before
+
+
+@pytest.mark.parametrize("kind", sorted(FILES))
+def test_matching_report_resolves_missing_files(tmp_path, monkeypatch, kind):
+    request = request_with_own_files(tmp_path)
+    submitted, calls = _submit(tmp_path, monkeypatch, request)
+    watch_input_downloads(monkeypatch, drop_uploaded(FILES[kind][0].format(1)))
+    limit_evidence(monkeypatch, records=False)
 
     report = run(tmp_path, request, "fresh", attach_job_id=submitted["job_id"])
 
     assert calls == ["poll", "collect"]
     assert report["status"] == "pass"
-    assert [u["id"] for u in report["units"] if _NOT_COMPARED in _codes(u)] == (
-        uncompared
-    )
+    assert all(_NOT_COMPARED not in _codes(u) for u in report["units"])
+    assert (tmp_path / "fresh" / report["units"][1]["stdout"]).is_file()
+
+
+def test_only_a_deck_without_evidence_is_collected_with_a_warning(
+    tmp_path, monkeypatch
+):
+    request = request_with_own_files(tmp_path)
+    submitted, calls = _submit(tmp_path, monkeypatch, request)
+    edit(tmp_path, "deck", 1)
+    watch_input_downloads(monkeypatch, drop_uploaded("d1.spice"))
+    limit_evidence(monkeypatch, rows=False, records=False)
+
+    report = run(tmp_path, request, "fresh", attach_job_id=submitted["job_id"])
+
+    assert calls == ["poll", "collect"]
+    assert report["status"] == "pass"
+    assert _NOT_COMPARED not in _codes(report["units"][0])
     warning = next(
         d for d in report["units"][1]["diagnostics"] if d["code"] == _NOT_COMPARED
     )
     assert warning["severity"] == "warning"
     assert submitted["job_id"] in warning["message"]
     assert "were not compared" in warning["message"]
-    assert "deck_sha256, input_sha256 and include_sha256" in warning["message"]
     assert [unit["status"] for unit in report["units"]] == ["pass", "pass"]
+
+
+def test_a_receipt_from_another_bucket_cannot_vouch_for_the_job(tmp_path, monkeypatch):
+    request = request_with_own_files(tmp_path)
+    _first, calls = _submit(tmp_path, monkeypatch, request)
+    original = (tmp_path / "d1.spice").read_bytes()
+    edit(tmp_path, "deck", 1)
+    request["batch"]["bucket"] = "second-bucket"
+    second = run(tmp_path, request, "second", submit_only=True)
+    (tmp_path / "d1.spice").write_bytes(original)
+    # Bucket A happened to assign the same ID as bucket B.
+    path = tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME
+    receipt = json.loads(path.read_text())
+    receipt["job_id"] = second["job_id"]
+    path.write_text(json.dumps(receipt))
+    before = _tree(tmp_path / "out")
+    downloads = watch_input_downloads(monkeypatch)
+    calls.clear()
+
+    with pytest.raises(SimError) as err:
+        run(tmp_path, request, attach_job_id=second["job_id"])
+
+    assert err.value.code == _MISMATCH and "d1: deck d1.spice" in str(err.value)
+    assert downloads == [second["job_id"]] and calls == []
+    assert _tree(tmp_path / "out") == before
+
+
+@pytest.mark.parametrize("same_job", [True, False])
+def test_a_malformed_location_falls_back_to_the_upload(tmp_path, monkeypatch, same_job):
+    request = request_with_own_files(tmp_path)
+    submitted, calls = _submit(tmp_path, monkeypatch, request)
+    path = tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME
+    receipt = json.loads(path.read_text())
+    receipt["location"] = "unknown"
+    if not same_job:
+        receipt["job_id"] = "other"
+    path.write_text(json.dumps(receipt))
+    downloads = watch_input_downloads(monkeypatch)
+
+    report = run(tmp_path, request, attach_job_id=submitted["job_id"])
+
+    assert report["status"] == "pass"
+    assert downloads == [submitted["job_id"]] and calls == ["poll", "collect"]
 
 
 def test_a_target_the_worker_reads_is_not_compared(tmp_path, monkeypatch):
@@ -314,3 +377,68 @@ def test_a_target_the_worker_reads_is_not_compared(tmp_path, monkeypatch):
         run(tmp_path, request, "fresh", attach_job_id=submitted["job_id"])
     assert f"(d1: {label}, batch job" in str(err.value)
     assert "sky130.lib.spice" not in str(err.value)
+
+
+def test_a_shared_include_is_hashed_once_per_comparison(tmp_path, monkeypatch):
+    request = request_with_own_files(tmp_path, count=8)
+    shared = tmp_path / "shared.inc"
+    shared.write_text("* shared model\n")
+    for deck in request["decks"]:
+        with (tmp_path / deck["deck"]).open("a") as handle:
+            handle.write('.include "shared.inc"\n')
+    submitted, calls = _submit(tmp_path, monkeypatch, request)
+    edit(tmp_path, "deck", 1)
+    reads = []
+    digest = _provenance.sha256_file
+
+    def count(path):
+        if path and str(path).endswith("shared.inc"):
+            reads.append(Path(path))
+        return digest(path)
+
+    def unexpected(*args):
+        pytest.fail("no recorded digest to compare")
+
+    monkeypatch.setattr(_provenance, "sha256_file", count)
+    monkeypatch.setattr(sim_decks_inputs, "input_digest", unexpected)
+    with pytest.raises(SimError) as err:
+        run(tmp_path, request, "fresh", attach_job_id=submitted["job_id"])
+
+    assert err.value.code == _MISMATCH and calls == []
+    # Staging deduplicates by content first. The comparison then reads a
+    # single local copy and one uploaded copy, independent of deck count.
+    assert reads.count(shared) == 2
+    assert len(reads) == 3 and reads[-1] != shared
+
+
+def test_cli_preserves_the_previous_report_on_a_late_refusal(
+    tmp_path, monkeypatch, capsys
+):
+    from klayout_tools.cli import main
+
+    request = request_with_own_files(tmp_path)
+    submitted, calls = _submit(tmp_path, monkeypatch, request)
+    edit(tmp_path, "deck", 1)
+    watch_input_downloads(monkeypatch, drop_uploaded("d1.spice"))
+    outdir = tmp_path / "out"
+    (outdir / "report.json").write_text("previous report")
+    before = _tree(outdir)
+    code = main(
+        [
+            "sim",
+            str(tmp_path / "request.json"),
+            "--backend",
+            "batch",
+            "--attach",
+            submitted["job_id"],
+            "-o",
+            str(outdir),
+            "--format",
+            "json",
+        ]
+    )
+
+    assert code != 0
+    captured = capsys.readouterr()
+    assert _MISMATCH in captured.out + captured.err
+    assert calls == ["poll", "collect"] and _tree(outdir) == before

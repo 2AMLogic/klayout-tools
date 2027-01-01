@@ -30,7 +30,7 @@ from .sim_errors import SimError
 from .sim_spiceinit import validate_ngspice_init
 
 
-def _worker_settings(request: dict[str, Any]) -> dict[str, Any]:
+def worker_settings(request: dict[str, Any]) -> dict[str, Any]:
     """The request's settings that change what the worker computes for every
     deck. ``models.pdk_expect`` only grades a collected report."""
     options = request.get("options") or {}
@@ -43,6 +43,13 @@ def _worker_settings(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def input_digest(key: dict[str, Any], settings: dict[str, Any]) -> str:
+    """Digest a unit input key with its worker settings, retaining its file hashes."""
+    return sim_batch_shards._canonical_sha256(
+        {**key, "timeout_s": float(key["timeout_s"]), "worker": settings}
+    )
+
+
 def input_digests(
     request: dict[str, Any], units: list[dict[str, Any]], request_dir: str
 ) -> dict[str, str]:
@@ -52,15 +59,13 @@ def input_digests(
     The digest is over JSON text, where ``120`` and ``120.0`` differ. The
     default timeout is an integer on the submitting host and a float once read
     back from the request a job uploaded, so it is always hashed as a float."""
-    settings = _worker_settings(request)
+    settings = worker_settings(request)
     digests = {}
     for unit in units:
         key = sim_decks_record.unit_input_key(
             unit, staging_root=request_dir, hash_host_resolved=False
         )
-        key["timeout_s"] = float(key["timeout_s"])
-        key["worker"] = settings
-        digests[unit["id"]] = sim_batch_shards._canonical_sha256(key)
+        digests[unit["id"]] = input_digest(key, settings)
     return digests
 
 

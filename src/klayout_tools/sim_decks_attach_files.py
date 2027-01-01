@@ -1,32 +1,12 @@
-"""The files a deck-list ``--attach`` compares with its job (issue #12422).
+"""Compare deck-list attach inputs before publishing any results (#12422).
 
-``--attach`` checked that a job ran the decks the request names, by id. A
-deck, declared input or staged include edited after the submit was still
-collected as that job's result, ``pass`` included. :func:`refuse_changed`
-(one job id) and :func:`refuse_changed_shards` (a shard map) compare the
-content digest of each of those files with the file the job was submitted
-with. They run before the job is polled, so a refusal leaves everything under
-``-o`` as it was, and they raise :data:`ATTACH_MISMATCH_CODE` naming every
-deck that differs.
+A matching digest from the same job location covers all staged files. That
+digest also covers worker settings, so a different or absent digest requires
+a file-by-file comparison with the upload. Refuse all known differences before
+polling. For gaps, consult the downloaded report and verified completion
+records in temporary storage. Only unresolved decks need a warning.
 
-What a job was submitted with is read from two places:
-
-* A submit receipt or shard map records one digest per deck
-  (:func:`sim_decks_inputs.input_digests`). A deck whose local digest equals
-  the recorded one has the submitted files, and nothing is downloaded for it.
-* That digest also covers the deck's outputs, its timeout and the worker
-  settings, so a difference does not say that a file changed. A deck it does
-  not vouch for, and every deck of a job without a record (a fresh ``-o``), is
-  compared file by file with the ``inputs/`` the job uploaded.
-
-A deck whose uploaded files cannot be read there is still collected, and
-:func:`note_uncompared` puts :data:`FILES_NOT_COMPARED` on its row. A target
-the worker reads in place (``host_resolved``) is not a staged file: it is not
-compared, and it is never a reason to refuse.
-
-Imports :mod:`sim_decks` and :mod:`sim_decks_jobs` at load time;
-:mod:`sim_decks_attach` and :mod:`sim_decks_split` import this module at load
-time.
+Files read in place on the worker (host_resolved) are outside this comparison.
 """
 
 from __future__ import annotations
@@ -34,8 +14,8 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
-from functools import partial
+from dataclasses import dataclass, field
+from functools import cache
 from typing import Any
 
 from . import (
@@ -45,119 +25,149 @@ from . import (
     sim_decks,
     sim_decks_inputs,
     sim_decks_jobs,
+    sim_decks_record,
 )
-from .sim_decks_shard_map import DeckShardManifest
+from ._digest import normalize_sha256
+from .sim_decks_shard_map import DeckShardManifest, job_location
 from .sim_errors import SimError
 
 ATTACH_MISMATCH_CODE = "attach_request_mismatch"
-
-#: Unit diagnostic (``warning``) of a deck collected by ``--attach`` whose
-#: local files could not be compared with the ones its job was submitted with.
 FILES_NOT_COMPARED = "attach_files_not_compared"
+
+_Hashes = dict[str, str | None]
+_HashFile = Callable[[str], str | None]
 
 
 @dataclass(frozen=True)
 class _Job:
-    """One job an attach collects: the local ``units`` it is collected for,
-    and the digest a receipt or shard map ``recorded`` for each deck."""
-
     job_id: str
     units: list[dict[str, Any]]
     recorded: Mapping[str, Any]
+    submitted: dict[str, Any] | None = None
 
 
-def _inside(root: str, staged: str) -> str | None:
-    """``staged`` under ``root``, ``None`` when it leads outside: the name
-    comes from the request document a job uploaded, not from this client."""
-    top = os.path.realpath(root)
-    path = os.path.realpath(os.path.join(top, staged))
-    return path if os.path.commonpath([top, path]) == top else None
-
-
-def _files(unit: Any, locate: Callable[[str], str | None]) -> dict[str, str] | None:
-    """``"<role> <unit-relative name>"`` -> content digest of the deck, the
-    declared inputs and the staged includes of ``unit``, each read from
-    ``locate(<its staged name>)``. ``None`` when ``unit`` does not name them
-    or one of them cannot be read."""
-    files: dict[str, str] = {}
+def _digest(path: str) -> str | None:
     try:
-        refs = [
-            ("deck", unit["deck"]),
-            *(("input", ref) for ref in unit["inputs"]),
-            *(("include", ref) for ref in unit["includes"]),
-        ]
-        for role, ref in refs:
-            digest = _provenance.sha256_file(locate(ref["staged"]))
-            if digest is None:
-                return None
-            files[f"{role} {ref['name']}"] = digest
-    except (KeyError, TypeError, ValueError, OSError):
+        return _provenance.sha256_file(path)
+    except OSError:
         return None
-    return files
+
+
+def _uploaded_hash(root: str, staged: Any, digest: _HashFile) -> str | None:
+    """Never follow a name supplied by the downloaded job outside its tree."""
+    if not isinstance(staged, str):
+        return None
+    try:
+        path = os.path.realpath(os.path.join(root, staged))
+        return digest(path) if os.path.commonpath([root, path]) == root else None
+    except (ValueError, OSError):
+        return None
 
 
 def _uploaded_units(root: str) -> dict[str, Any]:
-    """Deck id -> unit of the request document in the downloaded ``inputs/``
-    at ``root``. Empty when there is none to read."""
+    """Index readable units independently so one bad entry cannot hide another."""
     path = os.path.join(root, remote_transport.REMOTE_REQUEST_FILENAME)
     try:
         with open(path, encoding="utf-8") as handle:
             decks = json.load(handle)[sim_decks.DECKS_FIELD]
-        return {deck["id"]: deck for deck in decks}
+        return {
+            deck["id"]: deck
+            for deck in decks
+            if isinstance(deck, dict) and isinstance(deck.get("id"), str)
+        }
     except (OSError, ValueError, KeyError, TypeError):
         return {}
 
 
-def _differences(theirs: dict[str, str], mine: dict[str, str]) -> list[str]:
-    """The files whose content differs between what a job was submitted with
-    (``theirs``) and this request (``mine``), and those only one side has."""
-    found = []
-    for name in sorted(theirs.keys() | mine.keys()):
-        if name not in theirs:
-            found.append(f"{name} (not submitted)")
-        elif name not in mine:
-            found.append(f"{name} (submitted, not in this request)")
-        elif theirs[name] != mine[name]:
-            found.append(name)
-    return found
+@dataclass
+class _Deck:
+    """Accumulate evidence by role and unit-relative name across sources.
+
+    A missing list leaves the set of names unknown. A missing file in a
+    known list leaves only that file's content unknown.
+    """
+
+    job_id: str
+    unit: dict[str, Any]
+    local: dict[str, _Hashes]
+    known_roles: set[str] = field(default_factory=set)
+    verified: set[str] = field(default_factory=set)
+    changed: set[str] = field(default_factory=set)
+
+    @property
+    def incomplete(self) -> bool:
+        return self.known_roles != self.local.keys() or len(self.verified) < sum(
+            len(files) for files in self.local.values()
+        )
+
+    def compare(self, role: str, hashes: Any, *, complete: bool = True) -> None:
+        if not isinstance(hashes, dict):
+            return
+        mine = self.local[role]
+        if complete and role not in self.known_roles:
+            self.known_roles.add(role)
+            for name in mine.keys() - hashes.keys():
+                self.changed.add(f"{role} {name} (not submitted)")
+        for name, value in hashes.items():
+            label = f"{role} {name}"
+            if name not in mine:
+                self.changed.add(f"{label} (submitted, not in this request)")
+            elif mine[name] is not None and (digest := normalize_sha256(value)):
+                if mine[name] != digest:
+                    self.changed.add(label)
+                else:
+                    self.verified.add(label)
+
+    def upload(self, unit: dict[str, Any], root: str, digest: _HashFile) -> None:
+        for role, refs in (
+            ("deck", [unit.get("deck")]),
+            ("input", unit.get("inputs")),
+            ("include", unit.get("includes")),
+        ):
+            if not isinstance(refs, list):
+                continue
+            hashes = {
+                ref["name"]: _uploaded_hash(root, ref.get("staged"), digest)
+                for ref in refs
+                if isinstance(ref, dict) and isinstance(ref.get("name"), str)
+            }
+            self.compare(role, hashes, complete=len(hashes) == len(refs))
+
+    def evidence(self, row: dict[str, Any]) -> None:
+        name = row.get("deck")
+        if not isinstance(name, str) and normalize_sha256(row.get("deck_sha256")):
+            # A unit has a single deck. Its hash alone can prove a change.
+            name = self.unit["deck"]["name"]
+        if isinstance(name, str):
+            self.compare("deck", {name: row.get("deck_sha256")})
+        self.compare("input", row.get("input_sha256"))
+        self.compare("include", row.get("include_sha256"))
+
+    def outputs(self, root: str, row: dict[str, Any]) -> None:
+        self.evidence(row)
+        record = sim_decks_record.verified_unit_record(
+            self.unit, unit_dir=os.path.join(root, self.unit["id"])
+        )
+        if record is not None:
+            # Verification projects both closure maps into the result. The key
+            # also preserves the deck's hash before the engine started.
+            self.evidence(record["result"])
+            self.evidence(record["key"])
 
 
-def _check(
-    request: dict[str, Any],
-    jobs: list[_Job],
-    request_dir: str,
-    location: Callable[[], sim_batch.BatchConfig],
-) -> dict[str, str]:
-    """Compare every job's decks and refuse when any differs. Returns deck id
-    -> job id of the decks that could not be compared."""
-    differing: dict[str, tuple[str, list[str]]] = {}
-    uncompared: dict[str, str] = {}
-    local = partial(os.path.join, request_dir)
-    for job in jobs:
-        current = sim_decks_inputs.input_digests(request, job.units, request_dir)
-        pending = [
-            unit
-            for unit in job.units
-            if job.recorded.get(unit["id"]) != current[unit["id"]]
-        ]
-        if not pending:
-            continue
-        try:
-            with sim_decks_inputs.downloaded_inputs(location(), job.job_id) as root:
-                ran = _uploaded_units(root)
-                for unit in pending:
-                    theirs = _files(ran.get(unit["id"]), partial(_inside, root))
-                    mine = _files(unit, local)
-                    if theirs is None or mine is None:
-                        uncompared[unit["id"]] = job.job_id
-                    elif changed := _differences(theirs, mine):
-                        differing[unit["id"]] = (job.job_id, changed)
-        except sim_batch.BatchError as exc:
-            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    if differing:
+class Comparison:
+    """Only decks that still need evidence survive the pre-poll check."""
+
+    def __init__(self) -> None:
+        self.pending: dict[str, _Deck] = {}
+
+    def refuse_differences(self) -> None:
+        differing = {i: deck for i, deck in self.pending.items() if deck.changed}
+        if not differing:
+            return
         detail = "; ".join(
-            f"{deck}: {', '.join(changed)}, batch job {job_id}"
-            for deck, (job_id, changed) in differing.items()
+            f"{deck_id}: {', '.join(sorted(deck.changed))}, batch job {deck.job_id}"
+            for deck_id, deck in differing.items()
         )
         raise SimError(
             f"--attach: the local files of deck(s) {', '.join(differing)} differ "
@@ -166,35 +176,131 @@ def _check(
             "decks as a new job (refused before the output directory was modified)",
             code=ATTACH_MISMATCH_CODE,
         )
-    return uncompared
+
+    def read_report(
+        self,
+        job_id: str,
+        read: Callable[[str], dict[str, Any]],
+        collected: str,
+        *,
+        defer: bool = False,
+    ) -> dict[str, Any]:
+        """Check the fresh download even when a killed job left no report."""
+        try:
+            report = read(collected)
+        except sim_batch.BatchError:
+            self._outputs(job_id, collected, [], defer)
+            raise
+        self._outputs(job_id, collected, report["units"], defer)
+        return report
+
+    def _outputs(
+        self, job_id: str, collected: str, rows: list[dict[str, Any]], defer: bool
+    ) -> None:
+        root = os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME)
+        by_id = {row["id"]: row for row in rows}
+        for deck_id, deck in self.pending.items():
+            if deck.job_id == job_id:
+                deck.outputs(root, by_id.get(deck_id, {}))
+        if not defer:
+            self.refuse_differences()
+
+    def note_uncompared(self, report: dict[str, Any]) -> dict[str, Any]:
+        for row in report["units"]:
+            deck = self.pending.get(row["id"])
+            if deck is not None and deck.incomplete:
+                row.setdefault("diagnostics", []).append(
+                    {
+                        "severity": "warning",
+                        "code": FILES_NOT_COMPARED,
+                        "message": "Some local files of this deck were not compared "
+                        f"with the files batch job {deck.job_id} was submitted with. "
+                        "The upload, report and verified completion records lack "
+                        "sufficient evidence. Check the submitted files before "
+                        "using this result.",
+                    }
+                )
+        return report
 
 
-def _recorded(request: dict[str, Any], outdir: str, job_id: str) -> dict[str, Any]:
-    """Deck id -> digest that a record under ``outdir`` holds for ``job_id``.
-    Empty without a readable record of that job."""
-    try:
-        job = sim_decks_jobs.recorded_jobs(request, outdir).get(job_id)
-    except SimError:
-        return {}
-    return dict(job.inputs) if job is not None else {}
+def _pending_decks(
+    job: _Job, settings: dict[str, Any], request_dir: str, digest: _HashFile
+) -> list[_Deck]:
+    """Hash local files once, reusing them if the recorded digest falls short."""
+    pending = []
+    for unit in job.units:
+        key = sim_decks_record.unit_input_key(
+            unit, staging_root=request_dir, hash_host_resolved=False, hash_file=digest
+        )
+        recorded = normalize_sha256(job.recorded.get(unit["id"]))
+        if recorded and recorded == sim_decks_inputs.input_digest(key, settings):
+            continue
+        local = {
+            "deck": {key["deck"]: key["deck_sha256"]},
+            "input": key["inputs"],
+            "include": key["includes"],
+        }
+        pending.append(_Deck(job.job_id, unit, local))
+    return pending
+
+
+def _check(
+    request: dict[str, Any],
+    jobs: list[_Job],
+    request_dir: str,
+    config: sim_batch.BatchConfig,
+) -> Comparison:
+    comparison = Comparison()
+    local_digest = cache(_digest)
+    settings = sim_decks_inputs.worker_settings(request)
+    for job in jobs:
+        pending = _pending_decks(job, settings, request_dir, local_digest)
+        if not pending:
+            continue
+        try:
+            with sim_decks_inputs.downloaded_inputs(config, job.job_id) as root:
+                root = os.path.realpath(root)
+                # A job-id attach already read the submitted request to check IDs.
+                ran = job.submitted or _uploaded_units(root)
+                uploaded_digest = cache(_digest)
+                for deck in pending:
+                    deck_id = deck.unit["id"]
+                    deck.upload(ran.get(deck_id, {}), root, uploaded_digest)
+                    if deck.changed or deck.incomplete:
+                        comparison.pending[deck_id] = deck
+        except sim_batch.BatchError:
+            comparison.refuse_differences()
+            raise
+    comparison.refuse_differences()
+    return comparison
 
 
 def refuse_changed(
     request: dict[str, Any],
     config: sim_batch.BatchConfig,
     job_id: str,
+    job_request: dict[str, Any],
     *,
     request_dir: str,
     outdir: str,
-) -> dict[str, str]:
-    """Refuse ``--attach <job_id>`` when a deck of ``request`` has a local
-    deck, declared input or staged include that differs from the one the job
-    was submitted with. Returns what :func:`note_uncompared` takes."""
+) -> Comparison:
+    """Use the recorded digest only for the same ID at the same location."""
     units = sim_decks.plan_deck_units(
         request, request_dir=request_dir, allow_worker_form=False
     )
-    job = _Job(job_id, units, _recorded(request, outdir, job_id))
-    return _check(request, [job], request_dir, lambda: config)
+    try:
+        job = sim_decks_jobs.recorded_jobs(request, outdir).get(job_id)
+    except SimError:
+        job = None
+    recorded = (
+        job.inputs
+        if job and job.entry.get(sim_decks_jobs.LOCATION_KEY) == job_location(config)
+        else {}
+    )
+    submitted = {u["id"]: u for u in job_request[sim_decks.DECKS_FIELD]}
+    return _check(
+        request, [_Job(job_id, units, recorded, submitted)], request_dir, config
+    )
 
 
 def refuse_changed_shards(
@@ -203,62 +309,33 @@ def refuse_changed_shards(
     slices: list[list[str]],
     *,
     request_dir: str,
-) -> dict[str, str]:
-    """:func:`refuse_changed` for every shard of a map, before the first one
-    is collected: shards are installed one by one, so a check made on each
-    would leave the earlier ones under ``-o``. A shard held back at the submit
-    has no job and is skipped."""
-    units = {
-        unit["id"]: unit
-        for unit in sim_decks.plan_deck_units(
-            request, request_dir=request_dir, allow_worker_form=False
-        )
-    }
-    jobs = []
-    for index, ids in enumerate(slices):
-        entry = manifest.prior[str(index)]
-        if entry.get("state") == "failed" and entry.get("runner_version_refusal"):
-            continue
-        recorded = entry.get(sim_decks_jobs.DECK_INPUTS_KEY)
-        jobs.append(
-            _Job(
-                str(entry["job_id"]),
-                [units[deck_id] for deck_id in ids],
-                recorded if isinstance(recorded, dict) else {},
-            )
-        )
-    return _check(
-        request,
-        jobs,
-        request_dir,
-        lambda: sim_batch.resolve_batch_config(
+) -> Comparison:
+    """Check every shard before polling the first. Held-back decks ran nowhere."""
+    units = sim_decks.plan_deck_units(
+        request, request_dir=request_dir, allow_worker_form=False
+    )
+    by_id = {unit["id"]: unit for unit in units}
+    try:
+        config = sim_batch.resolve_batch_config(
             request,
             corner_count=1,
             timeout_s=1.0,
             check_runner=False,
             check_budget_ceiling=False,
-        ),
-    )
-
-
-def note_uncompared(
-    report: dict[str, Any], uncompared: dict[str, str]
-) -> dict[str, Any]:
-    """Add :data:`FILES_NOT_COMPARED` to each row of ``report`` named in
-    ``uncompared``, in place. No status changes."""
-    for row in report["units"]:
-        job_id = uncompared.get(row.get("id"))
-        if job_id is not None:
-            row.setdefault("diagnostics", []).append(
-                {
-                    "severity": "warning",
-                    "code": FILES_NOT_COMPARED,
-                    "message": "the local deck, declared inputs and staged "
-                    "includes of this deck were not compared with the files "
-                    f"batch job {job_id} was submitted with: its uploaded inputs "
-                    "do not show them. Compare this row's deck_sha256, "
-                    "input_sha256 and include_sha256 with the local files "
-                    "before using its result",
-                }
-            )
-    return report
+        )
+        location = job_location(config)
+        jobs = []
+        for index, ids in enumerate(slices):
+            entry = manifest.prior[str(index)]
+            if entry.get("state") == "failed" and entry.get("runner_version_refusal"):
+                continue
+            recorded = entry.get(sim_decks_jobs.DECK_INPUTS_KEY)
+            if (
+                not isinstance(recorded, dict)
+                or entry.get(sim_decks_jobs.LOCATION_KEY) != location
+            ):
+                recorded = {}
+            jobs.append(_Job(entry["job_id"], [by_id[i] for i in ids], recorded))
+        return _check(request, jobs, request_dir, config)
+    except sim_batch.BatchError as exc:
+        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

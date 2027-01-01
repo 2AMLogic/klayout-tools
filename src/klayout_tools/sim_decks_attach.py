@@ -21,6 +21,10 @@ load time; :mod:`sim_decks_split` imports this module at load time.
 from __future__ import annotations
 
 import json
+import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
@@ -39,8 +43,9 @@ from .sim_batch_cancel import terminal_or_cancelled
 from .sim_decks_attach_files import ATTACH_MISMATCH_CODE as ATTACH_MISMATCH_CODE
 from .sim_decks_batch import ClientTimestamps
 from .sim_decks_shard_map import DeckShardManifest
+from .sim_decks_split_failure import unfinished_report
 from .sim_errors import SimError, request_options
-from .sim_report_destination import enable_error_report
+from .sim_report_destination import enable_error_report, track_report_destination
 
 
 def _require_matching_ids(job_id: str, ran: list[str], expected: list[str]) -> None:
@@ -162,32 +167,48 @@ def attach_single_job(
         sim_batch.require_recorded_job(config, job_id)
         submitted = sim_batch._submitted_job_config(config, job_id)
         job_request = refuse_mismatched_job(submitted, job_id, expected)
-        uncompared = sim_decks_attach_files.refuse_changed(
-            request, submitted, job_id, request_dir=request_dir, outdir=outdir
-        )
-        sim_decks_jobs.keep_reported_job(request, outdir)
-        enable_error_report()
-        report = sim_decks_collect.collect(
+        checks = sim_decks_attach_files.refuse_changed(
+            request,
             submitted,
             job_id,
-            _with_submitted_init(worker_request, job_request),
+            job_request,
+            request_dir=request_dir,
             outdir=outdir,
-            read_report=partial(read_attached_report, job_id, expected),
-            policy=request,
         )
+        reader = partial(read_attached_report, job_id, expected)
+
+        if not checks.pending:
+            sim_decks_jobs.keep_reported_job(request, outdir)
+            enable_error_report()
+        with track_report_destination(None) if checks.pending else nullcontext():
+            report = sim_decks_collect.collect(
+                submitted,
+                job_id,
+                _with_submitted_init(worker_request, job_request),
+                outdir=outdir,
+                read_report=partial(checks.read_report, job_id, reader)
+                if checks.pending
+                else reader,
+                policy=request,
+            )
+        if checks.pending:
+            sim_decks_jobs.keep_reported_job(request, outdir)
+            enable_error_report()
         sim_decks_reattach.settle_receipt(outdir, job_id, report)
-        return sim_decks_attach_files.note_uncompared(report, uncompared)
+        return checks.note_uncompared(report)
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
 
 
-def partial_state(
+def unfinished_shard(
     config: sim_batch.BatchConfig,
     manifest: DeckShardManifest | sim_batch._ShardManifest,
     entry: dict[str, Any],
     timestamps: ClientTimestamps,
-) -> tuple[str, dict[str, Any] | None]:
-    """Read one shard status for partial attach and record any terminal observation."""
+    worker: dict[str, Any],
+    outdir: str,
+) -> tuple[dict[str, Any], str] | None:
+    """Read one shard status for partial attach. Terminal jobs proceed to collection."""
     job_id = str(entry["job_id"])
     try:
         status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
@@ -208,5 +229,59 @@ def partial_state(
         # The worker ran. Even if collection fails, a submit retry must skip it.
         manifest.mark(entry["index"], "launched")
     elif entry.get("state") == "submitted":
-        return "unlaunched", status
-    return state, status
+        state = "unlaunched"
+    if state in sim_batch.BATCH_TERMINAL_STATES:
+        return None
+    report = unfinished_report(config, job_id, worker, state, status, outdir=outdir)
+    if state != "unlaunched":
+        timestamps.add_to(report)
+    return report, state
+
+
+@dataclass
+class StagedShards:
+    """Hold exactly the trees and receipt updates that collection would install."""
+
+    root: str
+    checks: sim_decks_attach_files.Comparison
+    units: list[dict[str, Any]] = field(default_factory=list)
+    receipts: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+
+    def publish(self, outdir: str) -> None:
+        self.checks.refuse_differences()
+        sim_decks._install_unit_trees(self.units, outdir=outdir, source_root=self.root)
+        for job_id, report in self.receipts:
+            sim_decks_reattach.settle_receipt(outdir, job_id, report)
+
+
+@contextmanager
+def collecting_shards(
+    request: dict[str, Any],
+    manifest: DeckShardManifest,
+    slices: list[list[str]],
+    *,
+    request_dir: str,
+    outdir: str,
+) -> Iterator[StagedShards | None]:
+    """Collect directly when uploads suffice. Otherwise delay all publication,
+    including partial-state map updates and the CLI's implicit error report."""
+    checks = sim_decks_attach_files.refuse_changed_shards(
+        request, manifest, slices, request_dir=request_dir
+    )
+    if not checks.pending:
+        yield None
+        return
+    with (
+        tempfile.TemporaryDirectory(prefix="klt-attach-shards-") as root,
+        manifest.defer_updates(),
+        track_report_destination(None),
+    ):
+        staged = StagedShards(root, checks)
+        try:
+            yield staged
+        except SimError:
+            # A later transport error must not hide a proven mismatch.
+            checks.refuse_differences()
+            raise
+        staged.publish(outdir)
+    enable_error_report()

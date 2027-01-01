@@ -1,21 +1,12 @@
-- **`klt sim --attach` on a deck list refuses a job that ran other files than
-  the local ones** (#12422). The attach compared deck ids only. A deck file,
-  declared input or staged include edited after the submit was collected as
-  the old job's result, `status: "pass"` included, with no diagnostic. Before
-  polling, `klt` now compares the SHA-256 of each of those files with the file
-  the job was submitted with, and refuses a difference with `error.code:
-  "attach_request_mismatch"`. The message names every differing deck, its
-  files and its job, and says how to recover (restore the submitted files, or
-  submit the edited decks as a new job). Nothing under `-o` changes. This
-  covers `--attach <job_id>` with and without a receipt, `--attach-deck`
-  (selected decks only), and `--attach <batch-shards.json>` with and without
-  `--collect-partial`, where every shard is compared before the first is
-  collected. A job killed at its ceiling is refused before any unit is
-  recovered. A deck whose digest in the receipt or shard map (`deck_inputs`)
-  still matches needs no read from the fleet; otherwise the job's `inputs/`
-  is downloaded once. A deck whose uploaded files cannot be read is still
-  collected, with a new `warning` unit diagnostic,
-  `attach_files_not_compared`. Request settings (`timeout_s`, `outputs`,
-  `models`, `options.ngspice_init`) and files the worker reads in place
-  (`host_resolved`) are not compared; `docs/cli/sim.md` no longer implies
-  that a deck-list attach checks the receipt's `request_sha256`.
+- **`klt sim --attach` now refuses a deck-list job when local files differ
+  from the submitted files** (#12422). Previously a matching deck id could
+  return an old `pass` after a deck, declared input or staged include changed.
+  The `attach_request_mismatch` error names the decks, files and jobs involved
+  and explains how to restore the submitted files. The output directory and
+  shard map stay untouched, including with `--collect-partial`. A job-id
+  attach works with or without a receipt and checks only the decks selected
+  with `--attach-deck`. If the upload is incomplete, the check uses report
+  hashes and verified completion records, including those of a job killed at
+  its ceiling. Units with insufficient evidence carry an
+  `attach_files_not_compared` warning. A job-id attach still accepts changed
+  request settings. Files the worker reads in place are outside this check.

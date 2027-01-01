@@ -14,8 +14,10 @@ import pytest
 import test_sim_decks
 from helpers.frozen_deck_fleet import (
     FILES,
+    drop_uploaded,
     edit,
     freeze,
+    limit_evidence,
     request_with_own_files,
     run,
     watch_input_downloads,
@@ -101,6 +103,66 @@ class TestShardMapAttach:
         assert f"(d3: {label}, batch job {jobs[1]})" in str(err.value)
         assert _UNTOUCHED in str(err.value)
 
+    @pytest.mark.parametrize("missing", ["stim3.txt", "d3.spice", "include-list"])
+    def test_incomplete_second_shard_cannot_publish_either_shard(
+        self, tmp_path, monkeypatch, missing, collect_partial
+    ):
+        request, calls, jobs = _submit_split(tmp_path, monkeypatch)
+        label = edit(tmp_path, "deck", 3)
+
+        def damage(directory):
+            if missing == "include-list":
+                path = directory / "request.json"
+                document = json.loads(path.read_text())
+                document["decks"][1].pop("includes")
+                path.write_text(json.dumps(document))
+            else:
+                drop_uploaded(missing)(directory)
+
+        watch_input_downloads(monkeypatch, damage)
+        _collected_trees(tmp_path / "out", _IDS)
+        before = _tree(tmp_path / "out")
+
+        with pytest.raises(SimError) as err:
+            _attach_map(tmp_path, request, collect_partial=collect_partial)
+
+        assert err.value.code == _MISMATCH
+        assert f"d3: {label}, batch job {jobs[1]}" in str(err.value)
+        assert calls == (["poll", "collect"] * 2 if missing == "d3.spice" else [])
+        assert _tree(tmp_path / "out") == before
+
+    def test_all_missing_uploads_are_checked_before_publishing(
+        self, tmp_path, monkeypatch, collect_partial
+    ):
+        request, calls, jobs = _submit_split(tmp_path, monkeypatch)
+        first, second = edit(tmp_path, "input", 1), edit(tmp_path, "deck", 2)
+        watch_input_downloads(monkeypatch, lambda d: (d / "request.json").unlink())
+        before = _tree(tmp_path / "out")
+
+        with pytest.raises(SimError) as err:
+            _attach_map(tmp_path, request, collect_partial=collect_partial)
+
+        assert err.value.code == _MISMATCH
+        assert f"d1: {first}, batch job {jobs[0]}" in str(err.value)
+        assert f"d2: {second}, batch job {jobs[1]}" in str(err.value)
+        assert calls == ["poll", "collect"] * 2
+        assert _tree(tmp_path / "out") == before
+
+    def test_matching_evidence_publishes_both_shards_and_map(
+        self, tmp_path, monkeypatch, collect_partial
+    ):
+        request, calls, _jobs = _submit_split(tmp_path, monkeypatch)
+        _without_deck_digests(tmp_path)
+        watch_input_downloads(monkeypatch, lambda d: (d / "request.json").unlink())
+
+        report = _attach_map(tmp_path, request, collect_partial=collect_partial)
+
+        assert report["status"] == "pass"
+        assert calls == ["poll", "collect"] * 2
+        assert all(files.FILES_NOT_COMPARED not in _codes(u) for u in report["units"])
+        assert all((tmp_path / "out" / u["stdout"]).is_file() for u in report["units"])
+        assert [s["state"] for s in _map(tmp_path)["shards"]] == ["collected"] * 2
+
     def test_decks_of_two_shards_are_named_with_their_own_jobs(
         self, tmp_path, monkeypatch
     ):
@@ -128,6 +190,32 @@ class TestShardMapAttach:
         assert [unit["id"] for unit in report["units"]] == _IDS
         assert "launch" not in calls and "submit" not in calls
         assert downloads == []
+
+    @pytest.mark.parametrize("damage", ["outside", "other-id"])
+    def test_bad_uploaded_reference_uses_the_collected_report(
+        self, tmp_path, monkeypatch, damage
+    ):
+        request, calls, _jobs = _submit_split(tmp_path, monkeypatch)
+        _without_deck_digests(tmp_path)
+
+        def rewrite(directory):
+            path = directory / "request.json"
+            document = json.loads(path.read_text())
+            unit = document["decks"][1]
+            if damage == "outside":
+                # Reading this file outside the download would cause a false mismatch.
+                unit["deck"]["staged"] = str(tmp_path / "stim0.txt")
+            else:
+                unit["id"] = "other"
+            path.write_text(json.dumps(document))
+
+        watch_input_downloads(monkeypatch, rewrite)
+        limit_evidence(monkeypatch, records=False)
+        report = _attach_map(tmp_path, request)
+
+        assert report["status"] == "pass"
+        assert calls == ["poll", "collect"] * 2
+        assert all(files.FILES_NOT_COMPARED not in _codes(u) for u in report["units"])
 
     def test_a_map_without_deck_digests_reads_each_jobs_inputs(
         self, tmp_path, monkeypatch
@@ -160,6 +248,7 @@ class TestShardMapAttach:
                 (directory / "request.json").unlink()
 
         watch_input_downloads(monkeypatch, damage)
+        limit_evidence(monkeypatch, rows=False, records=False)
 
         report = _attach_map(tmp_path, request)
 
@@ -174,6 +263,60 @@ class TestShardMapAttach:
         }
         assert [deck for deck, found in flagged.items() if found] == ["d2", "d3"]
         assert jobs[1] in flagged["d2"][0] and jobs[1] in flagged["d3"][0]
+
+    def test_deferred_partial_collection_leaves_running_shard_trees_alone(
+        self, tmp_path, monkeypatch
+    ):
+        fleet = _MultiFleet()
+        request, calls, jobs = _submit_split(tmp_path, monkeypatch, fleet)
+        _without_deck_digests(tmp_path)
+        fleet.statuses[jobs[1]] = {"state": "running"}
+        watch_input_downloads(monkeypatch, lambda d: (d / "request.json").unlink())
+        _collected_trees(tmp_path / "out", _IDS)
+        before = _tree(tmp_path / "out" / "d2")
+
+        report = _attach_map(tmp_path, request, collect_partial=True)
+
+        assert calls == ["poll", "collect"]
+        assert [s["state"] for s in _map(tmp_path)["shards"]] == [
+            "collected",
+            "launched",
+        ]
+        assert _tree(tmp_path / "out" / "d2") == before
+        assert (tmp_path / "out" / report["units"][0]["stdout"]).is_file()
+        assert [
+            u["id"] for u in report["units"] if files.FILES_NOT_COMPARED in _codes(u)
+        ] == ["d2", "d3"]
+
+    def test_an_unverified_location_disables_only_its_shards_shortcut(
+        self, tmp_path, monkeypatch
+    ):
+        request, _calls, jobs = _submit_split(tmp_path, monkeypatch)
+        document = _map(tmp_path)
+        document["shards"][1]["location"]["jobs_prefix"] = "other"
+        _map_path(tmp_path).write_text(json.dumps(document))
+        downloads = watch_input_downloads(monkeypatch)
+
+        report = _attach_map(tmp_path, request)
+
+        assert report["status"] == "pass"
+        assert downloads == [jobs[1]]
+
+    def test_a_killed_shard_is_checked_before_any_results_are_published(
+        self, tmp_path, monkeypatch, collect_partial
+    ):
+        request, calls, jobs = _submit_split(tmp_path, monkeypatch, _KilledFleet())
+        edit(tmp_path, "include", 3)
+        watch_input_downloads(monkeypatch, drop_uploaded("inc3.inc"))
+        _collected_trees(tmp_path / "out", _IDS)
+        before = _tree(tmp_path / "out")
+
+        with pytest.raises(SimError) as err:
+            _attach_map(tmp_path, request, collect_partial=collect_partial)
+
+        assert err.value.code == _MISMATCH
+        assert f"d3: include inc3.inc, batch job {jobs[1]}" in str(err.value)
+        assert calls == ["poll", "collect"] * 2 and _tree(tmp_path / "out") == before
 
     def test_a_shard_held_back_at_the_submit_has_no_job_to_compare(
         self, tmp_path, monkeypatch
@@ -264,8 +407,8 @@ class TestCeilingKilledJob:
     are recovered from their ``unit.json``."""
 
     @staticmethod
-    def _submit(tmp_path: Path, monkeypatch):
-        fleet = freeze(_KilledFleet(), tmp_path / "uploaded")
+    def _submit(tmp_path: Path, monkeypatch, damage=None):
+        fleet = freeze(_KilledFleet(damage), tmp_path / "uploaded")
         calls = test_sim_decks.TestBatchAsync.install(monkeypatch, fleet)
         request = request_with_own_files(tmp_path)
         submitted = run(tmp_path, request, submit_only=True)
@@ -296,3 +439,36 @@ class TestCeilingKilledJob:
         assert err.value.code == _MISMATCH
         assert "deck(s) d1 differ" in str(err.value)
         assert calls == [] and _tree(tmp_path / outdir) == before
+
+    def test_a_verified_unit_refuses_an_edit_when_the_upload_is_missing(
+        self, tmp_path, monkeypatch
+    ):
+        request, calls, job_id = self._submit(tmp_path, monkeypatch)
+        edit(tmp_path, "deck", 1)
+        watch_input_downloads(monkeypatch, drop_uploaded("d1.spice"))
+        _collected_trees(tmp_path / "out", ["d0", "d1"])
+        before = _tree(tmp_path / "out")
+
+        with pytest.raises(SimError) as err:
+            run(tmp_path, request, attach_job_id=job_id)
+
+        assert err.value.code == _MISMATCH
+        assert f"d1: deck d1.spice, batch job {job_id}" in str(err.value)
+        assert calls == ["poll", "collect"] and _tree(tmp_path / "out") == before
+
+    def test_a_damaged_unit_cannot_supply_a_missing_digest(self, tmp_path, monkeypatch):
+        def corrupt_stream(directory):
+            (directory / "stdout.bin").write_bytes(b"changed after completion")
+
+        request, calls, job_id = self._submit(
+            tmp_path, monkeypatch, {"d1": [corrupt_stream]}
+        )
+        edit(tmp_path, "deck", 1)
+        watch_input_downloads(monkeypatch, drop_uploaded("d1.spice"))
+
+        report = run(tmp_path, request, "fresh", attach_job_id=job_id)
+
+        assert calls == ["poll", "collect"]
+        assert [u["status"] for u in report["units"]] == ["pass", "error"]
+        assert files.FILES_NOT_COMPARED not in _codes(report["units"][0])
+        assert files.FILES_NOT_COMPARED in _codes(report["units"][1])
