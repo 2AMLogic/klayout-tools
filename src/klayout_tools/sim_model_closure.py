@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from . import sim_spiceinit
 from ._digest import normalize_sha256
 from .sim_include_reader import ClosureReader
+from .sim_model_closure_requirement import refuse_unobservable_backend
 from .sim_staging_data import data_file_links
 from .sim_staging_worker_libs import (
     _INCLUDE,
@@ -276,7 +277,10 @@ def capture(
 
     A null observation covers an unsupported or incomplete walk, including
     reused results for which this invocation cannot observe the original files.
+    ``backend`` is final here, so this is also where a request that requires a
+    closure is refused on a backend that never observes one (#12406).
     """
+    refuse_unobservable_backend(resolved.request, backend)
     if (
         backend not in ("local", "local-parallel")
         or resolved.engine != "ngspice"

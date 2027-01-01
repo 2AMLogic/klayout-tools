@@ -1906,6 +1906,10 @@ or to the same key on its `fleet[]` member. A missing, incomplete or malformed
 observation yields no evidence for that job. This field is advisory and
 additive. Scope and search rules are documented in
 [Model library dependency hashes](cli/sim.md#model-library-dependency-hashes).
+A request can set `options.require_model_library_closure` to refuse a runner
+that cannot report the field
+([Requiring closure reporting](cli/sim.md#requiring-closure-reporting)); the
+field's values and statuses do not change.
 
 **Which `models.lib` a resumed corner ran under (issue #10653).** A corner
 request's `models.lib` can be a file the `batch` worker reads from its own

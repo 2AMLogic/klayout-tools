@@ -27,6 +27,7 @@ from .sim_batch_capacity import CapacityWait
 from .sim_batch_job_timeout import deck_serial_ceiling_warning
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
 from .sim_decks_timeout import unit_budget_s
+from .sim_model_closure_requirement import refuse_unobservable_request
 
 
 def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
@@ -395,6 +396,7 @@ def preflight_batch_request(
     notices = sim_corner_keys.plan_remote_key_warnings(request, plan_out)
     for_launch = not dry_run and attach_job_id is None
     request = sim_batch_pdk.apply_request_gate(request, require_pdk_match)
+    refuse_unobservable_request(request)  # a deck/command set member (#12406)
     sim_batch_pdk.require_expected_stamp(request, None, attach_job_id)
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
