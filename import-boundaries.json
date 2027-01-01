@@ -2066,6 +2066,7 @@
         "klayout_tools.sim_batch_contract_worker_capture",
         "klayout_tools.sim_batch_corner_recovery",
         "klayout_tools.sim_batch_attach_probe",
+        "klayout_tools.sim_batch_attach_staged",
         "klayout_tools.sim_batch_read",
         "klayout_tools.sim_batch_reattach",
         "klayout_tools.sim_batch_refusal",

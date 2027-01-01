@@ -1981,6 +1981,18 @@ enum member on an existing optional field; no `schema_version` bump (issue
 #5457). Field-level record: [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
 environment".
 
+**Model inputs a collection could not read (#12558).** `klt sim --attach
+<job_id>` from a host that does not hold a staged corner section library adds
+`environment.unverified_model_inputs`: an array of `{field, kind, name, local,
+sha256, job_staged_name, job_evidence}`, with `sha256` always `null`. The key
+is present only on such a collection, and the report then omits
+`environment.staged_model_inputs` and carries an
+`attach_model_inputs_unverified` warning in `diagnostics[]`.
+`corner_section_libs_comparison` gains the `not_comparable` reason
+`client_libs_incomplete`. Additive fields and a new member of an open reason
+set; no `schema_version` bump. Field-level record:
+[`docs/cli/sim.md`](cli/sim.md) "Collecting a staged job from another host".
+
 **Nested model library files (#12250).** In a local ngspice corner report,
 `environment.model_library_closure` is an array of distinct model selections.
 Each selection is an ordered array of `{library, name, section, files}` objects.
