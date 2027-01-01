@@ -227,9 +227,25 @@ def test_find_leaks_flags_a_ci_runner_home_path():
     assert ep.find_leaks("/home/runner/work/canary/canary")
 
 
-def test_find_leaks_flags_a_windows_home_path():
-    assert ep.find_leaks(r"C:\Users\rwalters\canary")
-    assert ep.find_leaks("C:/Users/rwalters/canary")
+@pytest.mark.parametrize(
+    "path", [r"C:\Users\rwalters\canary", "C:/Users/rwalters/canary"]
+)
+def test_find_leaks_flags_a_windows_home_path_once(path):
+    assert ep.find_leaks(path) == [{"kind": "home-path", "match": path, "line": 1}]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "C:/Users/someone/a.gds /Users/other/b.gds",
+        '["C:/Users/someone/a.gds","/Users/other/b.gds"]',
+    ],
+)
+def test_find_leaks_keeps_a_separate_posix_home_path(text):
+    assert [leak["match"] for leak in ep.find_leaks(text)] == [
+        "C:/Users/someone/a.gds",
+        "/Users/other/b.gds",
+    ]
 
 
 def test_find_leaks_ignores_a_tilde_search_root():
@@ -242,6 +258,7 @@ def test_find_leaks_ignores_a_repo_relative_path():
 
 def test_find_leaks_ignores_a_documentation_placeholder():
     assert ep.find_leaks("/Users/<author>/.volare/gf180mcuD") == []
+    assert ep.find_leaks(json.dumps({"file": r"C:\Users\<author>\a.gds"})) == []
 
 
 def test_find_leaks_reports_line_numbers():
@@ -357,6 +374,28 @@ def test_cli_scan_exits_three_on_a_leak(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["status"] == "leaked"
     assert payload["files"][0]["leaks"][0]["kind"] == "home-path"
+
+
+@pytest.mark.parametrize(("indent", "line"), [(None, 1), (2, 2)])
+def test_cli_scan_escaped_windows_home_path(tmp_path, capsys, indent, line):
+    record = tmp_path / "record.json"
+    record.write_text(json.dumps({"file": r"C:\Users\someone\a.gds"}, indent=indent))
+    command = ["env-provenance", "scan", str(record)]
+    match = r"C:\\Users\\someone\\a.gds"
+
+    assert main(command) == 3
+    assert capsys.readouterr().out.splitlines() == [
+        f"{record}:{line}: home-path: {match}",
+        "leaked: 1 leak(s) in 1 file(s)",
+    ]
+
+    assert main([*command, "--format", "json"]) == 3
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "leaked"
+    assert payload["leak_count"] == 1
+    assert payload["files"][0]["leaks"] == [
+        {"kind": "home-path", "match": match, "line": line}
+    ]
 
 
 def test_cli_scan_missing_file_is_an_application_error(tmp_path, capsys):

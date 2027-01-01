@@ -184,6 +184,8 @@ leaked: 1 leak(s) in 1 file(s)
   placeholder like `/Users/<author>/…` is not flagged either. Because the scan
   is pattern-based it works on any machine, which is the point — a CI runner
   shares nothing with the machine that wrote the record.
+- Each Windows home path produces one finding, even when JSON doubles the
+  backslashes. The finding preserves the path's spelling and source line number.
 - `kind` is `home-path` for the above, or `identifier` for a caller-supplied
   identifier (hostname/login/home directory) when calling
   `find_leaks(text, extra_identifiers=[…])` from Python. The CLI passes none,

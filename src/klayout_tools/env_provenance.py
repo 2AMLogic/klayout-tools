@@ -131,15 +131,16 @@ UNKNOWN_HOST_ID = f"{HOST_ID_PREFIX}unknown"
 #: login (``ci``, ``rw``) matches everywhere and would make the scan useless.
 _MIN_IDENTIFIER_LENGTH = 3
 
-#: POSIX home-directory-shaped absolute paths: ``/Users/<name>`` (macOS) and
-#: ``/home/<name>`` (Linux, including CI runners' ``/home/runner``). The
-#: user-name segment must be a plausible name -- a documentation placeholder
-#: like ``/Users/<author>`` deliberately does not match.
-_POSIX_HOME_RE = re.compile(r"(?<![\w./~-])/(?:Users|home)/[A-Za-z0-9._-]+(?:/\S*)?")
+#: Scan raw lines, where a Windows backslash may be doubled by JSON encoding.
+_WINDOWS_SEP = r"(?:/|\\{1,2})"
 
-#: The Windows equivalent, in either separator style.
-_WINDOWS_HOME_RE = re.compile(
-    r"(?<![\w.-])[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+(?:[\\/]\S*)?"
+#: One finditer pass consumes the drive-qualified path before its ``/Users/``
+#: suffix can match as a separate POSIX home. Require a plausible user name
+#: (excluding ``<author>``) and stop at the closing quote of a JSON string.
+_HOME_PATH_RE = re.compile(
+    rf"(?<![\w.-])[A-Za-z]:{_WINDOWS_SEP}Users{_WINDOWS_SEP}"
+    rf'[A-Za-z0-9._-]+(?:{_WINDOWS_SEP}[^\s"]*)?'
+    r'|(?<![\w./~-])/(?:Users|home)/[A-Za-z0-9._-]+(?:/[^\s"]*)?'
 )
 
 
@@ -220,8 +221,7 @@ def find_leaks(
     """
     leaks: list[dict[str, Any]] = []
     patterns: list[tuple[str, re.Pattern[str]]] = [
-        ("home-path", _POSIX_HOME_RE),
-        ("home-path", _WINDOWS_HOME_RE),
+        ("home-path", _HOME_PATH_RE),
     ]
     for identifier in extra_identifiers:
         if not identifier or len(identifier) < _MIN_IDENTIFIER_LENGTH:
@@ -291,7 +291,7 @@ ENVELOPE_LINT_RECOMMENDATION = (
 #: Any absolute POSIX path with at least two components -- ``/Users/rob/x``,
 #: but equally ``/opt/build/out.def``, ``/tmp/run-3/top.gds``,
 #: ``/private/var/folders/...``. Deliberately broader than
-#: :data:`_POSIX_HOME_RE`, which this module's ``scan`` subcommand uses: the
+#: :data:`_HOME_PATH_RE`, which this module's ``scan`` subcommand uses: the
 #: *disclosure* question ``scan`` answers is "does this name a person", and
 #: only home-shaped paths do; the *reproducibility* question this lint answers
 #: is "does this still resolve on another checkout", and no absolute host path
