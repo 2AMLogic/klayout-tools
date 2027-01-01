@@ -271,7 +271,9 @@ physical path keeps the directory's write access instead of getting a
 read-only bind of its own. Only the directory itself is added, never its
 parent, and `HOME` in the container stays the `$TMPDIR` the caller set. A
 `$TMPDIR` with no symlink in it, or an unset one, gets the same mounts as
-before. A launcher generated before this change mounts the link name only:
+before. A physical path that contains a `:` is not mounted, because
+`docker run -v` cannot express it: the link name still works, and a file named
+by its physical path must be listed in `KLT_OPENROAD_INPUT_FILES`. A launcher generated before this change mounts the link name only:
 pass paths under `$TMPDIR` as given rather than resolved, or regenerate it.
 
 **The klt cache root must be mounted (issue #5626).** When a descriptor's

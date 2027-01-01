@@ -8,4 +8,8 @@
   under the resolved path keeps that write access instead of getting a
   read-only bind. `HOME` in the container is still the caller's `$TMPDIR`,
   and a `$TMPDIR` with no symlink in it, or an unset one, is mounted as
-  before. Regenerate the wrapper with `scripts/install-openroad-docker.sh`.
+  before. A resolved path containing a `:` is left unmounted, since
+  `docker run -v` cannot express it. The checks that skip a duplicate mount
+  now compare paths as Docker cleans them, so `TMPDIR=//tmp` and a
+  `KLT_CACHE_DIR` spelled with an inner `//` or `/./` no longer fail with
+  `Duplicate mount point`. Regenerate the wrapper with `scripts/install-openroad-docker.sh`.

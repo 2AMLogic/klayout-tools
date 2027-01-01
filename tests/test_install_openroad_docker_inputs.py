@@ -285,15 +285,19 @@ def test_symlinked_tmpdir_is_writable_under_both_names(tmp_path, off_tmp):
     assert f"HOME={link}" in argv
 
 
-@pytest.mark.parametrize("same_as", ["tmp", "cache", "cwd"])
+@pytest.mark.parametrize(
+    "same_as", ["tmp", "cwd", "{}/real//", "{}//real", "{}/./real", "/{}/real/"]
+)
 def test_symlinked_tmpdir_adds_no_duplicate_destination(tmp_path, off_tmp, same_as):
     """Docker refuses a destination named twice, so the resolved path gets no
-    second mount where /tmp, the cache or the working directory names it."""
+    second mount where /tmp, the working directory or the cache (in any
+    spelling) names it."""
     target = Path("/tmp") if same_as == "tmp" else None
     real, link = _linked_tmpdir(off_tmp, target)
     _install_wrapper(tmp_path)
     cwd = real if same_as == "cwd" else tmp_path / "cwd"
-    cache = f"{real}//" if same_as == "cache" else str(tmp_path / ".cache/klt")
+    cache_is_real = "{}" in same_as
+    cache = same_as.format(off_tmp) if cache_is_real else f"{tmp_path}/.cache/klt"
     env = _wrapper_env(tmp_path, {"TMPDIR": str(link), "KLT_CACHE_DIR": cache})
     argv = _run_wrapper(tmp_path, cwd, env)
     # Where /tmp is itself a symlink (macOS) its resolved path is the mount.
@@ -301,15 +305,40 @@ def test_symlinked_tmpdir_adds_no_duplicate_destination(tmp_path, off_tmp, same_
     expected = dict.fromkeys(
         [f"{cwd}:{cwd}", f"{link}:{link}", f"{resolved}:{resolved}", "/tmp:/tmp"]
     )
-    if same_as != "cache":
+    if not cache_is_real:
         expected[f"{cache}:{cache}:ro"] = None
     assert _mounts(argv) == list(expected)
 
 
-@pytest.mark.parametrize("spelling", ["{}//real", "{}/./real/", "{}/real/../real"])
+@pytest.mark.parametrize("name", ["co:lon", "/"])
+def test_unmountable_resolved_tmpdir_is_left_out(tmp_path, off_tmp, name):
+    """``-v`` cannot express these paths, and the link's own mount works
+    without them, so the run goes on with that mount alone."""
+    _real, link = _linked_tmpdir(off_tmp, off_tmp / name)
+    _install_wrapper(tmp_path)
+    cwd, cache = tmp_path / "cwd", tmp_path / ".cache/klt"
+    env = {
+        "TMPDIR": str(link),
+        # Without these the wrapper needs a writable $TMPDIR for its cid file.
+        "KLT_OPENROAD_CIDFILE": str(tmp_path / "container.cid"),
+        "KLT_OPENROAD_INVOCATION_ID": "this-invocation",
+    }
+    argv = _run_wrapper(tmp_path, cwd, _wrapper_env(tmp_path, env))
+    assert _mounts(argv) == [
+        f"{cwd}:{cwd}",
+        f"{link}:{link}",
+        "/tmp:/tmp",
+        f"{cache}:{cache}:ro",
+    ]
+
+
+@pytest.mark.parametrize(
+    "spelling", ["{}//real", "{}/./real/", "{}/real/../real", "/{}/real/"]
+)
 def test_unlinked_tmpdir_spelling_adds_no_second_mount(tmp_path, off_tmp, spelling):
     """Docker cleans ``//``, ``.`` and ``..`` out of a destination before it
-    compares, so another spelling of a plain directory stays its only mount."""
+    compares, so another spelling of a plain directory stays its only mount.
+    Bash's ``pwd -P`` keeps a leading ``//``, which Docker does not."""
     (off_tmp / "real").mkdir()
     tmpdir = spelling.format(off_tmp)
     _install_wrapper(tmp_path)
