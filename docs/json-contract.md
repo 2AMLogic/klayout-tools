@@ -5359,8 +5359,8 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   when the signal arrived, by its `timing.stages` name (an extraction stage
   such as `l2n_extract_netlist`, or a run stage such as `compare`), and
   `stage_seconds` the wall seconds it had been open; both are `null` between
-  two stages and before the first. `elapsed_seconds` is the wall seconds since
-  the run started. `counts` is the last object count the inline extraction
+  two stages and before the first. What the worker did after the signal is not
+  used. `elapsed_seconds` is the wall seconds since the run started. `counts` is the last object count the inline extraction
   reported, or `null` if it had reported none: `stage` names the step that
   took it, which can be an earlier one than the open stage, and the other keys
   are that step's integer counts (today `devices`, `nets`, `circuits` and
@@ -5374,7 +5374,9 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   the run has no exit code of `klt`'s own (a shell reports `143` for
   `SIGTERM`, `130` for `SIGINT`); for `SIGINT`, Python's `KeyboardInterrupt`
   traceback follows the envelope on stderr, and the file at `PATH` is the
-  envelope alone. `SIGKILL` cannot be handled: such a run writes nothing and
+  envelope alone. Delivery is best effort: a stderr or a FIFO at `PATH` that
+  takes nothing is not waited for (stderr gets one second), and the process
+  still ends by the signal. `SIGKILL` cannot be handled: such a run writes nothing and
   leaves `PATH` as it was. See
   [`klt lvs`](cli/lvs.md#output-file--o-issue-4984).
 - `error.code` — **optional**, a stable machine-readable classification of the

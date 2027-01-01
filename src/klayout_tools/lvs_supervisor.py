@@ -39,14 +39,15 @@ def _worker_report(
     from .lvs import _run_loaded_lvs
 
     warnings = _warn.arm() if defer_warnings else []
-    with report_stages(stages.send), lvs_interrupt.forwarding(stages.send):
+    send = partial(lvs_interrupt.publish, stages)
+    with report_stages(send), lvs_interrupt.forwarding(send):
         report = _run_loaded_lvs(
             request,
             request_dir,
             progress=progress,
             omit_mismatches=omit_mismatches,
             omit_net_correspondence=omit_net_correspondence,
-            on_stage=stages.send,
+            on_stage=send,
         )
     return report, warnings
 
@@ -60,8 +61,9 @@ def _send_report(compute: Callable[[], _Report], channel: Connection) -> None:
         # Pickle drops exception causes. Preserve the worker traceback (including
         # chained KLayout errors), as the CLI's previous executor did, and the
         # registry refusal an LvsError's cause chain holds (issue #10875).
-        channel.send(
-            _WorkerError(f"{type(exc).__name__}: {exc}", traceback.format_exc())
+        lvs_interrupt.publish(
+            channel,
+            _WorkerError(f"{type(exc).__name__}: {exc}", traceback.format_exc()),
         )
         _carry_refusal(exc)
         try:
@@ -70,7 +72,7 @@ def _send_report(compute: Callable[[], _Report], channel: Connection) -> None:
             # The diagnostic above also covers exceptions that cannot be pickled.
             return
     else:
-        channel.send(result)
+        lvs_interrupt.publish(channel, result)
 
 
 def _carry_refusal(exc: BaseException) -> None:

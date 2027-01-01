@@ -20,8 +20,9 @@
   run's. It is an error, not a verdict: `klt lvs --check` answers `drifted`
   for it and `klt signoff` grades it `kind: "error"`. The process then ends
   by the signal, as before (a shell reports `143` or `130`), and the worker
-  and its children end with it. `SIGKILL` cannot be handled and writes
-  nothing. `docs/cli/lvs.md` no longer says a FinFET layout is
+  and its children end with it. Nothing the worker does after the signal
+  counts, and a stderr pipe or output FIFO nobody reads does not keep the
+  process alive. `SIGKILL` cannot be handled and writes nothing. `docs/cli/lvs.md` no longer says a FinFET layout is
   extracted flat: the extraction keeps the layout's hierarchy and
   `flatten_layout` inlines the extracted netlist afterwards. It gains
   "Extraction steps on a large block", with per-step times at four block

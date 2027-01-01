@@ -6,9 +6,13 @@ the worker's pipe, so it is the one that can still act when a caller's
 ``timeout`` sends ``SIGTERM``. The worker tells it each stage a timer opens or
 closes and the object counts of each counted step (:func:`forwarding`). The
 CLI process keeps the latest of each (:func:`record`). While it waits
-(:func:`signals`), ``SIGTERM`` and ``SIGINT`` only set a flag, and
-:func:`receive` raises :class:`Interrupted` for it between two messages, once
-it has read everything the worker had already sent.
+(:func:`signals`), ``SIGTERM`` and ``SIGINT`` only note the time, and
+:func:`receive` raises :class:`Interrupted` between two messages.
+
+That time is the cutoff. The worker does not know of the signal and keeps
+going until the CLI process ends it, so it stamps each message as it sends it
+(:func:`publish`). What it sent before the signal counts, a finished report
+included; a stage, a verdict or an error from after it does not.
 
 Only a run the CLI armed (:func:`armed`) handles the signals, and only while
 it waits for the worker. An engine that runs in the CLI process keeps the
@@ -41,9 +45,17 @@ _SIGNALS = (signal.SIGTERM, signal.SIGINT)
 _POLL_S = 0.2
 
 
+class _Published(NamedTuple):
+    """Worker to CLI: ``message``, sent at ``at`` on the worker's monotonic
+    clock, which the host shares."""
+
+    at: float
+    message: Any
+
+
 class StageChange(NamedTuple):
     """Worker to CLI: the stage now open on a timer, ``None`` between stages.
-    ``started`` is the worker's monotonic clock, which the host shares."""
+    ``started`` is on the same clock as ``_Published.at``."""
 
     stage: str | None
     started: float | None
@@ -144,6 +156,14 @@ def forwarding(send: Callable[[Any], None]) -> Iterator[None]:
         stage_observer.reset(stages)
 
 
+def publish(channel: Connection, message: object) -> None:
+    """Worker side: send ``message`` for :func:`receive`, stamped with now
+    in an :func:`armed` run and as it is in any other."""
+    if _watch.get() is not None:
+        message = _Published(time.monotonic(), message)
+    channel.send(message)
+
+
 def record(message: object) -> bool:
     """CLI side: keep ``message`` if it is the worker's progress; whether it was."""
     watch = _watch.get()
@@ -190,16 +210,28 @@ def signals() -> Iterator[None]:
 
 
 def receive(channel: Connection) -> Any:
-    """The worker's next message, as ``channel.recv()``.
+    """The next message the worker sent with :func:`publish`.
 
     Inside :func:`signals`, raises :class:`Interrupted` instead once a signal
-    has arrived and no message is waiting: what the worker sent before the
-    signal is read first, so the stage and counts are the latest it reported,
-    and a report that is already complete is still returned.
+    has arrived and every message from before it has been read: the stage and
+    counts are then the latest ones the worker reported by that time, and a
+    report it had already sent is still returned.
     """
     watch = _watch.get()
     if watch is None or not watch.handling:
-        return channel.recv()
+        sent = channel.recv()
+    else:
+        sent = _receive_or_interrupt(channel, watch)
+    if not isinstance(sent, _Published):
+        # The run is not armed, or its worker was spawned and does not know.
+        return sent
+    if watch is not None and watch.signalled is not None:
+        if sent.at > watch.signalled[1]:
+            raise watch.interrupted()
+    return sent.message
+
+
+def _receive_or_interrupt(channel: Connection, watch: _Watch) -> Any:
     try:
         while not channel.poll(0 if watch.signalled is not None else _POLL_S):
             if watch.signalled is not None:

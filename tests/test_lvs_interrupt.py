@@ -6,6 +6,8 @@ stage it was in. The worker here is held in the netlist cleanup by a C call
 that keeps its interpreter lock, as KLayout's own call does, and sends the
 signal to the CLI process itself once it is there: everything it reported
 before the signal is then already in the pipe, so no test waits a guessed time.
+A worker that is not held runs on after the signal: what it does then must not
+count.
 
 The run reports and then passes the signal on. In these in-process runs the
 caller's handler takes it and the run returns its exit code; the `klt`
@@ -15,8 +17,9 @@ process itself ends by the signal, which the subprocess test checks.
 from __future__ import annotations
 
 import argparse
-import contextvars
+import contextlib
 import ctypes
+import gzip
 import json
 import multiprocessing
 import os
@@ -29,19 +32,21 @@ import time
 
 import pytest
 
-from klayout_tools import extract_finfet_steps, lvs_interrupt
-from klayout_tools.cli import main
+from klayout_tools import extract_finfet_steps, lvs, lvs_interrupt
+from klayout_tools.cli import _lvs_interrupt_cmd, main
 from klayout_tools.cli._lvs_interrupt_cmd import emit_interrupted
-from klayout_tools.extract_progress import StageTimer, active_timer, stage
-from klayout_tools.lvs_interrupt import Interrupted, StageChange, StepCounts
+from klayout_tools.lvs_base import LvsError
+from klayout_tools.lvs_interrupt import Interrupted
 from test_asap7_finfet import _lib_request, _two_cell_library
+from test_erc_progress import _full_pipe
 
-pytestmark = [
+needs_fork_and_signals = [
     pytest.mark.skipif(sys.platform == "win32", reason="needs fork and signals"),
     pytest.mark.skipif(
         "fork" not in multiprocessing.get_all_start_methods(), reason="needs fork"
     ),
 ]
+pytestmark = needs_fork_and_signals
 
 #: Seconds the held worker would keep its lock if nothing killed it.
 _HOLD_S = 30
@@ -51,6 +56,15 @@ _OPTIONS = {
     "flatten_reference": True,
 }
 
+
+#: `error.interrupted` of a run that had opened no stage yet.
+_STATE = {
+    "signal": "SIGTERM",
+    "stage": None,
+    "stage_seconds": None,
+    "elapsed_seconds": 2.0,
+    "counts": None,
+}
 
 #: Signals the caller's own handler received, in order.
 _delivered: list[int] = []
@@ -197,15 +211,11 @@ def test_sigint_without_an_output_file_reports_on_stderr_alone(
     assert handled == [signal.SIGINT]
 
 
-@pytest.mark.parametrize("stop_worker", [False, True], ids=["cli", "cli-and-worker"])
-def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
-    request_path, tmp_path, stop_worker
-):
-    """A caller may terminate just the CLI or the whole job."""
-    out = tmp_path / "report.json"
-    out.write_text('{"schema_version": 1, "status": "match", "mismatches": []}')
+@contextlib.contextmanager
+def _klt_in_the_cleanup(request_path, tmp_path, out, stderr=subprocess.PIPE):
+    """A `klt lvs -o OUT` process whose own worker is held in the cleanup, and
+    that worker's process ID."""
     ready = tmp_path / "in-cleanup"
-    # As in the run above, but in the `klt` process's own worker.
     (tmp_path / "sitecustomize.py").write_text(
         textwrap.dedent(f"""
         import ctypes
@@ -230,7 +240,7 @@ def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
         [sys.executable, "-m", "klayout_tools.cli", *argv, "--no-progress"],
         env=env,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=stderr,
         start_new_session=True,
     ) as cli:
         try:
@@ -239,14 +249,28 @@ def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
                 assert cli.poll() is None, cli.communicate()
                 assert time.monotonic() < deadline, "the cleanup never started"
                 time.sleep(0.02)
-            worker = int(ready.read_text())
-            cli.send_signal(signal.SIGTERM)
-            if stop_worker:
-                os.kill(worker, signal.SIGTERM)
-            stdout, stderr = cli.communicate(timeout=30)
+            yield cli, int(ready.read_text())
         finally:
             if cli.poll() is None:
                 os.killpg(cli.pid, signal.SIGKILL)
+
+
+def _older_match(path):
+    path.write_text('{"schema_version": 1, "status": "match", "mismatches": []}')
+    return path
+
+
+@pytest.mark.parametrize("stop_worker", [False, True], ids=["cli", "cli-and-worker"])
+def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
+    request_path, tmp_path, stop_worker
+):
+    """A caller may terminate just the CLI or the whole job."""
+    out = _older_match(tmp_path / "report.json")
+    with _klt_in_the_cleanup(request_path, tmp_path, out) as (cli, worker):
+        cli.send_signal(signal.SIGTERM)
+        if stop_worker:
+            os.kill(worker, signal.SIGTERM)
+        stdout, stderr = cli.communicate(timeout=30)
 
     assert cli.returncode == -signal.SIGTERM
     assert stdout == b""
@@ -258,6 +282,132 @@ def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
     assert state["counts"]["stage"] == "netlist_cleanup"
     assert state["counts"]["devices"] == 2
     assert _gone(worker)
+
+
+@contextlib.contextmanager
+def _full_device():
+    """A stderr that fails every write, as a full disk does."""
+    if not os.path.exists("/dev/full"):
+        pytest.skip("needs /dev/full")
+    with open("/dev/full", "wb") as device:
+        yield device
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+@pytest.mark.parametrize("undeliverable", [_full_pipe, _full_device])
+def test_a_stderr_that_takes_nothing_does_not_keep_the_process_alive(
+    request_path, tmp_path, undeliverable, signum
+):
+    out = _older_match(tmp_path / "report.json")
+    with undeliverable() as stderr:
+        run = _klt_in_the_cleanup(request_path, tmp_path, out, stderr)
+        with run as (cli, worker):
+            cli.send_signal(signum)
+            # Nobody reads the pipe until the process has ended.
+            cli.wait(timeout=20)
+
+    assert cli.returncode == -signum
+    error = json.loads(out.read_text())["error"]
+    assert error["interrupted"]["signal"] == signum.name
+    assert error["interrupted"]["stage"] == "netlist_cleanup"
+    assert _gone(worker)
+
+
+@pytest.mark.parametrize("name", ["report.json", "report.json.gz"])
+@pytest.mark.parametrize("reading", [False, True], ids=["no-reader", "reader"])
+def test_an_output_fifo_is_offered_the_envelope_and_not_waited_for(
+    handled, tmp_path, capfd, reading, name
+):
+    out = tmp_path / name
+    os.mkfifo(out)
+    reader = os.open(out, os.O_RDONLY | os.O_NONBLOCK) if reading else None
+    args = argparse.Namespace(output=str(out), format="json")
+
+    emit_interrupted(Interrupted(signal.SIGTERM, _STATE), args)
+
+    assert handled == [signal.SIGTERM]
+    envelope = json.loads(capfd.readouterr().err)
+    message = envelope["error"]["message"]
+    if reader is None:
+        assert f"could not be written to '{out}': " in message
+        return
+    with open(reader, "rb") as fifo:
+        data = fifo.read()
+    if name.endswith(".gz"):
+        data = gzip.decompress(data)
+    assert json.loads(data) == envelope
+    assert "could not be written" not in message
+
+
+def test_a_failure_to_report_does_not_keep_the_signal(handled, monkeypatch):
+    def fail(*args, **kwargs):
+        raise RuntimeError("no envelope")
+
+    monkeypatch.setattr(_lvs_interrupt_cmd, "emit_error", fail)
+    args = argparse.Namespace(output=None, format="json")
+    with pytest.raises(RuntimeError, match="no envelope"):
+        emit_interrupted(Interrupted(signal.SIGTERM, _STATE), args)
+    assert handled == [signal.SIGTERM]
+
+
+@pytest.fixture
+def wait_until_handled(monkeypatch):
+    """A wait, for the worker, until the CLI process has handled a signal."""
+    reader, writer = os.pipe()
+
+    class Watch(lvs_interrupt._Watch):
+        def __setattr__(self, name, value):
+            super().__setattr__(name, value)
+            if name == "signalled" and value is not None:
+                os.write(writer, b"x")
+
+    monkeypatch.setattr(lvs_interrupt, "_Watch", Watch)
+    yield lambda: os.read(reader, 1)
+    os.close(reader)
+    os.close(writer)
+
+
+@pytest.mark.parametrize("afterwards", ["next-stage", "verdict", "error"])
+def test_what_the_worker_does_after_the_signal_does_not_count(
+    handled, request_path, tmp_path, capfd, monkeypatch, wait_until_handled, afterwards
+):
+    """The worker learns of the signal only when the CLI ends it. Until then
+    it can open the next stage, or finish with a verdict or an error."""
+    out = _older_match(tmp_path / "report.json")
+    caller = os.getpid()
+    module, name = (
+        (extract_finfet_steps, "_promote_orphan_named_nets")
+        if afterwards == "next-stage"
+        else (lvs, "assemble_lvs_report")
+    )
+    original = getattr(module, name)
+
+    def signal_then_go_on(*args, **kwargs):
+        os.kill(caller, signal.SIGTERM)
+        wait_until_handled()
+        if afterwards == "error":
+            raise LvsError("the worker's own failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, signal_then_go_on)
+    code = main(
+        ["lvs", str(request_path), "-o", str(out), "--format", "json", "--no-progress"]
+    )
+    captured = capfd.readouterr()
+
+    assert code == 1
+    assert handled == [signal.SIGTERM]
+    assert captured.out == ""
+    envelope = json.loads(captured.err)
+    assert json.loads(out.read_text()) == envelope
+    state = envelope["error"]["interrupted"]
+    if afterwards == "next-stage":
+        assert state["stage"] == state["counts"]["stage"] == "pin_promotion"
+        assert 0 <= state["stage_seconds"] <= state["elapsed_seconds"]
+    else:
+        # The last counted step, long finished.
+        assert state["counts"]["stage"] == "netlist_cleanup"
+        assert state["stage"] != "netlist_cleanup"
 
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
@@ -308,143 +458,15 @@ def test_neither_check_nor_signoff_takes_the_partial_report_for_a_match(
 
 
 def test_an_unwritable_output_path_is_named_in_the_error(handled, tmp_path, capfd):
-    state = {
-        "signal": "SIGTERM",
-        "stage": None,
-        "stage_seconds": None,
-        "elapsed_seconds": 2.0,
-        "counts": None,
-    }
     args = argparse.Namespace(output=str(tmp_path / "absent" / "r.json"), format="json")
 
-    code = emit_interrupted(Interrupted(signal.SIGTERM, state), args)
+    code = emit_interrupted(Interrupted(signal.SIGTERM, _STATE), args)
 
     error = json.loads(capfd.readouterr().err)["error"]
     assert code == 1
     assert handled == [signal.SIGTERM]
-    assert error["interrupted"] == state
+    assert error["interrupted"] == _STATE
     assert error["message"].startswith(
         "interrupted by SIGTERM after 2.0s; no LVS verdict was reached; the "
         f"partial report could not be written to '{args.output}': "
     )
-
-
-@pytest.mark.parametrize("truncated", [False, True], ids=["silent", "partial-message"])
-def test_what_the_worker_sent_before_the_signal_is_read_first(handled, truncated):
-    reader, writer = multiprocessing.Pipe(duplex=False)
-    with reader, writer, lvs_interrupt.armed(), lvs_interrupt.signals():
-        started = time.monotonic()
-        writer.send(StageChange("device_combination", started - 5))
-        writer.send(StepCounts("device_combination", {"devices": 4, "nets": 9}))
-        writer.send(StageChange("netlist_cleanup", started))
-        os.kill(os.getpid(), signal.SIGTERM)
-        if truncated:
-            # A worker killed partway through the next header leaves recv()
-            # raising OSError instead of EOFError.
-            os.write(writer.fileno(), b"\0")
-            writer.close()
-        with pytest.raises(Interrupted) as caught:
-            while lvs_interrupt.record(lvs_interrupt.receive(reader)):
-                pass
-    progress = caught.value.details
-
-    assert progress["signal"] == "SIGTERM"
-    assert progress["stage"] == "netlist_cleanup"
-    assert 0 <= progress["stage_seconds"] <= progress["elapsed_seconds"]
-    # The counts are the last ones known, and say which step they belong to.
-    assert progress["counts"] == {
-        "stage": "device_combination",
-        "devices": 4,
-        "nets": 9,
-    }
-
-
-def test_worker_eof_just_before_the_cli_gets_its_signal(handled, monkeypatch):
-    reader, writer = multiprocessing.Pipe(duplex=False)
-    with reader, lvs_interrupt.armed(), lvs_interrupt.signals():
-        writer.close()
-        # Deliver the CLI's signal during the grace period, after a real EOF.
-        monkeypatch.setattr(
-            time, "sleep", lambda _: signal.raise_signal(signal.SIGTERM)
-        )
-        with pytest.raises(Interrupted) as caught:
-            lvs_interrupt.receive(reader)
-    assert caught.value.details["signal"] == "SIGTERM"
-
-
-def test_worker_eof_without_a_cli_signal_still_reaches_the_supervisor(handled):
-    reader, writer = multiprocessing.Pipe(duplex=False)
-    with reader, lvs_interrupt.armed(), lvs_interrupt.signals():
-        writer.close()
-        with pytest.raises(EOFError):
-            lvs_interrupt.receive(reader)
-
-
-def test_a_report_that_is_already_complete_is_still_returned(handled):
-    reader, writer = multiprocessing.Pipe(duplex=False)
-    with reader, writer, lvs_interrupt.armed(), lvs_interrupt.signals():
-        writer.send(({"status": "match"}, []))
-        os.kill(os.getpid(), signal.SIGINT)
-        assert lvs_interrupt.receive(reader) == ({"status": "match"}, [])
-        with pytest.raises(Interrupted) as caught:
-            lvs_interrupt.receive(reader)
-    assert caught.value.details["signal"] == "SIGINT"
-    assert caught.value.details["stage"] is None
-    assert caught.value.details["counts"] is None
-
-
-def test_a_run_that_is_not_armed_keeps_its_dispositions(handled):
-    reader, writer = multiprocessing.Pipe(duplex=False)
-    with reader, writer, lvs_interrupt.signals():
-        assert signal.getsignal(signal.SIGTERM) is _swallow
-        writer.send(StageChange("compare", 1.0))
-        # Progress of a run nobody watches is still recognised, and dropped.
-        assert lvs_interrupt.record(lvs_interrupt.receive(reader))
-        assert not lvs_interrupt.record("LVS report assembly")
-    # Its worker sends none: the stage messages are the ones it always sent.
-    sent = []
-    with lvs_interrupt.forwarding(sent.append), active_timer(StageTimer()):
-        with stage("compare"):
-            pass
-    assert sent == []
-
-
-def test_an_armed_wait_off_the_main_thread_installs_nothing(handled):
-    seen = []
-
-    def wait():
-        with lvs_interrupt.signals():
-            seen.append(signal.getsignal(signal.SIGTERM))
-
-    with lvs_interrupt.armed():
-        thread = threading.Thread(target=contextvars.copy_context().run, args=(wait,))
-        thread.start()
-        thread.join()
-    assert seen == [_swallow]
-
-
-def test_the_worker_forwards_stage_changes_and_a_forked_child_does_not(monkeypatch):
-    sent = []
-    timer = StageTimer()
-    with (
-        lvs_interrupt.armed(),
-        lvs_interrupt.forwarding(sent.append),
-        active_timer(timer),
-    ):
-        with stage("device_extraction"):
-            with stage("netlist_cleanup"):
-                pass
-        owner = os.getpid()
-        monkeypatch.setattr(os, "getpid", lambda: owner + 1)
-        with stage("compare"):
-            extract_finfet_steps.counts_observer.get()("compare", {"devices": 1})
-        monkeypatch.undo()
-
-    assert [message.stage for message in sent] == [
-        "device_extraction",
-        "netlist_cleanup",
-        "device_extraction",  # the enclosing stage is the open one again
-        None,
-    ]
-    assert sent[0].started == sent[2].started <= sent[1].started
-    assert sent[3] == StageChange(None, None)
