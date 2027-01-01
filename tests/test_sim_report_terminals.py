@@ -1,0 +1,223 @@
+"""Request, worker and flattened-card contracts for options.report_terminals."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import cli, sim
+from klayout_tools import sim_batch as batch
+from klayout_tools import sim_expanded_listing as listing
+from klayout_tools import sim_report_terminals as terminals
+
+pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+_OPTION = {"report_terminals": ["X1"]}
+_CORNER = {"netlist": "body.cir", "analysis": {"kind": "op"}}
+
+
+@pytest.mark.parametrize("value", [None, False, "X1", {}, [], ["X1", 1], ["  "]])
+def test_bad_selection_exits_one_before_launch(tmp_path, monkeypatch, capsys, value):
+    (tmp_path / "body.cir").write_text("R1 n 0 1k\n")
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps({**_CORNER, "options": {"report_terminals": value}}))
+    monkeypatch.setattr(
+        sim, "_resolve_ngspice_binary", lambda *_: pytest.fail("resolved ngspice")
+    )
+    assert cli.main(["sim", str(path), "--backend", "local", "--format", "json"]) == 1
+    assert (
+        "options.report_terminals"
+        in json.loads(capsys.readouterr().err)["error"]["message"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("shape", "refused"),
+    [
+        ({"decks": [{"id": "one", "deck": "body.cir"}]}, "decks"),
+        ({"commands": [{"id": "one", "command": "true"}]}, "commands"),
+        ({**_CORNER, "engine": "xyce"}, "xyce"),
+        ({"netlist": "body.cir", "analysis_steps": [{}]}, "analysis_steps"),
+        (
+            {**_CORNER, "analysis": {"kind": "ac", "args": "", "passes": [{}]}},
+            "analysis.passes",
+        ),
+        ({**_CORNER, "analysis": {"kind": "twoport"}}, "twoport"),
+        ({**_CORNER, "analysis": "tran"}, "analysis"),
+    ],
+)
+def test_incompatible_request_refused_by_name(tmp_path, shape, refused):
+    (tmp_path / "body.cir").write_text("R1 n 0 1k\n")
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps({**shape, "options": _OPTION}))
+    with pytest.raises(sim.SimError, match=rf"options.report_terminals.*{refused}"):
+        sim.run_sim(str(path), backend="local", dry_run=True)
+
+
+def _extract(tmp_path, names, text):
+    path = tmp_path / listing.FILENAME
+    if text is not None:
+        path.write_bytes(text)
+    expanded = terminals.capture(names, str(tmp_path))
+    assert not path.exists()
+    diagnostics = []
+    fields = terminals.corner_fields(names, expanded, diagnostics)
+    return fields["report_terminals"], diagnostics
+
+
+def test_osdi_wrapper_lists_every_node_in_card_order(tmp_path):
+    text = b"""\
+     * klt sim -- generated corner deck
+     3 : .model x1.xr:res_rppd r3_cmc
+    19 : n.x1.xr.nr1 n1 x1.sub! n2 x1.xr.dt x1.xr:res_rppd l= 1e-5 w= 1e-6
+    20 : r.x1.xr.rth x1.xr.dt 0 1e-3
+    21 : n.x1.xr2.nr1 n1 sub! n2 x1.xr2.dt other
+    22 : r.x10.xr.rl n1 0 1k
+    23 : .end
+"""
+    entries, diagnostics = _extract(tmp_path, ("X1.XR", "x1.xr.nr1", "X1"), text)
+    assert not diagnostics
+    wrapper, direct, parent = entries
+    assert wrapper["instance"] == "X1.XR"
+    assert wrapper["status"] == "matched"
+    osdi, thermal = wrapper["elements"]
+    assert osdi == {
+        "kind": "n",
+        "path": "x1.xr.nr1",
+        "model": "x1.xr:res_rppd",
+        "terminals": [
+            {"position": 1, "node": "n1"},
+            {"position": 2, "node": "x1.sub!"},
+            {"position": 3, "node": "n2"},
+            {"position": 4, "node": "x1.xr.dt"},
+        ],
+    }
+    assert thermal["path"] == "x1.xr.rth"
+    assert direct["elements"] == [osdi]
+    assert [e["path"] for e in parent["elements"]] == [
+        "x1.xr.nr1",
+        "x1.xr.rth",
+        "x1.xr2.nr1",
+    ]
+
+
+def test_models_values_control_sources_and_extra_nodes(tmp_path):
+    text = b"""\
+    2 : d.x.d1 a 0 dmod 2
+    3 : q.x.q1 c b e np 2 off
+    4 : q.x.q2 c b e sub np area=1
+    5 : m.x.m1 d g 0 sub temp nm w=1u
+    6 : e.x.e1 a b c d 4
+    7 : r.x.r1 a b 10k x:rmod
+    8 : w.x.w1 a b v.x.v1 sw off
+    9 : f.x.f1 n 0 v.x.v1 2
+   10 : a.x.a1 %vd [ b 0 c 0 ] %vd ( out 0 ) poly
+   11 : .model np npn
+   12 : .model x:rmod r rsh=1
+   13 : .model nm nmos(level=14)
+   14 : m.x.m2 d g 0 sub binned off w=1u
+"""
+    (entry,), diagnostics = _extract(tmp_path, ("X",), text)
+    assert not diagnostics
+    elements = entry["elements"]
+    assert [(e["model"], [t["node"] for t in e["terminals"]]) for e in elements] == [
+        ("dmod", ["a", "0"]),
+        ("np", ["c", "b", "e"]),
+        ("np", ["c", "b", "e", "sub"]),
+        ("nm", ["d", "g", "0", "sub", "temp"]),
+        (None, ["a", "b", "c", "d"]),
+        ("x:rmod", ["a", "b"]),
+        ("sw", ["a", "b"]),
+        (None, ["n", "0"]),
+        ("poly", ["b", "0", "c", "0", "out", "0"]),
+        ("binned", ["d", "g", "0", "sub"]),
+    ]
+    assert [t["name"] for t in elements[0]["terminals"]] == ["anode", "cathode"]
+    assert [t["name"] for t in elements[2]["terminals"]] == [
+        "collector",
+        "base",
+        "emitter",
+        "substrate",
+    ]
+    assert elements[3]["terminals"][4] == {"position": 5, "node": "temp"}
+
+
+@pytest.mark.parametrize(
+    "text", [None, b"", b"bad data", b"3 : .end\n", b"1 : r1 a b 1k\n\xff"]
+)
+def test_unavailable_is_distinct_from_no_match(tmp_path, text):
+    entries, diagnostics = _extract(tmp_path, ("R1", "X2"), text)
+    assert entries == [
+        {"instance": name, "status": "listing_unavailable", "elements": None}
+        for name in ("R1", "X2")
+    ]
+    (diag,) = diagnostics
+    assert diag["code"] == "terminal_listing_unavailable"
+    assert diag["severity"] == "warning"
+
+
+def test_reused_directory_and_disabled_deck(tmp_path):
+    path = tmp_path / listing.FILENAME
+    path.write_text("1 : r.x1.r1 a b 1k\n")
+    terminals.clear_stale((), str(tmp_path))
+    assert path.is_file()
+    terminals.clear_stale(("X1",), str(tmp_path))
+    assert not path.exists()
+    lines = sim._corner_deck_control_lines(
+        point=sim.CornerPoint(None, {}, 27),
+        analysis={"kind": "dc", "args": "v1 0 1 0.1"},
+        measurements_spec=[],
+        raw_path=None,
+        osdi_preload=(),
+    )
+    assert lines == [".control", "dc v1 0 1 0.1", "quit", ".endc"]
+
+
+@pytest.mark.parametrize("version", ["0.10.18", "0.10.19.dev1"])
+def test_old_workers_cannot_silently_ignore_the_option(tmp_path, version):
+    request = {"options": _OPTION}
+    features = batch._request_features(request)
+    assert features == ["options.report_terminals"]
+    assert batch._missing_runner_features(features, "0.10.18") == features
+    assert batch._missing_runner_features(features, "0.10.19") == []
+    worker = tmp_path / "klt"
+    worker.write_text(
+        f'#!/bin/sh\nif [ "$1" = --version ]; then echo "klt {version}"; '
+        'else echo "dry run ok"; fi\n'
+    )
+    worker.chmod(0o755)
+    for prefix in (
+        batch.remote_feature_preflight(request),
+        batch.runner_preflight_script(
+            "0.10.19", enforce=False, required_features=tuple(features)
+        ),
+    ):
+        result = subprocess.run(
+            ["bash", "-c", prefix + "echo launched"],
+            env={
+                **os.environ,
+                "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                "EDA_OUTPUT_DIR": str(tmp_path),
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == 87
+        assert "options.report_terminals" in result.stderr
+        assert "launched" not in result.stdout
+
+
+def test_current_worker_passes_capability_probe():
+    subprocess.run(
+        ["bash", "-c", f"probe() {terminals.WORKER_PROBE}; probe"],
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}",
+        },
+        check=True,
+    )
