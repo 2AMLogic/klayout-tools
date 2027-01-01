@@ -6587,15 +6587,16 @@ See [`cli/rescale.md`](cli/rescale.md).
 ### `klt artifact` test store marker (issue #12467)
 
 `klt artifact test-store` serves a stand-in for the artifact store that a
-repo tests its `put`/`get`/`verify` scripts against
+repo tests its artifact scripts against
 ([`docs/cli/artifact.md`](cli/artifact.md#testing-against-a-test-store-test-store)).
 A report made against it is not evidence that the fleet store holds anything,
 so every such report says what it is. The client knows from the broker URL
 alone, whose path ends in `/klt-test-store`, so the marker does not depend on
 the store answering.
 
-- **Success reports.** `klt artifact put`, `get`, `get --all`, `verify` and
-  `delete` add `test_store: true` at the top level.
+- **Success reports.** `klt artifact put`, `preflight`, `get`, `get --all`,
+  `verify` and `delete` add `test_store: true` at the top level. A marked
+  `preflight` confirms access only to the test store.
 - **`verify`.** The report also carries `mode: "test_store"`. It never
   carries `mode: "store"`, the value that records a verification against the
   fleet store, so a consumer that requires `mode: "store"` rejects it without
