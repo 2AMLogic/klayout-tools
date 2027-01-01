@@ -369,18 +369,10 @@ def _power_delivery_lines(
 
     ``macros`` (issue #2635, the validated ``request.macros`` array) adds a
     ``define_pdn_grid -macro``/``add_pdn_connect`` pair for every macro that
-    declared a ``halo`` -- see :func:`_macro_pdn_grid_lines`. ``None``/``[]``
-    (every pre-#2635 caller, and any request whose macros declare no halo)
-    emits nothing extra and leaves this function's output byte-identical,
-    save for the ``tapcell`` line's row-cut halo (issue #10203): only a
-    request with macros applies one, by default just gf180mcu 9-track with
-    the library's own end cap (:func:`_effective_row_cut_halo`).
-
-    The ``tapcell`` line is the one conditional piece: a ``cell_library``
-    listed in :data:`_NO_TAPCELL_LIBRARIES` (issue #2441) ships no
-    tap/endcap masters at all, so no ``tapcell`` call is emitted for it and
-    the sequence starts at ``add_global_connection``. Every other line below
-    is identical either way.
+    declared a ``halo`` -- see :func:`_macro_pdn_grid_lines`. Row cutting
+    applies to every hard macro, including those without a macro grid.
+    With a tap master, ``tapcell`` cuts the rows using the halo resolved by
+    :func:`_effective_row_cut_halo`. Tapless libraries use ``cut_rows`` alone.
 
     The ``add_global_connection`` rules are the pin table's and the caller's
     ``power.global_connections[]`` (issue #10923), in the order
@@ -393,17 +385,16 @@ def _power_delivery_lines(
     power_net = power["power_net"]
     ground_net = power["ground_net"]
 
-    # No `tapcell` line at all on a library that ships no tap/endcap cells
-    # (issue #2441) -- everything below is unchanged for it, since nothing
-    # in the global-connect/PDN sequence depends on `tapcell` having run.
-    # `macros` also decides the row-cut halo (issue #10203): a macro is
-    # what the cut is made around.
     lines: list[str] = _tapcell_lines(
         cell_library,
         power.get("tapcell_distance_um"),
         library,
         _effective_row_cut_halo(cell_library, library, macros or []),
     )
+    if macros and not lines:
+        # pdngen follows the rows even through a placement blockage or LEF
+        # obstruction. Keep tapcell's row cut without inserting cells (#12517).
+        lines.append("cut_rows")
 
     lines += global_connection_lines(power, cell_library, library)
     lines.append("global_connect")

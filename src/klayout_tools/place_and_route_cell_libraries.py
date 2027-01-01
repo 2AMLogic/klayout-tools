@@ -314,12 +314,9 @@ _TAPCELL_CELLS: dict[str, tuple[str, str | None, int]] = {
 
 #: Standard-cell libraries that verifiably ship **no** tap/endcap cell
 #: masters at all (issue #2441). A `request.power` run against one of these
-#: emits no `tapcell` Tcl line -- and nothing else changes: the
-#: `add_global_connection`/`global_connect` wiring, the
-#: `define_pdn_grid`/`add_pdn_stripe`/`add_pdn_connect`/`pdngen` grid, and
-#: the `"route"`-stage `filler_placement` call all run exactly as they do
-#: for a library with tapcells (nothing in those steps depends on `tapcell`
-#: having run first).
+#: emits no `tapcell` Tcl line. With hard macros, `cut_rows` still runs
+#: before `pdngen` so followpin rails stop at the cut row ends (#12517).
+#: Global connections, PDN generation and filler placement run as usual.
 #:
 #: This is deliberately an explicit allowlist and **not** a "missing from
 #: :data:`_TAPCELL_CELLS` => skip tapcell" fallback. The two states look

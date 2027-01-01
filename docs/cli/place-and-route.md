@@ -601,7 +601,7 @@ Three things this run settled that the config alone could not:
    layers above are the evidence) rather than rejecting the pairing.
 2. **No core ring is needed for a clean route on this library.** The two
    straps plus the rail routed with `route__drc_errors: 0` without one.
-3. **Omitting `tapcell` costs nothing downstream.** `filler_placement`
+3. **This macro-free design needed no row cut.** `filler_placement`
    closed every row gap (2343 instances) and the second `global_connect`
    wired them, with no well-tie step ahead of it.
 
@@ -2690,8 +2690,9 @@ is *not* a selection failure: it reproduces for a plain instance name whose
 macro supply pins no `add_global_connection -pin_pattern` matches. Add a
 `power.global_connections` rule for those pin names (issue #10923; see
 "Hard-macro supply pins"). A `halo` wider than the row cut fails separately
-with `PDN-0008`; widen `library.tapcell.row_cut_halo` to match (see "Row cut
-around a hard macro").
+with `PDN-0008`. Widen `library.tapcell.row_cut_halo` when using a tap master.
+For a tapless library, supply a DEF with a wider cut or reduce the PDN halo
+(see "Row cut around a hard macro").
 
 A `halo` with no `request.power` in the same request gets only the
 placement blockage — a geometry-only run has no PDN grid to extend a macro
@@ -8376,10 +8377,10 @@ at the end of the `"floorplan"` stage (immediately after
    the CTS buffer/routing-layer-range/antenna-diode tables, each cited next to its definition in `place_and_route.py`). **Omitted entirely** for a
    standard-cell library that verifiably ships no tap or endcap cells at
    all (`_NO_TAPCELL_LIBRARIES`; `sg13g2_stdcell` and `sg13cmos5l_stdcell`
-   are its members — see below); steps 2–5 are unchanged for it. The same call cuts the rows
-   around every `macros[]` instance and places the end caps; its row-cut
-   halo is `library.tapcell.row_cut_halo` (issue #10203, see "Row cut
-   around a hard macro" below).
+   are its members — see below) or when `library.tapcell` is `null`.
+   With a tap master, `tapcell` also cuts the rows around hard macros and
+   places any requested end caps. With macros and no tap master, `cut_rows`
+   runs on its own (see "Row cut around a hard macro" below).
 2. `add_global_connection` (one call per pin-pattern rule of the effective
    library table and one per `power.global_connections[]` entry, those naming
    a `net` ahead of the table and the rest behind it — see "Hard-macro supply
@@ -8720,14 +8721,11 @@ set ::env(PDN_VWIDTH) 2.2   ;# PDN_VSPACING 4.0  PDN_VPITCH 75.6  PDN_VOFFSET 13
 set ::env(PDN_HWIDTH) 2.2   ;# PDN_HSPACING 4.0  PDN_HPITCH 75.6  PDN_HOFFSET 13.6
 ```
 
-IHP's own reference flow therefore builds a real multi-layer PDN for this
-library *without* `tapcell`/well-ties — not no PDN at all. `request.power`
-now does the same: `sg13g2_stdcell` is listed in `_NO_TAPCELL_LIBRARIES`,
-which suppresses **only** the `tapcell` Tcl line (nothing in steps 2–5
-depends on `tapcell` having run) and leaves `add_global_connection`/
-`global_connect`, the `define_pdn_grid`/`add_pdn_stripe`/`add_pdn_connect`/
-`pdngen` grid, and the `"route"`-stage `filler_placement` exactly as they
-are for every other library. The response reports
+Like IHP's reference flow, `request.power` builds a multi-layer PDN without
+inserting well ties. With hard macros, it runs `cut_rows` before `pdngen`
+so the `Metal1` followpin rails stop at the row ends beside each block
+(#12517). Global connections, grid generation and the `"route"`-stage
+`filler_placement` run as usual. The response reports
 `power.tapcell_master`/`endcap_master` as `null` — never a fabricated master
 name — alongside `power.pdn: true` and `power.tapless: true`, and `power.placed.tapcells`/`.endcaps`
 are `0` by construction. Live-verified end to end; see the
@@ -9233,10 +9231,24 @@ number; each named axis is passed to `tapcell` as `-halo_width_x`/
 object replaces the per-library default whole — an axis it leaves out is
 *not* filled from the default. It rides on the same `tapcell` call, so the
 masters and pitch must be restated alongside it (`master`, `endcap`,
-`distance_um`), `endcap: null` still disables end caps, and `library.tapcell:
-null` still declares the library tapless (no `tapcell` call, so no cut).
+`distance_um`). Setting `endcap: null` disables end caps.
 Validation rejects a non-object, an unknown key, an empty object, or a value
 that is not a finite nonnegative number.
+
+**Tapless libraries (#12517).** When `request.power` and hard macros are
+present, a built-in tapless default or an explicit `library.tapcell: null`
+uses OpenROAD's standalone `cut_rows` after macro placement and before
+`pdngen`. Followpin rails then run along the remaining row segments,
+including those between blocks. A placement blockage or a LEF obstruction
+alone does not stop these rails.
+
+The standalone cut uses OpenROAD's default clearance (2 µm on the pinned
+build). Neither `macros[].halo` nor `macros[].keepout` sets it.
+`library.tapcell.row_cut_halo` requires a tap master. For wider clearance,
+use `floorplan.method: "def"` with rows already cut to the desired margin.
+The cut leaves wider gaps intact. The response keeps `power.tapless: true`
+and `null` for `tapcell_master`, `endcap_master` and `row_cut_halo_um`.
+No tap or endcap cells are inserted. Macro-free runs skip `cut_rows`.
 
 **The gf180mcu 9-track default.** A run on `gf180mcu_fd_sc_mcu9t5v0` that
 declares no `row_cut_halo`, uses the library's own end-cap master and has at
