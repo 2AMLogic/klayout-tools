@@ -1,0 +1,1 @@
+- **Compare kept batch decks across checkouts** with `klt sim --compare-decks LEFT RIGHT --corner ID`. The command checks the recorded input digests and ignores the collecting checkout's netlist path while leaving both decks ready for local replay (#12435).

@@ -1,7 +1,4 @@
-"""Register ``klt sim``'s netlist-evidence options: the report verification
-ones for ``--check``, and the writer's ``--closure-ignored-paths`` opt-in
-(issue #10246) they read back. Kept out of :mod:`.sim`, which is at its size
-ceiling."""
+"""Register the netlist checks and offline report comparisons for ``klt sim``."""
 
 from __future__ import annotations
 
@@ -9,6 +6,17 @@ import argparse
 
 
 def add_sim_check_args(sim_parser: argparse.ArgumentParser) -> None:
+    sim_parser.add_argument(
+        "--compare-decks",
+        nargs=2,
+        metavar=("LEFT_REPORT", "RIGHT_REPORT"),
+        help=(
+            "compare one kept batch corner across two report files, allowing "
+            "for the collecting checkout's netlist path. Requires --corner ID. "
+            "Checks recorded input digests offline. Exit 0 match, 3 different, "
+            "1 unusable evidence. See docs/cli/sim.md."
+        ),
+    )
     sim_parser.add_argument(
         "--check-models",
         dest="check_models",

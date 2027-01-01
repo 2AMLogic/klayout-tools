@@ -2281,6 +2281,7 @@
         "klayout_tools.sim_report_check_stamp",
         "klayout_tools.sim_report_destination",
         "klayout_tools.sim_closure_paths",
+        "klayout_tools.sim_compare_decks",
         "klayout_tools.sim_process_legs",
         "klayout_tools.sim_provenance",
         "klayout_tools.sim_raw",
