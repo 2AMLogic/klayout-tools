@@ -3564,17 +3564,9 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     )
     if cell_exceptions is None or (coupled := digital_in_place_options(raw)) is None:
         return None
-    paths = (
-        "artifact_manifest",
-        "artifact_member",
-        "artifact_verification",
-        REQUEST_OPTION,
-    )
-    if "" in (
-        raw.get("artifact_manifest"),
-        raw.get("artifact_verification"),
-        raw.get(REQUEST_OPTION),
-    ):
+    files = ("artifact_manifest", "artifact_verification", REQUEST_OPTION)
+    paths = (*files, "artifact_member")
+    if any(raw.get(key) == "" for key in files):
         return None
     if "artifact_verification" in raw and "artifact_manifest" not in raw:
         return None
@@ -3914,11 +3906,8 @@ def _grade_evidence(
     verdict -- see :func:`build_tier_report`'s docstring for what each
     reason means. ``citation`` is populated only when ``status == "met"``.
 
-    This is a pure grading step over an already-normalized evidence spec --
-    it does not decide *whether* evidence was given at all (that is
-    :func:`_build_tier_item`'s job, via :data:`_REASON_NO_EVIDENCE` /
-    :data:`_REASON_INVALID_EVIDENCE`), only what a given spec proves once
-    one *is* named.
+    :func:`_build_tier_item` handles missing and invalid evidence before
+    calling this function with a normalized spec.
 
     **File-backed** (``spec["kind"] == "file"``): reads the envelope off
     disk, exactly as Phase 0 (issue #722) did; ``exit_status`` is the
@@ -3944,24 +3933,12 @@ def _grade_evidence(
     (an application-level error leaves stdout empty -- genuinely no evidence
     to grade). ``exit_status`` is the observed return code, never inferred.
 
-    **Content hash** (either binding): normally read from the resolved
-    envelope's own ``provenance.input.content_hash``. A ``klt yield`` kind
-    envelope carries no `provenance` block at all (issue #816's current
-    shape) -- for that kind only, :func:`_yield_samples_content_hash`
-    computes it instead, by hashing the samples document the report names,
-    so the staleness gate (and the citation's ``content_hash``) still work
-    for the statistical-evidence item, not just the four deterministic
-    kinds. A ``"generic"`` envelope (issue #1152) gets no such fallback: its
-    ``provenance`` block, when present, is read exactly like a native kind's
-    (no generic-specific hashing), and when absent, ``actual_hash`` is
-    simply ``None`` -- a manifest that pins ``content_hash`` for a generic
-    entry with no matching provenance always renders that item
-    ``"unmet"``/:data:`_REASON_UNVERIFIABLE_PROVENANCE`, per this function's
-    own mismatch check below -- distinct from a genuine, non-``None`` hash
-    mismatch, which still renders :data:`_REASON_STALE_EVIDENCE` (issue
-    #2182: the two situations call for opposite remedies, see that
-    constant's own docstring); a manifest that pins no ``content_hash`` at
-    all is unaffected (no staleness claim was ever made).
+    Both bindings take the hash from ``provenance.input.content_hash``.
+    Only ``yield`` can supply a missing hash from its samples document
+    (:func:`_yield_samples_content_hash`). A pin without a hash is
+    :data:`_REASON_UNVERIFIABLE_PROVENANCE`, a mismatch is
+    :data:`_REASON_STALE_EVIDENCE` (#2182). Item 2's prior store verification
+    checks the recorded hash after it has matched the pin (#12439).
 
     **Post-layout requirement** (issue #1959): ``require_post_layout`` is
     set for the items in :data:`_ITEMS_REQUIRING_POST_LAYOUT_EVIDENCE` (item
@@ -3990,8 +3967,7 @@ def _grade_evidence(
     citation for an item that accepts that kind must not declare a different ``t1_item``
     (:data:`~klayout_tools.signoff_unmet_reasons._REASON_WRONG_ITEM`), and for an
     item in :data:`_ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE` must be
-    artifact-anchored (:data:`_REASON_UNANCHORED_EVIDENCE` otherwise) and its
-    named artifact must re-hash to the pinned hash -- see that constant.
+    artifact-anchored (:data:`_REASON_UNANCHORED_EVIDENCE` otherwise).
     """
     resolution, reason = _resolve_evidence(spec, repo_root, grade_sta=True)
     if resolution is None:
@@ -4227,7 +4203,7 @@ def _bind_anchored_citation(
 
     The manifest pin already matches the envelope. For an anchored generic
     item, a mismatch with the artifact itself is :data:`_REASON_STALE_EVIDENCE`.
-    If the artifact cannot be re-hashed, return :data:`_REASON_UNVERIFIABLE_PROVENANCE`.
+    An unreadable artifact needs item 2's prior verification (#12439).
     ``kind_accepted`` (:func:`~.signoff_kind_gate.item_accepts_kind`) keeps the
     layout-stream refusal behind the ``wrong_kind`` gate (issue #10212).
     """

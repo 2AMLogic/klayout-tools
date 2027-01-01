@@ -2659,6 +2659,39 @@ item. A samples file present on disk always wins; entries that name no `artifact
 before. See [`docs/cli/signoff.md`](cli/signoff.md)'s "Citing an object in
 the artifact store".
 
+Issue #12439 adds `mode: "store"` and `entries[].uri` to the schema-1
+broker-backed `klt artifact verify MANIFEST --format json` result and
+the standalone verifier. The URI contains the full logical key. Each
+row identifies the object by `uri`, `name`, `size` and `sha256`. Only
+`status: "ok"` on the exact row records a successful store read. A
+completed report's counts and overall status must agree with its rows.
+An unrelated failure can leave the layout row `ok`. An error envelope,
+`mode: "local"`, a schema check, a manifest alone or an older report
+lacking the mode or URI cannot supply that observation.
+
+For [offline item 2](cli/signoff.md#grading-a-store-held-layout-offline),
+mint with `klt signoff --attest 2 --input layout/top.gds`. Recheck against
+the same file with `--check`. The file-backed block entry adds
+`artifact_verification` (report path) alongside `artifact_manifest`
+(the path used in the store verification), `file` (the passing envelope)
+and the required `content_hash` pin. All three files must be tracked.
+The attestation's single repo-scoped path must match one entry name
+exactly. The envelope and block pin both bind `sha256:<entry.sha256>`.
+An identical release asset, untracked rebuild or regeneration claim
+cannot replace the report. Conflicting tracked bytes, ambiguous layout
+entries and same-partition physical report mismatches still withhold credit.
+
+When grading uses that observation, `citation.content_hash_basis` is
+`"artifact_verification"` and `citation.artifact_verification` carries
+`{report, manifest, mode: "store", uri, name, size, sha256, status: "ok",
+layout_read: false}`. Both `citation.input_verified` and
+`citation.artifact_binding.input_verified` remain `null`. The text report
+also identifies the prior verification and says the grader did not read
+the layout. This makes no claim about current availability. A fresh
+re-hash of tracked or fetched bytes can report `true`. Passing the same
+manifest via `--artifact-manifest` requests a live fetch, whose failure
+cannot be overridden by a prior result.
+
 `klt erc` since issue #2183 also carries a second verb-local key,
 `provenance.devices`: one entry per `devices[]` spec declaration (`{name,
 body_layer, on, body_area_um2}`), `[]` when none were declared. A

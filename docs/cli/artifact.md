@@ -473,6 +473,33 @@ reported as a `hash_mismatch`. A throttled broker (HTTP 429) is
 retried with backoff first (see below), so a rate limit that persists fails the
 run as `broker_rate_limited`, not as an unverified or mismatched entry.
 
+### Recording store verification for a layout
+
+Use the repo-relative layout path for `--name` and save the JSON report
+from the broker-backed run (#12439).
+
+```bash
+klt artifact put layout/top.gds --name layout/top.gds --manifest storage.json
+klt artifact verify storage.json --format json > verify.json
+```
+
+Commit the manifest and report alongside a passing file-backed
+`klt signoff --attest 2 --input layout/top.gds` envelope. Cite them with
+`artifact_manifest` and `artifact_verification` in the
+[item 2 block entry](signoff.md#grading-a-store-held-layout-offline).
+The verifier reports `mode: "store"` and echoes the full logical `uri` for
+each entry. An `ok` row records that the store supplied bytes matching
+that key, SHA-256 and size during this run. Signoff checks the exact
+entry name as well. A different repository's key for identical bytes
+cannot reuse the row.
+
+Offline grading discloses the prior report and leaves both input
+verification fields `null`. Only a fresh read can confirm current
+availability. Run `verify` again or grade with `--artifact-manifest
+storage.json` to fetch again. A local check, manifest validation, an
+interrupted run, an untracked copy, a release asset or a regeneration
+claim cannot supply this observation.
+
 ### Progress on a long verify (issue #8985)
 
 Entries are checked one at a time, and the report is written only once the
@@ -593,8 +620,9 @@ success and no other status is retried. When they run out the error has
 `code: "broker_rate_limited"` and `details` with `broker_status: 429`,
 `attempts` and, if sent, `retry_after_s`. The exit code stays `1`.
 
-`--format json`: `{schema_version: 1, manifest, status: "ok"|"failed",
-entry_count, failed_count, entries: [{sha256, name, size, status, ...}]}`.
+Store verification with `--format json` emits
+`{schema_version: 1, manifest, mode: "store", status: "ok"|"failed",
+entry_count, failed_count, entries: [{sha256, name, size, uri, status, ...}]}`.
 
 ## Standalone verifier (no `klt` install)
 
@@ -707,8 +735,8 @@ broker `list` op and a retention policy, which belong broker-side.
 
 ## Citing a stored artifact from `klt signoff --manifest`
 
-There is no new citation shape. A `klt signoff --manifest` evidence entry cites
-a stored object through the existing **command-backed** form, with `klt
+A `klt signoff --manifest` evidence entry can fetch a stored report through
+the **command-backed** form, with `klt
 artifact get -o -` as the command. The optional `pointer` from issue #2342
 still applies when the stored document is a composite report:
 
