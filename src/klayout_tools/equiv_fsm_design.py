@@ -34,7 +34,7 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from .equiv_fsm_pairs import drop_unassumed_bits
+from .equiv_fsm_pairs import compare_as_assumed
 
 #: The paired module of the analysis.
 MODULE = "equiv_reset"
@@ -452,8 +452,8 @@ def plan_from_analysis(
     plan = plan_proof(document, signals, encoders)
     if not isinstance(plan, ProofPlan):
         return plan
+    compare_as_assumed(document["modules"][MODULE], stdout, plan.signals)
     counter = proof_autoidx(stdout, document)
     if isinstance(counter, str):
         return "inconclusive", counter
-    drop_unassumed_bits(document["modules"][MODULE], stdout, plan.signals)
     return replace(plan, autoidx=counter)

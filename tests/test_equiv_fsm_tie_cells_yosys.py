@@ -1,6 +1,6 @@
 """The FSM reset proof and named wires with bits nothing reads (#12421): constants
-survive preparation, and a bit driven on one side only or ``x`` in the gold is
-not compared."""
+survive preparation, and the start compares a bit only where the induction does:
+not where one side alone drives it, nor while the gold is ``x``."""
 
 from __future__ import annotations
 
@@ -139,6 +139,72 @@ def test_a_gold_x_is_not_compared_with_an_unread_buffer_at_reset(tmp_path):
 
     assert report["status"] == "equivalent", report["diagnostics"]
     assert report["reset_check"]["status"] == "proven"
+
+
+def _with_sel(rtl: str, body: str) -> str:
+    return rtl.replace("output done", "output done, output o").replace(
+        "endmodule", f"  wire [1:0] sel;\n  {body}\nendmodule"
+    )
+
+
+# A don't-care that is x only while the state machine is in its reset state.
+_GOLD_SEL = _with_sel(
+    _COUNTER_RTL,
+    "assign sel = state == 2'd0 ? 2'bxx : 2'b00;"
+    " assign o = done | (state == 2'd1 & sel[1]);",
+)
+
+
+@pytest.mark.parametrize(
+    "sel",
+    [
+        "TIE t0(.LO(sel[0])); TIE t1(.LO(sel[1]));",
+        "assign sel = 2'b00;",
+        "BUF t0(.A(state[0]), .Y(sel[0])); TIE t1(.LO(sel[1]));",
+    ],
+    ids=["tie", "literal", "buffer"],
+)
+def test_a_gold_dont_care_in_the_reset_state_accepts_any_gate_value(tmp_path, sel):
+    # The ring holds 4'b0001 in reset and sets state[0] in no other state.
+    gate = _with_sel(_RING_RTL, f"{sel} assign o = done;")
+    report = _prove(tmp_path, _GOLD_SEL, gate)
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["status"] == "proven"
+
+
+def test_a_gold_bit_defined_in_the_reset_state_is_still_compared(tmp_path):
+    """Each bit of sel is x in some state of the gold, sel[0] in the reset
+    state. The flags hold their initial values, so every cell proves and only
+    sel[1] in the reset state can refute the pair."""
+
+    def with_flag(rtl: str, flag: str, value: int, sel: str) -> str:
+        return _with_sel(
+            rtl,
+            f"""\
+reg {flag} = 1'b{value};
+  reg [3:0] count;
+  always @(posedge clk) {flag} <= {flag};
+  always @(posedge clk or posedge rst)
+    if (rst) count <= 4'd0; else count <= count + 4'd1;
+  assign sel = {sel};
+  assign o = &sel & count[3];""",
+        )
+
+    gold = with_flag(
+        _COUNTER_RTL,
+        "flag_a",
+        0,
+        "{state == 2'd3 ? 1'bx : flag_a, state == 2'd0 ? 1'bx : flag_a}",
+    )
+
+    wrong = _prove(tmp_path, gold, with_flag(_RING_RTL, "flag_b", 1, "{2{flag_b}}"))
+    assert wrong["coverage"]["equiv_cells"]["unproven"] == 0
+    assert wrong["status"] == "inconclusive"
+    assert [d["code"] for d in wrong["diagnostics"]] == ["fsm_reset_mismatch"]
+
+    right = _prove(tmp_path, gold, with_flag(_RING_RTL, "flag_b", 0, "{2{flag_b}}"))
+    assert right["status"] == "equivalent", right["diagnostics"]
 
 
 def test_a_gate_that_reads_the_gold_x_is_never_equivalent(tmp_path):

@@ -277,8 +277,8 @@ tie cells and constant submodules even when nothing reads their outputs.
 The bits they drive on a named wire keep their constant values, so both
 stage 1 and the `fsm_encoding` reset check compare them. Neither compares an
 internal bit that only one side drives, for example because synthesis already
-removed an unread tie cell. The reset check also accepts a tie cell where the
-internal gold bit is `x`, as stage 1 does (#12421).
+removed an unread tie cell. Both accept any gate value, such as a tie cell's,
+while the internal gold bit is `x` (#12421).
 
 **Trying the transition proof first.** Set `"transition_first": true` in
 a sequential request when you expect the registers to correspond, for
@@ -1015,14 +1015,16 @@ and encoded again* in place of the register itself. So every map-based
    so the start compares exactly the pairs the induction assumed — and
    exported as Yosys JSON. Stage 1 pairs an internal wire bit by bit and
    skips a bit that nothing drives on one side, so the check leaves out the
-   same bits. It also leaves out an internal bit that is a constant `x` in the
-   gold, because the induction accepts any gate value there. Yosys leaves the
-   argument wires of an inlined Verilog function at `x`, for example. Such a
-   bit stays compared when the gate does not hold it constant and contains a
-   cell that can detect an `x` (`===` or `!==`): stage 1 makes the gate read
-   the gold's `x`, so its proof may not hold for the real value. The check
-   still compares the rest of that wire, every output bit and the whole mapped
-   register. From the export the check reads the decoder and encoder, every flip-flop's
+   same bits. The induction also accepts any gate value while the gold bit is
+   `x`, so the check accepts it too: it compares an internal bit only in the
+   steps where the gold bit is defined. An RTL don't-care that applies in the
+   reset state is such an `x`, and so are the argument wires of an inlined
+   Verilog function. A bit is compared even while the gold is `x` when the gate
+   does not hold it constant and contains a cell that can detect an `x` (`===`
+   or `!==`): stage 1 makes the gate read the gold's `x`, so its proof may not
+   hold for the real value. Every output bit and the whole mapped register are
+   always compared exactly. From the export the check reads the decoder and
+   encoder, every flip-flop's
    **asynchronous** reset net with its active level, its clock, the primary
    inputs that reach the re-encoded registers' next-state logic, and whether
    any register declares an initial value.
@@ -1039,7 +1041,8 @@ and encoded again* in place of the register itself. So every map-based
 3. *The pair has a corresponding start.* After `clk2fflogic`, with every
    register undefined unless it declares an initial value
    (`-set-init-undef -enable_undef`) and every input a defined Boolean,
-   every pair compares equal for `max(2, induction_depth) + 1` steps: from
+   every pair compares equal, as far as step 1 compares it, for
+   `max(2, induction_depth) + 1` steps: from
    reset when the pair has one, else from the declared
    initial values. Only the **gold design's external reset inputs** are held
    active: the primary inputs that reset a gold flip-flop, asynchronously
@@ -1078,8 +1081,9 @@ machine later than four edges, is not found, and the run is
 A check that fails or cannot be established is **never** `"equivalent"`: the
 run reports `"inconclusive"`. A mismatch at the start is
 `fsm_reset_mismatch` — including, without a reset or on a register the reset
-does not drive, an initial value only one side declares, or a register
-defined on one side only.
+does not drive, an initial value only the gold declares, or a register
+only the gold defines. The reverse is a mismatch on a mapped register or an
+output port alone: elsewhere the gold's `x` accepts any start.
 `fsm_reset_inconclusive` names why no start could be established: a map that
 re-encoded no register, no external reset input in the gold design although
 the pair has asynchronous resets, a reset net those inputs do not imply, **no

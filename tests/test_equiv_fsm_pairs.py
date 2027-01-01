@@ -1,4 +1,4 @@
-"""Which bits :mod:`klayout_tools.equiv_fsm_pairs` leaves out of the start of a
+"""What :mod:`klayout_tools.equiv_fsm_pairs` compares at the start of a
 map-based ``klt equiv`` proof (issue #12421). No Yosys;
 ``tests/test_equiv_fsm_tie_cells_yosys.py`` runs the proofs themselves.
 """
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools.equiv_fsm_pairs import drop_unassumed_bits, pairing_lines
+from klayout_tools.equiv_fsm_pairs import compare_as_assumed, pairing_lines
 
 _GOLD = [2, 2, "0", "0"]
 _GATE = [3, 3, "x", "x"]
@@ -44,42 +44,80 @@ def _sides(cell: dict) -> tuple[list, list]:
     return cell["connections"]["A"], cell["connections"]["B"]
 
 
+def _compared(module: dict, name: str = "cmp") -> list[tuple]:
+    """``(gold, gate, exact)`` per bit of a comparison. ``exact`` is false where
+    the gate side is ``gate``, but ``x`` while the gold is ``x``."""
+
+    cells = module["cells"].values()
+    is_x = {
+        net: gold
+        for cell in cells
+        if cell["type"] == "$bweqx" and set(cell["connections"]["B"]) == {"x"}
+        for gold, net in zip(
+            cell["connections"]["A"], cell["connections"]["Y"], strict=True
+        )
+    }
+    loose = {
+        net: (gold, gate)
+        for cell in cells
+        if cell["type"] == "$bwmux"
+        for gate, gold, select, net in zip(
+            *(cell["connections"][port] for port in "ABSY"), strict=True
+        )
+        if is_x[select] == gold
+    }
+    found = []
+    for gold, gate in zip(*_sides(module["cells"][name]), strict=True):
+        if gate in loose:
+            assert loose[gate][0] == gold
+            found.append((*loose[gate], False))
+        else:
+            found.append((gold, gate, True))
+    return found
+
+
 def test_only_the_skipped_bits_leave_the_comparison():
     module = _module({"cmp": _eqx(_GOLD, _GATE)}, pad_gold=_GOLD, pad_gate=_GATE)
 
     # Bit 2 is skipped. Bit 3 is an explicit x, which stage 1 does pair.
-    drop_unassumed_bits(module, _skipped("pad", "gate", 2), [])
+    compare_as_assumed(module, _paired("pad") + _skipped("pad", "gate", 2), [])
 
-    assert _sides(module["cells"]["cmp"]) == ([2, 2, "0", "0"], [3, 3, "0", "x"])
+    assert _compared(module) == [
+        (2, 3, False),
+        (2, 3, False),
+        ("0", "0", True),
+        ("0", "x", True),
+    ]
 
 
 def test_a_bit_undriven_on_the_gold_side_leaves_the_comparison():
     module = _module({"cmp": _eqx(_GATE, _GOLD)}, pad_gold=_GATE, pad_gate=_GOLD)
 
-    drop_unassumed_bits(module, _skipped("pad", "gold", 2, 3), [])
+    compare_as_assumed(module, _paired("pad") + _skipped("pad", "gold", 2, 3), [])
 
-    assert _sides(module["cells"]["cmp"]) == ([3, 3, "0", "0"], [2, 2, "0", "0"])
+    assert _compared(module) == [(3, 2, False)] * 2 + [("0", "0", True)] * 2
 
 
 def test_an_output_port_with_the_same_bits_keeps_its_comparison():
     module = _module(
-        {"wire": _eqx(_GOLD, _GATE), "port": _eqx(_GOLD, _GATE)},
+        {"first": _eqx(_GOLD, _GATE), "second": _eqx(_GOLD, _GATE)},
         pad_gold=_GOLD,
         pad_gate=_GATE,
         out_gold=_GOLD,
         out_gate=_GATE,
     )
 
-    drop_unassumed_bits(module, _skipped("pad", "gate", 2, 3), [])
+    log = _paired("out", "pad") + _skipped("pad", "gate", 2, 3)
+    compare_as_assumed(module, log, [])
 
-    compared = [_sides(cell) for cell in module["cells"].values()]
+    compared = [_sides(module["cells"][name]) for name in ("first", "second")]
     assert compared.count((_GOLD, _GATE)) == 1
 
 
 def test_mapped_state_driven_bits_and_design_cells_are_left_alone():
     cells = {
         "cmp": _eqx(_GOLD, _GATE),
-        "user_gate": _eqx(["0"], ["x"]),
+        "user_gold": _eqx(["0"], ["x"]),
         "state": _eqx(["x", 4], [5, 6]),
     }
     module = _module(
@@ -89,63 +127,100 @@ def test_mapped_state_driven_bits_and_design_cells_are_left_alone():
         one_gold=["0"],
         one_gate=["x"],
         state_gold=["x", 4],
-        state_gate=[7],
+        state_gate=[5, 6],
     )
     log = (
-        _skipped("state", "gold", 0)
+        _paired("one", "pad", "state")
+        + _skipped("state", "gold", 0)
         + _skipped("one", "gate", 0)
         + _skipped("pad", "gate", 0)  # Driven in the export.
     )
 
-    drop_unassumed_bits(module, log, ["state"])
+    compare_as_assumed(module, log, ["state"])
 
-    assert _sides(cells["cmp"]) == (_GOLD, _GATE)
-    assert _sides(cells["user_gate"]) == (["0"], ["x"])
+    assert [(gold, gate) for gold, gate, _ in _compared(module)] == [
+        *zip(_GOLD, _GATE, strict=True)
+    ]
+    assert _sides(cells["user_gold"]) == (["0"], ["x"])
     assert _sides(cells["state"]) == (["x", 4], [5, 6])
 
 
-def test_a_gold_x_leaves_the_comparison_of_a_paired_internal_wire():
+def test_a_paired_internal_wire_is_not_compared_while_the_gold_is_x():
     argument = "pick$func$/run/rtl.v:5$2.a"  # Left by an inlined function.
-    gold, gate = [2, "x", "x", "0"], [3, "0", 4, "x"]
+    gold, gate = [2, "x", "x", "0", 5, "1"], [3, "0", 4, "x", "0", 6]
     module = _module(
-        {name: _eqx(gold, gate) for name in ("wire", "port")},
+        {"cmp": _eqx(gold, gate), "other": _eqx([7], [8])},
         **{f"{argument}_gold": gold, f"{argument}_gate": gate},
-        unpaired_gold=gold,
-        unpaired_gate=gate,
-        out_gold=gold,
-        out_gate=gate,
+        unpaired_gold=[7],
+        unpaired_gate=[8],
     )
 
     # The analysis pairs twice, so the log names every pair twice.
-    drop_unassumed_bits(module, _paired(argument, "out", "gone") * 2, [])
+    compare_as_assumed(module, _paired(argument, "gone") * 2, [])
 
-    # The gate's x against a defined gold bit stays, and so does the port.
-    compared = [_sides(cell) for cell in module["cells"].values()]
-    assert sorted(compared, key=str) == sorted(
-        [(gold, gate), ([2, "0", "0", "0"], [3, "0", "0", "x"])], key=str
+    # Any gate value is compared with a gold bit that is always defined.
+    assert _compared(module) == [
+        (2, 3, False),
+        ("x", "0", False),
+        ("x", 4, False),
+        ("0", "x", True),
+        (5, "0", False),
+        ("1", 6, True),
+    ]
+    assert _sides(module["cells"]["other"]) == ([7], [8])
+
+
+def test_the_added_nets_are_new_and_each_has_one_driver():
+    module = _module(
+        {"a": _eqx([2, 3], [4, 5]), "b": _eqx([6], [90])},
+        a_gold=[2, 3],
+        a_gate=[4, 5],
+        b_gold=[6],
+        b_gate=[90],
     )
 
+    compare_as_assumed(module, _paired("a", "b"), [])
 
-def test_a_gold_x_in_mapped_state_stays_compared():
+    added = [
+        net
+        for cell in module["cells"].values()
+        if cell["type"] in ("$bweqx", "$bwmux")
+        for net in cell["connections"]["Y"]
+    ]
+    assert len(added) == len(set(added)) == 6
+    assert min(added) > 90
+
+
+@pytest.mark.parametrize(
+    ("name", "recoded"), [("state", ["state"]), ("out", [])], ids=["mapped", "output"]
+)
+def test_mapped_state_and_output_ports_are_compared_exactly(name, recoded):
     gold, gate = [2, "x"], [3, "0"]
-    module = _module({"cmp": _eqx(gold, gate)}, state_gold=gold, state_gate=gate)
+    wires = {f"{name}_gold": gold, f"{name}_gate": gate}
+    module = _module({"cmp": _eqx(gold, gate)}, **wires)
 
-    drop_unassumed_bits(module, _paired("state"), ["state"])
+    compare_as_assumed(module, _paired(name), recoded)
 
     assert _sides(module["cells"]["cmp"]) == (gold, gate)
+    assert list(module["cells"]) == ["cmp"]
 
 
 @pytest.mark.parametrize("kind", ["$eqx", "$nex", "$bweqx"])
-def test_a_gate_that_sees_x_keeps_all_but_constants_compared(kind):
-    gold, gate = ["x", "x"], ["1", 3]
+def test_a_gate_that_sees_x_keeps_all_but_constants_compared_exactly(kind):
+    gold, gate = ["x", "x", 2, 2], ["1", 3, "0", 4]
     reader = {**_eqx([3], ["x"]), "type": kind}
     module = _module(
         {"cmp": _eqx(gold, gate), "reader_gate": reader}, pad_gold=gold, pad_gate=gate
     )
 
-    drop_unassumed_bits(module, _paired("pad"), [])
+    compare_as_assumed(module, _paired("pad"), [])
 
-    assert _sides(module["cells"]["cmp"]) == (["0", "x"], ["0", 3])
+    assert _compared(module) == [
+        ("x", "1", False),
+        ("x", 3, True),
+        (2, "0", False),
+        (2, 4, True),
+    ]
 
 
 def test_both_pairings_take_the_same_options():

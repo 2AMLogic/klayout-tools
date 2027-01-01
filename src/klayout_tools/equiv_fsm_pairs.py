@@ -1,26 +1,27 @@
 """The bits a map-based ``"yosys-sequential"`` start compares (issue #12421).
 
 The start has to establish what stage 1's induction assumed.
-``equiv_make -make_assert`` compares whole wires, which asks for more in two
-cases:
+``equiv_make -make_assert`` compares whole wires exactly, which asks for more
+in two cases:
 
 - ``equiv_make`` pairs an internal wire bit by bit and skips a bit that
   nothing drives on one side, for example where synthesis removed a tie cell
   whose output nothing reads.
-- ``equiv_induct -undef`` accepts any gate value where the gold bit is ``x``,
-  so it assumes nothing about a bit the gold ties to ``x``. Yosys leaves the
-  argument wires of an inlined Verilog function that way.
+- ``equiv_induct -undef`` accepts any gate value while the gold bit is ``x``.
+  Synthesis picks a value for such a don't-care, and Yosys leaves the
+  argument wires of an inlined Verilog function at ``x``.
 
 An exported undriven bit is ``x`` too, and a gate ``x`` that stage 1 does pair
 has to be compared. So :func:`pairing_lines` has Yosys pair the designs as
-stage 1 does first, and :func:`drop_unassumed_bits` takes the skipped bits and
+stage 1 does first, and :func:`compare_as_assumed` takes the skipped bits and
 the paired wires from the log.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from itertools import count
 from typing import Any
 
 from .equiv_fsm_encoding import _equiv_make_options
@@ -52,75 +53,92 @@ def pairing_lines(
     ]
 
 
-def _gold_x_bits(
+def _gate_or_gold_x(
+    module: dict[str, Any], gold: list[Any], gate: list[Any], nets: Iterator[int]
+) -> list[int]:
+    """New nets that are ``gate``, but ``x`` while ``gold`` is ``x``."""
+
+    is_x, either = ([next(nets) for _ in gold] for _ in range(2))
+    for kind, output, inputs in (
+        ("$bweqx", is_x, {"A": gold, "B": ["x"] * len(gold)}),
+        ("$bwmux", either, {"A": gate, "B": gold, "S": is_x}),
+    ):
+        module["cells"][f"$klt_gold_x${output[0]}"] = {
+            "hide_name": 1,
+            "type": kind,
+            "parameters": {"WIDTH": f"{len(gold):032b}"},
+            "attributes": {},
+            "port_directions": {**dict.fromkeys(inputs, "input"), "Y": "output"},
+            "connections": {**inputs, "Y": output},
+        }
+    return either
+
+
+def _comparisons(
+    cells: dict[str, Any],
+) -> dict[tuple[tuple[Any, ...], ...], list[dict[str, Any]]]:
+    """``{(gold bits, gate bits): connections of each assertion on them}``.
+    ``equiv_make`` suffixes the designs' own cells, so the others are its."""
+
+    found: dict[tuple[tuple[Any, ...], ...], list[dict[str, Any]]] = {}
+    for name, cell in cells.items():
+        if cell["type"] == "$eqx" and not name.endswith(("_gold", "_gate")):
+            ports = cell["connections"]
+            found.setdefault((tuple(ports["A"]), tuple(ports["B"])), []).append(ports)
+    return found
+
+
+def compare_as_assumed(
     module: dict[str, Any], stdout: str, recoded: Collection[str]
-) -> dict[str, set[int]]:
-    """``{internal wire: bits}`` that are ``x`` in the gold, whatever the gate
-    has there.
+) -> None:
+    """Make the comparisons of ``module`` ask for what the induction assumed
+    about each internal wire ``stdout`` reports as paired: nothing about a bit
+    it reports as skipped, and nothing about any other bit while the gold is
+    ``x``. An output port and a ``recoded`` register are compared exactly.
 
     Stage 1 makes the gate's readers of a paired net read the gold's ``x``. A
     proof with that ``x`` holds for the real value, unless a gate cell sees the
-    ``x`` itself (``===``): then the bit stays compared. A constant gate bit is
-    safe either way, because its readers hold the constant, not the net.
+    ``x`` itself (``===``): then the bit is compared exactly. A constant gate
+    bit is safe either way, because its readers hold the constant, not the net.
     """
 
+    netnames = module["netnames"]
     sees_x = any(
         cell["type"] in _SEES_X and name.endswith("_gate")
         for name, cell in module["cells"].items()
     )
-    found: dict[str, set[int]] = {}
-    for name in set(_PAIRED_RE.findall(stdout)).difference(recoded, module["ports"]):
-        gold, gate = (
-            module["netnames"].get(f"{name}_{side}", {"bits": []})["bits"]
-            for side in ("gold", "gate")
-        )
-        bits = {
-            index
-            for index, (left, right) in enumerate(zip(gold, gate, strict=False))
-            if left == "x" and (right in ("0", "1") or not sees_x)
-        }
-        if bits:
-            found[name] = bits
-    return found
-
-
-def drop_unassumed_bits(
-    module: dict[str, Any], stdout: str, recoded: Collection[str]
-) -> None:
-    """Make the comparisons of ``module`` skip the internal bits the induction
-    assumed nothing about: those ``stdout`` reports as unpaired, and those
-    that are ``x`` in the gold (:func:`_gold_x_bits`).
-
-    Every other bit of the same wire is still compared, and so are an output
-    port and a ``recoded`` register as a whole.
-    """
-
-    unassumed = _gold_x_bits(module, stdout, recoded)
+    skipped: dict[str, set[int]] = {}
     for name, side, index in _SKIPPED_RE.findall(stdout):
-        bit = int(index)
-        undriven = module["netnames"][f"{name}_{side}"]["bits"][bit] == "x"
-        if undriven and name not in recoded:
-            unassumed.setdefault(name, set()).add(bit)
+        if netnames[f"{name}_{side}"]["bits"][int(index)] == "x":
+            skipped.setdefault(name, set()).add(int(index))
 
-    # equiv_make suffixes the designs' own cells, so these are its assertions.
-    comparisons: dict[tuple[tuple[Any, ...], ...], list[dict[str, Any]]] = {}
-    for name, cell in module["cells"].items():
-        if cell["type"] == "$eqx" and not name.endswith(("_gold", "_gate")):
-            ports = cell["connections"]
-            key = (tuple(ports["A"]), tuple(ports["B"]))
-            comparisons.setdefault(key, []).append(ports)
-
-    for name, bits in unassumed.items():
+    comparisons = _comparisons(module["cells"])
+    bits = (bit for net in netnames.values() for bit in net["bits"])
+    nets = count(1 + max((bit for bit in bits if isinstance(bit, int)), default=1))
+    for name in dict.fromkeys(_PAIRED_RE.findall(stdout)):
+        if name in recoded or name in module["ports"]:
+            continue
         gold, gate = (
-            tuple(module["netnames"][f"{name}_{side}"]["bits"])
+            netnames.get(f"{name}_{side}", {"bits": []})["bits"]
             for side in ("gold", "gate")
         )
         # An output port can alias this wire and have an equal comparison.
-        # Changing one per skipped wire leaves the port's in place.
-        if same := comparisons.get((gold, gate)):
-            ports = same.pop()
-            for port in ("A", "B"):
-                ports[port] = [
-                    "0" if index in bits else bit
-                    for index, bit in enumerate(ports[port])
-                ]
+        # Changing one per wire leaves the port's in place.
+        same = comparisons.get((tuple(gold), tuple(gate)))
+        if not same:
+            continue
+        ports = same.pop()
+        left, right = ports["A"], ports["B"]
+        for index in skipped.get(name, ()):
+            left[index] = right[index] = "0"
+        loose = [
+            index
+            for index, bit in enumerate(left)
+            if bit not in ("0", "1") and (right[index] in ("0", "1") or not sees_x)
+        ]
+        if loose:
+            either = _gate_or_gold_x(
+                module, [left[i] for i in loose], [right[i] for i in loose], nets
+            )
+            for index, net in zip(loose, either, strict=True):
+                right[index] = net
