@@ -52,12 +52,16 @@ Design notes:
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Sequence
 from typing import Any
 
 from .place_and_route_blockage_audit import IN_BLOCKAGE_UNMEASURED, in_blockage_counts
-from .place_and_route_def_syntax import read_def_statement_lines
+from .place_and_route_def_syntax import (
+    COMPONENT_START_RE,
+    components_section,
+    counted_section,
+    read_def_statement_lines,
+)
 
 #: ``power.placed.evidence`` when the DEF was read and parsed: every count
 #: in the block is a real measurement, and a ``0`` means zero.
@@ -87,22 +91,6 @@ CHECK_LABELS: dict[str, str] = {
     "stripe_segments": "STRIPE strap segments",
     "pdn_vias": "PDN vias",
 }
-
-_COMPONENTS_BEGIN_RE = re.compile(r"^\s*COMPONENTS\s+(\d+)\s*;\s*$")
-_COMPONENTS_END_RE = re.compile(r"^\s*END\s+COMPONENTS\s*$")
-#: One ``COMPONENTS`` record's opening line, ``- <instName> <macroName> …``.
-#: Continuation lines inside a record always start with ``+`` (LEF/DEF 5.8
-#: section 6.4), so a leading ``-`` unambiguously starts a new record.
-_COMPONENT_START_RE = re.compile(r"^\s*-\s+(\S+)\s+(\S+)")
-_SPECIALNETS_BEGIN_RE = re.compile(r"^\s*SPECIALNETS\s+(\d+)\s*;\s*$")
-_SPECIALNETS_END_RE = re.compile(r"^\s*END\s+SPECIALNETS\s*$")
-#: A line that opens another DEF section (``<SECTION> <n> ;``) or closes one
-#: (``END <SECTION>``). Used as a hard stop while scanning a section whose own
-#: ``END`` line never arrives, so a truncated ``COMPONENTS`` section cannot
-#: swallow the ``- VPWR``/``- VGND`` records of the ``SPECIALNETS`` section
-#: that follows it -- which would otherwise report those nets as placed
-#: component instances.
-_SECTION_BOUNDARY_RE = re.compile(r"^\s*(?:END\s+\S+|[A-Z][A-Z0-9]*\s+\d+\s*;)\s*$")
 
 #: Wiring-statement keywords that open a special-net wiring attribute
 #: (``+ ROUTED``/``+ FIXED``/``+ COVER``/``+ SHIELD``, LEF/DEF 5.8 section
@@ -139,29 +127,12 @@ def parse_def_component_masters(text: str) -> dict[str, int] | None:
     satisfied: a DEF whose every declared record was read is a complete
     measurement even if the file was cut off immediately after the last one.
     """
-    counts: dict[str, int] = {}
-    declared: int | None = None
-    records = 0
-    in_section = False
-    for line in text.splitlines():
-        if not in_section:
-            header = _COMPONENTS_BEGIN_RE.match(line)
-            if header:
-                in_section = True
-                declared = int(header.group(1))
-            continue
-        if _COMPONENTS_END_RE.match(line):
-            break
-        if _SECTION_BOUNDARY_RE.match(line):
-            # Another section opened without `END COMPONENTS`: stop here so
-            # its own `- <name> …` records are never counted as components.
-            break
-        match = _COMPONENT_START_RE.match(line)
-        if match:
-            records += 1
-            counts[match.group(2)] = counts.get(match.group(2), 0) + 1
-    if not in_section or records != declared:
+    section = components_section(text)
+    if section is None:
         return None
+    counts: dict[str, int] = {}
+    for _name, master in COMPONENT_START_RE.findall(section):
+        counts[master] = counts.get(master, 0) + 1
     return counts
 
 
@@ -206,27 +177,12 @@ def parse_def_special_nets(text: str) -> list[dict[str, Any]] | None:
     ``NEW met4 10 + SHAPE STRIPE`` carries a shape but no geometry, and
     counting it would turn a truncated file into a ``complete`` grid.
     """
-    section: list[str] = []
-    in_section = False
-    declared: int | None = None
-    for line in text.splitlines():
-        if not in_section:
-            header = _SPECIALNETS_BEGIN_RE.match(line)
-            if header:
-                in_section = True
-                declared = int(header.group(1))
-            continue
-        if _SPECIALNETS_END_RE.match(line) or _SECTION_BOUNDARY_RE.match(line):
-            break
-        section.append(line)
-    if not in_section:
+    section = counted_section(text, "SPECIALNETS")
+    if section is None:
         return []
-
-    tokens: list[str] = []
-    for line in section:
-        tokens.extend(line.replace("(", " ( ").replace(")", " ) ").split())
+    declared, body = section
     scanner = _SpecialNetScanner()
-    nets = scanner.scan(tokens)
+    nets = scanner.scan(body.replace("(", " ( ").replace(")", " ) ").split())
     if scanner.truncated or len(nets) != declared:
         return None
     return nets

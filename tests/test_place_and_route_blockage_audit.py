@@ -271,6 +271,41 @@ def test_power_audit_carries_the_blockage_counts(tmp_path):
     assert plain["missing"] == []
 
 
+def test_blockage_counts_are_measured_on_the_section_the_power_audit_counts(
+    tmp_path,
+):
+    """Both audits take `COMPONENTS` from one reader (issue #12447), whose
+    patterns match within a line: a property wrapped as `WEIGHT` / `3 ;` is
+    not the next section's header, so the blockage counts are measured on
+    every record the instance counts come from."""
+    lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
+    wrapped = "- u0 acme_fd_sc_hd__nand2_1 + PLACED ( 20000 30000 ) N +\nWEIGHT\n3 ;"
+    def_path = tmp_path / "tiny.place.def"
+    def_path.write_text(_def_text([wrapped, *_RECORDS]), encoding="utf-8")
+
+    placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
+
+    assert placed["evidence"] == "def"
+    assert placed["components"] == len(_RECORDS) + 1
+    assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (6, 2)
+    assert (placed["endcaps"], placed["endcaps_in_blockage"]) == (2, 1)
+
+
+def test_blockage_counts_never_exceed_the_instance_counts(tmp_path):
+    """A record whose `-` sits on the line above its name is one the section
+    count does not see. Where a header short by one then agrees with that
+    count, the blockage audit reads the counted records and no others."""
+    lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
+    inside = _plc("t_inside", _TAP, 15000, 30000)
+    split = _plc("t_split", _TAP, 16000, 30000).replace("- ", "-\n", 1)
+    def_path = tmp_path / "tiny.place.def"
+    def_path.write_text(_def_text([inside, split], declared=1), encoding="utf-8")
+
+    placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
+
+    assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (1, 1)
+
+
 def test_power_audit_blockage_counts_are_null_on_unavailable_evidence(tmp_path):
     """No DEF at this stage, and a DEF whose own grid cannot be measured
     although its `COMPONENTS` parsed, both leave the counts `null`."""

@@ -1,5 +1,6 @@
 """DEF lexing: check statement terminators before KLayout reads the layout,
-and lay a DEF out for the line-based section scans."""
+lay a DEF out for the line-based section scans, and read a counted section
+out of that layout."""
 
 from __future__ import annotations
 
@@ -80,6 +81,60 @@ def read_def_statement_lines(path: str) -> str | None:
     if it cannot be read (see :func:`~klayout_tools._text.read_text`)."""
     text = read_text(path)
     return None if text is None else def_statement_lines(text)
+
+
+#: A line that opens a DEF section (``<SECTION> <n> ;``) or closes one
+#: (``END <SECTION>``): where a section's body stops. A section whose own
+#: ``END`` never arrives therefore cannot take the next section's records for
+#: its own -- a truncated ``COMPONENTS`` would otherwise report the ``- VPWR``
+#: and ``- VGND`` special nets after it as placed instances. ``[ \t]``, not
+#: ``\s``, here and below: a header, an ``END`` or a record's opening words
+#: count only when they share one line.
+_SECTION_BOUNDARY_RE = re.compile(
+    r"^[ \t]*(?:END[ \t]+\S+|[A-Z][A-Z0-9]*[ \t]+\d+[ \t]*;)[ \t]*$", re.MULTILINE
+)
+
+#: A ``COMPONENTS`` record's opening words, ``- <instName> <masterName>``.
+#: Continuation lines always start with ``+`` (LEF/DEF 5.8 section 6.4), so a
+#: leading ``-`` unambiguously opens a record.
+COMPONENT_START_RE = re.compile(r"^[ \t]*-[ \t]+(\S+)[ \t]+(\S+)", re.MULTILINE)
+
+
+def counted_section(text: str, name: str) -> tuple[int, str] | None:
+    """``(declared record count, body)`` of the DEF section ``name``, or
+    ``None`` when ``text`` has no ``<name> <n> ;`` header line.
+
+    The body runs from the header to the first line that closes a section or
+    opens another, and to the end of ``text`` when there is none: ``END
+    <name>`` is not required, so a section cut off before it still yields
+    what was read. Whether the body holds the declared number of records is
+    the caller's check. Read ``text`` laid out by :func:`def_statement_lines`,
+    which gives an ``END`` that shares its line with a statement a line of
+    its own (issue #12038).
+    """
+    header = re.search(
+        rf"^[ \t]*{re.escape(name)}[ \t]+(\d+)[ \t]*;[ \t]*$", text, re.MULTILINE
+    )
+    if header is None:
+        return None
+    stop = _SECTION_BOUNDARY_RE.search(text, header.end())
+    return int(header[1]), text[header.end() : stop.start() if stop else len(text)]
+
+
+def components_section(text: str) -> str | None:
+    """The ``COMPONENTS`` body :func:`counted_section` reads, or ``None``
+    unless the header is there and declares the number of records found.
+
+    A section cut off mid-way, or one whose records ran into the next section,
+    would otherwise read as a complete list; a caller that counts or places
+    its records must answer "cannot tell" instead. A header that agrees with
+    an empty body is a real, measured "no instances".
+    """
+    section = counted_section(text, "COMPONENTS")
+    if section is None:
+        return None
+    declared, body = section
+    return body if len(COMPONENT_START_RE.findall(body)) == declared else None
 
 
 def _scan_def_line_for_stray_terminator(

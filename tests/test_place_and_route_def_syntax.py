@@ -158,6 +158,138 @@ def test_def_statement_lines_breaks_only_between_statements(text, statements):
     )
 
 
+# Issue #12447: the power audit and the blockage audit take a DEF section from
+# one reader, so a fix to where a section ends reaches both.
+_TWO_RECORDS = "- u1 TAP + PLACED ( 0 0 ) N ;\n- u2 INV\n  + PLACED ( 5 5 ) N ;\n"
+
+
+def _statements(body: str) -> list[str]:
+    return [line.strip() for line in body.splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "VERSION 5.8 ;\nDESIGN top ;\nEND DESIGN\n",
+        "SPECIALNETS 1 ;\n- VPWR ;\nEND SPECIALNETS\n",  # another section's header
+        "COMPONENTS ;\n- u1 TAP ;\nEND COMPONENTS\n",  # no record count
+        "# COMPONENTS 1 ;\nEND DESIGN\n",  # not at the start of its line
+        "COMPONENTS\n1 ;\n- u1 TAP ;\nEND COMPONENTS\n",  # split over two lines
+    ],
+)
+def test_counted_section_is_none_without_a_header_line(text):
+    assert place_and_route_def_syntax.counted_section(text, "COMPONENTS") is None
+
+
+@pytest.mark.parametrize(
+    "rest",
+    [
+        "END COMPONENTS\nEND DESIGN\n",  # the section's own `END`
+        # a missing `END`: the next section's header stops the body ...
+        "SPECIALNETS 1 ;\n- VPWR ( * VPWR ) ;\nEND SPECIALNETS\n",
+        "END DESIGN\n",  # ... or the `END` of anything else ...
+        "",  # ... or the file does
+    ],
+)
+def test_counted_section_body_stops_at_the_next_section_boundary(rest):
+    text = f"DESIGN top ;\n \tCOMPONENTS  2\t; \n{_TWO_RECORDS}{rest}"
+
+    assert place_and_route_def_syntax.counted_section(text, "COMPONENTS") == (
+        2,
+        "\n" + _TWO_RECORDS,
+    )
+
+
+def test_counted_section_reads_the_named_section_only():
+    text = (
+        f"COMPONENTS 2 ;\n{_TWO_RECORDS}END COMPONENTS\n"
+        "SPECIALNETS 1 ;\n- VPWR ( * VPWR ) + USE POWER ;\nEND SPECIALNETS\n"
+    )
+
+    count, body = place_and_route_def_syntax.counted_section(text, "SPECIALNETS")
+
+    assert count == 1
+    assert _statements(body) == ["- VPWR ( * VPWR ) + USE POWER ;"]
+
+
+def test_counted_section_sees_an_inline_end_once_the_def_is_laid_out():
+    """`END COMPONENTS` on its last record's line, with the next header
+    behind it, closes nothing for a line scan until `def_statement_lines`
+    gives both a line of their own (issue #12038). Read raw, the body runs on
+    into `NETS`, and the record count refuses it."""
+    text = (
+        "COMPONENTS 1 ;\n- u1 TAP + PLACED ( 0 0 ) N ; END COMPONENTS NETS 1 ;\n"
+        "- n1 ( u1 A ) ;\nEND NETS\n"
+    )
+    laid_out = place_and_route_def_syntax.def_statement_lines(text)
+
+    count, body = place_and_route_def_syntax.counted_section(laid_out, "COMPONENTS")
+    assert (count, _statements(body)) == (1, ["- u1 TAP + PLACED ( 0 0 ) N ;"])
+    assert place_and_route_def_syntax.components_section(laid_out) == body
+
+    _count, raw_body = place_and_route_def_syntax.counted_section(text, "COMPONENTS")
+    assert "- n1 ( u1 A ) ;" in _statements(raw_body)
+    assert place_and_route_def_syntax.components_section(text) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "records"),
+    [
+        (f"COMPONENTS 2 ;\n{_TWO_RECORDS}END COMPONENTS\n", 2),
+        (f"COMPONENTS 2 ;\n{_TWO_RECORDS}", 2),  # cut off after the last record
+        ("COMPONENTS 0 ;\nEND COMPONENTS\n", 0),  # a measured "no instances"
+        # the next section's records are not counted as components
+        (f"COMPONENTS 2 ;\n{_TWO_RECORDS}SPECIALNETS 1 ;\n- VPWR ;\n", 2),
+        (f"COMPONENTS 3 ;\n{_TWO_RECORDS}END COMPONENTS\n", None),  # miscounted
+        ("COMPONENTS 2 ;\n- u1 TAP + PLACED ( 0 0 ) N ;\n", None),  # truncated
+        (f"COMPONENTS 1 ;\n{_TWO_RECORDS}END COMPONENTS\n", None),  # undercounted
+        ("DESIGN top ;\nEND DESIGN\n", None),  # no section at all
+    ],
+)
+def test_components_section_needs_the_declared_number_of_records(text, records):
+    section = place_and_route_def_syntax.components_section(text)
+
+    if records is None:
+        assert section is None
+    else:
+        found = place_and_route_def_syntax.COMPONENT_START_RE.findall(section)
+        assert len(found) == records
+        assert [master for _name, master in found] == ["TAP", "INV"][:records]
+
+
+def test_section_patterns_match_within_one_line():
+    """A header, an `END` and a record's opening words count only when they
+    share a line. A property wrapped as `WEIGHT` / `3 ;` inside a record is
+    therefore not the next section's header, and a record whose `-` sits on
+    the line above its name is not counted, so the section is refused."""
+    wrapped = (
+        "COMPONENTS 2 ;\n- u1 TAP + PLACED ( 0 0 ) N +\nWEIGHT\n3 ;\n"
+        "- u2 INV ;\nEND COMPONENTS\n"
+    )
+    section = place_and_route_def_syntax.components_section(wrapped)
+    assert section is not None
+    assert "- u2 INV ;" in _statements(section)
+
+    split = "COMPONENTS 2 ;\n- u1 TAP ;\n-\nu2 INV ;\nEND COMPONENTS\n"
+    assert place_and_route_def_syntax.components_section(split) is None
+
+
+def test_sections_are_read_from_a_crlf_def(tmp_path):
+    """The section patterns take no `\\r` for blank space: the loader hands
+    every line ending over as `\\n`, so a CRLF DEF reads like any other."""
+    def_path = tmp_path / "crlf.def"
+    def_path.write_bytes(
+        f"COMPONENTS 2 ;\n{_TWO_RECORDS}END COMPONENTS\n".replace("\n", "\r\n").encode()
+    )
+    text = place_and_route_def_syntax.read_def_statement_lines(str(def_path))
+
+    assert "\r" not in text
+    assert _statements(place_and_route_def_syntax.components_section(text)) == (
+        _statements(_TWO_RECORDS)
+    )
+
+
 def _def_line_of(text: str, prefix: str) -> int:
     return next(
         index

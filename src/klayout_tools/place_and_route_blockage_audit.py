@@ -66,6 +66,7 @@ from collections.abc import Collection, Sequence
 from typing import Any
 
 from .lef_header import read_lef_header
+from .place_and_route_def_syntax import COMPONENT_START_RE, components_section
 
 #: A rectangle as ``(x1, y1, x2, y2)``, in microns or in DEF database units.
 Region = tuple[float, float, float, float]
@@ -81,17 +82,11 @@ IN_BLOCKAGE_UNMEASURED: dict[str, None] = dict.fromkeys(IN_BLOCKAGE_KEYS)
 _WARNING = "tap cells inside the macro keep-out blockage (issue #10925): "
 
 _UNITS_RE = re.compile(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;")
-_COMPONENTS_BEGIN_RE = re.compile(r"^\s*COMPONENTS\s+(\d+)\s*;\s*$", re.MULTILINE)
-#: The line that closes the ``COMPONENTS`` section, or opens the next one:
-#: the stop for a file whose own ``END COMPONENTS`` never arrives.
-_SECTION_STOP_RE = re.compile(
-    r"^\s*(?:END\s+\S+|[A-Z][A-Z0-9]*\s+\d+\s*;)\s*$", re.MULTILINE
+#: A whole record: the opening words the section's count goes by, then the
+#: rest up to its ``;``.
+_COMPONENT_STATEMENT_RE = re.compile(
+    COMPONENT_START_RE.pattern + r"([^;]*);", re.MULTILINE
 )
-#: A record's opening words, ``- <instName> <masterName>``, and the whole
-#: record up to its ``;``. Continuation lines always start with ``+``
-#: (LEF/DEF 5.8 section 6.4), so a leading ``-`` unambiguously opens one.
-_COMPONENT_START_RE = re.compile(r"^\s*-\s+(\S+)\s+(\S+)", re.MULTILINE)
-_COMPONENT_STATEMENT_RE = re.compile(r"^\s*-\s+(\S+)\s+(\S+)([^;]*);", re.MULTILINE)
 _PLACED_RE = re.compile(r"\+\s*(?:PLACED|FIXED|COVER)\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)")
 
 
@@ -182,7 +177,7 @@ def _placed_origins(
     ``UNITS``, or a ``COMPONENTS`` section whose header disagrees with the
     records found. An instance with no placement point is not listed."""
     units = _UNITS_RE.search(def_text)
-    section = _components_section(def_text)
+    section = components_section(def_text)
     if units is None or section is None:
         return None
     origins: dict[str, list[tuple[int, int]]] = {}
@@ -193,19 +188,6 @@ def _placed_origins(
         if placed:
             origins.setdefault(master, []).append((int(placed[1]), int(placed[2])))
     return int(units[1]), origins
-
-
-def _components_section(def_text: str) -> str | None:
-    """The ``COMPONENTS`` section's own lines, or ``None`` unless its header
-    is present and agrees with the number of records found."""
-    header = _COMPONENTS_BEGIN_RE.search(def_text)
-    if header is None:
-        return None
-    stop = _SECTION_STOP_RE.search(def_text, header.end())
-    body = def_text[header.end() : stop.start() if stop else len(def_text)]
-    if len(_COMPONENT_START_RE.findall(body)) != int(header[1]):
-        return None
-    return body
 
 
 def _to_units(region: Region, units: int) -> tuple[int, int, int, int]:
