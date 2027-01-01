@@ -4629,6 +4629,81 @@ carries an `info` `capacity_wait_ignored` entry in `diagnostics[]` and stderr a
 `klt sim: note:` line, so a harness can pass the flag on every call. A bad
 value and a non-batch backend are still refused.
 
+### Collecting a staged job from another host ([#12558](https://github.com/2AMLogic/klayout-tools/issues/12558))
+
+A request that names a corner section library by an absolute path
+(`corners.process[].sections[].lib`, or `corners.units[].process` the same
+way) can be submitted only where that path exists. Under
+`options.stage_model_inputs` the job then runs on its own uploaded copy of
+the library, so collecting it does not need the file. `--attach <job_id>`
+with the **unchanged request** therefore works from a host that does not
+hold the library:
+
+```bash
+# on the submitting host
+klt sim request.json --backend batch --submit-only -o out/
+# on any other host, with the same request.json and netlist
+klt sim request.json --backend batch --attach klt-sim-0123456789ab -o fresh/
+```
+
+Do not edit the path to make the attach pass: keep the request as it was
+submitted.
+
+**What is checked first.** Before the job's status or outputs are read, the
+job's archived worker request (`inputs/request.json` in the job store, one
+`head-object` and one read) must carry the staging marker and name a staged
+file for each library that is missing here. That is the evidence that the job
+ran on its own copy. `options.stage_model_inputs` in the supplied request is
+not: a job whose archived request records no staged model inputs, or stages no
+file for that field, is refused with the ordinary `corner section library not
+found: <path>` error, which then also says why the job does not stand in for
+the file. Nothing is uploaded, launched or written to the store.
+
+**What is not verified.** This host never read the library, so the report
+makes no claim about its contents:
+
+| Where | What it says |
+| --- | --- |
+| `environment.unverified_model_inputs[]` | One entry per missing library: `field` (the request field), `kind` (`"library"`), `name` (the file's basename), `local` (`"not_found"`), `sha256` (always `null`), `job_staged_name` (the name the job staged it under) and `job_evidence` (`"archived_request"`). Present only on such a collection |
+| `diagnostics[]` | An `attach_model_inputs_unverified` warning naming the fields |
+| `environment.staged_model_inputs` | Absent. The model closure cannot be staged without every declared library, so no client digest of any part of it is reported |
+| `environment.corner_section_libs[].sha256` | `null` for the missing library; other libraries keep their local digests |
+| `environment.remote.worker_environment.pdk_stamp_comparison` | `not_comparable` with `reason: "client_staged_inputs_unavailable"` when the worker staged its models. It is never `match` |
+| `environment.remote.corner_section_libs_comparison` | `not_comparable`: `models_staged`, `client_libs_unavailable`, or `client_libs_incomplete` when the runner loaded a library this host resolved but could not hash. A library whose digest really differs is still a `mismatch` |
+
+The worker's own observations are unchanged and stay under their worker keys:
+`environment.remote.worker_environment.model_inputs[]` and
+`model_inputs_closure`, `environment.remote.runner_model_inputs[]` and
+`environment.remote.runner_corner_section_libs[]`. Join
+`unverified_model_inputs[].job_staged_name` to `model_inputs[].name` to read
+the digest the worker hashed for a file this host could not. That digest is
+the worker's statement about what it read. It is not a comparison with the
+submitter's file, which only the submitting host (or a host given the same
+bytes at the same path) can make. Text output adds a `model_inputs: unverified
+(not on this host): <fields>` line after the comparison lines.
+
+The other collection checks are unchanged. A receipt for the same job in the
+`-o` directory still refuses a request that is not the submitted one
+(`resume_fingerprint_mismatch`), and a runner-reported netlist digest still
+refuses an edited deck.
+
+**Dry run.** `--attach <job_id> --dry-run` previews the same collection
+without reading the job: `staged_files` is empty and the
+`attach_model_inputs_unverified` warning says that whether the job holds a
+staged copy is checked only when the job is collected. A dry run that passes
+is therefore not a promise that the attach will.
+
+**Limits.** This covers one unsharded job attached by its id. A submission, a
+plain `--dry-run`, `--resume`, `--find-completed` and `--attach
+<batch-shards.json>` still refuse the missing library before any upload,
+launch or store read, as does a request without `options.stage_model_inputs`.
+A shard of a split request is refused too, because its archived request
+carries its units in another form. `models.lib`, `models.param_file` and
+`options.osdi_preload` entries must still resolve on the collecting host.
+For a request that will be collected from other checkouts, a path relative to
+the request file (`"lib": "extra.lib"`, with the file beside the request in
+each checkout) avoids the question.
+
 ### Finding completed jobs by their inputs (`--find-completed`, [#12097](https://github.com/2AMLogic/klayout-tools/issues/12097))
 
 A client that lost its job ids (a removed worktree, another host) can ask the
@@ -8344,8 +8419,10 @@ no `models.lib` to attest.
   hash does.
 - `corner_section_libs_comparison` (issue #5457): `status` of `match`,
   `mismatch` (with `warning` and the unmatched `names`) or `not_comparable`
-  (with `reason`: `runner_libs_unavailable`, `client_libs_unavailable` or
-  `models_staged`), comparing that list with the client's
+  (with `reason`: `runner_libs_unavailable`, `client_libs_unavailable`,
+  `models_staged`, or `client_libs_incomplete` when the runner loaded a
+  library the client resolved but could not hash, issue #12558), comparing
+  that list with the client's
   `environment.corner_section_libs`. **Present only when the client or the
   runner actually reported per-section libraries** — an ordinary request gains
   nothing but `runner_corner_section_libs: null`. Text output prints a
@@ -8472,7 +8549,9 @@ when a sampled file's digest differs or is missing; `mismatch` with
 `warning` and `worker_file_count` (no `differing`) when the closure digests
 differ beyond what the sample can name. `not_comparable` names why:
 `client_staged_inputs_unavailable` means the report carries no
-`staged_model_inputs`; `client_staged_inputs_incomplete` means an entry lacks
+`staged_model_inputs` (including an `--attach` from a host that does not hold
+a staged library, see "Collecting a staged job from another host");
+`client_staged_inputs_incomplete` means an entry lacks
 `name` or `sha256` (dropped evidence never reads `match`);
 `worker_model_inputs_unavailable` means the worker hashed nothing;
 `variant_differs` means the worker's `pdk.variant` is not the request's

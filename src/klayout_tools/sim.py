@@ -175,6 +175,7 @@ from . import remote_transport as remote_transport
 from . import sim_adapt as sim_adapt
 from . import sim_alter_rejection as sim_alter_rejection
 from . import sim_analysis_overrides as _sao
+from . import sim_batch_attach_staged as sim_batch_attach_staged
 from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_bin_range as sim_bin_range
 from . import sim_cause as sim_cause
@@ -2423,8 +2424,11 @@ def _prepare_sim_request(
     # -- never joined onto the image's PDK directory. `models.pdk` stays in
     # the request for image identity/provenance; only *resolution* ignores it.
     resolution_models = _model_resolution_models(request, models)
+    on_absent = sim_batch_attach_staged.absent_library_policy(
+        request, backend, attach_job_id
+    )
     corner_section_libs = resolve_corner_section_libs(
-        corner_points, resolution_models, request_dir
+        corner_points, resolution_models, request_dir, on_absent
     )
     param_file = resolve_param_file(corner_points, resolution_models, request_dir)
 
@@ -2976,13 +2980,8 @@ def _run_sim_corners(
 
     # Issue #2668: stage the complete job closure once, before any backend
     # runs; see `_preflight_staged_model_inputs` for the rationale.
-    staged_model_environment = _preflight_staged_model_inputs(
-        request,
-        netlist_path,
-        request_dir=request_dir,
-        backend=backend,
-        enabled=stage_model_inputs,
-        dry_run=dry_run,
+    staged_model_environment = sim_batch_attach_staged.preflight(
+        resolved, backend, attach_job_id=attach_job_id, dry_run=dry_run
     )
 
     # Issue #12097: the jobs staged below are found again by their content.
@@ -3722,7 +3721,10 @@ def resolve_models_lib(models: dict[str, Any], request_dir: str) -> str:
 
 
 def resolve_corner_section_libs(
-    points: list[CornerPoint], models: dict[str, Any], request_dir: str
+    points: list[CornerPoint],
+    models: dict[str, Any],
+    request_dir: str,
+    on_missing: Callable[[str, str], object] = sim_errors.refuse_missing,
 ) -> tuple[str, ...]:
     """Resolve every per-section corner library declared by a
     ``corners.process`` bundle (issue #2522) and record the absolute paths on
@@ -3730,12 +3732,10 @@ def resolve_corner_section_libs(
     first-appearance order (for ``environment.corner_section_libs`` and the
     resume checkpoint's fingerprint).
 
-    Resolution is the same rule as ``models.lib``'s
-    (:func:`_resolve_lib_ref`), and every ref is existence-checked **here**,
-    before any corner is dispatched -- the same posture as
-    :func:`resolve_models_lib`'s ``model library not found`` and
-    :func:`resolve_request_osdi`, rather than left to surface as a
-    per-corner ngspice parse error deep inside the run.
+    Resolution is the same rule as ``models.lib``'s (:func:`_resolve_lib_ref`),
+    and every ref is existence-checked **here**, before any corner is
+    dispatched, rather than left to surface as a per-corner ngspice parse
+    error. ``on_missing`` decides what a missing file means (issue #12558).
 
     Fills each point's ``process_section_libs_resolved`` in place rather than
     rebuilding the point: a copy would have to enumerate every
@@ -3757,7 +3757,7 @@ def resolve_corner_section_libs(
             if ref not in resolved_by_ref:
                 path = _resolve_lib_ref(ref, models, request_dir)
                 if not os.path.isfile(path):
-                    sim_errors.refuse_missing("corner section library", path)
+                    on_missing("corner section library", path)
                 resolved_by_ref[ref] = path
             resolved.append(resolved_by_ref[ref])
         point.process_section_libs_resolved = resolved
