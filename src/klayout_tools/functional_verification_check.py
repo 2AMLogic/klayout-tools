@@ -100,7 +100,7 @@ def _current_pins(
     pdk_variant: str | None,
     pdk_root: str | None,
     *,
-    check_module: bool,
+    check_module: bool = False,
 ) -> tuple[dict[str, str], list[str]]:
     command = resolve_command(doc, request_dir, pdk_variant, pdk_root)
     engine = fv._resolve_engine(doc)
