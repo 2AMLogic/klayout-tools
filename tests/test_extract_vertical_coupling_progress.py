@@ -1,0 +1,230 @@
+"""What one item of the vertical-overlap pass says on the heartbeat (issue
+#12521).
+
+The pass counts lower nets, and one of them can be checked against thousands
+of nets above it while that count stands still. These tests run the pass
+itself on a few boxes and read the line a heartbeat would write at each step
+of each item -- synchronously, so every point asserted is the same on any
+host -- and once from the forked heartbeat, while a check holds the
+interpreter lock.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import io
+import sys
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools import extract_parasitics_coupling as coupling
+from klayout_tools.decks import sky130
+from klayout_tools.extract_progress import (
+    StageTimer,
+    active_timer,
+    heartbeat_paused,
+    stage,
+)
+from klayout_tools.extract_progress_phases import checked, detail, detailed
+
+_PHASE = " -- phase vertical_coupling -- "
+#: Lower nets of the two populated level pairs below: ``a``, ``b``; ``a``,
+#: ``u1``, ``u2``.
+_NET_LEVELS = 5
+
+
+def _levels(circuit: kdb.Circuit):
+    """Three levels of boxes, as the pass's ``metal_regions`` and ``net_ids``.
+
+    Level 0 holds ``a`` and, far away, ``b``. Level 1 holds ``a`` again (a via
+    stack), ``u1`` over ``a`` and ``u2`` sharing only an edge with it. Level 2
+    holds ``w``, over ``a`` and ``u1`` and nowhere near ``u2``.
+    """
+    a, b, u1, u2, w = (circuit.create_net(name) for name in ("a", "b", "u1", "u2", "w"))
+
+    def box(*corners: int) -> kdb.Region:
+        return kdb.Region(kdb.Box(*corners))
+
+    levels: list[dict] = [{} for _ in sky130.PARASITICS.metals]
+    levels[0] = {a: box(0, 0, 1000, 1000), b: box(50000, 0, 51000, 1000)}
+    levels[1] = {
+        a: box(0, 0, 1000, 1000),
+        u1: box(0, 0, 500, 500),
+        u2: box(1000, 0, 2000, 1000),
+    }
+    levels[2] = {w: box(0, 0, 300, 300)}
+    return levels, {net: net_id for net_id, net in enumerate((a, b, u1, u2, w))}
+
+
+def _run(circuit: kdb.Circuit):
+    levels, net_ids = _levels(circuit)
+    return coupling.compute_vertical_coupling(
+        levels, net_ids, sky130.PARASITICS, 0.001, circuit
+    )
+
+
+def _traced(monkeypatch, timer: StageTimer) -> list[str]:
+    """Record what the heartbeat would say, from the phase on, whenever the
+    pass builds a level pair's index, queries it for a lower net, starts an
+    exact check, or is about to count a lower net as done."""
+    lines: list[str] = []
+
+    def sample() -> None:
+        lines.append(timer._heartbeat_line().split(_PHASE)[1])
+
+    index = coupling.neighbour_index
+    overlap = coupling._bbox_overlap
+    counter = coupling.phase_counter
+
+    def traced_index(regions):
+        sample()
+        near = index(regions)
+
+        def traced_near(region, lookback_dbu):
+            sample()
+            return near(region, lookback_dbu)
+
+        return traced_near
+
+    def traced_overlap(box_a, box_b):
+        sample()
+        return overlap(box_a, box_b)
+
+    def traced_counter(*args, **kwargs):
+        tick = counter(*args, **kwargs)
+
+        def traced_tick():
+            sample()
+            tick()
+
+        return traced_tick
+
+    monkeypatch.setattr(coupling, "neighbour_index", traced_index)
+    monkeypatch.setattr(coupling, "_bbox_overlap", traced_overlap)
+    monkeypatch.setattr(coupling, "phase_counter", traced_counter)
+    return lines
+
+
+def test_every_step_of_every_item_is_on_the_heartbeat(monkeypatch):
+    circuit = kdb.Circuit()
+    timer = StageTimer(progress=True, stream=io.StringIO())
+    lines = _traced(monkeypatch, timer)
+
+    with active_timer(timer), stage("parasitics_compute"):
+        _, coupling_ff, _ = _run(circuit)
+        after = timer._heartbeat_line()
+
+    assert lines == [
+        "0/5 net-levels -- level pair [0, 1]: indexing 3 upper nets",
+        "0/5 net-levels -- level pair [0, 1], net 'a': finding candidates",
+        # `a` itself on the level above is no candidate: two, not three. The
+        # total is there before the first check, and a check that is running
+        # is not among the ones done.
+        "0/5 net-levels -- level pair [0, 1], net 'a': 0/2 candidates checked",
+        # `u2` only touches `a`, so its check finds nothing; it still counts.
+        "0/5 net-levels -- level pair [0, 1], net 'a': 1/2 candidates checked",
+        "0/5 net-levels -- level pair [0, 1], net 'a': 2/2 candidates checked",
+        # The next item starts over; with no candidate it is done at once.
+        "1/5 net-levels -- level pair [0, 1], net 'b': finding candidates",
+        "1/5 net-levels -- level pair [0, 1], net 'b': 0/0 candidates checked",
+        # The count carries on into the next level pair.
+        "2/5 net-levels -- level pair [1, 2]: indexing 1 upper nets",
+        "2/5 net-levels -- level pair [1, 2], net 'a': finding candidates",
+        "2/5 net-levels -- level pair [1, 2], net 'a': 0/1 candidates checked",
+        "2/5 net-levels -- level pair [1, 2], net 'a': 1/1 candidates checked",
+        "3/5 net-levels -- level pair [1, 2], net 'u1': finding candidates",
+        "3/5 net-levels -- level pair [1, 2], net 'u1': 0/1 candidates checked",
+        "3/5 net-levels -- level pair [1, 2], net 'u1': 1/1 candidates checked",
+        "4/5 net-levels -- level pair [1, 2], net 'u2': finding candidates",
+        "4/5 net-levels -- level pair [1, 2], net 'u2': 0/0 candidates checked",
+    ]
+    # Nothing of the last item is left once the pass has returned.
+    assert after.endswith(f"{_PHASE}{_NET_LEVELS}/{_NET_LEVELS} net-levels")
+    # `a`-`u1`, `a`-`w` and `u1`-`w` overlap; `u2` and `b` couple to nothing.
+    assert sorted(coupling_ff) == [(0, 2), (0, 4), (2, 4)]
+
+
+def test_an_error_inside_an_item_clears_its_detail(monkeypatch):
+    circuit = kdb.Circuit()
+    timer = StageTimer(progress=True, stream=io.StringIO())
+    overlap = coupling._bbox_overlap
+    seen: list[str] = []
+
+    def failing(box_a, box_b):
+        seen.append(timer._heartbeat_line().split(_PHASE)[1])
+        if len(seen) == 2:
+            raise RuntimeError("second check")
+        return overlap(box_a, box_b)
+
+    monkeypatch.setattr(coupling, "_bbox_overlap", failing)
+
+    with active_timer(timer), stage("parasitics_compute"):
+        with pytest.raises(RuntimeError, match="second check"):
+            _run(circuit)
+        after = timer._heartbeat_line()
+
+    # The check that raised was never counted as done ...
+    assert seen == [
+        "0/5 net-levels -- level pair [0, 1], net 'a': 0/2 candidates checked",
+        "0/5 net-levels -- level pair [0, 1], net 'a': 1/2 candidates checked",
+    ]
+    # ... nor its item, and the stage no longer names it.
+    assert after.endswith(f"{_PHASE}0/{_NET_LEVELS} net-levels")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs fork")
+def test_a_check_holding_the_interpreter_lock_repeats_the_count_before_it(
+    monkeypatch, capfd
+):
+    """One long native call: the thread cannot write, so the forked heartbeat
+    does, and what it repeats is the number of checks *finished*."""
+    circuit = kdb.Circuit()
+    timer = StageTimer(progress="heartbeat", heartbeat_s=0.2)
+    overlap = coupling._bbox_overlap
+    calls = 0
+
+    def held(box_a, box_b):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            ctypes.PyDLL(None).sleep(2)  # returns with the lock still held
+        return overlap(box_a, box_b)
+
+    monkeypatch.setattr(coupling, "_bbox_overlap", held)
+
+    with active_timer(timer), stage("parasitics_compute"), heartbeat_paused():
+        _run(circuit)
+    lines = capfd.readouterr().err.splitlines()
+
+    stuck = (
+        f"{_PHASE}0/5 net-levels -- level pair [0, 1], net 'a': 1/2 candidates checked"
+    )
+    # Several lines, alike but for the seconds: the second check is running.
+    assert len([line for line in lines if line.endswith(stuck)]) >= 2
+    assert all("2/2 candidates" not in line for line in lines)
+
+
+def test_item_details_are_noops_without_an_active_timer():
+    detail("nothing to tell")
+    with detailed():
+        assert list(checked("an item", [1, 2])) == [1, 2]
+
+
+def test_a_detailed_block_clears_the_detail_however_it_ends():
+    timer = StageTimer(progress=True, stream=io.StringIO())
+    with active_timer(timer), stage("work"):
+        with detailed():
+            for candidate in checked("an item", ["x", "y"]):
+                done = 0 if candidate == "x" else 1
+                assert timer._heartbeat_line().endswith(
+                    f"s total) -- an item: {done}/2 candidates checked"
+                )
+            assert timer._heartbeat_line().endswith(
+                " -- an item: 2/2 candidates checked"
+            )
+        assert timer._heartbeat_line().endswith("s total)")
+        with pytest.raises(ValueError, match="stop"), detailed():
+            detail("about to fail")
+            raise ValueError("stop")
+        assert timer._heartbeat_line().endswith("s total)")

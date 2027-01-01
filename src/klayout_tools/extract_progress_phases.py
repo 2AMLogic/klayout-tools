@@ -7,10 +7,16 @@ several passes of work. Each names itself here, so a heartbeat of
 and, where the pass walks a list known up front, how much of it is done.
 Phases go to stderr only: they add no stage, no line and no ``timing`` key.
 Everything here is a no-op without an active timer.
+
+One item of a counted phase can itself run for many heartbeats -- a supply
+net's level against thousands of nets above it -- with the phase's count
+standing still. :func:`detail` says what that item is and :func:`checked`
+how far through its own work it is (issue #12521).
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Collection, Iterator
 from typing import TypeVar
 
@@ -51,3 +57,43 @@ def counted(name: str, items: Collection[_T], *, unit: str) -> Iterator[_T]:
     for item in items:
         yield item
         tick()
+
+
+def detail(text: str | None) -> None:
+    """Say what the open phase is working on right now; ``None`` clears it.
+
+    Heartbeat lines alone carry it, after the phase and its count
+    (:meth:`~klayout_tools.extract_progress.StageTimer.stage_detail`)."""
+    timer = current_timer()
+    if timer is not None:
+        timer.stage_detail(text)
+
+
+@contextlib.contextmanager
+def detailed() -> Iterator[None]:
+    """A block whose :func:`detail` ends with it, however the block ends: an
+    item of one pass is never named on the heartbeat of a later phase or stage,
+    or after an error."""
+    try:
+        yield
+    finally:
+        detail(None)
+
+
+def checked(what: str, candidates: Collection[_T]) -> Iterator[_T]:
+    """``candidates``, in order, as the work of ``what``, one item of a counted
+    phase: the heartbeat detail reads ``<what>: <done>/<total> candidates
+    checked``.
+
+    ``total`` is on the heartbeat before the first candidate is looked at. A
+    candidate is counted when the loop comes back for the next, whatever the
+    loop made of it, so the one the loop is on -- or raised on -- never is."""
+    timer = current_timer()
+    if timer is None:
+        yield from candidates
+        return
+    total = len(candidates)
+    for done, candidate in enumerate(candidates):
+        timer.stage_detail(f"{what}: {done}/{total} candidates checked")
+        yield candidate
+    timer.stage_detail(f"{what}: {total}/{total} candidates checked")

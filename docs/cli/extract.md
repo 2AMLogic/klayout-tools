@@ -125,7 +125,10 @@ two disagree, this document (and the code) win.
   ends with that net's name and terminal count, plus its node count once the
   graph is built (issue #11175), and a `parasitics_compute` heartbeat names the
   [phase](#phases-inside-parasitics_compute-issue-12168) running, with a
-  completed/total count where the phase has one (issue #12168);
+  completed/total count where the phase has one (issue #12168) and, inside
+  `vertical_coupling`, the net being checked and
+  [how many of its candidates are done](#one-vertical_coupling-item-on-the-heartbeat-issue-12521)
+  (issue #12521);
   `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
@@ -1936,7 +1939,7 @@ phase running and, where that phase walks a list known up front, how much of it
 is done:
 
 ```
-klt extract: parasitics_compute still running (25s in stage, 30s total) -- phase vertical_coupling -- 2714/5515 net-levels
+klt extract: parasitics_compute still running (25s in stage, 30s total) -- phase vertical_coupling -- 2714/5515 net-levels -- level pair [1, 2], net 'clk': 3/17 candidates checked
 klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase unmodelled_overlaps
 ```
 
@@ -1945,7 +1948,7 @@ klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase
 | *(none named)* | — | Net selection and reading the drawn layers. |
 | `ground_rc` | `nets` | Each selected net's ground R/C and per-level geometry. |
 | `poly_coupling` | — | Poly sidewall and poly-to-metal overlap, on a deck with a `poly_capacitance` model (`sg13g2`). Precedes `vertical_coupling`. |
-| `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. |
+| `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. The line goes on to say [which item is running and how far it is](#one-vertical_coupling-item-on-the-heartbeat-issue-12521). |
 | `shielded_landings` | — | Capacitor landing deductions. |
 | `lateral_coupling` | — | Same-layer sidewall coupling; only `--critical-net` gives it work. |
 | `coupling_merge` | — | Measuring the deducted areas and merging the coupled pairs. |
@@ -1967,6 +1970,85 @@ unchanged. `klt place-and-route`'s `post_route_spef` extraction prints the same
 lines. A FinFET (`asap7`) deck has no separate `parasitics_compute` stage: the
 same phases follow its `device_extraction` heartbeat. Where the time goes on a routed SG13G2 block is measured in
 `docs/design/sg13g2-parasitics-compute-profile.md`.
+
+##### One `vertical_coupling` item on the heartbeat (issue #12521)
+
+One `net-levels` item can outlast many heartbeats: a supply net's shapes on a
+level are checked against every net near them on the level above, and on a
+routed block that is thousands of nets. The `net-levels` count stands still for
+the whole of it, so the line goes on to say what the pass is doing inside the
+item:
+
+```
+klt extract: parasitics_compute still running (95s in stage, 101s total) -- phase vertical_coupling -- 0/29676 net-levels -- level pair [0, 1]: indexing 11873 upper nets
+klt extract: parasitics_compute still running (125s in stage, 131s total) -- phase vertical_coupling -- 37/29676 net-levels -- level pair [0, 1], net 'VSS': finding candidates
+klt extract: parasitics_compute still running (155s in stage, 161s total) -- phase vertical_coupling -- 37/29676 net-levels -- level pair [0, 1], net 'VSS': 212/5312 candidates checked
+klt extract: parasitics_compute still running (185s in stage, 191s total) -- phase vertical_coupling -- 37/29676 net-levels -- level pair [0, 1], net 'VSS': 305/5312 candidates checked
+```
+
+| After the count | What is running |
+| --- | --- |
+| `level pair [i, j]: indexing N upper nets` | The box index over the `N` nets with geometry on level `j` is being built. Once per level pair, before its first item. |
+| `level pair [i, j], net 'NAME': finding candidates` | The index is being asked which of those nets come near `NAME`'s shapes on level `i`. How many is not known yet. |
+| `level pair [i, j], net 'NAME': k/n candidates checked` | `n` nets came back and `k` of them have been checked. |
+
+The units:
+
+- **`[i, j]`** are the two adjacent levels as 0-based indices into the deck's
+  metal stack, the pair `parasitics.coupled_pairs[].levels` lists. `i` is the
+  level of the item's own shapes.
+- **`NAME`** is the item's net as `parasitics.nets[].net` spells it. Two nets
+  that share a label read alike.
+- **A candidate** is a net on level `j`, other than `NAME` itself, with a shape
+  whose bounding box touches the bounding box of one of `NAME`'s shapes on
+  level `i`. `n` is known as soon as the index has answered, before the first
+  check.
+- **Checked** means the candidate's exact overlap test has returned, whatever
+  it found. Bounding boxes can touch where the shapes do not overlap, so `n`
+  is an upper bound on the coupling capacitors the item can add, not a count
+  of them, and an item reaches `n/n` even when it adds none. An item with
+  nothing near it reads `0/0`.
+
+And the limits:
+
+- **`k` counts finished checks only.** The check that is running is not in it,
+  and the `net-levels` count includes an item only once its last check has
+  returned. Neither ever goes down.
+- **A repeated value is one long operation, not a hang.** While a single
+  index build, query or overlap test runs, the line can only repeat what was
+  true when it started: the same `indexing`, the same `finding candidates` or
+  the same `k/n`, with the seconds moving. A `k/n` that repeats means check
+  `k + 1` — one boolean between `NAME`'s whole level and one candidate —
+  has not returned yet. KLayout holds the interpreter lock for the whole of
+  that boolean (measured with KLayout 0.30.14), so while it runs the lines
+  come from the forked heartbeat described under
+  "A held lock no longer silences the heartbeat" above: nothing until 90 s
+  have passed without a line, then one per interval, each repeating `k/n`.
+  Compare `k` across lines a few minutes apart before calling a run stuck.
+- **`k/n` is not a fraction of the item's time.** A check costs more the more
+  geometry the two nets have, and the pass reports no estimate of what is
+  left. What `n` gives early is the size of the item: a net with a few
+  candidates is soon done, and one with thousands, each checked against
+  die-spanning geometry, is the slow case this line exists to show. The rate
+  at which `k` moves is the measure of that item; the next item starts over.
+- **It ends with the pass.** It is gone when the pass returns or fails, so no
+  later phase's line carries it and neither does the stage's `finished` line.
+  (`--resistance-graph` names the net it is solving in the same place on the
+  line, during `ground_entries`.) Like the phases it is stderr only:
+  `--no-progress` prints nothing, and `timing.stages`, the netlist, the SPEF
+  and every extracted value are the same with it or without.
+  `klt place-and-route`'s `post_route_spef` extraction prints the same lines.
+
+The pass itself has no budget and no opt-out: every candidate is checked, and
+`--parasitic-variant drop-c-coupling` omits the coupling cards when the netlist
+is written without skipping the pass. A
+caller that decides from these lines not to wait can end the run; for a
+`klt place-and-route` request,
+[resuming without `post_route_spef`](place-and-route.md#skipping-the-post_route_spef-pass-on-resume-issue-11401)
+keeps every routed stage and reports without the SPEF session, and the
+[OpenRCX engine](#openrcx-engine-spef-from-a-routed-def-issue-12076) extracts
+a SPEF from the routed DEF with
+[a different model](#which-parasitic-model-this-is).
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
