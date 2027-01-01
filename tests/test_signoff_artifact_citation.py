@@ -236,6 +236,11 @@ def test_cached_failure_keeps_pins_separate_across_items_and_parts(tmp_path):
     assert items[1]["detail"]["expected_content_hash"] == INPUT_HASH
     assert set(items[8]["detail"]) == {"artifact", "problem"}
     assert items[11]["detail"]["expected_content_hash"] == second["content_hash"]
+    claims = items[11]["detail"]["unverifiable_pins"]
+    assert [claim["expected_content_hash"] for claim in claims] == [
+        second["content_hash"],
+        INPUT_HASH,
+    ]
 
 
 @pytest.mark.parametrize("item_id", [3, 11])
