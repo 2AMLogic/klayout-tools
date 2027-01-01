@@ -545,6 +545,41 @@ this document (and the code) win.
   identity the run did not record but this tree can compute is still a
   non-match.
 
+  **Verifying the collected corners of a partial split run** (issue #12399).
+  A split run that only some shards finished (a shard refused with
+  `batch_no_capacity` when the client was stopped, or still unfinished under
+  [`--collect-partial`](#collecting-a-partial-result)) keeps a `null` slot in
+  `fleet[]` for each shard that never returned. Run `--check` on that report as
+  it is. To get one from a run that is still going, or was killed before it
+  wrote a report:
+
+  ```bash
+  klt sim grid.json --backend batch --attach out/batch-shards.json --collect-partial -o out
+  klt sim --check out/report.json
+  ```
+
+  A shard that supplied no result does not have to carry a stamp. This holds
+  only when at least one corner ran, at least one never ran, and every
+  `corners[]` row establishes all of the following: a non-blank `corner_id` no
+  other row has; `diagnostics` that say whether it ran (a list of objects, each
+  with a string `code`); and, if it ran, a `job_id` naming a job the report
+  records, whose `corner_ids`, when listed, include it. One row that does not
+  leaves every slot counting. So does a complete report, including one that
+  keeps the record of a job a retry superseded. Every shard that did supply a
+  result still needs `capture: "ok"` and a stamp. If one lacks them, no worker
+  stamp is taken: a `pdk_root` entry falls back to the submitter's
+  `provenance.pdk`, and a literal `$PDK_ROOT/` entry stays `indeterminate`.
+  Recorded stamps that differ are never accepted.
+
+  When a worker stamp is accepted and some corner never ran, `pdk_stamp` also
+  carries `covers`: `{"corner_ids": [...], "uncovered_corner_ids": [...]}`.
+  `corner_ids` are the corners that ran in a job whose own capture holds a
+  stamp, as established above; `uncovered_corner_ids` is every other corner
+  with a `corner_id`, and `note` gives the count out of all rows. `status:
+  "match"` is a verdict on the netlist evidence, not on the
+  run: the uncovered corners stay incomplete, and the simulation report keeps
+  its `status: "error"` and exit code `4`.
+
   `--netlist-at <index>=<path>` (issue #8865) re-hashes one closure entry at a
   file you name instead of its recorded path. Use it when the recorded path
   was a build location a clean checkout does not keep (`sim/build/...`, a
@@ -3381,6 +3416,7 @@ otherwise empty directory. Both `--attach` and `--resume` there report whether
 the submitting run is still going, and `--resume` is refused while it is; see
 [Submitter heartbeat](#submitter-heartbeat).
 
+<a id="collecting-a-partial-result"></a>
 *Collecting a partial result.* When a long sharded run is still going (or
 Spot interruptions keep restarting shards), `--attach <map> --collect-partial`
 returns at once with what has finished:
@@ -3404,7 +3440,9 @@ with none done every unit is lost. The map is changed only by collected state,
 so a later plain `--attach` still finishes the remaining shards, as does
 `--resume` unless the report carries
 [`recovery_action`](#incomplete-run-recovery-action). Without `--attach <shard map>` the flag is refused
-(`error.code: "collect_partial_requires_attach"`).
+(`error.code: "collect_partial_requires_attach"`). The collected corners' worker
+PDK evidence is verified with `--check` on that report (see "Verifying the
+collected corners of a partial split run" under `--check`).
 
 For a split `decks` request the same flags apply, with deck ids in place of
 corner points: an unfinished shard's decks are reported `error` with

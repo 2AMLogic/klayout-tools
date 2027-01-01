@@ -48,7 +48,9 @@ literal ``$PDK_ROOT/...`` that stays inside the root (issue #9468) is
 accepted the same way, but only on a stamp the *worker* observed: the
 executing host expands that variable, so ``provenance.pdk`` describes the
 wrong tree. Any other ``env_var`` one, or a ``pdk_root`` one with no stamp,
-stays unjudged and the diagnosis ``indeterminate``. The missing identity is
+stays unjudged and the diagnosis ``indeterminate``. Which stamp is taken, and
+the corners it covers when a split run only partly finished (issue #12399), is
+:mod:`klayout_tools.sim_report_check_stamp`. The missing identity is
 reported as a ``not_recorded`` row -- a non-match that is a disclosed gap,
 not drift -- while an identity recomputed against nothing recorded still
 does not match.
@@ -72,6 +74,12 @@ from ._report_verify import (
 from .sim_closure_paths import entry_path as entry_path
 from .sim_closure_paths import missing_file_error
 from .sim_errors import SimError
+from .sim_report_check_stamp import (
+    WORKER_STAMP_PREFIX,
+    pdk_stamp,
+    stamp_coverage,
+    stamp_disagreement,
+)
 from .sim_staging import (
     _PDK_ROOT_LITERAL_PREFIXES,
     IncludeStagingError,
@@ -87,12 +95,6 @@ NOT_RECORDED = "not_recorded"
 #: ``skipped[]`` ``accepted_by`` of an unhashed entry the report's own PDK
 #: stamp vouches for (issue #9462).
 PDK_STAMP = "pdk_stamp"
-
-#: A stamp field taken from a worker's own capture starts here (issue #9468).
-_WORKER_STAMP_PREFIX = "environment.remote."
-
-#: The revision stamps a PDK block can carry, in the order they are taken.
-_STAMP_KEYS = ("stamp_sha256", "version", "commit", "install.sha256", "install.version")
 
 
 class SimCheckUsageError(SimError):
@@ -122,77 +124,6 @@ def _recomputed_identity(paths: list[str]) -> str:
         digest.update(_normalized_netlist_text(text).encode("utf-8"))
         digest.update(b"\0")
     return f"sha256:{digest.hexdigest()}"
-
-
-def _stamp(where: str, pdk: Any) -> dict[str, str] | None:
-    """``{"field", "value"}`` for the first revision stamp the PDK block
-    carries, else ``None``. A variant name alone names a PDK, not a revision."""
-    if not isinstance(pdk, Mapping):
-        return None
-    for key in _STAMP_KEYS:
-        node: Any = pdk
-        for part in key.split("."):
-            node = node.get(part) if isinstance(node, Mapping) else None
-        if isinstance(node, str) and node.strip():
-            return {"field": f"{where}.{key}", "value": node}
-    return None
-
-
-def _worker_blocks(remote: dict[str, Any]) -> list[tuple[str, Any]]:
-    """``(field, block)`` per worker capture: every ``fleet[]`` member under
-    sharding, else the single ``worker_environment``."""
-    fleet = remote.get("fleet")
-    if not isinstance(fleet, list) or not fleet:
-        return [
-            ("environment.remote.worker_environment", remote.get("worker_environment"))
-        ]
-    return [
-        (
-            f"environment.remote.fleet[{index}].worker_environment",
-            member.get("worker_environment") if isinstance(member, dict) else None,
-        )
-        for index, member in enumerate(fleet)
-    ]
-
-
-def _worker_stamps(report: dict[str, Any]) -> list[dict[str, str] | None]:
-    """Per worker capture, the PDK stamp it observed: ``None`` for a capture
-    that is not ``ok`` or carries no stamp."""
-    remote = get_path(report, ("environment", "remote"))
-    remote = remote if isinstance(remote, dict) else {}
-    return [
-        _stamp(f"{where}.pdk", worker.get("pdk"))
-        if isinstance(worker, dict) and worker.get("capture") == "ok"
-        else None
-        for where, worker in _worker_blocks(remote)
-    ]
-
-
-def _stamp_disagreement(report: dict[str, Any]) -> list[dict[str, str]]:
-    """The workers' stamps when they do not all carry one value (issue #9474),
-    else ``[]``. A worker with no stamp takes no part: the others still
-    disagree among themselves."""
-    stamps = [stamp for stamp in _worker_stamps(report) if stamp]
-    return stamps if len({stamp["value"] for stamp in stamps}) > 1 else []
-
-
-def _pdk_stamp(report: dict[str, Any]) -> dict[str, str] | None:
-    """The PDK revision the report records (issue #9462): the workers' own
-    stamps when every capture is ``ok`` -- the host-resolved include came
-    from the executing host's tree -- else the submitter's ``provenance.pdk``.
-    ``None`` when neither carries one.
-
-    A fleet is one revision only when every member's stamp is equal (issue
-    #9474): shards that ran against different PDK trees leave no revision to
-    accept an include on, so this returns ``None`` there rather than one
-    member's stamp, and never falls back to ``provenance.pdk`` -- the
-    submitter's record would mask the disagreement."""
-    if _stamp_disagreement(report):
-        return None
-    stamps = _worker_stamps(report)
-    if stamps and all(stamps):
-        return stamps[0]
-    return _stamp("provenance.pdk", get_path(report, ("provenance", "pdk")))
 
 
 def _under_pdk_root_literal(target: Any) -> bool:
@@ -247,7 +178,7 @@ def _unhashed_row(
             f"({seen}), so none is accepted",
         }
     if kind == "env_var" and (
-        stamp is None or not stamp["field"].startswith(_WORKER_STAMP_PREFIX)
+        stamp is None or not stamp["field"].startswith(WORKER_STAMP_PREFIX)
     ):
         return {
             "field": field,
@@ -286,6 +217,39 @@ def _diagnose(raw_ok: bool, identity: dict[str, Any], complete: bool) -> str:
     if identity_ok:
         return "cosmetic"
     return "electrical" if not raw_ok else "normalization_changed"
+
+
+def _record_stamp(
+    result: dict[str, Any],
+    report: dict[str, Any],
+    stamp: dict[str, str],
+    accepted: int,
+    diagnosis: str,
+) -> None:
+    """Put the accepted ``pdk_stamp`` on the payload and, for an ``intact``
+    verdict, say in ``note`` what it rests on. A worker stamp over a report with
+    corners that never ran names the ones it covers (issue #12399)."""
+    covers = (
+        stamp_coverage(report)
+        if stamp["field"].startswith(WORKER_STAMP_PREFIX)
+        else None
+    )
+    result["pdk_stamp"] = stamp if covers is None else {**stamp, "covers": covers}
+    if diagnosis != "intact":
+        return
+    includes = "include" if accepted == 1 else "includes"
+    result["note"] = (
+        f"every re-hashed closure entry matches; {accepted} {includes} the "
+        "executing host resolved accepted on the report's PDK stamp "
+        f"{stamp['field']} ({stamp['value']}), not on a content hash; the run "
+        "recorded no netlist identity"
+    )
+    if covers is not None:
+        result["note"] += (
+            "; the report is partial: that stamp covers "
+            f"{len(covers['corner_ids'])} of {len(report['corners'])} corners "
+            "(pdk_stamp.covers)"
+        )
 
 
 def _identity_check(
@@ -391,8 +355,8 @@ def check_sim_report(
             "diagnosis": "indeterminate",
         }
 
-    stamp = _pdk_stamp(report)
-    disagreement = _stamp_disagreement(report)
+    stamp = pdk_stamp(report)
+    disagreement = stamp_disagreement(report)
     resolved: list[str] = []
     raw_ok = True
     readable = True  # every re-hashed closure file was found
@@ -462,15 +426,7 @@ def check_sim_report(
     diagnosis = _diagnose(raw_ok, identity_check, complete)
     accepted = sum(row.get("accepted_by") == PDK_STAMP for row in skipped)
     if stamp is not None and accepted:
-        result["pdk_stamp"] = stamp
-        if diagnosis == "intact":
-            includes = "include" if accepted == 1 else "includes"
-            result["note"] = (
-                f"every re-hashed closure entry matches; {accepted} {includes} the "
-                "executing host resolved accepted on the report's PDK stamp "
-                f"{stamp['field']} ({stamp['value']}), not on a content hash; the run "
-                "recorded no netlist identity"
-            )
+        _record_stamp(result, report, stamp, accepted, diagnosis)
     if diagnosis == "normalization_changed":
         result["note"] = (
             "every recorded file hash matches but the recomputed identity differs: "
