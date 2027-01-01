@@ -1764,6 +1764,109 @@ entry whose `input_verified` is `false`, the primary citation included, so a
 changed input on a later member is visible in the text report too
 (issue #8341); `true` and `null` members print nothing.
 
+### Unverified inputs behind a met item (issue #12416)
+
+Every result above is written on the citation it describes, and for a `pex`
+or `sim` citation none of them changes a grade. An item read by its verdict
+therefore said nothing about them: `met`, `reason: null`, and a
+`--format text` block that describes the primary citation only. A second
+`pex` report whose testbench could not be read, or a simulation whose
+`.include` had been moved away, rendered "matches" and nothing else.
+
+A `met` item whose `pex` or `sim` citations record an input that did not
+verify also carries `unverified_inputs`: the same results, restated where the
+verdict is.
+
+```json
+"unverified_inputs": {
+  "stale": 1,
+  "unverifiable": 2,
+  "inputs": [
+    {"member": 2, "citation": "b/pex.json", "kind": "pex", "role": "layout",
+     "path": null, "status": "stale", "reason": null},
+    {"member": 2, "citation": "b/pex.json", "kind": "pex",
+     "role": "testbenches[0].schematic_netlist", "path": "b/dut.spice",
+     "status": "unverifiable", "reason": null},
+    {"member": 2, "citation": "b/pex.json", "kind": "pex",
+     "role": "reference_netlist", "path": "b/dut.spice",
+     "status": "unverifiable", "reason": null}
+  ]
+}
+```
+
+How to read a row:
+
+- **`status` keeps two findings apart.** `stale`: the file was read and its
+  bytes differ from the digest the report recorded. `unverifiable`: nothing
+  was compared, because no readable, tracked file was found from this grading
+  context or the path was recorded as external. A file that is missing is
+  `unverifiable`, never `stale`, so `"stale": 0` means no hash mismatch was
+  found. The top-level `stale` and `unverifiable` count the rows with each
+  status.
+- **`member` and `citation` say whose input it is.** `member` is the
+  citation's 1-based position in `citations[]`, and `citation` is that
+  member's `file` (or `command`). The primary citation of a list is both
+  `citation` and `citations[0]`; it is read once, as member 1. An item with
+  one `citation` and no list reports `member: 1`.
+- **`role` says which input.** `layout` (`pex`) or `netlist` (`sim`) is the
+  input the cited report itself names, read from `pex_layout_verified` when
+  the citation has it and from `input_verified` otherwise. Any other role of
+  a `pex` citation is a `pex_inputs[].role`, and `include` is a `sim_closure`
+  entry. A changed DUT beside a verified layout therefore lists the DUT's
+  roles and no `layout` row.
+- **`path` and `reason` come from the citation.** `path` is the
+  `pex_inputs[].path` or the closure row's `path`, and `reason` is the closure's
+  `unverifiable[].reason` (`not_found`, `untracked`, `ignored`, ...). The summary
+  uses `null` for a missing or non-string value and preserves the original
+  citation. The `layout` and `netlist` rows carry no path because that input
+  is the one the cited report names.
+
+Three things are not listed. An input the report recorded no digest for
+(`content_hash: null`) has nothing to compare. A `sim_closure` whose `status`
+is `not_recorded` names no include. And when a `sim` citation has a `stale`
+include, that include alone makes `input_verified` `false`, so the top
+deck's own result is not on the citation; the summary names the include and
+does not guess about the deck. Citations of every other kind are not
+summarised: their results stay on the citation, and a layout-stream or
+digital-flow report whose input changed is refused rather than disclosed
+(above).
+
+`--format text` prints the summary directly under the item's verdict line,
+one line per row:
+
+```text
+[MET  ] T1 #7 Post-layout verification
+        unverified inputs: 1 changed, 2 not compared
+          CHANGED layout -- recorded hash no longer matches (member 2 of 2: b/pex.json)
+          NOT COMPARED testbenches[0].schematic_netlist b/dut.spice -- not readable from this grading context (member 2 of 2: b/pex.json)
+          NOT COMPARED reference_netlist b/dut.spice -- not readable from this grading context (member 2 of 2: b/pex.json)
+        cite: a/pex.json (kind=pex, status=pass, ...)
+        input: re-hashed the artifact this envelope names -- matches
+```
+
+`CHANGED` is printed for a `stale` row only and `NOT COMPARED` for an
+`unverifiable` one, followed by the row's `reason` when it has one:
+
+```text
+[MET  ] T1 #5 Full corner verification vs a ratified spec
+        unverified inputs: 0 changed, 1 not compared
+          NOT COMPARED include sub.spice -- not_found
+```
+
+The `(member i of n: <label>)` suffix appears on a list-form item; the one
+citation of any other item is the `cite:` line beneath. The `input:`,
+`pex input` and `input CHANGED (member i of n)` lines are printed as before.
+
+**No verdict changes.** The summary reads fields the item already carries and
+nothing reads the summary: `status`, `reason`, the counts and the exit code
+are what they were, and every per-citation field is unchanged. An item with
+nothing to report carries no key, so restoring a file removes it. A manifest
+pin that does not match its report is still `unmet` with `stale_evidence`;
+that item has no citation and so no summary. Under `--check` the key is not
+compared (see the table under
+"[A reworded checklist is not evidence drift](#a-reworded-checklist-is-not-evidence-drift-issue-2526)");
+the citation fields it restates are.
+
 ### A check that checked nothing is refused, not reported
 
 The two surfacing phases above (`coverage`, `body_bias`) deliberately report
@@ -6877,6 +6980,7 @@ produced the same red.
 | `source_doc_content_hash` (top level, and per block in `--fleet`) | No — `doc_drift` | Hashes the doc's whole bytes, so it moves on a typo fix in a section this report does not even render. It cannot distinguish "the checklist changed what it requires" from "the checklist was reworded". |
 | `blocks[].blocking_item.title`, `blocks[].ungraded_items[].title` (`--fleet`) | No — `doc_drift` | The same doc-sourced prose, in the roll-up's reduced item views. Their `id`/`reason` — what actually names the blocker — stay in the verdict. |
 | `unmet_reason_counts` (issue #5903) | No — neither verdict nor `doc_drift` | A pure function of `items[]`' `status`/`reason`, which stay compared, so it cannot hide a change; excluding it keeps a report committed before the field existed from reading `drifted` on an upgrade alone. |
+| `items[].unverified_inputs` (issue #12416) | No — neither verdict nor `doc_drift` | A pure function of the row's `status` and of its citations' `input_verified`, `pex_layout_verified`, `pex_inputs` and `sim_closure`, which stay compared: an input that stopped (or started) verifying is drift on the citation field that records it, named once. Excluding the summary keeps a report committed before the key existed verifying as `match`. Only this path is excluded; the same name anywhere else is compared. |
 | `deck_drift` on citations and their compound parts (issues #9550 and #9650) | No — neither verdict nor `doc_drift` | A report-only comparison against the running install's deck, which also moves with the grading host (issue #11337). Read it in the embedded `fresh` report or run the cited verb's `--check` to gate on the deck hash; render under `--reproducible` for a record whose bytes stay put across hosts. |
 | `items[].citation.reference_drift`, `items[].citations[].reference_drift`, `items[].citation.parts[].reference_drift`, `items[].detail.cited_evidence.reference_drift` (issue #9684) | No — neither verdict nor `doc_drift` | The disclosure of an `lvs` reference against the tree, so a record committed before the field existed still verifies. A reference that moved since flips the item to `unmet`/`stale_evidence`, which stays compared. |
 | `items[].detail.sta_timing_failed` (issue #10448) | Only when the committed row carries it | A row rendered before the key existed has nothing to compare, so the key alone is neither drift nor `doc_drift`. A committed listing is compared like any other field. |
@@ -10723,6 +10827,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `reason`    | string \| null       | `null` when `status` is `"met"` or `"not_applicable"`; otherwise **why**, so a missing check never reads the same as a failed one (issue #826); a `"met_by_composition"` row (issue #6927) always carries `"composed_from_sub_blocks_only"` — see "`reason` values" below. |
 | `graded_by_build` | boolean        | **T1 items only** (issue #2176; a T2-T4 ladder row carries no such key — its `reason: "tier_not_supported"` already says this repository cannot check it at all). `true` when this build has grading rules for the item's id — always so for the shipped doc; `false` for an item only a `--tiers-doc`/`$KLT_TIERS_DOC` copy knows about, whose accepted kinds, evidence shape and pass conditions are all absent here. A `false` item that is nonetheless cited renders `unmet`/`ungradeable_by_build`. See "An overridden doc can outrun the build" above. |
 | `citation`  | object \| null       | Present only when `status: "met"`: `{"file", "command", "kind", "check_status", "content_hash", "input_verified", "exit_status"}`, plus `coverage` for a `drc` citation whose envelope reports one, `deck_drift` for every `drc`, `lvs`, and `erc` citation (issues #9550 and #9650), `reference_drift` for every `lvs` citation (issue #9684), `body_bias` for a `pex` citation whose envelope reports one (issue #1983), `content_hash_unresolved` for a `yield` citation whose named samples digest could not be resolved from disk or a declared store manifest (issues #2197 and #5963), `yield_campaign` for a `yield` citation whose report carries measurements (issue #2467 — the campaign's rolled-up `sample_size`/`negative_control` state; see "Campaign discipline on item 6" below), `artifact_binding` for an artifact-anchored `generic` citation of item 1, 2, 9 or 10 (issue #2718), `pointer` when the evidence entry carried one (issue #5815), `drc_crosscheck` for a cross-check (`--engine both`) `drc` citation (issue #5815), plus `parts` and `power_delivery` for item 11's compound citation (issue #2025). |
+| `unverified_inputs` | object | **Present only on a `status: "met"` row whose `pex` or `sim` citations record an input that did not verify** (issue #12416): `{"stale", "unverifiable", "inputs"}`. `stale` and `unverifiable` are integer counts of the `inputs[]` rows with each `status`; each row is `{"member", "citation", "kind", "role", "path", "status", "reason"}` — `member` the citation's 1-based position in `citations[]` (`1` for a single `citation`, so a list's primary is read once), `citation` that member's `file` or `command`, `kind` `"pex"` or `"sim"`, `role` `"layout"`/`"netlist"` for the input the report names, a `pex_inputs[].role`, or `"include"`, `status` `"stale"` (read, and differs) or `"unverifiable"` (nothing was compared; a missing file is never `"stale"`), and `path`/`reason` the citation's strings or `null` for missing or non-string values. A restatement of `citation.input_verified`, `pex_layout_verified`, `pex_inputs` and `sim_closure` at the item: it changes no `status`, `reason`, count or exit code, and `--check` does not compare it. See "[Unverified inputs behind a met item](#unverified-inputs-behind-a-met-item-issue-12416)" above. |
 | `composed_from` | array\<object\> | **Present only on a `status: "met_by_composition"` row** (issue #6927; absent on every other row, so a report with no composed row is byte-identical to a pre-#6927 one): one `{"block", "source", "status", "content_hash"?}` entry per sub-block of the parent's `composed_of`, in manifest order — the sub-block's name, its manifest path (`null` for an inline entry), its own verdict at this row's `(id, partition)` (always `"met"` on a composed row), and, when its own citation carried one, the `content_hash` of the evidence it cited, so a sub-block's later staleness stays visible. Takes the place of `citation`, which is `null` on a composed row. Disclosure of what the row rests on, never a T1 satisfier. See "Composed (parent) manifests" above. |
 
 #### `citation` fields

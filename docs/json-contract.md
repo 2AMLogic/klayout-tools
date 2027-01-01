@@ -5737,6 +5737,44 @@ report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
 
+### `klt signoff` `items[].unverified_inputs` (issue #12416)
+
+A tier-report item with `status: "met"` gains `unverified_inputs` when one of
+its `pex` or `sim` citations records an input that did not verify:
+
+```json
+{"stale": 0, "unverifiable": 1, "inputs": [
+  {"member": 1, "citation": "evidence/sim.json", "kind": "sim",
+   "role": "include", "path": "sub.spice",
+   "status": "unverifiable", "reason": "not_found"}]}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `stale` | integer | Rows whose `status` is `"stale"`. |
+| `unverifiable` | integer | Rows whose `status` is `"unverifiable"`. |
+| `inputs[].member` | integer | The citation's 1-based position in `citations[]`; `1` for an item with a single `citation`. A list's primary is `citation` and `citations[0]` and is read once. |
+| `inputs[].citation` | string | That member's `file`, or its `command` for a command-backed entry. |
+| `inputs[].kind` | string | `"pex"` or `"sim"`. |
+| `inputs[].role` | string | `"layout"` (`pex`) or `"netlist"` (`sim`) for the input the cited report names; a `pex_inputs[].role`; or `"include"` for a `sim_closure` entry. |
+| `inputs[].path` | string \| null | The recorded path when it is a string, otherwise `null`. The `layout` and `netlist` rows always use `null`. |
+| `inputs[].status` | string | `"stale"`: the file was read and differs from its recorded digest. `"unverifiable"`: nothing was compared. A missing file is never `"stale"`. |
+| `inputs[].reason` | string \| null | The `sim_closure.unverifiable[].reason` of an include when it is a string, otherwise `null`. |
+
+The object restates `citation.input_verified`, `pex_layout_verified`,
+`pex_inputs` and `sim_closure` at the item and adds no result of its own. Not
+listed: an input with no recorded digest (`content_hash: null`), the includes
+of a `not_recorded` closure, and the top deck of a `sim` citation that has a
+`stale` include (that include alone makes `input_verified` `false`). This is
+an **additive** change to the signoff output, so no `schema_version` changes.
+The key is absent when every recorded input verified, on every item that is
+not `met`, and for citations of any other kind. Disclosure only: `status`,
+`reason`, every count, the exit code and every citation field are unchanged.
+`klt signoff --check` leaves the key out of its comparison, so a report
+committed before it existed still matches, and keeps comparing the citation
+fields it restates. See
+[`cli/signoff.md`](cli/signoff.md#unverified-inputs-behind-a-met-item-issue-12416).
+
 ### `klt lvs` `provenance.extraction_deck` (issue #11045)
 
 A `klt lvs` request on the pre-extracted `layout.netlist` shape may name the
