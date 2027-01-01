@@ -383,6 +383,21 @@ def test_malformed_field_is_refused_before_any_proof_runs(tmp_path, monkeypatch,
     assert [cmd for cmd, _ in calls if cmd[0] == "yosys"] == []
 
 
+@pytest.mark.parametrize(
+    ("budget", "error"),
+    [
+        (0, "replay_compile_timeout_s must be a positive"),
+        (120, "assume must be a string"),
+    ],
+)
+def test_replay_budget_is_validated_before_assume(tmp_path, budget, error):
+    request = _broken_pair_request(
+        tmp_path, replay_compile_timeout_s=budget, assume=False
+    )
+    with pytest.raises(EquivError, match=error):
+        run_equiv(request)
+
+
 def test_cli_refuses_an_unrepresentable_budget_as_a_json_error(
     tmp_path, monkeypatch, capsys
 ):

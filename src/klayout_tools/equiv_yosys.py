@@ -34,8 +34,9 @@ from ._verilog_params import (
 from ._yosys_script import yosys_path_token
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_command
-from .equiv_gold_x import bits_differ, miter_proof_lines
+from .equiv_gold_x import bits_differ
 from .equiv_liberty_ff import liberty_logic_reads
+from .equiv_policy import proc_lines
 
 #: Environment-variable override for the wrapped Yosys binary (issue #2423, the
 #: port of ``$KLT_NETGEN_BINARY``, issue #2373) -- checked after
@@ -89,8 +90,8 @@ def _resolve_yosys_binary(request_doc: dict[str, Any], request_dir: str) -> str:
 #: (``$dff``/``$adff``/``$sdff`` and their enable/async-reset/set-reset
 #: variants, all sharing these prefixes), latches, writable memories, Yosys's
 #: internal set/reset cell. Detected *before* the SAT run via a
-#: ``select -assert-none`` guard (see :func:`_write_script`) -- this MVP is
-#: combinational-only (see module docstring).
+#: ``select -assert-none`` guard (see ``equiv_combinational._write_script``) --
+#: this MVP is combinational-only (see module docstring).
 _SEQUENTIAL_CELL_GLOBS = (
     "$dff*",
     "$adff*",
@@ -249,6 +250,18 @@ def _port_rename_lines(label: str, top: str, port_map: dict[str, str]) -> list[s
     return lines
 
 
+def _elaboration_lines(side: dict[str, Any], keep_x: bool) -> list[str]:
+    """Expose the elaborated ports before the proof checks for opaque cells."""
+    if design := side.get("checked_design"):
+        return [f"read_rtlil {yosys_filename(design)}"]
+    # Module-qualified overrides defer elaboration until hierarchy (#9770).
+    return [
+        *_side_read_lines(side),
+        f"hierarchy -check -top {side['top']}",
+        *proc_lines(keep_x),
+    ]
+
+
 def _side_prep_lines(
     label: str,
     side: dict[str, Any],
@@ -256,6 +269,8 @@ def _side_prep_lines(
     *,
     extra_opt: bool = False,
     coalesce: bool = True,
+    keep_x: bool = False,
+    accesses_json_path: str | None = None,
 ) -> list[str]:
     """Elaborate one side, or load the design already validated for the
     opaque cut or inspected by the opaque-instance check.
@@ -267,6 +282,10 @@ def _side_prep_lines(
     flip-flops untouched though (issue #11227): `opt_merge` still merges
     flip-flops whose inputs are visibly identical, and `opt_clean` drops unused
     ones. ``coalesce=False`` omits it, keeping every register as stored.
+    ``keep_x`` elaborates without folding unknowns away
+    (:func:`~klayout_tools.equiv_policy.proc_lines`). ``accesses_json_path``
+    is where the flattened side is dumped before anything lowers or renames,
+    for :func:`~klayout_tools.equiv_policy.access_diagnostics`.
     """
     if side.get("opaque_cut"):
         if not extra_opt:
@@ -276,83 +295,32 @@ def _side_prep_lines(
             f"read_rtlil {yosys_path_token(cut.design if coalesce else cut.stored)}"
         ]
     else:
-        if design := side.get("checked_design"):
-            lines = [f"read_rtlil {yosys_filename(design)}"]
-        else:
-            lines = _side_read_lines(side)
-            # Module-qualified overrides defer elaboration until hierarchy (#9770).
-            lines += [f"hierarchy -check -top {side['top']}", "proc", INSTANCE_GUARD]
+        lines = _elaboration_lines(side, keep_x)
+        if not side.get("checked_design"):
+            lines.append(INSTANCE_GUARD)
         # Sequential stages (extra_opt): `memory_map` (#5369) attempts to lower
         # memories to flops, latches or logic; mixed write clocks/edges can
         # leave one, which equiv_make refuses. Combinational proofs lower ROMs
         # only (#11164) and still reject writable memories.
-        lines.append("memory_map" if extra_opt else "memory_map -rom-only")
+        memory_map = "memory_map" if extra_opt else "memory_map -rom-only"
         # A retained instance can hide differences from equiv_make (#10919).
-        lines += [
-            "opt_clean",
+        flatten = [
             "setattr -mod -unset keep_hierarchy",
             "setattr -unset keep_hierarchy */*",
             flatten_command(side),
-            "opt_clean",
         ]
+        if accesses_json_path is None:
+            lines += [memory_map, "opt_clean", *flatten, "opt_clean"]
+        else:
+            # Flattened first, so an index is traced to the top's inputs, and
+            # not cleaned, which would drop the net that names a write's index.
+            dump = f"write_json {yosys_path_token(accesses_json_path)}"
+            lines += [*flatten, dump, memory_map, "opt_clean"]
         if extra_opt and coalesce:
             lines.append("opt -noff")
         lines += _port_rename_lines(label, side["top"], port_map)
     lines.append(f"design -stash {label}_design")
     return lines
-
-
-def _write_script(
-    *,
-    script_path: str,
-    gold: dict[str, Any],
-    gate: dict[str, Any],
-    port_map: dict[str, str],
-    netlist_path: str,
-    sat_timeout_s: int,
-    gold_x_miter_path: str | None = None,
-) -> None:
-    """Generate the ``.ys`` equivalence-check script.
-
-    The recipe (canonical, from the Yosys manual's own equivalence-checking
-    worked example): read + ``hierarchy`` + ``proc`` + flatten each side into a single
-    module under its own design *stash* namespace (so both sides may
-    legally share a top-level module name, e.g. both called ``top``);
-    reject either side if it contains sequential cells (combinational-only
-    MVP -- see :data:`_SEQUENTIAL_CELL_GLOBS`); copy both stashed
-    top-modules into the current design as ``gold``/``gate``; write them
-    out as one combined, flattened Verilog file (reused for the
-    counterexample-confirmation testbench, see :func:`confirm_counterexample`);
-    build a ``miter -equiv`` circuit with an assertion that the two never
-    diverge; and ask ``sat -prove-asserts`` to prove or refute it.
-
-    ``gold_x_miter_path`` selects ``request.ignore_gold_x`` (#11742): see
-    :func:`~klayout_tools.equiv_gold_x.miter_proof_lines`.
-
-    Every path embedded in the script is absolute, so the script runs
-    correctly regardless of the invoking process's own working directory.
-    """
-    lines: list[str] = []
-
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map)
-
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    lines.append(
-        "select -assert-none "
-        + " ".join(f"gold/t:{glob} gate/t:{glob}" for glob in _SEQUENTIAL_CELL_GLOBS)
-    )
-    lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
-    lines += miter_proof_lines(sat_timeout_s, gold_x_miter_path)
-
-    try:
-        with open(script_path, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-    except OSError as exc:
-        raise EquivError(
-            f"could not write equiv script '{script_path}': {exc}"
-        ) from exc
 
 
 def _sequential_error_message(stdout: str, stderr: str) -> str | None:

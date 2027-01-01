@@ -231,6 +231,187 @@ combinational-only scope does not need — this engine runs the same recipe
 SymbiYosys's own `mode bmc`/`mode prove` internally expand to for a
 single-cycle proof, orchestrated directly rather than through `sby`.
 
+### Assumptions and unknown values (`"yosys"` only, issue #11739)
+
+Two request fields change **what is compared**. Both are off by default, both
+are refused by `"yosys-sequential"` (exit `1`, naming the field), and the report
+echoes each one only when the request turned it on, so a verdict that is
+relative to one always says so (`--format text` prints it under `status`).
+
+**The default comparison solves an unknown (`x`) that comes out of logic as
+`0`.** The proof runs `sat` without `-enable_undef`, so an output computed as
+`x` (an out-of-range select, `a ? 1'bx : 1'b0`, an undriven net read by a gate)
+passes as `equivalent` against a constant `0` and is a `counterexample` against
+a constant `1`. The exception is a whole output port that is a constant or
+undriven, with no logic in between (`assign y = 1'bx;`, `1'bz`, an output
+nothing drives), against a constant on the other side: the two are compared as
+written, so it is a `counterexample` against `0` as well as `1`. An unknown bit
+beside a signal on a bus (`{a, 1'bx}`, `{a, 1'bz}`) is solved as `0`.
+
+#### `assume`: compare only the inputs that satisfy a condition
+
+`"assume": "sel != 3"` proves the two sides equal **for every input assignment
+on which the expression is `1`**, and says nothing about the others. A
+`counterexample` reports inputs that satisfy it.
+
+The value is a Verilog expression over **`gold`'s input ports** (by their
+`gold` names, when `port_map` renames any), read with those ports' widths and
+signedness, and it must be exactly 1 bit wide. It may use:
+
+- input port names matching `[A-Za-z_][A-Za-z0-9_$]*`, including keywords.
+  For a port declared as `\input `, write `"assume": "input"`.
+- decimal literals, and `'b` / `'o` / `'d` / `'h` literals with or without a size
+  and `s` (no `x`, `z` or `?` digits);
+- `! ~ & | ^ ~& ~| ~^ ^~ && || == != < <= > >= << >> <<< >>> + - ?:`,
+  parentheses and concatenation / replication `{}`.
+
+**Bit and part selects (`a[0]`, `a[3:2]`) are refused.** The elaborated design
+keeps a port only as a flat vector, so on `input [1:0][1:0] a` a select could
+not tell the source's two-bit `a[1]` from bit 1. Mask or shift the whole port
+instead: `(d & 3'b001) != 0` for bit 0 of a three-bit `d`.
+
+Anything else is an application error (exit `1`, naming `request.assume`): a
+name that is not a port of `gold`, a port that is not an input, a result that is
+not 1 bit (`"sel"` on a two-bit `sel`; write `"sel != 0"`), a select,
+unreadable syntax, or a value that is not a string
+(including `null`). An assumption is never dropped. It cannot name internal
+signals, outputs, or anything that depends on time.
+
+**An assumption no input satisfies** (`"sel != sel"`) is never `"equivalent"`:
+a proof over no inputs would succeed vacuously, so the run first asks the solver
+for one satisfying input and otherwise reports `"inconclusive"` (exit `4`) with
+the `assumption_unsatisfiable` diagnostic.
+
+With `assume`, two short Yosys runs precede the proof (one reads `gold`'s ports,
+one compiles the expression), each with the full `timeout_s`; a timeout in
+either is `"inconclusive"` with `process_timeout`, and `artifacts.script_path`
+then names that run's script. The generated module is kept as
+`.klt/equiv/equiv_assume.v`.
+
+#### `three_valued`: compare `x` as a value
+
+`"three_valued": true` compares every output bit in three-valued logic
+(`0`, `1`, `x`; `sat -enable_undef`):
+
+| `gold` | `gate` | Result |
+| --- | --- | --- |
+| `x` | `0` or `1` | not equivalent |
+| `0` or `1` | `x` | not equivalent |
+| `x` | `x` | equal |
+
+- **Inputs are constrained to `0` and `1`** (`sat -set-def-inputs`): an unknown
+  only arises inside a design.
+- **The designs are proven without logic optimization.** It would rewrite
+  `v & ~v` to `0` although `v` can be `x`, so these runs elaborate with
+  `proc -noopt` and build the miter without `-flatten`. `ignore_gold_x` does the
+  same. Only the logic behind a memory's initial contents is folded, and the
+  miter's own comparison of two constants.
+- **Processes are read as simulation reads them** (`proc -ifx -norom`, also
+  under `ignore_gold_x`): an `x` condition takes `else`, and an `x` selector
+  reaches `default` even where the listed values cover every `0`/`1` pattern.
+  So a `case` **without** a `default` is a latch here (it holds its value when
+  the selector is `x`) and is refused as sequential (exit `1`), even though the
+  default comparison accepts a complete one. Add a `default`.
+- **`casex` is not modelled.** An `x` selector matches several of its arms and
+  the first one wins, an order the lowering does not keep. A `casex` anywhere in
+  either side's sources makes the run `"inconclusive"` with
+  `casex_unsupported`, also under `ignore_gold_x`, even where the selector is
+  never `x`.
+- **A `casez` needs disjoint labels across arms.** For example, `2'b?0` and
+  `2'b0?` both match `00`. Verilog takes the first arm, but Yosys can lose its
+  priority even on fully defined inputs. The check accepts literal labels
+  when at least one fixed binary bit distinguishes each pair in different
+  arms. Overlapping labels or a nonliteral label give `"inconclusive"` with
+  `casez_priority_unsupported`. Use ordered `if`/`else` for priority logic.
+  An undriven net or a `z` connected to logic on either side also gives
+  `casez_undriven_unsupported`, because `casez` treats `z` as a wildcard
+  in the selector. Both checks also apply under `ignore_gold_x`.
+- **Memory reads** are modelled only where the address cannot be `x` or out of
+  range: each address bit is wired to an input or a constant, and every value
+  of those bits is inside the memory. Any other read (a computed address, a
+  memory shallower than its address) makes the run `"inconclusive"` with the
+  `memory_read_unsupported` diagnostic, also under `ignore_gold_x`, on either
+  side, and whether or not an `assume` excludes the bad addresses. This also
+  covers unpacked arrays that Yosys turns into individual registers, such as
+  a `wire r [0:1]` driven by continuous assignments. Yosys can discard the
+  high bits of `r[i]` or fold `r[1'bx]` to element zero. The check accepts a
+  defined, nonnegative literal index such as `r[1]`. It declines a dynamic
+  read or a scalarized array whose name has a more complex subscript in
+  either source, even when an input assumption puts the index in range.
+- A **signed index** with its top bit set is negative, which the elaborated
+  address no longer shows. Where either side's sources hold a value that may be
+  signed and narrower than an `integer` (a `signed` declaration, `$signed`, a
+  `'s` literal, any size or type cast, or a word of a `signed` memory used in
+  an index), the top address bit of every memory read must also be a constant
+  `0`, or the run is `memory_read_unsupported`. This is judged for the sources
+  as a whole, not for each index.
+- **Two-state types are not modelled.** A `bit`, `byte`, `shortint`, `int`,
+  `longint` or two-state `enum` turns `x` into `0` in simulation, and the
+  lowered design keeps the `x`. One anywhere in a side's SystemVerilog sources
+  (a variable, a port, a cast, a `for (int i ...)` loop) makes the run
+  `"inconclusive"` with `two_state_unsupported`, also under `ignore_gold_x`.
+  Use `logic` or `integer`. A `parameter`/`localparam` of such a type is
+  accepted only where its value is certainly defined: every name in the
+  declaration is set to a single integer literal without `x` or `z`
+  (`parameter int W = 8`), and nothing on that side can override it. A computed
+  value (`C[2]`, `W * 2`) is refused, and so is every such constant on a side
+  with a `defparam` or a `#` outside a module header (a parameterized
+  instance; a delay reads the same).
+- **The sources are parsed once more** (one Yosys run per side) to find the
+  above. If one of these runs exceeds `timeout_s`, the run is `"inconclusive"`
+  with `process_timeout`. Their time is part of `elapsed_s`.
+- **Writes through a bit index** (`y[i] = d` in a process, `i` not constant) are
+  likewise modelled only where `i` is wired to inputs or constants. Otherwise
+  (a computed or conditionally executed index) the run is `"inconclusive"` with
+  `variable_write_unsupported`, because simulation writes nothing through an
+  `x` index and the proof's model does not.
+- **Tri-state logic is not modelled.** A `z` that passes through anything on its
+  way to an output (`a ? 1'bz : 1'b0`, `bufif0`, a gate reading a `z`) makes the
+  run `"inconclusive"` with the `tristate_unsupported` diagnostic, whether or
+  not an `assume` excludes the inputs that select it. The model checks run
+  before counterexample replay. If a check rejects the lowered netlists,
+  the report has `"counterexample": null`.
+- **Some gate primitives can become plain wires**, which keep a `z` that the
+  gate would turn into `x`: `buf`, `bufif0`/`bufif1`, and `and`/`or`/`xor` with
+  one input. Where either side's sources hold one and either side has a literal
+  `z` or an undriven net, the run is `"inconclusive"` with
+  `tristate_unsupported`.
+- **A `z` wired straight to an output** differs from `0`, `1` and `x` when the
+  whole port is a constant on both sides. Beside a signal on a bus (`{a, 1'bz}`)
+  the solver reads it as `0`, so a run that would be `"equivalent"` while only
+  one side has a literal `z` on that bit is `"inconclusive"` with
+  `tristate_unsupported`. The same `z` on both sides is equal.
+- The comparison is **symmetric**: an `x` in `gold` is not a don't-care, unless
+  [`ignore_gold_x`](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742)
+  is also set, whose gold-side mask then applies.
+- An **undriven** bit is `x` (Icarus reads it as `z`). A `z` written as such
+  (`1'bz`) is **not**: see above.
+- A net with **conflicting drivers** is not modelled as `x`: Yosys merges the
+  drivers before the proof, in either mode.
+- The proof uses Yosys's model of how `x` propagates, and each counterexample is
+  still replayed. Where the two models differ, so the replay does not reproduce
+  it, the status is `"inconclusive"`. A two-state replay (`sim_backend:
+  "verilator"`) reads `x` as `0`, so it cannot confirm an `x` difference, and
+  `"both"` reports the backends' disagreement: use `"iverilog"` (the default).
+
+#### Combining the fields
+
+`assume` restricts the inputs of any comparison: the default one,
+`three_valued`, or `ignore_gold_x` (#11742), which keeps its own miter and
+undefined-value modelling under it. `gold_x_outputs` is **not** narrowed by
+the assumption: it lists the outputs that can be `x` for any input, so it may
+name one the assumed proof never masked.
+
+None of these fields gets a proof past a declared blackbox instance: the
+[opaque-instance check](#opaque-instances-issues-9652-10887-10911) ends the run
+`"inconclusive"` before any proof is built. An `assume` on such a run is still
+checked against `gold`'s ports, so one that cannot be applied is exit `1`.
+
+For `gold` = `sel == 3 ? 1'b0 : d[sel]` and
+`gate` = `d[sel]` over a three-bit `d`, the pair is a `counterexample` at
+`sel == 3` under `three_valued`, and `equivalent` once `"assume": "sel != 3"`
+is added.
+
 ### `"yosys-sequential"` — register-correspondence sequential
 
 Orchestrates Yosys's own `equiv_make`/`equiv_simple`/`equiv_induct`/
@@ -1178,8 +1359,8 @@ counterexample that turns on a control's release may replay as
 
 RTL can leave a value undefined (`assign y = s ? 1'bx : a;`), and a gate
 netlist that resolves it to `0` or `1` is a legal implementation. The default
-proof does not know that: it models no undefined values, so it solves every
-`x` as `0`, and `assign y = a;` comes back as a `counterexample`.
+proof does not know that: it models no undefined values, so it solves an
+`x` that comes out of logic as `0`, and `assign y = a;` comes back as a `counterexample`.
 
 ```json
 {
@@ -1215,13 +1396,17 @@ What counts as `x` is what Yosys holds as `x` on the elaborated design:
 - an **undriven** bit, which Yosys ties to `x` (Icarus reads it as `z`), so a
   gold output you forgot to drive is a don't-care here. It is listed in
   `gold_x_outputs`;
-- **not** `z`: a gold bit assigned `1'bz` is compared, as without the option.
+- **not** `z`: a gold bit assigned `1'bz` is compared, as without the option
+  (so beside a signal on a bus it is solved as `0`, on either side).
 
-This is the synthesis reading of the RTL, which can be `x` where an RTL
-simulation of the same source shows a value. An `if` or `case` on an unknown
-selector takes one branch in a simulator, but the elaborated mux is `x` on
-every bit where its branches differ. `full_case` and `parallel_case` make the
-cases they rule out don't-cares, and a simulator ignores both attributes.
+Processes are read as an RTL simulation reads them (see
+[`three_valued`](#three_valued-compare-x-as-a-value)): an `if` on an unknown
+condition takes `else`, and a `case` on an unknown selector reaches its
+`default`, so those bits are compared, not masked. A `?:` with an unknown
+condition is `x` where its branches differ, as in a simulator. `full_case` and
+`parallel_case` make the cases they rule out don't-cares, and a simulator
+ignores both attributes, so there the mask can cover a bit a simulation shows as
+a value. A `casex` is `"inconclusive"`.
 
 **What the report says.** Both fields are present only when the option is on,
 so a report without them is from a strict proof.
@@ -1229,7 +1414,7 @@ so a report without them is from a strict proof.
 | Field | Type | Description |
 | --- | --- | --- |
 | `ignore_gold_x` | boolean | `true`: the verdict treats gold `x` bits as don't-care. |
-| `gold_x_outputs` | array\<string\> \| null | Sorted gold output port names with a bit that can be `x` for at least one Boolean input: where the verdict **may** have leaned on a don't-care. `[]` means the scan finished and no output can be `x`, so nothing was masked. `null` means **not established**, never "none": the proof run did not complete or never started (an [opaque instance](#opaque-instances-issues-9652-10887-10911) stops it), or a scan query timed out or failed (a `gold_x_scan_incomplete` warning). |
+| `gold_x_outputs` | array\<string\> \| null | Sorted gold output port names with a bit that can be `x` for at least one Boolean input: where the verdict **may** have leaned on a don't-care. `[]` means the scan finished and no output can be `x`, so nothing was masked. `null` means **not established**, never "none": the proof run did not complete or never started (an [opaque instance](#opaque-instances-issues-9652-10887-10911) stops it), the model checks rejected the lowered netlists, or a scan query timed out or failed (a `gold_x_scan_incomplete` warning). |
 
 The scan is a second Yosys run over the proof's own miter, one `sat` query per
 gold output (`equiv_gold_x.ys` / `equiv_gold_x.log` beside the other
@@ -1398,6 +1583,8 @@ already wrap their own port lists.
 | `register_map` | object\<string,string\> \| omitted | Issue #12115. **`"yosys-sequential"` only:** `{"<gate flip-flop>": "<gold flip-flop>"}`, the register pairs the register-transition check cannot find by name. Each name is a cell instance holding one flip-flop, or a net on the flip-flop's Q (`name[index]`). See "Stating the register map" above for identifiers and polarity. With `fsm_encoding`, `<signal>[<bit>]` of a state machine the map lists names a bit of its **encoded** register (#12355, "A re-encoded state machine with generated names"). `null` and `{}` are the same as omitted; anything else but an object of non-empty strings is exit `1`. Ignored by the `"yosys"` engine. |
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
+| `assume` | string \| omitted | Issue #11739. **`"yosys"` only** (`"yosys-sequential"` refuses it, exit `1`). A 1-bit Verilog expression over `gold`'s inputs, e.g. `"sel != 3"`: the two sides are compared only where it is `1`. Anything that cannot be applied, an explicit `null` included, is exit `1` naming `request.assume`; an expression no input satisfies is `"inconclusive"`, never `"equivalent"`. See "Assumptions and unknown values" above. |
+| `three_valued` | boolean \| omitted | Issue #11739. **`"yosys"` only** (`"yosys-sequential"` refuses `true`, exit `1`). `true` compares an unknown (`x`) output bit as a value of its own: `x` against `0` or `1` differs, `x` against `x` is equal, and inputs are `0` or `1`. Omitted or `false`, `x` out of logic is solved as `0`. A non-boolean is exit `1`. See "Assumptions and unknown values" above. |
 | `ignore_gold_x` | boolean \| omitted | Issue #11742. **`"yosys"` only.** `true` treats a gold output bit that is `x` as don't-care; default `false`. See [Don't-care `x` on the gold side](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742). |
 | `timeout_s` | number | Wall-clock budget in seconds (default `60`, overridden by `--timeout-s`). Must be positive. Each sequential stage (stage 1, register-transition check, stage 2) has its own budget, as does the reset base case for a mapped proof (#10176). The opaque-instance check has its own budget, whether it runs for a declared blackbox or after a proof script stopped at an instance nothing declares (#10911; the stopped run is charged to its stage). With `opaque_cut`, the planning pass covers that check. A sequential run can take up to 3x the budget for the proof stages, plus the applicable checks (see "Timeout and the inconclusive verdict"). |
 | `replay_compile_timeout_s` | number \| `null` \| omitted | Issue #11624. Budget in seconds for the simulator **compile** step of the counterexample replay, whichever `sim_backend` runs it; `null` is the same as omitted. Must be a positive finite number, at most `2000000` (exit `1`, named, before any proof runs). Omitted, each backend keeps its own default: `30` for `"iverilog"`, `300` for `"verilator"`. Independent of `timeout_s`, which bounds the Yosys proof only. See "Replay compile budget" above. |
@@ -1550,12 +1737,14 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) and `flatten_separator` (issue #11118) **only when the request gave them** — a request that does not use them echoes exactly as before -- and, likewise only when the request gave it, `opaque_cut` (issue #10869): `{instance, module, ports, assumes_same_macro}`, the matched instance, the module **both** sides instantiate, its `ports` at the instance's parameter values as `{name: {direction, width}}` (the macro's own directions, as declared), and `assumes_same_macro: true`, the assumption the verdict rests on (see "Proving around one macro or several"). A list selection (issue #11639) echoes `{instances, assumes_same_macro}` instead: one `{instance, module, ports}` entry per named instance, in name order, and the same `assumes_same_macro: true`; a request that gives a string keeps the one-instance shape. Only when the request set `opaque_cut_two_state_outputs: true` (issue #12039), either shape also carries `assumes_two_state_outputs: true`. A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `fsm_encoding` | string | **Present only when the request gave `fsm_encoding`** (#10176): the resolved absolute path of the FSM encoding map the proof decoded (see "FSM encoding map" above). A request without one echoes exactly as before. |
+| `assume` | string | **Present only when the request gave `assume`** (#11739): the expression, as written. The verdict holds only for inputs on which it is `1`. |
+| `three_valued` | boolean | **Present only when the request set `three_valued: true`** (#11739), and then `true`: `x` was compared as a value. |
 | `ignore_gold_x` / `gold_x_outputs` | boolean / array\<string\> \| null | **Present only when the request set `ignore_gold_x: true`** (#11742): the verdict is relaxed, and these are the gold outputs that can be `x`. `null` is "not established", unlike `[]`. See [Don't-care `x` on the gold side](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742). |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
-| `elapsed_s` | number | Elapsed seconds for the proof stages and the opaque-instance check (#10887), plus the `ignore_gold_x` output scan (#11742). With `opaque_cut`, this includes the wall-clock time of the entire planning pass, which covers both Yosys and Python validation. |
+| `elapsed_s` | number | Elapsed seconds for the proof stages and the opaque-instance check (#10887), plus the `ignore_gold_x` output scan (#11742) and, under `three_valued` or `ignore_gold_x`, the source parses. With `opaque_cut`, this includes the wall-clock time of the entire planning pass, which covers both Yosys and Python validation. |
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
-| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`), or an instance of a declared blackbox (`opaque_cell_unprovable`, severity `error`, issues #9652/#10887 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run, except that an `opaque_cut` whose direct macro wiring passes through a Liberty buffer cell adds `opaque_cut_liberty_buffer_assumed_wire` (severity `warning`, issue #11734) after any other entry -- see "What a macro output may be". |
+| `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`), or an instance of a declared blackbox (`opaque_cell_unprovable`, severity `error`, issues #9652/#10887 — see "Opaque instances" below), or an `assume` no input satisfies (`assumption_unsatisfiable`, severity `error`, issue #11739), or a `three_valued` run over tri-state logic (`tristate_unsupported`, severity `error`, issue #11739), or a `three_valued` / `ignore_gold_x` run over a memory read whose address can be `x` or out of range (`memory_read_unsupported`, severity `error`, issue #11739), or through a bit-index write whose index can be `x` (`variable_write_unsupported`, severity `error`, issue #11739), or over a `casex`, a `casez` whose labels cannot be shown disjoint, or a `casez` beside an undriven net or a `z` in logic (`casex_unsupported` / `casez_priority_unsupported` / `casez_undriven_unsupported`, severity `error`, issue #11739), or over a two-state SystemVerilog type (`two_state_unsupported`, severity `error`, issue #11739). Empty on a clean `"equivalent"`/`"counterexample"` run, except that an `opaque_cut` whose direct macro wiring passes through a Liberty buffer cell adds `opaque_cut_liberty_buffer_assumed_wire` (severity `warning`, issue #11734) after any other entry -- see "What a macro output may be". |
 | `coverage` | object | **Issue #11252.** What the verdict compared — the compared top-level output bits, and for `"yosys-sequential"` the `$equiv` cells and registers of stage 1's final refinement pass. Always present, both engines; a value the run did not establish is `null`, never `0`. See "Coverage" below. Evidence, not bookkeeping: `--check --rerun` diffs it. |
 | `artifacts` | object | `{script_path, netlist_path, log_path, attempt_dir}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. When the opaque-instance check stops the run, `script_path` and `log_path` name the check's script and log and `netlist_path` is `null`. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. The run owns that directory while it runs (see "Concurrent runs" below). A later run replaces the files at these paths; `attempt_dir` (issue #11349) is this run's own directory, which no later run rewrites. A cut also retains the validated, content-addressed RTLIL designs. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. **Always present (issue #11252):** `input.source_hashes`, the per-file breakdown of `content_hash` — `{"gold": [{path, sha256}, ...], "gate": [...]}`, one entry per `sources` file of each side in request order, `sha256` the bare hex digest — so a committed report can say *which side* changed without a caller re-hashing every input. `content_hash` keeps its frozen recipe and its value; both engines derive it from the same pre-proof digests as `source_hashes`; cheap-mode `--check` reads neither `source_hashes` nor `coverage`. Additive; no `schema_version` bump. **Present exactly when `aux_content_hash` is (issue #12330):** `input.aux_hashes`, its per-file breakdown — see "Per-file auxiliary evidence" below. |
@@ -1623,7 +1812,7 @@ the request error above.
 | --- | --- | --- |
 | `inputs` | object\<string, object\> | `{name: {bin, width, value}}` for every top-level input port — the concrete vector the SAT solver found (and, on a successful confirmation, the exact vector `iverilog`/`vvp` re-ran). `bin` is the exact-width bit string; `value` is the decoded unsigned integer, or `null` if any bit is undefined. |
 | `gold_outputs` / `gate_outputs` | object\<string, object\> | Same `{bin, width, value}` shape, per output port, as reported by the SAT solver for `gold`/`gate` respectively under `inputs`. |
-| `diverging_outputs` | array\<string\> | Sorted output port names where the two sides differ under `inputs`: those whose `gold_outputs`/`gate_outputs` differ (a bus can legally share some bits and diverge on others), plus, when the replay confirmed the counterexample (`confirmed_by_simulation: true`), those whose **replayed** bits differ (issue #11255). The solver's table comes from a `sat` run without `-enable_undef`, which prints an `x` output as `0`, so an `x`-against-a-value difference reaches this list with **equal** `gold_outputs`/`gate_outputs` — both stay the solver's model; the replayed bits are in `simulation.gold_outputs`/`gate_outputs`. Under [`ignore_gold_x`](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742) the `sat` run does model undef, the table shows `x`, and the list follows the masked rule of that section. The list is therefore nonempty whenever `confirmed_by_simulation` is `true`. It is the solver's own list alone, and can be empty, when the replay could not run (`confirmed_by_simulation: null`, `simulation: null`, a `simulation_unavailable` diagnostic) or did not reproduce the divergence (`confirmed_by_simulation: false`, `status` downgraded to `"inconclusive"`). |
+| `diverging_outputs` | array\<string\> | Sorted output port names where the two sides differ under `inputs`: those whose `gold_outputs`/`gate_outputs` differ (a bus can legally share some bits and diverge on others), plus, when the replay confirmed the counterexample (`confirmed_by_simulation: true`), those whose **replayed** bits differ (issue #11255). By default the solver's table comes from a `sat` run without `-enable_undef`, which prints an `x` output as `0` (under `three_valued` it prints `x`, and the value's `value` is `null`), so an `x`-against-a-value difference reaches this list with **equal** `gold_outputs`/`gate_outputs` — both stay the solver's model; the replayed bits are in `simulation.gold_outputs`/`gate_outputs`. Under [`ignore_gold_x`](#dont-care-x-on-the-gold-side-requestignore_gold_x-issue-11742) the `sat` run does model undef, the table shows `x`, and the list follows the masked rule of that section. The list is therefore nonempty whenever `confirmed_by_simulation` is `true`. It is the solver's own list alone, and can be empty, when the replay could not run (`confirmed_by_simulation: null`, `simulation: null`, a `simulation_unavailable` diagnostic) or did not reproduce the divergence (`confirmed_by_simulation: false`, `status` downgraded to `"inconclusive"`). |
 | `confirmed_by_simulation` | boolean \| null | `true` when a separate simulator (`iverilog`/`vvp` by default) reproduced a divergence using the Yosys-elaborated models (top-level `status` stays `"counterexample"`). The flag verifies replay of the witness under those models, not that the models match the sources or the Liberty file. `false` when the re-simulation ran but did **not** reproduce it — the top-level `status` is downgraded to `"inconclusive"` in this case (issue #1349: an unproven-`$equiv`/miter artifact is not a demonstrated functional difference), and `diagnostics` carries the `counterexample_not_reproduced` explanation; `null` when confirmation could not be attempted at all (e.g. `iverilog` not installed — see `diagnostics`), in which case `status` is left as the solver's own `"counterexample"` verdict since there is no simulation evidence either way. |
 | `simulation` | object \| null | `{engine, engine_version, four_state, gold_outputs, gate_outputs, diverging_outputs, iverilog_binary, vvp_binary}` from the independent **canonical** replay run (`iverilog`/`vvp` unless `sim_backend` says otherwise) — `gold_outputs`/`gate_outputs` here are raw `{name: bin_string}`, not the richer `{bin, width, value}` shape above. `four_state` declares whether that backend models `x`/`z` at all (`true` for Icarus, `false` for Verilator). `iverilog_binary`/`vvp_binary` (issue #2423) are the resolved absolute paths of the executables that produced this replay — see "Engine" above; both keys are absent (not `null`) when the canonical backend is `verilator`, which this issue adds no override for. `null` (the whole `simulation` object) when confirmation could not be attempted. |
 | `simulation_cross_check` | object \| null | **`sim_backend: "both"` only** (`null` otherwise, #2223). The second (Verilator) replay's own `{engine, engine_version, four_state, gold_outputs, gate_outputs, diverging_outputs, confirmed_by_simulation}`, plus `agreement` (`"agree"` / `"disagree"` / `"unavailable"`) and `output_mismatches` — one `{side, name, canonical, cross_check, explained_by}` entry per differing signal (`explained_by: "two_state_backend"` for a difference the declared 2-state/4-state gap accounts for, `null` for a real disagreement). On `"unavailable"` (no `verilator` installed) every result field is `null`; the canonical evidence above is unaffected. See "Backend agreement policy" above. |
@@ -2175,6 +2364,11 @@ reproduce *from this request*".
   - **`register_map` is compared likewise** (issue #12115): when the report
     echoes one or the request names one, one more `checks[]` entry follows,
     `field: "register_map"`. A changed, dropped or added entry is `drifted`.
+  - **`assume` and `three_valued` are compared too** (issue #11739): when the
+    report echoes one or the request turns one on, an entry named for it
+    follows any `reset`, `ignore_gold_x` and `register_map` checks. Adding,
+    dropping or changing either field is `drifted`. Expressions are compared
+    as text, so a respelling counts. `--rerun` diffs the same two fields.
   - **`ignore_gold_x` is compared too** (issue #11742): when the report
     or the request turns it on, one more `checks[]` entry follows any
     `reset` one, `field: "ignore_gold_x"`, the report's echo (absent reads

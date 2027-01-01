@@ -35,6 +35,7 @@ from .equiv_opaque_marker import (
     new_declaration_marker,
     normalize_declaration_marker,
 )
+from .equiv_policy import proc_lines
 from .equiv_yosys import (
     INSTANCE_GUARD,
     _run_yosys_subprocess,
@@ -141,6 +142,7 @@ def opaque_check(
     sequential: bool = False,
     private_root: str | None = None,
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
+    keep_x: bool = False,
     instance_found: bool = False,
 ) -> OpaqueStop:
     """Check both sides before optimization can drop an unused macro (#10887).
@@ -168,7 +170,7 @@ def opaque_check(
         lines += [
             f"hierarchy -check -top {side['top']}",
             *declaration_marker_lines(marker),
-            "proc",
+            *proc_lines(keep_x),
             f"write_json {yosys_path_token(dumps[label])}",
             f"write_rtlil {yosys_path_token(designs[label])}",
             "design -reset",

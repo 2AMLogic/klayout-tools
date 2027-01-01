@@ -27,6 +27,9 @@ Invariants that live only in code, and must be preserved:
 
 - A solver timeout is never ``"equivalent"``: it reports ``"inconclusive"``,
   distinct from a proven ``"counterexample"``.
+- ``request.assume`` (issue #11739) is applied or refused, never dropped, and
+  one no input satisfies is ``"inconclusive"``. The report echoes it, as it
+  does ``request.three_valued``: see ``equiv_policy`` and ``equiv_assume``.
 - A solver counterexample is replayed independently through ``iverilog``/
   ``vvp`` (or Verilator, per ``request.sim_backend``). If the replay does
   not reproduce the divergence (``confirmed_by_simulation: False``) the
@@ -71,8 +74,14 @@ from . import equiv_sequential
 from ._jsonnum import is_int, is_number
 from ._yosys_error_messages import yosys_error_message  # noqa: F401 -- test hook
 from .equiv_artifacts import artifact_workspace
-from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
-from .equiv_combinational import run_combinational
+from .equiv_aux import (
+    ProofInputs,  # noqa: F401 -- re-exported: test hook
+    _equiv_aux_hash,  # noqa: F401 -- re-exported: test hook
+)
+from .equiv_combinational import (
+    _write_script,  # noqa: F401 -- re-exported for tests
+    run_combinational,
+)
 from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
@@ -80,6 +89,7 @@ from .equiv_gold_x import resolve_ignore_gold_x
 from .equiv_opaque import plan_opaque_cut
 from .equiv_paths import validate_engine_paths
 from .equiv_pdk import _resolve_request_sides
+from .equiv_policy import resolve_policy
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
     DEFAULT_SIM_BACKEND,
@@ -113,7 +123,6 @@ from .equiv_yosys import (  # noqa: F401 -- re-exported: test-accessed helpers
     _run_yosys_subprocess,
     _sequential_error_message,
     _side_prep_lines,
-    _write_script,
     _write_yosys_log,
     _YosysRunResult,
 )
@@ -231,12 +240,10 @@ def run_equiv(
     # not only once a counterexample reaches the replay compile that reads it.
     check_replay_compile_timeout_s(request_doc)
 
-    # The checks above run in this fixed order on purpose (engine, then the
-    # yosys binary, then sim backend, then timeout, then the replay compile
-    # budget, then the sides -- with the top-level `pdk` selector resolved
-    # first, issue #10194 -- then `port_map`, `fsm_encoding`, `reset` and the
-    # engine paths): it decides which error a request with several problems
-    # reports, so it must not be reshuffled by a tidy-up.
+    # Validation order determines which error a request with several problems
+    # reports. Check both timeouts before resolving the sides (pdk first,
+    # #10194), then check the port map, FSM encoding, reset, comparison
+    # policies and engine paths in that order.
     gold, gate, pdk_liberty = _resolve_request_sides(
         request_doc, request_dir, _resolve_side
     )
@@ -244,6 +251,7 @@ def run_equiv(
     fsm_encoding = resolve_fsm_encoding(request_doc, request_dir, engine)
     reset = resolve_reset(request_doc, engine)
     ignore_gold_x = resolve_ignore_gold_x(request_doc, engine)
+    policy = resolve_policy(request_doc, engine)
     # Issue #10258: last of the request checks, before any engine script is
     # written -- a path Yosys could not open literally is a request error,
     # never a misread file or an injected script command.
@@ -300,6 +308,7 @@ def run_equiv(
                 request_doc=request_doc,
                 request_dir=request_dir,
                 ignore_gold_x=ignore_gold_x,
+                policy=policy,
                 run_yosys_fn=_run_yosys_subprocess,
                 confirm_fn=confirm_counterexample,
             )

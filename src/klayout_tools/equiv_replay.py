@@ -21,6 +21,7 @@ from typing import Any
 from ._paths import resolve_tool_binary as resolve_tool_binary
 from .equiv_errors import EquivError as EquivError
 from .equiv_gold_x import bits_differ
+from .equiv_policy import differing_outside_shared_x
 from .equiv_replay_async import level_async_replay_netlist
 from .equiv_replay_backends import (  # noqa: F401  (re-exported)
     _IVERILOG_BINARY_ENV_VAR,
@@ -439,6 +440,7 @@ def confirm_counterexample(
     request_doc: dict[str, Any],
     request_dir: str,
     ignore_gold_x: bool = False,
+    three_valued: bool = False,
 ) -> None:
     """Independently confirm ``counterexample`` by actually running it
     through the flattened netlists: the combinational single-vector mode
@@ -451,6 +453,9 @@ def confirm_counterexample(
     the sorted union with the replay's own; ``gold_outputs`` /
     ``gate_outputs`` stay the solver's model.
 
+    Under ``three_valued`` (#11739) a replayed difference on a bit the
+    solver's model holds ``x`` on both sides does not count.
+
     Under ``ignore_gold_x`` (#11742) a replayed bit counts only where neither
     the replay nor the solver's model holds gold ``x``. The solver's half
     covers what a replay cannot show as ``x``: every bit under a two-state
@@ -461,9 +466,10 @@ def confirm_counterexample(
     def _summary(stdout):
         gold, gate = _parse_replay_outputs(stdout)
         fields = {"gold_outputs": gold, "gate_outputs": gate}
-        fields["diverging_outputs"] = diverging_names(
-            gold, gate, solver_gold if ignore_gold_x else None
-        )
+        names = diverging_names(gold, gate, solver_gold if ignore_gold_x else None)
+        if three_valued:
+            names = differing_outside_shared_x(names, gold, gate, counterexample)
+        fields["diverging_outputs"] = names
         return fields, {0: {"gold": gold, "gate": gate}}
 
     run_counterexample_confirmation(
