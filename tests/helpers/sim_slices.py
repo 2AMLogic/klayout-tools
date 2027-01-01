@@ -12,8 +12,10 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_merge, sim_slice_merge
 from klayout_tools.sim_slice import UnitSlice
 
 #: The ten units of :func:`write_request`, in request order.
@@ -110,3 +112,11 @@ def stable(corner: dict) -> dict:
     """The fields of a row that do not depend on when or where it ran."""
     keys = ("corner_id", "process", "status", "monte_carlo", "measurements")
     return {key: corner[key] for key in (*keys, "diagnostics")}
+
+
+def refused(request, paths, code, exit_code, match=None):
+    """The merge of ``paths`` is refused with this code and exit code."""
+    with pytest.raises(sim_merge.MergeError, match=match) as excinfo:
+        sim_slice_merge.merge_slices(str(request), paths)
+    assert excinfo.value.code == code
+    assert excinfo.value.exit_code == exit_code

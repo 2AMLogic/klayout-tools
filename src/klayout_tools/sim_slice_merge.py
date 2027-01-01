@@ -11,11 +11,13 @@ report. A set is merged only when it is that expansion, once:
 
 * every report is a slice (``environment.slice``) of this request
   (``environment.request_identity``) and of this expansion
-  (``slice.units_sha256`` -- two grids can share a request identity, which
-  leaves the corner grid out);
+  (``slice.expansion_sha256`` -- two grids can share a request identity, which
+  leaves the corner grid out, and even every corner id);
 * each row is the request's unit at its position: ``corner_id``, sample index
   and all three seeds;
-* the slices tile ``0..total`` with no gap, repeat or overlap.
+* the slices tile ``0..total`` with no gap, repeat or overlap;
+* the slices read the same netlist and model files, as far as their reports
+  record them.
 
 Anything else is a :class:`~klayout_tools.sim_merge.MergeError` refusal with
 the class's code. The merged report's rows are the slices' in unit order, and
@@ -46,7 +48,6 @@ from . import (
 )
 from ._jsonnum import is_int
 from ._provenance import sha256_file
-from .sim_batch_complete_identity import units_sha256
 from .sim_errors import SimError
 from .sim_measurement_grading import _attach_not_reached_count
 from .sim_merge import MergeError
@@ -70,6 +71,7 @@ _AGREED = (
     ("environment", "netlist_identity", "netlist identity"),
     ("environment", "netlist_sha256", "netlist digest"),
     ("environment", "models_lib_sha256", "model library digest"),
+    ("environment", "models_param_file_sha256", "model parameter file digest"),
 )
 
 
@@ -151,11 +153,11 @@ def _load_slice(path: str) -> _Slice:
         or offset < 0
         or count < 1
         or offset + count > total
-        or not isinstance(block.get("units_sha256"), str)
+        or not isinstance(block.get("expansion_sha256"), str)
     ):
         raise MergeError(
             f"{path}: environment.{sim_slice.ENVIRONMENT_KEY} is not a valid "
-            "slice record (offset, count, total, units_sha256)"
+            "slice record (offset, count, total, expansion_sha256)"
         )
     return _Slice(path, report, offset, count, block)
 
@@ -197,12 +199,12 @@ def _foreign(part: _Slice, resolved: Any, digest: str) -> tuple[str, str] | None
             f"{resolved.request_identity} -- the slice was run from another "
             "request (a different seed, sample count, netlist or measurement)"
         )
-    if part.block["total"] != len(points) or part.block["units_sha256"] != digest:
+    if part.block["total"] != len(points) or part.block["expansion_sha256"] != digest:
         return sim_merge.CODE_CORNER_MISMATCH, (
             f"{part.path}: cut from another expansion -- {part.block['total']} "
-            f"unit(s), units_sha256 {part.block['units_sha256']}, where this "
-            f"request expands to {len(points)} with {digest} (the corner grid, "
-            "exclusions or seeds differ)"
+            f"unit(s), expansion_sha256 {part.block['expansion_sha256']}, where "
+            f"this request expands to {len(points)} with {digest} (the corner "
+            "grid, exclusions or seeds differ)"
         )
     rows = part.report["corners"]
     if len(rows) != part.count:
@@ -265,6 +267,53 @@ def _tiling(parts: list[_Slice], total: int) -> list[tuple[str, str]]:
     return problems
 
 
+def _section_library_digests(part: _Slice) -> list[Any]:
+    """Each per-section library's digest. Every slice lists the request's whole
+    set, in one order; the paths beside them are the host's own."""
+    entries = (part.report.get("environment") or {}).get("corner_section_libs")
+    return [
+        entry.get("sha256") if isinstance(entry, dict) else entry
+        for entry in entries or []
+    ]
+
+
+def _edited_dependencies(parts: list[_Slice]) -> list[str]:
+    """Model library dependencies that two slices read differently.
+
+    Whole closures are not comparable: a slice lists only the sections it ran,
+    and what one ``.lib`` card resolves to depends on the cards before it. Two
+    facts are. A path relative to one root library is one file, whichever
+    section reached it, so its digest may not change; and one sequence of cards
+    resolves to one set of files. A slice without an observation (``null``)
+    says nothing here.
+    """
+    from . import sim_model_closure  # reaches the runners, as _resolve's sim does
+
+    digests: dict[tuple[str, str], tuple[str, _Slice]] = {}
+    resolutions: dict[tuple[tuple[str, str], ...], tuple[list[Any], _Slice]] = {}
+    problems: dict[str, None] = {}  # ordered, each once: sections share files
+    for part in parts:
+        for group in sim_model_closure.runner_closure(part.report) or []:
+            for entry in group:
+                for name, digest in entry["files"].items():
+                    key = (entry["library"], name)
+                    known, first = digests.setdefault(key, (digest, part))
+                    if known != digest:
+                        problems[
+                            f"{part.path}: {entry['library']} dependency {name!r} "
+                            f"has digest {digest}, {known} in {first.path}"
+                        ] = None
+            cards = tuple((entry["library"], entry["section"]) for entry in group)
+            files = [sorted(entry["files"]) for entry in group]
+            resolved, first = resolutions.setdefault(cards, (files, part))
+            if resolved != files:
+                problems[
+                    f"{part.path}: the model cards {list(cards)} read files {files}, "
+                    f"{resolved} in {first.path}"
+                ] = None
+    return list(problems)
+
+
 def _disagreements(parts: list[_Slice]) -> list[str]:
     def read(part: _Slice, where: str, key: str) -> Any:
         report = part.report
@@ -281,13 +330,18 @@ def _disagreements(parts: list[_Slice]) -> list[str]:
                     f"{part.path}: {label} {mine!r} differs from {theirs!r} "
                     f"in {parts[0].path}"
                 )
+        if _section_library_digests(part) != _section_library_digests(parts[0]):
+            problems.append(
+                f"{part.path}: per-section model library digests differ from "
+                f"{parts[0].path}"
+            )
         if sim_merge._capture_only(part.report) != sim_merge._capture_only(
             parts[0].report
         ):
             problems.append(
                 f"{part.path}: coverage.capture_only differs from {parts[0].path}"
             )
-    return problems
+    return problems + _edited_dependencies(parts)
 
 
 def merge_slices(
@@ -303,7 +357,7 @@ def merge_slices(
     """
     resolved = _resolve(request_path, pdk_root)
     points = resolved.corner_points
-    digest = units_sha256(points)
+    digest = sim_slice.expansion_sha256(points)
     parts = [_load_slice(path) for path in report_paths]
     problems = [
         found for part in parts if (found := _foreign(part, resolved, digest))
@@ -415,7 +469,7 @@ def _merge(
         "kind": MERGE_KIND,
         "shard_count": len(parts),
         "unit_count": len(corners),
-        "units_sha256": digest,
+        "expansion_sha256": digest,
         "shards": [
             {
                 "id": f"{part.offset}:{part.count}",

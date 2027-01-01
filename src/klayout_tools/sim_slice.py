@@ -16,23 +16,27 @@ Monte Carlo samples), after every seed is derived:
 * ``--units START:COUNT`` -- ``COUNT`` units from zero-based ``START``.
 
 Both resolve to one ``(offset, count)`` run of the unit list. The report
-records it as ``environment.slice`` together with ``units_sha256``, the digest
-of the *whole* expansion: two requests can share a ``request_identity`` (which
-leaves the corner grid out) and still expand to different units, and that
-digest is what tells their slices apart. :mod:`klayout_tools.sim_slice_merge`
-recombines the saved slices.
+records it as ``environment.slice`` together with ``expansion_sha256``, the
+digest of the *whole* expansion: two requests can share a ``request_identity``
+(which leaves the corner grid out) and still expand to different units, and
+that digest is what tells their slices apart.
+:mod:`klayout_tools.sim_slice_merge` recombines the saved slices.
 
 A light leaf: nothing here imports ``sim.py``.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from . import sim_derive
 from ._jsonnum import is_int
-from .sim_batch_complete_identity import units_sha256
+from .sim_corner_point import CornerPoint
+from .sim_corners import _corner_points_to_wire
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
 
@@ -41,6 +45,21 @@ ENVIRONMENT_KEY = "slice"
 
 #: The request field whose report block reduces every unit of the request.
 _SENSITIVITY_FIELD = "mismatch_sensitivity"
+
+
+def expansion_sha256(points: Sequence[CornerPoint]) -> str:
+    """Digest of everything the expansion settles about each unit, in order.
+
+    A corner id is a label: it does not spell a named bundle's sections, which
+    rail a lone supply value drives, or the initial state a rule selected. This
+    digests the fleet wire form of each point instead, which carries every
+    field a unit's deck is written from and section libraries as the request
+    declares them, so it is the same on every host. It is not
+    :func:`~klayout_tools.sim_batch_complete_identity.units_sha256`, whose
+    ids-and-seeds recipe saved batch records are matched on.
+    """
+    blob = json.dumps(_corner_points_to_wire(list(points)), sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 class SliceUsageError(SimError):
@@ -190,5 +209,5 @@ def apply(
     block: dict[str, Any] = {"offset": offset, "count": count, "total": len(points)}
     if selection.shard is not None:
         block["shard_index"], block["shard_count"] = selection.shard
-    block["units_sha256"] = units_sha256(points)
+    block["expansion_sha256"] = expansion_sha256(points)
     return points[offset : offset + count], {ENVIRONMENT_KEY: block}

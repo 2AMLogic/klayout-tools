@@ -39,7 +39,7 @@
         "shard_count": { "type": "integer", "minimum": 1 },
         "kind": { "const": "unit_slices", "description": "--slices only: the shards are unit slices of one request." },
         "unit_count": { "type": "integer", "minimum": 1, "description": "--slices only: units in the request's expansion, all merged." },
-        "units_sha256": { "type": "string", "description": "--slices only: digest of the whole expansion, as in every slice's environment.slice." },
+        "expansion_sha256": { "type": "string", "description": "--slices only: digest of the whole expansion, as in every slice's environment.slice." },
         "shards": {
           "type": "array",
           "minItems": 1,

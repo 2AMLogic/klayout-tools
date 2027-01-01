@@ -25,6 +25,7 @@ from helpers.sim_slices import (
 )
 from klayout_tools import sim, sim_remote, sim_slice
 from klayout_tools.cli import main
+from klayout_tools.sim_corner_point import CornerPoint
 from klayout_tools.sim_slice import UnitSlice
 
 pytestmark = pytest.mark.usefixtures(
@@ -142,7 +143,7 @@ def test_slice_rows_and_identity_are_the_unsplit_runs(tmp_path, engine):
             environment["request_identity"] == full["environment"]["request_identity"]
         )
         assert environment["monte_carlo"] == full["environment"]["monte_carlo"]
-        digests.add(environment["slice"]["units_sha256"])
+        digests.add(environment["slice"]["expansion_sha256"])
         assert [stable(c) for c in report["corners"]] == [
             stable(c) for c in full["corners"][offset : offset + count]
         ]
@@ -256,6 +257,50 @@ def test_requests_that_reduce_every_unit_are_not_sliced(fields, message):
 def test_no_selection_leaves_the_units_alone():
     points = [object(), object()]
     assert sim_slice.apply(None, _resolved(backend="batch"), points) == (points, {})
+
+
+#: One other value per :class:`CornerPoint` field a unit's deck is written from.
+_OTHER = {
+    "process": "ss",
+    "process_sections": ["ss", "res"],
+    "process_section_libs": ["mos.lib", None],
+    "supply_v": {"vddio": 1.0},
+    "temperature_c": 85.0,
+    "params": {"cl": 2},
+    "nodeset": {"out": 0.5},
+    "initial_conditions": {"out": 0.5},
+    "analysis_args": "1n 2u",
+    "options": {"reltol": 1e-4},
+    "sample_index": 1,
+    "mc_seed": {"rndseed": 2},
+    "variant": "low",
+    "mc_injected": [{"name": "dvt", "value": 0.1}],
+    "supply_waveforms": ("vdd",),
+}
+#: Paths this host resolved, which another host may spell differently.
+_HOST_PATHS = {"process_section_libs_resolved", "param_file"}
+
+
+def test_expansion_digest_covers_every_field_of_a_unit():
+    """A field added to ``CornerPoint`` has to be placed here: two expansions
+    that differ in it are different runs, or it is this host's own detail."""
+    assert set(_OTHER) | _HOST_PATHS == set(CornerPoint.__slots__)
+    base = {
+        "process": "typ",
+        "process_sections": ["tt", "res"],
+        "supply_v": {"vdd": 1.0},
+        "temperature_c": 27.0,
+        "sample_index": 0,
+        "mc_seed": {"rndseed": 1},
+    }
+    digests = {
+        sim_slice.expansion_sha256([CornerPoint(**{**base, **change})])
+        for change in ({}, *({name: value} for name, value in _OTHER.items()))
+    }
+    assert len(digests) == 1 + len(_OTHER)
+    here = CornerPoint(**base, process_section_libs_resolved=["/here/mos.lib", None])
+    here.param_file = "/here/params.inc"
+    assert sim_slice.expansion_sha256([here]) in digests
 
 
 def test_deck_list_request_refuses_a_slice(tmp_path, engine):

@@ -22,6 +22,7 @@ from helpers.sim_slices import (
     UNITS,
     ids,
     install_engine,
+    refused,
     run,
     save,
     stable,
@@ -267,36 +268,29 @@ def test_merged_report_matches_the_published_schema(slices):
     )
 
 
-def _refused(request, paths, code, exit_code, match=None):
-    with pytest.raises(sim_merge.MergeError, match=match) as excinfo:
-        sim_slice_merge.merge_slices(str(request), paths)
-    assert excinfo.value.code == code
-    assert excinfo.value.exit_code == exit_code
-
-
 def test_missing_slice_is_refused(slices):
     request, paths = slices
-    _refused(request, [paths[0], paths[2]], "missing_shard", 5, "units 4 to 6")
-    _refused(request, paths[:2], "missing_shard", 5, "units 7 to 9")
-    _refused(request, paths[1:], "missing_shard", 5, "units 0 to 3")
+    refused(request, [paths[0], paths[2]], "missing_shard", 5, "units 4 to 6")
+    refused(request, paths[:2], "missing_shard", 5, "units 7 to 9")
+    refused(request, paths[1:], "missing_shard", 5, "units 0 to 3")
 
 
 def test_duplicate_slice_is_refused(tmp_path, slices):
     request, paths = slices
     again = save(tmp_path, "again.json", json.loads(Path(paths[1]).read_text()))
-    _refused(request, [*paths, again], "duplicate_shard", 6, "second report")
+    refused(request, [*paths, again], "duplicate_shard", 6, "second report")
 
 
 def test_overlapping_slice_is_refused(tmp_path, engine, slices):
     request, paths = slices
     wide = save(tmp_path, "wide.json", run(request, "wide", UnitSlice(units=(2, 4))))
-    _refused(request, [*paths, wide], "overlapping_slices", 11, "overlap")
+    refused(request, [*paths, wide], "overlapping_slices", 11, "overlap")
     # An overlap is not cover: the units past it are still missing.
-    _refused(request, [paths[0], wide], "overlapping_slices", 11, "units 6 to 9")
+    refused(request, [paths[0], wide], "overlapping_slices", 11, "units 6 to 9")
     # A slice wholly inside another is named against the one that holds it.
     inner = save(tmp_path, "inner.json", run(request, "inner", UnitSlice(units=(1, 2))))
     message = r"inner\.json: units 1 to 2 overlap \S*slice0\.json \(units 0 to 3\)$"
-    _refused(request, [*paths, inner], "overlapping_slices", 11, message)
+    refused(request, [*paths, inner], "overlapping_slices", 11, message)
 
 
 def test_slice_of_another_seed_is_refused(tmp_path, engine, slices):
@@ -307,7 +301,7 @@ def test_slice_of_another_seed_is_refused(tmp_path, engine, slices):
         monte_carlo={"n": 5, "seed": 7, "vary": "mismatch", "k_sigma": 3},
     )
     foreign = save(tmp_path, "foreign.json", run(reseeded, "foreign", SHARDS[1]))
-    _refused(
+    refused(
         request, [paths[0], foreign, paths[2]], "request_mismatch", 9, "another request"
     )
 
@@ -334,7 +328,7 @@ def test_slice_of_another_grid_with_the_same_identity_is_refused(
 
     mixed = list(paths)
     mixed[index] = save(tmp_path, "regridded-slice.json", report)
-    _refused(request, mixed, "corner_mismatch", 8, "another expansion")
+    refused(request, mixed, "corner_mismatch", 8, "another expansion")
 
 
 def test_rows_that_are_not_the_requests_units_are_refused(tmp_path, slices):
@@ -344,12 +338,12 @@ def test_rows_that_are_not_the_requests_units_are_refused(tmp_path, slices):
     reseeded = copy.deepcopy(report)
     reseeded["corners"][0]["monte_carlo"]["seed"] += 1
     path = save(tmp_path, "reseeded-row.json", reseeded)
-    _refused(request, [paths[0], path, paths[2]], "corner_mismatch", 8, "unit 4")
+    refused(request, [paths[0], path, paths[2]], "corner_mismatch", 8, "unit 4")
 
     short = copy.deepcopy(report)
     short["corners"].pop()
     path = save(tmp_path, "short.json", short)
-    _refused(request, [paths[0], path, paths[2]], "corner_mismatch", 8, "2 row")
+    refused(request, [paths[0], path, paths[2]], "corner_mismatch", 8, "2 row")
 
 
 def test_slices_that_simulated_different_netlists_are_refused(tmp_path, slices):
@@ -357,7 +351,7 @@ def test_slices_that_simulated_different_netlists_are_refused(tmp_path, slices):
     report = json.loads(Path(paths[2]).read_text())
     report["environment"]["netlist_sha256"] = "0" * 64
     other = save(tmp_path, "other-netlist.json", report)
-    _refused(
+    refused(
         request,
         [paths[0], paths[1], other],
         "inconsistent_shards",
@@ -367,7 +361,7 @@ def test_slices_that_simulated_different_netlists_are_refused(tmp_path, slices):
     report = json.loads(Path(paths[2]).read_text())
     report["coverage"]["capture_only"] = True
     other = save(tmp_path, "capture-only.json", report)
-    _refused(request, [*paths[:2], other], "inconsistent_shards", 10, "capture_only")
+    refused(request, [*paths[:2], other], "inconsistent_shards", 10, "capture_only")
 
 
 def test_independent_monte_carlo_reports_stay_ineligible(tmp_path, engine, slices):
@@ -397,8 +391,14 @@ def test_independent_monte_carlo_reports_stay_ineligible(tmp_path, engine, slice
     ("block", "message"),
     [
         ({"offset": 0, "count": 4, "total": 10}, "not a valid slice record"),
-        ({"offset": 8, "count": 4, "total": 10, "units_sha256": "x"}, "not a valid"),
-        ({"offset": "0", "count": 4, "total": 10, "units_sha256": "x"}, "not a valid"),
+        (
+            {"offset": 8, "count": 4, "total": 10, "expansion_sha256": "x"},
+            "not a valid",
+        ),
+        (
+            {"offset": "0", "count": 4, "total": 10, "expansion_sha256": "x"},
+            "not a valid",
+        ),
     ],
 )
 def test_malformed_slice_record_cannot_be_merged(tmp_path, slices, block, message):

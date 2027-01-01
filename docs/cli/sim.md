@@ -10805,7 +10805,7 @@ units, in unit order, plus `environment.slice`:
     "slice": {
       "offset": 4, "count": 3, "total": 10,
       "shard_index": 1, "shard_count": 3,
-      "units_sha256": "2930fe15..."
+      "expansion_sha256": "9f4aa30c..."
     }
   }
 }
@@ -10814,11 +10814,16 @@ units, in unit order, plus `environment.slice`:
 - `offset`, `count`, `total` — the first unit, how many ran, and the size of
   the whole expansion. `shard_index`/`shard_count` are present for `--shard`
   only.
-- `units_sha256` — the digest of the **whole** expansion (every unit's
-  `corner_id`, sample index and seeds, in order), the same in every slice of
-  one request. `request_identity` leaves the corner grid out, so two requests
-  that differ only in `corners` or `exclude` share it; this digest is what
-  tells their slices apart.
+- `expansion_sha256` — the digest of the **whole** expansion, the same in
+  every slice of one request and on every host. It covers all that the
+  expansion settles for each unit, in order: process name, sections and section
+  libraries as declared, supply rails by name and value, temperature, variant,
+  parameters, solver options, initial state, analysis arguments, sample index
+  and seeds. `request_identity` leaves the corner grid out, so two requests
+  that differ only in `corners` or `exclude` share it, and they can share every
+  `corner_id` as well (a named bundle whose `sections` changed, a renamed
+  rail). This digest is what tells their slices apart. It is not the
+  `units_sha256` of a batch record, which covers ids and seeds only.
 - `request_identity` and `environment.monte_carlo` are the unsplit request's.
   Each row's `corner_id`, `monte_carlo.sample_index`, `seed`, `process_seed`
   and `mismatch_seed` are the ones the unsplit run gives that unit.
@@ -10868,13 +10873,27 @@ an `engine_version` pin is checked against it; no deck is run. A set is merged
 only when it is that expansion, exactly once:
 
 - every report is a slice (`environment.slice`) with this request's
-  `request_identity`, and its `total` and `units_sha256` are this expansion's;
+  `request_identity`, and its `total` and `expansion_sha256` are this
+  expansion's;
 - each row is the request's unit at its position: `corner_id`, sample index
   and all three seeds;
 - the slices cover units `0` to `total - 1` with no gap, repeat or overlap;
 - the slices agree on `schema_version`, the simulated netlist and its digests
-  (`netlist_sha256`, `netlist_identity`), `engine`, `models_lib_sha256` and
-  `coverage.capture_only`.
+  (`netlist_sha256`, `netlist_identity`), `engine`, `models_lib_sha256`, the
+  digests of `corner_section_libs[]`, `models_param_file_sha256` and
+  `coverage.capture_only`;
+- no model library dependency changed between the slices. In
+  [`environment.model_library_closure`](#model-library-dependency-hashes), a
+  file listed under the same root library has one digest in every slice, and
+  the same sequence of `.lib` cards reads the same files. Slices of different
+  process corners list different sections, which is not a disagreement.
+
+The last check compares what the reports recorded. A slice whose closure is
+`null` (unknown, which includes a slice finished with `--resume`) has no
+dependency digests to compare, and a dependency that only one slice read has
+nothing to compare with. Files that `models.param_file` includes and
+`osdi_preload` objects are not compared. Keep the model files fixed until every
+job has finished.
 
 The merged report is the report one unsliced run produces: `corners[]` in
 unit order, and `corner_count`, `passed`/`failed`/`errored`/`inconclusive`,
@@ -10893,7 +10912,7 @@ becomes an array aligned with `merge.shards[]`, and `netlist_sha256`, `remote`
 and `provenance.input.content_hash` are always arrays. `environment.slice` is
 dropped: the union is no longer a slice, so a merged report cannot be merged
 again. The additive `merge` block carries `kind: "unit_slices"`, `unit_count`,
-`units_sha256` and one `shards[]` entry per slice in unit order: `id` (the
+`expansion_sha256` and one `shards[]` entry per slice in unit order: `id` (the
 slice's `<start>:<count>` spelling), `request` (the request's file name),
 `request_sha256`, `corner_count`, `offset`, `count` and, for shard slices,
 `shard_index`/`shard_count`. `measurements[].plot` is not carried over.
@@ -10905,7 +10924,7 @@ slice's `<start>:<count>` spelling), `request` (the request's file name),
 | ---- | ------------ | ------- |
 | `5` | `missing_shard` | some units have no report (the message names the ranges) |
 | `6` | `duplicate_shard` | the same slice is given twice |
-| `8` | `corner_mismatch` | a slice of another expansion (`total` or `units_sha256` differ: another corner grid, exclusion list or seed rule), a row count that is not the slice's, or a row that is not the request's unit at its position |
+| `8` | `corner_mismatch` | a slice of another expansion (`total` or `expansion_sha256` differ: another corner grid, exclusion list or seed rule), a row count that is not the slice's, or a row that is not the request's unit at its position |
 | `9` | `request_mismatch` | a slice whose `request_identity` is not this request's (another seed, sample count, netlist, analysis or measurement) |
 | `10` | `inconsistent_shards` | slices disagree on what they simulated (the list above) |
 | `11` | `overlapping_slices` | two different slices cover some of the same units |
@@ -19951,7 +19970,8 @@ For example, one corner selecting `tt` from the default library could report
 
 Each inner array represents one distinct sequence of `.lib` cards, in deck
 order. A per-section override identifies its root as `corner_section_libs[N]`,
-using the zero-based position in **that host's** reported list. For each card,
+using the zero-based position in **that host's** reported list (the whole
+request's list, also in a `--shard`/`--units` slice). For each card,
 `files` maps dependency paths to SHA-256 digests. The base is the directory
 of the root library's real file. A resolved file outside that directory uses
 leading `../` components. The top-level file's digest is available separately
