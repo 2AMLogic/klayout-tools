@@ -161,44 +161,37 @@ def _unplaced_repo_path(echoed: Any) -> str | None:
     return None
 
 
-def unplaced_repo_path_rerun_message(
+def unplaced_repo_path_rerun_message(echoed: Any, report_path: str) -> str | None:
+    """The message alone for ``klt drc --check --rerun`` (issue #11361)."""
+    diagnostic = unplaced_repo_path_rerun_diagnostic(echoed, report_path)
+    return diagnostic[0] if diagnostic else None
+
+
+def unplaced_repo_path_rerun_diagnostic(
     echoed: Any, report_path: str, field: str | None = None
-) -> str | None:
-    """The ``--rerun`` counterpart of :data:`_UNPLACED_REPO_PATH_HINT` (issue
-    #11361): the error for re-running a committed report whose ``scope:
-    "repo"`` input echo recorded a path but sits outside every git checkout,
-    so no root exists to join that path to.
+) -> tuple[str, tuple[str, str]] | None:
+    """The ``--rerun`` message and the two paths it interpolates verbatim.
 
-    ``klt drc --check --rerun`` raises whenever
-    :func:`~klayout_tools._report_verify.resolve_committed_path` returns
-    ``None``, and until #11361 gave every such report its "no ``file`` field
-    to rerun" message -- false for this echo, which does record a path; what
-    is missing is the checkout. This names the recorded path and the
-    report's directory and offers the one remedy that reaches ``match``: the
-    report kept inside the checkout. An explicit input is deliberately not
-    offered, because outside a checkout the fresh report records that input
-    ``external``, so the rerun ends in ``drifted`` on ``file.path``/
-    ``file.scope`` whatever file is passed. ``field`` names the report field
-    in the message, for a verb with several such inputs (issue #12427).
+    Call only after resolution fails. A repo-scoped path then has no checkout
+    to resolve against. An echo without a path returns ``None`` so the caller
+    keeps its missing-field error. ``field`` identifies the side for LVS.
 
-    ``None`` for any other echo that resolved to no path -- an absent field,
-    ``scope: "external"``/``"absent"``, or a repo scope with no path -- so
-    the caller keeps its own "no ... field to rerun" message. Call it only
-    once resolution has returned ``None`` for ``echoed``, as
-    :func:`input_hash_check` does :func:`_unplaced_repo_path`: the missing
-    checkout is the caller's finding, not re-derived here.
+    Carry both paths for the text renderer (issue #12427). A relative report
+    name can omit control characters in its absolute directory. The recorded
+    input is already quoted by ``repr``.
     """
     recorded = _unplaced_repo_path(echoed)
     if recorded is None:
         return None
     report_dir = os.path.dirname(os.path.abspath(report_path))
     what = f"the {field!r} input" if field else "the input"
-    return (
+    message = (
         f"cannot resolve {what} {recorded!r} recorded by committed report "
         f"{report_path}: "
         + _REPO_SCOPED_PATH_UNPLACED.format(report_dir=report_dir)
         + "; run --rerun on a report kept inside the checkout"
     )
+    return message, (report_path, report_dir)
 
 
 def input_hash_check(

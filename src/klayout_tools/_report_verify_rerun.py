@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ._report_verify import resolve_committed_path
-from ._report_verify_hints import unplaced_repo_path_rerun_message
+from ._report_verify_hints import unplaced_repo_path_rerun_diagnostic
 
 
 def rerun_input_paths(
@@ -29,7 +29,7 @@ def rerun_input_paths(
     path that wins over it, or ``None``, so each is tested after its own.
 
     Raises ``error`` for the first field left unresolved:
-    :func:`unplaced_repo_path_rerun_message` (naming the field when there are
+    :func:`unplaced_repo_path_rerun_diagnostic` (naming the field when there are
     several) for a recorded path no checkout places, else the verb's "no
     ... field to rerun", as for any echo that names no path.
     """
@@ -40,13 +40,20 @@ def rerun_input_paths(
         path = resolve_committed_path(
             echoed, report_path=report_path, override=override
         )
-        if not path:
+        if path:
+            paths.append(path)
+            continue
+        diagnostic = unplaced_repo_path_rerun_diagnostic(
+            echoed, report_path, field if several else None
+        )
+        if diagnostic is None:
             fields = "/".join(repr(name) for name in overrides)
             raise error(
-                unplaced_repo_path_rerun_message(
-                    echoed, report_path, field if several else None
-                )
-                or f"committed report has no {fields} field to rerun: {report_path}"
+                f"committed report has no {fields} field to rerun: {report_path}"
             )
-        paths.append(path)
+        message, carried = diagnostic
+        exc = error(message)
+        if hasattr(exc, "carried"):
+            exc.carried = carried
+        raise exc
     return paths

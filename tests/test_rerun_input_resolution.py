@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import env_provenance
+from klayout_tools import env_provenance, env_provenance_repo
 from klayout_tools.cli import main
 from klayout_tools.erc import ErcError, rerun_erc_report
 from klayout_tools.extract import ExtractError, rerun_extract_report
@@ -52,7 +52,7 @@ def _unplaced(recorded: str, report: Path, field: str | None = None) -> str:
         f"cannot resolve {what} {recorded!r} recorded by committed report "
         f'{report}: the recorded path is repo-scoped (scope: "repo") and '
         "resolves against the checkout containing the report, but no git "
-        f"checkout contains the report's directory ({report.parent}); run "
+        f"checkout contains the report's directory ({report.absolute().parent}); run "
         "--rerun on a report kept inside the checkout"
     )
 
@@ -62,7 +62,8 @@ def _assert_cli_error(capsys, command: str, argv: list[str], message: str) -> No
     capsys.readouterr()
     assert main([command, *argv]) == 1
     captured = capsys.readouterr()
-    assert (captured.out, captured.err) == ("", f"klt {command}: {message}\n")
+    shown = message.replace("\n", r"\n")
+    assert (captured.out, captured.err) == ("", f"klt {command}: {shown}\n")
     assert main([command, *argv, "--format", "json"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -86,9 +87,11 @@ def checkout(tmp_path, monkeypatch):
     """A git checkout to record reports in. A repository above ``tmp_path``
     is hidden, so a copy beside the checkout is outside every checkout
     wherever pytest keeps its temporary directories."""
-    monkeypatch.setattr(
-        env_provenance, "find_repo_root", _checkout_root_within(tmp_path)
-    )
+    # Report resolution uses the re-export, fresh runs use find_checkout_root
+    # which looks up find_repo_root in its defining module.
+    find_root = _checkout_root_within(tmp_path)
+    monkeypatch.setattr(env_provenance, "find_repo_root", find_root)
+    monkeypatch.setattr(env_provenance_repo, "find_repo_root", find_root)
     root = tmp_path / "checkout"
     (root / ".git").mkdir(parents=True)
     return root
@@ -144,6 +147,22 @@ def _lvs_report(checkout: Path) -> Path:
     return pair / "lvs.json"
 
 
+@pytest.mark.parametrize("command", ["erc", "extract", "lvs"])
+@pytest.mark.parametrize("filename", ["rep.json", "rep\nort.json"])
+def test_rerun_escapes_report_and_directory_only_in_text(
+    checkout, monkeypatch, capsys, command, filename
+):
+    """A relative --check argument omits the newline in the absolute directory."""
+    export = checkout.parent / "ex\nport"
+    export.mkdir()
+    monkeypatch.chdir(export)
+    field = "layout" if command == "lvs" else "file"
+    report = Path(filename)
+    report.write_text(json.dumps({field: {"scope": "repo", "path": "inv.gds"}}))
+    message = _unplaced("inv.gds", report, "layout" if command == "lvs" else None)
+    _assert_cli_error(capsys, command, ["--check", filename, "--rerun"], message)
+
+
 def test_erc_rerun_names_a_repo_scoped_file_outside_every_checkout(
     checkout, monkeypatch, capsys
 ):
@@ -195,6 +214,7 @@ def test_extract_rerun_names_a_repo_scoped_file_outside_every_checkout(
     assert rerun_extract_report(str(inside))["status"] == "match"
     copy = _copy_outside(checkout)
     report_path = copy / "extract.json"
+    monkeypatch.chdir(copy)
 
     with pytest.raises(ExtractError) as excinfo:
         rerun_extract_report(str(report_path))
@@ -206,19 +226,22 @@ def test_extract_rerun_names_a_repo_scoped_file_outside_every_checkout(
         capsys, "extract", ["--check", str(report_path), "--rerun"], message
     )
 
-    # An explicit layout wins: the rerun runs and compares. Outside a checkout
-    # the fresh report records that input `external`, which is the only drift.
+    # The explicit layout's location determines its fresh path and scope.
     result = rerun_extract_report(str(report_path), input_path=str(copy / "inv.gds"))
     assert result["mode"] == "rerun"
     assert result["status"] == "drifted"
-    assert {entry["field"].split(".")[0] for entry in result["drift"]} == {"file"}
+    assert {entry["field"] for entry in result["drift"]} == {"file.path", "file.scope"}
+    original = rerun_extract_report(
+        str(report_path), input_path=str(checkout / "inv.gds")
+    )
+    assert original["status"] == "match"
 
     (copy / ".git").mkdir()
     assert rerun_extract_report(str(report_path))["status"] == "match"
 
 
 def test_lvs_rerun_names_each_repo_scoped_input_outside_every_checkout(
-    checkout, capsys
+    checkout, monkeypatch, capsys
 ):
     """The copied LVS report names the side it cannot resolve. ``--layout``
     and ``--reference`` each rescue only their own side, so a one-sided
@@ -227,6 +250,7 @@ def test_lvs_rerun_names_each_repo_scoped_input_outside_every_checkout(
     assert rerun_lvs_report(str(inside))["status"] == "match"
     copy = _copy_outside(checkout)
     report_path = copy / "pair" / "lvs.json"
+    monkeypatch.chdir(copy)
     layout = str(copy / "pair" / "layout.spice")
     reference = str(copy / "pair" / "ref.spice")
     no_layout = _unplaced("pair/layout.spice", report_path, "layout")
@@ -247,7 +271,7 @@ def test_lvs_rerun_names_each_repo_scoped_input_outside_every_checkout(
     _assert_cli_error(capsys, "lvs", [*check, "--reference", reference], no_layout)
     _assert_cli_error(capsys, "lvs", [*check, "--layout", layout], no_reference)
 
-    # Both overrides: the rerun runs and compares. Outside a checkout the
+    # Both overrides point to exported files outside any checkout. The
     # fresh report records both inputs `external`, so the only drift is the
     # `{path, scope}` echoes of where the two netlists live.
     result = rerun_lvs_report(
@@ -258,6 +282,12 @@ def test_lvs_rerun_names_each_repo_scoped_input_outside_every_checkout(
     drifted = {entry["field"] for entry in result["drift"]}
     assert {"layout.scope", "reference.scope"} <= drifted
     assert all(field.endswith((".path", ".scope")) for field in drifted)
+    original = rerun_lvs_report(
+        str(report_path),
+        layout_path=str(inside.parent / "layout.spice"),
+        reference_path=str(inside.parent / "ref.spice"),
+    )
+    assert original["status"] == "match"
 
     (copy / ".git").mkdir()
     assert rerun_lvs_report(str(report_path))["status"] == "match"

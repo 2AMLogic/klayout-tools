@@ -11897,26 +11897,28 @@ directory*; it is re-hashed relative to the current working directory of the
 predating #2659, whose `layout` is a bare string, has the same limitation on
 that field too.
 
-**Outside every checkout** (a source export, a tarball, a copied directory)
-a `scope: "repo"` `layout` or `reference` has a path but no root to join it
-to. Cheap mode reports it as the missing input described below (issue
-#10218). `--rerun` exits `1` with the usual error envelope (issue #12427):
+**Reports outside every checkout.** A `scope: "repo"` `layout` or `reference`
+records a path, but a report in a source export or tarball has no checkout
+root to resolve it against. Cheap mode reports it as the missing input
+described below (issue #10218). For an unresolved input, `--rerun` exits
+`1` with the usual error envelope (issue #12427). The message reads
 `cannot resolve the 'layout' input '<path>' recorded by committed report
 <report>: the recorded path is repo-scoped (scope: "repo")
 and resolves against the checkout containing the report, but no git checkout
 contains the report's directory (<dir>); run --rerun on a report kept inside
-the checkout`, with `'reference'` in place of `'layout'` for that side. It
-never reports such an entry as a missing `'layout'`/`'reference'` field; that
-error is reserved for an entry that names no path. Each side is tested after
-its own override, and the first one left unresolved is the one reported:
-`--layout` alone leaves the recorded `reference` to resolve, so the error
-names the reference, and `--reference` alone names the layout. With both
-flags the rerun runs and compares -- but outside a checkout the fresh run
-records both inputs as `external`, so it ends in `status: "drifted"` on
-`layout.path`/`layout.scope` and `reference.path`/`reference.scope` (and on
-any `environment.*_netlist_closure` entry that echoes the same path) instead
-of `match`. The remedy that reaches `match` is the one the message names:
-keep the report inside the checkout, where `--rerun` is unchanged.
+the checkout`, with `'reference'` in place of `'layout'` for that side.
+Only an entry that names no path gets the missing-field error.
+
+Each override applies to its own input. When both recorded paths are
+repo-scoped, `--layout` alone leaves the reference unresolved and
+`--reference` alone leaves the layout unresolved. With both flags, the
+rerun compares the reports. The input locations determine the fresh paths
+and scopes. If both files are exported copies outside every checkout, both
+have scope `external`. Even identical copies give `drifted` (exit `3`) on
+`layout.path`/`layout.scope`, `reference.path`/`reference.scope` and any
+`environment.*_netlist_closure` entry that echoes the same path. Pointing
+both flags at the original files in their checkout can give `match` (exit
+`0`) without moving the report or changing the working directory.
 
 **`input_not_found` (issue #2595): hitting that limitation says so.** The
 anchoring above is deliberate and unchanged for the fields it still covers.
