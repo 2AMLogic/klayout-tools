@@ -2429,7 +2429,8 @@ including bipolar diffusions and capacitor ports beyond a recognition marker.
 When a MiM top plate is present, even a distant bottom-plate polygon can
 enable the top plate's via connections. Extraction keeps one such polygon.
 A parent wire landing beyond the LEF `PORT` boxes keeps the whole connected
-cluster.
+cluster. Contact follows net extraction's own rule, so a corner that only
+touches a diagonal edge at one point counts.
 
 The dropped shapes are put back before dead-metal detection, so `dead_metal[]`
 reports them as before. Supply rails and any other routing joined to a pin are
@@ -2464,7 +2465,9 @@ Nets, devices, subcircuit pin bindings and LVS verdicts are the same either
 way. What follows KLayout's internal cluster numbering is not: anonymous
 `$<n>` net names, `net_id`, and, without `--pins`, the order of the top-level
 `.SUBCKT` ports can differ from a full trace (see "Top-level `.SUBCKT` port
-order without `--pins` is NOT a cross-build contract" above).
+order without `--pins` is NOT a cross-build contract" above). When several
+unconnected nets share a label, which of them gets the bare name and which the
+suffixed one (`T1`, `T1$1`) can differ too.
 
 **Output.** Every distinct matched cell type becomes its own
 `.SUBCKT <cell type> <pins...> ... .ENDS` block in the written SPICE (empty

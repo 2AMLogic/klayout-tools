@@ -27,7 +27,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import extract, extract_abstract, extract_abstract_trace
+from klayout_tools import extract, extract_abstract, extract_abstract_walk
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_abstract_prune import UNPRUNED
 from klayout_tools.lvs import run_lvs
@@ -458,7 +458,7 @@ def test_label_only_macro_is_traced_whole(tmp_path, monkeypatch, traced):
 
 
 def test_unsettled_trace_keeps_every_shape(tmp_path, monkeypatch, traced):
-    monkeypatch.setattr(extract_abstract_trace, "_MAX_TRACE_ROUNDS", 1)
+    monkeypatch.setattr(extract_abstract_walk, "MAX_TRACE_ROUNDS", 1)
     gds = _write_design(tmp_path / "top.gds")
     lef = _write_lef(tmp_path / "mac.lef")
     _compare_paths(tmp_path, monkeypatch, gds, lef)

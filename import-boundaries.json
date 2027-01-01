@@ -512,6 +512,7 @@
         "klayout_tools.extract_abstract_prune",
         "klayout_tools.extract_abstract_substrate",
         "klayout_tools.extract_abstract_trace",
+        "klayout_tools.extract_abstract_walk",
         "klayout_tools.extract_assemble",
         "klayout_tools.extract_deck_net_names",
         "klayout_tools.extract_ignore_devices",

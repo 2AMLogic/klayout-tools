@@ -1,8 +1,8 @@
 """Find the conductor clusters of an abstracted cell that a caller can reach,
 without tracing the others among themselves (issue #12398).
 
-The walk starts from seed geometry and follows layer-to-layer links, one
-``Region`` interaction per step, so a polygon no seed leads to is only ever
+The walk (:mod:`klayout_tools.extract_abstract_walk`) starts from seed geometry
+and follows layer-to-layer links, so a polygon no seed leads to is only ever
 tested for contact. :mod:`klayout_tools.extract_abstract_prune` uses it ahead
 of extraction; :func:`labelled_conductors` ahead of the label-candidate pass,
 which reads a cell's geometry before erasure. The checks for when a trace
@@ -11,11 +11,11 @@ cannot stand in for the full routing live here too.
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ._annotation import is_reserved_annotation_layer
+from .extract_abstract_walk import trace as trace
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterable, Sequence
@@ -36,10 +36,6 @@ MIN_INTERIOR_SHAPES = 1000
 #: more memory, so a cell type placed fewer times than this is traced whole.
 MIN_PLACEMENTS = 2
 
-#: Give up (and keep everything) when a walk is still growing after this many
-#: layer-to-layer steps.
-_MAX_TRACE_ROUNDS = 128
-
 
 def at_points(points: Iterable[kdb.Point]) -> kdb.Region:
     """A tiny box around each point."""
@@ -56,39 +52,6 @@ def at_texts(texts: kdb.Texts) -> kdb.Region:
     import klayout.db as kdb
 
     return at_points(kdb.Point(text.x, text.y) for text in texts.each())
-
-
-def trace(
-    merged: dict[Any, kdb.Region],
-    seeds: dict[Any, kdb.Region],
-    links: Sequence[tuple[Any, Any]],
-) -> dict[Any, kdb.Region] | None:
-    """The polygons of ``merged`` (one merged region per layer key) connected
-    to any seed through ``links``, or ``None`` if the walk does not settle."""
-    import klayout.db as kdb
-
-    remaining = dict(merged)
-    kept = {key: kdb.Region() for key in merged}
-    frontier: dict[Any, kdb.Region] = {}
-    for key, seed in seeds.items():
-        if key in remaining:
-            frontier[key], remaining[key] = remaining[key].split_interacting(seed)
-            kept[key] += frontier[key]
-    both = [(a, b) for a, b in links if a in merged and b in merged]
-    both += [(b, a) for a, b in both]
-    for _round in range(_MAX_TRACE_ROUNDS):
-        if all(region.is_empty() for region in frontier.values()):
-            return kept
-        reached: dict[Any, kdb.Region] = defaultdict(kdb.Region)
-        for source, target in both:
-            front = frontier.get(source)
-            if front is None or front.is_empty() or remaining[target].is_empty():
-                continue
-            hit, remaining[target] = remaining[target].split_interacting(front)
-            kept[target] += hit
-            reached[target] += hit
-        frontier = reached
-    return None
 
 
 def labelled_conductors(
