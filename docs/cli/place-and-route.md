@@ -4555,6 +4555,14 @@ the engine's raw values:
   and stays separate from instance terminals in the SPEF connection list.
   The check follows each labeled pin to alternate metal pads through the
   master's own conductors.
+  For a `request.macros` signal pin without a usable label, the audit looks
+  for metal overlapping the placed LEF `PORT` shapes on their mapped routing
+  layers. With a GDS view, the macro must supply that metal. A wire that stops
+  short of an isolated pad leaves an open. For a LEF-only macro, the routed
+  metal itself must reach the port. A gap leaves the pin unresolved.
+  The fallback requires a single metal and via island. Conflicting labels
+  or overlaps on disconnected islands leave the net unchecked. The audit
+  never adds the LEF shapes to the stream or uses them to join islands.
   - `checked` means all eligible nets were compared and physically connected.
     `checked_net_count` gives the number compared. A checked clean
     `partially_routed_net_count` is zero.

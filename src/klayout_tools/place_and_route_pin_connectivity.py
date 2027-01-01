@@ -7,7 +7,8 @@ import functools
 import os
 import time
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 from klayout_tools._bounded_call import (
     CAN_LIMIT,
@@ -25,6 +26,7 @@ from klayout_tools.decks import (
 from klayout_tools.extract_abstract import indexed_pin_candidate_points
 from klayout_tools.extract_spef import DefName, DefNetConnections, def_net_instance_pins
 from klayout_tools.lef_header import read_lef_header
+from klayout_tools.place_and_route_macro_pin_connectivity import macro_pins
 from klayout_tools.place_and_route_post_route import (
     post_route_fork,
     post_route_note,
@@ -57,13 +59,25 @@ def _stream_pin_points(
     """Only a unique labeled conductor in the master proves physical access."""
     clusters: dict[str, set[int]] = {}
     pins = indexed_pin_candidate_points(layout, cell, deck, clusters)
-    return {name: points for name, points in pins.items() if len(clusters[name]) == 1}
+    # Keep conflicting labels distinct from a missing label. The LEF
+    # fallback must never override evidence of multiple master conductors.
+    return {
+        name: points if len(clusters[name]) == 1 else []
+        for name, points in pins.items()
+    }
 
 
 class _Stream:
     """A flat electrical graph for wires and vias, indexed by physical terminals."""
 
-    def __init__(self, path: str, top_name: str, deck: ExtractionDeck):
+    def __init__(
+        self,
+        path: str,
+        top_name: str,
+        deck: ExtractionDeck,
+        macros: Sequence[dict[str, Any]] = (),
+        layer_map_path: str | None = None,
+    ):
         import klayout.db as kdb
 
         self.layout = kdb.Layout()
@@ -78,6 +92,8 @@ class _Stream:
                 "deck needs one via per adjacent metal pair and matching label layers"
             )
         self.deck = deck
+        self.top = top
+        self.macros = macro_pins(self.layout, deck, macros, layer_map_path)
         self.graph = kdb.LayoutToNetlist(top.name, self.layout.dbu)
         self.metals = [region(self.layout, top, layer) for layer in deck.metals]
         for index, metal in enumerate(self.metals):
@@ -106,28 +122,33 @@ class _Stream:
 
     def terminal(self, inst: str | None, pin: str) -> set[int]:
         if inst is None:
-            points = self.ports.get(pin, [])
-        else:
-            ref = self.instances.get(inst)
-            if ref is None or ref.is_regular_array():
+            return self._probe(self.ports.get(pin, []), unique=True)
+        ref = self.instances.get(inst)
+        if ref is None or ref.is_regular_array():
+            return set()
+        cell = ref.cell
+        if cell.name not in self.masters:
+            self.masters[cell.name] = _stream_pin_points(self.layout, cell, self.deck)
+        labeled = self.masters[cell.name].get(pin)
+        if labeled is None:
+            macro = self.macros.get(inst)
+            if macro is None:
                 return set()
-            cell = ref.cell
-            if cell.name not in self.masters:
-                self.masters[cell.name] = _stream_pin_points(
-                    self.layout, cell, self.deck
-                )
-            points = [
-                (ref.cplx_trans * point, layer)
-                for point, layer in self.masters[cell.name].get(pin, [])
-            ]
+            return self._probe(macro.points(self.top, ref, pin), unique=True)
+        return self._probe(
+            [(ref.cplx_trans * point, layer) for point, layer in labeled],
+            unique=False,
+        )
+
+    def _probe(self, points: list[tuple[kdb.Point, int]], *, unique: bool) -> set[int]:
         islands = set()
         for point, layer in points:
             net = self.graph.probe_net(self.metals[layer], point)
             if net is not None:
                 islands.add(net.cluster_id)
-        # Repeated top text may be a route annotation. A unique physical island
-        # identifies the port unambiguously. Do not use text to bridge islands.
-        return set() if inst is None and len(islands) != 1 else islands
+        # Only a proven internal master connection may bridge metal islands.
+        # Neither repeated top text nor a shared LEF pin proves one.
+        return set() if unique and len(islands) != 1 else islands
 
 
 def _components(access: dict[Terminal, set[int]]) -> list[list[Terminal]]:
@@ -178,6 +199,7 @@ def _measure(
     stream: _Stream, refs: DefNetConnections, outputs: set[tuple[str, str]]
 ) -> dict:
     opens, missing = [], []
+    reason = "No unambiguous stream conductor for intended terminals."
     checked = 0
     for name in sorted(refs.routed_signals):
         terminals: list[Terminal] = list(refs.get(name, ()))
@@ -187,6 +209,11 @@ def _measure(
         access = {term: stream.terminal(*term) for term in terminals}
         absent = [term for term, islands in access.items() if not islands]
         if absent:
+            if any(inst in stream.macros for inst, _ in absent if inst is not None):
+                reason = (
+                    "Could not resolve a unique conductor for a hard-macro pin "
+                    "from its label or placed LEF PORT geometry."
+                )
             missing.append({"net": name, "pins": [_pin(term) for term in absent]})
             continue
         checked += 1
@@ -208,7 +235,7 @@ def _measure(
     if missing:
         result.update(
             status="unchecked",
-            reason="No unambiguous stream conductor for intended terminals.",
+            reason=reason,
             unresolved_nets=missing,
         )
     return result
@@ -223,6 +250,8 @@ def audit_pin_connectivity(
     cell_lef: str,
     time_limit_s: float | None = None,
     io_lefs: tuple[str, ...] = (),
+    macros: Sequence[dict[str, Any]] = (),
+    layer_map_path: str | None = None,
 ) -> dict:
     """Return confirmed opens and evidence gaps separately, within
     ``time_limit_s`` seconds of wall time (issue #11743).
@@ -251,7 +280,14 @@ def audit_pin_connectivity(
 
     started = time.monotonic()
     audit = functools.partial(
-        _audit, def_path, gds_path, top, deck_name, (cell_lef, *io_lefs)
+        _audit,
+        def_path,
+        gds_path,
+        top,
+        deck_name,
+        (cell_lef, *io_lefs),
+        macros,
+        layer_map_path,
     )
     try:
         check = call_with_time_limit(
@@ -285,6 +321,8 @@ def _audit(
     top: str,
     deck_name: str | None,
     cell_lefs: tuple[str, ...],
+    macros: Sequence[dict[str, Any]],
+    layer_map_path: str | None,
     note: Note,
 ) -> dict:
     """The audit itself, telling ``note`` what it does and how large it is.
@@ -308,7 +346,9 @@ def _audit(
             ),
         }
         note((_EXTRACTING, size))
-        stream = _Stream(gds_path, top, get_extraction_deck(deck_name))
+        stream = _Stream(
+            gds_path, top, get_extraction_deck(deck_name), macros, layer_map_path
+        )
         outputs = {
             (macro["name"], pin["name"])
             for lef in cell_lefs
@@ -316,6 +356,9 @@ def _audit(
             for pin in macro["pins"]
             if pin["direction"] == "OUTPUT"
         }
+        outputs.update(
+            (m.master, pin) for m in stream.macros.values() for pin in m.outputs
+        )
         note((_PROBING, {"instance_count": len(stream.instances)}))
         check = _measure(stream, refs, outputs)
         check["def_wired_signal_net_count"] = refs.wired_signal_count
