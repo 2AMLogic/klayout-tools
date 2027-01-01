@@ -191,10 +191,10 @@ def test_stage1_stage2_and_reset_scripts_spell_option_files_for_the_run(
         blacklist_path=blacklist,
         encfile=encfile,
     )
-    gate_design = str(output_dir / "equiv_seq_gate.json")
+    pair_design = str(output_dir / "equiv_seq_pair.json")
     assert _lines(output_dir / "equiv_seq_stage1.ys")[-12:] == [
-        "select gate",
-        f"write_json -selected {quoted_path(gate_design)}",
+        "select gold gate",
+        f"write_json -selected {quoted_path(pair_design)}",
         "select -clear",
         f"write_verilog -noattr {quoted_path(netlist)}",
         f"equiv_make -blacklist {for_engine(blacklist)} -encfile {for_engine(encfile)} "

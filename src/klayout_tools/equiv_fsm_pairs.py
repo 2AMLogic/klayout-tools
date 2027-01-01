@@ -24,7 +24,7 @@ from collections.abc import Collection, Iterator
 from itertools import count
 from typing import Any
 
-from .equiv_fsm_clock import clock_fanin
+from .equiv_fsm_clock import reachable
 from .equiv_fsm_encoding import _equiv_make_options
 
 #: The module of the pairing run only for its log.
@@ -92,7 +92,7 @@ def _clock_cone(cells: dict[str, Any]) -> set[Any]:
                 sources.update(dict.fromkeys(ports[port], inputs))
         if "Q" in ports:  # Elsewhere ``C`` is a data input, as on ``$_AOI3_``.
             clocks += ports.get("CLK", ports.get("C", []))
-    return clock_fanin(clocks, sources)
+    return reachable(clocks, sources)
 
 
 def _comparisons(

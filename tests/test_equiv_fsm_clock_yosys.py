@@ -10,7 +10,9 @@ in state 3, so it loads ``q`` there. Every pair is given the map.
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -235,7 +237,7 @@ def test_unrelated_refinement_keeps_both_clock_latches_paired(tmp_path, packed):
     def with_clock(rtl: str, enable: str, logic: str) -> str:
         config = f"{_CFG}  wire en = {enable};\n"
         if packed:
-            # Blacklisting cfg by name would also lose the latch in bit 0.
+            # One wire holds the latch in bit 0 and logic in bit 1.
             config = (
                 "  reg [1:0] cfg;\n"
                 "  always @* begin\n"
@@ -261,8 +263,8 @@ def test_unrelated_refinement_keeps_both_clock_latches_paired(tmp_path, packed):
     report = _report(tmp_path, gold, gate)
 
     assert report["status"] == "equivalent"
-    assert _unpaired(report) == ["gclk", "n"]
-    assert _cells(report) == (10, 10)
+    assert _unpaired(report) == ["n"]
+    assert _cells(report) == (11, 11)
     assert report["reset_check"]["status"] == "proven"
 
 
@@ -306,6 +308,134 @@ def test_dont_care_refinement_keeps_the_configuration_latch_paired(tmp_path, ena
     else:
         assert report["status"] == "inconclusive"
         assert report["coverage"]["equiv_cells"]["unproven"] == 2
+
+
+# --------------------------------------------------------------------------- #
+# Stored values the gate names differently, or holds inverted
+# --------------------------------------------------------------------------- #
+
+_ARMED = (
+    "  reg armed;\n"
+    "  always @(posedge clk or posedge rst) if (rst) armed <= 1'b1;\n"
+    "    else if (go) armed <= ~armed;\n"
+    "  always @(posedge clk or posedge rst) if (rst) seen <= 1'b0;\n"
+    "    else seen <= armed;\n"
+)
+_ARMED_PORTS = ", input go, output reg seen"
+
+
+@pytest.mark.parametrize("enable", [_RIGHT, _WRONG], ids=["right", "wrong"])
+def test_a_register_synthesis_stores_inverted_stays_paired(tmp_path, enable):
+    """`armed` resets to 1, and the library only has a flip-flop that resets
+    to 0. So the netlist stores ~armed, and names an inverter `armed`."""
+
+    gold = _gold(
+        f"{_ARMED}  wire en = {_DONT_CARE}(state == 2'd1 && armed);\n",
+        ports=_ARMED_PORTS,
+    )
+    rtl = tmp_path / "rtl.v"
+    rtl.write_text(
+        _gate(f"{_ARMED}  wire en = ({enable}) & armed;\n", ports=_ARMED_PORTS),
+        encoding="utf-8",
+    )
+    subprocess.run(
+        [
+            "yosys",
+            "-q",
+            "-p",
+            "read_verilog rtl.v; synth -top top -flatten; dfflegalize "
+            "-cell $_DFF_PP0_ x -cell $_DLATCH_P_ x -cell $_DLATCH_N_ x; "
+            "abc -g AND,OR,XOR; opt_clean; write_verilog -noattr netlist.v",
+        ],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    gate = (tmp_path / "netlist.v").read_text(encoding="utf-8")
+    assert re.search(r"assign armed = ~", gate)
+    report = _report(tmp_path, gold, gate)
+
+    assert _unpaired(report) == ["en"]
+    if enable == _RIGHT:
+        assert report["status"] == "equivalent"
+        assert report["reset_check"]["status"] == "proven"
+    else:
+        assert report["status"] == "inconclusive"
+        assert report["coverage"]["equiv_cells"]["unproven"] == 2
+
+
+_INVERTED_TOG = _TOG.replace("tog", "{reg}").replace("1'b0", "1'b1")
+_STORED = {
+    # What the gold and the gate declare for the net the enable reads.
+    "register": ("tog", _TOG, _INVERTED_TOG.format(reg="tog_n")),
+    "latch": ("cfg", _CFG, "  reg cfg_n; always @* if (cwe) cfg_n = ~ci;\n"),
+    "both-sides": (
+        "tog",
+        _INVERTED_TOG.format(reg="tog_n") + "  wire tog = ~tog_n;\n",
+        _INVERTED_TOG.format(reg="tog_m"),
+    ),
+}
+
+
+@pytest.mark.parametrize("enable", [_RIGHT, _WRONG], ids=["right", "wrong"])
+@pytest.mark.parametrize("dont_care", [False, True], ids=["defined", "dont-care"])
+@pytest.mark.parametrize("stored", _STORED)
+def test_inverted_storage_in_the_clock_logic_stays_paired(
+    tmp_path, stored, dont_care, enable
+):
+    """The unrelated wire `n` needs a refinement with or without an `x`."""
+
+    net, gold_store, gate_store = _STORED[stored]
+    reg = re.search(r"reg (\w+);", gate_store)[1]
+    ports = f"{_CFG_PORTS}, output z"
+    plain = (
+        "  reg r; always @(posedge clk or posedge rst)"
+        " if (rst) r <= 1'b0; else r <= d[0];\n"
+    )
+    x = _DONT_CARE if dont_care else ""
+    gold = _gold(
+        f"{gold_store}{plain}  wire n = r & d[1];\n  assign z = n;\n"
+        f"  wire en = {x}(state == 2'd1 && {net});\n",
+        ports=ports,
+    )
+    gate = _gate(
+        f"{gate_store}  wire {net} = ~{reg};\n{plain}"
+        f"  wire n = r | d[1];\n  assign z = n & r & d[1];\n"
+        f"  wire en = ({enable}) & {net};\n",
+        ports=ports,
+    )
+    report = _report(tmp_path, gold, gate)
+
+    if enable == _RIGHT:
+        assert report["status"] == "equivalent"
+        assert report["reset_check"]["status"] == "proven"
+        assert _unpaired(report) == (["en", "n"] if dont_care else ["n"])
+    else:
+        assert report["status"] == "inconclusive"
+        assert report["coverage"]["equiv_cells"]["unproven"] == 2
+        assert net not in _unpaired(report)
+
+
+@pytest.mark.parametrize("enable", [_RIGHT, _WRONG], ids=["right", "wrong"])
+def test_a_register_unproven_only_because_of_its_clock_stays_paired(tmp_path, enable):
+    """`o` shows one function of `q`, so the proof needs the pair for `q`. The
+    first pass cannot prove `q`, as its clock still reads the gold's `x`."""
+
+    def hide(rtl: str) -> str:
+        return rtl.replace("output reg [1:0] q", "output o").replace(
+            "endmodule", "  assign o = &q & tog;\nendmodule"
+        )
+
+    storage = f"  reg [1:0] q;\n{_TOG}"
+    gold = _gold(f"{storage}  wire en = {_DONT_CARE}(state == 2'd1 && tog);\n")
+    gate = _gate(f"{storage}  wire en = ({enable}) & tog;\n")
+    report = _report(tmp_path, hide(gold), hide(gate))
+
+    if enable == _RIGHT:
+        assert report["status"] == "equivalent"
+        assert _unpaired(report) == ["en"]
+    else:
+        assert report["status"] == "inconclusive"
 
 
 # --------------------------------------------------------------------------- #

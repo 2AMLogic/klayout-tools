@@ -1,10 +1,12 @@
 """The clock handling of a map-based ``"yosys-sequential"`` stage 1 (issue
-#12502), without Yosys: the script lines, and which nets of a gate count as
-its clock logic. ``tests/test_equiv_fsm_clock_yosys.py`` proves real pairs.
+#12502), without Yosys: the script lines, and which nets a retry unpairs so
+that no ``x`` of the gold reaches a gate clock.
+``tests/test_equiv_fsm_clock_yosys.py`` proves real pairs.
 
 The gate below is the issue's: ``q`` is clocked by ``gclk = clk & lat``, the
 latch holds ``en`` while ``clk`` is high, and ``en`` is logic on the state
-register and on ``tog``, another register.
+register and on ``tog``, another register. The gold computes ``en`` from the
+same registers, but leaves it ``x`` in state 3.
 """
 
 from __future__ import annotations
@@ -14,10 +16,10 @@ from pathlib import Path
 
 from klayout_tools import equiv_sequential
 from klayout_tools.equiv_fsm_clock import (
-    GATE_DESIGN,
+    PAIR_DESIGN,
     clock_port_diagnostics,
     clocked_model_lines,
-    gate_export_lines,
+    pair_export_lines,
     paired_clock_nets,
 )
 from klayout_tools.equiv_stage import stage1_refinement_diagnostics
@@ -60,14 +62,68 @@ _NETS = {
     "wide": [_D, _EN, "0", "x"],
     "mixed": [_LAT, _EN],
 }
+#: The gold numbers its bits its own way, as every exported module does.
+_GOLD_X_EN = _cell("$mux", {"A": [101], "B": ["x"], "S": [102]}, {"Y": [103]})
+_GOLD = {
+    "cells": {
+        "tog_ff": _flop(104, [105], [106]),
+        "tog_next": _cell("$not", {"A": [106]}, {"Y": [105]}),
+        "now": _cell("$and", {"A": [107], "B": [106]}, {"Y": [101]}),
+        "last": _cell("$and", {"A": [107], "B": [108]}, {"Y": [102]}),
+        "en": _GOLD_X_EN,
+        "low": _cell("$not", {"A": [104]}, {"Y": [109]}),
+        "latch": _cell("$dlatch", {"EN": [109], "D": [103]}, {"Q": [110]}),
+        "gate": _cell("$and", {"A": [104], "B": [110]}, {"Y": [111]}),
+        "q_ff": _flop(111, [112], [113]),
+        "state_ff": _flop(104, [105, 101], [107, 108]),
+    },
+    "ports": {
+        "clk": {"direction": "input", "bits": [104]},
+        "rst": {"direction": "input", "bits": [_RST]},
+        "d": {"direction": "input", "bits": [112]},
+        "q": {"direction": "output", "bits": [113]},
+    },
+    "nets": {
+        "clk": [104],
+        "rst": [_RST],
+        "d": [112],
+        "q": [113],
+        "state": [107, 108],
+        "tog": [106],
+        "en": [103],
+        "lat": [110],
+        "gclk": [111],
+        "nclk": [109],
+        "wide": [112, 103, "0", "1"],
+        "mixed": [110, 103],
+    },
+}
 _HIDDEN = {"$and$gate.v:7$3_Y": [_AND], "$0\\tog[0:0]": [_NTOG]}
 _PAIRED = ("clk", "rst", "d", "q", "state", "tog", "en", "wide", "$and$gate.v:7$3_Y")
 
 
-def _export(tmp_path: Path, cells: dict = _CELLS, ports: tuple[str, ...] = ()) -> str:
-    """Write the gate's export and return the stage's netlist path."""
+def _named(nets: dict) -> dict:
+    return {name: {"hide_name": 0, "bits": bits} for name, bits in nets.items()}
 
-    nets = {name: {"hide_name": 0, "bits": bits} for name, bits in _NETS.items()}
+
+def _export(
+    tmp_path: Path,
+    cells: dict = _CELLS,
+    ports: tuple[str, ...] = (),
+    *,
+    nets: dict | None = None,
+    gold_cells: dict | None = None,
+    gold_nets: dict | None = None,
+) -> str:
+    """Write both modules' export and return the stage's netlist path. The
+    keywords add to or replace the modules' own cells and nets."""
+
+    gold = {
+        "ports": _GOLD["ports"],
+        "cells": _GOLD["cells"] | (gold_cells or {}),
+        "netnames": _named(_GOLD["nets"] | (gold_nets or {})),
+    }
+    nets = _named(_NETS | (nets or {}))
     nets |= {name: {"hide_name": 1, "bits": bits} for name, bits in _HIDDEN.items()}
     directions = {"clk": "input", "rst": "input", "d": "input", "q": "output"}
     directions |= dict.fromkeys(ports, "output")
@@ -79,8 +135,8 @@ def _export(tmp_path: Path, cells: dict = _CELLS, ports: tuple[str, ...] = ()) -
         "cells": cells,
         "netnames": nets,
     }
-    (tmp_path / GATE_DESIGN).write_text(
-        json.dumps({"modules": {"gate": module}}), encoding="utf-8"
+    (tmp_path / PAIR_DESIGN).write_text(
+        json.dumps({"modules": {"gold": gold, "gate": module}}), encoding="utf-8"
     )
     return str(tmp_path / "equiv_seq_netlist.v")
 
@@ -100,7 +156,7 @@ def _log(names: tuple[str, ...] = _PAIRED) -> str:
 
 def test_only_a_map_changes_the_clocked_model(tmp_path):
     assert clocked_model_lines(None) == ["clk2fflogic"]
-    assert gate_export_lines(str(tmp_path / "netlist.v"), None) == []
+    assert pair_export_lines(str(tmp_path / "netlist.v"), None) == []
 
 
 def test_edge_detectors_become_eq_and_a_designs_own_eqx_keeps_its_type():
@@ -111,11 +167,11 @@ def test_edge_detectors_become_eq_and_a_designs_own_eqx_keeps_its_type():
     assert retype == "chtype -map $eqx $eq t:$eqx a:klt_source_eqx %d"
 
 
-def test_the_gate_is_exported_beside_the_netlist(tmp_path):
+def test_both_modules_are_exported_beside_the_netlist(tmp_path):
     spaced = tmp_path / "run dir"
-    assert gate_export_lines(str(spaced / "netlist.v"), "map.enc") == [
-        "select gate",
-        f'write_json -selected "{spaced / GATE_DESIGN}"',
+    assert pair_export_lines(str(spaced / "netlist.v"), "map.enc") == [
+        "select gold gate",
+        f'write_json -selected "{spaced / PAIR_DESIGN}"',
         "select -clear",
     ]
 
@@ -134,10 +190,10 @@ def _stage1_lines(tmp_path: Path, encfile: str | None) -> list[str]:
     return script.read_text(encoding="utf-8").splitlines()
 
 
-def test_stage1_exports_the_gate_before_pairing_and_retypes_before_proving(tmp_path):
+def test_stage1_exports_the_pair_before_pairing_and_retypes_before_proving(tmp_path):
     lines = _stage1_lines(tmp_path, "map.enc")
     order = [
-        lines.index(f"write_json -selected {tmp_path / GATE_DESIGN}"),
+        lines.index(f"write_json -selected {tmp_path / PAIR_DESIGN}"),
         lines.index("equiv_make -encfile map.enc gold gate equiv"),
         lines.index("clk2fflogic"),
         lines.index("chtype -map $eqx $eq t:$eqx a:klt_source_eqx %d"),
@@ -169,14 +225,14 @@ def test_stage1_without_a_map_runs_plain_clk2fflogic(tmp_path):
 def test_clock_logic_crosses_latches_but_keeps_their_outputs_paired(tmp_path):
     netlist = _export(tmp_path)
 
-    # Reach both D (en) and EN (nclk) through lat. Keep the state in lat,
-    # state and tog, and skip the hidden `$and` between the registers and en.
+    # Reach D (en) through lat. Keep the state in lat, state and tog, and
+    # skip the hidden `$and` between the registers and en. The gold never
+    # leaves nclk undefined, so the gate may go on reading it.
     assert paired_clock_nets(netlist, _log()) == {"en", "wide"}
     assert paired_clock_nets(netlist, _log((*_PAIRED, "gclk", "lat", "nclk"))) == {
         "en",
         "wide",
         "gclk",
-        "nclk",
     }
     assert paired_clock_nets(netlist, "") == set()
 
@@ -186,6 +242,70 @@ def test_a_mixed_bus_keeps_the_last_pair_for_a_latch_bit(tmp_path):
 
     assert paired_clock_nets(netlist, _log(("mixed",))) == set()
     assert paired_clock_nets(netlist, _log(("mixed", "lat"))) == {"mixed"}
+
+
+def test_a_net_the_gold_always_defines_stays_paired(tmp_path):
+    defined = _cell("$mux", {"A": [101], "B": ["0"], "S": [102]}, {"Y": [103]})
+    netlist = _export(tmp_path, gold_cells={"en": defined})
+
+    assert paired_clock_nets(netlist, _log((*_PAIRED, "gclk", "lat"))) == set()
+
+
+def test_an_undriven_bit_and_a_cell_that_makes_x_leave_a_net_undefined(tmp_path):
+    def unpaired(mux_b: object, **cells: dict) -> set[str]:
+        mux = _cell("$mux", {"A": [101], "B": [mux_b], "S": [102]}, {"Y": [103]})
+        netlist = _export(
+            tmp_path, gold_cells={"en": mux, **cells}, gold_nets={"b": [120]}
+        )
+        return paired_clock_nets(netlist, _log())
+
+    inputs = {"A": [107, 108], "B": [106]}
+    box = {"type": "macro", "connections": {"O": [120]}}
+    assert unpaired("0") == set()
+    assert unpaired(120) == {"en", "wide"}
+    for kind in ("$shiftx", "$div", "$modfloor"):
+        assert unpaired(120, b=_cell(kind, inputs, {"Y": [120]})) == {"en", "wide"}
+    # Anything else that may drive the bit defines it.
+    for driver in (_cell("$shr", inputs, {"Y": [120]}), _flop(104, ["x"], [120]), box):
+        assert unpaired(120, b=driver) == set()
+
+
+def test_a_name_that_stores_a_value_on_either_side_stays_paired(tmp_path):
+    """The gate keeps the complement of what the gold stores under `mode`,
+    so only the pairing relates the two, whatever the gold stores there."""
+
+    inverter = _cell("$not", {"A": [31]}, {"Y": [30]})
+    stored = {
+        "mode_ff": _flop(_CLK, [_D], [31]),
+        "mode": inverter,
+        "use": _cell("$and", {"A": [_EN], "B": [30]}, {"Y": [32]}),
+        "latch": _cell("$dlatch", {"EN": [_NCLK], "D": [32]}, {"Q": [_LAT]}),
+    }
+    nets = {"mode": [30], "copy": [30]}
+    log = _log(("en", "mode"))
+    for gold in (
+        {"mode": _flop(104, ["x"], [130])},
+        {"mode": _cell("$dlatch", {"EN": [109], "D": ["x"]}, {"Q": [130]})},
+    ):
+        netlist = _export(
+            tmp_path,
+            _CELLS | stored,
+            nets=nets,
+            gold_cells=gold,
+            gold_nets={"mode": [130], "copy": [130]},
+        )
+        assert paired_clock_nets(netlist, log) == {"en"}
+
+    # As plain logic in the gold that an `x` reaches, it is a candidate.
+    logic = {"mode": _cell("$not", {"A": ["x"]}, {"Y": [130]})}
+    netlist = _export(
+        tmp_path,
+        _CELLS | stored,
+        nets=nets,
+        gold_cells=logic,
+        gold_nets={"mode": [130]},
+    )
+    assert paired_clock_nets(netlist, log) == {"en", "mode"}
 
 
 def test_a_gate_level_flip_flop_and_a_memory_port_start_a_cone(tmp_path):
@@ -218,8 +338,14 @@ def test_no_readable_export_unpairs_nothing(tmp_path):
     netlist = str(tmp_path / "equiv_seq_netlist.v")
     assert paired_clock_nets(netlist, _log()) == set()
 
-    for text in ("{", "[]", '{"modules": {"gate": []}}', '{"modules": {}}'):
-        (tmp_path / GATE_DESIGN).write_text(text, encoding="utf-8")
+    for text in (
+        "{",
+        "[]",
+        '{"modules": {"gold": [], "gate": []}}',
+        '{"modules": {"gold": {}, "gate": {}}}',
+        '{"modules": {}}',
+    ):
+        (tmp_path / PAIR_DESIGN).write_text(text, encoding="utf-8")
         assert paired_clock_nets(netlist, _log()) == set()
         assert clock_port_diagnostics(netlist, "map.enc") == []
 
@@ -234,18 +360,16 @@ def _gold_netlist(tmp_path: Path, ports: str = "clk") -> None:
     (tmp_path / "equiv_seq_netlist.v").write_text(text, encoding="utf-8")
 
 
-def test_a_failed_mapped_pass_unpairs_the_clock_logic_with_the_unproven(tmp_path):
+def test_a_failed_mapped_pass_unpairs_the_clock_logic_before_the_unproven(tmp_path):
     netlist = _export(tmp_path)
     _gold_netlist(tmp_path)
     stdout = _log() + "  Unproven $equiv $y: \\acc_gold \\acc_gate\n"
     candidates = equiv_sequential._new_blacklist_candidates
 
     assert candidates(stdout, netlist, set()) == {"acc"}
-    assert candidates(stdout, netlist, set(), frozenset(), "map.enc") == {
-        "acc",
-        "en",
-        "wide",
-    }
+    # `acc` may be unproven because of its clock, and is tried again first.
+    assert candidates(stdout, netlist, set(), frozenset(), "map.enc") == {"en", "wide"}
+    assert candidates(stdout, netlist, {"en", "wide"}, encfile="m") == {"acc"}
     # Already unpaired: the loop has reached its fixpoint.
     assert candidates(stdout, netlist, {"acc", "en", "wide"}, encfile="m") is None
 
@@ -280,7 +404,7 @@ def test_a_mapped_refinement_says_it_also_drops_clock_logic():
 
     assert "gate clock" not in plain["message"]
     assert (
-        "could not be proven equivalent, or that reach a gate clock under the "
-        "FSM map, and so were dropped as cut points" in mapped["message"]
+        "could not be proven equivalent, or that can pass an undefined value "
+        "to a gate clock, and so were dropped as cut points" in mapped["message"]
     )
     assert {plain["code"], mapped["code"]} == {"equiv_cutpoint_refinement"}

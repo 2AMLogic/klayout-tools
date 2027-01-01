@@ -1011,32 +1011,46 @@ was reported `"equivalent"`. With a map, stage 1 therefore does two things:
   written in a design keeps its meaning. It is what makes the verdict sound,
   whatever is paired and however the `x` reaches the clock.
 - **A retry lets the gate read its own enable.** If any cells remain
-  unproven, cut-point refinement also drops paired combinational nets that
-  feed a gate clock. The search follows a latch's data and enable inputs
-  because a transparent latch can pass an `x` to the clock. It stops at
-  flip-flops. Each mapped pass writes the gate module it searched to
-  `equiv_seq_gate.json` beside its script. The `equiv_cutpoint_refinement`
-  diagnostic reports a retry and `artifacts.stage1_blacklist_path` lists
-  the nets it unpaired. A first-pass proof keeps every pair.
+  unproven, cut-point refinement first drops the paired nets that can pass
+  the gold's `x` to a gate clock. Such a net is logic on the way to a clock
+  in the gate, and an `x` can reach it in the gold: from an `x` or `z`
+  constant, a net nothing drives, an indexed part-select or a division. Both
+  searches pass through latches, which are transparent while open, and stop
+  at flip-flops and memories. Each mapped pass writes the two modules it
+  searched to `equiv_seq_pair.json` beside its script. The
+  `equiv_cutpoint_refinement` diagnostic reports a retry and
+  `artifacts.stage1_blacklist_path` lists the nets it unpaired. A first-pass
+  proof keeps every pair.
 
-**Latch and flip-flop outputs stay paired** during this search. Induction
-needs their values to agree while they hold, even when an unrelated wire
-caused the retry. For example, if a clock gate latches `en & cfg` and
-`cfg` is a configuration latch, refinement can unpair the logic driving
-`en` while keeping `cfg` and the clock gate's latch paired. Yosys unpairs a
-whole wire at a time. If a bus mixes storage and combinational logic, the
-search keeps it paired unless each stored bit has a separate pairing.
-The ordinary refinement rule still applies to an internal wire whose own
-comparison failed. Mapped state registers and top-level ports are always
-protected.
+**Stored values stay paired** in this step. Induction needs registers and
+latches to agree, and often only the pair of the same name says so. A net
+therefore stays paired if it is the output of a flip-flop or latch on
+*either* side. Synthesis can store the complement of a register, for example
+when the register resets to 1 and the library has no flip-flop that does. The
+gate's net of that name is then an inverter's output, but the gold's is the
+register. A net that the gold always defines also stays paired, so nothing
+extra is unpaired when the gold has no `x`. Yosys unpairs a whole wire at a
+time. If a bus mixes storage and logic, it stays paired unless each stored
+bit has a separate pairing. Mapped state registers and top-level ports are
+always protected.
 
-If a paired register or output port still passes the gold's `x` to a gate
-clock, even a correct gate can remain `"inconclusive"`. This alone never
-produces a `"counterexample"`. When a mapped stage 1 ends with unproven
-cells, the warning `fsm_clock_reads_output_port` names output ports in the
-clock logic. Check whether the gold leaves the port undefined. A port that
-simply aliases a register bit (`assign en = state[1];`) falls outside the
-clock logic, and such a pair proves.
+Wires whose own comparison failed are dropped only when there is no such net
+left to drop. A register behind an undefined clock is unproven in the first
+pass, and may need its pair once the gate reads its own enable.
+
+Some correct gates still end `"inconclusive"`. None of these cases alone
+produces a `"counterexample"`:
+
+- A paired register, latch or output port passes the gold's `x` to a gate
+  clock. When a mapped stage 1 ends with unproven cells, the warning
+  `fsm_clock_reads_output_port` names the output ports in the clock logic.
+  Check whether the gold leaves the port undefined. A port that simply
+  aliases a register bit (`assign en = state[1];`) is not clock logic, and
+  such a pair proves.
+- A dropped net was the only pair relating two registers. This needs a net
+  that is logic on both sides, that an `x` can reach in the gold, and
+  registers with different names behind it. The search does not check whether
+  the `x` can occur, so the unused default of a full `case` counts.
 
 The register-transition check (issue #8185) reads the map only when the
 request also gives `register_map` (issue #12355, "A re-encoded state machine
@@ -1806,9 +1820,9 @@ refinement ran, `diagnostics` carries an `equiv_cutpoint_refinement` info
 entry with the count and `artifacts.stage1_blacklist_path` records the
 exact list, so the weakened obligation set can be audited rather than
 taken on trust. With an FSM encoding map, a pass that leaves cells unproven
-also feeds back paired combinational nets in the gate's clock logic, even
-when their comparisons succeeded (issue #12502, "FSM encoding map" above).
-This extra step preserves latch and flip-flop outputs. Ports and mapped
+first feeds back the paired nets that can pass an undefined gold value to a
+gate clock, even when their comparisons succeeded (issue #12502, "FSM
+encoding map" above). That step keeps stored values paired. Ports and mapped
 state registers are always excluded from the blacklist.
 
 "Minus any top-level port" includes ports whose names are Verilog

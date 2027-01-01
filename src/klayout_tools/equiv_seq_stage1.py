@@ -15,7 +15,7 @@ from .equiv_aux import ProofInputs
 from .equiv_coverage import committed_stage1_coverage
 from .equiv_elaboration import paired_design_lines, stage1_failure_report
 from .equiv_errors import EquivError
-from .equiv_fsm_clock import clocked_model_lines, gate_export_lines
+from .equiv_fsm_clock import clocked_model_lines, pair_export_lines
 from .equiv_fsm_encoding import FsmEncodingInput, _equiv_make_options, yosys_signal_name
 from .equiv_fsm_reset import run_reset_check
 from .equiv_pdk import _PdkLiberty
@@ -86,7 +86,7 @@ def _write_sequential_stage1_script(
     :func:`_write_script` already uses for the combinational engine.
     """
     lines = paired_design_lines(gold, gate, port_map, elaborated_path)
-    lines += gate_export_lines(netlist_path, encfile)
+    lines += pair_export_lines(netlist_path, encfile)
     lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
     options = _equiv_make_options(blacklist_path, encfile)
     lines.append(f"equiv_make{options} gold gate equiv")

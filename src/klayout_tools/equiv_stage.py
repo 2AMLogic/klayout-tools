@@ -419,10 +419,10 @@ def stage1_refinement_diagnostics(
     byte-identically from the committed stage record's ``refinements``/
     ``blacklist`` fields instead of re-deriving them from a Yosys run that
     (by definition of the resume) did not happen again. A ``mapped`` run
-    also drops the gate's clock logic (issue #12502), proven or not."""
+    also drops nets that pass an ``x`` to a gate clock (issue #12502)."""
     if not blacklisted:
         return []
-    clocked = ", or that reach a gate clock under the FSM map," if mapped else ""
+    clocked = ", or that can pass an undefined value to a gate clock," if mapped else ""
     return [
         {
             "severity": "info",
