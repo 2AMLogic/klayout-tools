@@ -1,20 +1,21 @@
-"""`klt erc --check` resolves its two echoed inputs against two different
+"""`klt erc --check` resolves an explicit layout against the cwd (issue
+#12520). By default, it resolves its two echoed inputs against two different
 roots (issue #10218): the `spec` string against the cwd, the repo-scoped
 `file` against the checkout containing the report. A report fetched out of
 its checkout therefore reads `status: drifted` -- and before #10218 the
 `file` line said nothing about why, while the `spec` line's hint was `null`.
 
-Every case also asserts the comparison itself is untouched: `expected`,
-`actual`, `match`, the aggregate `status` and the exit code are what they
-were before the diagnostic existed. The five-key block's own pins live in
+The five-key diagnostic block's own pins live in
 `tests/test_report_verify_hints.py`, the shared helper's file.
 """
 
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ import pytest
 from klayout_tools._provenance import content_hash
 from klayout_tools.cli import main
 from klayout_tools.erc import check_erc_report
+from test_erc import _basic_fixture, _basic_spec, _committed_erc_report
 
 _INPUT = "provenance.input.content_hash"
 _SPEC = "provenance.spec.content_hash"
@@ -43,6 +45,75 @@ def _erc_report(directory, *, file_value, spec_value, input_hash, spec_hash):
 
 def _check(result, field):
     return next(c for c in result["checks"] if c["field"] == field)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="requires git check-ignore")
+@pytest.mark.parametrize(
+    ("changed", "status", "code"), [(False, "match", 0), (True, "drifted", 3)]
+)
+def test_erc_check_ignored_layout(tmp_path, monkeypatch, capsys, changed, status, code):
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q"], check=True)
+    (tmp_path / ".gitignore").write_text("ignored/\n")
+    layout = tmp_path / "ignored/basic.gds"
+    layout.parent.mkdir()
+    _basic_fixture(layout)
+    _basic_spec(tmp_path / "spec.json")
+    report = tmp_path / "erc.json"
+    assert main(["erc", "ignored/basic.gds", "spec.json", "-o", report.name]) == 3
+    capsys.readouterr()
+    saved = report.read_bytes()
+    assert json.loads(saved)["file"] == {"path": None, "scope": "external"}
+    assert b"ignored/basic.gds" not in saved
+    assert main(["erc", "--check", report.name, "--format", "json"]) == 3
+    assert _check(json.loads(capsys.readouterr().out), _INPUT)["actual"] is None
+    expected = "sha256:" + hashlib.sha256(layout.read_bytes()).hexdigest()
+    if changed:
+        layout.write_bytes(b"different bytes")
+
+    args = ["erc", "--check", report.name, "--layout", "ignored/basic.gds"]
+    assert main([*args, "--format", "json"]) == code
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == status
+    assert _check(result, _INPUT) == {
+        "field": _INPUT,
+        "expected": expected,
+        "actual": "sha256:" + hashlib.sha256(layout.read_bytes()).hexdigest(),
+        "match": not changed,
+    }
+    assert _check(result, _SPEC)["match"] is True
+    assert main(args) == code
+    assert f"status: {status}" in capsys.readouterr().out
+    assert report.read_bytes() == saved
+
+
+@pytest.mark.parametrize("field", ["input", "spec", "deck"])
+def test_erc_check_layout_still_requires_every_hash(tmp_path, capsys, field):
+    layout, spec, report = _committed_erc_report(tmp_path, deck="sky130")
+    doc = json.loads(report.read_bytes())
+    if field == "input":
+        del doc["provenance"]["input"]["content_hash"]
+    elif field == "spec":
+        spec.write_text(spec.read_text() + "\n")
+    else:
+        doc["provenance"]["deck"]["content_hash"] = "sha256:" + "0" * 64
+    report.write_text(json.dumps(doc))
+
+    args = ["erc", "--check", str(report), "--layout", str(layout), "--format", "json"]
+    assert main(args) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "drifted"
+    assert [c["field"] for c in result["checks"] if not c["match"]] == [
+        f"provenance.{field}.content_hash"
+    ]
+
+
+@pytest.mark.parametrize(
+    "mode", [["layout.gds", "spec.json"], ["--check", "r", "--rerun"]]
+)
+def test_erc_layout_requires_cheap_check(mode, capsys):
+    assert main(["erc", *mode, "--layout", "other.gds"]) == 1
+    assert "--layout requires --check" in capsys.readouterr().err
 
 
 @pytest.fixture
@@ -80,6 +151,44 @@ def moved_erc_report(tmp_path):
         reports=reports,
         elsewhere=elsewhere,
     )
+
+
+def test_erc_check_empty_override_never_falls_back_to_repo(moved_erc_report, capsys):
+    assert main(["erc", "--check", moved_erc_report.inside, "--layout", ""]) == 1
+    assert "--layout requires a non-empty path" in capsys.readouterr().err
+
+
+def test_erc_check_missing_override_never_falls_back_to_repo(
+    moved_erc_report, monkeypatch
+):
+    monkeypatch.chdir(moved_erc_report.reports)
+    result = check_erc_report(moved_erc_report.inside, layout_path="missing.gds")
+    assert result["status"] == "drifted"
+    layout = _check(result, _INPUT)
+    assert layout["match"] is False
+    assert layout["actual"] is None
+    assert layout["input_not_found"]["path"] == "missing.gds"
+    assert _check(result, _SPEC)["match"] is True
+
+
+def test_erc_check_unreadable_override_still_checks_spec(
+    moved_erc_report, monkeypatch, capsys
+):
+    def hash_unless_locked(path):
+        if path == "locked.gds":
+            raise PermissionError(13, "Permission denied", path)
+        return content_hash(path)
+
+    monkeypatch.chdir(moved_erc_report.reports)
+    monkeypatch.setattr("klayout_tools.erc.content_hash", hash_unless_locked)
+    args = ["erc", "--check", moved_erc_report.inside, "--layout", "locked.gds"]
+    assert main([*args, "--format", "json"]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "drifted"
+    layout = _check(result, _INPUT)
+    assert layout["actual"] is None and layout["match"] is False
+    assert "Permission denied" in layout["error"]
+    assert _check(result, _SPEC)["match"] is True
 
 
 def _two_roots(cwd, checkout):

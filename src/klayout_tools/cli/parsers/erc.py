@@ -188,15 +188,23 @@ def add_erc_parser(
         metavar="REPORT",
         help=(
             "verify a previously committed 'klt erc --format json' report "
-            "(REPORT) instead of running a fresh check: mutually exclusive "
-            "with the positional 'file'/'spec' arguments, since inputs are "
-            "read from REPORT itself (issue #3060). Cheap mode (default): "
+            "(REPORT). Mutually exclusive with the positional 'file'/'spec' "
+            "arguments. Cheap mode (default): "
             "re-hash REPORT's layout and spec (and --deck source, when one "
             "was used) and compare against the recorded "
             "provenance.input/spec/deck content_hash values, no ERC re-run. "
             "Combine with --rerun for full mode. Exits 0 if still "
             "consistent, 3 if drifted -- see docs/cli/erc.md, "
             "'--check / --rerun'"
+        ),
+    )
+    erc_parser.add_argument(
+        "--layout",
+        metavar="PATH",
+        help=(
+            "with --check only, hash PATH in place of the recorded layout, "
+            "e.g. for a git-ignored layout with scope 'external'. The spec "
+            "and deck checks still apply. Cannot be used with --rerun"
         ),
     )
     erc_input_group.add_argument(

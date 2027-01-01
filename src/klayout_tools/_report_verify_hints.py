@@ -247,12 +247,9 @@ def input_hash_check(
     (``sha256:``-prefixed; the LVS runset deck, issue #6223, and ``klt drc``'s
     ``provenance.input.content_hash``, issue #6466).
 
-    ``override_hint`` may be ``None`` (issues #6840, #6655): the input then
-    has no override flag on its verb -- the runset ``deck_file`` on ``klt lvs
-    --check``, whose ``--deck-file`` is refused with ``--check``, and every
-    ``klt erc --check`` input, since ``--check`` is mutually exclusive with
-    ERC's positional ``file``/``spec`` -- and the ``input_not_found`` remedy
-    names no flag, only the report directory.
+    Pass ``override_hint=None`` for an input with no override flag, such as
+    the LVS runset ``deck_file`` or the ERC ``spec``. The ``input_not_found``
+    remedy then names only the report directory (issues #6840, #6655).
 
     Issue #2659: ``echoed`` is resolved through
     :func:`klayout_tools._report_verify.resolve_committed_path`, so the

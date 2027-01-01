@@ -2652,61 +2652,53 @@ def run_erc(
 # --------------------------------------------------------------------------- #
 
 
-def check_erc_report(report_path: str) -> dict[str, Any]:
+def check_erc_report(
+    report_path: str, *, layout_path: str | None = None
+) -> dict[str, Any]:
     """``klt erc --check`` (cheap mode, issue #3060): verify a previously
     committed ``klt erc --format json`` report at ``report_path`` still
     reproduces, without re-running the ERC engine at all.
 
-    Re-hashes the layout (``committed["file"]``) and the spec
-    (``committed["spec"]``) exactly as echoed back by the original run and
-    compares each against ``provenance.input.content_hash`` /
-    ``provenance.spec.content_hash``; when the report used ``--deck``, also
-    re-hashes its rule sources against ``provenance.deck.content_hash``. A
-    missing recorded hash fails the check.
+    Re-hashes the layout, spec and any deck against the recorded provenance
+    hashes. A missing recorded hash fails the check. An explicit ``layout_path``
+    overrides the report's ``file`` even when that path resolves (issue #12520).
 
-    The ``spec`` string is re-hashed relative to the current working
-    directory (the ``klt lvs --check`` convention); a repo-scoped ``file``
-    against the checkout containing the report (issue #10218). An echoed
-    path naming no existing file carries the additive ``input_not_found``
-    block ``klt drc``/``klt lvs`` attach (issue #6655): the five keys
-    ``path``/``resolved``/``found_relative_to_report``/``resolved_against``/
-    ``hint`` (``klt lvs`` adds ``resolved_repo_root``, which ERC omits). The
-    remedy names only the report's directory -- ``--check`` is mutually
-    exclusive with the positional inputs, so no override flag exists to name.
+    Relative overrides and the ``spec`` string resolve against the current
+    working directory. A repo-scoped ``file`` resolves against the checkout
+    containing the report (issue #10218). Missing files get the same
+    five-key ``input_not_found`` diagnostic as ``klt drc`` (issue #6655).
 
     The result additionally carries the informational ``advisories`` list
     (klt/klayout version drift) ``klt lvs --check`` emits; it never affects
     ``status`` or the exit code.
 
-    Raises :class:`ErcError` for a missing/unparseable committed report -- never a
-    traceback."""
+    Raises :class:`ErcError` for a missing/unparseable report or an empty override."""
     from ._provenance import version_drift_advisories
 
+    if layout_path == "":
+        raise ErcError("--layout requires a non-empty path")
     committed = _load_committed_report(report_path, ErcError)
-    checks = [
-        # Issue #6655: the shared input_hash_check, so an echoed `file`/`spec`
-        # naming no existing file carries the five-key `input_not_found`
-        # block `klt drc` attaches (`klt lvs`'s adds `resolved_repo_root`,
-        # via `include_repo_root`, which ERC leaves off). `override_hint=None`:
-        # `--check` is mutually exclusive with the positional inputs, so
-        # there is no override flag for the hint to name.
-        input_hash_check(
-            "provenance.input.content_hash",
-            get_path(committed, ("provenance", "input", "content_hash")),
-            committed.get("file"),
-            report_path,
-            hasher=content_hash,
-            override_hint=None,
-        ),
-        input_hash_check(
-            "provenance.spec.content_hash",
-            get_path(committed, ("provenance", "spec", "content_hash")),
-            committed.get("spec"),
-            report_path,
-            hasher=content_hash,
-            override_hint=None,
-        ),
-    ]
+    checks = []
+    for key, path, override, hint in (
+        ("input", committed.get("file"), layout_path, "--layout PATH"),
+        ("spec", committed.get("spec"), None, None),
+    ):
+        field = f"provenance.{key}.content_hash"
+        expected = get_path(committed, ("provenance", key, "content_hash"))
+        try:
+            check = input_hash_check(
+                field,
+                expected,
+                path,
+                report_path,
+                override=override,
+                hasher=content_hash,
+                override_hint=hint,
+            )
+        except OSError as exc:
+            check = hash_check(field, expected, None)
+            check["error"] = f"could not read this input: {exc}"
+        checks.append(check)
     deck = get_path(committed, ("provenance", "deck"))
     if isinstance(deck, dict) and deck.get("name") is not None:
         actual = deck_content_hash(deck["name"])

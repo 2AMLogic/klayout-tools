@@ -26,13 +26,10 @@ ihp-sg13cmos5l and gf180mcu. A spec can also supply its own antenna limits.
 ``--findings-only`` skips antenna grading (issue #2219) and ``--antenna-only``
 the findings (issue #12120). ``erc_status`` is the connectivity verdict.
 
-``--check <report>`` (issue #3060) switches ``klt erc`` from running a fresh
-check into *verifying a previously committed* ``--format json`` report still
-reproduces, as ``klt drc``/``klt lvs`` do -- see ``docs/cli/erc.md``,
-"--check / --rerun". It is mutually exclusive with the positional ``file``/
-``spec``. Cheap mode re-hashes the recorded layout and spec; ``--rerun``
-re-runs ERC from the echoed inputs and diffs verdict-bearing fields. Both
-report ``status: "match"`` (exit 0) or ``"drifted"`` (exit 3).
+``--check <report>`` verifies a saved JSON report (issue #3060). Cheap mode
+hashes the layout (``--layout`` overrides its path), spec and any deck.
+``--rerun`` runs ERC on the recorded inputs and compares verdict fields.
+Both modes report ``"match"`` (exit 0) or ``"drifted"`` (exit 3).
 
 ``--validate-spec <spec>`` (issue #4034) checks a spec file's schema and
 cross-references without reading any layout and without producing a verdict:
@@ -119,6 +116,10 @@ def _emit_error(args: argparse.Namespace, exc: Exception) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
+    if args.layout is not None and (args.check is None or args.rerun):
+        return emit_error(
+            "erc", "--layout requires --check <report> without --rerun", args.format
+        )
     if args.validate_spec is not None or args.pnr_response is not None:
         return _run_spec_mode(args)
 
@@ -127,9 +128,7 @@ def run(args: argparse.Namespace) -> int:
             return emit_error(
                 "erc", "--output cannot be combined with --check", args.format
             )
-        # `file` is in `--check`'s mutually exclusive argparse group
-        # (parser.py), and `spec` cannot be given without it -- so
-        # file/spec alongside --check is already a usage error (exit 2).
+        # argparse already excludes the positional file and spec.
         return _run_check(args)
 
     if args.rerun:
@@ -220,7 +219,7 @@ def _run_check(args: argparse.Namespace) -> int:
         if args.rerun:
             result = rerun_erc_report(args.check)
         else:
-            result = check_erc_report(args.check)
+            result = check_erc_report(args.check, layout_path=args.layout)
     except ErcError as exc:
         return _emit_error(args, exc)
 
