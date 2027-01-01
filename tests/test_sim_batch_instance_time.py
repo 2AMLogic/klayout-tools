@@ -315,9 +315,11 @@ def test_a_ledger_read_asks_only_for_the_jobs_own_records(tmp_path, monkeypatch)
 
     job_id = report["environment"]["remote"]["job_id"]
     ((argv, timeout_s),) = seen
-    source = argv[argv.index("cp") + 1]
+    source = argv[argv.index("sync") + 1]
     assert source == f"s3://{FAKE_BUCKET}/_records/{job_id}/"
-    assert argv[argv.index("cp") + 3 :] == list(instance_time._FILTER)
+    assert argv[argv.index("sync") + 3 :] == list(instance_time._FILTER)
+    # Not the shape of an upload or of an output collection.
+    assert "cp" not in argv and "--recursive" not in argv
     assert ("--exclude", "*") == tuple(argv[argv.index("--exclude") :][:2])
     assert timeout_s == instance_time._READ_TIMEOUT_S
     # The job left no launch record the fake knows of: unknown, not free.
@@ -443,11 +445,13 @@ def test_a_spent_read_budget_reads_nothing(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def test_resume_counts_every_job_of_the_run_once(tmp_path, monkeypatch):
-    """Three jobs, one of which fails and is replaced. The resumed report's
-    ``fleet[]`` is this invocation's; ``run.jobs[]`` is every job the run
-    launched, including the one ``fleet[]`` repeats. Each is counted once,
-    and reporting the finished run again counts nothing more."""
+def test_a_resume_reads_the_jobs_it_followed_and_a_replay_reads_none(
+    tmp_path, monkeypatch
+):
+    """Three jobs, one of which fails and is replaced. The resume reads the
+    ledger of the job it dispatched and of no job an earlier invocation
+    finished, and reporting the finished run again re-emits what the run
+    recorded: no read, no fleet configuration, the same report."""
     ledger = FleetLedger()
     ledger.populate = lambda job_id: ledger.launch(job_id, wall=60, cost="0.0100")
     runner, run, _, _ = _harvest_run_fixture(
@@ -460,23 +464,29 @@ def test_resume_counts_every_job_of_the_run_once(tmp_path, monkeypatch):
     _serve(monkeypatch, ledger)
 
     first = run(resume=True)
+    assert first["environment"]["remote"]["instance_time"]["job_count"] == 3
+    earlier = sorted(ledger.reads)
     second = run(resume=True)
 
     remote = second["environment"]["remote"]
     (new,) = remote["fleet"]
-    listed = remote["run"]["jobs"]
-    assert len(listed) == 4 and new["job_id"] in {job["job_id"] for job in listed}
+    assert len(earlier) == 3 and sorted(ledger.reads) == sorted(
+        [*earlier, new["job_id"]]
+    )
     assert remote["instance_time"]["estimated_instance_seconds"] == 60
-    whole = remote["run"]["instance_time"]
-    assert whole["status"] == "complete"
-    assert whole["estimated_instance_seconds"] == 240
-    assert whole["estimated_cost"]["amount"] == 0.04
-    assert [job["job_id"] for job in whole["jobs"]] == [j["job_id"] for j in listed]
+    assert remote["instance_time"]["estimated_cost"]["amount"] == 0.01
+    # Every job of the run keeps the reading of the invocation that followed it.
+    listed = remote["run"]["jobs"]
+    assert len(listed) == 4 and "instance_time" not in remote["run"]
     assert all(j["instance_time"]["estimated_instance_seconds"] == 60 for j in listed)
-    assert first["environment"]["remote"]["instance_time"]["job_count"] == 3
 
-    launched = len(_launches(runner))
+    launched, read = len(_launches(runner)), list(ledger.reads)
+    monkeypatch.setattr(
+        sb,
+        "resolve_batch_config",
+        lambda *a, **kw: pytest.fail("a replay resolved the fleet configuration"),
+    )
     third = run(resume=True)  # reports the finished run again
 
-    assert len(_launches(runner)) == launched
-    assert third["environment"]["remote"]["run"]["instance_time"] == whole
+    assert len(_launches(runner)) == launched and ledger.reads == read
+    assert third["environment"]["remote"] == remote

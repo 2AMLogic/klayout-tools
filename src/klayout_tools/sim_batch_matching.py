@@ -180,12 +180,12 @@ def finish_run(
     record can answer a later ``--resume``. Another request's map or receipt
     stays usable: no record is written over it and the checkpoint is kept.
 
-    Whatever is decided, the report's ``remote`` block then gets the fleet's
-    instance time (issue #12524) -- after the record is written, so that no
-    record keeps a reading a later run would have to distrust."""
-    saved = _finish_run(plan, artifacts_dir, fingerprint, *args, **kwargs)
+    The jobs this invocation followed first get the fleet's instance time
+    (issue #12524) unless the run's history already read it, so the record
+    keeps the reading and a later replay of it re-emits the report as it
+    was, without asking the fleet again."""
     attach_remote(kwargs["remote"], kwargs["request"], kwargs["backend"])
-    return saved
+    return _finish_run(plan, artifacts_dir, fingerprint, *args, **kwargs)
 
 
 def _finish_run(

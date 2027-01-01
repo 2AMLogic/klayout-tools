@@ -250,36 +250,31 @@ def test_a_fleet_is_rolled_up_in_shard_order_with_lost_shards_kept(tmp_path):
     assert remote["fleet"][0]["instance_time"]["estimated_instance_seconds"] == 90
 
 
-def test_a_job_in_the_fleet_and_in_the_run_is_read_once_and_counted_once(tmp_path):
+def test_a_job_named_twice_is_read_once_and_the_run_block_is_left_alone(tmp_path):
     ledger = FleetLedger()
     ledger.launch(JOB, wall=30)
     ledger.launch(JOB, wall=60)
-    ledger.launch(OTHER, wall=120)
+    run = {"rounds": 2, "jobs": [{"job_id": OTHER}, {"job_id": JOB}]}
     remote = {
-        "fleet": [{"job_id": JOB, "state": "done"}],
-        "run": {
-            "jobs": [
-                {"job_id": OTHER, "state": "failed"},
-                {"job_id": JOB, "state": None, "record_status": "unknown"},
-            ]
-        },
+        "fleet": [{"job_id": JOB, "state": "done"}, {"job_id": JOB, "state": "done"}],
+        "run": copy.deepcopy(run),
     }
 
     _attach(remote, ledger, tmp_path)
 
-    assert sorted(ledger.reads) == sorted([JOB, OTHER])
-    assert remote["instance_time"]["estimated_instance_seconds"] == 90
-    run = remote["run"]["instance_time"]
-    assert run["estimated_instance_seconds"] == 210
-    assert [job["estimated_instance_seconds"] for job in run["jobs"]] == [120, 90]
+    assert ledger.reads == [JOB]
+    rollup = remote["instance_time"]
+    assert rollup["estimated_instance_seconds"] == 90 and rollup["job_count"] == 2
+    # A replay rebuilds ``run`` from the run's history: nothing is kept there.
+    assert remote["run"] == run
     # Each block is its own copy: editing one leaves the other as it was.
-    current, listed = remote["fleet"][0], remote["run"]["jobs"][1]
-    assert current["instance_time"] == listed["instance_time"]
-    current["instance_time"]["attempts"].clear()
-    assert len(listed["instance_time"]["attempts"]) == 2
+    first, second = remote["fleet"]
+    assert first["instance_time"] == second["instance_time"]
+    first["instance_time"]["attempts"].clear()
+    assert len(second["instance_time"]["attempts"]) == 2
 
 
-def test_a_run_without_a_job_list_gets_no_roll_up(tmp_path):
+def test_an_unsplit_block_has_its_own_reading_and_no_roll_up(tmp_path):
     ledger = FleetLedger()
     ledger.launch(JOB, wall=90)
     remote = {"job_id": JOB, "state": "done", "run": {"rounds": 2}}
@@ -381,6 +376,104 @@ def test_a_name_that_is_no_job_id_is_never_put_in_a_uri(tmp_path):
 
     assert block["instance_time"]["reason"] == "ledger_not_located"
     assert ledger.reads == []
+
+
+# --------------------------------------------------------------------------- #
+# Which jobs an invocation reads
+# --------------------------------------------------------------------------- #
+
+
+def _two_job_fleet() -> dict:
+    return {
+        "fleet": [{"job_id": JOB, "state": "done"}, {"job_id": OTHER, "state": "done"}]
+    }
+
+
+def test_only_the_followed_jobs_are_read_and_the_rest_are_unknown(tmp_path):
+    ledger = _ledger(**{JOB: 90, OTHER: 120})
+    remote = _two_job_fleet()
+
+    instance_time.attach(
+        remote,
+        resolve=lambda: _config(tmp_path),
+        runner=_run_ledger(ledger),
+        only=frozenset({OTHER, THIRD}),
+    )
+
+    assert ledger.reads == [OTHER]
+    mine, theirs = remote["fleet"][1], remote["fleet"][0]
+    assert mine["instance_time"]["estimated_instance_seconds"] == 120
+    assert "instance_time" not in theirs  # its block is not this invocation's
+    rollup = remote["instance_time"]
+    assert [job["status"] for job in rollup["jobs"]] == ["unknown", "complete"]
+    assert (rollup["status"], rollup["estimated_instance_seconds"]) == ("partial", None)
+    assert (rollup["known_instance_seconds"], rollup["incomplete_jobs"]) == (120, 1)
+
+
+def test_a_report_none_of_whose_jobs_was_followed_is_not_touched(tmp_path):
+    """A replay: what the run recorded is what the report says, and the
+    fleet's configuration is not even looked up."""
+    ledger = _ledger(**{JOB: 90})
+    remote = _two_job_fleet()
+    remote["fleet"][0]["instance_time"] = {"status": "complete", "recorded": True}
+    remote["instance_time"] = {"status": "partial", "recorded": True}
+    before = copy.deepcopy(remote)
+
+    def resolve():
+        raise AssertionError("a replay resolved the fleet configuration")
+
+    for only in (frozenset(), frozenset({THIRD})):
+        instance_time.attach(
+            remote, resolve=resolve, runner=_run_ledger(ledger), only=only
+        )
+        assert remote == before
+    assert ledger.reads == []
+
+
+def test_a_corner_grid_reads_the_jobs_of_its_own_dispatch_once(tmp_path, monkeypatch):
+    ledger = _ledger(**{JOB: 90, OTHER: 120})
+    monkeypatch.setattr(sb, "_run_subprocess", lambda argv, _: ledger.read(argv))
+    monkeypatch.setattr(sb, "resolve_batch_config", lambda *a, **kw: _config(tmp_path))
+    request = {"batch": {}}
+
+    for dispatched, read in (
+        ({"job_id": JOB, "state": "done"}, [JOB]),
+        ({"fleet": [{"job_id": OTHER}, None, "lost"]}, [OTHER]),
+        (None, []),
+        ("not a block", []),
+    ):
+        ledger.reads.clear()
+        instance_time.note_followed(dispatched)
+        remote = _two_job_fleet()
+        instance_time.attach_remote(remote, request, "batch")
+        assert ledger.reads == read
+        assert ("instance_time" in remote) is bool(read)
+        # What an invocation followed is not carried into the next one.
+        again = _two_job_fleet()
+        instance_time.attach_remote(again, request, "batch")
+        assert again == _two_job_fleet()
+
+    instance_time.note_followed({"job_id": JOB})
+    elsewhere = _two_job_fleet()
+    instance_time.attach_remote(elsewhere, request, "remote")
+    instance_time.attach_remote(elsewhere, request, "batch")
+    assert elsewhere == _two_job_fleet() and ledger.reads == []
+
+
+def test_an_interrupted_client_starts_no_read(tmp_path):
+    ledger = _ledger(**{JOB: 90})
+    remote = {**_two_job_fleet(), "interrupted": True}
+
+    def resolve():
+        raise AssertionError("an interrupted client resolved the fleet configuration")
+
+    instance_time.attach(remote, resolve=resolve, runner=_run_ledger(ledger))
+
+    assert ledger.reads == []
+    for entry in remote["fleet"]:
+        block = entry["instance_time"]
+        assert (block["status"], block["reason"]) == ("unknown", "ledger_read_skipped")
+    assert remote["instance_time"]["status"] == "unknown"
 
 
 @pytest.mark.parametrize("backend", ["local", "local-parallel", "remote"])

@@ -134,9 +134,9 @@ class FleetLedger:
     @staticmethod
     def job_of(argv: list[str]) -> str | None:
         """The job whose ledger ``argv`` reads; ``None`` for any other call."""
-        if "cp" not in argv or "--recursive" not in argv:
+        if "sync" not in argv:
             return None
-        source = argv[argv.index("cp") + 1]
+        source = argv[argv.index("sync") + 1]
         _, found, rest = source.partition("/_records/")
         return rest.strip("/") if found else None
 
@@ -151,7 +151,7 @@ class FleetLedger:
             raise answer
         if answer is not None:
             return answer  # type: ignore[return-value]
-        destination = argv[argv.index("cp") + 2]
+        destination = argv[argv.index("sync") + 2]
         patterns = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--include"]
         for name, body in self.objects.get(job_id, {}).items():
             if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):

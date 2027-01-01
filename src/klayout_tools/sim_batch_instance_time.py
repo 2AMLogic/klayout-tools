@@ -12,9 +12,12 @@ as ``instance_time``.
 - **An estimate, and labelled as one.** The span is the fleet's, not a
   bill: nothing here is an instance launch time, a termination time or a
   billed second.
-- **Read, never accumulated.** Every report is computed from the ledger as
-  it stands, so re-reading a job on ``--attach`` or ``--resume`` counts no
-  attempt twice, and a later ``--attach`` reports records written since.
+- **Read, never accumulated.** A reading is computed from the ledger as it
+  stands, so following a job again on ``--attach`` counts no attempt twice
+  and reports records written since.
+- **Only for the jobs an invocation followed.** A job an earlier invocation
+  finished is not touched again, and a run replayed from its completion
+  record is re-emitted as recorded, with no fleet access at all.
 - **Bounded and best effort.** One read per job, no retry, a short timeout,
   one budget for the whole report; a failure changes no verdict and no exit
   code, and leaves the time unknown.
@@ -56,7 +59,6 @@ _READ_WORKERS = 8
 #: The read's arguments after source and destination: the launch records and
 #: the completion record each one names, and nothing else under the prefix.
 _FILTER = (
-    "--recursive",
     "--exclude",
     "*",
     "--include",
@@ -65,6 +67,27 @@ _FILTER = (
     "end-start-*.json",
     "--only-show-errors",
 )
+
+
+#: Why a job named beside a followed one has no reading of its own.
+NOT_FOLLOWED = "job_not_followed"
+
+#: The jobs the invocation running on this thread dispatched or attached to.
+_invocation = threading.local()
+
+
+def note_followed(dispatched: Any) -> None:
+    """Name the jobs this invocation followed: those of ``dispatched``, the
+    ``environment.remote`` its own dispatch returned (none for a replay)."""
+    blocks = dispatched.get("fleet") if isinstance(dispatched, dict) else None
+    named = blocks if isinstance(blocks, list) else [dispatched]
+    _invocation.followed = frozenset(filter(None, map(_job_id, named)))
+
+
+def _take_followed() -> frozenset[str]:
+    followed: frozenset[str] = getattr(_invocation, "followed", frozenset())
+    _invocation.followed = frozenset()
+    return followed
 
 
 def records_uri(config: BatchConfig, job_id: str) -> str:
@@ -102,7 +125,7 @@ class _Reader:
         run = self.run if self.run is not None else sim_batch._run_subprocess
         with tempfile.TemporaryDirectory(prefix="klt-batch-records-") as directory:
             argv = sim_batch._aws_argv(
-                config, "s3", "cp", records_uri(config, job_id), directory, *_FILTER
+                config, "s3", "sync", records_uri(config, job_id), directory, *_FILTER
             )
             try:
                 result = run(argv, _READ_TIMEOUT_S)
@@ -123,23 +146,21 @@ _Target = tuple[dict[str, Any] | None, list[Any], list[Any]]
 
 
 def _targets(remote: dict[str, Any]) -> list[_Target]:
-    """``(holder, positions, blocks)`` for each list of jobs ``remote``
+    """``(holder, positions, blocks)`` for the list of jobs ``remote``
     names: where the roll-up goes, the job each position names (none for a
-    lost one) and the block each job's own ``instance_time`` goes on."""
-    targets: list[_Target] = []
+    lost one) and the block each job's own ``instance_time`` goes on.
+
+    ``run.jobs[]`` is not one: the run's history retains each job's block,
+    reading included, and rebuilds that list from it on every report."""
     fleet, shards = remote.get("fleet"), remote.get("shards")
     if isinstance(fleet, list):
-        targets.append((remote, fleet, fleet))
-    elif isinstance(shards, list):
+        return [(remote, fleet, fleet)]
+    if isinstance(shards, list):
         # A split deck run: the shard summary names the job, and its
         # ``remote`` is that job's block.
         blocks = [s.get("remote") if isinstance(s, dict) else None for s in shards]
-        targets.append((remote, shards, blocks))
-    run = remote.get("run")
-    listed = run.get("jobs") if isinstance(run, dict) else None
-    if isinstance(run, dict) and isinstance(listed, list):
-        targets.append((run, listed, listed))
-    return targets
+        return [(remote, shards, blocks)]
+    return []
 
 
 def _job_states(targets: list[_Target]) -> dict[str, Any]:
@@ -160,13 +181,20 @@ def attach(
     *,
     resolve: Callable[[], BatchConfig] | None = None,
     runner: remote_transport.CommandRunner | None = None,
+    only: frozenset[str] | None = None,
 ) -> None:
     """Write ``instance_time`` onto a batch report's ``environment.remote``,
     in place: on the one job's block, or on every ``fleet[]`` /
-    ``shards[].remote`` / ``run.jobs[]`` block with a roll-up beside each
-    list. Each job's ledger is read once, where the configuration
+    ``shards[].remote`` block with a roll-up beside the list. Each job's
+    ledger is read once, where the configuration
     ``resolve`` returns says the fleet keeps it; without one no ledger is
-    located. Never raises; a block that names no batch job is left alone."""
+    located. Never raises; a block that names no batch job is left alone.
+
+    ``only`` limits the read to the jobs this invocation followed. A job
+    named beside them keeps its block as it is and counts as unknown in the
+    roll-up, and when none of the named jobs was followed nothing is read,
+    resolved or written: the report stays as the run recorded it. An
+    interrupted client reads nothing either."""
     if not isinstance(remote, dict):
         return
     targets = _targets(remote)
@@ -174,17 +202,24 @@ def attach(
         # Unsplit: the block is the one job's own.
         targets.append((None, [remote], [remote]))
     states = _job_states(targets)
+    wanted = {j: s for j, s in states.items() if only is None or j in only}
+    if not wanted:
+        return
     try:
-        read = _read_all(states, resolve, runner)
+        read = _read_all(wanted, resolve, runner, bool(remote.get("interrupted")))
     except Exception:  # accounting never decides a run
-        read = {job_id: unknown_job("ledger_unreadable") for job_id in states}
+        read = {job_id: unknown_job("ledger_unreadable") for job_id in wanted}
     for holder, positions, blocks in targets:
         jobs: list[tuple[str, dict[str, Any]] | None] = []
         for position, block in zip(positions, blocks, strict=True):
             job_id = _job_id(position)
-            jobs.append(None if job_id is None else (job_id, read[job_id]))
-            if job_id is not None and isinstance(block, dict):
-                block[FIELD] = copy.deepcopy(read[job_id])
+            if job_id is None:
+                jobs.append(None)
+                continue
+            reading = read.get(job_id)
+            jobs.append((job_id, reading or unknown_job(NOT_FOLLOWED)))
+            if reading is not None and isinstance(block, dict):
+                block[FIELD] = copy.deepcopy(reading)
         if holder is not None:
             holder[FIELD] = copy.deepcopy(summarize_jobs(jobs))
 
@@ -193,9 +228,12 @@ def _read_all(
     states: dict[str, Any],
     resolve: Callable[[], BatchConfig] | None,
     runner: remote_transport.CommandRunner | None,
+    interrupted: bool = False,
 ) -> dict[str, dict[str, Any]]:
+    if interrupted:  # a stopped client ends; it does not start new reads
+        return {job_id: unknown_job("ledger_read_skipped") for job_id in states}
     config: BatchConfig | None = None
-    if states and resolve is not None:
+    if resolve is not None:
         try:
             config = resolve()
         except Exception:  # an unresolvable ledger is an unknown time
@@ -212,14 +250,7 @@ def _read_all(
         return dict(zip(ids, pool.map(one, ids), strict=True))
 
 
-def attach_remote(remote: Any, request: dict[str, Any], backend: Any) -> None:
-    """:func:`attach` for the ``environment.remote`` of a finished ``batch``
-    report; any other backend is left alone. The ledger is read where
-    ``request`` says the fleet is -- the location every job of the request
-    was submitted to and followed at, this round or an earlier one."""
-    if backend != "batch":
-        return
-
+def _resolver(request: dict[str, Any]) -> Callable[[], BatchConfig]:
     def resolve() -> BatchConfig:
         from . import sim_batch  # deferred: its own imports reach this module
 
@@ -231,14 +262,26 @@ def attach_remote(remote: Any, request: dict[str, Any], backend: Any) -> None:
             check_budget_ceiling=False,
         )
 
-    attach(remote, resolve=resolve)
+    return resolve
+
+
+def attach_remote(remote: Any, request: dict[str, Any], backend: Any) -> None:
+    """:func:`attach` for a corner grid's ``environment.remote``, limited to
+    the jobs this invocation followed (:func:`note_followed`). Any backend
+    but ``batch`` is left alone. The ledger is read where ``request`` says
+    the fleet is: the location those jobs were submitted to and followed at."""
+    followed = _take_followed()
+    if backend == "batch":
+        attach(remote, resolve=_resolver(request), only=followed)
 
 
 def attached(
     report: dict[str, Any], request: dict[str, Any], backend: Any
 ) -> dict[str, Any]:
-    """``report`` after :func:`attach_remote` on its ``environment.remote``."""
+    """``report`` with ``instance_time`` on its ``environment.remote``, for a
+    deck list or a command list: every job such a ``batch`` report names is
+    one this invocation followed."""
     environment = report.get("environment")
-    if isinstance(environment, dict):
-        attach_remote(environment.get("remote"), request, backend)
+    if backend == "batch" and isinstance(environment, dict):
+        attach(environment.get("remote"), resolve=_resolver(request))
     return report

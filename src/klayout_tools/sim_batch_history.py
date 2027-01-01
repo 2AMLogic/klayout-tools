@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_receipt, sim_batch_run_jobs, sim_batch_shards
+from .sim_batch_instance_time import attach_remote
 from .sim_batch_resume import NEVER_RAN_CODES
 from .sim_errors import SimError
 
@@ -296,6 +297,9 @@ def finish(
     replaced_launch = remote.pop(sim_batch_resume_receipt.REPLACED_RECEIPT_LAUNCH, None)
     if history is None:
         return environment
+    # Issue #12524: read before a job's block is retained, so its history
+    # record, the run's job list and a later replay all carry the reading.
+    attach_remote(environment, history.request, "batch")
     if replaced_launch is not None:
         history.observe(*replaced_launch)
     history.observe_map(_map(history.root, history.fingerprint, history.request))
