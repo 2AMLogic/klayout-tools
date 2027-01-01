@@ -9,7 +9,8 @@
   label is unauthenticated: confirm it against the scheduler's records before
   attributing a report to a job. It is never merged into `environment`, so a
   `job_id` inside it cannot populate `corners[].job_id` or `environment.remote`
-  and a `backend`/`engine_host` key overrides nothing. A value that is not a
-  flat JSON object (strings, finite numbers, booleans, `null`; at most 4096
-  characters) is refused with the usual error envelope before any corner is
-  dispatched. Deck-list and command-list reports carry none.
+  and a `backend`/`engine_host` key overrides nothing. The label must be a
+  flat JSON object with unique keys and string, finite number, boolean or
+  `null` values (at most 4096 characters after trimming). Invalid labels
+  fail before dispatch, including during batch-set preflight for corner
+  requests. Deck-list and command-list reports carry none.

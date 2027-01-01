@@ -1760,9 +1760,7 @@ def _dispatch_deck_request(
 
 @dataclass(frozen=True)
 class _ResolvedSimRequest:
-    """Validated inputs from :func:`_prepare_sim_request` before dispatch.
-    Field names match the locals unpacked by :func:`_run_sim_corners`.
-    """
+    """Corner inputs validated by :func:`_prepare_sim_request` before dispatch."""
 
     analysis: Any
     artifacts_dir: Any
@@ -1793,6 +1791,7 @@ class _ResolvedSimRequest:
     netlist_identity: Any
     netlist_identity_error: Any
     request_identity: str
+    run_context_environment: dict[str, Any]
     adapt_environment: Any
     netlist_overrides_report: Any
     mismatch_sensitivity: Any
@@ -1864,6 +1863,7 @@ def _prepare_sim_request(
     for JSON error precedence. Only instance gating treats a dry run differently
     (#11404). Attach and reuse defer the T-line check to a launch (#12201).
     """
+    run_context = run_context_environment()
     request_identity = sim_netlist_identity.request_identity(request)  # #11395
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
@@ -2534,6 +2534,7 @@ def _prepare_sim_request(
         netlist_identity=netlist_identity,
         netlist_identity_error=netlist_identity_error,
         request_identity=request_identity,
+        run_context_environment=run_context,
         adapt_environment=adapt_env,
         netlist_overrides_report=netlist_overrides_report,
         mismatch_sensitivity=sensitivity_plan,
@@ -2611,7 +2612,6 @@ def _run_sim_corners(
     """
     # An attach submits nothing, so the flag reaches no job (issue #12097).
     launch_wait_s = capacity_wait_s if attach_job_id is None else None
-    run_context = run_context_environment()
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -3330,7 +3330,7 @@ def _run_sim_corners(
     sim_netlist_identity.stamp_netlist_identity(
         environment, netlist_identity, netlist_identity_error, request_identity
     )
-    environment.update(run_context)
+    environment.update(resolved.run_context_environment)
     environment.update(sim_env_report.netlist_source_environment(netlist_source))
     environment.update(model_digests.environment(repo_root=repo_root))
     # Additive/optional (issue #3819): `.osdi` entries the executing host

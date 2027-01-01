@@ -115,6 +115,8 @@ _REFUSED = {
     "infinity": ('{"x": Infinity}', "must be a JSON object"),
     "negative-infinity": ('{"x": -Infinity}', "must be a JSON object"),
     "overflowing-literal": ('{"x": 1e400}', r"values must be .* \('x' is not\)"),
+    "duplicate-key": ('{"job_id":"a","job_id":"b"}', "duplicate key"),
+    "escaped-duplicate": (r'{"x":1,"\u0078":2}', "duplicate key"),
     "nested-object": ('{"x": {"y": 1}}', r"values must be .* \('x' is not\)"),
     "nested-array": ('{"x": [1]}', r"values must be .* \('x' is not\)"),
 }
@@ -267,7 +269,17 @@ def test_a_job_id_stays_inside_the_label(tmp_path, monkeypatch, capsys):
 # --------------------------------------------------------------------------- #
 
 
-def test_a_malformed_label_fails_before_any_corner_is_dispatched(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[1]",
+        '{"job_id":["ignored"],"job_id":"job-b"}',
+        '{"job_id":1e400,"job_id":"job-b"}',
+    ],
+)
+def test_a_malformed_label_fails_before_any_corner_is_dispatched(
+    tmp_path, monkeypatch, raw
+):
     dispatched: list[list[str]] = []
 
     def record(cmd, **kwargs):
@@ -276,7 +288,7 @@ def test_a_malformed_label_fails_before_any_corner_is_dispatched(tmp_path, monke
         return fake_completed("** ngspice-99\n")
 
     monkeypatch.setattr(sim.subprocess, "run", record)
-    monkeypatch.setenv(RUN_CONTEXT_ENV, "[1]")
+    monkeypatch.setenv(RUN_CONTEXT_ENV, raw)
     with pytest.raises(SimError, match=RUN_CONTEXT_ENV):
         sim.run_sim(
             str(_ramp_request(tmp_path)),
@@ -286,17 +298,25 @@ def test_a_malformed_label_fails_before_any_corner_is_dispatched(tmp_path, monke
     assert dispatched == []
 
 
+@pytest.mark.parametrize(
+    ("raw", "extra"),
+    [
+        pytest.param("[1]", [], id="array"),
+        # Within the size limit, but exceeds the JSON decoder's depth on 3.11.
+        pytest.param('{"x":' + "[" * 1200 + "]" * 1200 + "}", ["--dry-run"], id="deep"),
+    ],
+)
 def test_the_cli_refuses_a_malformed_label_as_an_error_envelope(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, raw, extra
 ):
-    monkeypatch.setenv(RUN_CONTEXT_ENV, "[1]")
-    code, out, err = _cli(capsys, _ramp_request(tmp_path), tmp_path / "out")
+    monkeypatch.setenv(RUN_CONTEXT_ENV, raw)
+    code, out, err = _cli(capsys, _ramp_request(tmp_path), tmp_path / "out", *extra)
     assert code == 1
     assert out == ""
     error = json.loads(err)["error"]
     assert error["command"] == "sim"
     assert RUN_CONTEXT_ENV in error["message"]
-    assert "[1]" not in error["message"]
+    assert raw not in error["message"]
     assert not (tmp_path / "out" / "report.json").exists()
 
 

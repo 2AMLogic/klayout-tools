@@ -1011,16 +1011,17 @@ klt sim examples/sim/request.json --backend local --format json \
 
 JSON stdout and the `--report-out` copy carry the same field, on `local` and
 `local-parallel` alike, and so does the client's report of a `batch` run (the
-worker's own report never carries the caller's variable). The value is a flat
-JSON object — strings, finite numbers, booleans or `null`; a nested object or
-array is refused — of at most 4096 characters once stripped, echoed as
-parsed: keys in your order, every string exactly as written (`"002"` stays
-`"002"`, never `2`). Unset, or set to the empty or whitespace-only string a
-shell env file produces, no field is written and the report is byte-identical
-to before. A value that is not such an object is an application error (exit 1,
-the usual error envelope) raised before any corner is dispatched, on
-`--dry-run` too; the message names `$KLT_SIM_RUN_CONTEXT` and the fault,
-never the value.
+worker's own report never carries the caller's variable). Supply a flat JSON
+object of at most 4096 characters after trimming surrounding whitespace.
+Keys must be unique. Values may be strings, finite numbers, booleans or
+`null`. The report keeps your key order and preserves strings such as
+`"002"`. If the variable is unset or blank, the report is unchanged.
+
+Invalid input fails before dispatch, including on `--dry-run`. The usual
+error envelope (exit 1) names `$KLT_SIM_RUN_CONTEXT` and the fault without
+printing the value. If a `--batch-set` includes a corner request, an invalid
+label fails preflight for the entire set before it writes a manifest or
+submits any member. Sets containing only decks or commands ignore the label.
 
 The label is the caller's own claim and **unauthenticated**: nothing checks
 it, and anyone who can set the variable can write any label. A reader that
@@ -1032,12 +1033,13 @@ with it: a `job_id` key stays within `run_context` and cannot populate
 `environment.remote`, and a `backend` or `engine_host` key overrides nothing
 that records what ran. It never touches the request: with no label and with
 any two labels, `environment.request_identity`, the corner ids, the
-measurements and the verdicts are identical. `klt sim-merge` treats it like
-any other `environment` field: a label every shard shares is kept as the
-object, and one the shards disagree on (or only some carry) becomes a
-per-shard array. Corner reports only — a
-deck-list or command-list report, the `--dry-run` plan and a submit receipt
-carry none. Additive; no `schema_version` bump.
+measurements and the verdicts are identical. `klt sim-merge` keeps one object
+when all shards share the same label, regardless of key order. If labels
+differ or only some shards carry one, the result is an array in shard order
+with `null` for each missing label. JSON types matter, so `{"job_id":true}`
+and `{"job_id":1}` remain separate. Deck-list and command-list reports,
+`--dry-run` plans and submit receipts carry no label. This addition leaves
+`schema_version` unchanged.
 
 **Where the batch ngspice version comes from.** Collection keeps the version
 reported by the deck units or corner grid. If neither the runner report nor any

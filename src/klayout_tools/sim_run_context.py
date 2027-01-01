@@ -52,6 +52,16 @@ def _refuse_constant(name: str) -> Any:
     raise ValueError(f"{name} is not valid JSON")
 
 
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate names before a later value can hide an earlier one."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
 def _is_scalar(value: Any) -> bool:
     """A string, a finite number, a boolean or ``null`` -- the values a flat
     label is made of. Nesting is refused so the field stays one level deep,
@@ -71,7 +81,7 @@ def run_context_environment() -> dict[str, Any]:
     exactly as written (``"002"`` stays ``"002"``). Raises
     :class:`~klayout_tools.sim_errors.SimError` naming the variable when the
     value is longer than :data:`MAX_RUN_CONTEXT_CHARS`, is not JSON, is JSON
-    but not an object, or holds a nested or non-finite value.
+    but not an object, repeats a key, or holds a nested or non-finite value.
     """
     raw = os.environ.get(RUN_CONTEXT_ENV)
     if raw is None or not raw.strip():
@@ -83,8 +93,10 @@ def run_context_environment() -> dict[str, Any]:
             f"characters (got {len(text)})"
         )
     try:
-        context = json.loads(text, parse_constant=_refuse_constant)
-    except ValueError as exc:
+        context = json.loads(
+            text, parse_constant=_refuse_constant, object_pairs_hook=_unique_object
+        )
+    except (ValueError, RecursionError) as exc:
         raise SimError(f"{RUN_CONTEXT_ENV} must be a JSON object ({exc})") from exc
     if not isinstance(context, dict):
         raise SimError(
