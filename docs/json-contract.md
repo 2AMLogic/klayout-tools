@@ -467,6 +467,18 @@ its `process` name selected, and `corners[].process_section_lib_sha256`, the
 SHA-256 of the library each of those sections was read from, in the same order.
 No `schema_version` bump.
 
+`klt sim` corner reports include the caller's job label as
+`environment.run_context` (issue #12426) when `$KLT_SIM_RUN_CONTEXT` is set
+and nonblank. It must be a flat JSON object with unique keys and at most
+4096 characters after trimming whitespace. Values may be strings, finite
+numbers, booleans or `null`. Strings such as `"002"` stay intact. Invalid
+input returns the usual error envelope (exit 1) before dispatch.
+The label is unauthenticated and never affects `request_identity`. Its
+`job_id` stays inside `run_context` and cannot populate `corners[].job_id`
+or `environment.remote`. Deck-list and command-list reports omit the field.
+No `schema_version` bump. See "Which job ran it" in
+[`docs/cli/sim.md`](cli/sim.md).
+
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on
 `local`; off-host, the worker's own report carries it). When the request sets
@@ -5113,9 +5125,12 @@ and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
 as does the `klt sim: notice:` line naming a runner-resolved
 `options.osdi_preload` entry, which has to reach the submitter before the
-result (issue #11825), and so do the batch recovery hints (`warn_unlaunched`,
-`apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
-stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
+result (issue #11825). The ngspice batch client also prints its
+`par_call_cap` warning before the first upload so the submitter sees it
+before waiting for capacity (issue #12419). A dry run carries that warning
+in the report's `diagnostics[]` instead. The batch recovery hints
+(`warn_unlaunched`, `apply_unrun_signal`) also print immediately.
+So does a `klt pex --measure-command` harness's own stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (overlong lines are split into
 side-prefixed pieces, and klt keeps the exact bytes as

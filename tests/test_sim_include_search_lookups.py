@@ -28,8 +28,6 @@ from klayout_tools import (
 from klayout_tools import (
     sim_mismatch_declarations as decl,
 )
-from klayout_tools.sim_include_reader import deck_search
-from klayout_tools.sim_mismatch_scan import _section_sigma_params
 
 #: A probe's element card, as :func:`table.circuit` writes it (``R9`` is the
 #: netlist's own resistor, whose value is a parameter).
@@ -86,16 +84,10 @@ def _leading(root, layout):
     return [str(root / layout.param_file)] if layout.param_file else []
 
 
-def _sigmas(root, layout):
-    search = deck_search(str(root / "body.cir"), leading=_leading(root, layout))
-    found = _section_sigma_params("f", str(root / layout.library), "tt", search)
-    assert found == {name: float(name[1:-3]) for name in found}
-    return {int(name[1:-3]) for name in found}
-
-
-def _scale(root, layout):
+def _scale(root, layout, *, netlist=True):
     """End to end: the ``.param`` cards ``monte_carlo.mismatch_scale`` emits
-    for a scanned family, whose sections are named ``mos_*_mismatch``."""
+    for a scanned family, whose sections are named ``mos_*_mismatch``. With
+    ``netlist`` off the caller hands the scan no netlist."""
     tree = root / "scaled"
     layout.write(tree, table.sigma)
     library = tree / layout.library
@@ -109,7 +101,7 @@ def _scale(root, layout):
         corner_points=sim.expand_corners({"process": ["mos_tt_mismatch"]}, []),
         models=models,
         request_dir=str(tree),
-        netlist_path=str(tree / "body.cir"),
+        netlist_path=str(tree / "body.cir") if netlist else None,
     )
     assert dict(resolved.cards) == {
         name: 2.0 * int(name[1:-3]) for name, _ in resolved.cards
@@ -183,17 +175,12 @@ def model_engine(request, tmp_path_factory):
 
 
 @requires_ngspice(min_major=46)
-@pytest.mark.parametrize("reader", [_sigmas, _scale], ids=lambda f: f.__name__)
-def test_mismatch_sigma_readers_select_the_file_ngspice_loads(
-    model_engine, tmp_path, reader
-):
+def test_mismatch_sigma_scan_selects_the_file_ngspice_loads(model_engine, tmp_path):
     """The scan behind ``monte_carlo.mismatch_scale`` takes a value from a
     file: it reads the one ngspice loads, given the netlist's search."""
     layout, want = model_engine
     assert want is not None, "the engine measured no file for this layout"
-    if reader is _sigmas:
-        layout.write(tmp_path, table.sigma)
-    assert reader(tmp_path, layout) == {want}, layout.name
+    assert _scale(tmp_path, layout) == {want}, layout.name
 
 
 @requires_ngspice(min_major=46)
@@ -211,10 +198,7 @@ def test_advisory_model_readers_select_the_file_ngspice_loads(
 
 def test_sigma_scan_without_the_netlist_starts_at_the_library(tmp_path):
     """A caller with no netlist to hand reads the library's own copy."""
-    layout = table.MODEL_LAYOUTS[0]
-    layout.write(tmp_path, table.sigma)
-    found = _section_sigma_params("f", str(tmp_path / layout.library), "tt")
-    assert {int(name[1:-3]) for name in found} == {3000}
+    assert _scale(tmp_path, table.MODEL_LAYOUTS[0], netlist=False) == {3000}
 
 
 def test_advisory_readers_survive_what_they_cannot_read(tmp_path, monkeypatch):

@@ -10,6 +10,7 @@ mirroring `tests/test_socket_check.py`.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -191,6 +192,13 @@ def _run(
     return run_lef_abstract(layout_path, socket_path, **kwargs)
 
 
+def _assert_output_identity(report):
+    data = Path(report["output"]).read_bytes()
+    assert report["output_sha256"] == hashlib.sha256(data).hexdigest()
+    assert isinstance(report["output_size_bytes"], int)
+    assert report["output_size_bytes"] == len(data)
+
+
 # --------------------------------------------------------------------------- #
 # happy path: MACRO/SIZE/PIN/OBS shape
 # --------------------------------------------------------------------------- #
@@ -205,6 +213,8 @@ def test_basic_run_emits_macro_with_class_and_size(tmp_path, monkeypatch):
     assert report["class"] == "BLOCK"
     assert report["size_um"] == {"width": 5.0, "height": 5.0}
     assert Path(report["output"]).is_file()
+    assert report["provenance"]["input"]["role"] == "layout"
+    _assert_output_identity(report)
 
 
 def test_drawn_pin_geometry_used_when_metal_present(tmp_path, monkeypatch):
@@ -847,7 +857,8 @@ def test_invalid_obs_mode_raises(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def test_cli_success_json(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("default_output", [False, True])
+def test_cli_success_json(tmp_path, monkeypatch, capsys, default_output):
     _isolate_pdk(monkeypatch, tmp_path)
     install_root = tmp_path / "install"
     _make_pdk_install(install_root, "sky130A")
@@ -855,7 +866,8 @@ def test_cli_success_json(tmp_path, monkeypatch, capsys):
 
     layout_path = _write_layout(_basic_layout(), tmp_path / "block.gds")
     socket_path = _write_socket(_basic_descriptor(), tmp_path / "socket.json")
-    output_path = tmp_path / "out.lef"
+    monkeypatch.chdir(tmp_path)
+    output = "analog_block.lef" if default_output else str(tmp_path / "out.lef")
 
     exit_code = main(
         [
@@ -867,41 +879,21 @@ def test_cli_success_json(tmp_path, monkeypatch, capsys):
             "analog_block",
             "--cell-library",
             "sky130_fd_sc_hd",
-            "--output",
-            str(output_path),
+            *([] if default_output else ["--output", output]),
             "--format",
             "json",
         ]
     )
     assert exit_code == 0
-    assert output_path.is_file()
+    assert Path(output).is_file()
     payload = json.loads(capsys.readouterr().out)
     assert payload["macro_name"] == "analog_block"
+    assert payload["output"] == output
+    _assert_output_identity(payload)
 
 
 def test_cli_text_format(tmp_path, monkeypatch, capsys):
-    _isolate_pdk(monkeypatch, tmp_path)
-    install_root = tmp_path / "install"
-    _make_pdk_install(install_root, "sky130A")
-    monkeypatch.setenv("PDK_ROOT", str(install_root))
-
-    layout_path = _write_layout(_basic_layout(), tmp_path / "block.gds")
-    socket_path = _write_socket(_basic_descriptor(), tmp_path / "socket.json")
-
-    exit_code = main(
-        [
-            "lef-abstract",
-            layout_path,
-            "--socket",
-            socket_path,
-            "--macro-name",
-            "analog_block",
-            "--cell-library",
-            "sky130_fd_sc_hd",
-            "-o",
-            str(tmp_path / "out.lef"),
-        ]
-    )
+    exit_code = main(_cli_args(tmp_path, monkeypatch))
     assert exit_code == 0
     out = capsys.readouterr().out
     assert "macro_name: analog_block" in out
@@ -928,34 +920,6 @@ def test_cli_error_exit_code_and_message(tmp_path, monkeypatch, capsys):
     assert captured.out == ""
     payload = json.loads(captured.err)
     assert payload["error"]["command"] == "lef-abstract"
-
-
-def test_default_output_path_is_macro_name_lef(tmp_path, monkeypatch):
-    _isolate_pdk(monkeypatch, tmp_path)
-    install_root = tmp_path / "install"
-    _make_pdk_install(install_root, "sky130A")
-    monkeypatch.setenv("PDK_ROOT", str(install_root))
-
-    layout_path = _write_layout(_basic_layout(), tmp_path / "block.gds")
-    socket_path = _write_socket(_basic_descriptor(), tmp_path / "socket.json")
-
-    monkeypatch.chdir(tmp_path)
-    exit_code = main(
-        [
-            "lef-abstract",
-            layout_path,
-            "--socket",
-            socket_path,
-            "--macro-name",
-            "analog_block",
-            "--cell-library",
-            "sky130_fd_sc_hd",
-            "--format",
-            "json",
-        ]
-    )
-    assert exit_code == 0
-    assert (tmp_path / "analog_block.lef").is_file()
 
 
 # --------------------------------------------------------------------------- #
@@ -1343,9 +1307,25 @@ def _corrupting_writer(monkeypatch, mutate):
     def write(**kwargs):
         real_write(**kwargs)
         path = Path(kwargs["output_path"])
-        path.write_text(mutate(path.read_text(encoding="utf-8")), encoding="utf-8")
+        path.write_bytes(mutate(path.read_text(encoding="utf-8")).encode("utf-8"))
 
     monkeypatch.setattr(lef_abstract, "_write_lef", write)
+
+
+def test_output_identity_preserves_line_endings(tmp_path, monkeypatch):
+    def emit(newline):
+        with monkeypatch.context() as patch:
+            _corrupting_writer(patch, lambda text: text.replace("\n", newline))
+            report = _run(tmp_path, patch)
+        assert report["self_check"]["status"] == "pass"
+        _assert_output_identity(report)
+        return report, Path(report["output"]).read_text(encoding="utf-8")
+
+    lf, lf_text = emit("\n")
+    crlf, crlf_text = emit("\r\n")
+    assert lf_text == crlf_text
+    assert lf["output_sha256"] != crlf["output_sha256"]
+    assert lf["output_size_bytes"] < crlf["output_size_bytes"]
 
 
 def _drop_pin(name: str):
@@ -1443,6 +1423,7 @@ def test_cli_self_check_fail_json_exit_3(tmp_path, monkeypatch, capsys):
     assert payload["self_check"]["findings"][0]["code"] == "missing_pin"
     assert payload["macro_name"] == "analog_block"  # regular report fields intact
     assert (tmp_path / "out.lef").is_file()
+    _assert_output_identity(payload)
 
 
 def test_cli_self_check_fail_text_exit_3(tmp_path, monkeypatch, capsys):
@@ -1454,14 +1435,21 @@ def test_cli_self_check_fail_text_exit_3(tmp_path, monkeypatch, capsys):
     assert "[missing_version]" in out
 
 
-def test_cli_readback_failure_is_error_envelope_exit_1(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("failure", ["missing", "invalid_utf8"])
+def test_cli_readback_failure_is_error_envelope_exit_1(
+    tmp_path, monkeypatch, capsys, failure
+):
     from klayout_tools import lef_abstract
 
     real_write = lef_abstract._write_lef
 
     def write(**kwargs):
         real_write(**kwargs)
-        Path(kwargs["output_path"]).unlink()
+        path = Path(kwargs["output_path"])
+        if failure == "missing":
+            path.unlink()
+        else:
+            path.write_bytes(b"\xff")
 
     monkeypatch.setattr(lef_abstract, "_write_lef", write)
     exit_code = main(_cli_args(tmp_path, monkeypatch, "--format", "json"))
@@ -1471,6 +1459,16 @@ def test_cli_readback_failure_is_error_envelope_exit_1(tmp_path, monkeypatch, ca
     payload = json.loads(captured.err)
     assert payload["error"]["command"] == "lef-abstract"
     assert "could not read back" in payload["error"]["message"]
+
+
+def test_cli_write_failure_is_error_envelope_exit_1(tmp_path, monkeypatch, capsys):
+    (tmp_path / "out.lef").mkdir()
+    assert main(_cli_args(tmp_path, monkeypatch, "--format", "json")) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == "lef-abstract"
+    assert "could not write" in error["message"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1645,7 +1643,9 @@ def test_cli_require_power_pins_exit_code(tmp_path, monkeypatch, capsys):
     assert main(argv) == 0
     capsys.readouterr()
     assert main([*argv, "--require-power-pins"]) == 3
-    assert json.loads(capsys.readouterr().out)["power_pins"]["status"] == "fail"
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["power_pins"]["status"] == "fail"
+    _assert_output_identity(payload)
 
 
 def _real_port_evidence(tmp_path, monkeypatch, *, layout, descriptor):
