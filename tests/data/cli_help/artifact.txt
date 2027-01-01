@@ -5,7 +5,7 @@ identifies the caller by its network identity. Presigned URLs stay in-process
 and are never printed.
 
 positional arguments:
-  <subcommand> put store files and emit (or merge) manifest entries get fetch one object, or every entry of a manifest with --all, writing each only if its sha256 verifies verify check manifest entries' size and sha256 against the store (every entry, or the one MANIFEST#SELECTOR names), or re-hash local files in place with --local delete delete stored objects through the broker (dry run unless --yes)
+  <subcommand> put store files and emit (or merge) manifest entries preflight check, before a long run, that the broker will take a put for the repo `put` would use (no file, no upload) get fetch one object, or every entry of a manifest with --all, writing each only if its sha256 verifies verify check manifest entries' size and sha256 against the store (every entry, or the one MANIFEST#SELECTOR names), or re-hash local files in place with --local delete delete stored objects through the broker (dry run unless --yes)
 
 options:
   -h, --help show this help message and exit
@@ -32,6 +32,24 @@ options:
   --producer-tool PRODUCER_TOOL producer.tool (default: klt)
   --producer-version PRODUCER_VERSION producer.version (default: this klt's version)
   --commit COMMIT producer.commit (default: git HEAD of the current directory)
+  --broker URL artifact broker base URL (default: $KLT_ARTIFACT_BROKER)
+  --repo OWNER/NAME repo the objects are stored under (default: $KLT_ARTIFACT_REPO, else the git origin remote)
+  --format {text,json} output format (default: text)
+
+--- klt artifact preflight ---
+
+Ask the broker what `put` asks it -- may this caller store evidence under this
+repo? -- with no file and no upload, so a harness can run it before it submits
+a long job. The repo is resolved as `put` resolves it (--repo, then
+$KLT_ARTIFACT_REPO, then the git origin remote) and is named in the output
+whether the broker accepts or refuses. Exits 0 only when the broker accepts; 1
+on a refusal (its code and message are reported), a missing or invalid broker
+or repo, an unreachable broker, or an answer no upload could use. Nothing is
+stored and no manifest is written. This confirms the broker's answer now, not
+later: a put after the run can still be refused or fail.
+
+options:
+  -h, --help show this help message and exit
   --broker URL artifact broker base URL (default: $KLT_ARTIFACT_BROKER)
   --repo OWNER/NAME repo the objects are stored under (default: $KLT_ARTIFACT_REPO, else the git origin remote)
   --format {text,json} output format (default: text)

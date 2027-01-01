@@ -5,9 +5,9 @@ without growing :mod:`parser` past its ceiling -- the same move
 caller passes in, so this module never imports :mod:`parser` back.
 
 The verb's logic lives in :mod:`klayout_tools.artifact_objects`,
-:mod:`klayout_tools.artifact_verify`, :mod:`klayout_tools.artifact_verify_local`,
-:mod:`klayout_tools.artifact_restore` and :mod:`.artifact_cmd`; see
-docs/cli/artifact.md.
+:mod:`klayout_tools.artifact_preflight`, :mod:`klayout_tools.artifact_verify`,
+:mod:`klayout_tools.artifact_verify_local`, :mod:`klayout_tools.artifact_restore`
+and :mod:`.artifact_cmd`; see docs/cli/artifact.md.
 """
 
 from __future__ import annotations
@@ -25,9 +25,9 @@ def add_artifact_parser(
     _no_subcommand_handler: Callable[..., Any],
     _add_format_arg: Callable[..., Any],
 ) -> None:
-    """Register the ``artifact`` verb with nested ``put``/``get``/``verify``/``delete``
-    subcommands (issues #4063, #4101): the client for the fleet artifact store's
-    broker. See docs/cli/artifact.md.
+    """Register the ``artifact`` verb with nested ``put``/``preflight``/``get``/
+    ``verify``/``delete`` subcommands (issues #4063, #4101, #12545): the client
+    for the fleet artifact store's broker. See docs/cli/artifact.md.
     """
     artifact_parser = subparsers.add_parser(
         "artifact",
@@ -111,6 +111,30 @@ def add_artifact_parser(
     )
     _add_artifact_common_args(put_parser, repo=True, _add_format_arg=_add_format_arg)
     put_parser.set_defaults(func=artifact_cmd.run_put)
+
+    preflight_parser = artifact_sub.add_parser(
+        "preflight",
+        help="check, before a long run, that the broker will take a put for "
+        "the repo `put` would use (no file, no upload)",
+        description=(
+            "Ask the broker what `put` asks it -- may this caller store "
+            "evidence under this repo? -- with no file and no upload, so a "
+            "harness can run it before it submits a long job. The repo is "
+            "resolved as `put` resolves it (--repo, then "
+            f"${artifact_objects.ENV_REPO}, then the git origin remote) and "
+            "is named in the output whether the broker accepts or refuses. "
+            "Exits 0 only when the broker accepts; 1 on a refusal (its code "
+            "and message are reported), a "
+            "missing or invalid broker or repo, an unreachable broker, or an "
+            "answer no upload could use. Nothing is stored and no manifest is "
+            "written. This confirms the broker's answer now, not later: a put "
+            "after the run can still be refused or fail."
+        ),
+    )
+    _add_artifact_common_args(
+        preflight_parser, repo=True, _add_format_arg=_add_format_arg
+    )
+    preflight_parser.set_defaults(func=artifact_cmd.run_preflight)
 
     get_parser = artifact_sub.add_parser(
         "get",

@@ -150,18 +150,23 @@ def _git(cwd: str | None, *args: str) -> str | None:
 
 def resolve_repo(explicit: str | None, cwd: str | None = None) -> str:
     """``--repo``, else ``$KLT_ARTIFACT_REPO``, else the git ``origin`` remote."""
-    repo = explicit or os.environ.get(ENV_REPO)
-    if not repo:
-        remote = _git(cwd, "remote", "get-url", "origin")
-        match = _REMOTE_RE.search(remote or "")
-        if match is None:
-            raise ArtifactError(
-                "cannot tell which repo to store under: pass --repo or set "
-                f"${ENV_REPO}",
-                "repo_unconfigured",
-            )
-        repo = f"{match.group(1)}/{match.group(2)}"
-    return check_repo(repo)
+    return locate_repo(explicit, cwd)[0]
+
+
+def locate_repo(explicit: str | None, cwd: str | None = None) -> tuple[str, str]:
+    """:func:`resolve_repo`'s repo and which of the three named it: ``flag``,
+    ``env`` or ``origin`` (reported by ``klt artifact preflight``)."""
+    for source, repo in (("flag", explicit), ("env", os.environ.get(ENV_REPO))):
+        if repo:
+            return check_repo(repo), source
+    remote = _git(cwd, "remote", "get-url", "origin")
+    match = _REMOTE_RE.search(remote or "")
+    if match is None:
+        raise ArtifactError(
+            f"cannot tell which repo to store under: pass --repo or set ${ENV_REPO}",
+            "repo_unconfigured",
+        )
+    return check_repo(f"{match.group(1)}/{match.group(2)}"), "origin"
 
 
 def target_for_uri(uri: str, repo: str | None) -> FetchTarget:
