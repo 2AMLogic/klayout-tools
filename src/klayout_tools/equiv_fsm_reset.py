@@ -34,7 +34,7 @@ from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_coverage import imported_conditions
 from .equiv_fsm_design import MAP_MODULE, MODULE, STATES, ProofPlan, plan_from_analysis
-from .equiv_fsm_encoding import _equiv_make_options
+from .equiv_fsm_pairs import pairing_lines
 from .equiv_paths import engine_run_kwargs
 from .equiv_transition_budget import Budget
 from .equiv_yosys import (
@@ -125,7 +125,8 @@ def _analysis_lines(
 
     ``blacklist_path`` is the ``-blacklist`` file of the stage-1 proof. The
     start has to establish what that induction assumed, so it compares the
-    same pairs: a wire stage 1 stopped pairing is not compared here either.
+    same pairs: a wire stage 1 stopped pairing is not compared here either,
+    nor is a bit it did not assume (:mod:`klayout_tools.equiv_fsm_pairs`).
     ``named_design`` is the re-encoded proof's own pairing (issue #12355)."""
 
     lines = (
@@ -138,8 +139,7 @@ def _analysis_lines(
             report_ctx.elaborated_path,
         )
     )
-    options = _equiv_make_options(blacklist_path, report_ctx.encfile)
-    lines.append(f"equiv_make -make_assert{options} gold gate {MODULE}")
+    lines += pairing_lines(MODULE, blacklist_path, report_ctx.encfile)
     return [*lines, f"hierarchy -top {MODULE}", *write_json_lines(json_path)]
 
 
