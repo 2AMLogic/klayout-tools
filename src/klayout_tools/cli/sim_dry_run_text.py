@@ -15,6 +15,7 @@ from typing import Any
 from ..sim_batch_plan import print_dry_run_plan_line
 from ._stdout_encoding import escaped
 from .sim_measurement_text import print_diagnostic
+from .sim_unit_select_text import print_dry_run_unit_selection
 
 
 def print_dry_run_text(report: dict[str, Any]) -> None:
@@ -22,6 +23,7 @@ def print_dry_run_text(report: dict[str, Any]) -> None:
         f"klt sim --dry-run: valid ({report['unit_count']} unit(s), "
         f"engine={report['engine']}, backend={report['backend']})"
     )
+    print_dry_run_unit_selection(report)
     for unit in report["units"]:
         seeds = "".join(
             f" {key}={unit[key]}"

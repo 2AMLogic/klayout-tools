@@ -6,7 +6,10 @@ points ``func`` here to handle offline comparisons before dispatching a run.
 It also owns ``--closure-ignored-paths`` (issue #10246), the writer-side
 opt-in ``--check`` reads back: the flag is bound around the run it defers
 to (:func:`klayout_tools.sim_closure_paths.recording_ignored_paths`), and
-refused by name in every mode that captures no closure to apply it to.
+refused by name in every mode that captures no closure to apply it to --
+and the ``--corner`` misuse check (issue #12548): only a plain sweep,
+``--regrade`` and ``--compare-decks`` read a selection, so any other mode
+that receives one refuses it instead of dropping it.
 """
 
 from __future__ import annotations
@@ -218,6 +221,8 @@ def _regrade_misuse(
 
 
 def _no_check_misuse(args: argparse.Namespace) -> int | None:
+    if (misuse := _corner_misuse(args)) is not None:
+        return misuse
     if args.root is not None:
         return _emit_usage("--root only applies with --check", args)
     if getattr(args, "netlist_at", None) is not None:
@@ -225,7 +230,38 @@ def _no_check_misuse(args: argparse.Namespace) -> int | None:
     return None
 
 
+#: ``(flag, dest)`` of the ``klt sim`` modes that never read a ``--corner``
+#: selection. The plain sweep, ``--regrade`` and ``--compare-decks`` are the
+#: only modes that do (issue #12548); in any other the flag used to be
+#: silently dropped.
+_CORNERLESS_MODES = (
+    ("--check-models", "check_models"),
+    ("--op-lint", "op_lint"),
+    ("--job-status", "job_status"),
+    ("--cancel", "cancel"),
+    ("--list-jobs", "list_jobs"),
+    ("--find-completed", "find_completed"),
+)
+
+
+def _corner_misuse(args: argparse.Namespace) -> int | None:
+    """The usage error for a ``--corner`` given to a mode that cannot select
+    units (``None`` when the flag is absent or the mode reads it)."""
+    if not getattr(args, "corners", None):
+        return None
+    for mode, dest in _CORNERLESS_MODES:
+        value = getattr(args, dest, None)
+        if value is not None and value is not False and value != "":
+            return _emit_usage(
+                f"--corner selects sweep units and cannot be combined with {mode}",
+                args,
+            )
+    return None
+
+
 def _check_misuse(args: argparse.Namespace, check_models: str | None) -> int | None:
+    if getattr(args, "corners", None):
+        return _emit_usage("--corner cannot be combined with --check", args)
     if args.request is not None or getattr(args, "batch_set", None) is not None:
         return _emit_usage(
             "--check takes its report as its own argument and "

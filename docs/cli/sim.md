@@ -4,7 +4,7 @@ Run a SPICE process/voltage/temperature (PVT) corner matrix headlessly and
 report per-corner measurement pass/fail as structured data.
 
 ```
-klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--closure-ignored-paths] [--format text|json]
+klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--corner <corner_id>] [--closure-ignored-paths] [--format text|json]
 klt sim --check <report.json> [--root <dir>] [--netlist-at <index>=<path>] [--format text|json]
 klt sim --compare-decks <left-report.json> <right-report.json> --corner <corner_id> [--format text|json]
 klt sim --check-models <netlist.spice> --pdk <variant> [--pdk-root <dir>] [--fail-on-diagnostic <code>] [--format text|json]
@@ -268,7 +268,11 @@ this document (and the code) win.
   include the off-host stager would ship, one `{name, source_path, sha256}`
   per file; `[]` on `local`/`local-parallel` -- see
   [Previewing what a job would ship](#previewing-what-a-job-would-ship---dry-run)),
-  and `warnings[]` (unknown top-level request keys, and unknown `remote.*`
+  `unit_selection` (only with `--corner`: `{selected_corner_ids,
+  expanded_unit_count}`, the listed units against the unrestricted
+  expansion's size -- see
+  [Running named units](#running-named-units---corner-issue-12548)), and
+  `warnings[]` (unknown top-level request keys, and unknown `remote.*`
   keys as described under [Remote backend](#remote-backend); a warning only,
   never an error; on `remote`/`batch` with `models.pdk` set, also one entry per
   staged include read from another PDK tree, see the same section; on
@@ -452,6 +456,29 @@ this document (and the code) win.
 - `--compare-decks LEFT RIGHT --corner ID` compares the kept deck and recorded
   inputs for one corner in two reports offline. See
   [Comparing a completed batch corner](#comparing-a-completed-batch-corner).
+- `--corner ID` — on a plain run, **run only the named units** of the
+  request's own expansion instead of the whole grid
+  ([#12548](https://github.com/2AMLogic/klayout-tools/issues/12548)).
+  Repeatable; each unit runs once, in selection order. `ID` is an exact
+  `units[].corner_id` from `klt sim <request> --dry-run` on the same request
+  file — no prior report, no edited or derived request. The selection is
+  applied after the expansion, so a selected row is the unrestricted sweep's
+  own row (`corner_id`, `params`, sample index and seeds, measurements); an
+  id the expansion does not have — a typo, or a unit `exclude` removed — is
+  refused with exit `1` naming it before any unit runs, even beside a valid
+  one, as are a repeated id and an empty selection. The report says what
+  ran: `environment.unit_selection` (`unit_selection` in a dry run) carries
+  `selected_corner_ids` and the unrestricted `expanded_unit_count`;
+  `corner_count`, `coverage.corners_simulated`, the measurement summaries and
+  the verdict cover the selected units alone, and `--format text` prints
+  `selected: 2 of 8 unit(s) by --corner: ...`. One selected unit under the
+  `$KLT_SIM_BACKEND=batch` host default resolves to `local` like any
+  single-unit probe; an explicit `--backend` is honoured. Refused (exit `2`)
+  with `--batch-set`, `--op-lint`, `--check`, `--check-models`,
+  `--job-status`, `--cancel`, `--list-jobs` and `--find-completed`; a
+  `decks`/`commands` request refuses it (exit `1`). `--regrade` and
+  `--compare-decks` keep their own reading of the flag. See
+  [Running named units](#running-named-units---corner-issue-12548) below.
 - `--check <report.json>` (issue #5821) — **re-verify a finished report's
   netlist evidence without simulating** (no engine, network or PDK). Compares
   each `environment.netlist_closure` entry's recorded raw `sha256` against the
@@ -19855,6 +19882,107 @@ a bad value is refused with an application error before any unit runs.
   forward the request's `options` verbatim, so the runner applies it itself (the
   runner's `klt` must support the option). `engine: "xyce"` refuses it.
 
+## Running named units (`--corner`, issue #12548)
+
+A plain `klt sim` used to accept `--corner` and then run the whole grid: the
+flag reached only `--regrade` and `--compare-decks`. Probing one or two units
+of a large grid meant a derived request — tightened axes, `corners.units` or
+a top-level `exclude` — which is a *different* request. Monte Carlo seeds are
+derived from the expansion, so narrowing the axes re-seeds the samples that
+survive (`tt/novdd/85C/params:vdd=1.98/mc1` drew `rndseed=1372284221` in one
+eight-unit grid and `1872489437` once the axes were narrowed to that one
+point), relative netlist and model paths can break once the copy moves, and a
+`--resume` fingerprint stops matching.
+
+`--corner` now selects units of the **original** expansion, by the ids the
+original dry run lists:
+
+```console
+$ klt sim examples/sim/request.json --dry-run
+klt sim --dry-run: valid (8 unit(s), engine=ngspice, backend=local)
+  tt/1.620V/-40C
+  tt/1.620V/125C
+  tt/1.980V/-40C
+  tt/1.980V/125C
+  ss/1.620V/-40C
+  ss/1.620V/125C
+  ss/1.980V/-40C
+  ss/1.980V/125C
+$ klt sim examples/sim/request.json --corner tt/1.620V/-40C --corner ss/1.980V/125C --dry-run
+klt sim --dry-run: valid (2 unit(s), engine=ngspice, backend=local)
+  selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
+  tt/1.620V/-40C
+  ss/1.980V/125C
+$ klt sim examples/sim/request.json --corner tt/1.620V/-40C --corner ss/1.980V/125C -o probe
+netlist: examples/sim/testbench.spice
+status: pass
+corners: 2  passed: 2  failed: 0  errored: 0  inconclusive: 0
+selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
+...
+```
+
+- **Selection.** Each `--corner` is one exact `units[].corner_id` from
+  `--dry-run` on the same request file — no prior report and no request edit.
+  Repeatable; the units dispatch once each, in selection order. The filter is
+  applied after the request's own corner/Monte Carlo expansion and before any
+  dispatch, so every selected row is the row the unrestricted sweep would
+  have produced: same `corner_id`, `params`, sample index and every seed,
+  same measurements on the same engine (only timing and artifact paths may
+  differ). `--dry-run` with a selection lists just those units.
+- **Refusals, before any unit runs.** An id the expansion does not have — a
+  typo, or a unit `exclude` removed — exits `1` naming the offending id and
+  the expansion's size, even when a valid id is given beside it. A repeated
+  id and an empty selection are refused the same way. A `decks` or
+  `commands` request has no corner ids and refuses the flag (exit `1`). The
+  flag is a usage error (exit `2`) with `--batch-set` (its members are
+  different requests), `--op-lint` (that is `--op-lint-corner`), `--check`,
+  `--check-models`, `--job-status`, `--cancel`, `--list-jobs` and
+  `--find-completed`. A plain `--corner` therefore always either selects the
+  named units or is rejected before launch.
+- **What the report says.** A sweep report carries
+  `environment.unit_selection`:
+
+  ```json
+  "unit_selection": {
+    "selected_corner_ids": ["tt/1.620V/-40C", "ss/1.980V/125C"],
+    "expanded_unit_count": 8
+  }
+  ```
+
+  A dry-run report carries the same object at the top level. For the pair
+  above, `corner_count` and `coverage.corners_simulated` are both `2`, the
+  measurement summaries (`worst_case`, `min`, `max`, Monte Carlo statistics)
+  and the verdict cover those two units alone, and the text output prints
+  `selected: 2 of 8 unit(s) by --corner: ...` so a probe is never read as the
+  grid's own verdict. An unrestricted sweep carries no `unit_selection`.
+- **Backends.** The selection rides the request an off-host worker receives,
+  and the worker applies the identical deterministic filter, so `batch` and
+  `remote` run just the named units; a fleet runner too old to apply a
+  selection is refused by the same `--regrade` runner gate (its `klt sim
+  --help` must include `--regrade`) before the job starts, and a worker that
+  returned other units is refused after collection. A `--submit-only` of a
+  selection submits only those units (its receipt's `unit_count` is the
+  selected count; re-attach with the same `--corner` flags). Like any
+  single-unit run, a one-unit selection under the `$KLT_SIM_BACKEND=batch`
+  host default with no explicit `--backend` resolves to `local` — one unit
+  does not repay a Spot boot — while an explicit `--backend batch` is
+  honoured.
+- **Resume and artifacts.** A selected run is its own run: its checkpoint is
+  keyed by the selected units, so `--resume` of an interrupted selection
+  finishes just its unfinished units, while the unrestricted sweep — or
+  another selection — resumed against that same `-o` finds nothing to reuse
+  and re-runs, as for any edited request; on `batch` a retained shard map
+  written for another unit list is refused as `resume_fingerprint_mismatch`.
+  Give a probe its own `-o` when you want the full sweep's artifacts kept
+  apart. Sharding (`--hosts`) and `--max-units-per-job` split the selected
+  units, not the grid.
+- **Not a regrade.** Nothing is tightened and no companion record is
+  written; `environment.regrade` is absent. Re-running check-failing points
+  with the manifest's tightened settings is
+  [`--regrade`](#tightened-re-run-of-check-failing-points---regrade-issue-6778),
+  which keeps its own reading of `--corner` (ids from a source report).
+  `mismatch_sensitivity` cannot be combined with a selection, like a regrade.
+
 ## Tightened re-run of check-failing points (`--regrade`, issue #6778)
 
 A sim acceptance check can fail on a point where the simulator returned a
@@ -19906,7 +20034,9 @@ $ klt sim request.json --regrade report.json \
   flags submits zero jobs and records `status: "not_checked"`). Unknown,
   duplicated or ambiguous ids are refused before anything is dispatched.
   Seven Vctrl readings that share one transient select the one corner/band
-  curve; a brown-out checker can select individual PVT corners.
+  curve; a brown-out checker can select individual PVT corners. (On a plain
+  run the same flag selects units of the request's own expansion instead —
+  see [Running named units](#running-named-units---corner-issue-12548).)
 - **What changes.** Only the declared smaller `tmax` and/or tighter solver
   tolerances. The stimulus, time window, measurements, checker thresholds
   and resolved inputs are preserved — the re-run rides the request's own
@@ -22426,13 +22556,13 @@ carries a non-null `monte_carlo` block and a `/mc<sample_index>`-suffixed
 | `schema_version`| integer         | Version of this command's JSON shape (`4` as of issue #9226, which moved the deck-list and command-list reports' `outdir` to the `{path, scope}` shape; `3`, issue #1274, extended issue #1261's path-normalization to `environment.models_lib`; per-command, per `docs/json-contract.md`).                 |
 | `netlist`       | object          | `{path, scope}` — the resolved `netlist` path, normalised via `env_provenance.repo_relative_path` (issue #1261): `scope: "repo"` with a repo-relative `path` when it sits inside the invocation's repo, else `{"path": null, "scope": "external"}`. The absolute path is never echoed. |
 | `status`        | string          | Aggregate: `"pass"`, `"pass_partial"`, `"fail"`, `"inconclusive"`, `"error"`, or `"not_checked"`. Precedence (issue #2109's common rollup rule, extended by issues #2492/#2493): `error` > `inconclusive` > `fail` > `not_checked` > `pass_partial` > `pass`. `pass_partial` is a real, exit-`0` result — every executed check passed — that also has a nonempty `coverage.skipped` (a typo'd `limits` key beside a recognised one, a corner with no requested measurements, …); it is never reported as the unconditional `pass`. `inconclusive` is reachable only when the request declares `options.fail_on_diagnostic` and a corner emitted a listed code, or declares `options.node_voltage_bounds`/`measurements[].plausible_range` and a measured value fell outside it — see "Grading a recovered diagnostic as inconclusive" and "Plausibility bounds" above. It is the same token/exit-code pair `klt lvs` already ships (`status: "inconclusive"`, exit `4`, issue #1370): `klt sim`'s CLI exit code is `4` here, same as `error`/`not_checked`, but the token stays distinct from `"error"` — `error` means the simulator broke, `inconclusive` means it produced numbers the run will not vouch for. See "`coverage`" below. |
-| `corner_count`  | integer         | Number of entries in `corners` after expansion and `exclude` — always `== len(corners)`.                        |
+| `corner_count`  | integer         | Number of entries in `corners` after expansion, `exclude` and a `--corner` selection ([#12548](https://github.com/2AMLogic/klayout-tools/issues/12548), which narrows it to the named units) — always `== len(corners)`. Under a selection `environment.unit_selection.expanded_unit_count` is the unrestricted count. |
 | `passed`/`failed`/`errored` | integer | Corner counts by status.                                                                                  |
 | `inconclusive`  | integer         | Issues #2492/#2493. Corners graded `"inconclusive"` because a selected diagnostic matched or a measurement was inconclusive. The marker in `diagnostic_counts.by_code` identifies the reason (`inconclusive`, `implausible_solution`, or `margin_ambiguous`). Always present. The counts satisfy `passed + failed + errored + inconclusive == corner_count`. A nonzero count makes the aggregate status `"inconclusive"` (exit 4) unless a corner errored. |
 | `diagnostic_counts` | object      | Rollup of every `corners[].diagnostics[]` entry across the whole grid (issue #2491), counted regardless of each corner's final `status` — a `pass`ed corner with a recovered `severity: "warning"` diagnostic is still counted, as are the `inconclusive`/`implausible_solution` grading markers (issues #2492/#2493), which is how the two reasons for an `inconclusive` corner stay distinguishable. `{by_code: {<code>: N, ...}, by_severity: {<severity>: N, ...}, corners_with_diagnostics: N}`. Always present; `by_code`/`by_severity` are `{}` and `corners_with_diagnostics` is `0` for a diagnostic-free grid, never omitted. See "Failure classification" above for the `code`/`severity` vocabulary. |
 | `metrics`       | object          | Declared-namespace re-keying of `corner_count`/`passed`/`failed`/`errored`/`inconclusive` (issues #1849, #2492). See below. |
 | `coverage`      | object          | What this `status` was actually graded over (issue #1996) — always present, purely additive. See "`coverage`" below. |
-| `environment`   | object          | Reproducibility block: engine name/version, `engine_host` (issue #3110 — `"local"` or `"worker"`; for off-host runs `ngspice_binary` and `engine_build` are the worker's observed path and build or `null`, and the submitter's build probe is `client_engine_build` (issue #5566; its binary path is not recorded, issue #9187); see "Which machine ran it" above), `ngspice_binary` (issue #2423 — the absolute path of the `ngspice` executable that produced this sweep's corners, as resolved from `options.ngspice_binary` / `$KLT_NGSPICE_BINARY` / `ngspice` on `$PATH` — or, under `--portable-paths` on a `local`/`local-parallel` run, that path's basename, issue #10937; always present-but-nullable, `null` for `engine: "xyce"` — see "Which ngspice binary is run" above), `models_lib` (the resolved model library as `{path, scope}`, issue #1274 — `{"path": null, "scope": "external"}` for the usual out-of-repo PDK, `"absent"` when nothing made one necessary — either no process axis at all, or a `corners.process` bundle whose every section named its own `lib` (issue #2522); never an absolute path) + its SHA-256, netlist SHA-256 plus `netlist_sha256_scope` (issue #5569 — `"staged"` when the digest was captured before this run dispatched any work, `"client-at-collection"` for `--attach` or a collection-only batch `--resume`; see "Netlist digest scope" below), and (for a single batch job or a collection-only run with a resolved closure) `netlist_closure_scope` (issue #8400 — how the client established the include closure for that run; see "Netlist digest scope" below), and (when the request declares them) `osdi_preload` (issue #2513 — one `{name, path, scope, sha256}` per preloaded `.osdi`, in load order; see "OSDI (Verilog-A) model preload" above), `corner_section_libs` (issue #2522 — one `{name, path, scope, sha256}` per distinct per-section corner library a `corners.process` bundle named, in first-appearance order; see "Per-section corner libraries" above), `staged_model_inputs` (issue #2668 — only when `options.stage_model_inputs` staged model files for an off-host backend: one `{name, field, kind, sha256, source_sha256, rewritten[, transform]}` per file the worker received; `pdk_revision_asserted` (issue #5325 — `{value, scope: "caller-asserted"}`, only with `options.pdk_revision`), plus `pdk_revision_comparison` (issue #5593 — the advisory result of checking that value against each worker-observed stamp on the `batch` backend: `{status, worker_stamp}` with `match`/`mismatch`/`not_comparable` semantics, per-`fleet[]` under sharding; never fails the run); `models_lib_sha256_scope` (`"client"` off-host, `"local"` otherwise) qualifies `models_lib_sha256`; see "Staging the request's model inputs" above), `netlist_source`/`monte_carlo` (`{n, seed, vary}` echoed from the request, plus `seed_scope`/`seed_mode`/`quantiles`/`k_sigma`/`mismatch_scale` (with `mismatch_param` for a switch family, or `mismatch_params` — name -> value written — for a scanned one, issue #5486) when declared, `family_mismatch` when `vary` includes `"mismatch"`, and `unseeded_sources`/`unseeded_sources_note`/`unseeded_sources_not_scanned` when the netlist declares `trnoise`/`trrandom` sources the seed does not govern (issue #2963) — see "Monte Carlo sampling" above), `transient_noise` (`{engine, sources[{name, kind}], intrinsic_device_noise, intrinsic_resistor_noise, reproducibility_note}` (issue #5772 — the note states, per kind found, what is and is not replayable; present on every qualifying run, with or without a `monte_carlo` block) plus `seed` (issue #5772 — the effective `options.transient_noise_seed`, echoed when declared) and `sources_not_scanned` when part of the include closure was unscannable, only when an ngspice transient's netlist declares `trnoise`/`trrandom` sources, issue #2985 — see "Transient noise coverage" above), `device_multiplier` (issues #5779/#6684 — the device-multiplier lint's `findings` for instance cards of the netlist and its scanned `.include` closure (warning-only, never a failing exit; a closure-file finding carries `file`), plus `note` when the netlist's own instances name a subcircuit absent from the scanned closure and `unevaluated` for their non-numeric `m=`/`mult=` values, and `not_scanned` when part of the closure was unscannable; only when there is something to disclose — see "Device multiplier warnings" above), `budget` (when `options.wall_clock_budget_s` was declared), `orphaned: true` (only when the always-on parent-death check actually fired), and `resume` (when `options.resume` was requested — `resume.checkpoint_path` is the same `{path, scope}` shape as `netlist`, issue #1261) — see "Wall-clock budget, orphan safety, and resume" above. Also carries `timeout_preflight_warning` (string, issue #1686) when the coarse pre-grid `options.timeout_s` sanity check has something to say about a `tran` analysis's declared step/window — advisory only, never blocks the sweep, and absent for the common case — and `fail_fast_probe` (object, issue #1694) when `options.fail_fast_probe`/`--fail-fast-probe` opted in and the calibration probe ran and came back conclusive (present whether or not it aborted the grid); see "Timeout-budget preflight" above for both fields' shapes. `run_context` (object, issue #12426) only when the caller set `$KLT_SIM_RUN_CONTEXT`: the caller's own label for the job enclosing the run, a flat JSON object echoed verbatim — unauthenticated, so a reader must confirm it against the scheduler's records; never merged into this block and never touching `request_identity`; see "Which job ran it" above). |
+| `environment`   | object          | Reproducibility block: engine name/version, `engine_host` (issue #3110 — `"local"` or `"worker"`; for off-host runs `ngspice_binary` and `engine_build` are the worker's observed path and build or `null`, and the submitter's build probe is `client_engine_build` (issue #5566; its binary path is not recorded, issue #9187); see "Which machine ran it" above), `ngspice_binary` (issue #2423 — the absolute path of the `ngspice` executable that produced this sweep's corners, as resolved from `options.ngspice_binary` / `$KLT_NGSPICE_BINARY` / `ngspice` on `$PATH` — or, under `--portable-paths` on a `local`/`local-parallel` run, that path's basename, issue #10937; always present-but-nullable, `null` for `engine: "xyce"` — see "Which ngspice binary is run" above), `models_lib` (the resolved model library as `{path, scope}`, issue #1274 — `{"path": null, "scope": "external"}` for the usual out-of-repo PDK, `"absent"` when nothing made one necessary — either no process axis at all, or a `corners.process` bundle whose every section named its own `lib` (issue #2522); never an absolute path) + its SHA-256, netlist SHA-256 plus `netlist_sha256_scope` (issue #5569 — `"staged"` when the digest was captured before this run dispatched any work, `"client-at-collection"` for `--attach` or a collection-only batch `--resume`; see "Netlist digest scope" below), and (for a single batch job or a collection-only run with a resolved closure) `netlist_closure_scope` (issue #8400 — how the client established the include closure for that run; see "Netlist digest scope" below), and (when the request declares them) `osdi_preload` (issue #2513 — one `{name, path, scope, sha256}` per preloaded `.osdi`, in load order; see "OSDI (Verilog-A) model preload" above), `corner_section_libs` (issue #2522 — one `{name, path, scope, sha256}` per distinct per-section corner library a `corners.process` bundle named, in first-appearance order; see "Per-section corner libraries" above), `staged_model_inputs` (issue #2668 — only when `options.stage_model_inputs` staged model files for an off-host backend: one `{name, field, kind, sha256, source_sha256, rewritten[, transform]}` per file the worker received; `pdk_revision_asserted` (issue #5325 — `{value, scope: "caller-asserted"}`, only with `options.pdk_revision`), plus `pdk_revision_comparison` (issue #5593 — the advisory result of checking that value against each worker-observed stamp on the `batch` backend: `{status, worker_stamp}` with `match`/`mismatch`/`not_comparable` semantics, per-`fleet[]` under sharding; never fails the run); `models_lib_sha256_scope` (`"client"` off-host, `"local"` otherwise) qualifies `models_lib_sha256`; see "Staging the request's model inputs" above), `netlist_source`/`monte_carlo` (`{n, seed, vary}` echoed from the request, plus `seed_scope`/`seed_mode`/`quantiles`/`k_sigma`/`mismatch_scale` (with `mismatch_param` for a switch family, or `mismatch_params` — name -> value written — for a scanned one, issue #5486) when declared, `family_mismatch` when `vary` includes `"mismatch"`, and `unseeded_sources`/`unseeded_sources_note`/`unseeded_sources_not_scanned` when the netlist declares `trnoise`/`trrandom` sources the seed does not govern (issue #2963) — see "Monte Carlo sampling" above), `transient_noise` (`{engine, sources[{name, kind}], intrinsic_device_noise, intrinsic_resistor_noise, reproducibility_note}` (issue #5772 — the note states, per kind found, what is and is not replayable; present on every qualifying run, with or without a `monte_carlo` block) plus `seed` (issue #5772 — the effective `options.transient_noise_seed`, echoed when declared) and `sources_not_scanned` when part of the include closure was unscannable, only when an ngspice transient's netlist declares `trnoise`/`trrandom` sources, issue #2985 — see "Transient noise coverage" above), `device_multiplier` (issues #5779/#6684 — the device-multiplier lint's `findings` for instance cards of the netlist and its scanned `.include` closure (warning-only, never a failing exit; a closure-file finding carries `file`), plus `note` when the netlist's own instances name a subcircuit absent from the scanned closure and `unevaluated` for their non-numeric `m=`/`mult=` values, and `not_scanned` when part of the closure was unscannable; only when there is something to disclose — see "Device multiplier warnings" above), `budget` (when `options.wall_clock_budget_s` was declared), `orphaned: true` (only when the always-on parent-death check actually fired), and `resume` (when `options.resume` was requested — `resume.checkpoint_path` is the same `{path, scope}` shape as `netlist`, issue #1261) — see "Wall-clock budget, orphan safety, and resume" above. Also carries `timeout_preflight_warning` (string, issue #1686) when the coarse pre-grid `options.timeout_s` sanity check has something to say about a `tran` analysis's declared step/window — advisory only, never blocks the sweep, and absent for the common case — and `fail_fast_probe` (object, issue #1694) when `options.fail_fast_probe`/`--fail-fast-probe` opted in and the calibration probe ran and came back conclusive (present whether or not it aborted the grid); see "Timeout-budget preflight" above for both fields' shapes. `unit_selection` (object, issue #12548 — only under `--corner`: `{selected_corner_ids, expanded_unit_count}`, the units this report covers and the unrestricted expansion's size, so a 2-of-8 probe is never read as the grid's verdict; see "Running named units" above). `run_context` (object, issue #12426) only when the caller set `$KLT_SIM_RUN_CONTEXT`: the caller's own label for the job enclosing the run, a flat JSON object echoed verbatim — unauthenticated, so a reader must confirm it against the scheduler's records; never merged into this block and never touching `request_identity`; see "Which job ran it" above). |
 | `provenance`    | object          | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `pdk` is best-effort from `models.pdk` (else `null`), and carries the additional `ambiguous_sources` key when the resolved variant was installed more than once on this host (issue #2564 — see "Model library resolution" above); `deck` pins the resolved model library (`name` = its filename, `content_hash` = `sha256:` digest) when a process axis resolved one, else `null`. `input` (issue #2039) pins the netlist under test — `{content_hash, role: "netlist"}` — always present, deliberately duplicating `environment.netlist_sha256` (equal by construction since issue #5569: both cite the same pre-dispatch capture, so a mid-run file edit cannot make them disagree) so `klt signoff --manifest`'s generic `provenance.input.content_hash` staleness gate and role-scoped cross-check can see a `klt sim` report the same way it already sees `klt lvs` (issue #1969 precedent); the `netlist` role means signoff never compares it against a `layout`-role hash from a `drc`/`lvs` report in the same bundle — but `klt lvs`'s pre-extracted (`layout.netlist`) request shape, `klt place-and-route`, and `klt sta`'s `verilog` request are *also* `netlist`-role (see [`docs/json-contract.md`](../json-contract.md)'s `role` table), so a bundle pairing `klt sim` with one of those **is** compared, and is refused unless both pin the same netlist file. That is the intended binding for a post-layout simulation of an extracted netlist; a schematic-level `klt sim` (this verb's usual mode) should not be bundled with a `netlist`-role `lvs`/`place-and-route`/`sta` citation of a different design stage. Complements the sim-specific `environment` block, which hashes the same library alongside the netlist. |
 | `measurements`  | array\<object\> | The optional grid-statistic entry carries `statistic: "probit_sigma"` and has no per-draw observation (see “Noise sigma from binary decisions at two stimuli”). For sampled measurements, the rollup across corners carries `name`, `unit`, `limits`, aggregate `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` when an `optional` measurement had no value at every corner — issue #2925 — and `"inconclusive"` when one of the contributing corners was graded so, when this measurement's own value fell outside its plausibility bound — issues #2492/#2493 — or when it declares `on_absent: "inconclusive"` and was absent at a corner — issue #11903, in which case a corner that is `inconclusive` *only* from that opt-in lends its grade to no other measurement; precedence `error > inconclusive > fail > pass`), and `worst_case` (the worst corner and its margin; still scanned over every corner, distrusted ones included, so an inconclusive rollup stays debuggable). **For a measurement with no `limits`, `worst_case` is not an extreme** (every margin is `null`, so it names the first non-absent corner); use `min`/`max`. Additive (issue #5221): every entry carries `min` and `max`, each `{corner_id, value}` over the corners with a **finite** numeric value (absent/errored corners skipped, as are booleans, NaN and +/-infinity -- issue #5580; ties resolve to the first corner in expansion order), or `null` when no corner has one. `klt sim-merge` output carries them too (shared rollup). Additive/optional (issue #2482): the same `step`/`derived_from` provenance fields as the per-corner entries, for an `analysis_steps[]` request. Additive/optional (issue #2493): also carries `plausible_range` when this measurement declared (or inherited from `options.node_voltage_bounds`) one. Additive/optional (issue #5731): the same `case` provenance field as the per-corner entries, for a measurement expanded from a `{case}` template (`options.measurement_cases`). Additive/optional (issue #7184): an entry declared with `derive` is reduced across corners, carries a `derive` block (`{from, axis, reduce, group_by, reference?, divisor?, expected_axis_values, groups[]}`), and its `worst_case.corner_id` repeats the binding group's `group_id` — see "Cross-corner derived measurement" above. A measurement that ran under `monte_carlo` additionally carries a `monte_carlo` statistics block (`{n, errored, inconclusive, mean, stddev, min, max, quantiles, sigma_window, by_corner}`) — see "Monte Carlo statistics" above. Additive/optional (issue #1723): only present when `--plot` was used, each entry also carries `plot` — the SVG path for that measurement's own signal at its `worst_case` corner, or `null` if no rendered plot matches. See "Waveform plots" above. |
 | `corners`       | array\<object\> | One entry per expanded corner, always `corner_count` entries, in the deterministic expansion order.             |
@@ -22636,8 +22766,8 @@ Full policy, library exceptions and platform scope:
 | Code | Meaning                                                                    |
 | ---- | ---------------------------------------------------------------------------- |
 | `0`  | Checked at least one measurement/bound and no corner or rollup failed. Aggregate `status` is `"pass"` (nothing requested was skipped) or `"pass_partial"` (issue #2109 — every executed check passed, but `coverage.skipped` is nonempty). For a **deck-list request** ("Pre-composed decks" above): every unit ran to completion with engine exit 0.                                                         |
-| `1`  | Failed to run at all — bad/malformed request, unresolvable netlist or model library, unsupported engine, unknown backend. |
-| `2`  | Usage error (missing argument, bad `--format` value) — from argparse. A missing request is reported through the [error envelope](../json-contract.md#exit-codes) instead. |
+| `1`  | Failed to run at all — bad/malformed request, unresolvable netlist or model library, unsupported engine, unknown backend, or a `--corner` id the request's expansion does not have (issue #12548 — named before any unit runs). |
+| `2`  | Usage error (missing argument, bad `--format` value) — from argparse. A missing request is reported through the [error envelope](../json-contract.md#exit-codes) instead, as is a `--corner` given to a mode that cannot select units (`--batch-set`, `--op-lint`, `--check`, ...). |
 | `3`  | Ran successfully; at least one measurement failed a limit (aggregate `status: "fail"`), every corner produced a usable result. Includes a declared Monte Carlo `mean ± k*sigma` window falling outside the limits, even when every individual sample passed. Cannot arise for a deck-list request (no graded measurements). |
 | `4`  | No actual measurement/bound was checked (`status: "not_checked"`), at least one corner errored (aggregate `status: "error"`), or at least one corner was graded `"inconclusive"` (aggregate `status: "inconclusive"` — `options.fail_on_diagnostic` named a code the solve emitted, issue #2492, a measured value fell outside a declared `options.node_voltage_bounds`/`measurements[].plausible_range`, issue #2493, or an `optional` measurement that declared `on_absent: "inconclusive"` was absent, issue #11903; see "Grading a recovered diagnostic as inconclusive", "Plausibility bounds" and "Absence that must not read as a pass" above) — the sweep is incomplete or untrustworthy. Also covers a corner that never ran because `options.wall_clock_budget_s` was exceeded, the launching process exited, or `options.fail_fast_probe` aborted the grid (`budget_exceeded`/`orphaned`/`timeout_budget_unreachable` diagnostics) — those corners are `"error"` too, not silently omitted; see "Wall-clock budget, orphan safety, and resume" and "Timeout-budget preflight" above. For a **deck-list request**: at least one unit errored or timed out — per-unit exit codes, streams, and missing-output lists say which and why. |
 
