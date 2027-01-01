@@ -41,6 +41,17 @@ drift apart about the gate or about what a refusal says:
   rather than re-derived. The existing single-envelope route rendered this
   reason with no ``detail`` at all, so a refusal that named neither the
   artifact nor the defect is replaced by one that names both.
+
+Issue #12500 extends item 11's gate to the ERC part's **second** block. A
+`klt erc` envelope carries two versioned blocks: ``coverage`` describes the
+antenna checks and ``erc_coverage`` the connectivity checks, which are the
+ones item 11 grades. The gate read only the first, so an ``erc_coverage``
+block the common validator rejects -- a ``skipped`` list trimmed by hand,
+``null`` -- left the item ``met``. :func:`erc_connectivity_coverage_error`
+validates it and :func:`power_delivery_part_refusal` refuses on it, after the
+``coverage`` blocks so those refusals stay as they were.
+:func:`erc_work_records` is how the verdicts graded *before* this gate read
+that block without raising on a list that is not one.
 """
 
 from __future__ import annotations
@@ -61,6 +72,10 @@ from .coverage import (
 #: ``ZERO_COVERAGE_STATUS`` follows -- so this gate and the coverage
 #: contract cannot drift apart about the token.
 MALFORMED_COVERAGE_REASON: str = cast(str, ROLLUP_TABLE[RESULT_MALFORMED].reason)
+
+#: The `klt erc` envelope key of its connectivity scope (issue #2179), the
+#: second versioned block an ERC report carries beside ``coverage``.
+ERC_CONNECTIVITY_BLOCK = "erc_coverage"
 
 
 def malformed_coverage_refusal(envelope: Mapping[str, Any]) -> str | None:
@@ -102,6 +117,47 @@ def malformed_coverage_item_detail(
     }
 
 
+def erc_work_records(envelope: Mapping[str, Any], field: str) -> list[dict[str, Any]]:
+    """The object records of a cited `klt erc` envelope's
+    ``erc_coverage[field]`` (``skipped``, ``inapplicable``) -- ``[]`` when the
+    block is absent or not an object, or the list is not a list (issue #12500).
+
+    Item 11's specific ERC verdicts (a declined tie, an undecidable substrate,
+    a disclosed non-declaration) are decided before
+    :func:`power_delivery_part_refusal` runs, so they read a block nothing has
+    validated yet. Reading it through here means a damaged list supplies no
+    record instead of raising, and the item still reaches the gate that names
+    the damage. Entries that are not objects are dropped for the same reason;
+    the fields of a record are the caller's to check.
+    """
+    block = envelope.get(ERC_CONNECTIVITY_BLOCK)
+    records = block.get(field) if isinstance(block, dict) else None
+    if not isinstance(records, list):
+        return []
+    return [record for record in records if isinstance(record, dict)]
+
+
+def erc_connectivity_coverage_error(envelope: Mapping[str, Any]) -> str | None:
+    """Why a cited `klt erc` envelope's ``erc_coverage`` block does not
+    validate, as ``"erc_coverage: <validator message>"`` -- ``None`` when the
+    block validates or the envelope has no such key (issue #12500).
+
+    The message is :func:`~klayout_tools.coverage.coverage_validation_error`'s
+    own, the validator ``coverage`` is held to, so both blocks of one report
+    answer to the same rules. The ``erc_coverage:`` prefix is what tells a
+    reader of ``detail.coverage_error`` that the connectivity block was the
+    one refused: a bare message is always about ``coverage``.
+
+    Decided on the key, not on the value: a report written before #2179 has
+    no ``erc_coverage`` and grades as it always did, while ``erc_coverage:
+    null`` states a block that cannot be read and is refused.
+    """
+    if ERC_CONNECTIVITY_BLOCK not in envelope:
+        return None
+    error = coverage_validation_error(envelope[ERC_CONNECTIVITY_BLOCK])
+    return None if error is None else f"{ERC_CONNECTIVITY_BLOCK}: {error}"
+
+
 def power_delivery_part_refusal(
     by_kind: Mapping[str, dict[str, Any]],
     citation_of: Callable[[dict[str, Any]], dict[str, Any]],
@@ -110,6 +166,11 @@ def power_delivery_part_refusal(
 
     Each citation group is graded independently. The caller supplies its normal
     citation builder and retains the group's own parts list on a refusal.
+
+    Every part's ``coverage`` block is checked first. Only then is the ERC
+    part's ``erc_coverage`` block checked (issue #12500), so a malformed
+    ``coverage`` block on any part keeps the refusal and diagnostic it had
+    before the connectivity block was read at all.
     """
     from .signoff_power_delivery import _POWER_DELIVERY_PART_ORDER
 
@@ -121,4 +182,14 @@ def power_delivery_part_refusal(
         refusal = malformed_coverage_refusal(envelope)
         if refusal is not None:
             return refusal, malformed_coverage_item_detail(envelope, citation_of(part))
-    return None
+
+    erc = by_kind.get("erc")
+    if erc is None:
+        return None
+    error = erc_connectivity_coverage_error(erc["envelope"])
+    if error is None:
+        return None
+    return MALFORMED_COVERAGE_REASON, {
+        "cited_evidence": dict(citation_of(erc)),
+        "coverage_error": error,
+    }
