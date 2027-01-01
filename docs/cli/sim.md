@@ -2474,12 +2474,23 @@ its `request_sha256`
 ([#11034](https://github.com/2AMLogic/klayout-tools/issues/11034)). A resume
 that takes none (the map lists no shards, or its jobs are gone or failed
 without finishing a unit) keeps its own digest, and so does one that takes
-results only from a `--submit-only` map's jobs. The units
-of a terminally failed shard and of a never-launched one are
-re-dispatched as new jobs, split under the hosts the kept shards leave free
-(a `submitted` shard whose grouping is
-unchanged is launched under its recorded job id instead), and
-each such skip of a launched shard prints one stderr notice —
+results only from a `--submit-only` map's jobs.
+
+Dispatch splits the units of failed and never-launched shards under the
+current job limits and the hosts the running shards leave free. If a planned
+group exactly matches a still-staged `submitted` shard, dispatch launches its
+recorded job ID. This also applies when a finished sibling changes the shard
+index or only one job from a cap split remains. After a capacity refusal,
+`--wait-for-capacity` retries that ID within the supplied budget. If the
+budget runs out, the shard stays `submitted` for the next `--resume`.
+
+An uploaded job cannot be changed. Before resume launches a staged job, it
+compares the `timeout_seconds` in its `job.json` with the value this run would
+upload for the same units. If the staged value is larger (for example, after
+`batch.job_timeout_s` was lowered) or missing, that job is not launched. A
+`klt sim: notice:` line names it, and its units run as a new job.
+
+Each launched shard the harvest skips prints one stderr notice —
 `klt sim: notice: --resume did not harvest shard <i> (job <id>): <reason>`
 with the reason `status unreadable`, `remote state <state>`, or
 `shard grouping not recoverable`. Before dispatch, resume writes all replacement shards and the

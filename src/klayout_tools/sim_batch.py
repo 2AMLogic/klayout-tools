@@ -177,6 +177,7 @@ from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
     admit_shard_replacement,
+    dispatch_admission,
     fleet_launch_environment,
     open_shard_manifest,
     read_shard_map,
@@ -2998,9 +2999,7 @@ class _BatchFleetRun:
                 on_state=_interrupted_state_hook(self.manifest, index, job_id),
                 sleep=self.abortable_sleep,
                 launch_kwargs=self._launch_kwargs(shard_config, index),
-                admit_dispatch=(
-                    self.recovery.admit if self.recovery else self.version_refusal.admit
-                ),
+                admit_dispatch=dispatch_admission(self, job_id, shard_points, resumed),
                 captured_netlist=None if attach else self.captured_netlist,
                 recorded_submission=(
                     recorded.get(corner_recovery.SUBMISSION_FIELD)

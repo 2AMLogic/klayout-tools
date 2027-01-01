@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_owner, sim_batch_pdk
 from .sim_batch_contract import BATCH_TERMINAL_STATES
+from .sim_batch_contract_jobspec import job_timeout_seconds
 from .sim_batch_fleet_rollups import job_records
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
@@ -24,7 +25,7 @@ from .sim_remote import _lost_shard_corner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
-    from .sim_batch import BatchConfig, BatchError, _ShardManifest
+    from .sim_batch import BatchConfig, BatchError, _BatchFleetRun, _ShardManifest
     from .sim_batch_shard_fingerprint import RunFingerprint
     from .sim_batch_shards import ShardFingerprint
 
@@ -45,6 +46,27 @@ def observe_resume_state(
         # A lookup, collection or later shard probe may abort.
         entry.update(launched)
         publish_map(job_id)
+
+
+def dispatch_admission(
+    fleet: _BatchFleetRun, job_id: str, shard_points: list[Any], resumed: bool
+) -> Callable[..., None]:
+    """The check made before a fleet job is dispatched. A job ``resumed`` from
+    an earlier run must also fit the bound this run gives ``shard_points``."""
+    admit = fleet.recovery.admit if fleet.recovery else fleet.version_refusal.admit
+    if not resumed:
+        return admit
+
+    def admit_staged(*confirm_unstarted: Callable[[], None]) -> None:
+        from .sim_batch_submit_contract import check_staged_bound
+
+        bound_s = job_timeout_seconds(
+            fleet.config.job_timeout_s, len(shard_points), fleet.timeout_s
+        )
+        check_staged_bound(fleet.config, job_id, bound_s)
+        admit(*confirm_unstarted)
+
+    return admit_staged
 
 
 def _entry_index(entry: dict[str, Any]) -> int:
@@ -201,9 +223,9 @@ def resumes_a_recorded_shard(
     corner_points: list[Any],
 ) -> bool:
     """Use fleet dispatch for a recorded group even when one host suffices.
-    This preserves running jobs and replaces a missing shard as a group.
-    An unsharded run needs no shard fingerprint."""
-    from . import sim_batch
+    Keep running jobs, replace missing groups, and reuse a staged contract
+    when it covers the entire remaining job."""
+    from . import sim_batch, sim_batch_shard_map
     from .sim_batch_shards import resolve_fingerprint
 
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
@@ -214,7 +236,16 @@ def resumes_a_recorded_shard(
     kept, rest = kept_groups(
         manifest.prior, manifest.probed, corner_points, manifest.replacement_jobs
     )
-    return bool(kept or _replacement_groups(manifest, rest)[0])
+    if kept or _replacement_groups(manifest, rest)[0]:
+        return True
+    units = [point.corner_id for point in corner_points]
+    digest = sim_batch._ids_digest(units)
+    return any(
+        entry.get("state") == "submitted"
+        and not entry.get(sim_batch_shard_map.SUPERSEDED_FIELD)
+        and sim_batch_shard_map.records_units(entry, units, digest)
+        for entry in manifest.prior.values()
+    )
 
 
 def read_shard_map(

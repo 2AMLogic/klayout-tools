@@ -47,7 +47,7 @@ LEGACY_UNSTARTED_WAITED_FIELD = "unstarted_waited_at"
 #: A resume poll confirmed continuous interruption through the grace period.
 INTERRUPTED_GRACE_EXPIRED = "interrupted_grace_expired_at"
 
-#: States with no running job (never launched, or collected): nothing to keep.
+#: These states reserve no host when resume groups the outstanding units.
 _NOT_RUNNING = frozenset({"pending", "submitted", "collected"})
 
 #: Stands, in a probe record's place, for a shard the harvest did not read.
@@ -252,7 +252,7 @@ def confirm_finished_allocation(path: str, job_id: str, *, sharded: bool) -> Non
         _warn.warn(f"klt sim: could not record allocation of {job_id}: {exc}")
 
 
-def _records(entry: dict[str, Any], units: list[str], digest: str) -> bool:
+def records_units(entry: dict[str, Any], units: list[str], digest: str) -> bool:
     """Whether an entry records exactly ``units`` (a legacy one without a
     unit list is trusted by its digest alone)."""
     return entry["units_sha256"] == digest and entry.get("units", units) == units
@@ -267,23 +267,24 @@ def _kept_entry(
     digest: str,
     replacement_jobs: frozenset[str],
 ) -> tuple[str, dict[str, Any]] | None:
-    """Match a prior job by units, preferring its original index. A running
-    or replaceable job may move with its group. Its recorded ID stays
-    in the map until a replacement is admitted and starts submitting."""
+    """Match a prior job by units, preferring its original index. A staged,
+    running or replaceable job can move with its group."""
     own = prior.get(key)
-    if own is not None and _records(own, units, digest):
+    if own is not None and records_units(own, units, digest):
         return key, own
-    moved = sorted(
-        (
-            k
-            for k, e in prior.items()
-            if k != key and (e["job_id"] in replacement_jobs or attached(e, probed))
-        ),
-        key=int,
+    matches = (
+        k
+        for k, entry in prior.items()
+        if k != key and k not in taken and records_units(entry, units, digest)
     )
-    for candidate in moved:
-        if candidate not in taken and _records(prior[candidate], units, digest):
-            return candidate, prior[candidate]
+    for candidate in sorted(matches, key=int):
+        entry = prior[candidate]
+        if (
+            entry.get("state") == "submitted"
+            or entry["job_id"] in replacement_jobs
+            or attached(entry, probed)
+        ):
+            return candidate, entry
     return None
 
 
@@ -295,8 +296,8 @@ def dispatch_entries(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Plan the whole dispatch, separating reusable jobs from new pending
     jobs. A shard keeps the prior entry that records exactly its units
-    (:func:`_kept_entry`), re-indexed to the shard's place; ``probed`` is the
-    harvest's record (issue #10613), which says which entries may have moved."""
+    (:func:`_kept_entry`), re-indexed to the shard's place. The harvest's
+    ``probed`` record identifies jobs that may already be running."""
     reusable: dict[str, dict[str, Any]] = {}
     pending: dict[str, dict[str, Any]] = {}
     taken: set[str] = set()
