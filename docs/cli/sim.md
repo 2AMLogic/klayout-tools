@@ -9186,7 +9186,8 @@ not repeated.
 and command-list requests, `--resume`, `--attach`, `--submit-only`,
 `--reuse-matching` and `batch.capacity: "on-demand"`. `--job-status`,
 `--list-jobs` and `--find-completed` read the fleet's job store directly and
-are not available to a host without that access. The report's
+are not available to a host without that access. `--batch-set` always submits
+its members through `batch`, whatever backend the host selects. The report's
 `environment.remote.service` block records the request (`request_id`, `repo`,
 `issue`, `state`, `hold_usd_micros`, `attempts`, `cost_usd_micros`, `month`).
 
