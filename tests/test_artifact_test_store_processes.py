@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -45,19 +46,13 @@ def _env(**extra: str) -> dict[str, str]:
 class Store:
     """The test store as its own process, and every byte any process wrote."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(
+        self, tmp_path: Path, process: subprocess.Popen[str], line: str
+    ) -> None:
         self.cwd = tmp_path
-        self.seen = ""
-        self.process = subprocess.Popen(
-            [*KLT, "artifact", "test-store", "--dir", "store", "--format", "json"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            cwd=tmp_path,
-            env=_env(),
-        )
-        assert self.process.stdout is not None
-        self.report = json.loads(self.process.stdout.readline())
+        self.process = process
+        self.seen = line
+        self.report = json.loads(line)
         self.broker: str = self.report["broker"]
 
     def stop(self) -> int:
@@ -88,15 +83,27 @@ class Store:
 
 @pytest.fixture
 def test_store(tmp_path: Path):
-    running = Store(tmp_path)
-    try:
-        yield running
-    finally:
-        if running.process.poll() is None:
-            running.process.kill()
-            running.process.communicate(timeout=TIMEOUT)
-        # No presigned URL reached any process's stdout or stderr.
-        assert ts.SIGNATURE_PARAM not in running.seen
+    with (
+        subprocess.Popen(
+            [*KLT, "artifact", "test-store", "--dir", "store", "--format", "json"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            cwd=tmp_path,
+            env=_env(),
+        ) as process,
+        ThreadPoolExecutor(max_workers=1) as reader,
+    ):
+        try:
+            assert process.stdout is not None
+            line = reader.submit(process.stdout.readline).result(timeout=TIMEOUT)
+            running = Store(tmp_path, process, line)
+            yield running
+            assert ts.SIGNATURE_PARAM not in running.seen
+        finally:
+            # Kill before joining the reader, even on a partial line or bad JSON.
+            if process.poll() is None:
+                process.kill()
 
 
 def _vendored(tmp_path: Path, source: str) -> list[str]:

@@ -409,15 +409,20 @@ def test_get_to_stdout_writes_the_bytes_alone_and_names_the_store_on_stderr(
     assert err == f"klt artifact get: {NOTICE}\n"
 
 
-@pytest.mark.parametrize("condition", ["healthy", "changed", "unreachable"])
+@pytest.mark.parametrize(
+    ("condition", "expected"),
+    [("healthy", 0), ("changed", 3), ("unreachable", 1), ("bad_url", 1)],
+)
 def test_the_standalone_verifier_reports_what_klt_reports(
-    server, run, stored, capsys, condition
+    server, run, stored, capsys, condition, expected
 ):
     if condition == "changed":
         stored.object.write_bytes(TAMPERED)
     if condition == "unreachable":
         server.close()
-    expected = {"healthy": 0, "changed": 3, "unreachable": 1}[condition]
+    if condition == "bad_url":
+        # Only the presigned URL is malformed. The broker remains reachable.
+        server._signature += " "
     argv = [str(stored.manifest), "--broker", server.broker_url]
 
     klt_code, klt_document = run.json("verify", str(stored.manifest))
@@ -426,6 +431,8 @@ def test_the_standalone_verifier_reports_what_klt_reports(
 
     assert code == klt_code == expected
     assert json.loads(out or err) == klt_document
+    if condition == "bad_url":
+        assert klt_document["error"]["code"] == "bad_url"
     assert _marked(klt_document)
     assert ts.SIGNATURE_PARAM not in out + err
 
