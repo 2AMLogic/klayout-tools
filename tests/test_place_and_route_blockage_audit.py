@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools import place_and_route_blockage_audit as blockage_audit
@@ -250,6 +251,20 @@ def _audit(def_path: str | None, lef: str | None, **extra) -> dict:
     )
 
 
+def _klayout_origins(def_path: str, lef: str, master: str) -> list[tuple[int, int]]:
+    """Where KLayout's own DEF reader places ``master``, in units of 1 nm."""
+    options = kdb.LoadLayoutOptions()
+    options.lefdef_config.lef_files = [lef]
+    options.lefdef_config.read_lef_with_def = False  # `lef` sits beside the DEF
+    layout = kdb.Layout()
+    layout.read(def_path, options)
+    return [
+        (inst.trans.disp.x, inst.trans.disp.y)
+        for inst in layout.top_cell().each_inst()
+        if inst.cell.name == master
+    ]
+
+
 def test_power_audit_carries_the_blockage_counts(tmp_path):
     """`power.placed` gains the two counts and nothing else moves: the
     sibling instance counts and the `status`/`missing` grading are the same
@@ -313,6 +328,37 @@ def test_placement_after_a_property_with_a_semicolon_is_measured(tmp_path, prope
     assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (1, 1)
     assert placed["endcaps_in_blockage"] == 0
     assert blockage_audit.blockage_overlap_warning(placed)
+
+
+@pytest.mark.parametrize(
+    ("value", "inside"),
+    [
+        ('"x"+ PLACED', 1),  # a closing quote ends its token ...
+        ("'x'+ PLACED", 1),
+        ('"a;b"+ PLACED', 1),
+        ('x"+ PLACED', 0),  # ... and a quote inside a bare name does not
+        ('x"+ PLACED ( 0 0 ) N + PLACED', 1),
+    ],
+)
+def test_placement_right_after_a_property_value_reads_as_klayout_does(
+    tmp_path, value, inside
+):
+    """Missing a `+` that touches a closing quote reports a false zero for an
+    overlapping tap. KLayout places the same instance, or leaves it out."""
+    lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
+    record = f"- t {_TAP} + PROPERTY rev {value} ( 15000 30000 ) N ;"
+    definitions = (
+        "PROPERTYDEFINITIONS\nCOMPONENT rev STRING ;\nEND PROPERTYDEFINITIONS\n"
+    )
+    text = _def_text([record]).replace("COMPONENTS 1", definitions + "COMPONENTS 1")
+    def_path = tmp_path / "tiny.place.def"
+    def_path.write_text(text, encoding="utf-8")
+
+    placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
+
+    assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (1, inside)
+    assert bool(blockage_audit.blockage_overlap_warning(placed)) is bool(inside)
+    assert _klayout_origins(str(def_path), lef, _TAP) == [(15000, 30000)] * inside
 
 
 @pytest.mark.parametrize(

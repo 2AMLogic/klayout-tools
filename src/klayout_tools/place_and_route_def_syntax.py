@@ -188,7 +188,9 @@ def component_attributes(section: str, start: int) -> str:
     """Attributes after a validated component opening, up to its real ``;``.
 
     Omit quoted property values so placement-like text in one cannot supply
-    an instance's coordinates.
+    an instance's coordinates. A closing quote ends its token, so each value
+    leaves a space behind: ``"x"+ PLACED`` is a placement, while the ``+`` of
+    the bare name ``x"+`` is not one.
     """
     parts = []
     for token in _DEF_LAYOUT_RE.finditer(section, start):
@@ -198,7 +200,7 @@ def component_attributes(section: str, start: int) -> str:
         if token["terminator"]:
             break
         start = token.end()
-    return '""'.join(parts)
+    return '"" '.join(parts)
 
 
 def _scan_def_line_for_stray_terminator(
