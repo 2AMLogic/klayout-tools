@@ -6,8 +6,8 @@ starts, so it misses the boot the account pays for. The ``client_*``
 timestamps include upload, polling and the wait for collection. Neither
 bounds what a job occupied an instance for. The fleet's ledger of launch and
 completion records does better (:mod:`klayout_tools.sim_batch_instance_records`),
-and this module reads it for every job a report names and writes the result
-as ``instance_time``.
+and this module reads it for the jobs an invocation followed and writes the
+result as ``instance_time``.
 
 - **An estimate, and labelled as one.** The span is the fleet's, not a
   bill: nothing here is an instance launch time, a termination time or a
