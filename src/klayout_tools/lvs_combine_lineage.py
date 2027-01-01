@@ -31,6 +31,7 @@ from .lvs_combine_replay import (
     FoldClass,
     FoldDevice,
     FoldNet,
+    ResistorUnit,
     pure_parallel,
     replay,
 )
@@ -41,19 +42,19 @@ from .lvs_device_identity import device_members, record_fold_members
 #: the survivor first, then the absorbed devices sorted by name. Only folds
 #: appear.
 Lineage = dict[DeviceKey, tuple[DeviceKey, ...]]
+ParallelResistorFolds = dict[DeviceKey, tuple[ResistorUnit, ...]]
 
 
 class SideLineage(NamedTuple):
     """One side's lineage: its folds, and the circuits whose replay reproduced
     KLayout's own result. A device of a verified circuit that is not in
     ``folds`` is known not to have folded; elsewhere nothing is known.
-    ``parallel`` is the part of ``folds`` whose members all sat on the
-    survivor's own two nets
-    (:func:`~klayout_tools.lvs_combine_replay.pure_parallel`)."""
+    ``parallel_resistors`` holds the original unit parameters for each
+    verified pure parallel resistor fold, in the same order as ``folds``."""
 
     folds: Lineage
     verified: frozenset[str]
-    parallel: Lineage
+    parallel_resistors: ParallelResistorFolds
 
 
 _SIDES = ("layout", "reference")
@@ -116,8 +117,13 @@ def capture_fold_input(
     ``combine_devices()`` is about to see it, keyed by circuit name;
     ``name_device`` gives each device's origin. Devices of a class the fold
     cannot act on are kept (they still occupy their nets) and never fold."""
+    import klayout.db as kdb
+
     classes = _combinable_classes(netlist, device_classes)
     combiners = {cls.name: combiner for cls, combiner in classes}
+    resistors = {
+        cls.name for cls, _ in classes if isinstance(cls, kdb.DeviceClassResistor)
+    }
     circuits: dict[str, FoldCircuit] = {}
     for circuit in netlist.each_circuit():
         if circuit_name is not None and circuit.name != circuit_name:
@@ -140,7 +146,13 @@ def capture_fold_input(
                 device_members(device),
             )
             state.devices.append(entry)
-            by_id[device.id()] = entry
+            by_id[entry.id] = entry
+            # Capture units on this attempt. A separate Netlist.dup() compacts
+            # ids after ignored cells are removed, so $3 can name another unit.
+            if device_class.name in resistors:
+                state.resistors[entry.id] = ResistorUnit(
+                    device.parameter("R"), device.parameter("L"), device.parameter("W")
+                )
         for net in circuit.each_net():
             attached = FoldNet(net.pin_count(), net.subcircuit_pin_count())
             for terminal in net.each_terminal():
@@ -221,22 +233,24 @@ def fold_lineage(fold_input: dict[str, FoldCircuit], combined: Any) -> SideLinea
     """
     circuits = {circuit.name: circuit for circuit in combined.each_circuit()}
     folds: Lineage = {}
-    parallel: Lineage = {}
+    parallel_resistors: ParallelResistorFolds = {}
     verified = set()
     for state in fold_input.values():
         replay(state)
-        if _reproduced(state, circuits.get(state.name)):
-            verified.add(state.name)
-            for device in state.devices:
-                if device.alive and device.absorbed:
-                    absorbed = sorted(device.absorbed, key=lambda d: d.origin)
-                    folds[device.reported()] = (
-                        device.reported(),
-                        *(other.reported() for other in absorbed),
-                    )
-                    if pure_parallel(device):
-                        parallel[device.reported()] = folds[device.reported()]
-    return SideLineage(folds, frozenset(verified), parallel)
+        if not _reproduced(state, circuits.get(state.name)):
+            continue
+        verified.add(state.name)
+        for device in state.devices:
+            if not device.alive or not device.absorbed:
+                continue
+            key = device.reported()
+            group = (device, *sorted(device.absorbed, key=lambda d: d.origin))
+            folds[key] = tuple(member.reported() for member in group)
+            if device.id in state.resistors and pure_parallel(device):
+                parallel_resistors[key] = tuple(
+                    state.resistors[member.id] for member in group
+                )
+    return SideLineage(folds, frozenset(verified), parallel_resistors)
 
 
 def _reproduced(state: FoldCircuit, circuit: Any) -> bool:

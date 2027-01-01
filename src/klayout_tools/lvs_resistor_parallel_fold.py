@@ -22,7 +22,7 @@ that puts both numbers in the report.
 Which primitives a survivor stands for comes from the fold lineage
 (:mod:`klayout_tools.lvs_combine_lineage`), so only a fold whose membership
 KLayout's own result confirmed is reported, and only when every member sat
-on the survivor's nets (``SideLineage.parallel``) with the same ``R``, ``L``
+on the survivor's nets (``SideLineage.parallel_resistors``) with the same ``R``, ``L``
 and ``W``. Anything else -- a series leg in the group, unequal units, a
 circuit whose replay was not verified -- gets no entry rather than a guess.
 """
@@ -38,7 +38,8 @@ from .lvs_mismatch import _mismatch
 from .lvs_net_identity import _name_or_none
 
 if TYPE_CHECKING:
-    from .lvs_combine_lineage import Lineage
+    from .lvs_combine_lineage import ParallelResistorFolds
+    from .lvs_combine_replay import ResistorUnit
 
 #: Issue #12413: `options.combine_devices` folded N>1 identical parallel
 #: resistors of a class whose deck row has a nonzero `width_offset_um`, and
@@ -54,27 +55,25 @@ UNIT_MODEL_ASSUMPTION = "unit_r_is_body_only"
 #: Two primitives are the same unit when ``R``, ``L`` and ``W`` agree to this.
 _IDENTICAL_REL_TOL = 1e-9
 
-_UNIT_PARAMETERS = ("R", "L", "W")
 
-
-def _identical_unit(members: list[Any]) -> dict[str, float] | None:
+def _identical_unit(members: tuple[ResistorUnit, ...]) -> ResistorUnit | None:
     """The ``R``/``L``/``W`` every primitive in `members` shares, or ``None``
     when they differ. A unit with no ``W`` or no ``R`` is left out too: the
     correction applies no width offset without a width, and a zero resistance
     has nothing to rescale.
     """
-    unit = {name: members[0].parameter(name) for name in _UNIT_PARAMETERS}
+    unit = members[0]
     for member in members[1:]:
         if not all(
-            math.isclose(member.parameter(name), unit[name], rel_tol=_IDENTICAL_REL_TOL)
-            for name in _UNIT_PARAMETERS
+            math.isclose(value, expected, rel_tol=_IDENTICAL_REL_TOL)
+            for value, expected in zip(member, unit, strict=True)
         ):
             return None
-    return unit if unit["R"] > 0 and unit["W"] > 0 else None
+    return unit if unit.r_ohm > 0 and unit.w_um > 0 else None
 
 
 def _warning(
-    survivor: Any, resistor: Any, unit: dict[str, float], folded: int
+    survivor: Any, resistor: Any, unit: ResistorUnit, folded: int
 ) -> dict[str, Any]:
     """The entry for one fold; call after the correction ran, so the
     survivor's ``R`` is the value the compare uses."""
@@ -83,13 +82,13 @@ def _warning(
     name = _name_or_none(survivor)
     layout_r = survivor.parameter("R")
     combined_w = survivor.parameter("W")
-    unit_model_r = corrected_resistor_r_ohm(resistor, unit["R"], unit["W"]) / folded
+    unit_model_r = corrected_resistor_r_ohm(resistor, unit.r_ohm, unit.w_um) / folded
     percent = (layout_r - unit_model_r) / unit_model_r * 100.0
     return _mismatch(
         CATEGORY_DEVICE_PARALLEL_FOLD_OFFSET_ABSORBED,
         "warning",
         f"options.combine_devices folded {folded} identical parallel "
-        f"{class_name} primitives (W = {unit['W']:g} µm each) in circuit "
+        f"{class_name} primitives (W = {unit.w_um:g} µm each) in circuit "
         f"{circuit_name!r} into one device ({name}) of W = {combined_w:g} µm. "
         "The layout deck's resistor correction was applied once, at the "
         f"combined width (width_offset_um = {resistor.width_offset_um:g} µm), "
@@ -111,10 +110,10 @@ def _warning(
             "device": name,
             "class": class_name,
             "folded_primitives": folded,
-            "unit_w_um": unit["W"],
+            "unit_w_um": unit.w_um,
             "combined_w_um": combined_w,
             "width_offset_um": resistor.width_offset_um,
-            "unit_r_ohm": unit["R"],
+            "unit_r_ohm": unit.r_ohm,
             "layout_r_ohm": layout_r,
             "unit_model_r_ohm": unit_model_r,
             "unit_model_assumption": UNIT_MODEL_ASSUMPTION,
@@ -123,14 +122,12 @@ def _warning(
 
 
 def parallel_fold_offset_absorbed_warnings(
-    pre_combine_netlist: Any, netlist: Any, deck: Any, parallel_folds: Lineage
+    netlist: Any, deck: Any, parallel_folds: ParallelResistorFolds
 ) -> list[dict[str, Any]]:
     """One ``severity: "warning"``
     :data:`CATEGORY_DEVICE_PARALLEL_FOLD_OFFSET_ABSORBED` entry per
-    post-combine resistor of `netlist` that `parallel_folds` (the layout
-    side's ``SideLineage.parallel``) records, whose primitives in
-    `pre_combine_netlist` are identical, and whose class has a nonzero
-    ``width_offset_um`` in `deck`.
+    post-combine resistor of `netlist` whose verified parallel fold contains
+    identical units and whose class has a nonzero ``width_offset_um`` in `deck`.
 
     Call after the post-combine correction ran. `parallel_folds` is empty
     after a symmetric rollback and holds nothing for a class the combine left
@@ -146,19 +143,10 @@ def parallel_fold_offset_absorbed_warnings(
 
     warnings: list[dict[str, Any]] = []
     for circuit in netlist.each_circuit():
-        pre_circuit = pre_combine_netlist.circuit_by_name(circuit.name)
-        primitives: dict[Any, Any] | None = None
         for survivor in circuit.each_device():
             resistor = resistors.get(survivor.device_class().name.lower())
-            keys = parallel_folds.get(reported_key(survivor))
-            if resistor is None or keys is None or pre_circuit is None:
-                continue
-            if primitives is None:
-                primitives = {
-                    reported_key(device): device for device in pre_circuit.each_device()
-                }
-            members = [primitives[key] for key in keys if key in primitives]
-            if len(members) != len(keys):
+            members = parallel_folds.get(reported_key(survivor))
+            if resistor is None or members is None:
                 continue
             unit = _identical_unit(members)
             if unit is not None:

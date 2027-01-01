@@ -267,7 +267,9 @@ def test_folds_between_same_named_nets_stay_apart(names):
     side = _layout_lineage(netlist)
     assert side.verified == {"TOP"}
     assert _groups(side.folds) == [["R0", "R1"], ["R2", "R3"]]
-    assert side.parallel == side.folds
+    assert side.parallel_resistors.keys() == side.folds.keys()
+    for units in side.parallel_resistors.values():
+        assert [unit.r_ohm for unit in units] == [1.0, 1.0]
 
 
 def test_a_chain_through_same_named_nets_is_not_a_parallel_group():
@@ -276,12 +278,13 @@ def test_a_chain_through_same_named_nets_is_not_a_parallel_group():
         _resistors((0, 1), (1, 2), (2, 3), names="ABAB", pins=(0, 3))
     )
     assert _groups(side.folds) == [["R0", "R1", "R2"]]
-    assert side.parallel == {}
+    assert side.parallel_resistors == {}
 
 
 def test_a_parallel_group_between_two_nets_of_one_name_is_parallel():
     side = _layout_lineage(_resistors((0, 1), (1, 0), names="AA", pins=(0, 1)))
-    assert _groups(side.parallel) == [["R0", "R1"]]
+    assert _groups(side.folds) == [["R0", "R1"]]
+    assert side.parallel_resistors.keys() == side.folds.keys()
 
 
 def test_a_parallel_group_inside_a_series_fold_is_not_pure():
@@ -290,4 +293,4 @@ def test_a_parallel_group_inside_a_series_fold_is_not_pure():
     for legs in (((0, 1), (0, 1), (1, 2)), ((1, 2), (0, 1), (0, 1))):
         side = _layout_lineage(_resistors(*legs, names="AMB", pins=(0, 2)))
         assert _groups(side.folds) == [["R0", "R1", "R2"]]
-        assert side.parallel == {}
+        assert side.parallel_resistors == {}

@@ -116,7 +116,7 @@ def post_combine_resistor_offset(
             pre_combine_netlist, netlist, deck, combine_incomplete=combine_incomplete
         ),
         *parallel_fold_offset_absorbed_warnings(
-            pre_combine_netlist, netlist, deck, lineage.sides["layout"].parallel
+            netlist, deck, lineage.sides["layout"].parallel_resistors
         ),
     ]
 

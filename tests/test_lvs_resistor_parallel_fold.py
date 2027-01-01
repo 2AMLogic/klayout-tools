@@ -23,14 +23,11 @@ import pytest
 
 import lvs_resistor_offset_support as fx
 import lvs_tmp_repo
-from klayout_tools import lvs, lvs_resistor_offset
+from klayout_tools import lvs
 from klayout_tools.cli import main
 from klayout_tools.lvs import run_lvs
 from klayout_tools.lvs_resistor_parallel_fold import (
     CATEGORY_DEVICE_PARALLEL_FOLD_OFFSET_ABSORBED as _CATEGORY,
-)
-from klayout_tools.lvs_resistor_parallel_fold import (
-    parallel_fold_offset_absorbed_warnings,
 )
 from test_lvs import _COMBINE_DEVICES_PARTIAL_MATCH_ERROR, _write, _write_request
 
@@ -99,16 +96,22 @@ def _entries(report: dict) -> list[dict]:
     return fx.entries(report, _CATEGORY)
 
 
-def _write_strapped_units(path: Path, flavour: str, count: int) -> str:
-    """``count`` drawn sg13g2 poly resistor bodies of ``_W_UM`` x ``_L_UM``,
-    stacked and strapped end to end in Metal1 so they are in parallel."""
-    layout = kdb.Layout()
-    top = layout.create_cell("TOP")
+def _strapped_cell(
+    layout: kdb.Layout,
+    name: str,
+    flavour: str,
+    count: int,
+    *,
+    w_um: float = _W_UM,
+    labels: tuple[str, str] | None = ("A", "B"),
+) -> kdb.Cell:
+    """Draw sg13g2 poly resistor bodies strapped in parallel in Metal1."""
+    cell = layout.create_cell(name)
 
     def draw(layer, datatype, box):
-        top.shapes(layout.layer(layer, datatype)).insert(box)
+        cell.shapes(layout.layer(layer, datatype)).insert(box)
 
-    w, length, head, pitch = 2000, 10000, 3000, 4000
+    w, length, head, pitch = round(w_um / layout.dbu), 10000, 3000, 4000
     total = length + 2 * head
     pads = (head // 2, total - head // 2)
     for index in range(count):
@@ -120,9 +123,16 @@ def _write_strapped_units(path: Path, flavour: str, count: int) -> str:
             draw(layer, datatype, marked.enlarged(200, 200))
         for x in pads:  # Cont
             draw(6, 0, kdb.Box(x - 100, y + w // 2 - 100, x + 100, y + w // 2 + 100))
-    for x, label in zip(pads, ("A", "B"), strict=True):
+    for i, x in enumerate(pads):
         draw(8, 0, kdb.Box(x - 400, 0, x + 400, (count - 1) * pitch + w))  # Metal1
-        top.shapes(layout.layer(8, 25)).insert(kdb.Text(label, kdb.Trans(x, w // 2)))
+        if labels:
+            draw(8, 25, kdb.Text(labels[i], kdb.Trans(x, w // 2)))
+    return cell
+
+
+def _write_strapped_units(path: Path, flavour: str, count: int) -> str:
+    layout = kdb.Layout()
+    _strapped_cell(layout, "TOP", flavour, count)
     layout.write(str(path))
     return str(path)
 
@@ -363,12 +373,16 @@ _UNIT = "BULK rhigh r=6800 L=10U W=2U\n"
             f"X$1 A M {_UNIT}X$2 A M {_UNIT}X$3 M B {_UNIT}", id="pair_then_series"
         ),
         pytest.param(
-            f"X$1 A B {_UNIT}X$2 A B BULK rhigh r=3400 L=10U W=4U\n",
+            f"X$1 A B {_UNIT}X$2 A B BULK rhigh r=6800 L=10U W=4U\n",
             id="unequal_widths",
         ),
         pytest.param(
-            f"X$1 A B {_UNIT}X$2 A B BULK rhigh r=13600 L=20U W=2U\n",
+            f"X$1 A B {_UNIT}X$2 A B BULK rhigh r=6800 L=20U W=2U\n",
             id="unequal_lengths",
+        ),
+        pytest.param(
+            f"X$1 A B {_UNIT}X$2 A B BULK rhigh r=3400 L=10U W=2U\n",
+            id="unequal_resistances",
         ),
         pytest.param(_cards("rhigh", 2, r_ohm=0.0), id="zero_ohm_units"),
         # Both resistor terminals on one net: nothing is in parallel.
@@ -442,24 +456,11 @@ def test_fold_adopted_from_a_retry_copy_is_still_reported(tmp_path, monkeypatch)
     assert entry["details"]["layout_r_ohm"] == pytest.approx(344.34034034, rel=1e-9)
 
 
-def test_unknown_membership_is_not_reported(tmp_path, monkeypatch):
-    """A lineage that names a primitive the pre-combine netlist does not
-    hold, or a circuit it does not hold, yields no entry rather than one
-    built from the primitives that could be found."""
-    real = parallel_fold_offset_absorbed_warnings
-    seen = {}
-
-    def _record(pre_combine_netlist, netlist, deck, folds):
-        ((survivor, members),) = folds.items()
-        renamed = {survivor: (*members[:-1], ("TOP", "rhigh", "absent"))}
-        seen["renamed"] = real(pre_combine_netlist, netlist, deck, renamed)
-        seen["no_circuit"] = real(kdb.Netlist(), netlist, deck, folds)
-        seen["no_folds"] = real(pre_combine_netlist, netlist, deck, {})
-        return real(pre_combine_netlist, netlist, deck, folds)
-
-    monkeypatch.setattr(
-        lvs_resistor_offset, "parallel_fold_offset_absorbed_warnings", _record
-    )
-    report = _run_row(tmp_path, "rhigh", 2)
-    assert len(_entries(report)) == 1
-    assert seen == {"renamed": [], "no_circuit": [], "no_folds": []}
+def test_unknown_membership_is_not_reported(tmp_path):
+    """Two devices with the same class and name prevent verification even
+    when KLayout folded them and their parameters agree."""
+    layout = _PAIR.replace("X$2", "X$1")
+    report = _run(tmp_path, "duplicate", layout, _PAIR_REFERENCE)
+    assert report["status"] == "match"
+    assert report["counts"]["devices"]["layout"] == 1
+    assert _entries(report) == []

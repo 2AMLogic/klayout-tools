@@ -95,18 +95,27 @@ class FoldNet:
         return not self.pins and not self.subcircuit_pins and len(self.terminals) == 2
 
 
+class ResistorUnit(NamedTuple):
+    """One resistor as it entered the fold, retained for the layout warning."""
+
+    r_ohm: float
+    l_um: float
+    w_um: float
+
+
 class FoldCircuit:
     """One circuit before the fold: the classes it instantiates in netlist
     order, and every device and net in the order KLayout iterates them. A net's
     index in ``nets`` is its identity."""
 
-    __slots__ = ("name", "devices", "nets", "classes")
+    __slots__ = ("name", "devices", "nets", "classes", "resistors")
 
     def __init__(self, name: str) -> None:
         self.name = name
         self.devices: list[FoldDevice] = []
         self.nets: list[FoldNet] = []
         self.classes: list[FoldClass] = []
+        self.resistors: dict[int, ResistorUnit] = {}
 
 
 def replay(state: FoldCircuit) -> None:

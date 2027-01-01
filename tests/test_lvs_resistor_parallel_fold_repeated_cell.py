@@ -1,10 +1,8 @@
-"""``device.parallel_fold_offset_absorbed`` where a labelled cell is placed twice
-(issue #12413).
+"""Parallel fold warnings with repeated or ignored cells (issue #12413).
 
-Inline extraction flattens such a layout to one net per placement, all with the
-label's name. The fold lineage once read them as one net, could not reproduce
-KLayout's fold, and dropped every fold of the circuit without a trace. The
-netlist-level cases are in ``tests/test_lvs_combine_lineage_identity.py``.
+Inline extraction gives repeated labels to distinct nets. Ignoring a cell
+leaves gaps in the device ids that KLayout compacts when copying the netlist.
+Both cases require the warning to follow the actual fold.
 """
 
 from __future__ import annotations
@@ -18,8 +16,8 @@ from test_lvs_resistor_parallel_fold import (
     _ON,
     _TABLE,
     _entries,
+    _strapped_cell,
     _subckt,
-    _write_strapped_units,
     tmp_path,
 )
 
@@ -30,30 +28,22 @@ def _place_labelled_cell_twice(tmp_path, count: int, *, top_group: bool) -> str:
     """``TOP`` holding two placements of a cell of ``count`` strapped rhigh
     units whose end nets are labelled ``A``/``B``: two nets of each name once
     flattened. ``top_group`` adds one more 2-unit group on ``P``/``Q``."""
-    gds = _write_strapped_units(tmp_path / "units.gds", "rhigh", count)
+    gds = str(tmp_path / "units.gds")
     layout = kdb.Layout()
-    layout.read(gds)
-    unit = layout.cell("TOP")
-    unit.name = "UNIT"
+    unit = _strapped_cell(layout, "UNIT", "rhigh", count)
     top = layout.create_cell("TOP")
     for x in (0, 40000):
         top.insert(kdb.CellInstArray(unit.cell_index(), kdb.Trans(x, 0)))
     if top_group:
-        source = kdb.Layout()
-        source.read(_write_strapped_units(tmp_path / "group.gds", "rhigh", 2))
-        group = layout.create_cell("GROUP")
-        group.copy_tree(source.cell("TOP"))
-        labels = group.shapes(layout.layer(8, 25))
-        for shape in list(labels.each()):
-            shape.text_string = {"A": "P", "B": "Q"}[shape.text_string]
+        group = _strapped_cell(layout, "GROUP", "rhigh", 2, labels=("P", "Q"))
         top.insert(kdb.CellInstArray(group.cell_index(), kdb.Trans(80000, 0)))
     layout.write(gds)
     return gds
 
 
-def _run_inline(tmp_path, gds: str, reference: str) -> dict:
+def _run_inline(tmp_path, gds: str, reference: str, **layout_options) -> dict:
     request = {
-        "layout": {"file": gds, "deck": "sg13g2"},
+        "layout": {"file": gds, "deck": "sg13g2", **layout_options},
         "reference": {"netlist": _write(tmp_path / "ref.spice", reference)},
         "options": _ON,
     }
@@ -114,3 +104,58 @@ def test_findings_in_a_repeated_labelled_cell_name_their_primitives(tmp_path):
     ]
     assert [len(group) for group in members] == [2, 2]
     assert len({name for group in members for name in group}) == 4
+
+
+@pytest.mark.parametrize(
+    "second_group",
+    [
+        pytest.param(None, id="one_group"),
+        pytest.param((3, 2.0), id="different_counts"),
+        pytest.param((2, 3.0), id="different_widths"),
+    ],
+)
+def test_folds_beside_an_ignored_cell_report_their_own_units(tmp_path, second_group):
+    """Dropping DUMMY's two devices leaves the first pair's ids pointing at
+    the next group in a compacted copy, or at nothing for a lone pair."""
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+    dummy = _strapped_cell(layout, "DUMMY", "rhigh", 2, labels=None)
+    pair = _strapped_cell(layout, "PAIR", "rhigh", 2)
+    top.insert(kdb.CellInstArray(dummy.cell_index(), kdb.Trans(0, 0)))
+    top.insert(kdb.CellInstArray(pair.cell_index(), kdb.Trans(0, 200000)))
+    cards = "R1 A B vsubs 3474.34343434 rhigh L=10U W=4U\n"
+    ports = "A B vsubs"
+    expected = {4.0: (2, 2.0)}
+    if second_group:
+        count, width = second_group
+        other = _strapped_cell(
+            layout, "OTHER", "rhigh", count, w_um=width, labels=("C", "D")
+        )
+        top.insert(kdb.CellInstArray(other.cell_index(), kdb.Trans(0, 400000)))
+        cards += "R2 C D vsubs 2308.5458613 rhigh L=10U W=6U\n"
+        ports = "A B C D vsubs"
+        expected[6.0] = second_group
+    gds = str(tmp_path / "ignored.gds")
+    layout.write(gds)
+    report = _run_inline(
+        tmp_path, gds, _subckt(cards, ports), ignore_devices_in_cells=["DUMMY"]
+    )
+    assert report["status"] == "match", report["mismatches"]
+    assert report["ignored_device_cells"] == [
+        {"cell": "DUMMY", "instance_count": 1, "devices_dropped": 2}
+    ]
+    groups = [entry["details"] for entry in _entries(report)]
+    assert sorted(group["combined_w_um"] for group in groups) == sorted(expected)
+    assert len({group["device"] for group in groups}) == len(expected)
+    for group in groups:
+        combined = group["combined_w_um"]
+        count, width = expected[combined]
+        assert group["folded_primitives"] == count
+        assert group["unit_w_um"] == width
+        assert group["unit_r_ohm"] == pytest.approx(13600 / width)
+        assert group["unit_model_r_ohm"] == pytest.approx(
+            (13600 / (width - 0.04) + 160 / width) / count
+        )
+        assert group["layout_r_ohm"] == pytest.approx(
+            13600 / (combined - 0.04) + 160 / combined
+        )
