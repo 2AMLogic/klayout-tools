@@ -1,8 +1,9 @@
 """sg13g2 `coverage.unmodeled_rules` regression pins (issues #3854, #9209,
-#9224, #9998, #10705, #10737).
+#9224, #9998, #10705, #10737, #12495).
 
 The curated deck discloses the foundry rule ids it does not transcribe, so a
-`clean` verdict states its own limits: the pad and latch-up rules (#3854), the
+`clean` verdict states its own limits: the pad and latch-up rules (#3854, and
+#12495 for `LU.b`, which the main deck's latch-up table defines), the
 BEOL rules (#9209) -- via-array spacing, via endcap enclosure, upper-metal
 via enclosure, minimum metal area and wide-line spacing, none of which
 `DrcRule` can express -- the Metal1 Cont endcap `M1.c1` (#9224, pinned in
@@ -34,6 +35,7 @@ from klayout_tools.drc import run_drc
 SG13G2_PAD_LATCHUP_UNMODELED_IDS = frozenset(
     (
         "LU.a",
+        "LU.b",
         "LU.c",
         "LU.c1",
         "LU.d",
@@ -49,6 +51,15 @@ SG13G2_PAD_LATCHUP_UNMODELED_IDS = frozenset(
         "Pad.kR",
     )
 )
+
+#: Every latch-up id the pinned IHP-Open-PDK v0.3.0 runsets emit, by the file
+#: under `libs.tech/klayout/tech/drc/rule_decks/` that defines it (issue
+#: #12495). The main deck's FEOL table holds `LU.b` alone; the other five
+#: exist only in the "extra" runset.
+SG13G2_NATIVE_LATCHUP_IDS = {
+    "feol/7_2_latchup.drc": frozenset(("LU.b",)),
+    "sg13g2_maximal.drc": frozenset(("LU.a", "LU.c", "LU.c1", "LU.d", "LU.d1")),
+}
 
 SG13G2_CONT_ENDCAP_UNMODELED_IDS = frozenset(("M1.c1",))
 
@@ -155,7 +166,7 @@ def _layout(rects: list[tuple[int, int, float, float, float, float]]) -> kdb.Lay
 
 def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path):
     """A clean sg13g2 verdict must disclose the un-transcribed `Pad.*`/`LU.*`
-    (issue #3854), BEOL (issue #9209), `M1.c1` (issue #9224) and transistor
+    (issues #3854, #12495), BEOL (issue #9209), `M1.c1` (issue #9224) and transistor
     (issues #10705, #10737) runset rules and every DRM family issue #9998 named: the
     exact set, sorted, duplicate-free, deck-static on a stream with no BEOL
     shape, the same list `klt deck info` and `klt deck rules` publish, and
@@ -171,12 +182,13 @@ def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path)
     assert len(SG13G2_DRM_FAMILY_UNMODELED_IDS) == 184
     assert unmodeled == sorted(set(unmodeled))
     assert set(unmodeled) == SG13G2_UNMODELED_IDS
-    assert len(unmodeled) == 239
+    assert len(unmodeled) == 240
     assert {
         "Pad.a1",
         "Pad.d",
         "Pad.jR",
         "LU.a",
+        "LU.b",
         "LU.d1",
         "M1.c1",
         "Pas.c",
@@ -220,6 +232,28 @@ def test_run_drc_sg13g2_coverage_lists_unmodeled_pad_and_latchup_rules(tmp_path)
     assert {"ESD.7", "ESD.10", "MT30.1a", "MSLOT.1"} <= set(gf)
     assert not set(gf) & set(unmodeled)
     assert get_unmodeled_rules("no-such-deck") == []
+
+
+def test_every_native_latchup_id_is_enforced_or_disclosed_never_both():
+    """Issue #12495: `LU.b` is defined in a different runset file from its
+    five siblings and was in neither list, so a `clean` verdict that named
+    the other five read as covering it. Each of the six is accounted for
+    exactly once: as a rule the deck enforces (under its own id or as a
+    transcribed rule's `provenance.rule_id`) or as an id it discloses."""
+    rules = deck_rules("sg13g2")
+    enforced = {rule["id"] for rule in rules["rules"]} | {
+        rule["provenance"]["rule_id"]
+        for rule in rules["rules"]
+        if rule["provenance"] is not None
+    }
+    disclosed = rules["unmodeled_rules"]
+    native = sorted(set().union(*SG13G2_NATIVE_LATCHUP_IDS.values()))
+
+    assert native == ["LU.a", "LU.b", "LU.c", "LU.c1", "LU.d", "LU.d1"]
+    accounted = {
+        rule_id: (rule_id in enforced) + disclosed.count(rule_id) for rule_id in native
+    }
+    assert accounted == dict.fromkeys(native, 1)
 
 
 @pytest.mark.parametrize(
