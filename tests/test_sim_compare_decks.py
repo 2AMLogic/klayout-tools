@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import test_sim_batch_resume_models_lib as resumed
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools.cli import main
 from test_sim_batch import (
@@ -22,13 +23,24 @@ from test_sim_batch_kept_artifacts import _deck, _job_outputs
 CORNER = "tt_1.800_27"
 
 
-def _compare(left, right, *extra):
+def _compare(left, right, *extra, corner=CORNER):
     return main(
-        ["sim", "--compare-decks", str(left), str(right), "--corner", CORNER, *extra]
+        ["sim", "--compare-decks", str(left), str(right), "--corner", corner, *extra]
     )
 
 
-def test_attach_same_finished_job_from_two_checkouts(tmp_path, monkeypatch, capsys):
+def _edit(report, change):
+    data = json.loads(report.read_text())
+    change(data)
+    report.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("param_file", [False, True])
+def test_attach_same_finished_job_from_two_checkouts(
+    tmp_path, monkeypatch, capsys, param_file
+):
+    # The generator writes the models.param_file include ahead of the netlist.
+    lead = ".include /pdk/design.ngspice\n" if param_file else ""
     body = '.include "dut.spice"\n'
     dut = "R1 a b 1k\n"
     runner = _FakeRunner()
@@ -39,6 +51,7 @@ def test_attach_same_finished_job_from_two_checkouts(tmp_path, monkeypatch, caps
         {"sha256": hashlib.sha256(text.encode()).hexdigest()} for text in (body, dut)
     ]
     runner.outputs["report.json"] = json.dumps(worker)
+    runner.outputs["artifacts/tt_1.800_27/corner.cir"] = lead + _deck()
     _install_fake_batch_transport(monkeypatch, runner=runner)
     request = _batch_request(
         tmp_path, netlist="bench/tb.spice", options={"keep_artifacts": True}
@@ -60,7 +73,7 @@ def test_attach_same_finished_job_from_two_checkouts(tmp_path, monkeypatch, caps
         assert data["environment"]["remote"]["netlist_closure_verified_by"] == "worker"
         corner = data["corners"][0]
         deck = Path(corner["artifacts"]["deck"])
-        assert deck.read_text() == _deck(
+        assert deck.read_text() == lead + _deck(
             f'"{netlist}"' if " " in str(netlist) else str(netlist)
         )
         return report, deck
@@ -121,6 +134,8 @@ def _kept(root):
         (".include", "* .include"),
         ("bench/tb.spice", "other/tb.spice"),
         ("/pdk/", "/another-pdk/"),
+        # ngspice rejects an argument whose quote never closes.
+        ('tb.spice"', "tb.spiceX"),
     ],
 )
 def test_a_change_beyond_the_checkout_is_different(tmp_path, capsys, original, changed):
@@ -172,16 +187,230 @@ def test_compare_worker_digests_for_the_selected_shard(tmp_path, capsys):
     assert "recorded inputs differ" in capsys.readouterr().out
 
 
+LIB, OTHER_LIB, CHANGED = "1" * 64, "2" * 64, "9" * 64
+
+
+def _closure(digest, *, index=0, section="tt"):
+    return {
+        "library": f"corner_section_libs[{index}]",
+        "name": "x.lib",
+        "section": section,
+        "files": {"x.lib": LIB, "devices.lib": digest},
+    }
+
+
+def _with_models(data, *, split=False):
+    """Add a job that loaded one per-section library and one OSDI object. The
+    unsplit job also ran a corner that used another library."""
+    corner, env = data["corners"][0], data["environment"]
+    corner.update(
+        job_id="job-1",
+        process="typ",
+        process_sections=["tt"],
+        process_section_lib_sha256=[LIB],
+    )
+    env["models_param_file_sha256"] = "3" * 64
+    env["osdi_preload_runner_resolved"] = [{"entry": "$PDK_ROOT/m.osdi", "index": 0}]
+    used = {"name": "x.lib", "sha256": LIB}
+    other = {"name": "y.lib", "sha256": OTHER_LIB}
+    job = {
+        "job_id": "job-1",
+        "runner_corner_section_libs": [used] if split else [other, used],
+        "runner_model_library_closure": [[_closure("4" * 64)]]
+        if split
+        else [
+            [_closure(OTHER_LIB, section="ff")],
+            [_closure("4" * 64, index=1)],
+        ],
+        "runner_osdi_preload": [{"name": "m.osdi", "sha256": "5" * 64}],
+    }
+    env["remote"] = {"fleet": [None, job]} if split else job
+
+
+def _change_nested(data):
+    job = data["environment"]["remote"]
+    job["runner_model_library_closure"][1][0]["files"]["devices.lib"] = CHANGED
+
+
+def _change_section_lib(data):
+    data["environment"]["remote"]["runner_corner_section_libs"][1]["sha256"] = CHANGED
+
+
+@pytest.mark.parametrize("portable", [False, True])
 @pytest.mark.parametrize(
-    "missing", ["deck", "path", "closure", "digest", "top", "corner"]
+    "change",
+    [
+        _change_nested,
+        _change_section_lib,
+        lambda d: d["corners"][0].update(process_section_lib_sha256=[CHANGED]),
+        lambda d: d["environment"].update(models_param_file_sha256=CHANGED),
+        lambda d: d["environment"]["remote"]["runner_osdi_preload"][0].update(
+            sha256=CHANGED
+        ),
+    ],
+    ids=["nested", "section-lib", "corner-section-lib", "param-file", "osdi"],
+)
+def test_a_changed_model_input_is_different(tmp_path, capsys, portable, change):
+    left, a = _kept(tmp_path / "A")
+    right, b = _kept(tmp_path / "B")
+    for report, deck in ((left, a), (right, b)):
+        _edit(report, _with_models)
+        if portable:
+            deck.write_text(_deck("$REQUEST_DIR/netlist.cir"))
+    assert _compare(left, right) == 0
+    _edit(right, change)
+    assert _compare(left, right) == 3
+    assert "recorded inputs differ" in capsys.readouterr().out
+
+
+def test_models_of_other_corners_do_not_count(tmp_path):
+    """One job ran every corner. The other report's shard ran only this one."""
+    left, _ = _kept(tmp_path / "A")
+    right, _ = _kept(tmp_path / "B")
+    _edit(left, _with_models)
+    _edit(right, lambda data: _with_models(data, split=True))
+    assert _compare(left, right) == 0
+
+
+def test_a_worker_resolved_include_takes_the_digest_of_this_corners_job(tmp_path):
+    """The shards disagree, so the report's joined ``runner_sha256`` is null."""
+    target = {"target": "$PDK_ROOT/cells.spice", "sha256": None}
+
+    def sharded(digest):
+        def change(data):
+            env = data["environment"]
+            env["netlist_closure"].append({**target, "runner_sha256": None})
+            env["remote"] = {
+                "fleet": [
+                    {
+                        "job_id": job_id,
+                        "runner_netlist_closure": [{**target, "runner_sha256": value}],
+                    }
+                    for job_id, value in (("job-1", "6" * 64), ("job-2", digest))
+                ]
+            }
+            data["corners"][0]["job_id"] = "job-2"
+
+        return change
+
+    left, _ = _kept(tmp_path / "A")
+    same, _ = _kept(tmp_path / "B")
+    changed, _ = _kept(tmp_path / "C")
+    unknown, _ = _kept(tmp_path / "D")
+    for report, digest in (
+        (left, LIB),
+        (same, LIB),
+        (changed, CHANGED),
+        (unknown, None),
+    ):
+        _edit(report, sharded(digest))
+    assert _compare(left, same) == 0
+    assert _compare(left, changed) == 3
+    assert _compare(left, unknown) == 1
+
+
+def _resumed(root, monkeypatch, first_library, *, hosts):
+    """A run cut off after its first shard, then finished under one library."""
+    (root / ".git").mkdir(parents=True)
+    monkeypatch.setattr(resumed, "_OLD", first_library)
+    run, image, _, _ = resumed._cut_off_run(
+        root, monkeypatch, models=resumed._FORMS["pdk_relative"]
+    )
+    image["sha"] = resumed._NEW
+    data = run(hosts=hosts)
+    netlist = root / data["environment"]["netlist_closure"][0]["path"]
+    for index, corner in enumerate(data["corners"]):
+        deck = root / f"{index}.cir"
+        deck.write_text(_deck(str(netlist)))
+        corner["artifacts"] = {"deck": str(deck)}
+    report = root / "report.json"
+    report.write_text(json.dumps(data))
+    return report
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+@pytest.mark.parametrize("hosts", [1, 2])
+def test_a_reused_corner_is_compared_by_the_job_that_ran_it(
+    tmp_path, monkeypatch, capsys, hosts
+):
+    reused, fresh = resumed._IDS[0], resumed._IDS[2]
+    left = _resumed(tmp_path / "A", monkeypatch, LIB, hosts=hosts)
+    same = _resumed(tmp_path / "B", monkeypatch, LIB, hosts=hosts)
+    right = _resumed(tmp_path / "C", monkeypatch, OTHER_LIB, hosts=hosts)
+    assert _compare(left, same, corner=reused) == 0
+    assert _compare(left, right, corner=fresh) == 0
+    capsys.readouterr()
+    assert _compare(left, right, corner=reused) == 3
+    assert "recorded inputs differ" in capsys.readouterr().out
+
+    def forget_jobs(data):
+        remote = data["environment"]["remote"]
+        remote.pop("fleet", None)
+        remote["job_id"] = "job-of-the-last-round"
+        remote["run"] = {"jobs": [{"job_id": "job-1", "record_status": "unknown"}]}
+
+    # Without the earlier job's record, its library is still in `resume`.
+    for report in (left, same, right):
+        _edit(report, forget_jobs)
+    assert _compare(left, same, corner=reused) == 0
+    assert _compare(left, right, corner=reused) == 3
+    _edit(right, lambda d: d["environment"]["resume"].pop("models_lib_reuse"))
+    assert _compare(left, right, corner=reused) == 1
+    assert "no record of the batch job" in capsys.readouterr().err
+
+
+def test_an_unattributed_corner_needs_an_unambiguous_job(tmp_path, capsys):
+    """Reports written before corners named their job."""
+    left, _ = _kept(tmp_path / "A")
+    right, _ = _kept(tmp_path / "B")
+    for report, digest in ((left, LIB), (right, CHANGED)):
+        job = {"job_id": "job-1", "runner_models_lib_sha256": digest}
+        _edit(report, lambda d, job=job: d["environment"].update(remote=job))
+    assert _compare(left, right) == 3
+    _edit(right, lambda d: d["environment"].update(resume={"resumed_corners": 1}))
+    assert _compare(left, right) == 1
+    assert "cannot tell which batch job" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("outdir", [{"path": None, "scope": "external"}, None])
+def test_a_deck_without_a_recorded_base_is_not_guessed(tmp_path, capsys, outdir):
+    """Another run's deck sits at the same name beside the report."""
+    left, deck = _kept(tmp_path / "A")
+    beside = left.parent / deck.name
+    beside.write_text(deck.read_text())
+    right = left.parent / "B.json"
+    right.write_text(left.read_text())
+    _edit(right, lambda data: data.update(outdir=outdir))
+    assert _compare(left, right) == 1
+    assert "cannot locate the deck" in capsys.readouterr().err
+
+
+def test_two_reports_cannot_share_one_deck_file(tmp_path, capsys):
+    """The second collection into an output directory replaced the first's deck."""
+    left, _ = _kept(tmp_path / "A")
+    right = left.parent / "B.json"
+    right.write_text(left.read_text())
+    assert _compare(left, right) == 1
+    assert "name the same deck file" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["deck", "path", "environment", "closure", "digest", "top", "osdi", "corner"],
 )
 def test_incomplete_evidence_is_never_a_match(tmp_path, capsys, missing):
-    report, _ = _kept(tmp_path / "A")
+    intact, _ = _kept(tmp_path / "A")
+    report, _ = _kept(tmp_path / "B")
     data = json.loads(report.read_text())
     if missing == "deck":
         data["corners"][0]["artifacts"]["deck"] = "gone.cir"
     elif missing == "path":
         data["corners"][0]["artifacts"]["deck"] = None
+    elif missing == "environment":
+        del data["environment"]
+    elif missing == "osdi":
+        entry = {"entry": "$PDK_ROOT/m.osdi", "index": 0, "sha256": None}
+        data["environment"]["osdi_preload_runner_resolved"] = [entry]
     elif missing == "closure":
         del data["environment"]["netlist_closure"]
     elif missing == "digest":
@@ -191,7 +420,7 @@ def test_incomplete_evidence_is_never_a_match(tmp_path, capsys, missing):
     else:
         data["corners"] = []
     report.write_text(json.dumps(data))
-    assert _compare(report, report, "--format", "json") == 1
+    assert _compare(intact, report, "--format", "json") == 1
     assert json.loads(capsys.readouterr().err)["error"]["command"] == "sim"
 
 

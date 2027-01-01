@@ -8493,29 +8493,52 @@ klt sim --compare-decks A/kept/report.json B/kept/report.json --corner default/n
 
 Use the exact `corners[].corner_id` from the reports. The comparison reads
 each corner's `artifacts.deck` and leaves both replay decks untouched.
-For the first `.include`, it compares the repository-relative path in
-`environment.netlist_closure[0]` only if the argument names that exact
-netlist under the report's Git checkout. This accounts for the checkout
-prefix and any quotes added for spaces. All other bytes count, including
-`.temp`, library paths and includes of generated siblings.
+It looks for the one `.include` whose argument is this report's top netlist:
+`environment.netlist_closure[0]` under the Git checkout that holds the
+report. Other includes can come first, such as that of `models.param_file`.
+There it compares the repository-relative path, which
+accounts for the checkout prefix and any quotes added for spaces. All other
+bytes count, including `.temp`, library paths and includes of generated
+siblings. An argument with an unclosed quote counts as written.
 
 Portable tokens compare literally.
 Set `options.portable_artifacts` at submission to get tokens from the worker.
 Changing it at attach leaves the worker's saved output unchanged.
-`--portable-paths` changes paths in the report only.
+`--portable-paths` changes paths in the report only. It names the deck
+relative to `outdir`, so that directory must be inside the checkout. When
+`outdir.scope` is `external` the report does not say where the deck is, and
+the comparison exits 1 rather than open a file of the same name. It also
+exits 1 if both reports name one deck file: a second collection into the same
+directory replaces the first one's deck.
 
 The JSON result (`schema_version: 1`, `mode: "compare_decks"`) gives the
 selected `corner_id`, `deck` (`identical`, `checkout_path_only` or `different`)
-and `inputs_match`. The command compares the ordered netlist closure with
-its recorded digests, the model library digest and the selected worker's
-closure and library digest when present. A changed digest counts even if
-the filename and deck bytes are identical. A match describes the saved evidence. For a
-legacy attach the digests may describe the client's files at collection time.
+and `inputs_match`. A changed digest counts even if the filename and deck bytes
+are identical. The command compares these digests:
+
+- from the client: the ordered netlist closure, `netlist_overrides`,
+  `models.lib`, `models.param_file`, per-section libraries, staged model files
+  and OSDI objects.
+- from the worker: its netlist closure, `models.lib`, per-section libraries,
+  OSDI objects and `runner_model_library_closure`, which covers the files the
+  libraries include.
+
+The worker's digests are those of the job in `corners[].job_id`. For a corner
+that a `--resume` reused, that job can be in `environment.remote.run.jobs[]`.
+If its record was not kept, the command uses the library in
+`environment.resume.models_lib_reuse`. With neither, it exits 1. Libraries that
+only other corners loaded are left out when the report says which ones this
+corner used.
+
+A digest that only one report recorded is a difference. A file that neither
+report recorded is not compared, and neither are `.spiceinit` settings or
+engine builds. A match describes the saved evidence. For a legacy attach the
+client's digests may describe its files at collection time.
 Use `klt sim --check` to check the current files.
 
 The command exits 0 (`status: "match"`) when the decks and inputs match, 3
 (`status: "different"`) for a difference, 1 for unusable evidence such as a
-missing deck or a closure entry without a digest, and 2 for usage errors.
+missing deck or an input without a digest, and 2 for usage errors.
 
 ### Reports omit the bucket
 
