@@ -10540,14 +10540,16 @@ Both `--check` modes handle a flagged report:
 - The `--rerun` comparison renames each anonymous net by its device
   attachments before diffing (see "Field classes" below). It normally
   reads the names to rename from `nets[]`. In a compact report it reads
-  them from `devices[].nets` instead, and under `--safe-spice-names` the
-  `spice_name` pairs from `safe_spice_names.nets`. The result is the same:
+  them from `devices[].nets` instead. The result is the same:
   a net attached to a device that is only renumbered in `devices[]`,
   `single_terminal_nets[]` or `unbiased_pmos_body_nets[]` is not drift,
   even when several are renumbered and `single_terminal_nets[]`, listed by
   raw net name, changes order. A terminal moved to another net, a changed
   `net_count`, or an alias that does not follow from the net it is filed
-  under (see "Field classes") is.
+  under (see "Field classes") is. Each `--safe-spice-names` alias is checked
+  where it stands, in a `spice_name` or in `safe_spice_names.nets`; the same
+  text elsewhere, such as a cell called `n_2`, is not an alias and is not
+  renamed.
 - A full report that predates `nets_omitted` still reruns as `match`: the
   comparison treats a missing key and `false` alike.
 

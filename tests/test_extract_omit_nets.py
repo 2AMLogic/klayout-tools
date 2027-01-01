@@ -340,17 +340,20 @@ def test_renumbering_a_safe_spice_alias_is_not_drift(tmp_path):
     assert result["fresh"]["nets"] == []
 
 
-def test_a_compact_report_without_a_rename_map_keeps_its_aliases(tmp_path):
-    """The alias pairs are read only from a ``safe_spice_names.nets`` object:
-    a damaged block leaves every alias spelled as written."""
+def test_an_alias_is_renamed_only_in_a_rename_map(tmp_path):
+    """A damaged ``safe_spice_names`` block is compared as it stands, and an
+    intact one does not rename the same text anywhere else in the report."""
     report, pmos, body = _compact_gf180(tmp_path)
-    report["safe_spice_names"] = {"nets": None}
-    report["probes"] = [{"net": "n_5"}]
+    alias = f"n_{body[2:]}"
+    report["probes"] = [{"cell": alias}]
+    damaged = _canonical({**report, "safe_spice_names": {"nets": None}})
+    intact = _canonical({**report, "safe_spice_names": {"nets": {body: alias}}})
 
-    assert _canonical(report)["probes"] == [{"net": "n_5"}]
-    mapped = _canonical({**report, "safe_spice_names": {"nets": {body: "n_5"}}})
-    assert mapped["probes"] == [{"net": mapped["devices"][pmos]["nets"]["b"]}]
-    assert mapped["probes"][0]["net"].startswith("$anon<")
+    assert damaged["safe_spice_names"] == {"nets": None}
+    anonymous = intact["devices"][pmos]["nets"]["b"]
+    assert anonymous.startswith("$anon<")
+    assert intact["safe_spice_names"] == {"nets": {anonymous: anonymous}}
+    assert damaged["probes"] == intact["probes"] == [{"cell": alias}]
 
 
 def test_a_real_change_in_a_compact_report_still_drifts(tmp_path):

@@ -8,7 +8,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from .extract_canonical_alias import canonical_alias, spice_name_map
+from .extract_canonical_alias import as_written, canonical_alias
 from .extract_label_scope import strip_dangling_label_override_warnings
 from .extract_unread_labels import restore_original_label_warnings
 
@@ -121,16 +121,14 @@ def _anonymous_net_name_map(report: Mapping[str, Any]) -> dict[str, str]:
     return name_map
 
 
-def _rewrite_net_name(
-    value: Any, name_map: Mapping[str, str], spice_map: Mapping[str, str] = {}
-) -> Any:
+def _rewrite_net_name(value: Any, name_map: Mapping[str, str]) -> Any:
     """Canonicalize a single report string that may *be* an anonymous net
     name, or may *start with* one followed by a suffix this module mints
-    from it (a parasitics leg/hub/segment net, e.g. ``\\$3__t0``) -- or, in
-    a ``--safe-spice-names`` report, that net's renamed ``spice_name``
-    spelling (``n_3``, looked up whole in ``spice_map``) -- returns ``value``
-    unchanged for anything else (not a string, or a string not built from a
-    key in ``name_map``).
+    from it (a parasitics leg/hub/segment net, e.g. ``\\$3__t0``) -- returns
+    ``value`` unchanged for anything else (not a string, or a string not
+    built from a key in ``name_map``), except that text already spelled like
+    a structural name is kept apart from the ones made here
+    (:func:`~klayout_tools.extract_canonical_alias.as_written`).
 
     The suffix case requires a boundary check (the character immediately
     after the matched prefix must not be alphanumeric) so that renaming
@@ -141,15 +139,14 @@ def _rewrite_net_name(
     canonical = name_map.get(value)
     if canonical is not None:
         return canonical
-    canonical = spice_map.get(value)
-    if canonical is not None:
-        return canonical
     # Every ``name_map`` key is ``\\$<digits>``, so the only key a leaf can
     # start with (past the boundary rule) is its longest ``\\$<digits>``
     # prefix: any shorter digit prefix is followed by a digit, i.e. an
     # alphanumeric, and would be rejected below (issue #3568).
-    if not name_map or not value.startswith("\\$"):
+    if not name_map:
         return value
+    if not value.startswith("\\$"):
+        return as_written(value)
     match = _ANONYMOUS_NET_PREFIX_RE.match(value)
     if match is None:
         return value
@@ -252,14 +249,14 @@ def _canonicalize_extract_report_for_rerun_diff(
     actual current output verbatim.
     """
     name_map = _anonymous_net_name_map(report)
-    spice_map = spice_name_map(report, name_map)
+    renames = report.get("safe_spice_names")
     normalized = restore_original_label_warnings(
         strip_dangling_label_override_warnings(
-            _strip_net_id_and_rewrite_names(report, name_map, spice_map)
+            _strip_net_id_and_rewrite_names(report, name_map, isinstance(renames, dict))
         )
     )
     _canonicalize_safe_spice_names(
-        normalized.get("safe_spice_names"), report.get("safe_spice_names"), name_map
+        normalized.get("safe_spice_names"), renames, name_map
     )
     _canonicalize_single_terminal_nets(normalized)
     # Issue #12481: `nets_omitted: false` says what a report predating the
@@ -401,20 +398,41 @@ def _canonicalize_set_statistics(statistics: Any) -> None:
 
 
 def _strip_net_id_and_rewrite_names(
-    value: Any, name_map: Mapping[str, str], spice_map: Mapping[str, str] = {}
+    value: Any, name_map: Mapping[str, str], safe_names: bool = False
 ) -> Any:
-    """Drop ``net_id`` keys recursively and rewrite anonymous names in string leaves."""
+    """Drop ``net_id`` keys recursively and rewrite anonymous names in string
+    leaves. A row's ``spice_name`` is not a name to look up but the deck's
+    spelling of that row's own net, so it is judged against the row
+    (:func:`_canonical_row_alias`); ``safe_names`` says whether the deck was
+    written with ``--safe-spice-names``."""
     if isinstance(value, dict):
-        return {
-            key: _strip_net_id_and_rewrite_names(val, name_map, spice_map)
+        rewritten = {
+            key: _strip_net_id_and_rewrite_names(val, name_map, safe_names)
             for key, val in value.items()
             if key != "net_id"
         }
+        if "spice_name" in value:
+            rewritten["spice_name"] = _canonical_row_alias(value, name_map, safe_names)
+        return rewritten
     if isinstance(value, list):
         return [
-            _strip_net_id_and_rewrite_names(item, name_map, spice_map) for item in value
+            _strip_net_id_and_rewrite_names(item, name_map, safe_names)
+            for item in value
         ]
-    return _rewrite_net_name(value, name_map, spice_map)
+    return _rewrite_net_name(value, name_map)
+
+
+def _canonical_row_alias(
+    row: Mapping[str, Any], name_map: Mapping[str, str], safe_names: bool
+) -> Any:
+    """The ``spice_name`` of a ``nets[]``/``devices[]`` row (named by
+    ``name``) or a ``parasitics.nets[]`` row (named by ``net``), renamed with
+    the row's own net. As written for a row whose name is not rewritten."""
+    name = row.get("net", row.get("name"))
+    canonical = _rewrite_net_name(name, name_map)
+    if canonical == name:
+        return row["spice_name"]
+    return canonical_alias(name, row["spice_name"], canonical, safe_names=safe_names)
 
 
 def _canonicalize_single_terminal_nets(normalized: dict[str, Any]) -> None:
@@ -436,27 +454,26 @@ def _canonicalize_single_terminal_nets(normalized: dict[str, Any]) -> None:
 def _canonicalize_safe_spice_names(
     block: Any, original: Any, name_map: Mapping[str, str]
 ) -> None:
-    """The ``safe_spice_names`` block's three rename maps are keyed by the
+    """The ``safe_spice_names`` block's ``nets`` map is keyed by the
     *original* names (issue #9207), and the walk above rewrites values, never
-    dict keys -- so rebuild each map here from ``original``, the block as the
-    report carries it, and re-sort ``collisions``, which the same renumbering
-    can reorder.
+    dict keys -- so rebuild it here from ``original``, the block as the report
+    carries it, and re-sort ``collisions``, which the same renumbering can
+    reorder. ``devices`` and ``instances`` name no net, so they have none to
+    rename.
 
-    An alias is judged against its own key, not looked up in a report-wide
-    map: one that does not follow from the name it is filed under stays as
-    written (:func:`canonical_alias`). That covers the parasitics nets
-    minted from an anonymous one too (``\\$3__t0`` -> ``n_3__t0``)."""
+    Each alias is judged against its own key (:func:`canonical_alias`),
+    including those of the parasitics nets minted from an anonymous one
+    (``\\$3__t0`` -> ``n_3__t0``)."""
     if not isinstance(block, dict) or not isinstance(original, dict):
         return
-    for key in ("nets", "devices", "instances"):
-        mapping = original.get(key)
-        if isinstance(mapping, dict):
-            block[key] = rebuilt = {}
-            for name, alias in mapping.items():
-                canonical = _rewrite_net_name(name, name_map)
-                if canonical != name:
-                    alias = canonical_alias(name, alias, canonical) or alias
-                rebuilt[canonical] = alias
+    mapping = original.get("nets")
+    if isinstance(mapping, dict):
+        block["nets"] = rebuilt = {}
+        for name, alias in mapping.items():
+            canonical = _rewrite_net_name(name, name_map)
+            if canonical != name:
+                alias = canonical_alias(name, alias, canonical, safe_names=True)
+            rebuilt[canonical] = alias
     collisions = block.get("collisions")
     if isinstance(collisions, list):
         block["collisions"] = sorted(collisions, key=str)
