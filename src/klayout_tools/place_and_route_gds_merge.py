@@ -22,6 +22,7 @@ from .gen_compose_dbu import (
     exact_dbu_factor,
     rescale_stream,
 )
+from .pdk_io_library import IoViews
 from .pdk_output_dbu import required_stream_dbu
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
@@ -281,26 +282,15 @@ def _merge_def_to_gds(
     macros: list[dict[str, Any]],
     out_path: str,
     cell_gds: str | list[str] | None = None,
+    io_views: IoViews | None = None,
     output_dbu_um: float | None = None,
     via_pad_max_placements: int | None = None,
 ) -> dict[str, Any]:
-    """Merge the routed DEF and library views to GDS with ``klayout.db``.
+    """Merge placed library geometry and routed DEF shapes on a common grid.
 
-    Each distinct hard macro GDS is merged once, keyed by its LEF master
-    name (issues #438 and #9682). Abstract-only macros without a GDS may
-    stay empty in the output hierarchy.
-
-    Returns the applied layer map (``path`` and ``resolution``), the effective
-    output DBU, and the single-pin stamping, pin conductor, repair and library
-    rounding reports that callers expose in the response envelope.
-
-    An explicit output dbu overrides the PDK's required stream dbu and the
-    tech LEF grid. ``cell_gds`` may be the installed library path or a list
-    of external views, whose placed masters must each have one source.
-
-    Every pass -- the reads and checks around the repair ones included --
-    announces itself on stderr and in the record file beside ``out_path``
-    (:mod:`~klayout_tools.place_and_route_post_route`, issue #10927).
+    Independent views must supply each placed master. Declared abstract-only
+    macros may remain empty. Return the layer map, effective DBU and repair
+    reports for the response. Each pass records progress beside ``out_path``.
     """
     # Preserve the full flow's import/monkeypatch paths without a circular import.
     import klayout.db as kdb
@@ -310,17 +300,25 @@ def _merge_def_to_gds(
 
     if cell_gds is None:
         cell_gds = _resolve_gds_view(pdk_info, cell_library)
+    cell_lefs = [
+        cell_lef,
+        *(io_views.lefs if io_views else ()),
+        *(macro["lef"] for macro in macros),
+    ]
     layer_map_path, layer_map_resolution = resolve_klayout_layer_map(pdk_info)
 
     if isinstance(cell_gds, list) and layer_map_path is None:
         raise PlaceAndRouteError(
             f"no KLayout layer map for external cells in PDK '{pdk_info['variant']}'"
         )
+    if io_views:
+        primary = [cell_gds] if isinstance(cell_gds, str) else cell_gds
+        cell_gds = [*primary, io_views.gds(PlaceAndRouteError)]
     tech_lef_header = read_lef_header(tech_lef)
     with post_route_pass("def_read", note=_SILENT_UNTIL_IT_RETURNS):
         main_layout, pin_conductor_info = read_routed_def(
             def_path,
-            [tech_lef, cell_lef, *(macro["lef"] for macro in macros)],
+            [tech_lef, *cell_lefs],
             layer_map_path,
             tech_lef_header["database_microns"],
         )
@@ -369,7 +367,7 @@ def _merge_def_to_gds(
             layout=top_only,
             top_cell=top,
             def_path=def_path,
-            lef_paths=[cell_lef, *(macro["lef"] for macro in macros)],
+            lef_paths=cell_lefs,
             net_layers=net_layers,
             coarsen_grid=-dbu_step if dbu_step < 0 else None,
             lef_step=lef_step,

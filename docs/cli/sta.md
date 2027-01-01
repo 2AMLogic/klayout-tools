@@ -199,6 +199,7 @@ primary clock’s ideal slew during analysis.
 | `verilog` | string \| omitted | (Issue #1825.) A synthesized structural Verilog netlist to link directly, with **no DEF at all** — see "From-scratch netlist input" below. Mutually exclusive with `def`; exactly one of the two is required. Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). |
 | `hdl_toplevel` | string \| omitted | The design's top module name. For a `def`-mode request this is informational/echo purposes only — this command's Tcl script does not run `link_design` in that mode and never needs it; `null` in the response when omitted. For a `verilog`-mode request this is **required** — it is `link_design`'s own argument. |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
+| `pdk.io_library` | object, optional | Loads I/O LEFs and corner-specific pad Liberties from the same install as the core. See [I/O library timing](#io-library-timing). |
 | `pdk.corner` | string \| omitted | Liberty corner selector; defaults to the nominal corner when omitted. This is the field a corner sweep varies across runs — the `def`/`verilog` above stays byte-identical across every run in the sweep. Mutually exclusive with `pdk.corners` below (issue #1871) — a request giving both is a request error. |
 | `pdk.corners` | array of string \| omitted | Additive field (issue #1871). A **list** of corner names to characterize the *same* loaded geometry against, in one request/response round trip, instead of a caller hand-rolling an external loop of N single-corner requests (see "Multi-corner characterization" below). Mutually exclusive with the scalar `pdk.corner` above. Must be a non-empty list of non-empty, mutually-distinct strings — unlike `klt place-and-route`'s `pdk.sweep_corners` (which *narrows* an already-enumerated shipped-corner set, so `[]` meaningfully means "sweep zero of them"), `corners` here *is* the primary corner selection, so an empty list is a request error, not "characterize nothing". |
 | `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). The period must be a finite number > 0: a bare `NaN` / `Infinity` / `-Infinity` literal (which the JSON reader accepts) or an integer too large for a float is a request error naming the field, raised before the engine runs (issue #10237). **Both required** — unlike `klt place-and-route` (where a clock is optional until `target_stage` reaches `"place"`), a standalone STA run has no meaning without one; there is no earlier stage to fall back to. `clock_port` must name a port of the design: see [Clock port names](#clock-port-names-issue-11853). |
@@ -747,6 +748,29 @@ keeps its copies in the scratch directory.
 **Not covered.** Only these three fields take a URI: `macros[]`
 (`lef`/`lib`/…) and `sdc_check` are paths. A request cannot select an entry by
 manifest and name — the URI already pins the bytes by digest.
+
+## I/O library timing
+
+Copy the `pdk.io_library` object from the placement request when timing
+the routed DEF. Its `name` selects the installed library. Its optional
+`lib` maps each core corner to a list of filenames under
+`libs.ref/<name>/lib/`. For a corner without an entry, STA tries the exact
+`<name>__<corner>.lib` filename. Supply the mapping for pad models with
+a separate I/O supply voltage. [Placement request example](place-and-route.md#def-placed-io-pads)
+
+The single-corner response includes `io_library`. A multi-corner response
+includes it in each `corners[]` entry. `liberties` lists the loaded I/O
+filenames. `missing_liberty_cells` names each instantiated I/O master for
+which the timing engine has no Liberty cell in that session, including
+physical-only pads. Paths through a listed cell can lack timing coverage.
+Text output also names these cells.
+
+`liberty_content_hashes` maps each loaded filename to its `sha256:` digest,
+including any `include_file` fragments. [`--check`](#--check----rerun-issue-5841)
+reports a changed, added or removed model as
+`io_library.liberty_content_hashes[<filename>]`, prefixed with
+`corners[<corner>].` in a multi-corner report. If a filename listed in `lib`
+is missing, the check fails and names it, as a run does.
 
 ## Hard macros (`request.macros`)
 
@@ -5458,7 +5482,8 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
 ```
 
 - **`--check REPORT` (cheap mode).** Re-resolves the request's geometry source
-  (`def` or `verilog`), standard-cell liberty and caller-supplied `spef`, and
+  (`def` or `verilog`), standard-cell liberty,
+  [`pdk.io_library` Liberties](#io-library-timing) and caller-supplied `spef`, and
   re-hashes them and the request itself, comparing against the digests the
   report recorded: `provenance.input.content_hash`,
   `provenance.deck.content_hash`, for a request with a `spef` the SPEF

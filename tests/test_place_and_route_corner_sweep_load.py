@@ -83,3 +83,33 @@ def test_a_corner_named_default_is_bound_last():
     loads = executed_loads(lines, "define_scene")
 
     assert [call[1] for call in loads if call[0] == "define_scene"] == [_SS, "default"]
+
+
+@pytest.mark.parametrize("command_set", sorted(COMMAND_SETS))
+def test_io_library_decks_are_bound_to_their_own_corner(command_set):
+    """The I/O Liberty resolved for a corner loads with that corner (issue
+    #12387), whichever branch the engine takes."""
+    lines = pnr_sta._corner_sweep_script_lines(
+        checkpoint_in="/tmp/x.odb",
+        corners=[
+            {
+                "name": name,
+                "path": f"/pdk/{name}.lib",
+                "io_liberties": [f"/pads/{name}.lib"],
+            }
+            for name in (_TT, _SS)
+        ],
+        io_spec={"layer_h": "met3", "layer_v": "met2"},
+    )
+
+    loads = executed_loads(lines, command_set)
+
+    for name in (_TT, _SS):
+        decks = [f"/pdk/{name}.lib", f"/pads/{name}.lib"]
+        if command_set == "define_corners":
+            bound = [c[-1] for c in loads if c[:3] == ("read_liberty", "-corner", name)]
+        else:
+            (scene,) = [c for c in loads if c[:2] == ("define_scene", name)]
+            bound = list(scene[3:])
+            assert all(("read_liberty", path) in loads for path in decks)
+        assert bound == decks

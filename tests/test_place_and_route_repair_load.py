@@ -93,3 +93,28 @@ def test_each_corner_reads_its_own_macro_liberty(tmp_path, monkeypatch):
     )
     for name in ("pnr_gcd_place.tcl", "pnr_gcd_cts.tcl"):
         assert load_branches(_scripts(tmp_path)[name]) == expected, name
+
+
+def test_each_corner_reads_its_own_pad_liberty(tmp_path, monkeypatch):
+    """`pdk.io_library` beside `pdk.repair_corners`: each repair corner binds
+    its own pad deck on both command sets."""
+    request_path = _env(
+        tmp_path,
+        monkeypatch,
+        pdk=_pdk(repair_corners=[SS], sweep_corners=[], io_library={"name": "pads"}),
+    )
+    pads = tmp_path / "install" / "sky130A" / "libs.ref" / "pads"
+    (pads / "lef").mkdir(parents=True)
+    (pads / "lef" / "pads.lef").write_text("MACRO p\n CLASS PAD ;\nEND p\n")
+    (pads / "lib").mkdir()
+    decks = {corner: pads / "lib" / f"pads__{corner}.lib" for corner in (TT, SS)}
+    for deck in decks.values():
+        deck.write_text("library (pads) { cell (p) {} }")
+
+    run_place_and_route(request_path)
+
+    expected = repair_loads(
+        {corner: [_lib(tmp_path, corner), str(decks[corner])] for corner in decks}
+    )
+    for name in ("pnr_gcd_place.tcl", "pnr_gcd_cts.tcl"):
+        assert load_branches(_scripts(tmp_path)[name]) == expected, name

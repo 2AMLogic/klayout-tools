@@ -222,6 +222,7 @@ def audit_pin_connectivity(
     deck_name: str | None,
     cell_lef: str,
     time_limit_s: float | None = None,
+    io_lefs: tuple[str, ...] = (),
 ) -> dict:
     """Return confirmed opens and evidence gaps separately, within
     ``time_limit_s`` seconds of wall time (issue #11743).
@@ -249,7 +250,9 @@ def audit_pin_connectivity(
         post_route_note(f"{doing}: {sizes}")
 
     started = time.monotonic()
-    audit = functools.partial(_audit, def_path, gds_path, top, deck_name, cell_lef)
+    audit = functools.partial(
+        _audit, def_path, gds_path, top, deck_name, (cell_lef, *io_lefs)
+    )
     try:
         check = call_with_time_limit(
             audit, limit, on_note=observe, fork_guard=post_route_fork
@@ -281,7 +284,7 @@ def _audit(
     gds_path: str,
     top: str,
     deck_name: str | None,
-    cell_lef: str,
+    cell_lefs: tuple[str, ...],
     note: Note,
 ) -> dict:
     """The audit itself, telling ``note`` what it does and how large it is.
@@ -308,7 +311,8 @@ def _audit(
         stream = _Stream(gds_path, top, get_extraction_deck(deck_name))
         outputs = {
             (macro["name"], pin["name"])
-            for macro in read_lef_header(cell_lef)["macros"]
+            for lef in cell_lefs
+            for macro in read_lef_header(lef)["macros"]
             for pin in macro["pins"]
             if pin["direction"] == "OUTPUT"
         }

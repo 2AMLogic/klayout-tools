@@ -2178,6 +2178,52 @@ sg13g2_buf_16`), which the `sg13g2_stdcell` row above uses directly — see
 `_CTS_BUFFER_CELLS`' own docstring in `place_and_route.py` for each entry's
 exact source.
 
+### DEF-placed I/O pads
+
+Use `pdk.io_library` to load pads alongside the core library from the same
+open_pdks install. For example, this selection loads the Sky130 analog mux
+splitter's timing model at the nominal core corner.
+
+```json
+{
+  "pdk": {
+    "cell_library": "sky130_fd_sc_hd",
+    "corner": "tt_025C_1v80",
+    "io_library": {
+      "name": "sky130_fd_io",
+      "lib": {
+        "tt_025C_1v80": ["sky130_fd_io__top_amuxsplitv2_tt_tt_025C_1v80_3v30.lib"]
+      }
+    }
+  },
+  "floorplan": {"method": "def", "def_path": "pads-and-core-rows.def"}
+}
+```
+
+The netlist must instantiate each pad. Supply its location and orientation
+in the floorplan DEF with `+ PLACED` or `+ FIXED`, and provide rows for the
+standard cells. After DEF initialization, the flow fixes the I/O instances
+at those placements before global placement. Pads need no `macros[]` entry.
+The core library still selects the technology LEF and routing and CTS settings.
+
+Under `libs.ref/<name>/`, the flow reads `lef/<name>.lef` when present,
+otherwise the per-cell `lef/<name>__*.lef` files in filename order. The
+route and `--from-def` merges use `gds/<name>.gds` alongside the core GDS.
+This selects the views named for the requested library.
+
+The optional `lib` object maps a **core corner** to a list of filenames in
+the I/O library's `lib/` directory. Name each pad model needed at that
+corner. Files explicitly listed for a corner must exist. With no entry
+for a corner, the flow tries the exact filename `<name>__<corner>.lib`.
+For example, `{"name": "gf180mcu_fd_io"}` selects the installed aggregate
+Liberty at matching GF180 corners. Sky130 pad models can have an independent
+I/O supply voltage, so select their filenames explicitly. Each routed
+`stages[].corners[].io_library` record lists the Liberty files loaded, their
+`liberty_content_hashes`, and
+the instantiated I/O masters missing a Liberty cell at that corner. Use the
+same selector for standalone timing or gate-level simulation.
+[STA](sta.md#io-library-timing) · [Functional verification](functional-verification.md#gate-level-cell-models-requestpdk)
+
 ## DEF→GDS merge
 
 Ported directly from ORFS's `def2stream.py` (survey section 4) onto this
@@ -6542,6 +6588,7 @@ live re-measurement above.
 | `netlist` | string | The gate-level netlist path — typically `klt synthesize`'s own `netlist_path` output. Required. Resolved relative to the request file's own directory. **Committed pair flow (recommended):** give the `klt synthesize` request `"outputs": {"dir": "build/syn"}` so the netlist lands at a stable, committable path — `build/syn/<top>_synth.v` (e.g. `build/syn/gcd_synth.v`) — and name that path here, in a request committed alongside the synthesize request, without waiting for the synthesize response; see [`synthesize.md`](synthesize.md#artifacts-written-to-kltsynthesizerun_id) for `outputs.dir`. A re-run of the same pair must be given an empty or absent `outputs.dir`: a populated one is refused to retain prior evidence, so clear the directory between runs. **Single-use alternative:** set `run_id` (e.g. `"gcd-v1"`) in the `klt synthesize` request, then point `netlist` at `.klt/synthesize/<run_id>/<top>_synth.v` — there is no "latest" alias, and a `run_id` whose directory already exists is an error, so a re-run needs a fresh ID. |
 | `hdl_toplevel` | string | The design's top module name. Required. |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |
+| `pdk.io_library` | object, optional | Installed pad library with required `name` and optional corner-to-Liberty-filenames map `lib`. See [DEF-placed I/O pads](#def-placed-io-pads). |
 | `pdk.corner` | string \| omitted | Liberty (device) corner selector; defaults to the nominal corner when omitted. Unless `pdk.repair_corners` adds more for `place`/`cts`, this single deck is the **only** liberty the `place`/`cts`/`route` stages' `repair_design`/`repair_timing`/`repair_timing -hold`/`repair_antennas` passes see; the other corners in the post-route sweep (`pdk.sweep_corners`) are analysed afterwards and never feed back into repair. To aim repair at a low-voltage deck, name it here. A tight `constraints.max_transition_ns`/`.max_capacitance_pf` is one absolute value for every corner and, at a slow corner, can grow the design sharply without meeting it (see `docs/design/place-and-route-improvements-survey.md` section 3.7); check `corners[]` and the `..._vs_library` counts afterwards. |
 | `pdk.interconnect_corner` | string \| omitted | `"min"` \| `"nom"` \| `"max"` — tech-LEF *parasitic-extraction* corner selector, independent of `pdk.corner` (issue #1100). Default `"nom"`, byte-identical to this command's behavior before this field existed. An install that doesn't stage the requested corner's tech LEF is a clear application error (exit 1), never a silent fallback. Echoed back as the response's own `interconnect_corner` field — see "PDK / LEF / liberty resolution" above. |
 | `pdk.rebuild_corners` | array\<string\> \| omitted | Additive field (issue #3507). Re-runs the **whole** flow (`floorplan` through `target_stage`) once per named corner, serially, into one aggregated report — see "Physical rebuild per corner" below. Non-empty, no duplicates, mutually exclusive with `pdk.corner`; every name must be one of `cell_library`'s shipped liberty corners (an unknown name is a `PlaceAndRouteError` raised before any unit starts). Not the same as `pdk.sweep_corners`, which only re-times an already-routed design. |

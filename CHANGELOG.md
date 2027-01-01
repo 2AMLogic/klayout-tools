@@ -15,6 +15,14 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.18 (2027-01-01)
+
+- **`klt sim --cancel <dir>/batch-shards.json` cancels every uncollected job of
+  a sharded run** (#12375, additive). Each `submitted`, `launching` and
+  `launched` job is cancelled once, its outcome is reported and written into
+  the map, and the command exits `4` while any job is failed, unknown or
+  otherwise unresolved. The single job-ID form is unchanged.
+
 ## 0.10.17 (2026-12-30)
 
 - **`klt lvs` discloses that a diode's area and perimeter were not compared**

@@ -45,8 +45,9 @@ from .functional_verification_base import (
     _CarriedMessageError,
 )
 from .functional_verification_from_synthesize import _request_relative
+from .pdk_io_library import IoLibrary, io_library
 
-PDK_REQUEST_KEYS = ("variant", "root", "cell_library")
+PDK_REQUEST_KEYS = ("variant", "root", "cell_library", "io_library")
 
 #: How a pinned ``root`` reached the lookup -- the CLI's ``--pdk-root``, or
 #: the request block's ``root`` member -- as a failed lookup's message labels
@@ -67,6 +68,7 @@ class PdkInput(NamedTuple):
     root: str | None
     cell_library: str
     root_via: str | None = None
+    io_library: IoLibrary | None = None
 
 
 def validate_pdk_request_block(raw: Any, request_dir: str) -> PdkInput:
@@ -106,6 +108,7 @@ def validate_pdk_request_block(raw: Any, request_dir: str) -> PdkInput:
         resolved_root,
         cell_library,
         _REQUEST_ROOT_VIA if resolved_root is not None else None,
+        io_library(raw, FunctionalVerificationError),
     )
 
 
@@ -206,16 +209,33 @@ def resolve_pdk_cell_models(pdk_input: PdkInput) -> tuple[list[str], dict[str, A
     the request values it can name a string derived from them (a flat
     install's variant is its root's basename), and the ``--format text`` line
     shows each control character in it as an escape (issue #11086)."""
-    from .pdk_cell_models import resolve_cell_models_for_cell_library
+    from .pdk_cell_models import (
+        cell_models_in_install,
+        file_identity,
+        resolve_cell_models_for_cell_library,
+    )
 
     try:
-        return resolve_cell_models_for_cell_library(
+        models, info = resolve_cell_models_for_cell_library(
             pdk_input.cell_library,
             FunctionalVerificationError,
             variant=pdk_input.variant,
             root=pdk_input.root,
             root_label=pdk_input.root_via,
         )
+        if pdk_input.io_library is not None:
+            io_models = cell_models_in_install(
+                pdk_input.io_library.name,
+                info,
+                FunctionalVerificationError,
+                library_kind="I/O",
+            )
+            seen = {file_identity(path) for path in models}
+            models = [
+                *models,
+                *(path for path in io_models if file_identity(path) not in seen),
+            ]
+        return models, info
     except FunctionalVerificationError as exc:
         raise _CarriedMessageError(str(exc), code=exc.code) from exc
 

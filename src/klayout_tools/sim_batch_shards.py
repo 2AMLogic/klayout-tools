@@ -237,19 +237,19 @@ def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> Non
     )
 
 
-def check_shard_map_filename(manifest_path: str) -> None:
+def check_shard_map_filename(manifest_path: str, *, flag: str = "--attach") -> None:
     """Refuse a shard map whose basename is not the fixed
     :data:`sim_batch.BATCH_SHARDS_FILENAME` (issue #8503). The one definition
     of the check and its message for both ``--attach`` handlers (the corner
     grid's :func:`attach_batch_shards` and the deck list's
-    ``_load_shard_map``); it runs before the file is opened, so a caller who
-    archived a map under another name is told about the filename rather than
-    sent to look at the request digest."""
+    ``_load_shard_map``) and for ``--cancel`` (``flag`` names the caller's
+    option); it runs before the file is opened, so a caller who archived a map
+    under another name is told about the filename, not the request digest."""
     basename = os.path.basename(manifest_path)
     if basename != sim_batch.BATCH_SHARDS_FILENAME:
         directory = os.path.dirname(os.path.abspath(manifest_path))
         raise SimError(
-            f"--attach {manifest_path}: a shard map must be named exactly "
+            f"{flag} {manifest_path}: a shard map must be named exactly "
             f"{sim_batch.BATCH_SHARDS_FILENAME} (got {basename!r}); copy or "
             f"rename it to "
             f"{os.path.join(directory, sim_batch.BATCH_SHARDS_FILENAME)}, or "

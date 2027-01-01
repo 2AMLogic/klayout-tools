@@ -3578,7 +3578,9 @@ steps:
    using the original split settings and `-o` directory.
 2. For each unfinished job you want to abandon, run
    `klt sim <request> --cancel <job-id>`. If the job finishes first,
-   `--cancel` reports `already finished` and the job keeps its result.
+   `--cancel` reports `already finished` and the job keeps its result. To
+   abandon every uncollected job, pass the map instead
+   ([`--cancel <map>`](#cancel-shard-map)).
 3. After each cancel attempt, even a refusal, recheck `--job-status` and
    `klt sim <request> --list-jobs` on the same fleet. Keep the map and job
    records and repeat both checks until each affected job has **no live
@@ -3870,15 +3872,132 @@ klt checks that the resolved bucket and jobs prefix match the provisioner's lite
 `BATCH_JOB_BUCKET` and `BATCH_JOBS_PREFIX` in the adjacent `batch-fleet.env`.
 If it cannot confirm the match, it exits before invoking the provisioner.
 `--cancel` conflicts (exit `2`) with `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`, a
-non-`batch` `--backend`, and `--batch-set`. Cancelling a sharded
-`--submit-only` run takes one `--cancel` per shard job id (a shard-map form
-is future work). A cancelled job read with `--job-status` reports
+non-`batch` `--backend`, and `--batch-set`. To cancel every job of a sharded
+run at once, pass its shard map ([below](#cancel-shard-map)). A cancelled job read with `--job-status` reports
 `terminal: true, known_state: true`; `--attach <job id>` or a blocking run on
 one fails fast with `error.code: "batch_job_cancelled"` instead of waiting on
 or collecting a job whose results will never come. `--attach <shard map>` on
 a split `decks` request reports a cancelled shard on its own decks and keeps
 the other shards' results ("Collecting a partial result",
 [#9906](https://github.com/2AMLogic/klayout-tools/issues/9906)).
+
+<a id="cancel-shard-map"></a>
+**Cancelling every job in a shard map**
+([#12375](https://github.com/2AMLogic/klayout-tools/issues/12375)).
+`klt sim [request.json] --cancel <dir>/batch-shards.json` cancels, one at a
+time, every job the map of a split corner or `decks` run records as possibly
+live. The bare name `batch-shards.json` or a path with a directory selects
+the map form. The file must be named `batch-shards.json`. Other bare names,
+including `nightly.json`, are job IDs. The flag conflicts above apply, and no
+`--list-jobs` is needed first. Stop the run that owns the map before cancelling: while a `klt
+sim` run on this host owns the map's directory, the command exits `1` with
+`error.code: "outdir_locked"`.
+
+```bash
+klt sim request.json --cancel out/batch-shards.json --format json
+```
+
+The destination resolves as for one job ID, from the request (when given), the
+`$KLT_BATCH_*` environment and `batch-fleet.env`, under the same job-store
+check. All jobs use the same resolved script, profile and region. The region
+must be known to klt: from `request.batch.region`, `$KLT_BATCH_REGION` or a
+literal `BATCH_REGION` in `batch-fleet.env`. A value klt cannot read, such as
+`BATCH_REGION=$FLEET_LOCATION`, does not count, because the provisioner would
+resolve it again at each cancel. A map that records no region (`region: null`)
+is cancelled one job at a time with `--cancel <job-id>`. Before each cancel,
+klt checks that the provisioner still uses the same bucket and jobs prefix. The
+whole map is read and checked **before the first cancel**. The
+command exits `1`, having cancelled and written nothing, when:
+
+- the map is missing, is not JSON, has an unsupported `schema_version`, or is
+  inconsistent: an invalid job ID, shard index or state, a repeated active job
+  ID or index, a mismatch between `mode: "decks"` and the presence of
+  `deck_slices`, a deck map whose rows do not match its deck lists or that
+  lists a deck twice, a corner row whose `units` do not match its
+  `units_sha256`, or a saved `cancel` record with a field of the wrong type, an
+  unknown `outcome` or contradicting fields
+  (`error.code: "resume_fingerprint_mismatch"`, or `"batch_shard_map_filename"`
+  for another file name);
+- no region is established, as above;
+- the map records a `jobs_prefix`, `region`, `profile` or bucket digest, in its
+  header or a row, other than the resolved one;
+- an older map records no bucket digest and the bucket cannot be verified as
+  for `--resume`: no recorded job is found in it, or the read is inconclusive
+  (a supplied request that names `batch.bucket` and matches the recorded
+  digest also verifies it);
+- a request is given that is not the one the map records: another kind of
+  request, a `decks` map naming decks it does not declare, or a different
+  request digest. Pass the split and override flags of the submit
+  (`--max-units-per-job`, `--max-workers`, `--budget-s`, `--timeout-s`,
+  `--pdk-root`, `--capacity-retries`), or omit the request.
+  `--require-pdk-match` need not be repeated (`--cancel` refuses it). A `decks`
+  map that records no request digest is matched by its `fingerprint`; a corner
+  map that records none accepts any corner request.
+
+| Row | What happens |
+| --- | ------------ |
+| `submitted`, `launching` (including `launched_at: null`), `launched`, or no `state` (an older map) | Cancelled, once per job ID |
+| `pending` (never uploaded or launched), `collected`, `failed` (a `decks` shard held back before launch) | Listed in `skipped[]` under that reason |
+| Superseded by `--retry-errored`, or at an index past `hosts` | `skipped[]`, `reason: "retired"` |
+| A job ID in the map's replacement list, even if its row still says `launched` | `skipped[]`, once per ID, `reason: "replaced"` |
+
+One job's failure does not stop the rest, and a run sends each cancel once: it
+retries nothing, a timed-out cancel included. A map with nothing to cancel
+succeeds with `attempted: 0`. Each `jobs[]` entry has one `outcome`:
+
+| `outcome` | Meaning | `resolved` |
+| --------- | ------- | ---------- |
+| `cancelled` | The provisioner accepted the cancel and named no instance it could not terminate | `true` |
+| `finished` | Refused: the job already finished, and its outcome stands | `true` |
+| `nothing_to_cancel` | Refused: nothing live to cancel. `status_state` gives the follow-up state, or `null` if inconclusive. A `pending` job can launch later | `true` only for `done`, `failed`, `timeout` or `cancelled` |
+| `unterminated` | Marked cancelled, but `unterminated_instances` still hold capacity (see "A cancelled job can still hold capacity") | `false` |
+| `failed` | Any other refusal or failure; `detail` carries it, bucket redacted | `false` |
+| `unknown` | The command timed out or was killed, so it may or may not have cancelled | `false` |
+
+The envelope (stdout, for exit `0` and `4` alike):
+
+| Field | Description |
+| ----- | ----------- |
+| `schema_version` | `1` |
+| `manifest_path` | The map path as given |
+| `status` | `"complete"` when every job is resolved and recorded, else `"incomplete"` |
+| `bucket`, `region` | The resolved destination; `region` can be `null` |
+| `attempted`, `unresolved` | Cancels sent by this run; entries of `jobs[]` not resolved |
+| `unrecorded_job_ids` | Job IDs whose outcome could not be written to the map |
+| `jobs[]` | `index`, `job_id`, `shard_state`, `job_uri`, `outcome`, `attempted` (`false` if this run sent no cancel), `resolved`, `recorded`; and when present `attempted_at`, `detail`, `error_code`, `status_state`, `hint`, `warnings`, `unterminated_instances`, `previous_outcome`, `record_error` |
+| `skipped[]` | `index`, `job_id`, `shard_state`, `reason`; `index` and `shard_state` are `null` for a replacement ID with no row |
+
+Exit `0` means `status: "complete"`; exit `4` means `"incomplete"`; `1` is a
+refusal before any cancel; `2` a usage error.
+
+Before each send, klt rereads the map. It skips a job that has become
+ineligible, such as a shard collected during the preceding cancel. If the row
+disappeared or changed identity, or the map's fingerprint, request digest or
+destination changed, klt reports a failed job with `attempted: false` and
+`record_error`. A changed job store also prevents the send and gives a failed
+outcome with `detail`.
+
+**The map keeps the outcomes.** Each job's row gains a `cancel` object
+(`job_id`, `attempted_at`, `outcome` and the detail fields above), written as
+`unknown` before the command is sent and again with the result, so an
+interrupted run leaves a true record. No other field changes, and each write
+starts from the map on disk. If a write fails, the remaining jobs are still
+cancelled, and the report names the unrecorded IDs with their outcomes
+(`recorded: false`, `record_error`). A result is not written to a map whose
+fingerprint, request digest or destination changed while the cancel ran; the
+report still gives the outcome, as unrecorded.
+
+**Running it again** sends nothing for a job whose record is resolved:
+`cancelled`, `finished`, or `nothing_to_cancel` with a terminal
+`status_state`. It sends the cancel again for every other job, `unknown`
+included, and reports the earlier result as `previous_outcome`. This is your
+decision to retry, not `klt`'s.
+
+`--attach` and `--resume` read the updated map as before. The `cancel` object
+authorizes nothing: `--resume` still reads each job's status, and replaces a
+cancelled one only while the fleet inventory lists no instance for it
+([below](#resume-cancelled-shard)). Exit `0` here has the same limit as for one
+job ([a cancelled job can come back `running`](#cancel-can-come-back)).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
 which jobs have pending or running instances and how much of the fleet's instance

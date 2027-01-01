@@ -29,6 +29,7 @@ def extract_routed_spef(
     macros: Sequence[Mapping[str, Any]] | None,
     pdk_info: Mapping[str, Any] | None,
     cell_lef: str | None,
+    io_lefs: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """``run_extract``'s report for the routed ``gds_path``, with the SPEF at
     ``spef_path``. Each argument is explained in
@@ -46,7 +47,7 @@ def extract_routed_spef(
     declared_pins = declared_pins_of(def_path)
     net_instance_pins = def_net_instance_pins(def_path)
     abstract = abstract_cell_kwargs(
-        macros, gds_path, extract_deck, pdk_info, cell_lef=cell_lef
+        macros, gds_path, extract_deck, pdk_info, cell_lef=cell_lef, io_lefs=io_lefs
     )
     try:
         return run_extract(

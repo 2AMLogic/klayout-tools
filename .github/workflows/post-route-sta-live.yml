@@ -97,7 +97,7 @@ jobs:
         # helper").
         timeout-minutes: 10
         run: scripts/fetch-librelane-corpora.sh
-      - name: Install ciel + restore/fetch the pinned sky130A PDK (device + std-cell + SRAM libs)
+      - name: Install ciel + restore/fetch the pinned sky130A PDK (device, standard-cell, SRAM and I/O libraries)
         # Shared composite action (issue #5658): the library list is an input
         # folded into the cache key, so this std-cell consumer can no longer
         # restore the device-models-only entry the nightly sim canaries
@@ -110,6 +110,7 @@ jobs:
         # into a failure. ciel packages it separately from the two families
         # above, so it has to be named here. Being in the list also puts it in
         # the cache key, so the first run after this change refetches.
+        # The pad route and corner timing tests read sky130_fd_io (#12387).
         id: pdk-cache
         # timeout-minutes caps the whole composite (composite-action
         # steps cannot carry timeout-minutes themselves); strictly tighter
@@ -117,7 +118,7 @@ jobs:
         timeout-minutes: 20
         uses: ./.github/actions/setup-sky130a-pdk
         with:
-          libs: sky130_fd_pr sky130_fd_sc_hd sky130_sram_macros
+          libs: sky130_fd_pr sky130_fd_sc_hd sky130_sram_macros sky130_fd_io
 
       - name: Install the openroad Docker wrapper
         # scripts/install-openroad-docker.sh (issue #1328) -- pulls the
