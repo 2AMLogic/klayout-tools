@@ -30,13 +30,16 @@ from klayout_tools.cli import main
 from test_sim import _base_remote_request, _install_fake_remote_transport
 from test_sim_batch import (
     _batch_request,
+    _fake_klt,
     _FakeRunner,
     _image,
     _install_fake_batch_transport,
     _pin_client_version,
     _publish_manifest,
+    _run_job_cmd_with_fake_klt,
     _status,
 )
+from test_sim_batch_submit_preserves_state import _serve_uploaded_contracts
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -50,17 +53,22 @@ _LATE = [{"temperature_c": 85}, {"params": {"rload": 2000}}, {"params": {}}]
 _V0_10_10_UNIT_KEYS = {"process", "temperature_c", "supply_v"}
 
 
-def _request(tmp_path: Path, units: list[dict], name: str = "request", **batch) -> str:
-    """The issue's request over ``units``, with the test batch configuration."""
+def _request(
+    tmp_path: Path, units=None, name="request", *, runner_version_check=None, **fields
+) -> str:
+    """Write the resistor example for a unit list or crossed axes."""
     (tmp_path / "body.spice").write_text(_BODY)
+    if units is not None:
+        fields["corners"] = {"units": units}
     request = _batch_request(
         tmp_path,
         analysis={"kind": "op", "args": ""},
         measurements=[{"name": "i1", "expr": "i(v1)", "unit": "A"}],
-        corners={"units": units},
+        **fields,
     )
     del request["models"]
-    request["batch"].update(batch)
+    if runner_version_check:
+        request["batch"]["runner_version_check"] = runner_version_check
     path = tmp_path / f"{name}.json"
     path.write_text(json.dumps(request))
     return str(path)
@@ -126,8 +134,7 @@ def _echo_report(document: dict, echo: bool = True) -> str:
 
 
 def _real_report(document: dict, inputs: dict[str, bytes], workdir: Path) -> str:
-    """The report the job command itself writes: ``klt sim`` on the uploaded
-    inputs with ``--backend local-parallel``, in a process of its own."""
+    """Run the simulation part of the job on the uploaded inputs."""
     _v0_10_10_points(document)  # the old parser must accept what was uploaded
     for name, content in inputs.items():
         target = workdir / name
@@ -137,19 +144,18 @@ def _real_report(document: dict, inputs: dict[str, bytes], workdir: Path) -> str
     argv += [str(workdir / "request.json"), "--backend", "local-parallel"]
     argv += ["--format", "json", "--outdir", str(workdir / "artifacts")]
     done = subprocess.run(argv, capture_output=True, text=True, check=False)
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stderr or done.stdout
     return done.stdout
 
 
 def _install_fleet(
-    tmp_path, monkeypatch, version: str, real: bool, echo: bool = True
+    tmp_path, monkeypatch, version: str | None, real: bool, echo: bool = True
 ) -> dict[str, dict]:
-    """A fake fleet publishing one runner image at ``version``, whose worker
-    parses like `0.10.10` whatever it publishes. Returns every job's uploaded
-    worker request, by job id. ``real`` answers each job with the job
-    command's own report instead of an echo."""
+    """Publish one image (none for ``None``) and record each job's request.
+    Parse like `0.10.10`, then simulate or echo the points."""
     _pin_client_version(monkeypatch, _CLIENT)
-    _publish_manifest(tmp_path, monkeypatch, [_image(klt_version=version)])
+    images = [_image(klt_version=version)] if version else []
+    _publish_manifest(tmp_path, monkeypatch, images)
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     uploads: dict[str, dict] = {}
@@ -268,23 +274,24 @@ def test_submit_only_stages_the_same_points_and_attach_collects_them(
     assert report["status"] == "pass"
 
 
+def _monte_carlo(scope: str) -> dict:
+    return {"n": 2, "seed": 1, "vary": "mismatch", "seed_scope": scope}
+
+
 @pytest.mark.parametrize("scope", ["per_corner", "shared"])
 def test_submit_only_follows_the_blocking_rule_for_monte_carlo_seeds(
     tmp_path, fleet, capsys, scope
 ):
     """`--submit-only` pushes what a blocking run pushes: a non-default seed
     scope ships the derived seeds, the default forwards `monte_carlo`."""
-    path = Path(_request(tmp_path, [{"temperature_c": 27}, {"temperature_c": 85}]))
-    request = json.loads(path.read_text())
-    request["monte_carlo"] = {"n": 2, "seed": 1, "vary": "mismatch"}
-    request["monte_carlo"]["seed_scope"] = scope
-    path.write_text(json.dumps(request))
-    argv = ["sim", str(path), "--submit-only", "--format", "json"]
+    units = [{"temperature_c": 27}, {"temperature_c": 85}]
+    path = _request(tmp_path, units, monte_carlo=_monte_carlo(scope))
+    argv = ["sim", path, "--submit-only", "--format", "json"]
     assert main([*argv, "-o", str(tmp_path / "out")]) == 0
 
     (document,) = fleet.values()
     if scope == "per_corner":
-        assert document["monte_carlo"] == request["monte_carlo"]
+        assert document["monte_carlo"] == _monte_carlo(scope)
         assert "_explicit_points" not in document
     else:
         assert "monte_carlo" not in document and "corners" not in document
@@ -328,8 +335,40 @@ def test_the_ssh_remote_host_is_sent_the_points_too(tmp_path, monkeypatch):
     report = sim.run_sim(str(path))
 
     assert "corners" not in state["remote_request"]
+    assert "corners.params" in state["job"].command
     assert _shipped({"host": state["remote_request"]}, _LATE) == _expected(_LATE)
     assert _reported(report) == _expected(_LATE)
+
+
+@pytest.mark.parametrize("runner", ["klt 0.7.0", "klt dirty"])
+@pytest.mark.parametrize(
+    ("corners", "feature"),
+    [
+        ({"units": _LATE}, "corners.params"),
+        ({"params": {"rload": [1000, 2000]}}, "corners.params"),
+        ({"options": {"reltol": [1e-4, 1e-3]}}, "corners.options"),
+    ],
+)
+def test_worker_checks_expanded_points_before_simulation(
+    tmp_path, monkeypatch, capsys, runner, corners, feature
+):
+    """Without image metadata the uploaded command must enforce the feature."""
+    fleet = _install_fleet(tmp_path, monkeypatch, None, real=False)
+    contracts = _serve_uploaded_contracts(monkeypatch)
+    submit_only = "units" not in corners
+    extra = {"monte_carlo": _monte_carlo("shared")} if submit_only else {}
+    path = _request(tmp_path, corners=corners, runner_version_check="warn", **extra)
+    sim.run_sim(path, submit_only=submit_only, artifacts_dir=str(tmp_path / "client"))
+    assert feature in capsys.readouterr().err
+    (job,) = fleet
+    assert "_explicit_points" in fleet[job] and "corners" not in fleet[job]
+    spec = sb.BatchJobSpec(cmd=json.loads(contracts[job])["cmd"])
+    proc, out, marker = _run_job_cmd_with_fake_klt(tmp_path, spec, _fake_klt(runner))
+    assert proc.returncode == 87, proc.stderr
+    assert not marker.exists()
+    error = json.loads((out / "report.json").read_text())["error"]
+    assert error["code"] == sb.BATCH_RUNNER_FEATURE_CODE
+    assert feature in error["message"]
 
 
 # --- what is unchanged ---------------------------------------------------- #
@@ -346,12 +385,7 @@ def test_the_ssh_remote_host_is_sent_the_points_too(tmp_path, monkeypatch):
 def test_requests_without_unit_params_still_forward_their_corners(
     tmp_path, fleet, corners
 ):
-    path = Path(_request(tmp_path, []))
-    request = json.loads(path.read_text())
-    request["corners"] = corners
-    path.write_text(json.dumps(request))
-
-    report = sim.run_sim(str(path))
+    report = sim.run_sim(_request(tmp_path, corners=corners))
 
     (document,) = fleet.values()
     assert document["corners"] == corners
@@ -384,13 +418,19 @@ def test_a_configured_dry_run_agrees_with_the_submission(tmp_path, fleet, capsys
     assert sim.run_sim(path)["status"] == "pass"
 
 
+@pytest.mark.parametrize(
+    ("policy", "code"),
+    [
+        ("enforce", sb.BATCH_RUNNER_MISMATCH_CODE),
+        ("warn", sb.BATCH_RUNNER_FEATURE_CODE),
+    ],
+)
 def test_a_runner_without_parameter_points_is_refused_alike_by_both(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, policy, code
 ):
-    """Below `0.8.0` a runner drops a point's `params`, so the `corners.params`
-    gate still refuses before any upload, and a dry run gives the same code."""
+    """The major.minor gate runs first, then the mandatory feature gate."""
     fleet = _install_fleet(tmp_path, monkeypatch, "0.7.0", real=False)
-    path = _request(tmp_path, _EXAMPLE, runner_version_check="warn")
+    path = _request(tmp_path, _EXAMPLE, runner_version_check=policy)
 
     with pytest.raises(sim.SimError) as refused:
         sim.run_sim(path)
@@ -398,9 +438,23 @@ def test_a_runner_without_parameter_points_is_refused_alike_by_both(
 
     stderr = capsys.readouterr().err
     error = json.loads(stderr[stderr.index("{") :])["error"]
-    assert error["code"] == refused.value.code == sb.BATCH_RUNNER_FEATURE_CODE
-    assert "corners.params" in error["message"] and "0.7.0" in error["message"]
+    assert error["code"] == refused.value.code == code
+    assert "0.7.0" in error["message"]
+    if policy == "warn":
+        assert "corners.params" in error["message"]
     assert fleet == {}  # nothing was uploaded, so nothing was launched
+
+
+def test_empty_maps_only_warn_about_units_on_an_old_image(
+    tmp_path, monkeypatch, capsys
+):
+    fleet = _install_fleet(tmp_path, monkeypatch, "0.7.0", real=False)
+    path = _request(tmp_path, [{"params": {}}], runner_version_check="warn")
+    assert sim.run_sim(path, dry_run=True)["status"] == "valid"
+    assert sim.run_sim(path)["status"] == "pass"
+    stderr = capsys.readouterr().err
+    assert "corners.units" in stderr and "corners.params" not in stderr
+    assert len(fleet) == 1
 
 
 def test_a_set_dry_run_stays_offline(tmp_path, monkeypatch, capsys):

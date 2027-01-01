@@ -296,17 +296,21 @@ _CORNER_UNIT_KEYS = ("process", "temperature_c", "supply_v", "params")
 _CORNER_UNIT_CROSSED_KEYS = ("process", "supply_v", "temperature_c", "variants")
 
 
+def points_set_axis(points: Any, axis: str) -> bool:
+    """Does any raw unit or expanded worker point carry values for this axis?"""
+    return isinstance(points, list) and any(
+        isinstance(point, dict) and point.get(axis) for point in points
+    )
+
+
 def declares_params(corners_spec: dict[str, Any]) -> bool:
     """Whether a raw ``corners`` object sets a design parameter: a nonempty
     ``corners.params`` axis or a nonempty ``params`` map on any
     ``corners.units`` record (issue #10667). Read by the checks that inspect
     the request rather than its expanded points, so it tolerates a malformed
     ``units`` value."""
-    if corners_spec.get("params"):
-        return True
-    units = corners_spec.get("units")
-    return isinstance(units, list) and any(
-        isinstance(unit, dict) and bool(unit.get("params")) for unit in units
+    return bool(corners_spec.get("params")) or points_set_axis(
+        corners_spec.get("units"), "params"
     )
 
 

@@ -33,7 +33,7 @@ from . import (
     sim_twoport,
 )
 from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
-from .sim_corner_axes import declares_params
+from .sim_corner_axes import declares_params, points_set_axis
 from .sim_crossings_reduce import pulse_width_measurements
 
 # job.json (2am's shell-command contract)
@@ -411,8 +411,11 @@ def _uses_deck_option(name: str) -> Any:
 _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
     "measurements[].expr": _uses_measurement_expr,
     "corners.process[].sections[]": _uses_process_section_objects,
-    # Either form: the crossed axis or a `corners.units[].params` map (#10667).
-    "corners.params": lambda request: declares_params(request.get("corners") or {}),
+    # Worker preflight sees expanded points in place of corners (#12441).
+    "corners.params": lambda r: (
+        declares_params(r.get("corners") or {})
+        or points_set_axis(r.get("_explicit_points"), "params")
+    ),
     "corners.units": lambda request: "units" in (request.get("corners") or {}),
     "corners.temperature_param": lambda request: (
         "temperature_param" in (request.get("corners") or {})
@@ -423,20 +426,17 @@ _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
     "options.ngspice_options": _uses_option("ngspice_options"),
     "options.osdi_preload": _uses_option("osdi_preload"),
     "options.stage_model_inputs": _uses_option("stage_model_inputs"),
-    # The five #5645 rows: fields whose only worker guard was a post-run
-    # *_unsupported_worker echo check, so an old runner image ran the whole
-    # grid and the result was then refused wholesale. Each detector mirrors
-    # the predicate its echo check uses (sim_op_check.is_declared for
-    # analysis.op_check), so "declared" means the same thing pre-launch and
-    # post-run.
+    # These five detectors mirror their post-run echo checks so an old
+    # worker is refused before it simulates the grid (#5645).
     "analysis.op_check": lambda request: sim_op_check.is_declared(
         request.get("analysis") or {}
     ),
     "analysis_overrides": lambda request: bool(request.get("analysis_overrides")),
     "options.nodeset": _uses_option("nodeset"),
     "options.initial_conditions": _uses_option("initial_conditions"),
-    "corners.options": lambda request: bool(
-        (request.get("corners") or {}).get("options")
+    "corners.options": lambda r: (
+        bool((r.get("corners") or {}).get("options"))
+        or points_set_axis(r.get("_explicit_points"), "options")
     ),
 }
 

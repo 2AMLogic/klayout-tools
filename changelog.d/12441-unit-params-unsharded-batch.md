@@ -4,10 +4,10 @@
   then failed there with `corners.units[0] has unknown key(s) params` while the
   same request sharded with `--hosts N` ran. When any record has a `params` key,
   an empty map included, the client now expands the list and ships its points
-  for a single job too: a blocking run, `--submit-only` and each `--batch-set`
-  member. The report is unchanged: the same `corner_id`s in record order with
-  each unit's `params` echoed. A list with no `params` key and the crossed
-  `corners.params` axis are forwarded as before. `--submit-only` now applies the
-  same rule as a blocking run, so it also ships the derived seeds for a
-  non-default `monte_carlo.seed_scope` or `seed_mode` and for a declared
-  `mismatch_scale`.
+  for blocking runs, `--submit-only` and each `--batch-set` member. The report
+  keeps the same `corner_id`s in record order and echoes each unit's `params`.
+  `--submit-only` now also ships the derived seeds for a non-default
+  `monte_carlo.seed_scope` or `seed_mode` and for a declared `mismatch_scale`.
+  On single jobs and shards alike, a nonempty `params` or `options` map on any
+  expanded point requires a worker running `klt` 0.8.0 or later. The job stops
+  before simulation if the version is older or unreadable, even under `"warn"`.
