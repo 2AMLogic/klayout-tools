@@ -195,14 +195,16 @@ def validate_via_entries(
     error_cls: type[Exception],
     *,
     required_keys: tuple[str, ...] = ("layer", "between"),
-    extra_allowed_keys: tuple[str, ...] = (),
+    extra_allowed_keys: tuple[str, ...] | None = (),
 ) -> list[ViaEntry]:
-    """Validate the ``"vias"`` array shared shape used by ``erc.py``'s and
-    ``power.py``'s ``_validate_vias``: default/type-check ``spec["vias"]``,
-    require each entry be a JSON object containing ``required_keys``, parse
+    """Validate the ``"vias"`` array shared by ERC, power and tap-distance.
+    Check that each entry is a JSON object containing ``required_keys``, parse
     ``"layer"`` via :func:`parse_layer_datatype`, check that ``"between"``
     names two distinct entries from ``stackup_names``, and reject duplicate
     via/stackup names (tracked cumulatively against ``stackup_names``).
+    By default only the listed keys and annotations are allowed. Pass
+    ``extra_allowed_keys=None`` when reading just the connectivity from
+    a larger spec, as tap-distance does.
 
     Returns one ``(index, raw_entry, name, layer, between)`` tuple per via,
     in input order, where ``layer`` is the parsed ``(layer, datatype)`` pair
@@ -223,13 +225,14 @@ def validate_via_entries(
     for i, entry in enumerate(raw):
         if not isinstance(entry, dict):
             raise error_cls(f"spec '{spec_path}': vias[{i}] must be a JSON object")
-        reject_unknown_keys(
-            entry,
-            ("name", "layer", "between", *extra_allowed_keys),
-            spec_path,
-            f"vias[{i}]",
-            error_cls,
-        )
+        if extra_allowed_keys is not None:
+            reject_unknown_keys(
+                entry,
+                ("name", "layer", "between", *extra_allowed_keys),
+                spec_path,
+                f"vias[{i}]",
+                error_cls,
+            )
         for key in required_keys:
             if key not in entry:
                 raise error_cls(f"spec '{spec_path}': vias[{i}] missing {key!r}")
