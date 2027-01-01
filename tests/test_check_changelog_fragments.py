@@ -120,7 +120,7 @@ def test_heading_only_fragment_fails(tmp_path: Path) -> None:
     assert any("bullet" in r for r in reasons)
 
 
-def test_leading_blank_lines_are_skipped_like_release_prep(tmp_path: Path) -> None:
+def test_first_non_blank_line_must_be_a_bullet(tmp_path: Path) -> None:
     _write(tmp_path, "3-blank.md", "\n\n- After blank lines (#3).\n")
     assert ccf.check_directory(tmp_path) == []
     _write(tmp_path, "4-blank-bare.md", "\n\nBare after blank lines (#4).\n")
@@ -148,7 +148,7 @@ def test_invalid_utf8_is_reported_not_a_traceback(tmp_path: Path) -> None:
     assert "Traceback" not in result.stderr
 
 
-# --- which files are in scope (mirrors release_prep._read_changelog_fragments) --
+# --- which pending files the shape gate checks ------------------------------
 
 
 def test_readme_empty_and_non_markdown_files_are_ignored(tmp_path: Path) -> None:

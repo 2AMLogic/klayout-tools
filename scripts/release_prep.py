@@ -50,7 +50,6 @@ _BASE_VERSION_RE = re.compile(rf'^(base-version\s*=\s*")({_VERSION})(")', re.MUL
 # optionally ended by a CR (a CRLF file), nothing else -- trailing spaces make
 # the publisher refuse the bump, so they are refused here first.
 _UNRELEASED_RE = re.compile(r"^## Unreleased(\r?)$", re.MULTILINE)
-_DATED_RELEASE_RE = re.compile(rf"^## ({_VERSION}) \([^()\n]+\)[ \t]*$", re.MULTILINE)
 
 
 class PrepError(Exception):
