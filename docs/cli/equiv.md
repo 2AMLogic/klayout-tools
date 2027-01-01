@@ -982,6 +982,47 @@ With a map, and only then, the engine changes in three ways:
 3. **The re-encoding and the start are proven** (below) before any
    map-based `"equivalent"` verdict is returned.
 
+**A clock the gold leaves undefined** (issue #12502). A paired net is a cut
+point: the gate's readers of it read the gold's value. So where the gold
+leaves a net undefined (`assign en = state == 2'd3 ? 1'bx : state == 2'd1;`)
+the gate's logic reads `x`, and with `-undef` that `x` normally reaches a
+register, where it is never proven equal to a defined gold bit. A clock was
+the exception. `clk2fflogic` detects a clock edge with an `$eqx`, which an
+`x` never matches, so a flip-flop behind a clock gate that read the undefined
+enable held its value in the proof, while the netlist, whose enable is 0 or
+1, may load. A gate that loads a register in a state where the gold holds it
+was reported `"equivalent"`. With a map, stage 1 therefore does two things:
+
+- **A flip-flop whose clock is undefined is undefined.** Stage 1 marks the
+  `$eqx` cells the designs bring themselves (`setattr -set klt_source_eqx 1
+  t:$eqx`), runs `clk2fflogic`, and turns the edge detectors it added into
+  `$eq` (`chtype -map $eqx $eq t:$eqx a:klt_source_eqx %d`). While a clock is
+  `x`, the register is `x` too unless holding and loading give the same
+  value. This holds on both sides and for a memory's write port, and an `===`
+  written in a design keeps its meaning. It is what makes the verdict sound,
+  whatever is paired and however the `x` reaches the clock.
+- **A pass that leaves cells unproven stops pairing the gate's clock logic.**
+  Cut-point refinement (below) then also drops the paired nets that reach
+  the clock of a gate flip-flop through logic and latches alone. The clock
+  gate then reads the gate's own enable, so a correct gate whose enable the
+  gold leaves undefined proves on the retry, with `equiv_cutpoint_refinement`
+  and the nets in `artifacts.stage1_blacklist_path`. A wrong gate does not.
+  A pair that proves on its first pass keeps every pair. The clock logic is
+  read from `equiv_seq_gate.json`, the gate module as stage 1 pairs it, which
+  every pass writes beside its script.
+
+Three kinds of net **stay paired** although they reach a gate clock: a
+register on the way (the induction needs its correspondence), a mapped state
+register, and an **output port**, whose comparison is part of the verdict. A
+don't-care that reaches a gate clock through one of them leaves the clocked
+register unproven, and the run is `"inconclusive"` even for a correct gate;
+it is never `"counterexample"`. For an output port the `warning`
+`fsm_clock_reads_output_port` names the ports that reach a gate clock
+whenever a mapped stage 1 ends with unproven cells. It states a limit to
+check, not a finding: a port the gold never leaves undefined is not why the
+pair is unproven. A port that is only another name for a register bit
+(`assign en = state[1];`) is not clock logic, and such a pair proves.
+
 The register-transition check (issue #8185) reads the map only when the
 request also gives `register_map` (issue #12355, "A re-encoded state machine
 with generated names" above). Without it, for a re-encoded pair whose names
@@ -1731,7 +1772,10 @@ fails to converge and stage 2's bounded search runs as before. When
 refinement ran, `diagnostics` carries an `equiv_cutpoint_refinement` info
 entry with the count and `artifacts.stage1_blacklist_path` records the
 exact list, so the weakened obligation set can be audited rather than
-taken on trust.
+taken on trust. With an FSM encoding map, a pass that leaves cells unproven
+also feeds back the paired nets of the gate's clock logic, unproven or not
+(issue #12502, "FSM encoding map" above); ports and mapped state registers
+are left out of that list as well.
 
 "Minus any top-level port" includes ports whose names are Verilog
 **escaped identifiers** — the leading-`\` spelling a synthesis/P&R flow
@@ -1979,6 +2023,9 @@ at `0`. If the check falls back, stage 1 can reuse its usual verified record.
     Version 3 imports Liberty set/reset flip-flops as the file states them
     (issue #12114), version 4 the latches too (issue #12155), and version 5
     stops at blackbox instances the request did not declare (issue #10911).
+    Version 6 leaves a flip-flop undefined while its clock is, under an FSM
+    encoding map (issue #12502): an `all_proven` record an earlier build
+    committed for a pair with a map is not adopted.
     The **elaborated RTLIL digest** replaces the per-side fields when a proof
     has an FSM map (issue #10176) or when its run directory needs quoting
     and it has no opaque cut. A mapped proof also fingerprints the **map bytes**.
