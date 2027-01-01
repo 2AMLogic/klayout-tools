@@ -33,9 +33,14 @@ class JobStillAtWork(BatchError):
     """A lost shard whose job was last seen at work: it is never replaced."""
 
 
-class CancelledUnlaunched(BatchError):
+class UnlaunchedJobUnusable(BatchError):
+    """A recorded job that has no instance and must not be launched, so its
+    units may be submitted again."""
+
+
+class CancelledUnlaunched(UnlaunchedJobUnusable):
     """A shard job about to be launched reads ``cancelled`` and has no
-    instance: nothing will run it, so its units may be submitted again."""
+    instance: nothing will run it."""
 
     def __init__(self, job_id: str) -> None:
         super().__init__(

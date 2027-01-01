@@ -7,7 +7,7 @@ license = "MIT"
 publish = false
 
 # Deliberately a plain `cargo build`/`cargo test` binary crate -- no
-# `pyo3`/`maturin` wiring -- following `native/techmap/`'s and
+# `pyo3` in-process wiring -- following `native/techmap/`'s and
 # `native/statime/`'s precedent (issues #874/#809) rather than
 # `native/mom/`'s production `pyo3`-extension shape. Per
 # `docs/design/waveform-query-contract-spike.md` section 13 (the
@@ -19,12 +19,22 @@ publish = false
 # `pyo3` extension module remains open, deferred until a later issue
 # actually needs the in-process latency a subprocess boundary costs.
 #
+# The prebuilt form of that binary ships in a wheel (issue #11114):
+# `pyproject.toml` here sets maturin `bindings = "bin"`, so
+# `.github/workflows/publish-native.yml` publishes this crate to PyPI as
+# `klt-wave-native` (pulled in by the `klayout-tools[wave]` extra) with the
+# `klt-wave` executable and no importable Python module -- see
+# `docs/releasing-native.md`. `publish = false` below still holds for
+# crates.io.
+#
 # This crate's own original code (the CLI/envelope/query-op/build layer
 # under `src/`) is MIT, matching the rest of this repo. It also
 # incorporates portions ported and adapted from `boldaxolotl/booley`
 # (`crates/bwave/src/{parser,fst,cache,signal,format}.rs`, Apache-2.0) --
-# see `/NOTICE` at the repository root and the file-header comment on
-# every file under `src/` that carries ported content. Incorporating a
+# see `NOTICE` here (the `native/wave/` section of `/NOTICE` at the
+# repository root, restated for the wheel, which also ships the Apache-2.0
+# text as `LICENSE-APACHE`) and the file-header comment on every file under
+# `src/` that carries ported content. Incorporating a
 # permissively-licensed (Apache-2.0) component into an MIT crate does not
 # change this crate's own license field -- see
 # docs/design/waveform-query-contract-spike.md section 12c.
@@ -85,6 +95,8 @@ lto = true
 # observed failing -- but the defect is in the linker's strip pass, not in
 # anything cdylib-specific, and its `[profile.release]` was byte-identical to
 # mom's. The override is applied uniformly across `native/` so the seven
-# profiles do not silently diverge. Cost is local-artifact size only --
-# `publish = false`, never shipped in a wheel.
+# profiles do not silently diverge. Cost is artifact size only -- and since
+# issue #11114 that includes the `klt-wave-native` wheel, which ships this
+# binary with its line tables rather than running a strip pass of its own
+# (the strip pass is the thing the macOS defect above is in).
 debug = 1
