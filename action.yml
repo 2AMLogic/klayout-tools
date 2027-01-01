@@ -50,14 +50,27 @@ branding:
 inputs:
   layout:
     description: >-
-      Path (relative to the caller's checkout) to the GDSII/OASIS layout
-      file to check, e.g. `layout/my_block.gds`.
-    required: true
+      Local GDSII/OASIS file, absolute or relative to the caller's checkout.
+      Supply either this path or both layout-url and layout-sha256.
+    required: false
+    default: ""
+  layout-url:
+    description: >-
+      Public HTTP(S) layout URL, optionally gzip-compressed. This URL is
+      published in the summary and release notes. Omit credentials, query
+      strings and fragments. Requires layout-sha256.
+    required: false
+    default: ""
+  layout-sha256:
+    description: >-
+      SHA-256 of the uncompressed layout (64 hex digits). Only for layout-url.
+    required: false
+    default: ""
   block:
     description: >-
       Path to the block directory the `layout-metrics` verb operates on
       (see docs/cli/layout-metrics.md's "Block directory layout"). Defaults
-      to the directory containing `layout`.
+      to the directory containing the local or downloaded layout.
     required: false
     default: ""
   verbs:
@@ -164,8 +177,9 @@ inputs:
     description: >-
       Fail this action's step (non-zero exit) when any verb reports a
       non-clean result (DRC violations, precheck failures, ...) or a hard
-      error. Set to "false" to always exit 0 and rely on the `status`
-      output / step summary / JSON artifacts instead.
+      error. Set to "false" to rely on the `status` output / step summary /
+      JSON artifacts instead. Layout setup and verification failures
+      always fail the action.
     required: false
     default: "true"
   render-labels:
@@ -188,7 +202,7 @@ inputs:
       calling repo (e.g. `layout-latest`), replacing the asset and rewriting
       the release notes on every run, so a README can link
       https://github.com/<owner>/<repo>/releases/download/<tag>/overview.png
-      without committing a PNG. The notes name the commit, the layout path,
+      without committing a PNG. The notes name the commit, the layout path or URL,
       the layout's SHA-256 and the DRC verdict read from drc.json (never an
       LVS verdict). Needs `render` in `verbs` and `permissions: contents:
       write` on the calling job; skips with a notice on a fork's
@@ -286,6 +300,8 @@ runs:
       env:
         PUBLISH_TAG: ${{ inputs.publish-release-tag }}
         LAYOUT: ${{ inputs.layout }}
+        LAYOUT_URL: ${{ inputs.layout-url }}
+        EXPECTED_SHA256: ${{ inputs.layout-sha256 }}
         BLOCK: ${{ inputs.block }}
         VERBS: ${{ inputs.verbs }}
         DECK: ${{ inputs.deck }}
@@ -298,27 +314,31 @@ runs:
         DRC_TIMEOUT_S: ${{ inputs.drc-timeout-s }}
         RENDER_LABELS: ${{ inputs.render-labels }}
       run: |
-        # GitHub Actions always invokes composite `shell: bash` steps as
-        # `bash --noprofile --norc -e -o pipefail {0}`, so errexit is active
-        # before this script body runs and `set -uo pipefail` alone cannot
-        # turn it back off. We explicitly `set +e` here because a verb's
-        # non-zero exit (e.g. klt drc's exit 3 for "violations found") is
-        # data this step records, not a script bug -- errexit must not abort
-        # the loop before the remaining verbs run and overall-status is
-        # written to $GITHUB_OUTPUT.
-        set -uo pipefail
-        set +e
+        # Keep errexit on through setup. A failed download must stop here,
+        # before any verb or step output, regardless of fail-on-findings.
+        set -euo pipefail
+        if [[ -n "${LAYOUT_URL:-}" || -n "${EXPECTED_SHA256:-}" ]]; then
+          if [[ -n "$LAYOUT" || -z "$LAYOUT_URL" || -z "$EXPECTED_SHA256" ]]; then
+            echo "::error::klt-action: supply either layout or both layout-url and layout-sha256." >&2
+            exit 1
+          fi
+          # layout-metrics searches the whole block. Give it a fresh directory
+          # containing only this download, outside the uploaded artifacts.
+          stage="$(mktemp -d "$RUNNER_TEMP/klt-layout.XXXXXXXX")"
+          trap 'rm -rf -- "$stage"' EXIT
+          LAYOUT="$(python3 -I "$GITHUB_ACTION_PATH/scripts/fetch_action_layout.py" "$stage")"
+        elif [[ ! -f "$LAYOUT" || ! -r "$LAYOUT" ]]; then
+          echo "::error::klt-action: supply a readable local layout or both layout-url and layout-sha256." >&2
+          exit 1
+        fi
 
         mkdir -p "$OUTPUT_DIR"
-        block="$BLOCK"
-        if [[ -z "$block" ]]; then
-          block="$(dirname "$LAYOUT")"
-        fi
+        block="${BLOCK:-$(dirname -- "$LAYOUT")}"
 
         # Capture the input identity across the producing step. The checkout can
         # change before the optional publisher runs on a reused runner.
         layout_digest() {
-          python3 - "$LAYOUT" <<'PY'
+          python3 -I - "$LAYOUT" <<'PY'
         import hashlib
         import sys
 
@@ -330,7 +350,9 @@ runs:
         PY
         }
         initial_digest=""
-        if [[ -n "${PUBLISH_TAG:-}" && -f "$LAYOUT" ]]; then
+        if [[ -n "${LAYOUT_URL:-}" ]]; then
+          initial_digest="${EXPECTED_SHA256,,}"
+        elif [[ -n "${PUBLISH_TAG:-}" ]]; then
           initial_digest=$(layout_digest) || initial_digest=""
         fi
         overall_status=0
@@ -356,6 +378,9 @@ runs:
         done <<< "$DRC_DECK_VARS"
         [[ -n "$DRC_TIMEOUT_S" ]] && drc_args+=(--timeout-s "$DRC_TIMEOUT_S")
 
+        # GitHub invokes this step with bash -e. A verb's non-zero exit
+        # (e.g. DRC findings) is data. Record it and run the remaining verbs.
+        set +e
         IFS=',' read -ra verb_list <<< "$VERBS"
         for raw_verb in "${verb_list[@]}"; do
           verb="$(echo "$raw_verb" | xargs)"
@@ -438,9 +463,13 @@ runs:
               ;;
           esac
         done
+        set -e
 
         if [[ -n "$initial_digest" ]] && final_digest=$(layout_digest) && [[ "$final_digest" == "$initial_digest" ]]; then
           echo "layout-sha256=$initial_digest" >> "$GITHUB_OUTPUT"
+        elif [[ -n "${LAYOUT_URL:-}" ]]; then
+          echo "::error::klt-action: the verified layout changed while running verbs." >&2
+          exit 1
         fi
         if [[ -n "${PUBLISH_TAG:-}" ]]; then
           echo "render-exit-code=$render_exit_code" >> "$GITHUB_OUTPUT"
@@ -448,12 +477,16 @@ runs:
         fi
         echo "overall-status=$overall_status" >> "$GITHUB_OUTPUT"
 
+    # Findings leave run-verbs successful. Failed setup must never read or
+    # upload a previous invocation's outputs on a reused runner.
     - name: Render klt report (klt report --format github-summary)
       id: report
-      if: always()
+      if: always() && steps.run-verbs.outcome == 'success'
       shell: bash
       env:
         OUTPUT_DIR: ${{ inputs.output-dir }}
+        LAYOUT_URL: ${{ inputs.layout-url }}
+        LAYOUT_SHA256: ${{ steps.run-verbs.outputs.layout-sha256 }}
       run: |
         set -uo pipefail
         summary_path="$OUTPUT_DIR/step-summary.md"
@@ -471,6 +504,10 @@ runs:
           } > "$summary_path"
         fi
 
+        if [[ -n "$LAYOUT_URL" ]]; then
+          printf "\n- **Public layout:** \`%s\`\n- **Verified SHA-256:** \`sha256:%s\`\n" \
+            "$LAYOUT_URL" "$LAYOUT_SHA256" >> "$summary_path"
+        fi
         cat "$summary_path" >> "$GITHUB_STEP_SUMMARY"
         echo "summary-path=$summary_path" >> "$GITHUB_OUTPUT"
 
@@ -489,7 +526,7 @@ runs:
     # Pinned by tests/test_action_upload_retry.py.
     - name: Upload klt JSON outputs
       id: upload-json
-      if: always()
+      if: always() && steps.run-verbs.outcome == 'success'
       continue-on-error: true
       uses: actions/upload-artifact@v7
       with:
@@ -517,7 +554,7 @@ runs:
 
     - name: Upload klt render PNGs
       id: upload-renders
-      if: always()
+      if: always() && steps.run-verbs.outcome == 'success'
       continue-on-error: true
       uses: actions/upload-artifact@v7
       with:
@@ -572,6 +609,7 @@ runs:
         SERVER_URL: ${{ github.server_url }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         LAYOUT: ${{ inputs.layout }}
+        LAYOUT_URL: ${{ inputs.layout-url }}
         VERBS: ${{ inputs.verbs }}
         OUTPUT_DIR: ${{ inputs.output-dir }}
       run: |
@@ -663,40 +701,45 @@ runs:
                     elif isinstance(requested, str):
                         drc += f", `decks={requested}`"
 
-        # Compare the producer's digest to the commit, even if the workspace
-        # layout has since changed or disappeared.
+        # The workflow commit identifies the run. Only a local layout can
+        # be attributed to it by comparing the producer's digest to Git.
         sha, event = os.environ["SHA"], os.environ["EVENT_NAME"]
-        # Follow links inside the commit tree, independently of the current checkout.
-        lookup = os.fsencode(f"{sha}:{layout}") + b"\0"
-        committed = None
-        missing = False
-        try:
-            header = subprocess.run(
-                ["git", "cat-file", "-z", "--batch-check=%(objectname) %(objecttype)", "--follow-symlinks"],
-                input=lookup, capture_output=True, check=True,
-            ).stdout
-            missing = header == lookup[:-1] + b" missing\n"
-            entry = re.fullmatch(rb"([0-9a-f]+) blob\n", header)
-            if entry:
-                blob = subprocess.check_output(["git", "cat-file", "blob", entry[1]])
-                lfs_header = b"version https://git-lfs.github.com/spec/v1\n"
-                if blob.startswith(lfs_header):
-                    pointer = re.fullmatch(rb"oid sha256:([0-9a-f]{64})\nsize [0-9]+\n", blob[len(lfs_header):])
-                    if pointer:
-                        committed = "sha256:" + pointer[1].decode("ascii")
-                else:
-                    committed = "sha256:" + hashlib.sha256(blob).hexdigest()
-        except (OSError, subprocess.CalledProcessError):
-            pass
         where = f"`{sha}` (`{event}`" + (", the merge commit)" if event == "pull_request" else ")")
-        if missing:
-            commit = f"{where}; the layout is not tracked at this commit, so the digest below is the identity of what was rendered"
-        elif committed is None:
-            commit = f"{where}; the committed content could not be verified; the digest below identifies the render"
-        elif committed == digest:
-            commit = f"{where}; the rendered layout matches this commit"
+        public_url = os.environ.get("LAYOUT_URL")
+        if public_url:
+            layout = public_url
+            commit = f"{where} (workflow run only, layout downloaded from the public URL)"
         else:
-            commit = f"{where}; **the rendered layout differs from this commit** (modified or generated), so the digest below is the identity of what was rendered"
+            # Follow links inside the commit tree, independently of the current checkout.
+            lookup = os.fsencode(f"{sha}:{layout}") + b"\0"
+            committed = None
+            missing = False
+            try:
+                header = subprocess.run(
+                    ["git", "cat-file", "-z", "--batch-check=%(objectname) %(objecttype)", "--follow-symlinks"],
+                    input=lookup, capture_output=True, check=True,
+                ).stdout
+                missing = header == lookup[:-1] + b" missing\n"
+                entry = re.fullmatch(rb"([0-9a-f]+) blob\n", header)
+                if entry:
+                    blob = subprocess.check_output(["git", "cat-file", "blob", entry[1]])
+                    lfs_header = b"version https://git-lfs.github.com/spec/v1\n"
+                    if blob.startswith(lfs_header):
+                        pointer = re.fullmatch(rb"oid sha256:([0-9a-f]{64})\nsize [0-9]+\n", blob[len(lfs_header):])
+                        if pointer:
+                            committed = "sha256:" + pointer[1].decode("ascii")
+                    else:
+                        committed = "sha256:" + hashlib.sha256(blob).hexdigest()
+            except (OSError, subprocess.CalledProcessError):
+                pass
+            if missing:
+                commit = f"{where}; the layout is not tracked at this commit, so the digest below is the identity of what was rendered"
+            elif committed is None:
+                commit = f"{where}; the committed content could not be verified; the digest below identifies the render"
+            elif committed == digest:
+                commit = f"{where}; the rendered layout matches this commit"
+            else:
+                commit = f"{where}; **the rendered layout differs from this commit** (modified or generated), so the digest below is the identity of what was rendered"
 
         repo, tag = os.environ["REPO"], os.environ["TAG"]
         url = (f"{os.environ['SERVER_URL']}/{repo}/releases/download/{quote(tag, safe='')}/"
@@ -765,6 +808,10 @@ runs:
         echo "status=$status" >> "$GITHUB_OUTPUT"
         echo "klt-action: overall status = $status"
 
+        if [[ -z "$OVERALL_STATUS" ]]; then
+          echo "::error::klt-action: no verb results available. See the setup and 'Run klt verbs' logs." >&2
+          exit 1
+        fi
         if [[ "$status" == "failure" && "$FAIL_ON_FINDINGS" == "true" ]]; then
           echo "::error::one or more klt verbs reported findings or failed -- see the job summary and the '$JSON_ARTIFACT_NAME' artifact for details."
           exit 1

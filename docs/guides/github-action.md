@@ -36,7 +36,8 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
    `drc` nor `precheck`'s built-in rule decks need it, and it's a
    multi-hundred-MB download (the action caches it via `actions/cache`
    keyed on the pinned lambdapdk version, so repeat runs are fast).
-3. **Runs each requested verb** (`verbs`, comma-separated) against `layout`
+3. **Runs each requested verb** (`verbs`, comma-separated) against the local
+   layout or a [verified public download](#verify-a-public-release-asset)
    — `klt drc <layout> --deck <deck> --format json`, etc. — exactly the
    invocation a local user would run. This action never reimplements verb
    logic; it only orchestrates the real CLI, so local and CI results can't
@@ -67,8 +68,10 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
 
 | Input | Default | Description |
 | ----- | ------- | ----------- |
-| `layout` | *(required)* | Path to the GDSII/OASIS layout file to check. |
-| `block` | dirname of `layout` | Block directory the `layout-metrics` verb operates on. |
+| `layout` | *(empty)* | Local GDSII/OASIS path, absolute or relative to the checkout. Supply this or the pair below. |
+| `layout-url` | *(empty)* | Public HTTP(S) layout URL. Requires `layout-sha256`. |
+| `layout-sha256` | *(empty)* | SHA-256 of the uncompressed download, as 64 hex digits. Only for `layout-url`. |
+| `block` | layout's directory | Block directory the `layout-metrics` verb operates on. An explicit value overrides discovery for both sources. |
 | `verbs` | `drc,layout-metrics` | Comma-separated `klt` verbs to run: `drc`, `precheck`, `layers`, `cells`, `stats`, `render`, `layout-metrics`. |
 | `deck` | `sky130` | Curated deck for DRC, precheck, and layout metrics (`sky130` or `gf180mcu`). Native-only DRC uses its deck file or PDK variant. |
 | `drc-engine` | *(empty)* | `klt drc --engine` for the `drc` verb: `klayout` runs a PDK-native deck through the standalone KLayout application, `both` runs it beside the curated `deck`. Empty = the curated `deck`. See "Large layouts" below. |
@@ -83,7 +86,7 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
 | `output-dir` | `klt-action-output` | Where JSON outputs / renders are written, relative to the caller's workspace. |
 | `json-artifact-name` | `klt-json-outputs` | Uploaded-artifact name for JSON outputs + the rendered summary. |
 | `render-artifact-name` | `klt-render` | Uploaded-artifact name for `klt render` PNGs. |
-| `fail-on-findings` | `true` | Fail the step when any verb reports findings or an error. |
+| `fail-on-findings` | `true` | Fail the step when any verb reports findings or an error. Layout setup and verification failures always fail the step. |
 | `render-labels` | `false` | Draw text labels in the `render` verb's images. Off by default: the action runs `klt render --no-labels --fit geometry`, so the overview shows the die rather than overprinted pad names, framed to the drawn geometry instead of the text anchors (#8729). `"true"` restores `klt render`'s own defaults (labels, whole-layout fit). A `klt-version` pin older than these flags renders with labels and a warning. |
 | `publish-release-tag` | *(empty)* | Opt in to publishing `overview.png` as the `overview.png` asset of a rolling release with this tag (e.g. `layout-latest`), replaced in place on every run. Empty = off. |
 
@@ -96,7 +99,7 @@ Compare the GF180 eFuse die with
 | Output | Description |
 | ------ | ----------- |
 | `status` | `"success"` if every requested verb ran clean, `"failure"` otherwise (regardless of `fail-on-findings`). |
-| `summary-markdown-path` | Path to the rendered `klt report --format github-summary` markdown file. |
+| `summary-markdown-path` | Path to the rendered summary. Empty if layout setup or verification failed. |
 | `lambdapdk-dir` | Absolute path to the fetched lambdapdk tree when `fetch-pdk: true` (empty otherwise). |
 
 ## Worked example — a downstream block repo
@@ -130,6 +133,45 @@ That's the whole workflow. Every push and PR now gets:
   found or a verb errors — gate branch protection on this job the same way
   you would gate on a local `klt drc` invocation failing.
 
+## Verify a public release asset
+
+For a large layout stored outside Git, commit the URL and SHA-256 in the
+workflow. No broker, checkout or download step is needed. Replace
+`ACTION_RELEASE_SHA` with the full commit SHA of an Action release that
+supports `layout-url`. Replace the example URL and digest with your own.
+
+```yaml
+name: Verify released layout
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: 2AMLogic/klayout-tools@ACTION_RELEASE_SHA
+        with:
+          layout-url: https://github.com/owner/chip/releases/download/v1.0/chip.gds.gz
+          layout-sha256: "2c56401fc331ec0ad6b802e24d8c246edcea53a348c067eaed8af0ca5ee01d38"
+          verbs: drc,layout-metrics,render
+          deck: sky130
+```
+
+Take the digest from a trusted copy with `sha256sum chip.gds` before
+compressing it, or copy the `sha256` field for the uncompressed file from
+your [artifact manifest](../cli/artifact.md). The same pin works for
+`chip.gds` and `chip.gds.gz`. A hash of the gzip container fails the check.
+OASIS files such as `chip.oas.gz` work the same way.
+
+Use a public, percent-encoded URL without credentials, a query string or
+a fragment. The Action follows HTTP(S) redirects and records the original
+URL and verified digest in the summary and any rolling release notes.
+It stages the uncompressed file in a fresh temporary directory for all
+file-based verbs. Leave `block` unset so `layout-metrics` reads that file too.
+
+Supply exactly one source. Invalid inputs, HTTP errors, corrupt gzip data
+and digest mismatches stop the Action before any layout verb runs, even
+with `fail-on-findings: false`. The Action skips the report, artifact
+uploads and rolling release for that invocation.
+
 ## Rolling release: a README-stable layout image
 
 Artifacts expire, and a README cannot link to one. A chip that changes
@@ -156,11 +198,12 @@ To include a DRC result in the release notes, set `verbs: drc,render` in the pub
 The release notes are rewritten from what *this run* produced:
 
 - the **commit** (`github.sha`, with the event name — on `pull_request` that
-  is the merge commit), the **layout path**, and the layout's **SHA-256**.
-  The verb step records the layout digest while producing the results. The
-  publisher compares it with the ordinary Git blob or the object ID in a
-  Git LFS pointer. It follows symlinks within the commit. The notes identify
-  a changed layout and say when the committed content could not be verified;
+  is the merge commit), the **layout path or public URL**, and the layout's
+  **SHA-256**. For a download, the commit identifies only the workflow run.
+  For a local file, the publisher compares the digest with the ordinary
+  Git blob or the object ID in a Git LFS pointer. It follows symlinks
+  within the commit. The notes identify a changed layout and say when
+  the committed content could not be verified.
 - the **DRC verdict** read from `drc.json` — `clean`, `N violations`, or the
   raw `status` for anything else — followed in parentheses by the deck the
   report names, as in `**235 violations** (gf180mcu.drc)`. For the
