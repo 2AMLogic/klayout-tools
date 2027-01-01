@@ -28,7 +28,8 @@ carry no branch of their own for it.
 
 The fold disclosure that correction makes possible,
 :func:`_series_fold_offset_absorbed_warnings` (issue #3017), lives here too:
-``lvs_combine`` only ever reached it through this correction.
+``lvs_combine`` only ever reached it through this correction. Its parallel
+counterpart (issue #12413) is :mod:`klayout_tools.lvs_resistor_parallel_fold`.
 
 Split out of ``lvs.py``/``lvs_combine.py`` so the per-file size ratchet
 holds. Nothing here imports ``lvs`` back, so ``lvs.py`` imports this module
@@ -43,11 +44,13 @@ from typing import TYPE_CHECKING, Any
 from .extract_device_corrections import apply_resistor_fixed_offset_corrections
 from .lvs_base import CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED, LvsError
 from .lvs_mismatch import _mismatch
+from .lvs_resistor_parallel_fold import parallel_fold_offset_absorbed_warnings
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
+    from .lvs_combine_lineage import FoldLineage
     from .lvs_run_options import _LvsRunOptions
 
 
@@ -92,22 +95,30 @@ def post_combine_resistor_offset(
     netlist: kdb.Netlist,
     deck: ExtractionDeck,
     opts: _LvsRunOptions,
+    lineage: FoldLineage,
     *,
     combine_incomplete: bool,
 ) -> list[dict[str, Any]]:
     """Apply the deferred correction once per surviving device (issues #559/#585).
 
     After a symmetric rollback the correction applies to each restored
-    primitive, and ``combine_incomplete`` suppresses the fold disclosure
-    (issue #3017). Turning off ``options.apply_resistor_fixed_offset`` skips
-    both the correction and the disclosure (issue #9923).
+    primitive, and ``combine_incomplete`` suppresses the series fold
+    disclosure (issue #3017); ``lineage``, the run's fold lineage, is empty
+    then, which suppresses the parallel one (issue #12413). Turning off
+    ``options.apply_resistor_fixed_offset`` skips the correction and both
+    disclosures (issue #9923).
     """
     if not opts.apply_resistor_fixed_offset:
         return []
     apply_resistor_fixed_offset_corrections(netlist, deck)
-    return _series_fold_offset_absorbed_warnings(
-        pre_combine_netlist, netlist, deck, combine_incomplete=combine_incomplete
-    )
+    return [
+        *_series_fold_offset_absorbed_warnings(
+            pre_combine_netlist, netlist, deck, combine_incomplete=combine_incomplete
+        ),
+        *parallel_fold_offset_absorbed_warnings(
+            pre_combine_netlist, netlist, deck, lineage.sides["layout"].folds
+        ),
+    ]
 
 
 def _series_chain_lengths(pre_circuit: Any, class_name: str, interior: set[str]):

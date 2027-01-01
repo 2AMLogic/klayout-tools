@@ -3392,11 +3392,10 @@ def _select_resolve_and_combine(
             # deferred the correction, and a pre-extracted netlist is honored only if
             # it was extracted with the correction deferred (a default-extracted one
             # already has the offset baked in -- the caller's double-count to avoid).
-            # Class-name lookup is case-insensitive (SpiceReader uppercases). The
-            # reference never receives this layout-deck-specific correction.
+            # Case-insensitive class lookup (SpiceReader uppercases). Layout side only.
             # Unlike the net purge above, still applied after a symmetric degrade
             # (issue #1370): deferred extraction wrote raw body `R`, which is wrong
-            # until the offset is added. Skipped, fold disclosure included, when
+            # until the offset is added. Skipped, fold disclosures included, when
             # `options.apply_resistor_fixed_offset` is false (issue #9923).
             combine_warnings.extend(
                 post_combine_resistor_offset(
@@ -3404,6 +3403,7 @@ def _select_resolve_and_combine(
                     layout_netlist,
                     layout_deck,
                     opts,
+                    combine_lineage,
                     combine_incomplete=combine_incomplete,
                 )
             )
