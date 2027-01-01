@@ -6006,8 +6006,8 @@ connections: [...]
 - `1 of 4 placement(s)` counts the affected placements of that cell type.
   Clean copies are not listed.
 - `BITCELL_3 (r0 at (35.000, 12.000) um)` is one affected placement: the
-  instance name extraction gives it (the `X` card of that name in the
-  netlist `options.keep_extracted` writes), then its orientation in KLayout's
+  instance name extraction gives it (card `XBITCELL_3` in the netlist
+  `options.keep_extracted` writes), then its orientation in KLayout's
   notation (`r0`, `r90`, `m0`, `m45`, ...) and its origin in the top cell.
   Two placements of one cell always differ in name, and in orientation or
   origin.
