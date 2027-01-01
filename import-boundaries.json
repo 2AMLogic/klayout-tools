@@ -524,6 +524,7 @@
         "klayout_tools.extract_batch_files",
         "klayout_tools.extract_bipolar",
         "klayout_tools.extract_finfet",
+        "klayout_tools.extract_finfet_steps",
         "klayout_tools.extract_flavour",
         "klayout_tools.extract_fragment_resistance",
         "klayout_tools.extract_graph_admission",
@@ -1029,6 +1030,7 @@
       "description": "`klt lvs` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli._lvs_batch_cmd",
+        "klayout_tools.cli._lvs_interrupt_cmd",
         "klayout_tools.cli._lvs_parser_args",
         "klayout_tools.cli.lvs_cmd",
         "klayout_tools.lvs",
@@ -1084,6 +1086,7 @@
         "klayout_tools.lvs_gzip_input",
         "klayout_tools.lvs_hierarchy",
         "klayout_tools.lvs_include_closure",
+        "klayout_tools.lvs_interrupt",
         "klayout_tools.lvs_klayout_compare",
         "klayout_tools.lvs_known_limits",
         "klayout_tools.lvs_label_coverage",

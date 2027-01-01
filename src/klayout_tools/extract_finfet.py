@@ -850,13 +850,10 @@ def _extract_with_parasitics(
     """:func:`extract_finfet_netlist` plus parasitics when given."""
     import klayout.db as kdb
 
-    from .extract import (
-        _apply_declared_pins,
-        _extract_connected_netlist,
-        _promote_orphan_named_nets,
-        _purge_preserving_named_nets,
-    )
+    from .extract import _extract_connected_netlist
+    from .extract_finfet_steps import DEVICE_RECOGNITION, finish_netlist
     from .extract_ignore_devices import drop_ignored_cell_devices
+    from .extract_progress import stage
 
     check_dbu(layout, deck, deck_name)
     l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, top_cell, []))
@@ -865,9 +862,10 @@ def _extract_with_parasitics(
 
     findings = _layer_findings(layers, layout.dbu)
     _raise_findings(findings, deck_name)
-    _extract_devices(l2n, layers, deck, findings)
-    _raise_findings(findings, deck_name)
-    _extract_passives(l2n, layers)
+    with stage(DEVICE_RECOGNITION):
+        _extract_devices(l2n, layers, deck, findings)
+        _raise_findings(findings, deck_name)
+        _extract_passives(l2n, layers)
 
     _connect_feol(l2n, layers, deck)
     _connect_beol(l2n, layers, deck)
@@ -885,13 +883,13 @@ def _extract_with_parasitics(
         pin_warnings = _def_net_name_warnings(
             l2n, layers.metals, def_net_name_probes, top_cell.name
         )
-    netlist.combine_devices()
-    netlist.make_top_level_pins()
-    # As the planar path (#539): keep a labelled net with no device terminal.
-    _promote_orphan_named_nets(netlist)
-    if declared_pins is not None:
-        _apply_declared_pins(netlist, top_cell.name, declared_pins, pin_warnings)
-    _purge_preserving_named_nets(netlist, keep_subcircuit_only_nets=def_net_names)
+    finish_netlist(
+        netlist,
+        top_cell.name,
+        declared_pins,
+        pin_warnings,
+        keep_subcircuit_only_nets=def_net_names,
+    )
     _extend_finfet_probes(l2n, netlist, top_cell, probes, probe_results, layout, layers)
 
     has_devices = any(

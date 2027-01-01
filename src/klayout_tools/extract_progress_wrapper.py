@@ -65,3 +65,9 @@ def nested_heartbeat(label: str, *, enabled: bool) -> Iterator[None]:
         yield
     finally:
         _nested.reset(token)
+
+
+def _staged(name: str, func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+    """Call ``func`` as timed stage ``name`` (issue #3181)."""
+    with extract_progress.stage(name):
+        return func(*args, **kwargs)

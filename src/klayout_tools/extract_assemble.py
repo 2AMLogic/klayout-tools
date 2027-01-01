@@ -24,7 +24,7 @@ from .decks.user_deck import (
 )
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
 from .extract_graph_terminals import has_contacted_end, resistor_terminal_note
-from .extract_progress import _staged
+from .extract_progress_wrapper import _staged
 from .extract_report_canonicalize import normalized_netlist_sha256
 from .extract_resistance_network import RESISTANCE_NETWORK_MODEL_NOTE
 from .parasitics_file import bound_device_classes, record_file_corner

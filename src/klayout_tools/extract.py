@@ -416,8 +416,8 @@ from .extract_preflight import (
 # `--probe` evaluation (issues #2986, #10207) lives in its own module: the
 # rows now resolve `probe:` net selectors as well as filling `probes[]`.
 from .extract_probes import _evaluate_probes, _validate_probes
-from .extract_progress import _staged as _staged
 from .extract_progress import advance, stage
+from .extract_progress_wrapper import _staged as _staged
 from .extract_progress_wrapper import _timed
 
 # The netlist-report-description subsystem lives in its own module (issue

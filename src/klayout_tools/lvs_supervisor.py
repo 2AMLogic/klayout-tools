@@ -13,7 +13,7 @@ from functools import partial
 from multiprocessing.connection import Connection
 from typing import Any, NamedTuple
 
-from . import _warn
+from . import _warn, lvs_interrupt
 from ._deck_refusal import RegistryRefusal
 from .lvs_base import LvsError
 from .lvs_crash_diagnostics import INPUT_PREPARATION, report_stages
@@ -39,7 +39,7 @@ def _worker_report(
     from .lvs import _run_loaded_lvs
 
     warnings = _warn.arm() if defer_warnings else []
-    with report_stages(stages.send):
+    with report_stages(stages.send), lvs_interrupt.forwarding(stages.send):
         report = _run_loaded_lvs(
             request,
             request_dir,
@@ -123,12 +123,12 @@ def _receive_report(channel: Connection) -> _Report | BaseException:
     stage = INPUT_PREPARATION
     try:
         while True:
-            message = channel.recv()
+            message = lvs_interrupt.receive(channel)
             if isinstance(message, str):
                 stage = message
             elif isinstance(message, _WorkerError):
                 break
-            else:
+            elif not lvs_interrupt.record(message):
                 return message
     except (EOFError, OSError):
         raise LvsError(
@@ -174,9 +174,12 @@ def supervised_report(
         process.start()
         child.close()
         try:
-            result = _receive_report(caller)
+            with lvs_interrupt.signals():
+                result = _receive_report(caller)
             process.join()  # Let the worker finish flushing its output.
         finally:
+            # Also how a signal ends the worker (issue #12536): its supervisor
+            # sees this end close and kills its own process group.
             caller.close()
             if os.name != "posix" and process.is_alive():
                 process.kill()

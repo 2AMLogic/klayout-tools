@@ -11,7 +11,8 @@ Exit codes (see ``docs/cli/lvs.md`` for the full table):
         ``report_status``/``report_error_count`` (issue #11112)
     1 - failed to run (bad request, unresolvable layout/reference input,
         unknown deck, unsupported engine, engine error) -- returned by
-        ``emit_error`` as ``output.ERROR_EXIT_CODE``
+        ``emit_error`` as ``output.ERROR_EXIT_CODE`` -- or ended by SIGTERM or
+        SIGINT while waiting for the KLayout worker (issue #12536)
     3 - ran successfully, mismatches found (``status: "mismatch"``), or
         under --check, drifted (``status: "drifted"``)
     4 - ran, but the compare the request asked for could not be performed, so
@@ -54,9 +55,11 @@ import sys
 from ..deck_hash_assertion import assert_deck_hash
 from ..env_provenance import render_path_field
 from ..lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
+from ..lvs_interrupt import Interrupted, armed
 from ..lvs_net_merge_split import write_net_mismatch_markers
 from ..lvs_pin_order_check import parse_pin_order_file_overrides
 from ._lvs_batch_cmd import maybe_run as _maybe_run_batch
+from ._lvs_interrupt_cmd import emit_interrupted
 from ._parsing import parse_deck_options
 from ._stdout_encoding import escaped
 from .extract_text import render_deck_option_error
@@ -168,38 +171,46 @@ def run(args: argparse.Namespace) -> int:
     refusal = _fresh_run_refusal(args)
     if refusal is not None:
         return emit_error("lvs", refusal, args.format)
+    return _fresh_run(args)
 
+
+def _fresh_run(args: argparse.Namespace) -> int:
+    """Run the request's compare and emit its report."""
     try:
-        report = run_lvs(
-            args.request,
-            supervise=True,
-            deck=args.deck,
-            deck_file=args.deck_file,
-            # Repeatable `--deck-var NAME=VALUE` (issue #3206), parsed by the
-            # helper `klt drc`/`klt extract` share (issue #6738) so the three
-            # verbs accept one spelling.
-            deck_vars=(
-                parse_deck_options(args.deck_var, LvsError, flag="--deck-var") or {}
-            ),
-            # `--progress` (issue #4347), same default as `klt extract`:
-            # heartbeat only, and only when stderr is not a TTY.
-            progress=(
-                args.progress
-                if args.progress is not None
-                else ("heartbeat" if not sys.stderr.isatty() else False)
-            ),
-            # `--omit-mismatches` (issue #5610), mirroring `klt erc
-            # --omit-antenna-tables`.
-            omit_mismatches=getattr(args, "omit_mismatches", False),
-            # `--omit-net-correspondence` (issue #11147), the passing
-            # case's compaction knob.
-            omit_net_correspondence=getattr(args, "omit_net_correspondence", False),
-        )
+        # A signal that ends the wait for the worker is reported (#12536).
+        with armed():
+            report = run_lvs(
+                args.request,
+                supervise=True,
+                deck=args.deck,
+                deck_file=args.deck_file,
+                # Repeatable `--deck-var NAME=VALUE` (issue #3206), parsed by the
+                # helper `klt drc`/`klt extract` share (issue #6738) so the three
+                # verbs accept one spelling.
+                deck_vars=(
+                    parse_deck_options(args.deck_var, LvsError, flag="--deck-var") or {}
+                ),
+                # `--progress` (issue #4347), same default as `klt extract`:
+                # heartbeat only, and only when stderr is not a TTY.
+                progress=(
+                    args.progress
+                    if args.progress is not None
+                    else ("heartbeat" if not sys.stderr.isatty() else False)
+                ),
+                # `--omit-mismatches` (issue #5610), mirroring `klt erc
+                # --omit-antenna-tables`.
+                omit_mismatches=getattr(args, "omit_mismatches", False),
+                # `--omit-net-correspondence` (issue #11147), the passing
+                # case's compaction knob.
+                omit_net_correspondence=getattr(args, "omit_net_correspondence", False),
+            )
         # Issue #5806: the caller's deck-pin assertion, before anything is
         # written or emitted -- a mismatch produces only the error envelope.
         assert_deck_hash(report, args.expect_deck_hash, LvsError)
     except LvsError as exc:
         return emit_error("lvs", _error_message(exc, args.format), args.format)
+    except Interrupted as exc:
+        return emit_interrupted(exc, args)
 
     return emit_report(report, args)
 

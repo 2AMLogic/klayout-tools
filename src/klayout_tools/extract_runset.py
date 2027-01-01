@@ -69,7 +69,7 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo, runset_launch
 from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_counts
-from .extract_progress import _staged
+from .extract_progress_wrapper import _staged
 from .extract_report_canonicalize import normalized_netlist_sha256
 
 # Public face: callers import from here; sibling modules are an internal split only.

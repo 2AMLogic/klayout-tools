@@ -5317,6 +5317,52 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   present only where it could be measured (Linux). `deck_execution` is the
   report's object of the same name (packaged ASAP7 deck only). See
   [`klt drc`](cli/drc.md#engine).
+- `error.interrupted` — **optional** object (issue #12536), present with
+  `error.code: "interrupted"` when `SIGTERM` or `SIGINT` ended a `klt lvs` run
+  of the `klayout` engine: what the run was doing, as last reported by its
+  worker process.
+
+  ```json
+  {
+    "schema_version": 1,
+    "error": {
+      "command": "lvs",
+      "message": "interrupted by SIGTERM during netlist_cleanup (2881.3s in that stage) after 3565.2s; no LVS verdict was reached",
+      "code": "interrupted",
+      "interrupted": {
+        "signal": "SIGTERM",
+        "stage": "netlist_cleanup",
+        "stage_seconds": 2881.3,
+        "elapsed_seconds": 3565.2,
+        "counts": {
+          "stage": "netlist_cleanup",
+          "devices": 664,
+          "nets": 39076,
+          "circuits": 66,
+          "subcircuits": 176421
+        }
+      }
+    }
+  }
+  ```
+
+  `signal` is `"SIGTERM"` or `"SIGINT"`. `stage` is the innermost stage open
+  when the signal arrived, by its `timing.stages` name (an extraction stage
+  such as `l2n_extract_netlist`, or a run stage such as `compare`), and
+  `stage_seconds` the wall seconds it had been open; both are `null` between
+  two stages and before the first. `elapsed_seconds` is the wall seconds since
+  the run started. `counts` is the last object count the inline extraction
+  reported, or `null` if it had reported none: `stage` names the step that
+  took it, which can be an earlier one than the open stage, and the other keys
+  are that step's integer counts (today `devices`, `nets`, `circuits` and
+  `subcircuits` of the extracted netlist, from the FinFET steps of
+  [`klt extract`](cli/extract.md#progress-and-timing-issue-3181)). With
+  `-o PATH` the same envelope is written to `PATH`, replacing a report an
+  earlier run left there. The envelope has no `status` and no `mismatches`:
+  it is an error, never a verdict, so `klt lvs --check` reports it `drifted`
+  and `klt signoff` grades it `kind: "error"`, not passed. `SIGKILL` cannot be
+  handled: such a run writes nothing and leaves `PATH` as it was. See
+  [`klt lvs`](cli/lvs.md#output-file--o-issue-4984).
 - `error.code` — **optional**, a stable machine-readable classification of the
   failure, present **only** when the command classified it (absent — not
   `null` — otherwise). It lets a caller tell, e.g., a retryable infrastructure
@@ -5389,6 +5435,7 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   | `drc` | `batch_job_failed`, `batch_job_timeout` | `--backend batch`: the job failed or the fleet stopped it, so no report came back. The fleet harness files the runner's own `timeout` (exit 124) under its `timeout` state, so a stopped run reports `batch_job_timeout` (`remote_state: timeout`, `remote_exit_code: 124`) whichever timer ended it. Nothing ran locally. When at least one rule had completed, `error` also carries `partial_report` (the path of a `klt.drc.partial/1` artifact holding the completed rules' findings, the pending rule ids and a `--rules` continuation) and `partial_rules` (`completed`, `skipped`, `pending` counts and the `interrupted` rule id), or `partial_report_error` when it could not be written. A stopped run with no recoverable checkpoint also carries `partial_report_error` when the runner image's klt predates the checkpoint (older than 0.10.2) (issue #9786, additive; absent otherwise). See [docs/cli/drc.md](cli/drc.md#partial-results-after-a-timeout). |
   | `drc` | `batch_input_fetch_failed` | `--backend batch` with a layout URL (issue #12363): the runner could not download it. The message carries `curl`'s exit status and the HTTP status; `error.job_id` names the job. DRC was not run. See [docs/cli/drc.md](cli/drc.md#release-layout-by-url). |
   | `drc` | `batch_input_digest_mismatch` | `--backend batch` with a layout URL (issue #12363): the downloaded bytes do not have the `--expect-input-hash` digest (the message names both), or the collected report records another input digest. No verdict is returned. See [docs/cli/drc.md](cli/drc.md#release-layout-by-url). |
+  | `lvs` | `interrupted` | Issue #12536: `SIGTERM` or `SIGINT` ended a run of the `klayout` engine while it waited for its worker process. `error.interrupted` says which stage was open, for how long, and the last object counts the extraction reported; with `-o PATH` the same envelope replaces the file. Exit `1`, never a verdict. See [docs/cli/lvs.md](cli/lvs.md#output-file--o-issue-4984). |
   | `lvs` | `batch_job_failed`, `batch_job_timeout` | `--backend batch` (issue #10076): the job failed -- the runner's own `timeout` killed `klt lvs` (exit 124), its `klt lvs` reported an error (carried in `error.message`), or the fleet stopped it -- so no report came back. Nothing ran locally. See [docs/cli/lvs.md](cli/lvs.md#batch-backend). |
   | `lvs` | `batch_report_input_mismatch` | `--backend batch`: the collected report's input digests (`provenance.input.content_hash` and its role, `environment.layout_sha256`, `environment.reference_sha256`, and the `sha256` of each staged pin-order source) are not those of the bytes the job was given, so the report is not evidence about those inputs; `error.input_mismatches[]` names each. Exit `1`, never a verdict; nothing ran locally. See [docs/cli/lvs.md](cli/lvs.md#batch-backend). |
   | `lvs` | `lvs_async_unsupported` | `--backend batch` with `--submit-only` or `--attach` (issue #11486): a flag combination the submit-and-collect-later forms cannot represent -- the two together; `-o`, `--markers` or `--expect-deck-hash` with `--submit-only` (no report exists yet); `--wait-for-capacity`, `--batch-timeout-s`, `--batch-include`, `--batch-exclude`, `--progress` or `--no-progress` with `--attach` (it launches and uploads nothing). Refused before the request is read; exit `1`. See [docs/cli/lvs.md](cli/lvs.md#submit-now-collect-later). |

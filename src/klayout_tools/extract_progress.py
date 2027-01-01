@@ -43,6 +43,11 @@ from ._stall_heartbeat import Stall, fork_stall
 HEARTBEAT_INTERVAL_S = 30.0
 
 _active: ContextVar[StageTimer | None] = ContextVar("klt_extract_timer", default=None)
+#: Called with the stage now open, or ``None``, whenever a timer's open stage
+#: changes: for a process that supervises this one (issue #12536).
+stage_observer: ContextVar[Callable[[_Stage | None], None] | None] = ContextVar(
+    "klt_stage_observer", default=None
+)
 
 # Publish the stage name, start and count as one immutable snapshot so the
 # heartbeat can read them together while the extraction thread advances.
@@ -231,6 +236,8 @@ class StageTimer:
             ):
                 self._stall.stop()
                 self._stall = None
+        if "current" in message and (observe := stage_observer.get()) is not None:
+            observe(message["current"])
 
     def note_reported(self) -> None:
         """Restart the fallback heartbeat's silence interval."""
@@ -491,9 +498,3 @@ def heartbeat_paused() -> Iterator[None]:
         return
     with timer.heartbeat_paused():
         yield
-
-
-def _staged(name: str, func: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-    """Call ``func`` as timed stage ``name`` (issue #3181)."""
-    with stage(name):
-        return func(*args, **kwargs)

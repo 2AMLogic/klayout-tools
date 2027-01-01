@@ -1989,8 +1989,13 @@ below).
   not connect (`VDD`, `VSS`, `VNW`, `VPW`, `GND`) is tied to the
   module-level net of that name; any other unconnected pin gets its own
   unconnected net.
-- `options.flatten_reference` defaults to **true** on this route (the
-  FinFET layout is extracted flat); it is echoed and can be set `false`. A
+- `options.flatten_reference` defaults to **true** on this route, so the
+  expanded cells are inlined and the reference is one flat circuit, which is
+  what a single-cell FinFET layout extracts to. A stream of several cells
+  keeps one circuit per cell (see
+  [Extraction steps on a large block](#extraction-steps-on-a-large-block-issue-12536))
+  and needs `options.flatten_layout: true` to be compared at the same
+  level. The option is echoed and can be set `false`. A
   request that supplies its own hierarchical `layout.netlist` under this
   default gets a `topology.hierarchy_mismatch` advisory naming
   `options.flatten_layout: true` (see below).
@@ -2604,6 +2609,104 @@ too and the block-level warning names them. Whether that slice reaches
 `match` with the current array is not measured. `status: match` was reached
 by the worked example, a fixture that instantiates none of the eleven and,
 with the recipe applied, none of the 17 either.
+
+#### Extraction steps on a large block (issue #12536)
+
+**The report.** `klt lvs` 0.10.15, KLayout 0.30.14, one core of a shared
+32-core host, on a routed standard-cell block written at 0.00025 um per
+database unit: 189 cell definitions, 658,955 standard-cell placements, about
+24.3 M flattened polygons, against the block's gate-level Verilog with
+`flatten_layout`, `flatten_reference`, `normalize_stacks`, `finfet_bulk` and
+`power_connectivity`. The heartbeat named `l2n_extract_netlist` from 192 s to
+593 s and then `device_extraction` alone from 684 s until the caller's
+`timeout` ended the run at 3,600 s. No report was written, and nothing said
+which operation the last 48 minutes went to.
+
+**The extraction is hierarchical, not flat.** The FinFET extractor hands the
+stream to KLayout's `LayoutToNetlist` as drawn. Each cell of the layout
+becomes one circuit, extracted once however often it is placed, and each
+placement becomes a subcircuit call in its parent. `options.flatten_layout:
+true` does not change that: it inlines those circuits in the extracted
+**netlist**, after the extraction has returned and before the compare, so
+that the layout side sits at the level of a flattened reference. It does
+nothing to the extraction, and a run that is still extracting has not
+reached it.
+
+**The steps.** The extraction now reports, inside `device_extraction`, the
+steps `device_recognition`, `l2n_extract_netlist`, `device_combination`,
+`pin_promotion` and `netlist_cleanup`, each with its own seconds under
+`timing.extract_layout.stages`
+([`extract.md`](extract.md#progress-and-timing-issue-3181) says what runs in
+each). The three after the connectivity call carry the size of the netlist
+they started with on their heartbeat, in the default heartbeat-only mode too:
+
+```text
+klt extract: netlist_cleanup still running (120s in stage, 812s total) -- 664 devices, 39076 nets, 66 circuits, 176421 subcircuits
+```
+
+Device recognition runs **before** `l2n_extract_netlist`, so it was not in
+the silent 48 minutes of the report. What follows the connectivity call is
+the device combine, the pin promotion and the cleanup.
+
+**Measured step times.** One run per size of `run_extract` (what `klt extract
+--deck asap7 --no-netlist` calls, and the extractor `klt lvs` runs inline) on
+a seeded synthetic block: rows of abutted cells drawn from 60 masters of the
+pinned ASAP7 RVT library (lambdapdk v0.2.17, `asap7sc7p5t_28_R.gds.gz`,
+SHA-256 `75a7f40e…6777a6`) with 15 % filler and tap cells, one via cell per
+signal pin with an M2 stub, and M3 supply straps with a via cell where a
+strap crosses its own rail. klt at `1ee51eeb4` plus this change, KLayout 0.30.14, Python
+3.13.18, one thread, on a 16-vCPU Intel Xeon Platinum 8488C host (KVM, 31 GiB)
+shared with other jobs at a load average of about 8, 2027-01-01. Seconds are
+`timing.stages`, so each is exclusive of the others:
+
+| Standard cells | Top-level subcircuits | Nets | `device_recognition` | `l2n_extract_netlist` | `device_combination` | `pin_promotion` | `netlist_cleanup` | Rest of `device_extraction` | Whole extraction |
+| --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| 4,000 | 22,062 | 6,100 | 0.46 | 1.09 | 0.01 | 0.00 | 0.18 | 1.73 | 3.8 |
+| 8,000 | 44,579 | 10,987 | 0.75 | 3.31 | 0.01 | 0.01 | 0.96 | 3.48 | 9.0 |
+| 16,000 | 88,472 | 20,377 | 1.22 | 11.57 | 0.01 | 0.01 | 7.99 | 6.52 | 28.1 |
+| 32,000 | 176,421 | 39,076 | 2.33 | 54.98 | 0.01 | 0.02 | 43.65 | 13.01 | 115.3 |
+
+Every size has 66 circuits and 664 devices after the combine (949 before):
+the masters are extracted once each. Peak resident memory of the process that
+built and extracted the block was 149 MiB at 4,000 cells and 391 MiB at
+32,000.
+
+**`netlist_cleanup` grows fastest.** Each doubling of the block multiplied it
+by 5.3, 8.3 and 5.5, against 3.0, 3.5 and 4.8 for `l2n_extract_netlist` and
+about 2 or less for everything else. At 32,000 cells the two are 86 % of the
+extraction. The step is one call of KLayout's `Netlist.purge()` around the
+named nets it must keep. The table locates the time; it does not establish
+the cause inside KLayout, and it describes this recipe only: the reported
+block's heartbeat named `l2n_extract_netlist` for about 400 s at 658,955
+placements, far less than these rows extrapolate to, so they must not be
+scaled up to another stream. A stopped run's own heartbeat is the evidence
+for that stream: it names the step and the counts it started with.
+
+**What can and cannot avoid it.** No request option avoids either step on a
+FinFET deck today:
+
+- `options.flatten_layout`, `flatten_reference`, `normalize_stacks`,
+  `finfet_bulk` and `power_connectivity` all act on the extracted netlist,
+  after the extraction. None of them changes its cost.
+- `layout.hierarchical` is refused on a FinFET deck (an application error):
+  it is the planar decks' opt-in, and the FinFET extraction is already
+  hierarchical.
+- `layout.abstract_cells` is refused on a FinFET deck, so a block cannot
+  black-box its standard cells the way a planar gate-level compare does.
+  Whether it would suit them is untested; #12082 tracks it for hard macros.
+- `options.compare_timeout_s` bounds the compare only, which such a run has
+  not reached.
+- `options.keep_extracted` with `options.resume_extract` (see
+  [Large flat designs](#large-flat-designs-deadline-heartbeat-and-manual-hierarchy-issue-4165))
+  saves a **finished** extraction from being repeated. It does not help one
+  that never finishes.
+- `--backend batch` runs the same steps on another host.
+
+What does work is a smaller input or a longer limit, chosen from the log: the
+step a stopped run names, its counts and the seconds it had been open say
+whether the limit was short by minutes or by a multiple. A run ended by
+`SIGTERM` also leaves them as JSON at `-o PATH` (see
+[Output file](#output-file--o-issue-4984)).
 
 ## Scope: schematic-equivalent, topological compare only
 
@@ -5728,7 +5831,12 @@ for tens of minutes with no output, which looks identical to a hang.
   `-- done/total instances` across every matched cell type (issue #10075).
   The passes after the last instance -- `abstract_cell_pin_joins` and
   `abstract_cell_tied_pin_check` -- are stages of their own, so the heartbeat
-  never shows the full count while they run (issue #11432).
+  never shows the full count while they run (issue #11432). On a FinFET deck
+  the stage is split into `device_recognition`, `l2n_extract_netlist`,
+  `device_combination`, `pin_promotion` and `netlist_cleanup`, and the last
+  three carry the netlist's device, net, circuit and subcircuit counts on
+  their heartbeat (issue #12536; see
+  [Extraction steps on a large block](#extraction-steps-on-a-large-block-issue-12536)).
   For measured sky130 stage times on repeated cells, see the
   [hierarchical extraction benchmark](extract.md#hierarchical-sky130-extraction-benchmark).
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
@@ -6255,6 +6363,63 @@ exit codes are unchanged. An unwritable `PATH` is the standard error envelope
 place, so `PATH`'s parent directory must be writable; a failed write
 preserves the previous file. Rejected with `--check`, which emits no run
 report. Mirrors `klt drc -o` (#4393).
+
+**A run ended by a signal (issue #12536).** A `klt lvs` run of the `klayout`
+engine that receives `SIGTERM` (what `timeout` sends) or `SIGINT` ends with
+exit `1` and the error envelope on stderr, `error.code: "interrupted"`:
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "lvs",
+    "message": "interrupted by SIGTERM during netlist_cleanup (2881.3s in that stage) after 3565.2s; no LVS verdict was reached",
+    "code": "interrupted",
+    "interrupted": {
+      "signal": "SIGTERM",
+      "stage": "netlist_cleanup",
+      "stage_seconds": 2881.3,
+      "elapsed_seconds": 3565.2,
+      "counts": {
+        "stage": "netlist_cleanup",
+        "devices": 664,
+        "nets": 39076,
+        "circuits": 66,
+        "subcircuits": 176421
+      }
+    }
+  }
+}
+```
+
+With `-o PATH` the same envelope is written to `PATH`, **replacing** whatever
+an earlier run left there, so a stale `match` cannot be read as this run's
+result. `error.interrupted` names the innermost stage that was open, the
+seconds it had been open, the seconds since the run started, and the last
+counts the extraction reported with the step that took them (`null` where
+there is none; field by field in
+[`docs/json-contract.md`](../json-contract.md#error-shape)). The file is an
+error envelope, not a report: it has no `status` and no `mismatches`, `klt lvs
+--check` answers `drifted` (exit `3`) for it and `klt signoff` grades it
+`kind: "error"`, not passed. stdout stays empty.
+
+The KLayout worker can be inside a single native call for an hour and cannot
+react to a signal itself. The `klt` process that waits for it can: it notes
+the signal, reads what the worker had already reported, writes the envelope
+and ends, which ends the worker and every process it started. It looks for
+the signal five times a second. A report that was already complete when the
+signal arrived is still emitted with its own exit code.
+
+Not covered:
+
+- **`SIGKILL`** cannot be handled. The run ends at once, writes nothing, and
+  `PATH` keeps what it held; the worker is still ended with the `klt`
+  process. A caller that escalates (`timeout -k 10 3600 klt lvs ...`) gets
+  the envelope from the `SIGTERM` that comes first.
+- `--check` and `--check --rerun`, `--backend batch`, and the `netgen` and
+  `klayout-runset` engines keep the signal's default action. Those engines
+  run in the `klt` process itself, where a handler could only act after the
+  native call returned.
 
 ## Deck-pin assertion (`--expect-deck-hash`)
 
@@ -12392,7 +12557,7 @@ stored `report_status: "match"`.
 | Code | Meaning |
 | ---- | ------- |
 | `0` | LVS clean — layout matches reference (`status: "match"`). Under `--check`: the committed report still holds (`status: "match"`), whatever its own verdict was — read `report_status` for that (issue #11112). |
-| `1` | Failed to run — bad request, unresolvable layout/reference input, unknown `--deck`, unparseable reference netlist, unsupported engine, or an engine error (including a KLayout comparer-internal failure such as a `bt_count != failed_match` assertion — an application error with no verdict, never reported as `mismatch`). Under `--check`: a missing/unparseable committed report. |
+| `1` | Failed to run — bad request, unresolvable layout/reference input, unknown `--deck`, unparseable reference netlist, unsupported engine, or an engine error (including a KLayout comparer-internal failure such as a `bt_count != failed_match` assertion — an application error with no verdict, never reported as `mismatch`), or a run of the `klayout` engine ended by `SIGTERM` or `SIGINT` (`error.code: "interrupted"`, issue #12536; see [Output file](#output-file--o-issue-4984)). Under `--check`: a missing/unparseable committed report. |
 | `2` | Usage error (missing argument, bad `--format` value, or combining `<request>` with `--check`) — from argparse. |
 | `3` | Ran successfully; mismatches found (`status: "mismatch"`); the documented payload is on stdout. Under `--check`: drifted (`status: "drifted"`) — see "`--check` / `--rerun`" above. |
 | `4` | Ran, but the compare the request asked for could not be performed, so no verdict about the design was reached (`status: "inconclusive"`, issue #1370). Under cheap `--check`, recorded inputs are unavailable and every comparable hash matches (`status: "unverifiable"`). The documented payload is on stdout. |
