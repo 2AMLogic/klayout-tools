@@ -293,6 +293,10 @@ def test_overlapping_slice_is_refused(tmp_path, engine, slices):
     _refused(request, [*paths, wide], "overlapping_slices", 11, "overlap")
     # An overlap is not cover: the units past it are still missing.
     _refused(request, [paths[0], wide], "overlapping_slices", 11, "units 6 to 9")
+    # A slice wholly inside another is named against the one that holds it.
+    inner = save(tmp_path, "inner.json", run(request, "inner", UnitSlice(units=(1, 2))))
+    message = r"inner\.json: units 1 to 2 overlap \S*slice0\.json \(units 0 to 3\)$"
+    _refused(request, [*paths, inner], "overlapping_slices", 11, message)
 
 
 def test_slice_of_another_seed_is_refused(tmp_path, engine, slices):
