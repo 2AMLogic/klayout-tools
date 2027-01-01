@@ -307,6 +307,15 @@ def test_declaration_scan_skips_lib_section_definitions():
     assert declared_in(text) == {"visible": {"p"}}
 
 
+@pytest.mark.parametrize("card", [".lib", ".lib $X/foo tt"])
+def test_declaration_scan_keeps_subckts_after_bare_or_unresolved_lib(card, monkeypatch):
+    # The old scanner treated both cards as section openers and skipped the
+    # rest of the netlist, even when the card named an unresolved file.
+    monkeypatch.delenv("X", raising=False)
+    text = f"{card}\n.subckt w a b mm_ok=1\n.ends\n"
+    assert declared_in(text) == {"w": {"mm_ok"}}
+
+
 def test_declaration_scan_reads_only_the_named_section(tmp_path):
     (tmp_path / "devices_mm.lib").write_text(
         ".subckt sg13_lv_nmos d g s b\n+ w=1u mm_ok=1\n.ends\n"
