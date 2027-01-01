@@ -481,6 +481,10 @@ reported as a `hash_mismatch`. A throttled broker (HTTP 429) is
 retried with backoff first (see below), so a rate limit that persists fails the
 run as `broker_rate_limited`, not as an unverified or mismatched entry.
 
+Store verification with `--format json` emits
+`{schema_version: 1, manifest, mode: "store", status: "ok"|"failed",
+entry_count, failed_count, entries: [{sha256, name, size, uri, status, ...}]}`.
+
 ### Verifying one entry (`#SELECTOR`, issue #12452)
 
 ```
@@ -501,6 +505,36 @@ selector follows `get`'s rules: repeated entries for one digest count once,
 and a selector matching no entry — or entries of different digests — exits `1`
 with `entry_not_found` before any broker request. A broker refusal exits `1`
 as for a whole-manifest run.
+
+### Recording store verification for a layout
+
+Use the repo-relative layout path for `--name` and save the JSON report
+from the broker-backed run (#12439).
+
+```bash
+klt artifact put layout/top.gds --name layout/top.gds --manifest storage.json
+klt artifact verify storage.json --format json > verify.json
+```
+
+To verify just the layout, use `klt artifact verify storage.json#layout/top.gds
+--format json > verify.json`. Either report works for offline grading.
+In both cases, cite `storage.json` without the selector.
+
+Commit the manifest and report alongside a passing file-backed
+`klt signoff --attest 2 --input layout/top.gds` envelope. Cite them with
+`artifact_manifest` and `artifact_verification` in the
+[item 2 block entry](signoff.md#grading-a-store-held-layout-offline).
+An `ok` row records that the store supplied bytes matching the full key
+in `uri`, SHA-256 and size during this run. Signoff checks the exact entry
+name as well. A different repository's key for identical bytes cannot
+reuse the row.
+
+Offline grading discloses the prior report and leaves both input
+verification fields `null`. Only a fresh read can confirm current
+availability. Run `verify` again or grade with `--artifact-manifest
+storage.json` to fetch again. A local check, manifest validation, an
+interrupted run, an untracked copy, a release asset or a regeneration
+claim cannot supply this observation.
 
 ### Progress on a long verify (issue #8985)
 
@@ -564,8 +598,9 @@ Exit codes for `--local`:
   never look like a pass.
 - `2` — usage (e.g. `--root` without `--local`).
 
-`--format json`: the same payload shape as broker-backed `verify`, plus
-`mode: "local"`, the resolved `root`, and a per-entry `path`.
+With `--format json`, a local report carries `mode: "local"` and the resolved
+`root`. Named entries include their local `path`. Local reports omit the
+store `uri`.
 
 #### What a local verify proves — and what it does not
 
@@ -629,11 +664,6 @@ concurrent publishers do not retry in lockstep), capped at 30s per sleep and
 success and no other status is retried. When they run out the error has
 `code: "broker_rate_limited"` and `details` with `broker_status: 429`,
 `attempts` and, if sent, `retry_after_s`. The exit code stays `1`.
-
-`--format json`: `{schema_version: 1, manifest, status: "ok"|"failed",
-entry_count, failed_count, entries: [{sha256, name, size, status, ...}]}` —
-with a `#SELECTOR`, `manifest` is the path without the selector and the counts
-cover the one selected entry.
 
 ## Standalone verifier (no `klt` install)
 
@@ -748,8 +778,8 @@ broker `list` op and a retention policy, which belong broker-side.
 
 ## Citing a stored artifact from `klt signoff --manifest`
 
-There is no new citation shape. A `klt signoff --manifest` evidence entry cites
-a stored object through the existing **command-backed** form, with `klt
+A `klt signoff --manifest` evidence entry can fetch a stored report through
+the **command-backed** form, with `klt
 artifact get -o -` as the command. The optional `pointer` from issue #2342
 still applies when the stored document is a composite report:
 

@@ -92,6 +92,14 @@ def test_request_features_detect_the_5645_echo_fields(
     assert feature in sb._MANDATORY_RUNNER_FEATURES
 
 
+@pytest.mark.parametrize("axis", ["params", "options"])
+def test_explicit_points_require_only_the_axes_with_values(axis):
+    points = [{"params": {}, "options": {}}, {}]
+    assert sb._request_features({"_explicit_points": points}) == []
+    points[1][axis] = {"x": 0}
+    assert sb._request_features({"_explicit_points": points}) == [f"corners.{axis}"]
+
+
 @pytest.mark.parametrize(
     ("feature", "_minimum", "declared", "_quiet"), _ECHO_FIELD_CASES
 )

@@ -33,6 +33,7 @@ def _load(name: str):
 
 live = _load("_gf180_single_pin_checks")
 verdict = _load("_gf180_single_pin_verdict")
+venv = _load("_klt_wheel_venv")  # the job and the driver import this sibling
 
 #: The refusal gf180-trng#1075 reported, verbatim.
 _REPORTED_REFUSAL = (
@@ -76,6 +77,7 @@ def test_driver_shares_the_checks_and_never_imports_klayout_tools():
         "_gf180_single_pin_checks",
         "_gf180_single_pin_job",
         "_gf180_single_pin_verdict",
+        "_klt_wheel_venv",
     ):
         source = (SCRIPTS_DIR / f"{name}.py").read_text()
         assert re.search(r"^\s*(?:from|import)\s+klayout_tools", source, re.M) is None
@@ -85,6 +87,8 @@ def test_driver_shares_the_checks_and_never_imports_klayout_tools():
     assert driver.evaluate_leg is verdict.evaluate_leg
     assert driver.job_verdict is verdict.job_verdict
     assert driver.scan_single_pin_markers is live.scan_single_pin_markers
+    assert driver.ensure_klt_venv is venv.ensure_klt_venv
+    assert driver.wheel_expected_klayout is venv.wheel_expected_klayout
     job = _load("_gf180_single_pin_job")
 
     assert driver.run_klt is job.run_klt
@@ -197,8 +201,8 @@ def test_wheel_expected_klayout_reads_the_generated_build_info(tmp_path):
             "klayout_tools/_build_info.py", 'KLAYOUT_VERSION_EXPECTED = "0.30.9"\n'
         )
 
-    assert live.wheel_expected_klayout(wheel) == "0.30.14"
-    assert live.wheel_expected_klayout(double) == "0.30.9"
+    assert venv.wheel_expected_klayout(wheel) == "0.30.14"
+    assert venv.wheel_expected_klayout(double) == "0.30.9"
 
 
 def test_verify_inputs_pins_the_bytes_before_anything_runs(tmp_path):

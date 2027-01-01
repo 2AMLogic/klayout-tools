@@ -7490,7 +7490,6 @@ gets this signal.
 | `corners.process[].sections[]` (object form) | 0.7.0 |
 | `corners.params` | 0.8.0 |
 | `corners.units` | 0.8.0 |
-| `corners.units[].params` | unreleased |
 | `corners.temperature_param` | 0.8.0 |
 | `corners.options` | 0.8.0 |
 | `options.ngspice_init` | 0.7.0 |
@@ -7513,6 +7512,28 @@ gets this signal.
 | `lossless supply_v corner_id spelling` | unreleased |
 | `options.mem_per_worker_mb` | unreleased |
 | `options.waveform_vectors` | unreleased |
+
+**Per-unit parameters** ([#12441](https://github.com/2AMLogic/klayout-tools/issues/12441)).
+Parsing a raw `corners.units[].params` key requires `klt` `0.10.11` (#10667).
+It has no separate row because the client expands the list whenever any
+unit has that key, even `"params": {}`. Both `remote` and `batch` can send
+these points to a `0.10.10` runner, with or without `--hosts N`.
+
+For example, with a `0.10.19` client and only a `0.7.0` batch image published,
+a configured single-request `--dry-run` and submission give the same result
+before any upload or launch.
+
+- The default `batch.runner_version_check: "enforce"` rejects the different
+  minor version first with `batch_runner_version_mismatch`.
+- Under `"warn"`, any nonempty parameter map still requires `corners.params`
+  (`0.8.0`). The client refuses with `batch_runner_feature_unsupported`.
+  If all maps are empty or absent, only `corners.units` applies to the list,
+  so the client warns and allows submission.
+
+If the image version is unavailable, the worker checks the expanded points
+before simulation. A nonempty `params` or `options` map on any point requires
+`0.8.0`. An older or unreadable worker version makes the job command exit
+`87` even under `"warn"`.
 
 `options.mem_per_worker_mb` ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348),
 `d04612718`) landed on `main` on 2026-12-01, after v0.9.2, and no tag contains
@@ -8172,7 +8193,7 @@ contents), size-capped, serialised with a JSON encoder, errors recorded as
 | `threads_per_worker` | Positive integer launch pin from the worker's simulation report, corner or deck-list (issue #9908); for a deck-list job killed before its report, from the `launch` block of the pool record it wrote before its first unit ([#11552](https://github.com/2AMLogic/klayout-tools/issues/11552)). An unpinned run, missing report, legacy field omission or malformed value gives `null`. |
 | `image_manifest` | Allowlisted fields of a worker-local manifest (`$KLT_IMAGE_MANIFEST`, `/etc/klt-image-manifest.json`, `/opt/klt/image-manifest.json`), or `null` when none exists. This is the worker's own file, not the submitter's AMI selection metadata (`remote.ami_manifest`, `data/remote-sim-ami-manifest.json`, whose `ami_id` is no longer reported since [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)); a selected image is not evidence of the model bytes executed. Whether an image pins its PDK revision is reported only if the worker manifest says so (`pdk_pinned`); otherwise unknown. |
 | `diagnostics` | Bounded list of capture problems (missing binary, unreadable stamp, ...). |
-| `pdk_stamp_comparison` | `status` of `match`, `mismatch` (with `warning`) or `not_comparable` (with `reason`: `worker_stamp_unavailable`, `client_stamp_unavailable`, `variant_differs` or `scheme_differs`). Under `models_staged` the comparison is `basis: "staged_model_inputs"` instead -- see below. Under `options.require_pdk_match` it also records `required: true` (and the explicit `expected` pin), and a stamp that cannot stand for the executed files is `not_comparable` whatever the digests say: `models_staged`, or `stamp_scope_image` for a deck unit that executed one of its declared `inputs[]` (issue #7981). On a split deck-list run each `remote.shards[]` entry carries its own `worker_pdk` and `pdk_stamp_comparison` (issue #9399). |
+| `pdk_stamp_comparison` | `status` of `match`, `mismatch` (with `warning`) or `not_comparable` (with `reason`: `worker_stamp_unavailable`, `client_stamp_unavailable`, `variant_differs` or `scheme_differs`). A `models.pdk_expect` pin is recorded as `expected` and compared under the worker's own scheme, `sources-sha256` or `store-version-sha256` (issue #12455), so against a pin `scheme_differs` means a worker stamp under some other scheme. Under `models_staged` the comparison is `basis: "staged_model_inputs"` instead -- see below. Under `options.require_pdk_match` it also records `required: true`, and a stamp that cannot stand for the executed files is `not_comparable` whatever the digests say: `models_staged`, or `stamp_scope_image` for a deck unit that executed one of its declared `inputs[]` (issue #7981). On a split deck-list run each `remote.shards[]` entry carries its own `worker_pdk` and `pdk_stamp_comparison` (issue #9399). |
 | `engine_build_comparison` | Issue #3095. `status` of `match`, `mismatch` (with `warning`) or `not_comparable`: the worker's `simulator.version_banner` against the submitting client's own `environment.client_engine_build.version_banner` (whitespace-normalised; issue #5566 — on an off-host report `environment.engine_build` is the worker's, so the client's probe is the one kept under `client_engine_build`). `not_comparable` when either side has no banner — never a proven mismatch. A match proves the same banner, not identical build options. With a valid `binary_sha256` on both sides (the worker's `simulator.binary_sha256`, the client's `environment.client_engine_build.binary_sha256`; issue #7959) the object also carries `digest`: `match` or `mismatch`, the same binary or not. `status` and `digest` are independent — `{"status": "match", "digest": "mismatch"}` is the same version built differently. The member is omitted when either hash is absent, `null` or malformed (an older worker capture, a hash that failed), leaving the banner-only object. |
 
 Each worker, including each `fleet[]` member, reports `install` and
@@ -8353,7 +8374,10 @@ no install, `$PDK_ROOT`); `worker_stamp_unavailable` means the runner
 reported no stamp (older worker or absent capture); `variant_differs` /
 `scheme_differs` mean the two sides name different variants or stamp schemes
 (`SOURCES` wins when present, so a `SOURCES` side against a store-only side is
-`scheme_differs`).
+`scheme_differs`). A `models.pdk_expect` pin replaces the submitter's side
+and carries no scheme of its own: it is compared under the worker's, so a
+store-only worker can be pinned from a host that has a `SOURCES` install or
+none ("Requiring a PDK revision match").
 
 **Pinned-root layout caveat:** for a root it reads directly (`models.pdk_root`,
 or a `$PDK_ROOT` when the search resolved nothing) the client resolves the
@@ -17292,10 +17316,26 @@ Set `options.require_pdk_match: true` or pass `--require-pdk-match` to grade
 each batch corner — or each unit of a batch deck-list request (issue
 [#9399](https://github.com/2AMLogic/klayout-tools/issues/9399)) — against the
 PDK revision used on its worker. The flag overrides the request option. Set
-`models.pdk_expect.stamp_sha256` to the 64-digit hexadecimal SHA-256 of the
-expected `SOURCES` text. An explicit pin takes precedence over the
-submitter's installed PDK stamp and works without a local PDK. Read the pin
-from a known-good worker's `pdk.stamp_sha256`.
+`models.pdk_expect.stamp_sha256` to the expected worker stamp: the 64-digit
+hexadecimal `pdk.stamp_sha256` a known-good worker reports. An explicit pin
+takes precedence over the submitter's installed PDK stamp and works without
+a local PDK.
+
+The pin is a bare digest and names no stamp scheme. It is compared with the
+worker's `stamp_sha256` under whichever of the two schemes that worker
+reports (issue
+[#12455](https://github.com/2AMLogic/klayout-tools/issues/12455)):
+`sources-sha256`, the SHA-256 of its `SOURCES` text, or
+`store-version-sha256`, the SHA-256 of its store marker's version, which a
+worker reports when its PDK has no readable `SOURCES` (see `pdk` under
+"Worker-observed environment"). For the requested variant, an equal digest is
+a `match` under either scheme and a different digest is a `mismatch` under
+either, so a store-version worker that reports another digest fails the
+check with `pdk_stamp_mismatch`, exactly as a `SOURCES` worker does. The two
+schemes hash different text: a pin read from a `SOURCES` worker never equals
+a store-version worker's digest, even for the same PDK build, so read the
+pin from a worker of the fleet that runs the job. A worker stamp under any
+other scheme is `not_comparable` (`scheme_differs`) whatever its digest.
 
 A matching stamp passes this check. A different stamp produces an error
 corner with `pdk_stamp_mismatch`. Missing evidence, a different variant
@@ -18512,11 +18552,20 @@ records, each executed exactly as given with no crossing
   PWL/PULSE source is rescaled to (no `alter` is emitted). A unit missing the
   rail is a `SimError` naming the unit index. Per-unit waveform lists are not
   supported.
-- Works on every backend, including `remote`/batch (the worker re-expands the
-  same list). Units with `params` go through the `corners.params` runner
-  checks, including `params_unsupported_worker`. An image that has
-  `corners.units` but was built before #10667 refuses the record's `params`
-  key before any simulation.
+- On `remote` and `batch`, any `params` key (even `{}`) makes the client send
+  expanded points for a blocking run, `--submit-only` and each `--batch-set`
+  member ([#12441](https://github.com/2AMLogic/klayout-tools/issues/12441)).
+  This works on `0.10.10` with or without `--hosts N`, even though the raw
+  key requires `0.10.11`. A list without the key can still be expanded by
+  the worker.
+- A nonempty map requires `corners.params` support (`0.8.0`). For an older
+  published image, the default batch check reports
+  `batch_runner_version_mismatch` first if the major or minor differs.
+  Under `"warn"` the client still refuses before launch with
+  `batch_runner_feature_unsupported`. With only empty or absent maps,
+  `"warn"` allows submission with a warning about `corners.units`. A configured
+  single-request `--dry-run` applies the same checks. A worker that fails to
+  echo a unit's values fails the run with `params_unsupported_worker`.
 
 ### Per-section corner libraries
 

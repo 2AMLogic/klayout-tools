@@ -464,6 +464,22 @@ def test_verify_manifest_through_injected_client_opens_no_socket(tmp_path, monke
     )
 
 
+def test_verification_binds_the_full_observed_key(tmp_path):
+    sha = _sha(PAYLOAD)
+    entry = _entry(sha, len(PAYLOAD))
+    manifest = _manifest(tmp_path, [entry])
+
+    class WrongRepo(FakeClient):
+        def fetch_into(self, target, sink):
+            observed = super().fetch_into(target, sink)
+            return {**observed, "key": _key("another/repo", sha)}
+
+    report = artifact_verify.verify_manifest(WrongRepo({sha: PAYLOAD}), str(manifest))
+    assert report["mode"] == "store"
+    assert report["entries"][0]["uri"] == entry["uri"]
+    assert report["entries"][0]["status"] == "key_mismatch"
+
+
 def test_standalone_zero_entries_is_ok(broker, tmp_path, capsys):
     manifest = _manifest(tmp_path, [])
 

@@ -35,7 +35,7 @@ def _load(name: str):
 
 live = _load("_sky130_sram_spef_checks")
 verdict = _load("_sky130_sram_spef_verdict")
-job = _load("_sky130_sram_spef_job")
+venv, job = _load("_klt_wheel_venv"), _load("_sky130_sram_spef_job")
 driver = _load("sky130_sram_spef_live_bench")
 
 _STAGES = ["floorplan", "place", "cts", "route"]
