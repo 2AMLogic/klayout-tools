@@ -70,6 +70,7 @@ from .sim_batch_unstarted import confirm_unstarted, with_unstarted_fields
 from .sim_batch_upload import staged_job
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_exit_reason
+from .sim_remote import _points_to_push
 from .sim_staging import StagedNetlist
 
 #: Schema version of the two payloads this module builds. They are new
@@ -218,6 +219,7 @@ def submit_only(
             want_waveforms=want_waveforms,
             request_dir=request_dir,
             captured_netlist=batch_netlist.require_staged(),
+            explicit_points=_points_to_push(request, corner_points, None),
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -421,15 +423,12 @@ def read_job_status(
     nothing, whatever the state (an ``interrupted`` job is the fleet's own
     reconcile to relaunch).
 
-    A non-terminal job whose ``updated_at`` is older than its staleness
-    threshold additionally carries ``stale: true`` and ``stale_seconds``
-    (the age of ``updated_at``): :data:`~klayout_tools.sim_batch_stale.
-    STALE_AFTER_S`, or for an old ``running`` / ``executing`` record the
-    job's own submitted timeout when that is longer (one bounded, best-effort
-    ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
-    A ``running`` job also carries ``running_seconds``, the wall time since
-    its ``started_at`` at this read (issue #12458): ``elapsed_seconds`` is the
-    runner's figure from its last write and is passed through as written.
+    For running jobs, ``running_seconds`` measures wall time from a usable
+    ``started_at`` to this read. The runner's ``elapsed_seconds`` stays unchanged.
+    Stale non-terminal records include ``stale: true`` and ``stale_seconds``
+    (the age of ``updated_at``). For old ``executing`` records, see
+    :mod:`~klayout_tools.sim_batch_stale` for the ``job.json`` timeout check.
+
     Return the request digest, unit count, shard position and submit token
     when present in the staged object metadata.
     ``request_path`` is named in the text-only never-started commands; ``now``

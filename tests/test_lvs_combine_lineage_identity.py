@@ -270,14 +270,28 @@ def test_folds_between_same_named_nets_stay_apart(names):
     assert side.parallel_resistors.keys() == side.folds.keys()
     for units in side.parallel_resistors.values():
         assert [unit.r_ohm for unit in units] == [1.0, 1.0]
+    assert side.series_resistors == {}
 
 
 def test_a_chain_through_same_named_nets_is_not_a_parallel_group():
-    """``A-B-A-B`` in series: by name all three sit on the survivor's nets."""
+    """``A-B-A-B`` in series: by name all three sit on the survivor's nets.
+    It is one series chain of three (issue #12456)."""
     side = _layout_lineage(
         _resistors((0, 1), (1, 2), (2, 3), names="ABAB", pins=(0, 3))
     )
     assert _groups(side.folds) == [["R0", "R1", "R2"]]
+    assert side.parallel_resistors == {}
+    assert side.series_resistors == dict.fromkeys(side.folds, 3)
+
+
+@pytest.mark.parametrize("names", ["AMBAMB", "------"], ids=["labelled", "anonymous"])
+def test_chains_between_same_named_nets_are_counted_apart(names):
+    """Two chains whose ends and middles share their names (or have none):
+    each survivor stands for its own two resistors (issue #12456)."""
+    netlist = _resistors((0, 1), (1, 2), (3, 4), (4, 5), names=names, pins=(0, 2, 3, 5))
+    side = _layout_lineage(netlist)
+    assert _groups(side.folds) == [["R0", "R1"], ["R2", "R3"]]
+    assert side.series_resistors == dict.fromkeys(side.folds, 2)
     assert side.parallel_resistors == {}
 
 
@@ -294,3 +308,13 @@ def test_a_parallel_group_inside_a_series_fold_is_not_pure():
         side = _layout_lineage(_resistors(*legs, names="AMB", pins=(0, 2)))
         assert _groups(side.folds) == [["R0", "R1", "R2"]]
         assert side.parallel_resistors == {}
+        assert side.series_resistors == {}
+
+
+def test_a_chain_folded_in_parallel_with_a_resistor_is_not_a_series_chain():
+    """``R0``-``R1`` fold in series and the result folds with ``R2`` across
+    the same two ends: no N describes the survivor (issue #12456)."""
+    side = _layout_lineage(_resistors((0, 1), (1, 2), (0, 2), names="AMB", pins=(0, 2)))
+    assert _groups(side.folds) == [["R0", "R1", "R2"]]
+    assert side.series_resistors == {}
+    assert side.parallel_resistors == {}

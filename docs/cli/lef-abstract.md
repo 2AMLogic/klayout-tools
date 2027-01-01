@@ -51,12 +51,11 @@ klt lef-abstract (<file> | --no-layout) --socket <descriptor.json> --macro-name 
   reports the mode used.
 - `--require-power-pins` — exit `3` when the supply-pin verdict
   (`power_pins`, issue #2839) fails. Without it the verdict is reported only.
-- `--antenna` — opt in to the per-`PIN` `ANTENNAGATEAREA` /
-  `ANTENNADIFFAREA` / `ANTENNAPARTIALMETALAREA` statements (issue #11330),
-  computed by tracing each pin's net through the layout to its devices; see
-  "Antenna areas" below. Without it no `ANTENNA*` statement is written and
-  the LEF bytes are those of a run that predates the flag; every pin's
-  `antenna` report block then says `opt_in_off`.
+- `--antenna` — trace each pin's net and write `ANTENNAGATEAREA`,
+  `ANTENNADIFFAREA`, `ANTENNAPARTIALMETALAREA` and, where the technology LEF
+  limits metal side area, `ANTENNAPARTIALMETALSIDEAREA`. See "Antenna areas"
+  below. Without this flag the LEF stays unchanged, with no `ANTENNA*`
+  statements, and every pin's `antenna` report block says `opt_in_off`.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -431,6 +430,8 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
   "file": {"path": "analog_block.gds", "scope": "repo"},
   "socket": "analog_block.socket.json",
   "output": "analog_block.lef",
+  "output_sha256": "6ae49b99bc55d281b14ea8ad3c1fa4954107abf9e9b5e8095fefce6e3160ddbd",
+  "output_size_bytes": 544,
   "macro_name": "analog_block",
   "class": "BLOCK",
   "site": null,
@@ -475,6 +476,8 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `file` | object | (issue #2703) The input layout as `{path, scope}` (`schema_version` 2): repo-relative `path` with `scope: "repo"`, or `path: null` with `scope: "external"` outside any repo. |
 | `socket` | string | Echo of the socket path exactly as provided. |
 | `output` | string | The LEF path actually written. |
+| `output_sha256` | string | SHA-256 of the exact LEF bytes read back from disk, as 64 lowercase hexadecimal digits. |
+| `output_size_bytes` | integer | Size of the generated LEF in bytes, including all line endings and the final newline. |
 | `macro_name` | string | Echo of `--macro-name`. |
 | `class` | string | Echo of `--class` (default `"BLOCK"`). |
 | `site` | null | Always `null` in this version — this command never declares a `SITE` reference (real hard-macro LEFs, e.g. sky130's own SRAM macros, declare none either); reserved for a future explicit `--site` flag. |
@@ -484,7 +487,7 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `cell_library` | string | Echo of `--cell-library`. |
 | `tech_lef` | string | The tech LEF this run's routing-layer/`SITE` header came from. Since issue #9155 a file inside the resolved PDK root is the `"$PDK_ROOT/<relative>"` token — e.g. `"$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"` — the convention `klt drc` and `klt lvs` use for a deck inside the install (#8493), so the report does not move with the PDK's mount point. Expand `$PDK_ROOT` on the reading host against `$PDK_ROOT` when set, else the root [`klt pdk find`](pdk.md) resolves for `provenance.pdk.name`; the expanded path is the file this run read. A tech LEF outside the root is reported as given. `provenance.deck.content_hash` identifies the bytes either way. |
 | `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um, polygons_um, antenna, obs_covering_layers}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`; otherwise it lists the rectangles retained for that entry -- one per distinct `RECT` statement in its `PORT` (issue #10113, see `duplicate_shapes_dropped`), in first-occurrence order. `polygons_um` (issue #10897, additive) lists likewise the `[[x, y], ...]` outlines retained for that entry -- one per distinct `POLYGON` statement in its `PORT`, for a matched drawn shape with no exact rectangular decomposition (45-degree metal); `[]` when the entry matched none. Both are macro-local micrometres, like the LEF's own coordinates. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). `antenna` is the per-`PIN` antenna block below (issue #11330, additive): the same block on every entry of one name. `obs_covering_layers` (issue #10902, additive) lists the routing layers above the pin's, bottom to top in tech-LEF declaration order, whose final `OBS` geometry overlaps its `PORT` — `[]` when none, `[]` for `geometry_source: "none"`; see "Pin access through the obstruction" above for the openings `coarse` mode cuts and for what the field does not say. |
-| `pins[].antenna` | object | Issue #11330 (additive). Either `{status: "computed", gate_area_um2, diff_area_um2, gate_area_by_layer, diff_area_by_layer, partial_metal_area_um2, lef_statements}` -- the areas traced for the `PIN` name and the `ANTENNA*` statements read back from the written file -- or `{status: "not_computed", reason}` with one of `opt_in_off`, `no_layout`, `unsupported_pdk`, `port_missing`, `port_synthesized`, `no_net`. See "Antenna areas" below. |
+| `pins[].antenna` | object | Either `{status: "computed", gate_area_um2, diff_area_um2, gate_area_by_layer, diff_area_by_layer, partial_metal_area_um2, partial_metal_side_area_um2, lef_statements}` with measurements for the `PIN` name and statements read back from the file, or `{status: "not_computed", reason}` with one of `opt_in_off`, `no_layout`, `unsupported_pdk`, `port_missing`, `port_synthesized`, `no_net`. See "Antenna areas" below. |
 | `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
 | `obs_mode` | string | `"detailed"` or `"coarse"` — echo of `--obs-mode` (issue #4283, additive). |
@@ -495,7 +498,13 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `warnings` | array\<string\> | Non-fatal notes: a pin fell back to synthesized geometry, a pin's layer did not resolve to a known routing LEF layer, a routing layer's `routing_resource` entry could not enumerate a track grid (no usable `DIRECTION`/`PITCH`/`WIDTH` — that layer reports `free_tracks: null` instead of a guess), or, since issue #10902, a `PORT` covered by `OBS` on a higher layer (`obs_covering_layers`), a `coarse`-mode opening that does not reach the outline edge, or a `coarse`-mode layer left closed for want of a usable `WIDTH + SPACING` (see "Pin access through the obstruction"). `[]` on a run with no such notes. |
 | `self_check` | object | Structural self-check of the LEF file **read back from disk** after writing (issue #2769) — see "Structural self-check" below. `{status, findings, missing_macros, unexpected_macros}`; `status` is `"pass"` or `"fail"` and is the verdict of record for whether `output` may be consumed. |
 | `power_pins` | object | Issue #2839 (additive): the supply-pin verdict over the same read-back bytes — see "Supply-pin verdict" below. Affects the exit code only with `--require-power-pins`. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names `--cell-library` and hashes the resolved tech LEF; `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `<file>`. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names `--cell-library` and hashes the resolved tech LEF. `pdk` is `find_pdk()`'s resolved triple. `input` hashes the layout (role `layout`) or, with `--no-layout`, the socket descriptor (role `source`). |
+
+To verify a separately stored LEF, compare `output_sha256` and
+`output_size_bytes` with the `sha256` and `size` of its
+[`klt artifact` manifest entry](artifact.md#manifest). On exit 3 these
+fields identify the file left for diagnosis. Always check the exit code
+before using the LEF.
 
 ## Structural self-check
 
@@ -605,6 +614,7 @@ sky130 and gf180mcu LEFs carry theirs:
     USE ANALOG ;
     ANTENNAGATEAREA 0.240000 ;
     ANTENNAPARTIALMETALAREA 0.391000 LAYER li1 ;
+    ANTENNAPARTIALMETALSIDEAREA 0.494000 LAYER li1 ;
     PORT
       ...
 ```
@@ -614,9 +624,23 @@ sky130 and gf180mcu LEFs carry theirs:
 | `ANTENNAGATEAREA <um^2>` | Gate oxide on the pin's net: the area of **poly over diffusion or drawn tap** (`poly ∩ (diff ∪ tap)`, so a varactor counts), summed over every gate the net reaches. Not the whole poly: a poly run over field adds nothing. |
 | `ANTENNADIFFAREA <um^2>` | Source/drain and diode diffusion on the net, **the transistor channel excluded** and **well/substrate pickups excluded** (see "Wells and substrate"). Diffusion that no contact ties to the net is not on it, so the far side of a transistor whose gate the net drives stays out. |
 | `ANTENNAPARTIALMETALAREA <um^2> LAYER <name>` | Per routing LEF layer, the net's merged metal area inside the macro **outside the pin's own `PORT` geometry** on that layer. A reader already counts the `PORT` geometry, so declaring it again would count it twice; a bare pad writes no statement. |
+| `ANTENNAPARTIALMETALSIDEAREA <um^2> LAYER <name>` | The exposed perimeter of that net's internal metal on the layer, in µm, multiplied by the layer's `THICKNESS` in µm. |
 
 A zero area writes no statement (a reader treats an absent statement as
 zero), and areas are written to six decimals, as the shipped LEFs do.
+
+**Metal side area.** A routing layer qualifies when its technology LEF
+declares `ANTENNASIDEAREARATIO` or `ANTENNADIFFSIDEAREARATIO`, including
+a piecewise-linear (`PWL`) table. Only the presence of the limit matters.
+The calculation uses the layer's own thickness. For example, the 2.30 ×
+0.17 µm `li1` wire above has a perimeter of 4.94 µm. At a thickness of
+0.10 µm its side area is 0.494 µm².
+
+The trace merges connected shapes before measuring their perimeter, so
+overlaps count once. It excludes boundary segments on or inside the pin's
+own `PORT` rectangles and polygons. Where a wire meets a pad, their shared
+edge lies inside the merged metal and adds no sidewall. A bare pad,
+disconnected metal and cuts contribute no side area.
 
 **Fabrication order.** A connection made only through a higher metal does
 not exist while a lower layer is being etched, so a diode reached that way
@@ -633,8 +657,8 @@ zero writes nothing:
     ANTENNADIFFAREA 0.400000 LAYER met2 ;
 ```
 
-Partial metal area on a layer is likewise the net's metal there as of that
-layer (for layers below the lowest `PORT`, as of the `PORT`'s stage).
+Both partial metal measurements use the net as of that layer's stage.
+For layers below the lowest `PORT`, they use the lowest `PORT`'s stage.
 
 **How the net is traced.** A `klayout.db.LayoutToNetlist` graph per stage is
 built over the top cell, child cells included, from the electrical layers of
@@ -695,13 +719,25 @@ is never silent:
   "gate_area_by_layer": [],
   "diff_area_by_layer": [],
   "partial_metal_area_um2": [{"layer": "li1", "area_um2": 0.391}],
-  "lef_statements": ["ANTENNAGATEAREA 0.240000", "ANTENNAPARTIALMETALAREA 0.391000 LAYER li1"]
+  "partial_metal_side_area_um2": [{"layer": "li1", "area_um2": 0.494}],
+  "lef_statements": [
+    "ANTENNAGATEAREA 0.240000",
+    "ANTENNAPARTIALMETALAREA 0.391000 LAYER li1",
+    "ANTENNAPARTIALMETALSIDEAREA 0.494000 LAYER li1"
+  ]
 }
 ```
 
 `gate_area_um2` / `diff_area_um2` are the values with the whole stack built.
 `gate_area_by_layer` / `diff_area_by_layer` are empty when that value applies
 to every layer, and otherwise list `{layer, area_um2}` for each stage.
+
+If a layer with a side-area limit has internal metal but lacks `THICKNESS`,
+`partial_metal_side_area_um2` includes an entry such as
+`{"layer": "Metal1", "area_um2": null, "reason": "missing_thickness"}`.
+A nonpositive or nonfinite thickness gives `invalid_thickness`. A warning
+names the pin, layer and problem. Only that side-area statement is omitted.
+The pin keeps its `computed` status and all other measurements.
 
 `lef_statements` is read back from the **written file**, like `self_check`
 and `power_pins`; if it differs from the computed areas, a `warnings[]`
@@ -730,12 +766,12 @@ pin statements before it is enabled for a family, and only those in
 | sky130 | Every `ANTENNAGATEAREA`/`ANTENNADIFFAREA` pin value in the shipped `sky130_fd_sc_hd.lef` (volare `f6eeac7`, 1764 values over every macro, each pin probed at its shipped `PORT`): 1763 exact. `diode_2/DIODE` differs: the shipped file gives the diode its diffusion area as *gate* area too; this model reports diffusion only. |
 | gf180mcu | The shipped `gf180mcu_fd_sc_mcu9t5v0.lef` (837 values): all agree within 5e-6 um^2 (the file's own rounding). |
 
-No pin of either library needs a `LAYER`-qualified statement.
+No pin of either library needs a `LAYER`-qualified gate or diffusion statement.
 
-**Readers.** KLayout's LEF reader (`klayout.db` `Layout.read`) and
-OpenROAD's LEF reader both accept the output; OpenROAD (26Q3) stores the
-statements as the `MTerm`'s antenna model -- gate area, and per-layer partial
-metal and diffusion area resolved against the tech LEF's layer names.
+**Readers.** KLayout's LEF reader (`klayout.db` `Layout.read`) accepts the
+output. OpenROAD (26Q3) was checked for gate, diffusion and planar metal
+areas in the `MTerm`'s antenna model. How routers use
+`ANTENNAPARTIALMETALSIDEAREA` remains unverified.
 
 ## Exit codes
 

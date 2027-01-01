@@ -467,6 +467,18 @@ its `process` name selected, and `corners[].process_section_lib_sha256`, the
 SHA-256 of the library each of those sections was read from, in the same order.
 No `schema_version` bump.
 
+`klt sim` corner reports include the caller's job label as
+`environment.run_context` (issue #12426) when `$KLT_SIM_RUN_CONTEXT` is set
+and nonblank. It must be a flat JSON object with unique keys and at most
+4096 characters after trimming whitespace. Values may be strings, finite
+numbers, booleans or `null`. Strings such as `"002"` stay intact. Invalid
+input returns the usual error envelope (exit 1) before dispatch.
+The label is unauthenticated and never affects `request_identity`. Its
+`job_id` stays inside `run_context` and cannot populate `corners[].job_id`
+or `environment.remote`. Deck-list and command-list reports omit the field.
+No `schema_version` bump. See "Which job ran it" in
+[`docs/cli/sim.md`](cli/sim.md).
+
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on
 `local`; off-host, the worker's own report carries it). When the request sets
@@ -2682,6 +2694,41 @@ store-pin key on a command-backed entry yields `invalid_evidence` for that
 item. A samples file present on disk always wins; entries that name no `artifact_manifest` are byte-identical to
 before. See [`docs/cli/signoff.md`](cli/signoff.md)'s "Citing an object in
 the artifact store".
+
+Issue #12439 adds `mode: "store"` and `entries[].uri` to the schema-1
+broker-backed `klt artifact verify MANIFEST --format json` result and
+the standalone verifier. The URI contains the full logical key. Each
+row identifies the object by `uri`, `name`, `size` and `sha256`. Only
+`status: "ok"` on the exact row records a successful store read. A
+completed report's counts and overall status must agree with its rows.
+Each row needs a positive integer size, a URI whose key names its SHA-256
+and a `name` field (`null` for an unnamed object). An unrelated failure
+can leave the layout row `ok`. An error envelope,
+`mode: "local"`, a schema check, a manifest alone or an older report
+lacking the mode or URI cannot supply that observation.
+
+For [offline item 2](cli/signoff.md#grading-a-store-held-layout-offline),
+mint with `klt signoff --attest 2 --input layout/top.gds`. Recheck against
+the same file with `--check`. The file-backed block entry adds
+`artifact_verification` (report path) alongside `artifact_manifest`
+(the path used in the store verification), `file` (the passing envelope)
+and the required `content_hash` pin. All three files must be tracked.
+The attestation's single repo-scoped path must match one entry name
+exactly. The envelope and block pin both bind `sha256:<entry.sha256>`.
+An identical release asset, untracked rebuild or regeneration claim
+cannot replace the report. Conflicting tracked bytes, ambiguous layout
+entries and same-partition physical report mismatches still withhold credit.
+
+When grading uses that observation, `citation.content_hash_basis` is
+`"artifact_verification"` and `citation.artifact_verification` carries
+`{report, manifest, mode: "store", uri, name, size, sha256, status: "ok",
+layout_read: false}`. Both `citation.input_verified` and
+`citation.artifact_binding.input_verified` remain `null`. The text report
+also identifies the prior verification and says the grader did not read
+the layout. This makes no claim about current availability. A fresh
+re-hash of tracked or fetched bytes can report `true`. Passing the same
+manifest via `--artifact-manifest` requests a live fetch, whose failure
+cannot be overridden by a prior result.
 
 `klt erc` since issue #2183 also carries a second verb-local key,
 `provenance.devices`: one entry per `devices[]` spec declaration (`{name,
@@ -5137,9 +5184,12 @@ and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
 as does the `klt sim: notice:` line naming a runner-resolved
 `options.osdi_preload` entry, which has to reach the submitter before the
-result (issue #11825), and so do the batch recovery hints (`warn_unlaunched`,
-`apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
-stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
+result (issue #11825). The ngspice batch client also prints its
+`par_call_cap` warning before the first upload so the submitter sees it
+before waiting for capacity (issue #12419). A dry run carries that warning
+in the report's `diagnostics[]` instead. The batch recovery hints
+(`warn_unlaunched`, `apply_unrun_signal`) also print immediately.
+So does a `klt pex --measure-command` harness's own stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (overlong lines are split into
 side-prefixed pieces, and klt keeps the exact bytes as

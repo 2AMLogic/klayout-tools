@@ -172,12 +172,14 @@ def resolve_layout(
         raise DrcBatchError("--backend batch requires an input layout file")
     reference = from_request(request)
     if reference is None:
-        layout = os.path.join(base_dir, layout)
+        layout = _batch_tree.request_path(layout, base_dir)
         _batch_tree.require_layout(layout, DrcBatchError)
         return None, layout, "layout"
     deck = request.get("deck_file")
-    if deck and os.path.isfile(os.path.join(base_dir, deck)):
-        return reference, os.path.join(base_dir, deck), "deck file"
+    if deck:
+        deck_path = _batch_tree.request_path(deck, base_dir)
+        if os.path.isfile(deck_path):
+            return reference, deck_path, "deck file"
     return (
         reference,
         os.path.join(base_dir, BATCH_REQUEST_FILENAME),

@@ -28,3 +28,16 @@ def test_spef_inside_the_layouts_checkout_is_a_repo_relative_envelope(
     report = json.loads(capsys.readouterr().out)
     assert report["spef_path"] == {"path": "layout/o.spef", "scope": "repo"}
     assert str(repo) not in json.dumps(report["spef_path"])
+
+
+def test_default_netlist_follows_layout_and_spef_follows_request(repo, fake, capsys):
+    fake.outputs = teb._runner_outputs(spef=True)
+    doc = teb._request_doc(
+        repo, repo, file="layout/top.gds", output=None, spef="o.spef"
+    )
+    assert teb._run_doc(doc) == 0
+    assert (repo / "layout" / "top.spice").read_text(encoding="utf-8") == teb.NETLIST
+    assert (repo / "o.spef").read_text(encoding="utf-8") == teb.SPEF
+    report = json.loads(capsys.readouterr().out)
+    assert report["netlist_path"] == {"path": "layout/top.spice", "scope": "repo"}
+    assert report["spef_path"] == {"path": "o.spef", "scope": "repo"}

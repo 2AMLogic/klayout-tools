@@ -3,9 +3,10 @@
 ``--antenna`` asks the abstract to carry, per ``PIN``, the device areas a
 router's antenna check needs for a net that reaches into the hard macro:
 ``ANTENNAGATEAREA`` (gate oxide on the pin's net), ``ANTENNADIFFAREA``
-(source/drain and diode diffusion on the net, the channel excluded) and
-``ANTENNAPARTIALMETALAREA`` (the net's metal area inside the macro, per
-routing layer). Without the flag no ``ANTENNA*`` statement is written and
+(source/drain and diode diffusion on the net, the channel excluded),
+``ANTENNAPARTIALMETALAREA`` (internal metal per routing layer) and
+``ANTENNAPARTIALMETALSIDEAREA`` (its sidewalls where the tech LEF limits
+side area). Without the flag no ``ANTENNA*`` statement is written and
 the LEF bytes are those of a run that predates this module.
 
 The areas come from the net traced on the PDK extraction deck's electrical
@@ -16,7 +17,7 @@ diffusion area are taken at every fabrication stage from the lowest ``PORT``
 layer up, and are ``LAYER``-qualified when the stages differ: a diode reached
 only through a higher metal must not be credited below it. The partial metal
 area of each layer is the net's metal there *excluding* the pin's own
-``PORT`` rectangles, which a LEF reader already counts.
+``PORT`` geometry, which a LEF reader already counts.
 
 Validated against the shipped standard-cell LEFs of both supported
 families -- sky130_fd_sc_hd (1763 of 1764 pin values exact) and
@@ -26,6 +27,7 @@ gf180mcu_fd_sc_mcu9t5v0 (837 of 837 within 5e-6 um^2); see
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import replace
 from typing import Any
@@ -206,24 +208,42 @@ def _measure(
     }
     ports = _port_metal(stack, entries)
     partial: list[dict[str, Any]] = []
+    sides: list[dict[str, Any]] = []
     for level, (layer, datatype) in enumerate(stack.metal_layers):
         # Metal below the lowest PORT is on the net once that PORT exists.
         shapes = stages[max(level, lowest)].metal.get(level)
         if shapes is None:
             continue
-        if level in ports:
-            shapes = shapes - ports[level]
-        area = stack.um2(shapes.merged())
+        port = ports.get(level)
+        internal = shapes if port is None else shapes - port
+        area = stack.um2(internal.merged())
         if not area:
             continue
-        if stack.metal_names[level] is None:
+        metal = stack.metal_names[level]
+        if metal is None:
             warnings.append(
                 f"pin '{name}': ANTENNAPARTIALMETALAREA on GDS layer "
                 f"{layer}/{datatype} is not reported -- the layer map names no "
                 "routing LEF layer for it"
             )
             continue
-        partial.append({"layer": stack.metal_names[level], "area_um2": area})
+        partial.append({"layer": metal, "area_um2": area})
+        if metal not in stack.side_area_thickness_um:
+            continue
+        thickness = stack.side_area_thickness_um[metal]
+        if thickness is None or not math.isfinite(thickness) or thickness <= 0:
+            problem = "missing" if thickness is None else "invalid"
+            warnings.append(
+                f"pin '{name}': ANTENNAPARTIALMETALSIDEAREA on {metal} omitted "
+                f"due to {problem} THICKNESS in the tech LEF"
+            )
+            sides.append(
+                {"layer": metal, "area_um2": None, "reason": f"{problem}_thickness"}
+            )
+            continue
+        sides.append(
+            {"layer": metal, "area_um2": stack.side_area_um2(shapes, port, thickness)}
+        )
     top = stages[len(stack.metal_layers) - 1]
     gate = {stage: areas.gate_um2 for stage, areas in stages.items()}
     diff = {stage: areas.diff_um2 for stage, areas in stages.items()}
@@ -234,6 +254,7 @@ def _measure(
         "gate_area_by_layer": _by_layer(stack, gate),
         "diff_area_by_layer": _by_layer(stack, diff),
         "partial_metal_area_um2": partial,
+        "partial_metal_side_area_um2": sides,
     }
 
 

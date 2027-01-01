@@ -34,9 +34,10 @@ class FoldDevice:
     """One device through the replay: its KLayout ``Device.id()`` (stable for
     a survivor across the fold), its key, its ``origin`` name, ``terminals``,
     the net on each terminal id (``None`` for an unconnected one; a series fold
-    reroutes it and sets ``series``), ``prior``, how many devices it had
-    absorbed before the capture (KLayout counts them but keeps no name), and its
-    ``device_members`` then."""
+    reroutes it and sets ``series``, a parallel fold of a two-terminal class
+    sets ``parallel``), ``prior``, how many devices it had absorbed before the
+    capture (KLayout counts them but keeps no name), and its ``device_members``
+    then."""
 
     __slots__ = (
         "id",
@@ -50,6 +51,7 @@ class FoldDevice:
         "alive",
         "absorbed",
         "series",
+        "parallel",
     )
 
     def __init__(
@@ -73,6 +75,7 @@ class FoldDevice:
         self.alive = True
         self.absorbed: list[FoldDevice] = []
         self.series = False
+        self.parallel = False
 
     def reported(self) -> DeviceKey:
         return (self.key[0], self.key[1], self.origin)
@@ -244,6 +247,7 @@ def _two_terminal_folds(
     if combiner == "bulk" and survivor.terminals[2] != other.terminals[2]:
         return False
     if (a1 == b1 and a2 == b2) or (a1 == b2 and a2 == b1):
+        survivor.parallel = True
         return True
     if a2 is not None and (a2 == b1 or a2 == b2) and nets[a2].is_internal():
         _reroute(survivor, 1, b2 if a2 == b1 else b1, nets)
@@ -278,6 +282,7 @@ def _absorb(state: FoldCircuit, survivor: FoldDevice, other: FoldDevice) -> None
     survivor.absorbed.extend(other.absorbed)
     survivor.prior += other.prior
     survivor.series = survivor.series or other.series
+    survivor.parallel = survivor.parallel or other.parallel
     other.absorbed = []
     other.prior = 0
     other.alive = False
@@ -299,3 +304,9 @@ def pure_parallel(survivor: FoldDevice) -> bool:
         and second is not None
         and first != second
     )
+
+
+def pure_series(survivor: FoldDevice) -> bool:
+    """Whether ``survivor``, of a two-terminal class, stands for one series
+    chain: a series fold is in its group and no parallel one is."""
+    return survivor.series and not survivor.parallel

@@ -468,21 +468,6 @@ def resumable_job(
     return ResumableJob(job_id, _records_closure(receipt, netlist_closure), receipt)
 
 
-def resumable_job_id(
-    artifacts_dir: str,
-    request: dict[str, Any],
-    unit_count: int,
-    resume: bool,
-    netlist_sha256: str | None = None,
-    **criteria: Any,
-) -> str | None:
-    """The eligible job ID for callers that only need the identifier."""
-    job = resumable_job(
-        artifacts_dir, request, unit_count, resume, netlist_sha256, **criteria
-    )
-    return job.job_id if job and not job.reuse_blocker else None
-
-
 def note_closure_verification(environment: dict[str, Any] | None, basis: str) -> None:
     """Record on a collected job's environment what bound its include closure
     to the submitted inputs (issue #8400). An earlier basis stays: the

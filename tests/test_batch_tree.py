@@ -9,6 +9,7 @@ so no verb translates another verb's error. The only real subprocess is
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
 import tarfile
@@ -97,6 +98,15 @@ def test_run_git_raises_the_callers_error_with_gits_detail(tmp_path, monkeypatch
     monkeypatch.setattr(subprocess, "run", _explode)
     with pytest.raises(_Boom, match="could not run git in .*: no git"):
         _batch_tree.run_git(str(tmp_path), "ls-files", err_cls=_Boom)
+
+
+@pytest.mark.parametrize("base_dir", ["", "requests", "/repo/requests"])
+def test_request_path_preserves_spelling(base_dir):
+    prefix = base_dir + os.sep if base_dir else ""
+    for path in ("", "top.gds", "../cells.lef", "./pins.def", "reports/"):
+        assert _batch_tree.request_path(path, base_dir) == prefix + path
+    for path in ("/top.gds", "//host/top.gds", "/repo/../reports/"):
+        assert _batch_tree.request_path(path, base_dir) == path
 
 
 def test_resolve_root_names_the_anchor_in_the_refusal(repo, tmp_path):

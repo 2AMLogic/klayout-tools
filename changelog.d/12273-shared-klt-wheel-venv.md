@@ -1,0 +1,1 @@
+- **One pinned-wheel installer for the live-check drivers**: `scripts/_klt_wheel_venv.py` now holds `wheel_expected_klayout` and `ensure_klt_venv`, the KLayout pin a shipped `klt` wheel records and the throwaway venv it installs into, which the gf180mcu single-pin live check and the sky130 SRAM SPEF benchmark each carried as a text-identical copy (#12273).

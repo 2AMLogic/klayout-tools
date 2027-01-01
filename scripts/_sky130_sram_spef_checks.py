@@ -79,16 +79,6 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def wheel_expected_klayout(wheel: Path) -> str | None:
-    """``KLAYOUT_VERSION_EXPECTED`` from the wheel's generated
-    ``_build_info.py`` -- the KLayout the commit's ``uv.lock`` pins, so the
-    job installs the engine the build was validated against."""
-    with zipfile.ZipFile(wheel) as archive:
-        text = archive.read("klayout_tools/_build_info.py").decode()
-    match = re.search(r"KLAYOUT_VERSION_EXPECTED = ['\"]([^'\"]+)['\"]", text)
-    return match.group(1) if match else None
-
-
 def _build_info_value(raw: str) -> Any:
     """A ``_build_info.py`` literal as Python: ``None``/``True``/``False`` by
     name, a quoted string without its quotes."""

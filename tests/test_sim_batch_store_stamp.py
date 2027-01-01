@@ -357,3 +357,82 @@ def test_batch_report_without_any_install_is_client_stamp_unavailable(
         "status": "not_comparable",
         "reason": "client_stamp_unavailable",
     }
+
+
+# --------------------------------------------------------------------------- #
+# Issue #12455: a bare ``models.pdk_expect`` pin names no scheme
+# --------------------------------------------------------------------------- #
+
+_PIN = {"stamp_sha256": "a" * 64}
+_SCHEMES = ["sources-sha256", "store-version-sha256"]
+
+
+def _pinned_worker(scheme, **fields):
+    stamp = {"variant": "sky130A", "stamp_scheme": scheme, "stamp_sha256": "a" * 64}
+    return {**stamp, **fields}
+
+
+def test_a_pin_read_from_a_store_only_worker_matches_that_worker(tmp_path):
+    """The documented route on a worker with no ``SOURCES``: its own
+    ``pdk.stamp_sha256``, as the real capture payload reports it, is the pin."""
+    root = _store_pdk_root(tmp_path, "2026.08.03")
+    doc = _run_capture_program(
+        tmp_path,
+        ngspice_script=None,
+        args=("", "sky130A", "0"),
+        env={"PDK_ROOT": str(root), "HOME": str(tmp_path)},
+    )
+    assert doc["pdk"]["stamp_scheme"] == "store-version-sha256"
+    pin = {"stamp_sha256": doc["pdk"]["stamp_sha256"]}
+
+    comparison = sb._compare_pdk_stamps(doc["pdk"], None, pin, "sky130A")
+
+    assert comparison == {"status": "match", "expected": pin}
+
+
+@pytest.mark.parametrize("scheme", _SCHEMES)
+def test_a_pin_is_compared_under_the_schemes_klt_workers_report(scheme):
+    worker = _pinned_worker(scheme)
+    assert sb._compare_pdk_stamps(worker, None, _PIN, "sky130A") == {
+        "status": "match",
+        "expected": _PIN,
+    }
+    # The submitter's own stamp, whatever its scheme, never outranks the pin.
+    client = _pinned_worker(_SCHEMES[0], stamp_sha256="c" * 64)
+    assert sb._compare_pdk_stamps(worker, client, _PIN)["status"] == "match"
+
+    other = sb._compare_pdk_stamps(
+        _pinned_worker(scheme, stamp_sha256="b" * 64), None, _PIN, "sky130A"
+    )
+    assert other["status"] == "mismatch" and other["expected"] == _PIN
+    assert "models.pdk_expect.stamp_sha256" in other["warning"]
+
+
+@pytest.mark.parametrize(
+    ("worker", "reason"),
+    [
+        (_pinned_worker("store-version-sha256", variant="sky130B"), "variant_differs"),
+        (_pinned_worker("other"), "scheme_differs"),
+        (_pinned_worker("Store-Version-SHA256"), "scheme_differs"),
+        (_pinned_worker(None), "worker_stamp_unavailable"),
+        (_pinned_worker(""), "worker_stamp_unavailable"),
+    ],
+    ids=["variant", "unknown-scheme", "scheme-case", "no-scheme", "empty-scheme"],
+)
+def test_an_equal_digest_alone_does_not_satisfy_a_pin(worker, reason):
+    assert sb._compare_pdk_stamps(worker, None, _PIN, "sky130A") == {
+        "status": "not_comparable",
+        "reason": reason,
+        "expected": _PIN,
+    }
+
+
+def test_without_a_pin_unlike_schemes_are_still_not_comparable():
+    """Only a pin is scheme-free: two stamps that each name a scheme are
+    compared under it, equal digests or not."""
+    worker = _pinned_worker("store-version-sha256")
+    client = _pinned_worker("sources-sha256")
+    assert sb._compare_pdk_stamps(worker, client) == {
+        "status": "not_comparable",
+        "reason": "scheme_differs",
+    }
