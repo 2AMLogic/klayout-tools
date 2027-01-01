@@ -4563,6 +4563,8 @@ the engine's raw values:
   The fallback requires a single metal and via island. Conflicting labels
   or overlaps on disconnected islands leave the net unchecked. The audit
   never adds the LEF shapes to the stream or uses them to join islands.
+  The macro LEF may have any filename. If its `PORT` geometry cannot be used,
+  `reason` names the file and the error.
   - `checked` means all eligible nets were compared and physically connected.
     `checked_net_count` gives the number compared. A checked clean
     `partially_routed_net_count` is zero.

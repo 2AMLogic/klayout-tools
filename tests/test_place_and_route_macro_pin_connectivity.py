@@ -129,11 +129,13 @@ def _route(
     control=5050,
     extra="",
     master="blk",
+    lef_name="blk.lef",
+    comment=b"",
     **options,
 ):
-    macro = {"instance": "u", "cell": "blk", "lef": "blk.lef", "x_um": 5, "y_um": 2}
+    macro = {"instance": "u", "cell": "blk", "lef": lef_name, "x_um": 5, "y_um": 2}
     lef = _LEF.replace("blk", master).format(foreign=foreign, port=port)
-    (tmp_path / "blk.lef").write_text(lef)
+    (tmp_path / lef_name).write_bytes(comment + lef.encode())
     if view != "abstract":
         macro["gds"] = "blk.gds"
         _macro_view(tmp_path / "blk.gds", view)
@@ -191,8 +193,19 @@ def test_wire_reaches_edge_of_placed_port(
         {"view": "unlabeled", "layer": "Metal3"},
         # The only label proves a different pad than the LEF would suggest.
         {"view": "remote-label"},
+        {"view": "unlabeled", "end": 4000, "comment": b"# \xa9 Vendor\n"},
+        {"view": "unlabeled", "end": 4000, "lef_name": "blk.plef"},
+        {"view": "unlabeled", "end": 4000, "lef_name": "blk.lef.txt"},
     ],
-    ids=["gap", "labeled-gap", "wrong-layer", "prefer-label"],
+    ids=[
+        "gap",
+        "labeled-gap",
+        "wrong-layer",
+        "prefer-label",
+        "non-utf8-lef",
+        "plef",
+        "lef-txt",
+    ],
 )
 def test_isolated_drawn_pad_fails_route(tmp_path, monkeypatch, case):
     status, partial, check = _route(tmp_path, monkeypatch, **case)
@@ -202,6 +215,25 @@ def test_isolated_drawn_pad_fails_route(tmp_path, monkeypatch, case):
     assert opened["net"] == "sig"
     assert opened["affected_pins"] == [{"instance": "u", "pin": "I"}]
     assert (status, partial) == ("failed", 1)
+
+
+@pytest.mark.parametrize("view", ["abstract", "unlabeled"])
+@pytest.mark.parametrize(
+    "lef", [{"comment": b"# \xa9 Vendor\n"}, {"lef_name": "blk.Lef"}]
+)
+def test_accepted_lef_resolves_connected_pin(tmp_path, monkeypatch, view, lef):
+    status, partial, check = _route(tmp_path, monkeypatch, view=view, **lef)
+    assert (status, partial, check["status"]) == ("ok", 0, "checked"), check
+    assert check["checked_net_count"] == 2
+
+
+def test_unusable_lef_geometry_names_file_and_error(tmp_path, monkeypatch):
+    _, _, check = _route(
+        tmp_path, monkeypatch, view="unlabeled", foreign="FOREIGN blk 0 0 E ;"
+    )
+    assert check["status"] == "unchecked"
+    lef = tmp_path / "blk.lef"
+    assert f"from '{lef}': rotated FOREIGN frame" in check["reason"]
 
 
 @pytest.mark.parametrize("view", ["abstract", "unlabeled"])

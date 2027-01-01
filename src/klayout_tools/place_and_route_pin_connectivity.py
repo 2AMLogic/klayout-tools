@@ -26,7 +26,11 @@ from klayout_tools.decks import (
 from klayout_tools.extract_abstract import indexed_pin_candidate_points
 from klayout_tools.extract_spef import DefName, DefNetConnections, def_net_instance_pins
 from klayout_tools.lef_header import read_lef_header
-from klayout_tools.place_and_route_macro_pin_connectivity import macro_pins
+from klayout_tools.place_and_route_macro_pin_connectivity import (
+    MacroPins,
+    macro_pins,
+    unresolved_reason,
+)
 from klayout_tools.place_and_route_post_route import (
     post_route_fork,
     post_route_note,
@@ -199,7 +203,7 @@ def _measure(
     stream: _Stream, refs: DefNetConnections, outputs: set[tuple[str, str]]
 ) -> dict:
     opens, missing = [], []
-    reason = "No unambiguous stream conductor for intended terminals."
+    unresolved: list[MacroPins] = []
     checked = 0
     for name in sorted(refs.routed_signals):
         terminals: list[Terminal] = list(refs.get(name, ()))
@@ -209,11 +213,7 @@ def _measure(
         access = {term: stream.terminal(*term) for term in terminals}
         absent = [term for term, islands in access.items() if not islands]
         if absent:
-            if any(inst in stream.macros for inst, _ in absent if inst is not None):
-                reason = (
-                    "Could not resolve a unique conductor for a hard-macro pin "
-                    "from its label or placed LEF PORT geometry."
-                )
+            unresolved += [m for i, _ in absent if (m := stream.macros.get(i or ""))]
             missing.append({"net": name, "pins": [_pin(term) for term in absent]})
             continue
         checked += 1
@@ -235,7 +235,9 @@ def _measure(
     if missing:
         result.update(
             status="unchecked",
-            reason=reason,
+            reason=unresolved_reason(unresolved)
+            if unresolved
+            else "No unambiguous stream conductor for intended terminals.",
             unresolved_nets=missing,
         )
     return result

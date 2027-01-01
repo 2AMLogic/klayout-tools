@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import native_stdout_to_stderr
@@ -34,6 +35,7 @@ class MacroPins:
     drawn: bool
     ports: dict[str, list[tuple[int, int, kdb.Polygon]]] = field(default_factory=dict)
     outputs: set[str] = field(default_factory=set)
+    error: str | None = None
 
     def points(
         self, top: kdb.Cell, ref: kdb.Instance, pin: str
@@ -95,7 +97,7 @@ def _read_ports(
     """Read the LEF on its own. A DEF import can suppress FOREIGN geometry."""
     import klayout.db as kdb
 
-    text = Path(path).read_text(encoding="utf-8")
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
     pins.outputs = {
         pin["name"]
         for macro in parse_lef_header(text)["macros"]
@@ -108,8 +110,12 @@ def _read_ports(
     options.lefdef_config.dbu = dbu
     options.lefdef_config.pin_property_name = _PIN_KEY
     layout = kdb.Layout()
-    with native_stdout_to_stderr():
-        layout.read(path, options)
+    # KLayout picks its LEF reader from the suffix, but a request accepts any name.
+    with TemporaryDirectory(prefix="klt-macro-lef-") as tmp:
+        link = Path(tmp, f"{Path(path).stem}.lef")
+        link.symlink_to(Path(path).resolve())
+        with native_stdout_to_stderr():
+            layout.read(str(link), options)
     cell = layout.cell(pins.master)
     if cell is None:
         return
@@ -123,6 +129,15 @@ def _read_ports(
                 pins.ports.setdefault(DefName(pin), []).append(
                     (*mapped, shape.polygon.moved(offset))
                 )
+
+
+def unresolved_reason(macros: Sequence[MacroPins]) -> str:
+    """Explain unresolved hard-macro pins, naming each LEF that was unusable."""
+    reason = (
+        "Could not resolve a unique conductor for a hard-macro pin "
+        "from its label or placed LEF PORT geometry."
+    )
+    return " ".join([reason, *sorted({m.error for m in macros if m.error})])
 
 
 def macro_pins(
@@ -147,9 +162,10 @@ def macro_pins(
         pins = MacroPins(master, master in drawn)
         try:
             _read_ports(pins, path, layout.dbu, layers)
-        except (OSError, RuntimeError, ValueError):
+        except (OSError, RuntimeError, ValueError) as exc:
             # Unavailable geometry leaves just this master's fallback unresolved.
             pins.ports.clear()
+            pins.error = f"Could not read PORT geometry from '{path}': {exc}"
         return pins
 
     return {DefName(m["instance"]): read(m["cell_name"], m["lef"]) for m in macros}
