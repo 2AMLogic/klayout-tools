@@ -108,6 +108,70 @@ def test_unit_summary_absent_for_empty_or_junk_corners():
         assert "units" not in reason["exit_reason"]
 
 
+# --- issue #12541: a deck-list report's units are its `units[]` ---
+
+
+def _deck_report(errored=7, passed=3):
+    units = [
+        {
+            "id": f"d{i}",
+            "status": "error",
+            "exit_code": -9,
+            "diagnostics": [
+                {"code": "engine_exit", "message": "ngspice exited with code -9"},
+                {"code": "engine_killed", "message": "ngspice was killed by SIGKILL"},
+            ],
+        }
+        for i in range(errored)
+    ]
+    units += [
+        {"id": f"p{i}", "status": "pass", "exit_code": 0, "diagnostics": []}
+        for i in range(passed)
+    ]
+    units.append({"id": "slow", "status": "timeout", "diagnostics": "junk"})
+    return {"mode": "decks", "status": "error", "units": units}
+
+
+def test_deck_report_units_are_counted_and_named_by_id():
+    reason = exit_reason_env({"exit_code": "4"}, _deck_report())["exit_reason"]
+    units = reason["units"]
+    assert units["total"] == 11
+    assert units["by_status"] == {"error": 7, "pass": 3, "timeout": 1}
+    assert len(units["first_not_passed"]) == 5
+    assert units["first_not_passed"][0] == {
+        "id": "d0",
+        "status": "error",
+        "code": "engine_exit",
+        "message": "ngspice exited with code -9",
+    }
+    assert reason["report_status"] == "error"
+    assert "aggregate status 'error'" in reason["message"]
+
+
+def test_deck_report_names_a_unit_without_diagnostics():
+    report = _deck_report(errored=0, passed=1)
+    units = exit_reason_env({"exit_code": "4"}, report)["exit_reason"]["units"]
+    assert units["first_not_passed"] == [
+        {"id": "slow", "status": "timeout", "code": None, "message": None}
+    ]
+
+
+def test_deck_unit_summary_absent_without_units():
+    for units in ([], "junk", None):
+        reason = exit_reason_env({"exit_code": "4"}, {"mode": "decks", "units": units})
+        assert "units" not in reason["exit_reason"]
+
+
+def test_corner_report_ignores_a_units_list():
+    """Only a deck-list report (``mode: decks``) is read through ``units[]``;
+    a corner report's summary is what it was."""
+    report = _mixed_report()
+    before = exit_reason_env({"exit_code": "4"}, report)
+    report["units"] = _deck_report()["units"]
+    assert exit_reason_env({"exit_code": "4"}, report) == before
+    assert before["exit_reason"]["units"]["first_not_passed"][0]["corner_id"] == "u0"
+
+
 def test_exit_124_gets_no_verdict_reason():
     assert exit_reason_env({"exit_code": "124"}, _mixed_report()) == {}
 
@@ -136,6 +200,20 @@ def test_job_status_failed_exit_4_carries_exit_reason(tmp_path, monkeypatch):
     reason = status["exit_reason"]
     assert reason["exit_code"] == 4
     assert reason["units"]["by_status"] == {"error": 7, "pass": 3}
+
+
+def test_job_status_of_a_failed_deck_job_names_its_units(tmp_path, monkeypatch):
+    status, _ = _job_status(
+        tmp_path,
+        monkeypatch,
+        "failed",
+        4,
+        report_result=fake_completed(json.dumps(_deck_report(errored=2, passed=1))),
+    )
+    units = status["exit_reason"]["units"]
+    assert units["total"] == 4
+    assert units["by_status"] == {"error": 2, "pass": 1, "timeout": 1}
+    assert [unit["id"] for unit in units["first_not_passed"]] == ["d0", "d1", "slow"]
 
 
 def test_job_status_unreadable_report_is_not_an_error(tmp_path, monkeypatch):

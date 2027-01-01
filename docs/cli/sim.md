@@ -1990,7 +1990,10 @@ the pool width and host memory. Neither basis names a victim unit or an RSS:
 under a pool `RUSAGE_CHILDREN` is process-wide. An unreadable counter
 (non-Linux, a cgroup without the memory controller) falls through silently.
 Off-host, the job instance classifies against its own cgroup and memory and
-its report carries the field.
+its report carries the field. A deck-list unit is classified the same way
+([#12541](https://github.com/2AMLogic/klayout-tools/issues/12541)): its row gains
+`units[].memory_kill` and an `engine_killed` diagnostic after `engine_exit`.
+See [A unit a signal ended, and a unit's peak memory](#deck-kill-evidence).
 
 **Threads per worker (issue [#2970](https://github.com/2AMLogic/klayout-tools/issues/2970)).**
 When several workers run concurrently, klt gives each ngspice corner process
@@ -3813,7 +3816,7 @@ backend" for the resolution order and the no-bucket error):
 | `request_sha256`, `unit_count`, `shard_index`, `shard_count` | The job's request identity as stored with its `job.json` ([#11675](https://github.com/2AMLogic/klayout-tools/issues/11675)), the same fields `--list-jobs` reports per job: the digest of the request file, the units the job runs, and which shard of the shard map it is (`0` of `1` for a whole-request job). Read from the same `job.json` head as `submit_token`; additive and absent for a job staged before klt recorded one, by another verb, or when that read failed (the same stderr warning). See "List jobs on the fleet". |
 | `progress` | Optional object the runner publishes into `status.json` while a job runs, e.g. `{"sim_time_s": 1.5e-6, "stop_time_s": 1e-5}` (simulated time reached, and the target stop time when known). Passed through verbatim and additive: omitted when the runner publishes none, so callers must treat it as optional ([#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)) |
 | `instance` | `instance_type`, `region`, `lifecycle`, `spot`, ... when published. The instance's cloud identity (`instance_id`, `availability_zone`, `ami_id`) is never forwarded, and there is no `instance` block at all when `status.json` carries none of these fields ([#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)) |
-| `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
+| `exit_reason` | Additive (#4964). Present only when the job ended with a `klt sim` verdict exit (3 or 4) and its `report.json` was collected (on `--attach`/blocking runs, and on `--job-status` via one bounded read of `outputs/report.json`; skipped for non-terminal jobs and when the report is unreadable): `{exit_code, report_status, nothing_checked, nothing_checked_reasons, message, units}`. `units` (#5019) is `{total, by_status, first_not_passed}` — counts by unit status and the first 5 non-passing units with their first diagnostic `code`/`message`. For a deck-list job the units are the report's `units[]` and each entry is named by `id` where a corner entry has `corner_id` ([#12541](https://github.com/2AMLogic/klayout-tools/issues/12541)). `message` states the cause was the `klt sim` verdict, not the whole-job ceiling (a ceiling kill reports `state: timeout`, exit 124). Explains e.g. an op-only request (no measurements) whose corners pass but whose job state is `failed` / `job command exited 4`. |
 
 **A `never_started` job may be booting, or may still be launched.** `klt` knows
 only that no runner has published `status.json` and how old `job.json` is. An
@@ -9354,8 +9357,10 @@ directory of the request is left alone.
 | `mode` | `"decks"` |
 | `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. An exit 0 is the engine process's, not each analysis's: see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487). |
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
-| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; an `info` named `transient_op_recovery`, with `recovered_via: "transient_op"` and an `occurrences` count, when the unit's streams hold ngspice's successful transient operating-point fallback line ([#12424](https://github.com/2AMLogic/klayout-tools/issues/12424)) -- evidence only, on any `status` and changing none, see [A transient operating-point fallback in a unit's streams](#a-transient-operating-point-fallback-in-a-units-streams-transient_op_recovery-12424); an `error` named `timestep_too_small`, with `time_s`, `timestep_s`, `node` and an `occurrences` count, when the unit's streams hold ngspice's `doAnalyses: … Timestep too small` abort line ([#12487](https://github.com/2AMLogic/klayout-tools/issues/12487)) -- evidence only, on any `status` and changing none, so a `pass` unit can carry it, see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487); a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
+| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, `engine_killed` after `engine_exit` when a signal klt did not send ended the engine ([#12541](https://github.com/2AMLogic/klayout-tools/issues/12541)) -- see [A unit a signal ended, and a unit's peak memory](#deck-kill-evidence); and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; an `info` named `transient_op_recovery`, with `recovered_via: "transient_op"` and an `occurrences` count, when the unit's streams hold ngspice's successful transient operating-point fallback line ([#12424](https://github.com/2AMLogic/klayout-tools/issues/12424)) -- evidence only, on any `status` and changing none, see [A transient operating-point fallback in a unit's streams](#a-transient-operating-point-fallback-in-a-units-streams-transient_op_recovery-12424); an `error` named `timestep_too_small`, with `time_s`, `timestep_s`, `node` and an `occurrences` count, when the unit's streams hold ngspice's `doAnalyses: … Timestep too small` abort line ([#12487](https://github.com/2AMLogic/klayout-tools/issues/12487)) -- evidence only, on any `status` and changing none, so a `pass` unit can carry it, see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487); a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
+| `units[].peak_rss_bytes` | Additive/optional ([#12541](https://github.com/2AMLogic/klayout-tools/issues/12541)): peak resident memory of the unit's own engine process in bytes, per unit also when units ran at the same time, and for a killed or timed-out engine. Linux only, and only for an engine whose peak is above the peak memory of the `klt` process that ran it; absent otherwise. See [A unit a signal ended, and a unit's peak memory](#deck-kill-evidence). |
+| `units[].memory_kill` | Additive/optional ([#12541](https://github.com/2AMLogic/klayout-tools/issues/12541)): present only when `SIGKILL` ended the engine (`exit_code: -9`) and a basis applied. The object of `corners[].memory_kill`: `basis` (`kernel_oom_counter` or `declared_footprint_exceeds_host`), `workers`, `host_memory_bytes`, `mem_per_worker_mb` when the request declares it, and `oom_kill_delta` on the counter basis. Never on another signal, an exit code, a unit timeout or a launch failure. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
 | `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure; their files are under `host_resolved_files`. |
 | `units[].host_resolved_files` | `{"complete": <boolean>, "sha256": {<path>: <digest or null>}}`: the model files the executing host supplied to the unit, hashed on that host (additive, [#12323](https://github.com/2AMLogic/klayout-tools/issues/12323)). `null` when unknown. See [Files the executing host supplied](#files-the-executing-host-supplied-12323). |
@@ -9535,6 +9540,87 @@ runner recorded, once. Nothing re-reads the streams on the reporting host.
 A runner released at `0.10.18` or earlier does not emit the entry, and
 neither does a `unit.json` such a runner wrote that `--resume` reuses: an
 empty `diagnostics[]` from either says nothing about an abort.
+
+<a id="deck-kill-evidence"></a>
+
+### A unit a signal ended, and a unit's peak memory (`engine_killed`, `memory_kill`, `peak_rss_bytes`, [#12541](https://github.com/2AMLogic/klayout-tools/issues/12541))
+
+A deck unit whose engine is ended by a signal klt did not send reports what it
+always did: `status: "error"`, `exit_code` as the negative signal number
+(`-9` for `SIGKILL`) and the `engine_exit` diagnostic
+(`ngspice exited with code -9`). Three additions say more. None changes a
+`status`, a count or the CLI exit code, and there is no `schema_version` bump.
+
+**`engine_killed`.** The unit's `diagnostics[]` gains one entry right after
+`engine_exit`, before the classified cause or output tail. Its message is the
+corner report's: the signal, then the pool width (`environment.max_workers`)
+and the host memory (`MemAvailable` of `MemTotal`) of the machine that ran
+the unit.
+
+```json
+{"severity": "error", "code": "engine_killed",
+ "message": "ngspice was killed by SIGKILL (not by the harness timeout) -- e.g. the OOM killer, a host reaper, or a reclaimed worker; pool width 7, host memory 29.1 GiB available of 30.8 GiB"}
+```
+
+**`units[].memory_kill`.** On `SIGKILL`, and only when a basis applies, the
+row carries the object a corner carries as `corners[].memory_kill`, with the
+same keys and `basis` values, and the `engine_killed` message states that
+evidence instead of the generic cause list. The two bases, their order and
+their limits are under "Memory-kill classification" in
+[Execution backends](#execution-backends). The counter is host-wide: under a
+pool it shows that an OOM kill occurred while the unit ran, not that this
+unit was the victim.
+
+| The engine ended by | `exit_code` | `engine_killed` | `memory_kill` |
+| --- | --- | --- | --- |
+| `SIGKILL`, and the host's `oom_kill` counter rose during the run | `-9` | "reported memory kill" | `basis: "kernel_oom_counter"` |
+| `SIGKILL`, counter flat or unreadable, `workers x options.mem_per_worker_mb` above the host's memory | `-9` | "probable memory kill (inferred, no kernel evidence)" | `basis: "declared_footprint_exceeds_host"` |
+| `SIGKILL`, neither | `-9` | the generic cause list | absent |
+| another signal, such as `SIGSEGV` | `-11` | names the signal | absent |
+| a non-zero exit code | the code | none | absent |
+| the unit's `timeout_s` (klt's own kill) | `null` | none (`timeout`) | absent |
+| a launch failure | `null` | none (`engine_not_found`) | absent |
+
+**`units[].peak_rss_bytes`.** The peak resident memory of the unit's own
+engine process, in bytes. klt reads it from the kernel when it reaps that
+process, so units that ran at the same time each carry their own figure, and
+an engine that was killed or timed out carries one too. Use it to set
+`options.mem_per_worker_mb`. The key is present only when the figure is known
+to be the engine's:
+
+- **Linux only.** On other POSIX hosts a supervisor process stands between
+  klt and the engine, and the key is absent.
+- **Only above the runner's own memory.** The kernel starts a child's peak at
+  the peak of the process that launched it and keeps it across `exec`. An
+  engine that stays below the peak memory of the `klt` process that ran it
+  would therefore read as that process's memory, so such a unit carries no
+  key. Measured on Linux 7.0 with Python 3.14: `klt sim` on a one-deck list
+  peaks at about 163 MiB, so a unit needs a larger engine than that to
+  report a figure. In one run of three concurrent stand-in engines, the two
+  that allocated 640 MiB and 320 MiB reported 650.4 MiB (after a `SIGKILL`)
+  and 330.0 MiB, and the one that allocated 8 MiB reported no key.
+- **Only for an engine that launched.** An `engine_not_found` unit has none.
+
+The figure covers the engine and any child process it waited for. It is not
+the memory of a `decks[].reduce` reducer, which runs after the engine.
+
+**Where the fields travel.** All three are part of the unit's row, so
+`unit.json` records them under `result`, and a unit that `--resume` skips
+reports the `peak_rss_bytes` its record holds. A record written before this
+change has none of them and is accepted by `--resume` as before. On `remote`
+and `batch` the worker's own runner writes the fields and the client passes
+its rows through, so a collected, split or resumed batch report carries them
+only when the fleet runner image has a `klt` with this change. A runner
+released at `0.10.18` or earlier reports none of them, and a row without
+them from such a runner says nothing about why its engine ended;
+`environment.remote.runner_klt_version` names the runner's version.
+
+**`exit_reason.units` for a deck-list job.** `klt sim --job-status` on a deck
+job that ended `failed` with exit 4 now carries the per-unit summary: the
+counts by `status` over `units[]` and the first five units that did not pass,
+each named by its `id` (a corner job names `corner_id`) with its first
+diagnostic. For a killed unit that is `engine_exit`; the row in the collected
+report holds the rest.
 
 ### Files the executing host supplied (#12323)
 
@@ -21112,7 +21198,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `osdi_load_failed` | `Error: Library <x>.osdi couldn't be loaded!` — the module is unreadable or not loadable by this ngspice. |
 | `analysis_aborted` | The engine's own abort trailer (`... simulation(s) aborted`; Xyce: `Simulation aborted due to error`) is in the log: the analysis never completed. The message quotes the engine's error line(s) (e.g. `Error: TSTOP is invalid, must be greater than zero.`), and it is reported *in addition to* the per-measurement `measurement` diagnostics, so a harness can tell "the simulator never ran" from "the event never happened" (issue #2846). Always `severity: "error"`, even if some or all `measurements[]` values were parsed before the abort: the trailer means no trustworthy result. A corner whose singular-matrix/nonconvergence narration was recovered by stepping (issue #205) has no trailer and so never gets this code. |
 | `timeout`          | The per-corner `options.timeout_s` budget was exceeded; the process is killed. |
-| `engine_killed`    | The engine process died from a signal the harness did not send (OOM killer, host reaper, reclaimed worker). `corners[].engine_killed_by_signal` names it (issue #2848). Always `error`; accepted by `options.fail_on_diagnostic`. A harness `timeout` is never reported this way. The message quotes the last ~20 lines of engine output (issue #3067) and names the pool width and host memory (`MemAvailable` of `MemTotal`); on a corner with a `measurements[].search` it says how far the search got (see "Bisection / threshold search"); on a `SIGKILL` it says whether a memory kill is the reported or the probable cause, and the corner gains `memory_kill` -- see "Memory-kill classification" under "Execution backends" (issue #8357). |
+| `engine_killed`    | The engine process died from a signal the harness did not send (OOM killer, host reaper, reclaimed worker). `corners[].engine_killed_by_signal` names it (issue #2848). Always `error`; accepted by `options.fail_on_diagnostic`. A harness `timeout` is never reported this way. The message quotes the last ~20 lines of engine output (issue #3067) and names the pool width and host memory (`MemAvailable` of `MemTotal`); on a corner with a `measurements[].search` it says how far the search got (see "Bisection / threshold search"); on a `SIGKILL` it says whether a memory kill is the reported or the probable cause, and the corner gains `memory_kill` -- see "Memory-kill classification" under "Execution backends" (issue #8357). A deck-list unit carries the same diagnostic after its `engine_exit`, and `units[].memory_kill` (issue #12541) -- see [A unit a signal ended, and a unit's peak memory](#deck-kill-evidence). |
 | `engine_aborted`   | The engine exited with a non-zero code (`corners[].engine_exit_code`) without a classifiable cause in its log. (A clean exit that wrote no log, or a non-zero exit with no log file at all, is reported as `unknown` with the exit status and output tail, issue #3016.) Always `error`; accepted by `options.fail_on_diagnostic`. The message carries the exit code and the last ~20 lines of engine stderr/stdout/log, also with `keep_artifacts: false` and on the batch backend. When a corner carries `engine_aborted` or `engine_killed`, its per-measurement `measurement ... produced no value` diagnostics are omitted (the measurement results stay `error`), so `diagnostics[0]` names the cause (issue #3067). |
 | `measurement`      | A declared `.meas` produced no value (missing, not a `"fail"` — see below). |
 | `measurement_absent` | Issue #2925. An `optional: true` measurement produced no value (`severity: "info"`; the measurement is `status: "absent"` and the corner is not graded `error` for it -- by default it may still grade `pass`). Two ways to make absence fail the grade: select the code in `options.fail_on_diagnostic` (request-wide, distrusts the whole corner) or declare `on_absent: "inconclusive"` on the measurement (issue #11903, per measurement, adds the `measurement_unevaluated` marker). See "Optional measurements". |
@@ -23077,6 +23163,11 @@ and local shards share that mark. When a dispatch can run multiple corners
 at once, every corner omits `peak_rss_bytes` from its checkpoint and final
 report. A single corner or a sweep limited to one corner at a time can still
 report the estimate.
+
+A deck-list unit reads its engine's figure per child process instead, so
+concurrent units each report `units[].peak_rss_bytes` -- on Linux, for an
+engine that used more memory than the `klt` process that ran it. See
+[A unit a signal ended, and a unit's peak memory](#deck-kill-evidence).
 
 **Simulated-time-reached on timeout is not available.** Measured on
 ngspice 46 in `-b` mode: no periodic progress output is emitted to the log or
