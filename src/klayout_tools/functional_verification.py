@@ -196,9 +196,8 @@ import json  # noqa: F401 -- tests reach it as fv.json
 import os
 import subprocess
 import sys
-from typing import Any, NamedTuple
+from typing import Any
 
-from . import _verilog_top
 from ._artifact_envelope import ANCHOR_CWD as ANCHOR_CWD
 from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
@@ -208,7 +207,6 @@ from ._jsonnum import is_int
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
-from ._provenance import sha256_file_required
 from .env_provenance import repo_relative_path as repo_relative_path
 from .env_provenance_repo import checkout_roots
 from .functional_verification_base import (  # noqa: F401 - public re-exports
@@ -249,7 +247,6 @@ from .functional_verification_initial_state import (
     SEED_PLUSARG,
     build_initial_state_verilog,
     count_d_nets,
-    resolve_module_plusargs,
 )
 from .functional_verification_missing_results import _missing_results_hint
 from .functional_verification_pdk import _resolve_defines
@@ -438,61 +435,6 @@ def load_request_arg(
 # ---------------------------------------------------------------------------
 # request field validation
 # ---------------------------------------------------------------------------
-
-
-class _TestbenchTarget(NamedTuple):
-    module: str
-    module_dirs: list[str]
-    testcase: str | list[str] | None
-    plusargs: list[str]
-    module_path: str | None  # Only resolved for a cocotb run or a pinned check.
-
-    def module_sha256(self) -> str:
-        assert self.module_path is not None
-        try:
-            return sha256_file_required(self.module_path)
-        except OSError as exc:
-            raise FunctionalVerificationError(
-                f"Cannot read testbench module {self.module_path!r}: {exc}"
-            ) from exc
-
-
-def _resolve_testbench(
-    testbench: Any, request_dir: str, *, require_module: bool = True
-) -> _TestbenchTarget:
-    """Resolve a cocotb testbench without importing it.
-
-    Runs and pinned checks need the first matching file on ``testbench.search_path``
-    (defaulting to the request directory). Legacy checks validate only the declaration.
-    During execution this check catches a missing module before cocotb imports
-    it inside the simulator. In that case cocotb can exit zero and write no
-    ``results.xml``, leaving no test results to grade.
-    """
-    if not isinstance(testbench, dict):
-        raise FunctionalVerificationError("request.testbench must be a JSON object")
-
-    module = testbench.get("module")
-    if not isinstance(module, str) or not module:
-        raise FunctionalVerificationError(
-            "request.testbench.module must be a non-empty string"
-        )
-    if module.endswith(".py") or os.sep in module or "/" in module:
-        raise FunctionalVerificationError(
-            f"request.testbench.module must be a Python module name, not a "
-            f"path: {module!r}"
-        )
-
-    module_dirs, module_path = _resolve_testbench_module(
-        testbench.get("search_path"), request_dir, module, require_module=require_module
-    )
-
-    testcase = _verilog_top.testcase(
-        testbench.get("testcase"),
-        "request.testbench.testcase",
-        FunctionalVerificationError,
-    )
-    plusargs = resolve_module_plusargs(testbench, FunctionalVerificationError)
-    return _TestbenchTarget(module, module_dirs, testcase, plusargs, module_path)
 
 
 def _resolve_options(
@@ -1998,7 +1940,8 @@ from .functional_verification_runs import (  # noqa: E402, F401
 )
 from .functional_verification_search_path import (  # noqa: E402, F401
     _reject_env_pythonpath,
-    _resolve_testbench_module,
+    _resolve_testbench,
+    _TestbenchTarget,
     resolve_testbench_search_dirs,
 )
 from .functional_verification_verilog_top import (  # noqa: E402, F401

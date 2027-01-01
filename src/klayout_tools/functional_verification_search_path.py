@@ -13,7 +13,67 @@ is re-exported from there.
 from __future__ import annotations
 
 import os
-from typing import Any
+from typing import Any, NamedTuple
+
+from . import _verilog_top
+from ._provenance import sha256_file_required
+from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_initial_state import resolve_module_plusargs
+
+
+class _TestbenchTarget(NamedTuple):
+    module: str
+    module_dirs: list[str]
+    testcase: str | list[str] | None
+    plusargs: list[str]
+    module_path: str | None  # Only resolved for a cocotb run or a pinned check.
+
+    def module_sha256(self) -> str:
+        assert self.module_path is not None
+        try:
+            return sha256_file_required(self.module_path)
+        except OSError as exc:
+            raise FunctionalVerificationError(
+                f"Cannot read testbench module {self.module_path!r}: {exc}"
+            ) from exc
+
+
+def _resolve_testbench(
+    testbench: Any, request_dir: str, *, require_module: bool = True
+) -> _TestbenchTarget:
+    """Resolve a cocotb testbench without importing it.
+
+    Runs and pinned checks need the first matching file on ``testbench.search_path``
+    (defaulting to the request directory). Legacy checks validate only the declaration.
+    During execution this check catches a missing module before cocotb imports
+    it inside the simulator. In that case cocotb can exit zero and write no
+    ``results.xml``, leaving no test results to grade.
+    """
+    if not isinstance(testbench, dict):
+        raise FunctionalVerificationError("request.testbench must be a JSON object")
+
+    module = testbench.get("module")
+    if not isinstance(module, str) or not module:
+        raise FunctionalVerificationError(
+            "request.testbench.module must be a non-empty string"
+        )
+    if module.endswith(".py") or os.sep in module or "/" in module:
+        raise FunctionalVerificationError(
+            f"request.testbench.module must be a Python module name, not a "
+            f"path: {module!r}"
+        )
+
+    module_dirs, module_path = _resolve_testbench_module(
+        testbench.get("search_path"), request_dir, module, require_module=require_module
+    )
+
+    testcase = _verilog_top.testcase(
+        testbench.get("testcase"),
+        "request.testbench.testcase",
+        FunctionalVerificationError,
+    )
+    plusargs = resolve_module_plusargs(testbench, FunctionalVerificationError)
+    return _TestbenchTarget(module, module_dirs, testcase, plusargs, module_path)
 
 
 def resolve_testbench_search_dirs(
@@ -41,7 +101,7 @@ def _resolve_testbench_module(
     module pin only needs shape validation, so skip expansion and lookup.
     """
     if search_path is not None:
-        shape_error = _fv.FunctionalVerificationError(
+        shape_error = FunctionalVerificationError(
             "request.testbench.search_path must be a non-empty string or a "
             "non-empty array of non-empty strings when given"
         )
@@ -75,7 +135,7 @@ def _resolve_testbench_module(
         else "next to the request"
     )
     expected = ", ".join(f"'{path}'" for path in candidates)
-    raise _fv.FunctionalVerificationError(
+    raise FunctionalVerificationError(
         f"testbench module not found: expected {expected} "
         f"(request.testbench.module names a Python module resolved via {location})",
         carried=(module,),
@@ -89,7 +149,7 @@ def _reject_env_pythonpath(env: dict[str, str], where: str = "request.env") -> N
     directories in ``testbench.search_path`` is the supported way to put
     them on the bench's import path. ``where`` names the env field."""
     if "PYTHONPATH" in env:
-        raise _fv.FunctionalVerificationError(
+        raise FunctionalVerificationError(
             f"{where} cannot set PYTHONPATH -- cocotb overwrites it from the "
             "calling process's sys.path, so it would silently do nothing; list "
             "the directories in request.testbench.search_path instead"

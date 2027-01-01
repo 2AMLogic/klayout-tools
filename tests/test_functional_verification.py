@@ -368,29 +368,15 @@ def test_testbench_search_path_must_be_a_nonempty_string(tmp_path):
         run_functional_verification(request_path)
 
 
-def test_testbench_search_path_relative_resolves_against_request_dir(tmp_path):
-    """`testbench.search_path` follows the same absolute-or-relative-to-the-
-    request convention `sources` entries already use (issue #1003) -- a
-    testbench that lives in a sibling directory is found without being
-    copied or symlinked next to the request."""
+@pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
+def test_testbench_search_path_resolves_shared_module(tmp_path, absolute):
+    """A relative search directory resolves against the request (issue #1003)."""
     shared = tmp_path / "shared-testbenches"
     shared.mkdir()
     _write(shared / "test_gcd.py", _TESTBENCH)
+    search_path = str(shared) if absolute else shared.name
     target = fv._resolve_testbench(
-        {"module": "test_gcd", "search_path": "shared-testbenches"}, str(tmp_path)
-    )
-    assert target.module == "test_gcd"
-    assert target.module_dirs == [str(shared.resolve())]
-    assert target.module_path == str(shared.resolve() / "test_gcd.py")
-
-
-def test_testbench_search_path_absolute(tmp_path):
-    _write(tmp_path / "gcd.v", _GCD_RTL)
-    shared = tmp_path / "elsewhere"
-    shared.mkdir()
-    _write(shared / "test_gcd.py", _TESTBENCH)
-    target = fv._resolve_testbench(
-        {"module": "test_gcd", "search_path": str(shared)}, str(tmp_path)
+        {"module": "test_gcd", "search_path": search_path}, str(tmp_path)
     )
     assert target.module == "test_gcd"
     assert target.module_dirs == [str(shared.resolve())]
