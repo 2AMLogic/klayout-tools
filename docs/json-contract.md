@@ -624,15 +624,16 @@ unchanged. An absent `stale` is not proof that the worker is alive. See
 `running_seconds` number (issue #12458): while `state` is `running`, the wall
 time in seconds from the record's `started_at` to the read, rounded to 0.1 s
 and measured on the reading host's clock. The runner's own `started_at`,
-`updated_at` and `elapsed_seconds` are passed through as written. Those two
-are the time of the runner's last write and the time from `started_at` to that
-write; the fleet harness writes at state transitions only, so during a long
-job command they stay at the values from just before the command started
-while `running_seconds` grows on every read. The field is absent for every
-other state (`pending`, `interrupted` and the terminal ones, whose
-`elapsed_seconds` is the job's duration and does not change between reads) and
-when `started_at` is missing, unparseable or later than the read: no negative
-or substitute duration is reported and the read still exits `0`. Three
+`updated_at` and `elapsed_seconds` are passed through as written.
+`updated_at` is the time of the runner's last write and `elapsed_seconds` the
+time from `started_at` to that write; the fleet harness writes at state
+transitions only, so during a long job command both stay at the values from
+just before the command started while `running_seconds` grows on every read.
+The field is absent for every other state (`pending`, `interrupted` and the
+terminal ones, whose `elapsed_seconds` is the job's duration and does not
+change between reads) and when `started_at` is missing, unparseable or later
+than the read: no negative or substitute duration is reported and the read
+still exits `0`. Three
 readings stay distinct. `running_seconds` is wall time. `updated_at`,
 `elapsed_seconds` and `stale` / `stale_seconds` describe the runner's last
 update. Only `progress`, when the runner publishes one, is evidence that the
