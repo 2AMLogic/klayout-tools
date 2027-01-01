@@ -7,7 +7,7 @@ import contextlib
 import json
 import os
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from . import _provenance
@@ -56,13 +56,15 @@ def unit_input_key(
     staging_root: str,
     path_field: str = "staged",
     hash_host_resolved: bool = True,
+    hash_file: Callable[[str], str | None] | None = None,
 ) -> dict[str, Any]:
     """The engine-independent part of a unit's resume key: the content
     hashes of its deck, declared inputs and staged include closure (by
     unit-relative name), its declared outputs, and its timeout. A seed the
     caller bakes into the deck is part of ``deck_sha256``. Resume checks
     the source paths. Execution hashes the copies staged in the unit directory
-    before launch configuration or the engine can modify them.
+    before launch configuration or the engine can modify them. An attach
+    supplies a cached ``hash_file`` for files shared across decks.
 
     ``hash_host_resolved`` (issue #10656) also keys ``host_resolved``: one
     ``{"target", "sha256"}`` per target the deck leaves to this host, in the
@@ -78,11 +80,11 @@ def unit_input_key(
     A lookup on a host that cannot vouch for those files passes ``False``: on
     ``batch`` they are the worker's (issue #10639)."""
 
+    digest = hash_file or _provenance.sha256_file
+
     def hashes(refs: list[dict[str, Any]]) -> dict[str, str | None]:
         return {
-            ref["name"]: _provenance.sha256_file(
-                os.path.join(staging_root, ref[path_field])
-            )
+            ref["name"]: digest(os.path.join(staging_root, ref[path_field]))
             for ref in refs
         }
 

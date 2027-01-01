@@ -470,6 +470,18 @@ its `process` name selected, and `corners[].process_section_lib_sha256`, the
 SHA-256 of the library each of those sections was read from, in the same order.
 No `schema_version` bump.
 
+`klt sim` corner reports include the caller's job label as
+`environment.run_context` (issue #12426) when `$KLT_SIM_RUN_CONTEXT` is set
+and nonblank. It must be a flat JSON object with unique keys and at most
+4096 characters after trimming whitespace. Values may be strings, finite
+numbers, booleans or `null`. Strings such as `"002"` stay intact. Invalid
+input returns the usual error envelope (exit 1) before dispatch.
+The label is unauthenticated and never affects `request_identity`. Its
+`job_id` stays inside `run_context` and cannot populate `corners[].job_id`
+or `environment.remote`. Deck-list and command-list reports omit the field.
+No `schema_version` bump. See "Which job ran it" in
+[`docs/cli/sim.md`](cli/sim.md).
+
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on
 `local`; off-host, the worker's own report carries it). When the request sets

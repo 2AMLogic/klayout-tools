@@ -189,6 +189,27 @@ def test_per_report_fields_become_arrays(tmp_path, shard_reports):
     assert [s["id"] for s in merged["merge"]["shards"]] == ["tt", "ss"]
 
 
+def test_run_context_preserves_boolean_and_numeric_job_ids(tmp_path, shard_reports):
+    shard_reports["tt"]["environment"]["run_context"] = {"job_id": True}
+    shard_reports["ss"]["environment"]["run_context"] = {"job_id": 1}
+    paths = [_write(tmp_path, f"{k}.report", r) for k, r in shard_reports.items()]
+    merged = sim_merge.merge_reports(_plan(tmp_path, shard_reports), paths[::-1])
+
+    contexts = merged["environment"]["run_context"]
+    assert isinstance(contexts, list)
+    assert contexts[0]["job_id"] is True
+    assert type(contexts[1]["job_id"]) is int and contexts[1]["job_id"] == 1
+
+
+def test_run_context_ignores_key_order_when_shards_agree(tmp_path, shard_reports):
+    shard_reports["tt"]["environment"]["run_context"] = {"job_id": 1, "retry": False}
+    shard_reports["ss"]["environment"]["run_context"] = {"retry": False, "job_id": 1}
+    paths = [_write(tmp_path, f"{k}.report", r) for k, r in shard_reports.items()]
+    merged = sim_merge.merge_reports(_plan(tmp_path, shard_reports), paths)
+
+    assert merged["environment"]["run_context"] == {"job_id": 1, "retry": False}
+
+
 def test_input_order_does_not_change_the_output(tmp_path, shard_reports):
     manifest = _plan(tmp_path, shard_reports)
     forward = [_write(tmp_path, f"{k}.report", r) for k, r in shard_reports.items()]

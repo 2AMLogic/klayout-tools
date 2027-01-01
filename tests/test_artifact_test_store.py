@@ -229,6 +229,32 @@ def test_a_verify_report_names_the_test_store_as_its_mode(run, stored):
     assert "mode" not in stored.report
 
 
+def test_verifying_one_selected_entry_is_marked_too(server, run, stored, tmp_path):
+    """``verify MANIFEST#SELECTOR`` (issue #12452) is the same real check: its
+    report, and its refusal of a selector naming no entry, are marked."""
+    second = tmp_path / "second.json"
+    second.write_bytes(b"a second object\n")
+    code, _ = run.json(
+        "put", str(second), "--manifest", str(stored.manifest), "--repo", REPO
+    )
+    assert code == 0
+    stored.object.unlink()
+
+    # The missing object is the other entry: the selected one alone is checked.
+    code, report = run.json("verify", f"{stored.manifest}#second.json")
+    assert (code, report["entry_count"]) == (0, 1)
+    assert report["manifest"] == str(stored.manifest)
+    assert (report["test_store"], report["mode"]) == (True, "test_store")
+
+    code, report = run.json("verify", f"{stored.manifest}#report.json")
+    assert _outcome(code, report) == (3, "missing")
+    assert (report["test_store"], report["mode"]) == (True, "test_store")
+
+    code, document = run.json("verify", f"{stored.manifest}#no-such-entry")
+    assert _outcome(code, document) == (1, "entry_not_found")
+    assert _marked(document)
+
+
 def test_a_throttled_broker_runs_out_of_retries_without_sleeping(
     server, run, stored, monkeypatch
 ):

@@ -4675,27 +4675,27 @@ The same per-bit expansion covers the other `assign` shapes Yosys emits
 base (`assign flags = 8'h00;`, `assign unused = 1'h0;` — each bit tied to
 `__CONST0__`/`__CONST1__`, `x`/`z` digits rejected), and a left-hand-side
 concatenation of plain nets/bit-selects (`assign { w[7], w[4] } = 2'h0;`).
-Both sides must be the same width. The bits are then bound to the cell's
-real `<PORT>[<index>]` pins from the library's `.subckt` header, **ordered
-by bit index, highest first**: the highest index is the MSB, matching the
-`[N-1:0]` port declarations of the real vector-ported macros checked
-(sky130's OpenRAM `sky130_sram_*`, whose pins are named `din0[31]` …
-`din0[0]`, and gf180mcu's `gf180mcu_fd_ip_sram__*`, named `D[7]` … `D[0]`).
-The bit index decides the binding, not the pin's position in the header.
-For a parsed sub-module the bus port's own declared range decides it. Some
-cases are application errors (exit 1): a bit count that differs from the
-port's pin count (named with the instance, port and both widths, never a
-silent truncate or pad), a range slice of an undeclared bus or against its
-declared direction, an undeclared plain concatenation operand, and an
-unsized, `x`/`z`, or overflowing constant. Replication (`{N{x}}`) and a
-nested concatenation are application errors too. A library whose bus pins
-are not named `<PORT>[<index>]` (e.g. `D<7>`) has no per-bit pins to bind
-to, so it fails the same way rather than guessing. One limit of the compare
-itself also applies here: KLayout pairs nets by topology, so swapping two
-bits that are each a bare top-level pin (or the two constant tie nets) would
-not change the compare result. The conversion's bit order is
-therefore fixed by the rule above and tested directly, not left to the
-compare.
+Both sides must be the same width.
+
+In a library's `.subckt` header, a bus pin can have a single numeric index
+in square or angle brackets, such as `D[7]` or `D<7>` (issue #12464). Bits bind
+**by numeric index, highest first**, following the `[N-1:0]` convention.
+For example, given `input [1:0] a;` and `.A(a)`, a header listing `A<0> A<1>`
+connects `a[1]` to `A<1>` and `a[0]` to `A<0>`. The converted SPICE keeps
+the library's pin names and header order. For a parsed Verilog sub-module,
+the bus port's own declared range determines bit order.
+
+If a connected port has two pins for the same bit, such as `A[0]` and
+`A<0>`, the error names both pins. A width mismatch names the instance,
+port and both widths. These are application errors (exit 1), as are a
+range slice of an undeclared bus or against its declared direction, an
+undeclared plain concatenation operand, an unsized, `x`/`z`, or overflowing
+constant, replication (`{N{x}}`), and nested concatenation.
+
+By default, [top-level pin anchoring](#top-level-pin-anchoring-issue-2692)
+makes a swap of two shared top-level address pins a `mismatch`. With
+anchoring disabled, KLayout can pair topologically identical nets even
+when swapped. Interior nets such as constant ties remain unanchored.
 
 Anything else — positional (non-named) instance connections, a general
 expression, `always`/`case`/other behavioral statements, an ANSI-style

@@ -162,25 +162,30 @@ def add_artifact_parser(
 
     verify_parser = artifact_sub.add_parser(
         "verify",
-        help="check every manifest entry's size and sha256 against the "
-        "store, or re-hash local files in place with --local",
+        help="check manifest entries' size and sha256 against the store "
+        "(every entry, or the one MANIFEST#SELECTOR names), or re-hash local "
+        "files in place with --local",
         description=(
             "Against the broker: stat each entry, then fetch and re-hash "
-            "it. With --local no broker is contacted at all: each entry "
+            "it. MANIFEST[#SELECTOR] checks that one entry alone (SELECTOR "
+            "is an entry's sha256 or name): no other entry is stat'ed or "
+            "fetched, and the report and exit code describe it alone. With "
+            "--local no broker is contacted at all: each entry "
             "whose name resolves to a file under --root is re-hashed in "
             "place and its sha256 and size compared to the manifest, so a "
             "committed summary can be checked in a clean checkout with no "
             "credential. Exits 3 if any checked entry is missing or "
-            "mismatched, 1 on a broker refusal, a bad manifest, a local "
-            "run in which no entry resolved, or a local entry name that "
-            "escapes the verify root."
+            "mismatched, 1 on a broker refusal, a bad manifest, a selector "
+            "matching no entry, a local run in which no entry resolved, or "
+            "a local entry name that escapes the verify root."
         ),
     )
     verify_parser.add_argument(
         "manifest",
         metavar="MANIFEST",
-        help="manifest to check; with --local, MANIFEST[#SELECTOR] checks "
-        "one entry (SELECTOR is an entry's sha256 or name)",
+        help="manifest to check; MANIFEST[#SELECTOR] checks one entry "
+        "(SELECTOR is an entry's sha256 or name), against the broker or "
+        "with --local",
     )
     verify_parser.add_argument(
         "--local",

@@ -16,7 +16,6 @@ from . import (
     sim_batch_launch_fields,
     sim_batch_launch_process,
     sim_batch_observer,
-    sim_batch_plan,
     sim_batch_receipt,
     sim_batch_shards,
     sim_batch_transport,
@@ -424,48 +423,46 @@ def attach_split(
     reports: list[dict[str, Any]] = []
     shards: list[dict[str, Any]] = []
     unfinished: list[dict[str, Any]] = []
-    for index, ids in enumerate(slices):
-        entry = manifest.prior[str(index)]
-        job_id = str(entry["job_id"])
-        sub = _slice_request(collection_request, ids)
-        _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
-        units = worker[sim_decks.DECKS_FIELD]
-        try:
-            config = sim_batch.resolve_batch_config(
-                sub,
-                corner_count=1,
-                timeout_s=sim_batch_plan.deck_serial_worst_s(units),
-                check_runner=False,
-                check_budget_ceiling=False,
-            )
-            report, state = sim_decks_reattach.attach_shard(
-                config,
-                manifest,
-                entry,
-                worker,
-                outdir,
-                request,
-                collect_partial=collect_partial,
-            )
-        except sim_batch.BatchError as exc:
-            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-        report["environment"]["remote"].update(launch_facts(entry))
-        if state not in ("collected", "failed"):
-            unfinished.append(
-                {"index": index, "job_id": job_id, "state": state, "unit_ids": ids}
-            )
-        reports.append(report)
-        summary = _shard_summary(index, ids, job_id, state)
-        remote = report["environment"]["remote"]
-        sim_decks_reattach.mark_settled(manifest, index, report, state)
-        if "max_launch_attempts" in remote:
-            summary["max_launch_attempts"] = remote["max_launch_attempts"]
-        summary["capacity"] = remote.get("capacity")
-        shards.append(summary)
+    with sim_decks_attach.collecting_shards(
+        collection_request, manifest, slices, request_dir=request_dir, outdir=outdir
+    ) as staged:
+        for index, ids in enumerate(slices):
+            entry = manifest.prior[str(index)]
+            job_id = str(entry["job_id"])
+            sub = _slice_request(collection_request, ids)
+            _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
+            units = worker[sim_decks.DECKS_FIELD]
+            try:
+                config = sim_decks_reattach._collect_config(sub, units)
+                report, state = sim_decks_reattach.attach_shard(
+                    config,
+                    manifest,
+                    entry,
+                    worker,
+                    outdir,
+                    request,
+                    collect_partial=collect_partial,
+                    staged=staged,
+                )
+            except sim_batch.BatchError as exc:
+                raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+            remote = report["environment"]["remote"]
+            remote.update(launch_facts(entry))
+            if state not in ("collected", "failed"):
+                unfinished.append(
+                    {"index": index, "job_id": job_id, "state": state, "unit_ids": ids}
+                )
+            reports.append(report)
+            summary = _shard_summary(index, ids, job_id, state)
+            sim_decks_reattach.mark_settled(manifest, index, report, state)
+            if "max_launch_attempts" in remote:
+                summary["max_launch_attempts"] = remote["max_launch_attempts"]
+            summary["capacity"] = remote.get("capacity")
+            shards.append(summary)
     extra = config.launch_environment(shards=shards)
     if unfinished:
         extra.update(unfinished_shards=unfinished, resumable=True)
-    return merge_reports(
+    merged = merge_reports(
         reports,
         shards,
         outdir=outdir,
@@ -473,6 +470,7 @@ def attach_split(
         order=_order(request),
         extra_remote=extra,
     )
+    return staged.checks.note_uncompared(merged) if staged else merged
 
 
 def attach(
@@ -496,5 +494,5 @@ def attach(
                 collect_partial=collect_partial,
             )
     return sim_decks_attach.attach_single_job(
-        request, worker_request, attach_job_id, outdir=outdir
+        request, worker_request, attach_job_id, request_dir=request_dir, outdir=outdir
     )

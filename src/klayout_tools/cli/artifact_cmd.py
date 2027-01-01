@@ -21,10 +21,12 @@ and the text of either ends with a line naming the test store.
 Exit codes:
     0 - put: every file stored (or already present). get: the object was
         fetched, re-hashed, matched and written (``--all``: every entry
-        restored or already present). verify: every entry ok.
+        restored or already present). verify: every checked entry ok.
     1 - not done: no broker configured, a broker refusal (its ``error`` and
         ``message`` are in the error envelope), an unreachable broker, a
-        malformed manifest, an unreadable input, or -- for get -- fetched
+        malformed manifest, an unreadable input, a verify ``#SELECTOR``
+        naming no entry or entries of different digests
+        (``entry_not_found``), or -- for get -- fetched
         bytes that did not re-hash to the manifest's digest and the key's
         (nothing is written) -- ``output.ERROR_EXIT_CODE``. put adds: a
         ``--manifest`` that cannot be written (``write_failed``; the files
@@ -41,7 +43,8 @@ Exit codes:
         broker without a delete op (404/405/501) is code
         ``unsupported_operation``, other refusals ``broker_refused``.)
     3 - verify: ran, and at least one checked entry is missing or
-        mismatched (broker-backed or --local). get --all: ran, and at least
+        mismatched (broker-backed or --local; with a ``#SELECTOR`` the one
+        selected entry). get --all: ran, and at least
         one entry was not restored (missing, mismatched, ``output_exists``
         or ``no_name``)
 (2 is reserved for argparse usage errors.)
@@ -343,15 +346,21 @@ def run_verify(args: argparse.Namespace) -> int:
             args.format,
             exit_code=2,
         )
+    path, _, selector = args.manifest.partition("#")
     client = None
     try:
         client = store.resolve_broker(args.broker)
-        report = store.verify_manifest(
-            client, args.manifest, progress=store.progress_to_stderr
-        )
+        if selector:
+            report = store.verify_selected(
+                client, path, selector, progress=store.progress_to_stderr
+            )
+        else:
+            report = store.verify_manifest(
+                client, path, progress=store.progress_to_stderr
+            )
     except store.ArtifactError as exc:
         return _error("verify", exc, args.format, client)
-    payload = {"schema_version": 1, "manifest": args.manifest, **report}
+    payload = {"schema_version": 1, "manifest": path, **report}
     # A test store's check is no store verification: the mode says which it was.
     _emit(client, payload, args.format, _print_verify_text, mode="test_store")
     return 0 if report["status"] == "ok" else EXIT_VERIFY_FAILED

@@ -60,6 +60,7 @@ import mimetypes
 import os
 import re
 import subprocess
+from collections.abc import Callable
 from typing import Any
 
 from . import build_identity
@@ -69,22 +70,24 @@ from .artifact_put import upload
 from .artifact_verify import (
     _CHUNK,
     _SHA256_RE,
+    _URI_RE,
     CLIENT_KINDS,
     MANIFEST_SCHEMA_VERSION,
     ArtifactError,
     BrokerClient,
     FetchTarget,
+    _check_entries,
     _check_key,
     check_repo,
     key_digest,
     load_manifest,
     repo_from_key,
-    uri_for_key,
     uri_key,
 )
 
 # Re-exported (`X as X`) because importers reach them through this module:
-# `cli/artifact_cmd.py` calls `store.verify_manifest`/`store.resolve_broker`,
+# `cli/artifact_cmd.py` calls `store.verify_manifest`/`store.verify_selected`/
+# `store.resolve_broker`,
 # `cli/parser.py` and the test suite read `ENV_BROKER`, the rate-limit
 # ceilings and the manifest validators off `store`.
 from .artifact_verify import ENTRY_OPTIONAL_FIELDS as ENTRY_OPTIONAL_FIELDS
@@ -183,6 +186,19 @@ def target_for_uri(uri: str, repo: str | None) -> FetchTarget:
         sha256=sha256,
         key=key,
     )
+
+
+def uri_for_key(key: str) -> str:
+    """The manifest ``uri`` for a broker key: ``artifact:<key>``, the key
+    verbatim. A key that would not read back as itself is refused."""
+    uri = f"{URI_SCHEME}:{key}"
+    match = _URI_RE.match(uri)
+    if match is None or match.group(1) != key:
+        raise ArtifactError(
+            "the artifact broker's key cannot be written as a manifest uri",
+            "broker_bad_response",
+        )
+    return uri
 
 
 def producer_block(
@@ -289,6 +305,24 @@ def select_entry(
         target = f"matching {selector!r}" if selector else "(pass PATH#<sha256|name>)"
         raise ArtifactError(f"manifest {path} has {what} {target}", "entry_not_found")
     return matches[0]
+
+
+def verify_selected(
+    client: Any,
+    path: str,
+    selector: str,
+    progress: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Check the one entry of the manifest at ``path`` that ``selector``
+    names (its sha256 or ``name``) against the store -- the broker-backed
+    ``MANIFEST#SELECTOR`` form of ``verify`` (issue #12452) -- and report on
+    that entry alone, in the :func:`verify_manifest` shape: no other entry
+    is stat'ed or fetched, so confirming one object costs one download. The
+    whole manifest is still validated first; a selector naming no entry, or
+    entries with different digests, is ``entry_not_found`` before any broker
+    request."""
+    entry = select_entry(load_manifest(path), selector, path)
+    return _check_entries(client, [entry], progress)
 
 
 # --------------------------------------------------------------------------

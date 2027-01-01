@@ -15,9 +15,8 @@ klt artifact get REF -o OUT|- [--repo OWNER/NAME] [--force] [--broker URL]
     [--format text|json]
 klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force] [--broker URL]
     [--format text|json]
-klt artifact verify MANIFEST [--broker URL] [--format text|json]
-klt artifact verify MANIFEST[#SELECTOR] --local [--root DIR]
-    [--format text|json]
+klt artifact verify MANIFEST[#SELECTOR] [--broker URL] [--format text|json]
+klt artifact verify MANIFEST[#SELECTOR] --local [--root DIR] [--format text|json]
 klt artifact test-store --dir DIR [--port N] [--format text|json]
 ```
 
@@ -478,6 +477,27 @@ reported as a `hash_mismatch`. A throttled broker (HTTP 429) is
 retried with backoff first (see below), so a rate limit that persists fails the
 run as `broker_rate_limited`, not as an unverified or mismatched entry.
 
+### Verifying one entry (`#SELECTOR`, issue #12452)
+
+```
+klt artifact verify MANIFEST[#SELECTOR] [--broker URL] [--format text|json]
+```
+
+`SELECTOR` is an entry's `sha256` or `name`, as for `get`. Exactly that one
+entry is checked — `stat`, then a hashed `get` — and the other entries are
+neither stat'ed nor fetched, so confirming one layout out of a manifest that
+lists many costs one download, not all of them. The run reports on that entry
+alone: `--format json` is the whole-manifest shape with `manifest` the path
+without the `#SELECTOR`, one result in `entries` and `entry_count: 1`; the text
+report and the heartbeat below count it alone; and the exit code is that
+entry's — `0` when it is `ok`, `3` with its per-entry verdict (`missing`,
+`size_mismatch`, `hash_mismatch`, `key_mismatch`) otherwise, whatever the state
+of the other entries. The manifest is still validated as a whole first, and the
+selector follows `get`'s rules: repeated entries for one digest count once,
+and a selector matching no entry — or entries of different digests — exits `1`
+with `entry_not_found` before any broker request. A broker refusal exits `1`
+as for a whole-manifest run.
+
 ### Progress on a long verify (issue #8985)
 
 Entries are checked one at a time, and the report is written only once the
@@ -607,7 +627,9 @@ success and no other status is retried. When they run out the error has
 `attempts` and, if sent, `retry_after_s`. The exit code stays `1`.
 
 `--format json`: `{schema_version: 1, manifest, status: "ok"|"failed",
-entry_count, failed_count, entries: [{sha256, name, size, status, ...}]}`.
+entry_count, failed_count, entries: [{sha256, name, size, status, ...}]}` —
+with a `#SELECTOR`, `manifest` is the path without the selector and the counts
+cover the one selected entry.
 
 ## Standalone verifier (no `klt` install)
 
@@ -620,7 +642,9 @@ above, with a CLI of its own:
 python artifact_verify.py MANIFEST --broker URL [--format text|json]
 ```
 
-(`--broker` may be omitted when `KLT_ARTIFACT_BROKER` is set.) Vendor it by
+(`--broker` may be omitted when `KLT_ARTIFACT_BROKER` is set.) It takes a plain
+`MANIFEST` and checks every entry; the `MANIFEST#SELECTOR` form above is a
+`klt artifact verify` argument. Vendor it by
 copying that one file out of a `klayout-tools` release tag, or out of the
 installed wheel's `klayout_tools/` directory. It runs under `python -I` with
 no `klt`, no `klayout` and no third-party packages, emits the same
@@ -952,9 +976,9 @@ Campaign outputs are cited the same way.
 | Code | Meaning |
 |---|---|
 | `0` | Done: stored, fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
-| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`), a `put --manifest` that cannot be written (`write_failed`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), or an entry of a kind the client cannot fetch (`bad_kind`), or — a single-object `get` and `get --all` alike — an output path that cannot be written (`write_failed`) |
+| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`), a `put --manifest` that cannot be written (`write_failed`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify` with a `#SELECTOR` — a selector matching no entry or entries of different digests (`entry_not_found`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), or an entry of a kind the client cannot fetch (`bad_kind`), or — a single-object `get` and `get --all` alike — an output path that cannot be written (`write_failed`) |
 | `2` | Usage error |
-| `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
+| `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`; with a `#SELECTOR`, the one selected entry) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
 
 `test-store` exits `0` when it is interrupted after serving and `1` when it
 cannot start (`test_store_failed`). The codes above are the same against a
