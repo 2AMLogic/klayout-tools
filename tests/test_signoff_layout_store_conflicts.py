@@ -8,12 +8,16 @@ import pytest
 
 from klayout_tools import artifact_objects as store
 from klayout_tools import signoff_artifact
+from klayout_tools.artifact_test_store import StoreServer
 from klayout_tools.signoff import input_set_digest
-from test_artifact_store import _sha
+from test_artifact_store import _put, _sha
+from test_artifact_store import broker as broker
 from test_artifact_verify import _entry
 from test_signoff import DRC_CLEAN_ENVELOPE
-from test_signoff_input_index_basis import _git
+from test_signoff_attest_item2 import _write_gds
+from test_signoff_input_index_basis import _git, _git_checkout
 from test_signoff_layout_store import (
+    ATTEST,
     BLOCK,
     ENV,
     GRADE,
@@ -21,8 +25,11 @@ from test_signoff_layout_store import (
     MANIFEST,
     REPORT,
     STREAM,
+    VERIFY,
     _block,
     _cli,
+    _commit,
+    _forbid_store,
     _item,
     _read,
     _refused,
@@ -30,6 +37,40 @@ from test_signoff_layout_store import (
 )
 from test_signoff_layout_store import layout as layout
 from test_signoff_layout_stream import _on_stream, _row
+
+
+def test_signoff_rejects_a_test_store_report_even_with_store_mode(
+    tmp_path, monkeypatch, capsys, broker
+):
+    repo = _git_checkout(tmp_path)
+    monkeypatch.chdir(repo)
+    STREAM.parent.mkdir()
+    _write_gds(STREAM)
+    _cli(capsys, [*ATTEST, "-o", str(ENV)])
+    with StoreServer(str(tmp_path / "store")) as server:
+        args = ["--name", str(STREAM), "--broker", server.broker_url]
+        code, put = _put(STREAM, MANIFEST, capsys, *args)
+        assert code == 0
+        marked = _cli(capsys, [*VERIFY, "--broker", server.broker_url])
+
+    # The ordinary broker verifies the very same layout and manifest.
+    broker.objects[put["objects"][0]["key"]] = STREAM.read_bytes()
+    ordinary = _cli(capsys, VERIFY)
+    assert ordinary["mode"] == "store" and "test_store" not in ordinary
+    assert marked == {**ordinary, "mode": "test_store", "test_store": True}
+    _write(BLOCK, _block())
+    _write(REPORT, marked)
+    _commit(repo)
+    STREAM.unlink()
+    _forbid_store(monkeypatch)
+
+    _refused(_item())
+    _write(REPORT, {**marked, "mode": "store"})
+    _refused(_item())
+    _write(REPORT, ordinary)
+    item = _item()
+    assert item["status"] == "met"
+    assert item["citation"]["content_hash_basis"] == "artifact_verification"
 
 
 def test_prior_layout_verification_cannot_replace_an_unavailable_attestation(layout):

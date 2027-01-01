@@ -8,9 +8,11 @@ same bytes went in on the next run. ``_transfer`` now tries a PUT up to
 a jittered backoff first.
 
 Nothing else is retried at the transport level: a non-200 answer from the
-store is raised at once, and a GET is still attempted once. The one exception,
-a 403 on an upload's first attempt, is presigned again once by
-``artifact_put.upload`` and has its own file, ``test_artifact_put_presign``.
+store is raised at once, and a GET is still attempted once. Two kinds of
+answer to an upload earn more from ``artifact_put`` and have their own files:
+a 403 on the first attempt is presigned again once
+(``test_artifact_put_presign``), and a 500 or a 503 spends one of the same
+three attempts (issue #12530, ``test_artifact_put_store_retry``).
 
 The failures are real: the fake store's handler reads the whole request and
 then stalls past the client's (shortened) transfer timeout, closes the
@@ -207,13 +209,15 @@ def test_three_transport_failures_end_in_transfer_failed_after_three_attempts(
 
 
 @pytest.mark.parametrize(
-    ("status", "store_code"), [(400, "BadDigest"), (500, "InternalError")]
+    ("status", "store_code", "puts"),
+    [(400, "BadDigest", 1), (501, "NotImplemented", 1), (500, "InternalError", 3)],
 )
-def test_a_rejection_other_than_403_is_not_retried(
-    broker, report, tmp_path, capsys, monkeypatch, sleeps, status, store_code
+def test_a_rejection_the_store_repeats_ends_the_put_and_names_the_object(
+    broker, report, tmp_path, capsys, monkeypatch, sleeps, status, store_code, puts
 ):
-    """Any other non-200 answer will not improve with a fresh URL: one
-    attempt, one presign, the error as before but for the object it names."""
+    """A 400 or a 501 will not improve: one attempt and no attempt count. A
+    500 asks for the PUT again and is final after three, which the error
+    then says. One presign either way, and the error names the object."""
     body = f"<Error><Code>{store_code}</Code></Error>".encode()
     seen = _reject_uploads(monkeypatch, status, body=body)
     manifest = tmp_path / "m.json"
@@ -227,8 +231,12 @@ def test_a_rejection_other_than_403_is_not_retried(
     assert error["name"] == "report.json" and error["key"] == _key(
         REPO, error["sha256"]
     )
-    assert "attempts" not in error
-    assert seen == [status] and len(_presigns(broker)) == 1 and sleeps == []
+    if puts == 1:
+        assert "attempts" not in error
+    else:
+        assert error["attempts"] == puts
+    assert seen == [status] * puts and len(_presigns(broker)) == 1
+    assert len(sleeps) == puts - 1
     assert broker.objects == {} and not manifest.exists()
 
 

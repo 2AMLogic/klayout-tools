@@ -336,7 +336,9 @@ def _run_check(args: argparse.Namespace) -> int:
                 skip_external_pin_order=getattr(args, "skip_external_pin_order", False),
             )
     except LvsError as exc:
-        return emit_error("lvs", _error_message(exc, args.format), args.format)
+        return emit_error(
+            "lvs", _error_message(exc, args.format), args.format, carried=exc.carried
+        )
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)

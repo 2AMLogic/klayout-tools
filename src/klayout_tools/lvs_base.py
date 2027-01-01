@@ -449,6 +449,8 @@ class LvsError(Exception):
     """
 
     refusal: RegistryRefusal | None = None
+    # Paths to escape in a rerun's text diagnostic (issue #12427).
+    carried: tuple[str, ...] = ()
 
 
 def find_device_class(netlist: Any, name: str) -> Any:

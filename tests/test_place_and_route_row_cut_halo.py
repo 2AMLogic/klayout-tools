@@ -40,6 +40,7 @@ from test_place_and_route import (
     _GF180MCU_CELL_LIBRARY,
     _setup_gf180mcu_7t_success_env,
     _setup_gf180mcu_success_env,
+    _setup_sg13g2_success_env,
     _setup_success_env,
     _stage_script,
     _stub_merge_def_to_gds,
@@ -182,6 +183,43 @@ def test_tapless_library_still_states_no_tapcell_at_all():
     assert _tapcell_lines(_9T, library=_validate_library({"tapcell": None}, _9T)) == []
 
 
+@pytest.mark.parametrize(
+    "setup,power,library",
+    [
+        (_setup_sg13g2_success_env, {"preset": "sg13g2"}, None),
+        (_setup_success_env, _SKY130_POWER, {"tapcell": None}),
+    ],
+    ids=["tapless-default", "explicit-null"],
+)
+@pytest.mark.parametrize("with_macro", [True, False])
+def test_tapless_row_cut_before_followpins(
+    tmp_path, monkeypatch, setup, power, library, with_macro
+):
+    """Even a macro with no halo or keepout needs a row cut (#12517)."""
+    report, lines = _route(
+        tmp_path,
+        monkeypatch,
+        setup=setup,
+        power=power,
+        library=library,
+        with_macro=with_macro,
+    )
+
+    applied = report["power"]
+    assert applied["tapless"] is True
+    assert applied["tapcell_master"] is applied["endcap_master"] is None
+    assert applied["row_cut_halo_um"] is None
+    assert not any(line.startswith("tapcell ") for line in lines)
+    cuts = [line for line in lines if line.startswith("cut_rows")]
+    assert cuts == (["cut_rows"] if with_macro else [])
+    if with_macro:
+        place = next(
+            i for i, line in enumerate(lines) if line.startswith("place_macro ")
+        )
+        rail = next(i for i, line in enumerate(lines) if "-followpins" in line)
+        assert place < lines.index("cut_rows") < rail < lines.index("pdngen")
+
+
 # --------------------------------------------------------------------------- #
 # The Tcl suffix
 # --------------------------------------------------------------------------- #
@@ -303,6 +341,7 @@ def test_explicit_row_cut_halo_replaces_the_default_whole(tmp_path, monkeypatch)
 
     report, lines = _gf180_9t(tmp_path, monkeypatch, library=library)
 
+    assert not any(line.startswith("cut_rows") for line in lines)
     assert [line for line in lines if line.startswith("tapcell")] == [
         f"tapcell -distance 15 -tapcell_master {_TAPCELL} "
         f"-endcap_master {_ENDCAP} -halo_width_y 1.5"
@@ -394,6 +433,7 @@ def test_no_power_means_no_tapcell_and_no_halo(tmp_path, monkeypatch):
         power=None,
     )
     assert not any(line.startswith("tapcell") for line in lines)
+    assert not any(line.startswith("cut_rows") for line in lines)
     assert report["power"]["row_cut_halo_um"] is None
 
 

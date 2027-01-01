@@ -337,13 +337,12 @@ DEFAULT_TIMESCALE = ("1ns", "1ps")
 
 #: Transcript markers of the Python cocotb *loaded* inside the simulator
 #: disagreeing with its compiled VPI module (issue #1103: a ``cp312`` wheel in
-#: a CPython 3.14 simulator subprocess). The second is only the embed
-#: function's name in older cocotb log lines, so neither is proof alone. The
-#: pre-flights (wheel-tag check, Icarus runtime probe) run first; these cover
-#: what they leave open, scanned once ``results.xml`` is confirmed missing.
+#: a CPython 3.14 simulator subprocess). Require an explicit failure because
+#: older cocotb also names ``_embed_init_python`` in its normal startup banner.
 INTERPRETER_MISMATCH_MARKERS = (
     "Unexpected sys.executable value",
-    "_embed_init_python",
+    "_embed_init_python failed",
+    "Failed to initialize Python",
 )
 
 #: `mutation_testing`'s own nested schema version (spike §3c: "versioned per
@@ -710,9 +709,7 @@ def _initial_state_run_specs(
 def _parse_run_results(
     spec: dict[str, Any], *, engine: str, build_log: str
 ) -> list[dict[str, Any]]:
-    """``parse_results_xml`` for one run, with the transcript lead on a missing
-    results file: a library the simulator could not load (issue #11266), else
-    an ABI-mismatch marker (issue #1103)."""
+    """Parse one run's XML, adding a transcript hint only if the file is missing."""
     spec_xml = spec["results_xml"]
     try:
         return parse_results_xml(spec_xml)
