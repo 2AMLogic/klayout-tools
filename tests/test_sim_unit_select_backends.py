@@ -15,10 +15,22 @@ from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import inputs_upload_of, uploaded_request_of
+from helpers.subprocess_fakes import (
+    fake_completed,
+    inputs_upload_of,
+    uploaded_request_of,
+)
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
+from test_sim_batch import (
+    _batch_request,
+    _FakeRunner,
+    _install_fake_batch_transport,
+    _status,
+    _write_body,
+    _write_request,
+)
 from test_sim_batch_resume_harvest_run import _must_not_dispatch
 from test_sim_regrade_batch import FAKE_BUCKET, _FakeBatchRunner
 from test_sim_resume_include_closure import _interrupt_after_first_record, _Interrupted
@@ -306,3 +318,46 @@ def test_batch_worker_receives_the_selection_and_returns_those_units(
         "expanded_unit_count": 3,
     }
     assert "regrade" not in report["environment"]
+
+
+def test_submit_only_then_attach_of_the_same_selection(tmp_path, monkeypatch):
+    """``--submit-only`` of a selection submits just those units (its receipt
+    says so), and re-attaching with the same ``--corner`` flags collects
+    exactly them without launching anything."""
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    selected = ["default/1.800V/27C", "default/1.620V/27C"]
+    runner.outputs = {
+        "report.json": _worker_report([{"corner_id": c} for c in selected])
+    }
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    path = _write_request(
+        tmp_path,
+        _batch_request(tmp_path, corners={"supply_v": {"vdd": [1.8, 1.62, 1.98]}}),
+    )
+    artifacts = str(tmp_path / "out")
+
+    receipt = sim.run_sim(
+        str(path), artifacts_dir=artifacts, submit_only=True, select_corner_ids=selected
+    )
+
+    assert receipt["status"] == "submitted"
+    assert receipt["unit_count"] == 2
+    launches = len(runner.argvs_matching("launch", "--apply"))
+
+    report = sim.run_sim(
+        str(path),
+        artifacts_dir=artifacts,
+        attach_job_id=receipt["job_id"],
+        select_corner_ids=selected,
+    )
+
+    assert len(runner.argvs_matching("launch", "--apply")) == launches
+    assert report["corner_count"] == 2
+    assert sorted(c["corner_id"] for c in report["corners"]) == sorted(selected)
+    assert report["environment"]["unit_selection"] == {
+        "selected_corner_ids": selected,
+        "expanded_unit_count": 3,
+    }
+    assert report["environment"]["remote"]["job_id"] == receipt["job_id"]
