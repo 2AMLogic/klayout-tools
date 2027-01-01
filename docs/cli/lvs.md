@@ -9435,13 +9435,35 @@ one warning per folded layout device.
 | `absorbed_offset_ohm` | `(N-1) * (fixed_offset_ohm + end_term_ohm)`: additional head resistance for N separately contacted primitives at the folded width, relative to charging one head. This quantity counts head terms only. The width factor applies separately to the folded resistance. |
 | `fraction_of_r` | `absorbed_offset_ohm` divided by the folded device's final `R`. |
 
-N is derived from the pre-combine topology: the survivor's two end nets are
-walked back through the nets the fold emptied. Only a **pure series chain** is
-reported. When a parallel primitive or a second chain joins the same two end
-nets, N cannot be attributed to the survivor and no entry is emitted rather
-than a guessed one. No entry is emitted when `combine_devices` is off or
-excludes the resistor class, no `layout.deck` is given, the class has
-neither `fixed_offset_ohm` nor `end_term_ohm_um`, or N is 1. Covers `options.combine_devices` only, not
+N comes from the fold lineage that also fills `details.constituents` (issue
+#9208): the primitives KLayout folded into the survivor, reported only for a
+fold the lineage verified (issue #12456). The lineage tells nets apart by
+position, not by name, so a labelled cell placed several times is reported
+once per chain. Only a **pure series chain** is reported: every fold in the
+survivor's group joined two primitives end to end. One entry is emitted per
+chain, so two chains in one circuit give two entries. That includes a chain
+whose two end nets are also joined by another resistor or chain of the class
+on a different bulk net: KLayout folds only resistors that share a bulk net,
+so each chain keeps its own N. No entry is emitted, rather than a guessed
+one, when:
+
+- nothing folded in series: a single primitive, `combine_devices` off or
+  given as a list that leaves the class out, or a combine that was rolled
+  back (`device.combine_incomplete`);
+- no head term was charged: no `layout.deck`, a deck row with neither
+  `fixed_offset_ohm` nor `end_term_ohm_um`, or
+  `options.apply_resistor_fixed_offset: false`;
+- the survivor is not a pure series chain: KLayout also folded a parallel
+  primitive into it, or a second chain between the same two end nets on the
+  same bulk net. The survivor then stands for a series-parallel group, and no
+  single N describes its head terms;
+- the lineage could not verify the circuit's folds (see "How the membership is
+  established" under `details.constituents`). This one is not a statement that
+  nothing folded: every series fold in that circuit goes unreported. The one
+  known cause is two devices of one class and one name in the same circuit.
+  Nets that share a name do not cause it.
+
+Covers `options.combine_devices` only, not
 `options.combine_devices_per_circuit`.
 
 #### `device.parallel_fold_offset_absorbed`: a parallel fold applied `width_offset_um` once at the combined width

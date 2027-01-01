@@ -15,7 +15,7 @@ from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from helpers.pdk_option_fixtures import RES_EXTRACTION, RUNNER, runner_with
 from helpers.pdk_option_sim_fixtures import ONE_K, TWO_K, body, store
 from helpers.pdk_option_sim_fixtures import RUNNER as RUNNER_PATH
-from klayout_tools.pdk_option_devices import excluded_models, option_device_families
+from klayout_tools.pdk_option_devices import option_device_families
 from klayout_tools.sim_errors import SimError
 from klayout_tools.sim_pdk_option_check import (
     MODEL_OPTION_EXCLUDED_CODE,
@@ -229,7 +229,9 @@ def test_flags_a_launch_may_drop_select_nothing(tmp_path, monkeypatch, shape):
 
     assert poly["status"] == "unknown"
     assert poly["runner_cause"] == "flags_not_traced"
-    assert excluded_models(info) == {}
+    assert all(
+        option["excluded"] == {} for option in option_device_families(info)["options"]
+    )
     assert preflight(netlist, info, _PROMOTE) == []
 
 

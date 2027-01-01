@@ -33,6 +33,7 @@ from .lvs_combine_replay import (
     FoldNet,
     ResistorUnit,
     pure_parallel,
+    pure_series,
     replay,
 )
 from .lvs_device_identity import device_members, record_fold_members
@@ -43,6 +44,8 @@ from .lvs_device_identity import device_members, record_fold_members
 #: appear.
 Lineage = dict[DeviceKey, tuple[DeviceKey, ...]]
 ParallelResistorFolds = dict[DeviceKey, tuple[ResistorUnit, ...]]
+#: ``(surviving resistor) -> N``, the devices of its pure series chain.
+SeriesResistorFolds = dict[DeviceKey, int]
 
 
 class SideLineage(NamedTuple):
@@ -50,11 +53,13 @@ class SideLineage(NamedTuple):
     KLayout's own result. A device of a verified circuit that is not in
     ``folds`` is known not to have folded; elsewhere nothing is known.
     ``parallel_resistors`` holds the original unit parameters for each
-    verified pure parallel resistor fold, in the same order as ``folds``."""
+    verified pure parallel resistor fold, in the same order as ``folds``;
+    ``series_resistors`` counts each verified pure series resistor chain."""
 
     folds: Lineage
     verified: frozenset[str]
     parallel_resistors: ParallelResistorFolds
+    series_resistors: SeriesResistorFolds
 
 
 _SIDES = ("layout", "reference")
@@ -216,7 +221,7 @@ class FoldLineage:
         record_fold_members(self._input, candidate, self.sides[side].verified)
 
     def discard(self) -> None:
-        self.sides = {side: SideLineage({}, frozenset(), {}) for side in _SIDES}
+        self.sides = {side: SideLineage({}, frozenset(), {}, {}) for side in _SIDES}
 
 
 def fold_lineage(fold_input: dict[str, FoldCircuit], combined: Any) -> SideLineage:
@@ -234,6 +239,7 @@ def fold_lineage(fold_input: dict[str, FoldCircuit], combined: Any) -> SideLinea
     circuits = {circuit.name: circuit for circuit in combined.each_circuit()}
     folds: Lineage = {}
     parallel_resistors: ParallelResistorFolds = {}
+    series_resistors: SeriesResistorFolds = {}
     verified = set()
     for state in fold_input.values():
         replay(state)
@@ -246,11 +252,15 @@ def fold_lineage(fold_input: dict[str, FoldCircuit], combined: Any) -> SideLinea
             key = device.reported()
             group = (device, *sorted(device.absorbed, key=lambda d: d.origin))
             folds[key] = tuple(member.reported() for member in group)
-            if device.id in state.resistors and pure_parallel(device):
+            if device.id not in state.resistors:
+                continue
+            if pure_parallel(device):
                 parallel_resistors[key] = tuple(
                     state.resistors[member.id] for member in group
                 )
-    return SideLineage(folds, frozenset(verified), parallel_resistors)
+            elif pure_series(device):
+                series_resistors[key] = len(group)
+    return SideLineage(folds, frozenset(verified), parallel_resistors, series_resistors)
 
 
 def _reproduced(state: FoldCircuit, circuit: Any) -> bool:

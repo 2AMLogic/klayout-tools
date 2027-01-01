@@ -18,16 +18,14 @@ from helpers.pdk_option_fixtures import (
     runner_with,
 )
 from klayout_tools import pdk
-from klayout_tools.pdk_option_devices import (
-    excluded_models,
-    option_device_families,
-)
+from klayout_tools.pdk_option_devices import option_device_families
 from test_pdk_option_devices import (
     _HOST_PREFIXES,
     _HOST_SHARED_ROOTS,
     _HOST_STORES,
     _option,
     _resolve,
+    _warnings_for,
 )
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
@@ -76,7 +74,8 @@ def test_an_unless_gated_family_excludes_what_the_selected_metal_level_does_not_
         runner=runner_with(metal_level="3LM"),
     )
 
-    metal = _option(option_device_families(info), "metal_level")
+    families = option_device_families(info)
+    metal = _option(families, "metal_level")
     assert (metal["selected"], metal["selected_from"]) == ("3LM", "runner")
     assert metal["constant"] == "METAL_LEVEL"
     assert (metal["status"], metal["reason"]) == ("known", None)
@@ -89,17 +88,16 @@ def test_an_unless_gated_family_excludes_what_the_selected_metal_level_does_not_
     assert metal["undecided"] == []
     assert metal["rule_decks"] == [_RES_DECK]
 
-    index = excluded_models(info)
-    assert index["rm4"] == {
-        "model": "rm4",
-        "option": "metal_level",
-        "selected": "3LM",
-        "required": ["5LM", "6LM"],
-    }
+    metal_warning, poly_warning = _warnings_for(families, "rm4", "ppolyf_u_2k_6p0")
+    assert metal_warning["model"] == "rm4"
+    assert metal_warning["option"] == "metal_level"
+    assert metal_warning["selected"] == "3LM"
+    assert metal_warning["required"] == ["5LM", "6LM"]
     # `rm2` is built at 3LM, `rm1` unconditionally, the poly resistors by their
     # own option: none of them is the metal level's to exclude.
-    assert "rm1" not in index and "rm2" not in index
-    assert index["ppolyf_u_2k_6p0"]["option"] == "poly_res"
+    assert _warnings_for(families, "rm1", "rm2") == []
+    assert poly_warning["model"] == "ppolyf_u_2k_6p0"
+    assert poly_warning["option"] == "poly_res"
 
 
 @pytest.mark.parametrize(
@@ -120,9 +118,9 @@ def test_an_unless_gated_family_excludes_nothing_the_selected_metal_level_builds
         runner=runner_with(metal_level=level),
     )
 
-    assert _option(option_device_families(info), "metal_level")["excluded"] == excluded
-    index = excluded_models(info)
-    assert "rm3" not in index and "rm1" not in index
+    families = option_device_families(info)
+    assert _option(families, "metal_level")["excluded"] == excluded
+    assert _warnings_for(families, "rm3", "rm1") == []
 
 
 def test_a_gate_that_declares_no_device_is_no_family(tmp_path):
@@ -211,7 +209,8 @@ def test_a_condition_on_an_option_that_is_not_read_leaves_it_unknown(
         "end\n"
     )
     info = _gated(tmp_path, RES_EXTRACTION + gate)
-    metal = _option(option_device_families(info), "metal_level")
+    families = option_device_families(info)
+    metal = _option(families, "metal_level")
 
     assert (metal["status"], metal["reason"]) == (
         "unknown",
@@ -219,7 +218,7 @@ def test_a_condition_on_an_option_that_is_not_read_leaves_it_unknown(
     )
     assert metal["excluded"] == {}
     assert metal["undecided"] == ["rm_gated"]
-    assert "rm_gated" not in excluded_models(info)
+    assert _warnings_for(families, "rm_gated") == []
 
 
 def test_an_unread_gate_naming_two_options_leaves_both_unknown(tmp_path):
@@ -245,7 +244,7 @@ def test_an_unread_gate_naming_two_options_leaves_both_unknown(tmp_path):
         assert option["excluded"] == {}
     assert {"ppolyf_u_2k_6p0", "rm_both"} <= set(poly["undecided"])
     assert {"rm2", "rm3", "rm4", "rm5", "rm_both"} <= set(metal["undecided"])
-    assert "rm_both" not in excluded_models(info)
+    assert _warnings_for(families, "rm_both") == []
 
 
 @pytest.mark.parametrize(
@@ -280,7 +279,7 @@ def test_an_option_only_an_unread_two_option_gate_names_is_disclosed(
         assert option["excluded"] == {}
         assert {"rm_both", "rm_neither"} <= set(option["undecided"])
         assert option["rule_decks"] == [_RES_DECK]
-    assert {"rm_both", "rm_neither"}.isdisjoint(excluded_models(info))
+    assert _warnings_for(families, "rm_both", "rm_neither") == []
 
 
 def test_a_gate_on_a_name_bound_to_no_option_is_no_family(tmp_path):
@@ -302,9 +301,7 @@ def test_a_gate_on_a_name_bound_to_no_option_is_no_family(tmp_path):
 
     families = option_device_families(info)
     assert [entry["option"] for entry in families["options"]] == ["mim_cap", "poly_res"]
-    assert "nplus_u_dw" not in excluded_models(
-        info
-    ) and "nplus_u" not in excluded_models(info)
+    assert _warnings_for(families, "nplus_u_dw", "nplus_u") == []
 
 
 def test_a_gate_inside_a_case_arm_keeps_its_models_undecided(tmp_path):
@@ -319,11 +316,12 @@ def test_a_gate_inside_a_case_arm_keeps_its_models_undecided(tmp_path):
     )
 
     info = _gated(tmp_path, deck)
-    poly = _option(option_device_families(info), "poly_res")
+    families = option_device_families(info)
+    poly = _option(families, "poly_res")
 
     assert poly["excluded"]["ppolyf_u_2k_6p0"] == ["2k"]
     assert "rm_in_arm" in poly["undecided"]
-    assert "rm_in_arm" not in excluded_models(info)
+    assert _warnings_for(families, "rm_in_arm") == []
 
 
 def test_a_selection_a_gate_only_option_does_not_list_is_unknown(tmp_path):
@@ -410,7 +408,7 @@ def test_a_model_declared_both_plainly_and_in_a_gate_is_never_excluded(tmp_path)
         tmp_path, RES_EXTRACTION + gate, runner=runner_with(metal_level="2LM")
     )
 
-    assert "rm1" not in excluded_models(info)
+    assert _warnings_for(option_device_families(info), "rm1") == []
 
 
 @pytest.mark.parametrize(

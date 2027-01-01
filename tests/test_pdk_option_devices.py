@@ -20,10 +20,8 @@ from helpers.pdk_option_fixtures import (
     runner_with,
 )
 from klayout_tools import pdk
-from klayout_tools.pdk_option_devices import (
-    excluded_models,
-    option_device_families,
-)
+from klayout_tools.pdk_option_devices import option_device_families
+from klayout_tools.sim_pdk_option_check import diagnostics_for
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
@@ -42,6 +40,11 @@ def _resolve(tmp_path, **kwargs):
 def _option(payload, name):
     (entry,) = [entry for entry in payload["options"] if entry["option"] == name]
     return entry
+
+
+def _warnings_for(families, *models):
+    instances = [(f"X{i}", model) for i, model in enumerate(models)]
+    return diagnostics_for(instances, families)
 
 
 def test_gf180mcud_shape_yields_the_resistor_and_mim_families(tmp_path):
@@ -190,17 +193,16 @@ def test_a_model_two_values_build_names_them_all_as_required(tmp_path):
         "  extract_devices(resistor_with_bulk('ppolyf_u_2k', 2000, BResistor),\n"
         "                  { 'R' => ppolyf_u_h_sub, 'C' => poly2_con, 'W' => sub })\n",
     )
-    info = _resolve(tmp_path, rule_decks={"res_extraction.lvs": shared})
+    families = option_device_families(
+        _resolve(tmp_path, rule_decks={"res_extraction.lvs": shared})
+    )
 
-    assert _option(option_device_families(info), "poly_res")["excluded"][
-        "ppolyf_u_2k"
-    ] == ["2k", "3k"]
-    assert excluded_models(info)["ppolyf_u_2k"] == {
-        "model": "ppolyf_u_2k",
-        "option": "poly_res",
-        "selected": "1k",
-        "required": ["2k", "3k"],
-    }
+    assert _option(families, "poly_res")["excluded"]["ppolyf_u_2k"] == ["2k", "3k"]
+    (warning,) = _warnings_for(families, "ppolyf_u_2k")
+    assert warning["model"] == "ppolyf_u_2k"
+    assert warning["option"] == "poly_res"
+    assert warning["selected"] == "1k"
+    assert warning["required"] == ["2k", "3k"]
 
 
 def test_an_else_no_listed_value_takes_excludes_nothing(tmp_path):
@@ -265,27 +267,22 @@ def test_a_when_clause_that_is_not_a_literal_list_drops_the_family(tmp_path):
 def test_classes_outside_an_option_case_are_never_excluded(tmp_path):
     """``rm1`` is extracted unconditionally and ``MIM_OPTION``'s case names
     no device: neither is an option-excludable model."""
-    info = _resolve(tmp_path)
+    families = option_device_families(_resolve(tmp_path))
 
-    assert [entry["option"] for entry in option_device_families(info)["options"]] == [
-        "mim_cap",
-        "poly_res",
-    ]
-    assert "rm1" not in excluded_models(info)
+    assert [entry["option"] for entry in families["options"]] == ["mim_cap", "poly_res"]
+    assert _warnings_for(families, "rm1") == []
 
 
-def test_excluded_models_indexes_the_deck_spelling_by_lower_case(tmp_path):
-    index = excluded_models(_resolve(tmp_path))
+def test_warnings_match_case_insensitively_and_keep_the_deck_spelling(tmp_path):
+    families = option_device_families(_resolve(tmp_path))
 
-    assert index["ppolyf_u_2k_6p0"] == {
-        "model": "ppolyf_u_2k_6p0",
-        "option": "poly_res",
-        "selected": "1k",
-        "required": ["2k"],
-    }
-    assert index["cap_mim_1f0ff"]["model"] == "cap_mim_1f0fF"
-    assert "ppolyf_u_1k_6p0" not in index
-    assert "rm1" not in index
+    resistor, capacitor = _warnings_for(families, "ppolyf_u_2k_6p0", "cap_mim_1f0ff")
+    assert resistor["model"] == "ppolyf_u_2k_6p0"
+    assert resistor["option"] == "poly_res"
+    assert resistor["selected"] == "1k"
+    assert resistor["required"] == ["2k"]
+    assert capacitor["model"] == "cap_mim_1f0fF"
+    assert _warnings_for(families, "ppolyf_u_1k_6p0", "rm1") == []
 
 
 @pytest.mark.parametrize(
@@ -296,11 +293,12 @@ def test_excluded_models_indexes_the_deck_spelling_by_lower_case(tmp_path):
         ({"runner": runner_with(poly_res="4k"), "deck": None}, "no_lvs_deck"),
     ],
 )
-def test_unknown_capability_indexes_nothing(tmp_path, kwargs, reason):
-    info = _resolve(tmp_path, **kwargs)
+def test_unknown_capability_excludes_nothing(tmp_path, kwargs, reason):
+    families = option_device_families(_resolve(tmp_path, **kwargs))
 
-    assert option_device_families(info)["reason"] == reason
-    assert excluded_models(info) == {}
+    assert families["reason"] == reason
+    assert families["options"] == []
+    assert _warnings_for(families, "ppolyf_u_2k_6p0") == []
 
 
 def test_no_pdk_is_unknown():
@@ -309,7 +307,7 @@ def test_no_pdk_is_unknown():
         assert payload["status"] == "unknown"
         assert payload["reason"] == "no_pdk"
         assert payload["options"] == []
-        assert excluded_models(absent) == {}
+        assert _warnings_for(payload, "ppolyf_u_2k_6p0") == []
 
 
 def test_a_variant_without_a_klayout_asset_is_unknown(tmp_path):

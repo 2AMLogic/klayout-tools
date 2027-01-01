@@ -61,16 +61,6 @@ MAX_MARKERS = 1000
 _POLL_S = 0.1
 
 
-def last_progress(stdout: str) -> str | None:
-    """The name on the last marker line of ``stdout``, or ``None``.
-
-    Only a newline-terminated line counts: a kill can cut the final write
-    short, and a truncated name could read as a different rule."""
-    complete = stdout[: stdout.rfind("\n") + 1]
-    names = [name.strip() for name in _MARKER_LINE_RE.findall(complete)]
-    return next((name for name in reversed(names) if name), None)
-
-
 class DeckWatch:
     """The markers one deck run prints, each with the seconds since launch at
     which it was seen, and the peak memory of a run that was killed."""

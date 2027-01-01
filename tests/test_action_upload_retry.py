@@ -270,8 +270,8 @@ _JSON_RETRY_BLOCK = (
     "      with:\n"
     "        name: ${{ inputs.json-artifact-name }}\n"
     "        path: |\n"
-    "          ${{ inputs.output-dir }}/*.json\n"
-    "          ${{ inputs.output-dir }}/step-summary.md\n"
+    "          ${{ steps.run-verbs.outputs.json-files }}\n"
+    "          ${{ steps.report.outputs.summary-path }}\n"
     "        if-no-files-found: warn\n"
     "        overwrite: true\n"
 )

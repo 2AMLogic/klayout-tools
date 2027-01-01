@@ -43,6 +43,7 @@ from . import _json_pointer
 from . import _report_verify_hints as hints
 from . import signoff_check_members as check_members
 from . import signoff_foundry_cell as foundry_cell
+from . import signoff_layout_store as layout_store
 from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
 from . import signoff_nothing_checked as vacuous
@@ -580,7 +581,8 @@ _ITEMS_ACCEPTING_GENERIC_EVIDENCE: frozenset[int] = frozenset({1, 2, 8, 9, 10})
 #: 4. the named artifact actually re-hashes to it from the grading context
 #:    (``input_verified is True``, issue #2196) -- ``False`` renders
 #:    :data:`_REASON_STALE_EVIDENCE`, ``None`` (not found/readable here)
-#:    renders :data:`_REASON_UNVERIFIABLE_PROVENANCE`.
+#:    renders :data:`_REASON_UNVERIFIABLE_PROVENANCE` unless item 2 has a
+#:    committed store verification for the exact attested layout (#12439).
 #:
 #: A missing or malformed piece of 1-3 renders
 #: :data:`_REASON_UNANCHORED_EVIDENCE`. The met citation then carries an
@@ -3549,8 +3551,9 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     ``coverage_disclosed`` (issue #5789) is validated lazily by
     :mod:`.signoff_coverage_disclosure`, so it is read only when the
     ratchet is on. ``artifact_manifest``/``artifact_member`` (issue #5963)
-    name a yield samples pin's store manifest and optional member, ``request``
-    (#10460) a functional run's request: strings, manifest and request non-empty.
+    name a store manifest and optional member. Item 2 can cite its store
+    report via ``artifact_verification`` (#12439). ``request`` names
+    a functional run's request (#10460).
     """
     keys = (*STA_BOOL_OPTIONS, SDF_DELAY_COMPLETE_OPTION)
     flags = {key: raw.get(key, False) for key in keys}
@@ -3561,8 +3564,11 @@ def _normalize_evidence_options(raw: dict[str, Any]) -> dict[str, Any] | None:
     )
     if cell_exceptions is None or (coupled := digital_in_place_options(raw)) is None:
         return None
-    paths = ("artifact_manifest", "artifact_member", REQUEST_OPTION)
-    if "" in (raw.get("artifact_manifest"), raw.get(REQUEST_OPTION)):
+    files = ("artifact_manifest", "artifact_verification", REQUEST_OPTION)
+    paths = (*files, "artifact_member")
+    if any(raw.get(key) == "" for key in files):
+        return None
+    if "artifact_verification" in raw and "artifact_manifest" not in raw:
         return None
     if any(key in raw and not isinstance(raw[key], str) for key in paths):
         return None
@@ -3840,7 +3846,10 @@ def _verify_input_artifact(
     for candidate in _input_artifact_candidates(
         kind, envelope, spec, evidence_file, repo_root
     ):
-        digest = sha256_file(candidate)
+        try:
+            digest = sha256_file(candidate)
+        except OSError:
+            continue
         if digest is None:
             continue
         read_any = True
@@ -3900,11 +3909,8 @@ def _grade_evidence(
     verdict -- see :func:`build_tier_report`'s docstring for what each
     reason means. ``citation`` is populated only when ``status == "met"``.
 
-    This is a pure grading step over an already-normalized evidence spec --
-    it does not decide *whether* evidence was given at all (that is
-    :func:`_build_tier_item`'s job, via :data:`_REASON_NO_EVIDENCE` /
-    :data:`_REASON_INVALID_EVIDENCE`), only what a given spec proves once
-    one *is* named.
+    :func:`_build_tier_item` handles missing and invalid evidence before
+    calling this function with a normalized spec.
 
     **File-backed** (``spec["kind"] == "file"``): reads the envelope off
     disk, exactly as Phase 0 (issue #722) did; ``exit_status`` is the
@@ -3930,24 +3936,12 @@ def _grade_evidence(
     (an application-level error leaves stdout empty -- genuinely no evidence
     to grade). ``exit_status`` is the observed return code, never inferred.
 
-    **Content hash** (either binding): normally read from the resolved
-    envelope's own ``provenance.input.content_hash``. A ``klt yield`` kind
-    envelope carries no `provenance` block at all (issue #816's current
-    shape) -- for that kind only, :func:`_yield_samples_content_hash`
-    computes it instead, by hashing the samples document the report names,
-    so the staleness gate (and the citation's ``content_hash``) still work
-    for the statistical-evidence item, not just the four deterministic
-    kinds. A ``"generic"`` envelope (issue #1152) gets no such fallback: its
-    ``provenance`` block, when present, is read exactly like a native kind's
-    (no generic-specific hashing), and when absent, ``actual_hash`` is
-    simply ``None`` -- a manifest that pins ``content_hash`` for a generic
-    entry with no matching provenance always renders that item
-    ``"unmet"``/:data:`_REASON_UNVERIFIABLE_PROVENANCE`, per this function's
-    own mismatch check below -- distinct from a genuine, non-``None`` hash
-    mismatch, which still renders :data:`_REASON_STALE_EVIDENCE` (issue
-    #2182: the two situations call for opposite remedies, see that
-    constant's own docstring); a manifest that pins no ``content_hash`` at
-    all is unaffected (no staleness claim was ever made).
+    Both bindings take the hash from ``provenance.input.content_hash``.
+    Only ``yield`` can supply a missing hash from its samples document
+    (:func:`_yield_samples_content_hash`). A pin without a hash is
+    :data:`_REASON_UNVERIFIABLE_PROVENANCE`, a mismatch is
+    :data:`_REASON_STALE_EVIDENCE` (#2182). Item 2's prior store verification
+    checks the recorded hash after it has matched the pin (#12439).
 
     **Post-layout requirement** (issue #1959): ``require_post_layout`` is
     set for the items in :data:`_ITEMS_REQUIRING_POST_LAYOUT_EVIDENCE` (item
@@ -3976,8 +3970,7 @@ def _grade_evidence(
     citation for an item that accepts that kind must not declare a different ``t1_item``
     (:data:`~klayout_tools.signoff_unmet_reasons._REASON_WRONG_ITEM`), and for an
     item in :data:`_ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE` must be
-    artifact-anchored (:data:`_REASON_UNANCHORED_EVIDENCE` otherwise) and its
-    named artifact must re-hash to the pinned hash -- see that constant.
+    artifact-anchored (:data:`_REASON_UNANCHORED_EVIDENCE` otherwise).
     """
     resolution, reason = _resolve_evidence(spec, repo_root, grade_sta=True)
     if resolution is None:
@@ -4044,6 +4037,8 @@ def _grade_evidence(
         return "unmet", _REASON_UNVERIFIABLE_PROVENANCE, None, pin
     if pin_state == PIN_STALE:
         return "unmet", _REASON_STALE_EVIDENCE, None, hints.stale_pin(spec, resolution)
+
+    layout_store.bind_layout_store(item_id, resolution, repo_root)
 
     citation = {
         **_citation(resolution, runset_rehash_unverifiable=rehash_unverifiable),
@@ -4211,7 +4206,7 @@ def _bind_anchored_citation(
 
     The manifest pin already matches the envelope. For an anchored generic
     item, a mismatch with the artifact itself is :data:`_REASON_STALE_EVIDENCE`.
-    If the artifact cannot be re-hashed, return :data:`_REASON_UNVERIFIABLE_PROVENANCE`.
+    An unreadable artifact needs item 2's prior verification (#12439).
     ``kind_accepted`` (:func:`~.signoff_kind_gate.item_accepts_kind`) keeps the
     layout-stream refusal behind the ``wrong_kind`` gate (issue #10212).
     """
@@ -4281,9 +4276,12 @@ def _anchored_input_refusal(
     verified = resolution.get("input_verified")
     # With a verified inventory, a missing record member can also have a new
     # name in the glob. Check the index before returning the per-line verdict.
-    if verified is True or "record_lines" in resolution:
+    anchored = verified is True or (
+        verified is None and "artifact_verification" in resolution
+    )
+    if anchored or "record_lines" in resolution:
         refusal = _attested_checks_refusal(resolution, repo_root, detail)
-        if refusal is not None or verified is True:
+        if refusal is not None or anchored:
             return refusal
     if verified is False:
         return _REASON_STALE_EVIDENCE
@@ -4492,7 +4490,7 @@ def _regeneration_claim(
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Grade an item-1/2 attestation's optional ``provenance.regeneration``
     claim (issue #2887) against ``bound_hash`` -- the hash the bound
-    artifact has just re-hashed to (``input_verified is True`` by now).
+    artifact re-hashed to, or item 2's recorded store verification confirms.
 
     Returns ``(disclosure, None)`` for a matching claim, ``(None, None)``
     when no claim is made (the key is absent or ``null``: grading unchanged
@@ -4837,6 +4835,7 @@ def _citation(
     if resolution.get("content_hash_basis") is not None:
         # Issue #4893: `content_hash` is a re-hash of the cited evidence file itself.
         citation["content_hash_basis"] = resolution["content_hash_basis"]
+    citation.update(layout_store.disclosure(resolution))
     if resolution["kind"] == "model-run":
         # Issue #4859: disclosure only -- `method` is echoed, never graded,
         # and klt did not execute the model.

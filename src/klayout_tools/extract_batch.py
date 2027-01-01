@@ -128,12 +128,8 @@ def argv_request(args_values: dict[str, Any]) -> dict[str, Any]:
     return request
 
 
-def _abs(path: str, base_dir: str) -> str:
-    return path if os.path.isabs(path) else os.path.join(base_dir, path)
-
-
 def _checked_layout(request: dict[str, Any], base_dir: str) -> str:
-    """Reject local-only fields and return the absolute path to the input layout."""
+    """Reject local-only fields and return the input layout path from the request."""
     refused = [key for key in _LOCAL_ONLY_FIELDS if request.get(key) is not None]
     if refused:
         raise ExtractError(
@@ -144,7 +140,7 @@ def _checked_layout(request: dict[str, Any], base_dir: str) -> str:
     layout = request.get("file")
     if not isinstance(layout, str) or not layout:
         raise ExtractError("--backend batch requires an input layout file")
-    layout = _abs(layout, base_dir)
+    layout = _batch_tree.request_path(layout, base_dir)
     error = functools.partial(ExtractError, carried=(layout,))
     _batch_tree.require_layout(layout, error)
     return layout
@@ -164,7 +160,7 @@ def _root_relative_request(
 
     def _input(path: str, what: str) -> str:
         rel = _batch_tree.relative_tracked(
-            _abs(path, base_dir),
+            _batch_tree.request_path(path, base_dir),
             root,
             tracked,
             what=what,
@@ -385,9 +381,10 @@ def run_extract_batch(
         include=batch_include,
         exclude=batch_exclude,
     )
+    layout = _batch_tree.request_path(request["file"], base_dir)
     no_netlist = bool(request.get("no_netlist"))
     if output is None and not no_netlist:
-        output = default_output_path(_abs(request["file"], base_dir))
+        output = default_output_path(layout)
     config = _resolve_config(pdk, timeout_s)
     ceiling = sim_batch_job_timeout.check_single_unit_job_ceiling(
         config,
@@ -438,12 +435,12 @@ def run_extract_batch(
         # run emits, against the checkout containing the input layout, so the
         # shape and the no-absolute-path guarantee do not depend on the
         # runner's version (an envelope the runner already built passes through).
-        report = scope_batch_report(report, _abs(request["file"], base_dir))
+        report = scope_batch_report(report, layout)
         # The report documents `netlist_sha256: string | null`; a runner report
         # that omits the digest must still carry the key. `setdefault`, so a
         # digest the runner did supply is never overwritten.
         report.setdefault("netlist_sha256", None)
-        report["spef_path"] = spef_envelope(spef, _abs(request["file"], base_dir))
+        report["spef_path"] = spef_envelope(spef, layout)
         # Same documented shape as `netlist_sha256` above. A SPEF the runner
         # sent without a digest is accepted on existence alone, so this is
         # `null` with `spef_path` set; the key must still be present.

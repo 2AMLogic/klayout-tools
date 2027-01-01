@@ -137,7 +137,13 @@ class Checkout:
     def outputs(self) -> dict[str, str]:
         """``$GITHUB_OUTPUT`` after the steps run so far, later values winning."""
         written = Path(self.env["GITHUB_OUTPUT"]).read_text()
-        return dict(line.split("=", 1) for line in written.splitlines())
+        # ``name=value``, or ``name<<END`` before a multiline value and ``END``.
+        entry = r"(?ms)^([\w-]+)(?:=([^\n]*)|<<(\w+)\n(.*?)\n?^\3)$"
+        assert not re.sub(entry, "", written).strip(), f"malformed output: {written!r}"
+        return {
+            match[1]: match[4].strip() if match[3] else match[2]
+            for match in re.finditer(entry, written)
+        }
 
     def calls(self) -> dict[str, list[str]]:
         """The recorded ``klt`` invocations as ``{verb: argv}``."""
@@ -229,6 +235,9 @@ def test_publish_uses_reports_from_this_invocation(tmp_path, blocked):
             else {"status": "clean", "deck": "sky130", "violation_count": 0}
         )
         report.write_text(json.dumps(stale))
+    # Another layout's leftovers, which no verb of this run writes.
+    (work.out / "precheck.json").write_text('{"status": "clean"}')
+    (work.out / "renders/235_4.png").write_bytes(STALE_PNG)
 
     producer = work.produce(prefix="set -C\n")
     outputs = work.outputs()
@@ -236,6 +245,16 @@ def test_publish_uses_reports_from_this_invocation(tmp_path, blocked):
     if blocked:
         assert str(report) in producer.stderr
         assert json.loads(report.read_text()) == stale
+        assert f"::error::klt-action: could not write {report}" in producer.stderr
+    # The uploads take these lists, so nothing left over can reach an artifact.
+    assert outputs["json-files"].splitlines() == [
+        str(work.out / f"{verb}.json") for verb in ("drc", "render") if verb != blocked
+    ]
+    images = {Path(name).name for name in outputs["render-files"].splitlines()}
+    if blocked == "render":
+        assert not images
+    else:
+        assert {"overview.png", "68_20.png"} <= images and "235_4.png" not in images
 
     published = work.publish(outputs)
     image = work.out / "renders/overview.png"

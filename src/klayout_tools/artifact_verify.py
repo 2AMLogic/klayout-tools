@@ -1,15 +1,9 @@
 """Standalone, dependency-free verifier for artifact manifests (issue #5958).
 
-This one file is the whole ``verify`` path of ``klt artifact verify``, shared with
-``klayout_tools.artifact_objects`` and the CLI so nothing can drift.
-
-**Stdlib-only, no package-relative imports**, so a chip repo can vendor the file
-(from a release tag or the installed wheel) and run ``python artifact_verify.py
-MANIFEST --broker URL [--format text|json]`` with no ``klt`` installed. It emits
-the same ``--format json`` report, envelope and exit codes as ``klt artifact verify``
-(``docs/cli/artifact.md``); ``tests/test_artifact_verify.py`` runs a vendored copy
-under ``python -I`` and diffs the two reports. Offline CI seam: :func:`verify_manifest`
-takes any object with ``presign`` and ``fetch_into``, so a fake broker needs no socket.
+This stdlib-only module is shared with the CLI. A chip repo can vendor it and
+run ``python artifact_verify.py MANIFEST --broker URL [--format text|json]`` with
+no ``klt`` installed. ``tests/test_artifact_verify.py`` runs a copy under
+``python -I`` and compares reports and exit codes with ``klt artifact verify``.
 
 As in ``artifact_objects``, two invariants hold. (1) **A presigned URL is a bearer
 credential for five minutes**: held in memory, handed to :mod:`http.client` in-process
@@ -421,7 +415,7 @@ def repo_from_key(key: str) -> str | None:
 def uri_key(uri: str) -> str:
     """The broker key of an ``artifact:<key>`` manifest URI. Any other
     scheme (``s3://`` included) is refused as ``invalid_manifest``."""
-    match = _URI_RE.match(uri)
+    match = _URI_RE.fullmatch(uri)
     if match is None:
         raise ArtifactError(
             f"uri {uri!r} is not {URI_SCHEME}:<key>", "invalid_manifest"
@@ -485,16 +479,22 @@ def _producer_problems(producer: Any) -> list[str]:
     return problems
 
 
-def _uri_problems(uri: Any, sha256: Any) -> list[str]:
+def object_identity_problems(entry: dict[str, Any]) -> list[str]:
+    """Check the digest, size and key shared by manifest and store report rows."""
+    problems = []
+    sha256, size, uri = entry.get("sha256"), entry.get("size"), entry.get("uri")
+    if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+        problems.append("sha256 must be 64 lowercase hex digits")
+    if not _is_int(size) or size < 1:
+        problems.append("size must be a positive integer")
     if not isinstance(uri, str):
-        return ["uri must be a string"]
+        return [*problems, "uri must be a string"]
     try:
-        key = uri_key(uri)
+        if key_digest(uri_key(uri)) != sha256:
+            problems.append("uri key does not end in the entry's sha256")
     except ArtifactError as exc:
-        return [str(exc)]
-    if key_digest(key) != sha256:
-        return ["uri key does not end in the entry's sha256"]
-    return []
+        problems.append(str(exc))
+    return problems
 
 
 def entry_problems(entry: Any) -> list[str]:
@@ -508,16 +508,10 @@ def entry_problems(entry: Any) -> list[str]:
         problems.append(f"missing {', '.join(missing)}")
     if extra:
         problems.append(f"unknown field(s) {', '.join(extra)}")
-    sha256 = entry.get("sha256")
-    if not isinstance(sha256, str) or not _SHA256_RE.match(sha256):
-        problems.append("sha256 must be 64 lowercase hex digits")
-    size = entry.get("size")
-    if not _is_int(size) or size < 1:
-        problems.append("size must be a positive integer")
+    problems += object_identity_problems(entry)
     if entry.get("kind") not in KINDS:
         problems.append(f"kind must be one of {', '.join(KINDS)}")
     problems += _producer_problems(entry.get("producer"))
-    problems += _uri_problems(entry.get("uri"), sha256)
     for name in ENTRY_OPTIONAL_FIELDS:
         if name in entry and not isinstance(entry[name], str):
             problems.append(f"{name} must be a string")
@@ -533,13 +527,14 @@ def load_manifest(path: str) -> dict[str, Any]:
         raise ArtifactError(
             f"cannot read manifest {path}: {exc.strerror}", "unreadable_input"
         ) from None
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise ArtifactError(
             f"manifest {path} is not JSON: {exc}", "invalid_manifest"
         ) from None
     if (
         not isinstance(manifest, dict)
-        or manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION
+        or not _is_int(manifest.get("schema_version"))
+        or manifest["schema_version"] != MANIFEST_SCHEMA_VERSION
         or not isinstance(manifest.get("entries"), list)
     ):
         raise ArtifactError(
@@ -591,20 +586,22 @@ def target_for_entry(entry: dict[str, Any]) -> FetchTarget:
 def _integrity_problem(target: FetchTarget, observed: dict[str, Any]) -> str | None:
     if observed["sha256"] != target.sha256:
         return "hash_mismatch"
-    if key_digest(observed["key"]) != observed["sha256"]:
+    key = observed["key"]
+    if key_digest(key) != target.sha256 or (target.key and key != target.key):
         return "key_mismatch"
     if target.size is not None and observed["size"] != target.size:
         return "size_mismatch"
     return None
 
 
+def verification_identity(entry: dict[str, Any]) -> dict[str, Any]:
+    """The store entry identified by a verification result, including its full key."""
+    return {k: entry.get(k) for k in ("sha256", "name", "size", "uri")}
+
+
 def _verify_entry(client: Any, entry: dict[str, Any]) -> dict[str, Any]:
     target = target_for_entry(entry)
-    result: dict[str, Any] = {
-        "sha256": entry["sha256"],
-        "name": entry.get("name"),
-        "size": entry["size"],
-    }
+    result = verification_identity(entry)
     stat = client.presign("stat", target.kind, target.repo, target.sha256)
     if not stat.exists:
         return {**result, "status": "missing"}
@@ -645,6 +642,7 @@ def _check_entries(
     failed = [r for r in results if r["status"] != "ok"]
     return {
         "status": "ok" if not failed else "failed",
+        "mode": "store",
         "entry_count": len(results),
         "failed_count": len(failed),
         "entries": results,

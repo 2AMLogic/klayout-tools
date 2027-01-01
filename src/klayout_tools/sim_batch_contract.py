@@ -128,9 +128,8 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     "corners.params": "0.8.0",
     # b24141ef9 corners.units (#2993), after v0.7.0; first in v0.8.0
     # (`git tag --contains b24141ef9`). An older runner ignores the axis and
-    # runs one default corner.
+    # runs one default corner. A record's `params` key has no row (#12441).
     "corners.units": "0.8.0",
-    "corners.units[].params": None,  # #10667: untagged; older runners refuse it
     # 0380f2a05 corners.temperature_param, after v0.7.0; first in v0.8.0
     # (`git tag --contains 0380f2a05`).
     "corners.temperature_param": "0.8.0",

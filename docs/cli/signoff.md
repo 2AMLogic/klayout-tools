@@ -2321,7 +2321,9 @@ See "Citing an envelope nested inside a composite report (`pointer`)" below.
     may also carry `artifact_manifest` +
     optional `artifact_member` (issue #5963) to pin its samples companion
     through a committed store manifest offline — see "Citing an object in
-    the artifact store" below.
+    the artifact store" below. Item 2 can pair `artifact_manifest` with
+    [`artifact_verification`](#grading-a-store-held-layout-offline) for a
+    single layout stream.
   - **Command-backed** (issue #825, Phase 1 of epic #706) —
     `{"command": [<argv>, ...], "cwd": ..., "content_hash": ...,
     "pointer": ...}`: `klt
@@ -2627,8 +2629,8 @@ item renders `unmet` with `command_failed`.
 **The offline form for a `yield` samples companion (issue #5963).** Running
 a broker fetch at grade time makes every grade a network operation, so a
 freshness gate that must re-grade offline (CI runners, air-gapped re-grades)
-cannot use it. For the one companion `klt signoff` itself hashes — a `klt
-yield` report's `samples` document — there is a committed, broker-free
+cannot use it. For a `klt yield` report's `samples` document there is a
+committed, broker-free
 alternative on the **file-backed** entry:
 
 ```json
@@ -2662,6 +2664,73 @@ ambiguous by basename leaves the hash unresolved with a named
 non-string `artifact_manifest`/`artifact_member` or an empty `artifact_manifest`
 fails closed (`invalid_evidence`) for that item. Command-backed entries also render
 `invalid_evidence` if they declare either store-pin key.
+
+#### Grading a store-held layout offline
+
+For T1 item 2, keep a single GDS/OASIS stream in the store and commit
+the evidence below (#12439). On a machine with broker access, run these
+commands from the repo root. Use the stream's exact repo-relative path as
+the entry name, including its directories.
+
+```bash
+klt signoff --attest 2 --input layout/top.gds -o item2.json --format json
+klt signoff --attest 2 --input layout/top.gds --check item2.json --format json
+klt artifact put layout/top.gds --name layout/top.gds --manifest storage.json
+klt artifact verify storage.json --format json > verify.json
+```
+
+Both attestation commands read the stream, which can be untracked. They
+check readability, non-empty top cells and the DBU grid. Rechecking the
+same stream gives `match`. Changing its bytes gives `drifted`. To recheck
+later, restore the bytes to the same path first.
+
+Use the following command to generate a minimal example block, or copy
+its `evidence["2"]` into your block. The pin comes from the attestation.
+Keep the envelope's repo path unchanged.
+
+```bash
+jq '{block: "demo", kind: "analog", evidence: {"2": {
+  file: "item2.json", content_hash: .provenance.input.content_hash,
+  artifact_manifest: "storage.json", artifact_verification: "verify.json"
+}}}' item2.json > block.json
+git add block.json item2.json storage.json verify.json
+git commit -m "Record layout attestation and store verification"
+```
+
+In a clean checkout, run `klt signoff --manifest block.json --format json`
+or use `--format text`. The example earns item 2 only, so the incomplete
+tier exits `3`. Grading reads the three evidence files from the same Git
+checkout and requires the index to track them. The passing file-backed
+attestation supplies the verdict. The store report records that the store
+supplied those bytes when verification ran. It says nothing about current
+availability. As with other committed evidence, review the provenance of
+the report before trusting it.
+
+- The attested path must select one manifest entry by exact `name`. If
+  supplied, `artifact_member` must equal that path. Use the same manifest
+  path spelling in the block and the verification command.
+- The report needs `mode: "store"` and an `ok` row matching the full
+  `artifact:<key>` URI, name, size and SHA-256. The layout's digest must
+  match both the envelope and the block pin. An unrelated entry may fail.
+  Missing, malformed or untracked evidence, an aborted run, older reports
+  without the URI and mode, schema checks and the manifest alone cannot
+  establish this result. Neither can `verify --local`, a regeneration
+  claim, an untracked rebuild or an identical release asset.
+- Offline, `citation.content_hash_basis` is `"artifact_verification"`.
+  `citation.artifact_verification` identifies the report and entry and says
+  `layout_read: false`. Both `citation.input_verified` and
+  `citation.artifact_binding.input_verified` are `null`. Text names the
+  prior verification and says grading did not read the layout.
+- A tracked stream must be readable and match the digest. The grader
+  checks for conflicts across the block's manifest and every supplied
+  `--artifact-manifest`, even when grading offline. It treats paths such
+  as `./layout/top.gds` and `layout/top.gds` as the same checkout path
+  for conflicts. Report matching still requires the exact entry name.
+  Physical reports for items 3, 4 and 11 must agree within the partition.
+- To check current availability, add `--artifact-manifest storage.json`
+  to the grading command. This requests a live fetch of the named entry.
+  A fresh successful re-hash reports `true` in both places. A failed fetch
+  or integrity check leaves the item `unmet`, even with an earlier `ok`.
 
 ### The declared partition boundary (issue #2278)
 
@@ -2843,7 +2912,7 @@ or item-2 attestation that makes a regeneration claim:
 | The envelope declares the item it attests: `"t1_item": <id>` (an integer) | envelope | absent or not an integer: `unanchored_evidence`; a different item: `wrong_item` |
 | The envelope names the audited artifact in `provenance.input.path` (a string resolved beside the envelope, or a `{"path", "scope": "repo"}` object) and records its `provenance.input.content_hash` | envelope | `unanchored_evidence` |
 | The manifest entry pins the same `content_hash` | manifest | not pinned: `unanchored_evidence`; pinned but different: `stale_evidence` |
-| The named artifact re-hashes to that value from the grading context (`input_verified: true`) | filesystem | changed since the envelope was written: `stale_evidence`; not found or not readable here: `unverifiable_provenance` — including a `scope: "repo"` path over a `.git`-less copy of the tree, which [`--repo-root`](#grading-outside-a-git-checkout---repo-root) exists to name a root for. That refusal's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why it was dropped (`untracked`, `not_found`, `unreadable`, `unresolvable_scope` or `no_recorded_hash` — see `unverifiable_provenance` under "`reason` values" below), beside a `detail.hint` with the remedy; text output lists `member <path>: unverifiable (<reason>)` (issue #9471) and, under it, a `hint:` line with that remedy (issue #11578 -- for any unmet item that carries a `detail.hint`). A set binding (`provenance.input.paths`, the `--attest 1` shape) gives each `unverifiable` member its own `reason` the same way, with `detail.hint` the first one's remedy (issue #11247) |
+| The named artifact re-hashes to that value (`input_verified: true`) or item 2 has [recorded store verification](#grading-a-store-held-layout-offline) (`null`) | filesystem or committed verification | changed since the envelope was written: `stale_evidence`; not found or not readable here: `unverifiable_provenance` — including a `scope: "repo"` path over a `.git`-less copy of the tree, which [`--repo-root`](#grading-outside-a-git-checkout---repo-root) exists to name a root for. That refusal's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why it was dropped (`untracked`, `not_found`, `unreadable`, `unresolvable_scope` or `no_recorded_hash` — see `unverifiable_provenance` under "`reason` values" below), beside a `detail.hint` with the remedy; text output lists `member <path>: unverifiable (<reason>)` (issue #9471) and, under it, a `hint:` line with that remedy (issue #11578 -- for any unmet item that carries a `detail.hint`). A set binding (`provenance.input.paths`, the `--attest 1` shape) gives each `unverifiable` member its own `reason` the same way, with `detail.hint` the first one's remedy (issue #11247) |
 | **Items 1 and 2, only when claimed** (issue #2887): `provenance.regeneration.regenerated_hash` equals the hash the artifact re-hashed to | envelope | differs: `stale_artifact`; malformed block: `unanchored_evidence`. See "Items 1 and 2: attesting that the artifact was regenerated" below |
 | **Item 1, attested envelopes only** (issue #5640): the envelope binds the set its own `attestation.checks[]` enumerates — `provenance.input.paths` (or, in record format, `provenance.input.records`, issue #5945) is present whenever a `present` check names a file | envelope | binds its inventory alone (the pre-0.9.0 shape: no `paths` key, no `records` reference): `provenance_narrower_than_attested`, with `detail` naming `attested_members` and `bound_paths` |
 
@@ -2906,7 +2975,7 @@ What each item binds:
 | Item | Bind to (the artifact `provenance.input.path` names) |
 | ---- | ---------------------------------------------------- |
 | **1** Design sources | The schematic/RTL sources **and** the derived netlist, as a [set](#binding-a-set-of-artifacts-provenanceinputpaths) — or, for a single file, the netlist itself or a committed inventory of the sources. |
-| **2** Layout | The committed GDS/OASIS stream: tracked in git, or held in the artifact store under the checklist's store-verification rule — see [What counts as a committed stream](#what-counts-as-a-committed-stream). |
+| **2** Layout | The GDS/OASIS stream, tracked in git or [verified in the store](#grading-a-store-held-layout-offline). See [What counts as a committed stream](#what-counts-as-a-committed-stream). |
 | **9** Testbenches shipped | The testbench files themselves as a [set](#binding-a-set-of-artifacts-provenanceinputpaths) — or, for a single file, a committed inventory of every claimed measurement's testbench and its cold-start invocation. |
 | **10** Repo hygiene | The hygiene files as a [set](#binding-a-set-of-artifacts-provenanceinputpaths) (CI workflow, README, spec table, license) — or, for a single file, the CI workflow or a committed checklist covering them. |
 
@@ -2918,10 +2987,10 @@ derived from item-specific checks it ran and lists in
 hand-written envelope is still graded by the same four conditions, but its
 `status: "pass"` is only its author's assertion, and its binding carries no
 `attestation` block — which is how a reader tells the two apart. For item 2
-the bound artifact is the committed stream itself. In every case the binding
-adds that the attestation names the exact bytes it was made about, that it
-cannot be cited for any other item, and that any edit to those bytes since
-the attestation turns the row `unmet`. For a `--attest` envelope that
+the bound artifact is the layout stream. A store-only layout requires
+the attestation checks and [prior verification](#grading-a-store-held-layout-offline)
+to earn credit offline. The binding identifies the bytes and the item.
+A mismatch on re-hash turns the row `unmet`. For a `--attest` envelope that
 includes the inventory's listed `sources`, `derived` and other `present`
 files (issue #4197): each `attestation.checks[]` `present` entry's recorded
 `content_hash` is re-hashed against the file under the repo root (honouring
@@ -4355,7 +4424,8 @@ escapes, as are characters the output encoding cannot write.
 back cannot mint or re-check an item-2 envelope — see
 [Minting above the grading pin](#minting-above-the-grading-pin) below.
 
-Item 2 (Layout) needs no inventory — the committed stream is the artifact
+Item 2 (Layout) needs no inventory. The stream can be tracked or
+[held in the store](#grading-a-store-held-layout-offline)
 (an optional inventory of declared checks is described
 [below](#item-2-declared-checks-optional---inventory-issue-4767); it is
 also the only way an item-2 envelope can carry a scope `description`):
@@ -4469,21 +4539,17 @@ timestamp or record order does not match (see
 A match does not show that the store holds the bytes, and a store
 verification does not show that the stream can be regenerated.
 
-**What this build does with each kind of stream.** The rule is the
-checklist's. It changes nothing about how `klt signoff` mints or grades
-item 2:
+**How signoff attests and grades each kind of stream**
 
 | Stream | `--attest 2 --input` | `--manifest` grading |
 | ------ | -------------------- | -------------------- |
 | Tracked in git | Mints from the file. | Re-hashes the file the git index tracks: `met` with `input_verified: true`, or `stale_evidence` once the file is edited. |
-| A local copy that is not tracked, the stream itself being in the store | Mints from the file and records that local path. | `unmet`/`unverifiable_provenance` with member reason `untracked`, whether or not the copy is still on disk. |
+| Single stream held in the store | Mints from a local copy and records its repo-relative path. | With [committed store verification](#grading-a-store-held-layout-offline), grades offline with `input_verified: null`. Passing the cited manifest via `--artifact-manifest` requests a fresh fetch. An untracked copy alone earns no credit. |
 | Named by its `artifact:<key>` URI | Not accepted: `--input` takes a local file, so the URI is `stream not found`, and `--artifact-manifest` is a grading flag. `--attest 2` never writes that URI into an envelope. | An envelope whose `provenance.input.path` is the URI is fetched through the broker and re-hashed in that run (see [`--artifact-manifest`](#citing-stored-evidence---artifact-manifest)). Without the flag, or with no broker reachable, the row is `unmet`/`artifact_unavailable`. |
 
-`klt signoff` neither reads nor writes a `klt artifact verify` result. It
-cannot grade a stored stream `met` without reaching the store, and a `met`
-row does not record that a store verification was made. The claimant supplies
-that evidence and a reviewer checks it. How the result is recorded, and
-grading from it without store access, are tracked in issue #12439.
+For offline grading, `klt signoff` reads the committed `klt artifact verify`
+result and identifies it in the citation. Reviewers should check the
+report's provenance. Only a fresh fetch can confirm current availability.
 
 ##### Item 2 over several streams (repeat `--input`, issue #4935)
 
@@ -6622,13 +6688,14 @@ Anything that stops the bytes being obtained — no `--artifact-manifest`, no
 entry for the key, no broker configured or reachable, a hash/size mismatch —
 grades `unmet` with reason `artifact_unavailable` and
 `detail: {"artifact": "<uri>", "problem": "<code>: <message>"}`; it never
-falls back to a literal path and is never `met`. There is no broker-free
-mode: a manifest's pinned hash is not the bytes. Without the flag, and with no
-`artifact:` path cited, behaviour is unchanged.
+falls back to a literal path and is never `met`. URI citations always need
+the broker. For item 2 the grader also refuses conflicting digests for
+the entry name in the supplied manifests or at that tracked path. For
+[offline layout grading](#grading-a-store-held-layout-offline), keep the
+repo path in the envelope and cite the verification report in the block.
 
-The fetch is this run's own read of the store. `klt signoff` neither reads
-nor writes a `klt artifact verify` result, which is the evidence the
-checklist names for a T1 item 2 layout stream kept in the store — see
+The fetch checks the store during grading. To record evidence for future
+offline grades, run `klt artifact verify` and commit the result. See
 [What counts as a committed stream](#what-counts-as-a-committed-stream).
 
 ### An overridden doc can outrun the build: `graded_by_build`
@@ -10905,6 +10972,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `input_verified`| boolean \| null | Whether that `content_hash` was itself checked against the **input artifact the envelope names**, or only against the envelope's own claim about it (issue #2196): `true` — re-hashed and matched; `false` — re-hashed and disagreed; `null` — nothing was re-hashed (no recorded hash, no resolvable input path for this kind, or a path that does not resolve to a readable file from the grading context — including one inside the graded checkout whose index does not track it, the index being the grading basis since issue #5857: an untracked input grades `null` by design, including a local yield samples file since #6139; a path outside the graded checkout is asked of no index and is `true`/`false` when it exists, issues #9292 and #9327). **Always present**, `null` included: an omitted key would leave the unverified case exactly as silent as it was before this field existed. Graded for six kinds only: an explicit `false` on a `drc`, `lvs`, `extract`, `erc`, `sta` or `functional-verification` citation refuses `met` (`stale_evidence`); `true` and `null` never change a verdict there, and no value does for any other kind — see "A pinned hash is checked against the artifact, not only against the envelope" above. |
 | `pex_layout_verified` | boolean \| null | **`pex` citations that carry `pex_inputs` only** (issue #11577): the layout's own verdict — the `input_verified` of the row above, before the schematic-side inputs (issue #2875) were folded into it. `true` — the layout re-hashed and matched; `false` — it changed; `null` — it could not be re-hashed from the grading context. Disclosure only: nothing grades it, `input_verified` folds as before, and `--repin` still gates on `input_verified`. Absent on a legacy `pex` envelope with no schematic-side digests and on every other kind. See "`klt pex` schematic-side inputs" above. |
 | `runset_rehash_status` | string | **PDK-runset LVS citations only** (items 4 and 11). `"unverifiable"` appears on a pinned PDK-runset LVS citation when signoff cannot hash the report's top-level `deck_file` (issue #6452). Look for it in item 4's `citation` or in the LVS entry in item 11's `citation.parts`. Signoff resolves relative deck paths from its own working directory. A missing, non-string, or unreadable path allows an otherwise valid item to remain `met` with this disclosure. `"not_recorded"` appears instead under `--reproducible` (issue #10106), whether the runset matched its pin or could not be read, so the record does not depend on the grading host; the live re-hash is still attempted, and a drifted runset still yields `runset_hash_mismatch`. See "Reproducible records: `--reproducible`" above. On a `met` citation it is absent otherwise: the file was re-hashed and matched its pin. |
+| `artifact_verification` | object | Only for [item 2 graded from prior store verification](#grading-a-store-held-layout-offline). Identifies the report and manifest, the exact verified entry and `layout_read: false`. The hash basis is `"artifact_verification"`. |
 | `content_hash_unresolved` | object | Present when a `yield` report names a samples document and signoff cannot resolve its hash (issues #2197 and #5963). `samples` is the report's reference and `searched` lists the disk paths tried, in order. Paths excluded by the git index are omitted, so the list can be empty (#6139). If a declared store manifest also fails to supply the digest, `artifact_manifest` names its path and `reason` is one of `manifest_unreadable`, `manifest_invalid`, `member_missing`, `duplicate_member`, or `ambiguous_member`. A passing unpinned entry carries the object on its citation. For a pinned unmet item it appears in `detail.content_hash_unresolved`. The field is absent when a digest resolves or the report names no samples document — an absent key never means "the input was verified", only that this particular failure mode did not occur; the byte-verification verdict lives in `input_verified`. Quoted, never graded on — a manifest that pins `content_hash` for this item still renders `unmet`/`unverifiable_provenance` on its own when no digest resolves, independent of this field. |
 | `exit_status`   | integer         | The subprocess's *actually observed* return code, for a command-backed entry. For a file-backed entry `klt signoff` never saw the run exit, so the value is the exit code the producing verb's own contract assigns to the envelope's `status` (issue #11672) — the same statement `klt <verb>` itself derives from that status: `0` for every passing status, and for an `erc`, `drc` or `lvs` report `3` when it found violations and `4` when it reached no verdict (`not_checked`, `coverage_unknown`, `inconclusive`). Read it beside `check_status`: item 11 grades its `erc` part on the supply rules it names, not on that verdict, so a `met` citation routinely carries `status=not_checked, exit_status=4` (every `--pdk`-less and every `--findings-only` `klt erc` run). Until `klt 0.10.15` a readable envelope was *inferred* to have exited `0`, whatever its `status`. Every other kind keeps `0`: each passing status is one its verb exits `0` on, and a non-passing report of another kind is left alone. Never graded. |
 | `body_bias`     | object          | **`pex` citations only**, and only when the cited envelope carries a `body_bias` block (issue #1983): `{"status", "unbiased_device_count", "unbiased_nets"}`, reduced from it — whether the extracted netlist these post-layout numbers were measured on had a DC bias path for every device body. `status: "not_assessed"` (issues #6559/#11088: a `klt pex --engine klayout-runset` leg whose own netlist could not decide every body; the same leg is quoted `biased`/`unbiased` with counts when it decides) carries `null` for both `unbiased_device_count` and `unbiased_nets` — not `0` / `[]` — and the text rendering prints no count for it; the same citation then also carries `pex_extraction` (`{"engine", "parasitics_carried", "params_not_carried"}` plus `substrate_return` when present, quoted from the cited envelope's `extraction`; absent for a curated-deck run), rendered as a `pex extraction:` text line beside `body bias:`. **Absent** for any other kind, and for `pex` evidence committed before `klt pex` reported it — an absent `body_bias` means "this artifact made no body-bias statement", never "every device body was biased". See "Device-body bias is reported, not graded" above. |
@@ -10916,7 +10984,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `deck_drift`    | object          | **Every `drc`, `lvs`, and `erc` citation** (issues #9550 and #9650) carries `{state, cited_deck_content_hash, running_deck_content_hash, cited_klt_version}`. The state is `current` for equal hashes, `stale` for different known hashes, and `unverifiable` when a hash or deck is unavailable or the citation is an LVS runset. A DRC cross-check citation adds `engines` with one entry per side. Each list member and each LVS or ERC part of a compound citation carries its own disclosure. `--format text` prints a line for each stale report, and `signoff --check` excludes the field from its comparisons. All other citation kinds omit the field. Only an explicit `current` confirms a deck match. Under `--reproducible` (issue #11337) every entry — each `engines` and `decks` member included — reads `not_recorded` with `running_deck_content_hash: null` instead, so the record does not depend on what the grading host has at a `klayout`-engine report's absolute deck path. Each deck keeps its cited hash and klt version. The tie selects `engines.curated` for a DRC cross-check and `decks.extraction` for two-deck LVS. The live comparison stays with the cited verb's `--check`. An `lvs` citation whose report records `provenance.extraction_deck` (issue #11045) compares that inherited deck too, adds `decks` — `{"lvs": <entry> \| null, "extraction": <entry>}` — and takes the worse of the two states when both decks are recorded. See "Deck drift in signoff citations" above. |
 | `reference_drift` | object        | **`lvs` citations only** (issue #9684): `{"state", "reference", "cited_reference_sha256", "current_reference_sha256"}` — the cited report's own `environment.reference_sha256` against the hash of the reference netlist now placed from this grading context (`reference` is the path the report recorded). `state` is `"current"` (a placed reference matches), `"stale"` (reference files were read and none matches — `klt lvs --check` exits `3` on the same row) or `"unverifiable"` (no recorded hash, or no readable, git-tracked reference can be placed — never `"stale"`). **Always present** on an `lvs` citation, including item 11's `lvs` part in `citation.parts[]`. Unlike `deck_drift` it is graded: a `"stale"` reference makes the item `unmet` with `reason: "stale_evidence"` and `detail.reference_drift` (this entry) plus a `hint`, so a `"stale"` entry is never on a `met` citation. `--check` leaves the field out of its comparison. **Absent** for every other kind. See "A drifted LVS reference refuses `met`" above. |
 | `yield_campaign` | object | **`yield` citations only**, and only when the cited report carries at least one measurement (issue #2467): `{"sample_size", "undersized_measurements", "negative_control", "measurements_without_negative_control", "undetected_negative_controls", "not_applicable_negative_controls"}` — the campaign's own sample-size and negative-control state, rolled up across `measurements[]`. `sample_size` is `"insufficient"` when any measurement says so, `"sufficient"` when at least one says so and none says otherwise, and `null` when none states a verdict; `negative_control` is `"not_detected"` when any declared control failed, `"detected"` when at least one was declared and every declared one detected, and `"not_declared"` when none was declared. The first two name-lists are in the report's own measurement order. `not_applicable_negative_controls` (issue #4523) lists `{"name", "reason"}` for each measurement whose control verdict is `"not_applicable"` with a non-empty reason: such a measurement is excluded from the other two lists and never makes `negative_control` `"detected"` (a campaign where every control is N/A rolls up to `"not_declared"`); one without a reason fails closed and counts as undetected. Signoff discloses the reason; it does not judge it. On a `"met"` citation the refusing values (`"insufficient"`, `"not_detected"`) can never appear — those render `unmet`/`undersized_sample` or `unmet`/`negative_control_not_detected` instead, carrying this same block as the item's `detail.yield_campaign`. **Absent** for any other kind, and for a report with no measurements — an absent key means "this artifact made no campaign statement", never "the campaign was disciplined". See "Campaign discipline on item 6" below. |
-| `artifact_binding` | object | **Items 1, 2, 9 and 10, `generic` citations only** (issue #2718): `{"t1_item", "path", "content_hash", "input_verified", "members"?, "summary"?, "source"?}`. `members` (issue #3044) is present only for a set binding (`provenance.input.paths`) — `[{"path", "content_hash", "status", "reason"?}]` with `status` of `verified`/`stale`/`unverifiable`, `content_hash` then being the set's combined digest and `path` `null`; `reason` is on an `unverifiable` working-tree member only (issue #11247 — see `unverifiable_provenance` below), never on a `verified` or `stale` one. An unmet set citation carries the same list as the item's `detail.artifact_binding.members`. On `unverifiable_provenance`, the first member with a known remedy supplies `detail.hint`. An unmet single-path citation carries a one-entry `detail.artifact_binding.members` with the same `reason` and a `detail.hint` (issue #9471). These are the item the attestation declared, the audited artifact exactly as its `provenance.input.path` names it (a string or a `{path, scope}` object), the hash that artifact re-hashed to, and `input_verified` (always `true` on a met row). `summary`/`source` are echoed when the envelope carries them as strings, and are never graded. `attestation` (issue #2844) — `{"producer", "inventory_schema_version", "check_count", "passed_count", "description"?}` — is echoed when the envelope carries an `attestation` block naming a `producer` (every `klt signoff --attest` envelope does), and is never graded; its `description` (issue #5573) is the envelope's claimant scope disclosure, echoed verbatim under the same never-graded rule when the envelope carries a non-empty one and omitted otherwise. **Items 1 and 2 only** (issue #2887): a `regeneration` object `{"generator", "regenerated_hash", "executed_by_klt"}` is added when the attestation carries a matching `provenance.regeneration` claim; `executed_by_klt` is `false` unless the opt-in generator execution above ran an approved generator successfully (then `true`, with an `execution` block). It is absent when no claim was made. **Absent** on every other citation, including a native-kind citation of item 2 (items 1, 9 and 10 no longer accept native citations). On item 2 an absent key means "a passing envelope was cited, but nothing ties it to the item's subject matter". See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
+| `artifact_binding` | object | **Items 1, 2, 9 and 10, `generic` citations only** (issue #2718): `{"t1_item", "path", "content_hash", "input_verified", "members"?, "summary"?, "source"?}`. `members` (issue #3044) is present only for a set binding (`provenance.input.paths`) — `[{"path", "content_hash", "status", "reason"?}]` with `status` of `verified`/`stale`/`unverifiable`, `content_hash` then being the set's combined digest and `path` `null`; `reason` is on an `unverifiable` working-tree member only (issue #11247 — see `unverifiable_provenance` below), never on a `verified` or `stale` one. An unmet set citation carries the same list as the item's `detail.artifact_binding.members`. On `unverifiable_provenance`, the first member with a known remedy supplies `detail.hint`. An unmet single-path citation carries a one-entry `detail.artifact_binding.members` with the same `reason` and a `detail.hint` (issue #9471). These are the item the attestation declared, the audited artifact exactly as its `provenance.input.path` names it (a string or a `{path, scope}` object), the bound hash and `input_verified` (`true` on a met row except for prior store verification, where it is `null`). `summary`/`source` are echoed when present as strings. Offline item 2 also checks `source` against the entry name. `attestation` (issue #2844) — `{"producer", "inventory_schema_version", "check_count", "passed_count", "description"?}` — is echoed when the envelope carries an `attestation` block naming a `producer` (every `klt signoff --attest` envelope does). Offline item 2 requires the passing stream checks. Its `description` (issue #5573) is the envelope's claimant scope disclosure, echoed verbatim under the same never-graded rule when the envelope carries a non-empty one and omitted otherwise. **Items 1 and 2 only** (issue #2887): a `regeneration` object `{"generator", "regenerated_hash", "executed_by_klt"}` is added when the attestation carries a matching `provenance.regeneration` claim; `executed_by_klt` is `false` unless the opt-in generator execution above ran an approved generator successfully (then `true`, with an `execution` block). It is absent when no claim was made. **Absent** on every other citation, including a native-kind citation of item 2 (items 1, 9 and 10 no longer accept native citations). On item 2 an absent key means "a passing envelope was cited, but nothing ties it to the item's subject matter". See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
 | `coverage_qualification` | object | Present when the cited envelope's versioned `coverage` block classifies as `partial` (issue #2109). Contains `reason: "partial_coverage"` and up to the first 20 `skipped` records in producer order (issue #4286). When any record represents multiple units or the list exceeds 20 records, `skipped_total` and `skipped_by_reason` sum `count` across the full list, using one for each omitted count. `truncated: true` indicates that some records were left out of the display. The complete list stays in the cited envelope identified by `file` and `content_hash`. This disclosure comes from the common coverage block and is independent of signoff's grading. A malformed block omits this qualification. Its refusal identifies the evidence and validator error in `detail.cited_evidence` and `detail.coverage_error`. |
 | `pointer`     | string          | **Present only when the evidence entry carried a `pointer`** (issue #5815): the RFC 6901 selector, verbatim, naming where inside the cited document the graded envelope lives — so a citation of *part* of a composite document (one side of a cross-check report, say) is distinguishable in the JSON from a whole-envelope citation of the same file. **Absent** when the entry named none (including the empty pointer `""`, which denotes the whole document). Never consulted by any grading rule — see "Citing an envelope nested inside a composite report" above. |
 | `drc_crosscheck` | object      | **Cross-check (`--engine both`) `drc` citations only** (issue #5815): `{"mode": "crosscheck", "engines": {"curated": …, "native": …}, "comparison_state"}` — what the citation actually graded. Each engine's entry is `{"status", "coverage"}` (its own status token and its three item-3 `coverage` fields, present only when that side carries a coverage block), or `null` for a native side that is absent (`reports.native: null` — the engine was unavailable or failed; the envelope then grades `unmet` on its own `not_checked`, so this appears on a `met` citation only for a hand-shaped artifact). `comparison_state` is the comparison block's own state token. **Absent** for every single-engine citation, and for a side-selected cross-check citation (a `pointer` citation grades the selected side as a standalone envelope). Disclosure only, never graded on — see "Citing a `--engine both` (cross-check) DRC report" above. Under `redact_coverage_names` (issue #11001) each engine's `coverage` is the redacted form, `{"redacted": true, <field>: {"count", "sha256"}}`. |
@@ -10937,7 +11005,7 @@ actually ran and failed):
 | `"evidence_not_klt_native"` | yes | **(issue #6953)** The item has no `evidence` entry, but the manifest's `disclosed_evidence` map named a local artifact for it that this grader cannot read — evidence produced outside `klt` (an OpenROAD STA report, a netlist synthesized from foreign RTL) which no T1 item accepts as a citation. The grader's only claim is that the disclosed path names a readable file (`detail.disclosed_evidence`); its contents are never parsed or interpreted as a grading envelope, and the item still grades `unmet` with no `citation` and no credit — a disclosure is identification, never a verdict. Distinct from `"no_evidence"` (whose meaning, "the manifest has no entry for the item", would otherwise read as "the work was never done"); an unreadable disclosed path renders `"unreadable_evidence"` instead. See the `disclosed_evidence` manifest field above. |
 | `"invalid_evidence"`      | yes | The manifest's entry for this item is present but malformed (neither a string, nor an object with a string `"file"`, nor an object with a non-empty list-of-strings `"command"`; or, issue #2342, one carrying a `"pointer"` that is not a string). **Item 11 only** (issue #5597): also rendered when a compound cited set names two parts of the same kind (previously resolved last-wins — an order-dependent reduction that could grade a partition `met` on its clean stream alone), or when a grouped citation's nesting is not all-or-nothing (an outer list mixing a group with a bare entry, or carrying an empty inner list). **Item 7 only** (issue #10301): also rendered, with `detail.problem`, when an entry sets `require_digital_in_place: true` on a block whose `kind` is not `mixed-signal` (there is no digital partition to be in place), and when an entry's `digital_in_place_cell` is not a non-blank string or has no `require_digital_in_place: true` beside it. |
 | `"unreadable_evidence"`   | yes | A file-backed entry's named file does not exist, is not readable, or is not valid JSON; or a command-backed entry's subprocess exited zero but its stdout was not valid JSON. A gzip-compressed file is read directly (issue #5452) — only a *truncated* or *damaged* gzip stream lands here on that account. A `not_applicable` object (item 6) also lands here under a grader older than 0.8.0, which predates that form. |
-| `"artifact_unavailable"`  | yes | **(issue #5882)** A cited `artifact:<key>` URI — the evidence file, or the input path of a cited envelope — could not be turned into verified bytes: no `--artifact-manifest`, no entry for the key, no broker configured or reachable, or the fetched bytes failed the manifest's sha256/size. `detail` carries `artifact` and `problem`. See "Citing stored evidence: `--artifact-manifest`" above. |
+| `"artifact_unavailable"`  | yes | **(issues #5882, #12439)** The declared item 2 store evidence could not be bound (`detail` identifies the manifest or URI and problem), or a cited `artifact:<key>` URI — the evidence file, or the input path of a cited envelope — could not be turned into verified bytes: no `--artifact-manifest`, no entry for the key, no broker configured or reachable, or the fetched bytes failed the manifest's sha256/size. `detail` carries `artifact` and `problem`. See "Citing stored evidence: `--artifact-manifest`" above. |
 | `"unrecognized_envelope"` | yes | The resolved evidence parsed as JSON but is not a JSON object, does not match any recognised `klt` envelope shape, or matches one but is malformed for it — missing a required field, carrying one of the wrong type, or carrying a `provenance` block (or a `provenance.input` inside one) that is present but not an object (issue #9553; see "Envelope validation" above). |
 | `"envelope_version_skew"` | yes | **(issue #2198)** The resolved evidence *is* a `klt` envelope, carrying a kind's **primary** marker but none of the shape discriminators that marker is paired with — the shape a response written before those (additive) fields existed has. Today this applies to one kind: **`sta`**, whose `geometry_source` marker shipped with the verb but whose `timing_status`/`corners` discriminators are additive (issues #1865/#1915), so any `klt sta` response committed before them lands here. Refused exactly like `"unrecognized_envelope"` — it is never graded as that kind's evidence — but reported distinguishably, because the remedy differs: re-run the check under the current `klt`, rather than fix a citation pointing at the wrong artifact. A kind whose markers are *both* original (`place-and-route`'s `stage_reached`+`power`) has no version-skew shape and is unaffected. See "Digital-flow evidence" above. |
 | `"invalid_pointer"`       | yes | **(issue #2342)** The evidence entry carried a `"pointer"` (an RFC 6901 JSON Pointer naming where inside the cited document the envelope lives) that did not resolve to a JSON object: malformed syntax (no leading `/`, a `~` followed by neither `0` nor `1`), a path the document does not contain, or a value that is not an object (a string, number, array, or `null` — none of which can ever be a `klt` envelope). Deliberately distinct from `"unrecognized_envelope"`: nothing was ever classified, so this says nothing about the cited bytes, and the remedy is to fix the pointer rather than the citation. See "Citing an envelope nested inside a composite report" above. |

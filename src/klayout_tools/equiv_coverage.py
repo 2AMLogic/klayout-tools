@@ -23,6 +23,8 @@ leaf fills both gaps, additively:
 - :func:`stage1_coverage`: the ``$equiv`` counts of ``equiv_status`` and the
   registers whose flip-flop bits ``equiv_make``'s ``$equiv`` cells cover,
   read off the final stage-1 refinement pass's own log.
+- :func:`paired_wires`: the wires ``equiv_make`` paired, which the reset
+  check's own counts start from (#12453, ``equiv_fsm_coverage``).
 
 Rule throughout: a value the run did not establish is ``None`` (JSON
 ``null``), never ``0`` or a guess. A stage 1 that timed out, failed, or never
@@ -202,6 +204,19 @@ def _pass_sections(log_text: str) -> dict[str, list[str]]:
         elif current is not None:
             current.append(line)
     return sections
+
+
+def paired_wires(log_text: str) -> dict[str, tuple[str, str]] | None:
+    """``{name: (gold wire, gate wire)}`` of the pairs ``equiv_make`` logged,
+    after its blacklist; ``None`` when a line is unreadable or there is none."""
+    wires: dict[str, tuple[str, str]] = {}
+    for line in _pass_sections(log_text).get("EQUIV_MAKE", []):
+        if line.startswith("Presumably equivalent wires"):
+            match = _PAIRED_WIRE_RE.match(line)
+            if match is None:
+                return None
+            wires[match.group(4)] = match.group(1), match.group(3)
+    return wires or None
 
 
 def _equiv_cells(status_lines: list[str] | None) -> dict[str, int] | None:

@@ -77,10 +77,17 @@ def test_selected_entry_is_checked_alone(broker, tmp_path, capsys, by, b_present
     assert code == 0, err
     assert payload["schema_version"] == 1
     assert payload["manifest"] == str(manifest)
+    assert payload["mode"] == "store"
     assert payload["status"] == "ok"
     assert payload["entry_count"] == 1 and payload["failed_count"] == 0
     assert payload["entries"] == [
-        {"sha256": _sha(A), "name": "a.gds", "size": len(A), "status": "ok"}
+        {
+            "sha256": _sha(A),
+            "name": "a.gds",
+            "size": len(A),
+            "uri": f"artifact:{_key(REPO, _sha(A))}",
+            "status": "ok",
+        }
     ]
     assert broker.requests == _requests_for(A)
 
@@ -194,9 +201,11 @@ def test_selected_failure_is_its_own_verdict(broker, tmp_path, capsys, knob, sta
     code, payload, _ = _verify_json(f"{manifest}#a.gds", capsys)
 
     assert code == 3
+    assert payload["mode"] == "store"
     assert payload["status"] == "failed"
     assert payload["entry_count"] == 1 and payload["failed_count"] == 1
     (result,) = payload["entries"]
+    assert result["uri"] == f"artifact:{key}"
     assert result["status"] == status
     assert result["sha256"] == _sha(A) and result["name"] == "a.gds"
     downloaded = ("GET", key, {}) in broker.requests

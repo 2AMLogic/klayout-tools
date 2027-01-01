@@ -41,6 +41,7 @@ def _load(name: str):
 
 
 live = _load("_sky130_sram_spef_checks")
+venv = _load("_klt_wheel_venv")  # the pin reader, shared with the gf180 check
 
 _BUILD_INFO = """\
 GIT_COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -306,7 +307,7 @@ def _fake_wheel(tmp_path: Path, build_info: str = _BUILD_INFO) -> Path:
 def test_a_wheel_records_the_commit_it_was_built_from(tmp_path):
     wheel = _fake_wheel(tmp_path)
 
-    assert live.wheel_expected_klayout(wheel) == "0.30.14"
+    assert venv.wheel_expected_klayout(wheel) == "0.30.14"
     assert live.wheel_identity(wheel) == {
         "git_commit": "0123456789abcdef0123456789abcdef01234567",
         "git_tag": None,
@@ -323,7 +324,7 @@ def test_a_wheel_built_outside_git_records_no_commit(tmp_path):
 
     assert identity["git_commit"] is None
     assert identity["git_dirty"] is None
-    assert live.wheel_expected_klayout(wheel) is None
+    assert venv.wheel_expected_klayout(wheel) is None
 
 
 def test_paths_and_errors_are_made_portable(tmp_path, monkeypatch):

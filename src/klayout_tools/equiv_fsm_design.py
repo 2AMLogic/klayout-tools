@@ -34,6 +34,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .equiv_fsm_coverage import ResetCoverage, analysis_coverage
+
 #: The paired module of the analysis.
 MODULE = "equiv_reset"
 #: The paired module's mapped gold registers, one net for the whole start.
@@ -94,6 +96,8 @@ class ProofPlan:
 
     autoidx: int = 1
     """The next private-name index from the analysis that exported the design."""
+    coverage: ResetCoverage = field(default_factory=ResetCoverage)
+    """The pairs the analysis made and the assertions comparing them."""
 
     @property
     def start_step(self) -> int:
@@ -452,4 +456,5 @@ def plan_from_analysis(
     counter = proof_autoidx(stdout, document)
     if isinstance(counter, str):
         return "inconclusive", counter
-    return replace(plan, autoidx=counter)
+    coverage = analysis_coverage(document["modules"][MODULE], stdout)
+    return replace(plan, autoidx=counter, coverage=coverage)

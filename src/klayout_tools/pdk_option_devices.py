@@ -164,26 +164,6 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def excluded_models(pdk: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """``{lower-cased model: entry}`` for every model the variant's option
-    selection does not build -- the index a netlist scan matches against.
-    ``{}`` when the capability is unknown, so an unreadable variant can
-    never flag a netlist."""
-    index: dict[str, dict[str, Any]] = {}
-    for entry in option_device_families(pdk)["options"]:
-        for model, required in entry["excluded"].items():
-            index.setdefault(
-                model.lower(),
-                {
-                    "model": model,
-                    "option": entry["option"],
-                    "selected": entry["selected"],
-                    "required": list(required),
-                },
-            )
-    return index
-
-
 def _unknown(
     reason: str,
     variant: str | None,
