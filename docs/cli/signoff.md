@@ -2712,6 +2712,8 @@ the report before trusting it.
 - The report needs `mode: "store"` and an `ok` row matching the full
   `artifact:<key>` URI, name, size and SHA-256. The layout's digest must
   match both the envelope and the block pin. An unrelated entry may fail.
+  Signoff rejects a report with the [test store](artifact.md#testing-against-a-test-store-test-store)
+  marker even if its mode says `"store"`.
   Missing, malformed or untracked evidence, an aborted run, older reports
   without the URI and mode, schema checks and the manifest alone cannot
   establish this result. Neither can `verify --local`, a regeneration

@@ -1,7 +1,5 @@
-"""Two test store markers (issue #12467) the CLI's reports do not show: on the
-report a Python caller of the verify functions gets, and on a ``get`` refused
-before it sends anything. ``test_artifact_test_store.py`` covers every other
-marked output and holds the fixtures.
+"""Test store markers for Python callers and early CLI failures (#12467).
+The fixtures and other CLI cases are in ``test_artifact_test_store.py``.
 """
 
 from __future__ import annotations
@@ -11,6 +9,7 @@ from typing import Any
 
 from klayout_tools import artifact_objects as store
 from klayout_tools import artifact_verify as av
+from klayout_tools.artifact_restore import restore_manifest
 from klayout_tools.cli import main
 from test_artifact_test_store import (  # noqa: F401  (fixtures)
     NOTICE,
@@ -38,6 +37,23 @@ def test_a_python_callers_verify_report_is_marked_too(
             assert report["status"] == status
             assert (report["test_store"], report["mode"]) == (True, "test_store")
         stored.object.write_bytes(TAMPERED)
+
+
+def test_a_python_callers_restore_report_is_marked_too(
+    server,  # noqa: F811
+    stored,  # noqa: F811
+    tmp_path,
+):
+    client = av.BrokerClient(server.broker_url)
+    path = str(stored.manifest)
+    restored = restore_manifest(client, path, str(tmp_path / "out"))
+    assert restored["status"] == "ok"
+    assert restored["test_store"] is True
+
+    stored.object.unlink()
+    missing = restore_manifest(client, path, str(tmp_path / "again"))
+    assert missing["status"] == "failed"
+    assert missing["test_store"] is True
 
 
 def test_a_get_refused_over_an_existing_file_is_marked(

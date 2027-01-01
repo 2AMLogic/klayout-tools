@@ -165,6 +165,7 @@ def test_the_broker_side_answers_the_wire_contract(server):
         ("stat", ["a", "list"]),
         ("stat", _body(kind="transcript")),
         ("stat", _body(sha256="ABC")),
+        ("stat", _body(sha256=SHA + "\n")),
         ("stat", _body(sha256=7)),
         ("stat", _body(repo="../widgets")),
         ("stat", _body(repo=None)),

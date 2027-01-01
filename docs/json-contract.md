@@ -6561,7 +6561,9 @@ the store answering.
   `1`: the fields are additive and appear only against a test store.
 
 A consumer that accepts `klt artifact` reports as evidence must reject one
-with `test_store: true`.
+with `test_store: true`. For [offline item 2](cli/signoff.md#grading-a-store-held-layout-offline),
+`klt signoff` requires both `mode: "store"` and the absence of the
+`test_store` field.
 
 `klt artifact test-store` itself prints one report, `{schema_version: 1,
 status: "serving", test_store: true, broker, dir, port, pid}`, then serves

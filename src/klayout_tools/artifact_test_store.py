@@ -35,14 +35,11 @@ holds a presigned URL), and signs its URLs with a value made per run.
 from __future__ import annotations
 
 import base64
-import contextlib
 import errno
 import hashlib
 import json
 import os
-import re
 import secrets
-import shutil
 import tempfile
 import threading
 from collections.abc import Callable
@@ -50,6 +47,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
 
+from .artifact_test_store_files import (
+    FAULTS_FILE,
+    KEY_RE,
+    OBJECTS_DIR,
+    StoreFiles,
+    object_parts,
+)
 from .artifact_verify import (
     _CHUNK,
     _SHA256_RE,
@@ -59,22 +63,18 @@ from .artifact_verify import (
     ArtifactError,
     _is_int,
     check_repo,
+    key_digest,
 )
 
 #: The only interface the store listens on.
 HOST = "127.0.0.1"
 MAX_PORT = 65535
-OBJECTS_DIR = "objects"
-FAULTS_FILE = "faults.json"
 #: The query parameter that signs a presigned URL. Its value is made per run.
 SIGNATURE_PARAM = "X-Klt-Test-Signature"
 BROKER_OPS = ("put", "get", "stat", "delete")
 #: The digest ``wrong_key`` answers with: a well-formed key for another object.
 WRONG_DIGEST = "0" * 64
 _MAX_REQUEST_BODY = 1 << 20
-_KEY_RE = re.compile(
-    r"evidence/[A-Za-z0-9._-]+__[A-Za-z0-9._-]+/[0-9a-f]{2}/[0-9a-f]{64}"
-)
 #: Every fault ``faults.json`` may name.
 FAULTS = (
     "refuse",
@@ -165,7 +165,7 @@ class StoreServer:
             # bind() raises OverflowError for these, which is no OSError.
             raise OSError(errno.EINVAL, f"port {port} is not from 0 to {MAX_PORT}")
         self.directory = os.path.abspath(directory)
-        os.makedirs(os.path.join(self.directory, OBJECTS_DIR), exist_ok=True)
+        self.files = StoreFiles(self.directory)
         self._signature = f"{SIGNATURE_PARAM}={secrets.token_hex(16)}"
         self._thread: threading.Thread | None = None
         self._http = _HttpServer((HOST, port), _Handler)
@@ -193,13 +193,14 @@ class StoreServer:
         self.close()
 
     def object_path(self, key: str) -> str:
-        return os.path.join(self.directory, OBJECTS_DIR, *key.split("/"))
+        """Path for the test fixture. The server accesses files through StoreFiles."""
+        return os.path.join(self.directory, OBJECTS_DIR, *object_parts(key))
 
     def faults(self) -> dict[str, Any]:
         """The faults in force: ``faults.json`` as it is now, ``{}`` without
         one. A file that cannot be read, or is not valid, refuses the request."""
         try:
-            with open(os.path.join(self.directory, FAULTS_FILE), "rb") as handle:
+            with self.files.open_read() as handle:
                 faults = json.load(handle)
         except FileNotFoundError:
             return {}
@@ -224,7 +225,7 @@ class StoreServer:
         if (
             not parts.path.startswith(prefix)
             or parts.query != self._signature
-            or not _KEY_RE.fullmatch(key)
+            or not KEY_RE.fullmatch(key)
         ):
             return None
         return key
@@ -241,15 +242,16 @@ class StoreServer:
             )
         repo, sha256 = _requested_object(op, body)
         key = object_key(repo, sha256)
-        path = self.object_path(key)
-        present = os.path.isfile(path)
+        try:
+            info = self.files.lookup(key, delete=op == "delete")
+        except OSError as exc:
+            raise _Refused(500, "test_store_bad_object", str(exc)) from exc
+        present = info is not None
         named = object_key(repo, WRONG_DIGEST) if faults.get("wrong_key") else key
         if op == "stat":
-            size = faults.get("stat_size", os.path.getsize(path)) if present else None
+            size = faults.get("stat_size", info.st_size) if info is not None else None
             return {"key": named, "exists": present, "size": size}
         if op == "delete":
-            if present:
-                os.unlink(path)
             return {"key": named, "deleted": present}
         if op == "put":
             if present:
@@ -262,14 +264,14 @@ class StoreServer:
                 "headers": {"x-amz-checksum-sha256": checksum},
                 "exists": False,
             }
-        if not present:
+        if info is None:
             raise _Refused(404, "not_found", "no such object")
         return {
             "key": named,
             "url": self._url(key),
             "method": "GET",
             "exists": True,
-            "size": os.path.getsize(path),
+            "size": info.st_size,
         }
 
 
@@ -281,7 +283,7 @@ def _requested_object(op: str, body: Any) -> tuple[str, str]:
         problem = "the body is not a JSON object"
     elif body.get("kind") not in CLIENT_KINDS:
         problem = f"kind must be one of {', '.join(CLIENT_KINDS)}"
-    elif not isinstance(body.get("sha256"), str) or not _SHA256_RE.match(
+    elif not isinstance(body.get("sha256"), str) or not _SHA256_RE.fullmatch(
         body["sha256"]
     ):
         problem = "sha256 must be 64 lowercase hex digits"
@@ -387,7 +389,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, json.dumps(payload).encode())
 
     def _signed_object(self) -> tuple[str, dict[str, Any]] | None:
-        """The path of the object this presigned request names and the faults
+        """The key this presigned request names and the faults
         in force, or ``None`` once a request that is not to be served has been
         answered: 403 for one this run did not sign, 500 for an invalid
         ``faults.json``."""
@@ -397,7 +399,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send_store_error(403, "AccessDenied")
             return None
         try:
-            return store.object_path(key), store.faults()
+            return key, store.faults()
         except _Refused:
             self._send_store_error(500, "TestStoreBadFaults")
             return None
@@ -414,38 +416,36 @@ class _Handler(BaseHTTPRequestHandler):
             served = self._signed_object()
             if served is None:
                 return
-            path, faults = served
+            key, faults = served
             if "upload_status" in faults:
                 self._send_store_error(faults["upload_status"], "TestStoreFault")
                 return
-            if not complete or hasher.hexdigest() != os.path.basename(path):
+            if not complete or hasher.hexdigest() != key_digest(key):
                 # An object is named by its digest: other bytes are not stored.
                 self._send_store_error(400, "BadDigest")
                 return
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            fd, staged = tempfile.mkstemp(prefix=".upload-", dir=os.path.dirname(path))
             try:
-                with os.fdopen(fd, "wb") as handle:
-                    body.seek(0)
-                    shutil.copyfileobj(body, handle, _CHUNK)
-                os.replace(staged, path)
-            finally:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(staged)
+                self.server.store.files.upload(key, body)
+            except OSError:
+                self._send_store_error(500, "TestStoreBadObject")
+                return
         self._send(200, b"")
 
     def do_GET(self) -> None:
         served = self._signed_object()
         if served is None:
             return
-        path, faults = served
+        key, faults = served
         if "download_status" in faults:
             self._send_store_error(faults["download_status"], "TestStoreFault")
             return
         try:
-            handle = open(path, "rb")
-        except OSError:
+            handle = self.server.store.files.open_read(key)
+        except FileNotFoundError:
             self._send_store_error(404, "NoSuchKey")
+            return
+        except OSError:
+            self._send_store_error(500, "TestStoreBadObject")
             return
         with handle:
             size = os.fstat(handle.fileno()).st_size

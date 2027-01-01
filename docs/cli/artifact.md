@@ -480,6 +480,8 @@ run as `broker_rate_limited`, not as an unverified or mismatched entry.
 Store verification with `--format json` emits
 `{schema_version: 1, manifest, mode: "store", status: "ok"|"failed",
 entry_count, failed_count, entries: [{sha256, name, size, uri, status, ...}]}`.
+A [test store](#testing-against-a-test-store-test-store) run instead carries
+`mode: "test_store"` and `test_store: true`. Signoff rejects it as evidence.
 
 ### Verifying one entry (`#SELECTOR`, issue #12452)
 
@@ -778,8 +780,9 @@ interrupted. `--port` picks the port; the default `0` takes a free one.
 - `SIGINT` or `SIGTERM` stops it with exit `0`, from the moment the report is
   printed. Objects stay in `DIR`, and a later run over the same `DIR` serves
   them again.
-- It exits `1` with `error.code: "test_store_failed"` if `DIR` cannot be
-  created, or `--port` is not from 0 to 65535 or cannot be bound.
+- It exits `1` with `error.code: "test_store_failed"` if it cannot create or
+  open `DIR/objects`, if `objects` is a symlink, or if `--port` is outside
+  0 to 65535 or cannot be bound.
 
 The store logs no request and prints nothing after its report. Its presigned
 URLs are signed with a value made for the run, and like the fleet store's they
@@ -811,9 +814,10 @@ without it (HTTP 400, `broker_error: "test_store_undeclared"`). An older
 `klt`, an older vendored `artifact_verify.py`, or a client given the address
 without the `/klt-test-store` path therefore cannot make an unmarked report
 against a test store. The [standalone verifier](#standalone-verifier-no-klt-install)
-marks its report and its error the same way as `klt artifact verify`. A Python
-caller is covered too: the report `verify_manifest(BrokerClient(url), path)`
-returns carries `test_store: true` and `mode: "test_store"` itself.
+marks its report and its error the same way as `klt artifact verify`. In
+Python, `restore_manifest`, `verify_manifest` and `verify_selected` return
+reports with `test_store: true` when given a test store's `BrokerClient`.
+Both verification functions also set `mode: "test_store"`.
 
 ### Forcing a failure
 
@@ -825,6 +829,12 @@ The store keeps two things in `DIR`:
 - `faults.json` — optional. It names the failures the store is to produce.
   The store reads it on every request, so a test writes it to select a
   failure and removes it to have a healthy store again.
+
+Use regular files and directories under `DIR`. The store refuses symlinks
+in an object path, including links added after the broker issued a transfer
+URL. A broker request for such an object returns HTTP 500 with
+`broker_error: "test_store_bad_object"`. A linked `faults.json` counts as
+an invalid faults file.
 
 Each condition below is selected through one of those two, or needs nothing
 from the store at all. The results are what the real client gives:
