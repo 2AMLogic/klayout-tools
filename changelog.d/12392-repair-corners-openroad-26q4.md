@@ -1,0 +1,1 @@
+- **`klt place-and-route`'s `pdk.repair_corners` runs on OpenROAD 26Q4** (#12392). Those builds removed `define_corners` and `read_liberty -corner`, so the `place` stage failed with `invalid command name "define_corners"`. `place` and `cts` now bind each corner's decks with `define_scene` there, with `pdk.corner` as the current scene, and keep the old commands where they exist.
