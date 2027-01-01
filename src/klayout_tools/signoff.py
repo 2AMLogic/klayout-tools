@@ -177,6 +177,7 @@ from .signoff_disclosed_evidence import (
 # rewriting the cross-check shape into the single-engine `drc` envelope the
 # existing grading rules read, at the ingestion boundary.
 from .signoff_drc_crosscheck import crosscheck_disclosure, crosscheck_project
+from .signoff_drc_selection import drc_rule_subset as _drc_rule_subset
 from .signoff_drc_waiver import drc_waiver_disclosure
 
 # The typed evidence-envelope union from #2313; the shapes and lookup tables
@@ -1739,35 +1740,6 @@ def _coverage_refusal(kind: str, envelope: dict[str, Any]) -> str | None:
     if refusal is None or kind != "erc":
         return refusal
     return None if _erc_connectivity_state(envelope) is not None else refusal
-
-
-def _drc_rule_subset(envelope: Mapping[str, Any]) -> bool:
-    """Whether a `klt drc` envelope declares a deliberate ``--rules`` subset
-    (issue #2768) -- a run that executed only some of its deck's registered
-    rules.
-
-    The producer already rolls such a run up as ``"clean_partial"`` (each
-    omitted rule is a ``coverage.skipped`` record with reason
-    ``not_selected``), so :func:`_check_passed`'s ``status == "clean"`` test
-    declines it on its own. This is the belt to that braces, read off the
-    envelope's own ``rule_selection`` block so a hand-edited or
-    inconsistent envelope cannot claim full-deck credit either: ``True`` for
-    a non-empty ``omitted`` list, a ``subset: true`` flag, or a present but
-    malformed block (which proves nothing about the deck it skipped).
-    ``False`` when the key is absent -- every report written before the flag
-    existed, and every full-deck run, keeps grading exactly as before.
-    Applied inside :func:`_check_passed`, so envelope aggregation and
-    numbered-citation grading share it.
-    """
-    if "rule_selection" not in envelope:
-        return False
-    selection = envelope.get("rule_selection")
-    if not isinstance(selection, dict):
-        return True
-    omitted = selection.get("omitted")
-    if not isinstance(omitted, list):
-        return True
-    return bool(omitted) or selection.get("subset") is not False
 
 
 #: The kinds whose verdict is exactly one passing ``status`` token, read by
@@ -4103,10 +4075,10 @@ def _grade_check_outcome(
     failure_detail.update(_erc_antenna_only_detail(kind, envelope))
     exceptions = spec.get("foundry_cell_exceptions")
     if exceptions and _foundry_cell_exception_eligible(kind, envelope):
-        applied, lapsed = foundry_cell.evaluate(envelope, exceptions)
+        applied, lapse = foundry_cell.evaluate(envelope, exceptions)
         if applied is not None:
             return {"foundry_cell_exceptions": applied}, None
-        failure_detail["foundry_cell_exceptions"] = {"applied": False, "lapsed": lapsed}
+        failure_detail["foundry_cell_exceptions"] = lapse
     reason = _non_passing_reason(kind, envelope, allowed_kinds=allowed_kinds)
     failure_detail.update(sta_timing_failed_detail(kind, reason, envelope))
     if reason == _REASON_RUNSET_UNRECOGNISED_DEVICE:

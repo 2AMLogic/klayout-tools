@@ -1904,6 +1904,7 @@
         "klayout_tools.signoff_digital_inputs",
         "klayout_tools.signoff_disclosed_evidence",
         "klayout_tools.signoff_drc_crosscheck",
+        "klayout_tools.signoff_drc_selection",
         "klayout_tools.signoff_drc_waiver",
         "klayout_tools.signoff_envelopes",
         "klayout_tools.signoff_erc",

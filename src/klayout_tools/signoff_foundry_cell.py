@@ -42,7 +42,7 @@ drew anything the rule measures, so an overlapping instance (a via over a
 pin) can take a stock cell's own marker. A marker filed under no excepted
 cell is therefore still covered when a marker of an exception's
 ``bare_cell_report`` lands exactly on it through a placement of the
-excepted cell in the block layout (:func:`_unaccounted`, issue #11092) --
+excepted cell in the block layout (:func:`_outside_lapse`, issue #11092) --
 each bare-cell marker accounting for at most one block marker per
 placement.
 
@@ -83,6 +83,18 @@ LAPSE_COUNT_MISMATCH = "block_counts_differ"
 LAPSE_INSTANCE_COUNT_MISMATCH = "instance_count_mismatch"
 LAPSE_OUTSIDE_CELL = "violation_outside_excepted_cell"
 LAPSE_TRUNCATED_REPORT = "violations_truncated"
+
+#: Lapses under which bare markers cannot be compared with the block's: either
+#: side's cell is not the pinned one (which also fixes the database unit), or
+#: the bare report cannot be credited to it.
+_UNCOMPARABLE = frozenset(
+    {
+        LAPSE_CELL_HASH_MISMATCH,
+        LAPSE_BARE_LAYOUT_HASH_MISMATCH,
+        LAPSE_BARE_REPORT_UNREADABLE,
+        LAPSE_BARE_REPORT_STALE,
+    }
+)
 
 
 def normalize_exceptions(raw: Any) -> list[dict[str, Any]] | None:
@@ -292,11 +304,13 @@ def _cited(exceptions: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def evaluate(
     envelope: dict[str, Any], exceptions: list[dict[str, Any]]
-) -> tuple[list[dict[str, Any]] | None, list[str]]:
+) -> tuple[list[dict[str, Any]] | None, dict[str, Any] | None]:
     """Grade a ``klt drc`` ``violations`` envelope against ``exceptions``.
 
-    Returns ``(applied, [])`` when every violation is covered, else
-    ``(None, lapse_tokens)`` -- the exception lapses.
+    Returns ``(applied, None)`` when every violation is covered, else
+    ``(None, lapse)`` -- the exception lapses, and ``lapse`` is item 3's
+    ``detail.foundry_cell_exceptions``: ``{"applied": False, "lapsed":
+    [token, ...]}``.
 
     Each record covers its ``rules`` once, or ``instances`` times when it
     declares that (issue #11091); the block's counts must equal the sum.
@@ -307,7 +321,13 @@ def evaluate(
     lie beneath one, or -- the ``klayout`` engine files a marker under
     whichever instance contains it, drew that instance anything or not --
     be accounted for by a bare-cell marker of an excepted cell through a
-    placement of that cell in the block layout (:func:`_unaccounted`).
+    placement of that cell in the block layout (:func:`_outside_lapse`).
+
+    A ``violation_outside_excepted_cell`` lapse also carries
+    ``unaccounted_rule_counts`` (issue #12360): how many block markers per
+    rule are neither attributed to an excepted cell nor matched. The key is
+    left out when the count could not be complete, or when a record's markers
+    cannot be compared with the block's (:data:`_UNCOMPARABLE`).
 
     A report carrying ``violations_truncated`` lapses as such without
     grading the outside-cell question: only the first N violations are
@@ -315,6 +335,7 @@ def evaluate(
     about the dropped ones. Re-run ``klt drc`` without ``--max-violations``
     (or with ``N >= violation_count``) for the evidence report."""
     lapses: list[str] = []
+    counted: dict[str, Any] = {}
     reports = {
         path: _read_bare_report(path)
         for path in {exc["bare_cell_report"] for exc in exceptions}
@@ -325,11 +346,17 @@ def evaluate(
         lapses.append(LAPSE_COUNT_MISMATCH)
     if envelope.get("violations_truncated"):
         lapses.append(LAPSE_TRUNCATED_REPORT)
-    elif _unaccounted(envelope, exceptions, reports):
-        lapses.append(LAPSE_OUTSIDE_CELL)
+    else:
+        outside_lapse, unaccounted = _outside_lapse(
+            envelope, exceptions, reports, count=_UNCOMPARABLE.isdisjoint(lapses)
+        )
+        if outside_lapse:
+            lapses.append(LAPSE_OUTSIDE_CELL)
+        if unaccounted is not None:
+            counted["unaccounted_rule_counts"] = unaccounted
     if lapses:
-        return None, sorted(set(lapses))
-    return _cited(exceptions), []
+        return None, {"applied": False, "lapsed": sorted(set(lapses)), **counted}
+    return _cited(exceptions), None
 
 
 def _verified_block(
@@ -355,21 +382,44 @@ def _verified_block(
     return layout, verified
 
 
-def _unaccounted(
+def _bare_evidence(
     envelope: dict[str, Any],
     exceptions: list[dict[str, Any]],
     reports: dict[str, dict[str, Any] | None],
-) -> bool:
-    """Return whether any attributed block marker lacks a matching placement."""
+    verified: set[str],
+) -> tuple[dict[str, Counter[markers.Marker]], bool]:
+    """Merge verified bare evidence and track whether every record is complete."""
+    bare: dict[str, Counter[markers.Marker]] = defaultdict(Counter)
+    complete = True
+    for exc in exceptions:
+        report = reports[exc["bare_cell_report"]]
+        if report is None or _block_layout(envelope, exc) not in verified:
+            complete = False
+            continue
+        cell = exc["cell"]
+        placeable, full = markers.bare_markers(report, cell)
+        bare[cell] |= placeable
+        complete = complete and full
+    return bare, complete
+
+
+def _outside_lapse(
+    envelope: dict[str, Any],
+    exceptions: list[dict[str, Any]],
+    reports: dict[str, dict[str, Any] | None],
+    *,
+    count: bool,
+) -> tuple[bool, dict[str, int] | None]:
+    """The legacy placement verdict and, with complete evidence, the tally."""
     outside = markers.outside_markers(
         envelope.get("violations", []), {exc["cell"] for exc in exceptions}
     )
     if not outside:
-        return outside is None
+        return outside is None, None
 
     _, expected = _input_content_hash(envelope)
     if not expected:
-        return True
+        return True, None
     paths = {
         path
         for exc in exceptions
@@ -378,16 +428,48 @@ def _unaccounted(
     try:
         layout, verified = _verified_block(paths, expected.removeprefix("sha256:"))
     except OSError:
-        return True
+        return True, None
     if layout is None:
-        return True
-    bare: dict[str, Counter[markers.Marker]] = defaultdict(Counter)
-    for exc in exceptions:
-        report = reports[exc["bare_cell_report"]]
-        if report is not None and _block_layout(envelope, exc) in verified:
-            cell = exc["cell"]
-            bare[cell] |= markers.bare_markers(report.get("violations", []), cell)
-    return not markers.placements_cover(layout, outside, bare)
+        return True, None
+    bare, complete = _bare_evidence(envelope, exceptions, reports, verified)
+    return markers.placement_lapse(
+        layout,
+        outside,
+        bare,
+        count=count and complete and markers.complete_marker_listing(envelope),
+    )
+
+
+def drop_unrecorded_unaccounted_rules(
+    committed: Mapping[str, Any], fresh: dict[str, Any]
+) -> dict[str, Any]:
+    """``fresh`` without each lapse's per-rule tally, full or redacted, that
+    its matching ``committed`` row does not carry, so a tier report rendered
+    before the key existed still reads ``match`` under ``--check`` (issue
+    #12360). A committed tally is compared like any other field.
+
+    Rows are matched by position, as the diff matches them; a fleet report has
+    no ``items`` and is returned unchanged."""
+    rows, old_rows = fresh.get("items"), committed.get("items")
+    if not isinstance(rows, list) or not isinstance(old_rows, list):
+        return fresh
+    kept = list(rows)
+    for index, (row, old) in enumerate(zip(rows, old_rows, strict=False)):
+        detail = row.get("detail") or {}
+        lapse = detail.get("foundry_cell_exceptions")
+        if not isinstance(lapse, dict):
+            continue
+        recorded = old
+        for key in ("detail", "foundry_cell_exceptions"):
+            recorded = recorded.get(key) if isinstance(recorded, Mapping) else None
+        recorded = recorded if isinstance(recorded, Mapping) else {}
+        rest = {
+            key: value
+            for key, value in lapse.items()
+            if key in recorded or not key.startswith("unaccounted_rule_count")
+        }
+        kept[index] = {**row, "detail": {**detail, "foundry_cell_exceptions": rest}}
+    return {**fresh, "items": kept}
 
 
 def disclosed_exception_text(exception: Mapping[str, Any]) -> str:

@@ -33,6 +33,7 @@ says it is redacted):
   per-rule counts, an applied foundry-cell exception's rules and a
   cross-check citation's per-engine coverage -- into counts and digests,
   each block marked ``"redacted": true``, on passing and failing paths alike.
+  A lapsed exception's per-rule counts become the number of rules.
 
 The salt is read by :func:`.signoff_coverage_ratchet.coverage_salt` and
 never reaches a report, a message or an exception. A digest is not secrecy:
@@ -250,6 +251,17 @@ def redact_exception(applied: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def redact_lapse(lapse: Mapping[str, Any]) -> dict[str, Any]:
+    """A lapsed foundry-cell exception's detail without its rule ids:
+    ``unaccounted_rule_counts``, if present, becomes
+    ``unaccounted_rule_count``."""
+    redacted = dict(lapse)
+    counts = redacted.pop("unaccounted_rule_counts", None)
+    if counts is not None:
+        redacted["unaccounted_rule_count"] = len(counts)
+    return redacted
+
+
 def redact_qualification(partial: Mapping[str, Any]) -> dict[str, Any]:
     """A citation's ``coverage_qualification`` without its ``skipped``
     records, each of which names a rule: the reason stays, and the records
@@ -306,9 +318,10 @@ def redact_item_disclosures(
 ) -> None:
     """Redact, in place, every citation one graded item's row carries -- the
     ``met`` citation, the members of a per-cell list, the ``cited_evidence``
-    a refusal echoes -- and its applied foundry-cell exceptions. The one hook
-    :func:`.signoff._build_tier_item` needs, so a report is redacted on every
-    path, whatever refused the item. A no-op unless ``ratchet.redact``.
+    a refusal echoes -- and its applied or lapsed foundry-cell exceptions.
+    The one hook :func:`.signoff._build_tier_item` needs, so a report is
+    redacted on every path, whatever refused the item. A no-op unless
+    ``ratchet.redact``.
 
     A citation reached twice (a list's first member is also its row's
     ``citation``) is redacted once: the blocks are not shaped to be read
@@ -330,6 +343,8 @@ def redact_item_disclosures(
         detail["foundry_cell_exceptions"] = [
             redact_exception(applied) for applied in exceptions
         ]
+    elif isinstance(exceptions, dict):
+        detail["foundry_cell_exceptions"] = redact_lapse(exceptions)
 
 
 def _shown(pair: Mapping[str, Any]) -> str:

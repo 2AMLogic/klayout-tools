@@ -6,6 +6,8 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 
+from .signoff_drc_selection import drc_rule_subset
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -58,13 +60,35 @@ def _marker(row: dict[str, Any]) -> Marker | None:
     return Marker(rule, box, polygon)
 
 
-def bare_markers(rows: list[dict[str, Any]], cell: str) -> Counter[Marker]:
-    """Only rows reported in the excepted cell's own frame can be placed."""
-    return Counter(
-        marker
-        for row in rows
-        if row.get("cell") == cell and (marker := _marker(row)) is not None
+def complete_marker_listing(report: dict[str, Any]) -> bool:
+    """Whether a run finished and its marker rows reproduce its declared totals.
+
+    A tolerated deck abort can emit rows whose totals agree with that partial
+    listing. Callers validate that the rows are dicts before checking totals.
+    """
+    if "engine_deck_errors" in report:
+        return False
+    rows = report.get("violations", [])
+    rules = [row.get("rule") for row in rows]
+    listed = Counter(rule for rule in rules if isinstance(rule, str))
+    return report.get("violation_count") == len(rows) and (
+        report.get("rule_counts") == dict(listed)
     )
+
+
+def bare_markers(report: dict[str, Any], cell: str) -> tuple[Counter[Marker], bool]:
+    """Placeable rows, and whether this run supplies complete matching evidence."""
+    rows = report.get("violations", [])
+    found = [_marker(row) if row.get("cell") == cell else None for row in rows]
+    complete = (
+        bool(rows)
+        and None not in found
+        and not report.get("violations_truncated")
+        and not report.get("waived_count")
+        and not drc_rule_subset(report)
+        and complete_marker_listing(report)
+    )
+    return Counter(m for m in found if m is not None), complete
 
 
 def _needs_match(row: dict[str, Any], cells: set[str]) -> bool:
@@ -94,39 +118,90 @@ def outside_markers(rows: Any, cells: set[str]) -> dict[str, Counter[Marker]] | 
     return outside
 
 
-def _placements(
-    top: kdb.Cell, needed: Counter[Marker], bare: dict[str, Counter[Marker]]
-) -> Iterator[tuple[str, kdb.ICplxTrans]]:
-    """Visit distinct candidate placements touching any marker in this frame."""
-    seen: set[tuple[str, kdb.ICplxTrans]] = set()
+def _touching_instances(
+    top: kdb.Cell, needed: Counter[Marker]
+) -> Iterator[kdb.RecursiveInstanceIterator]:
     for marker in needed:
-        it = top.begin_instances_rec_touching(marker.bbox)
-        while not it.at_end():
-            name = it.inst_cell().name
-            if name in bare:
-                placement = (name, it.trans() * it.inst_trans())
-                if placement not in seen:
-                    seen.add(placement)
-                    yield placement
-            it.next()
+        yield from top.begin_instances_rec_touching(marker.bbox).each()
 
 
-def placements_cover(
+def _deficit(
+    needed: Counter[Marker],
+    bare: dict[str, Counter[Marker]],
+    instances: Iterator[kdb.RecursiveInstanceIterator],
+) -> Counter[Marker]:
+    """Consume exact matches once per placement, across identical block rows."""
+    missing = needed.copy()
+    seen: set[tuple[str, kdb.ICplxTrans]] = set()
+    for inst in instances:
+        name = inst.inst_cell().name
+        if name not in bare:
+            continue
+        trans = inst.trans() * inst.inst_trans()
+        placement = (name, trans)
+        if placement in seen:
+            continue
+        seen.add(placement)
+        for marker, copies in bare[name].items():
+            placed = marker.transformed(trans)
+            if placed in missing:
+                missing[placed] -= copies
+                if missing[placed] <= 0:
+                    del missing[placed]
+        if not missing:
+            break
+    return missing
+
+
+def _tally_deficit(
+    top: kdb.Cell,
+    needed: Counter[Marker],
+    missing: Counter[Marker],
+    bare: dict[str, Counter[Marker]],
+) -> Counter[Marker]:
+    # Recount the original occurrences of each missed marker. The wider
+    # search revisits legacy candidates, so using the residual would credit
+    # those placements twice.
+    remaining = Counter({marker: needed[marker] for marker in missing})
+    remaining -= bare.get(top.name, Counter())
+
+    # Derived markers can extend beyond the placed cell's physical bounds.
+    # Find placements by cell identity, restricted to cells with relevant rules.
+    rules = {marker.rule for marker in remaining}
+    layout = top.layout()
+    targets = [
+        cell.cell_index()
+        for name, markers in bare.items()
+        if any(marker.rule in rules for marker in markers)
+        and (cell := layout.cell(name)) is not None
+    ]
+    if not targets:
+        return remaining
+    instances = top.begin_instances_rec()
+    instances.targets = targets
+    return _deficit(remaining, bare, instances.each())
+
+
+def placement_lapse(
     layout: kdb.Layout,
     outside: dict[str, Counter[Marker]],
     bare: dict[str, Counter[Marker]],
-) -> bool:
-    """Count each bare marker once per placement, across all identical block rows."""
+    *,
+    count: bool,
+) -> tuple[bool, dict[str, int] | None]:
+    """Grade touching descendant placements, then tally with all placements."""
+    lapsed = False
+    unaccounted: Counter[str] = Counter()
     for cell, needed in outside.items():
         top = layout.cell(cell)
         if top is None:
-            return False
-        found: Counter[Marker] = Counter()
-        for name, trans in _placements(top, needed, bare):
-            for marker, copies in bare[name].items():
-                placed = marker.transformed(trans)
-                if placed in needed:
-                    found[placed] += copies
-        if not needed <= found:
-            return False
-    return True
+            return True, None
+        missing = _deficit(needed, bare, _touching_instances(top, needed))
+        if not missing:
+            continue
+        if not count:
+            return True, None
+        lapsed = True
+        for marker, copies in _tally_deficit(top, needed, missing, bare).items():
+            unaccounted[marker.rule] += copies
+    return lapsed, dict(sorted(unaccounted.items())) if lapsed else None
