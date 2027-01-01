@@ -155,12 +155,16 @@ def _resolve_testbench_target(
     request_dir: str,
     *,
     require_module: bool = True,
+    test_dir: str | None = None,
 ) -> _fv._TestbenchTarget:
     """Resolve either form, reusing the validated plusargs on a Verilog bench."""
     if verilog_tb is None:
-        return _fv._resolve_testbench(
+        target = _fv._resolve_testbench(
             testbench, request_dir, require_module=require_module
         )
+        if require_module:
+            target.verify_import(test_dir)
+        return target
     top = verilog_tb["verilog_top"]
     assert top is not None
     return _fv._TestbenchTarget(top, [request_dir], None, verilog_tb["plusargs"], None)

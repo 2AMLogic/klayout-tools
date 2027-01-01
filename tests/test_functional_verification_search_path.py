@@ -1,15 +1,9 @@
-"""List-form ``testbench.search_path`` and ``env.PYTHONPATH`` tests for
-`klt functional-verification` (issue #5797).
-
-Split out of ``tests/test_functional_verification.py`` for headroom under
-the per-file size ratchet -- moved, not rewritten. The three pre-existing
-single-directory ``search_path`` tests stay in the parent module (their
-assertions widened to the list return value there); everything here is
-new with the list form itself.
-"""
+"""Cocotb search order and entry module selection (#5797, #12505)."""
 
 from __future__ import annotations
 
+import hashlib
+import os
 import sys
 
 import pytest
@@ -21,8 +15,15 @@ from klayout_tools.functional_verification import (
     run_functional_verification,
 )
 from test_functional_verification import (
+    _MUTATION_BASELINE_XML,
     _TESTBENCH,
+    _base_request,
+    _FakeRunner,
+    _setup_inputs,
+    _stub_runner,
     _write,
+    _write_mutation_proposals,
+    _write_mutation_request,
     _write_request,
 )
 
@@ -106,7 +107,8 @@ def test_env_pythonpath_rejected_naming_search_path():
         fv._resolve_env({"PYTHONPATH": "/x"})
 
 
-def test_run_test_inserts_all_dirs_in_order_and_restores_sys_path(tmp_path):
+@pytest.mark.parametrize("multiple", [False, True])
+def test_run_test_inserts_all_dirs_in_order_and_restores_sys_path(tmp_path, multiple):
     seen = {}
 
     class _Runner:
@@ -114,6 +116,7 @@ def test_run_test_inserts_all_dirs_in_order_and_restores_sys_path(tmp_path):
             seen["path"] = list(sys.path)
 
     present = str(tmp_path / "present")
+    dirs = ["/d0", present, "/d1"] if multiple else [present]
     sys.path.append(present)
     before = list(sys.path)
     try:
@@ -121,7 +124,7 @@ def test_run_test_inserts_all_dirs_in_order_and_restores_sys_path(tmp_path):
             _Runner(),
             engine="icarus",
             module="m",
-            module_dirs=["/d0", present, "/d1"],
+            module_dirs=dirs,
             hdl_toplevel="t",
             testcase=None,
             random_seed=None,
@@ -132,11 +135,85 @@ def test_run_test_inserts_all_dirs_in_order_and_restores_sys_path(tmp_path):
             parameters={},
             log_path=str(tmp_path / "l"),
         )
-        assert seen["path"][:3] == ["/d0", present, "/d1"]
+        assert seen["path"][: len(dirs)] == dirs
         assert seen["path"].count(present) == 1
         assert sys.path == before
     finally:
         sys.path.remove(present)
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_simulator_imports_the_pinned_file_ahead_of_ambient_path(tmp_path, monkeypatch):
+    _setup_inputs(tmp_path)
+    bench = {"module": "test_gcd", "search_path": "bench"}
+    selected = tmp_path / "bench"
+    selected.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    source = "import cocotb\n@cocotb.test()\nasync def selected(dut):\n    pass\n"
+    entry = selected / "test_gcd.py"
+    entry.write_text(source)
+    (other / entry.name).write_text(source.replace("selected", "shadow"))
+    monkeypatch.syspath_prepend(str(selected))
+    monkeypatch.syspath_prepend(str(other))
+    request = _write_request(tmp_path / "request.json", _base_request(testbench=bench))
+
+    report = run_functional_verification(request)
+
+    assert [test["name"] for test in report["tests"]] == ["selected"]
+    pin = report["environment"]["testbench_module"]
+    assert pin["sha256"] == hashlib.sha256(entry.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("shadow", ["test_gcd/__init__.py", "out/test_gcd.py"])
+def test_shadowed_entry_refused_before_build(tmp_path, monkeypatch, shadow):
+    _setup_inputs(tmp_path)
+    request = _write_request(tmp_path / "request.json", _base_request())
+    conflict = tmp_path / shadow
+    conflict.parent.mkdir()
+    conflict.write_text("raise AssertionError('must not import')\n")
+    monkeypatch.setattr(fv, "_import_runner", lambda: pytest.fail("reached runner"))
+
+    with pytest.raises(FunctionalVerificationError) as exc:
+        run_functional_verification(request, output_dir=str(tmp_path / "out"))
+    assert str(conflict) in str(exc.value)
+    assert str(tmp_path / "test_gcd.py") in str(exc.value)
+
+
+def test_mutant_working_directory_cannot_shadow_baseline_bench(tmp_path, monkeypatch):
+    request = _write_mutation_request(tmp_path)
+    proposals = _write_mutation_proposals(tmp_path, indices=(1,))
+    _stub_runner(monkeypatch, _FakeRunner(_MUTATION_BASELINE_XML))
+    output = tmp_path / "out"
+    conflict = output / "mutants" / "mutant_1" / "test_dut.py"
+    conflict.parent.mkdir(parents=True)
+    conflict.write_text(_TESTBENCH)
+    with pytest.raises(FunctionalVerificationError) as exc:
+        fv.run_functional_verification_with_mutations(request, proposals, str(output))
+    assert str(conflict) in str(exc.value)
+
+
+@pytest.mark.parametrize("name", ["test_a,test_b", " test_a ", "pkg.test_a"])
+def test_literal_filename_must_represent_one_top_level_import(tmp_path, name):
+    _setup_inputs(tmp_path)
+    (tmp_path / f"{name}.py").write_text(_TESTBENCH)
+    request = _write_request(
+        tmp_path / "request.json", _base_request(testbench={"module": name})
+    )
+    with pytest.raises(FunctionalVerificationError, match="one top-level"):
+        run_functional_verification(request)
+
+
+def test_bench_directory_must_survive_pythonpath_serialization(tmp_path):
+    _setup_inputs(tmp_path)
+    directory = tmp_path / f"one{os.pathsep}two"
+    directory.mkdir()
+    (directory / "test_gcd.py").write_text(_TESTBENCH)
+    bench = {"module": "test_gcd", "search_path": directory.name}
+    request = _write_request(tmp_path / "request.json", _base_request(testbench=bench))
+    with pytest.raises(FunctionalVerificationError, match="PYTHONPATH separator"):
+        run_functional_verification(request)
 
 
 _SPLIT_BENCH_RTL = """module counter(input clk, input rst, output reg [3:0] q);

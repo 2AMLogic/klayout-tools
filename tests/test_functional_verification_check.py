@@ -252,6 +252,16 @@ def test_pinned_module_must_be_readable(rtl, capsys, monkeypatch):
     assert "testbench module not found" in _check(request, report, capsys, 1)
 
 
+def test_pinned_check_rejects_a_new_shadowing_package_without_importing(rtl, capsys):
+    request, report = rtl
+    package = request.parent / "test_gcd" / "__init__.py"
+    package.parent.mkdir()
+    package.write_text("raise AssertionError('must not import')\n")
+    error = _check(request, report, capsys, 1)
+    assert str(package) in error
+    assert str(request.with_name("test_gcd.py")) in error
+
+
 def test_reordered_sources_are_reported_even_with_same_aggregate(rtl, capsys):
     request, report = rtl
     doc = json.loads(request.read_text())

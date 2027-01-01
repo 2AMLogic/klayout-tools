@@ -1337,10 +1337,10 @@ def _run_test(
     from "one test failed" to "nothing ran". The verdict comes from
     :func:`parse_results_xml` instead, which the caller runs next.
 
-    Cocotb forwards ``sys.path`` as the simulator's ``PYTHONPATH``. Prepend
-    ``module_dirs`` in order, except that a single directory already on the
-    path keeps its position. The runtime probe adds its scratch directory
-    ahead of that same path for its own test module.
+    Cocotb forwards ``sys.path`` as the simulator's ``PYTHONPATH``. Put the
+    declared directories first even when already present, so an ambient
+    copy cannot shadow the pinned module. The runtime probe prepends its
+    scratch directory for its own test module.
 
     ``random_seed``, when given, is forwarded to ``Runner.test()``'s own
     ``seed`` parameter, which sets ``COCOTB_RANDOM_SEED`` in the simulator
@@ -1368,11 +1368,10 @@ def _run_test(
     for where each engine writes it.
     """
     original_path = sys.path
-    if len(module_dirs) > 1 or (module_dirs and module_dirs[0] not in original_path):
-        sys.path = [
-            *module_dirs,
-            *(path for path in original_path if path not in module_dirs),
-        ]
+    sys.path = [
+        *module_dirs,
+        *(path for path in original_path if path not in module_dirs),
+    ]
     try:
         if probe_dir is not None:
             sys.path = [probe_dir, *sys.path]
@@ -1603,7 +1602,7 @@ def run_functional_verification(
         request_doc["testbench"], sources, engine, options
     )
     target = _resolve_testbench_target(
-        verilog_tb, request_doc["testbench"], request_dir
+        verilog_tb, request_doc["testbench"], request_dir, test_dir=output_dir
     )
     (
         coverage_requested,

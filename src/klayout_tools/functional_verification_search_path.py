@@ -13,6 +13,7 @@ is re-exported from there.
 from __future__ import annotations
 
 import os
+from importlib.machinery import PathFinder
 from typing import Any, NamedTuple
 
 from . import _verilog_top
@@ -27,6 +28,41 @@ class _TestbenchTarget(NamedTuple):
     testcase: str | list[str] | None
     plusargs: list[str]
     module_path: str | None  # Only resolved for a cocotb run or a pinned check.
+
+    def verify_import(self, test_dir: str | None) -> None:
+        """Check Python's file selection without executing the bench.
+
+        Cocotb prepends its working directory to the path passed by
+        ``_run_test``. The declared directories come next and already contain
+        the entry file, so nothing later on the ambient path can win.
+        Offline checks only consider the request's directories.
+        """
+        assert self.module_path is not None
+        # Cocotb strips and splits COCOTB_TEST_MODULES on commas. Python
+        # treats dots as package boundaries and splits PYTHONPATH itself.
+        name = self.module
+        if name != name.strip() or "," in name or "." in name:
+            raise FunctionalVerificationError(
+                f"request.testbench.module must name one top-level Python module "
+                f"without surrounding whitespace: {name!r}"
+            )
+        for directory in self.module_dirs:
+            if os.pathsep in directory:
+                raise FunctionalVerificationError(
+                    f"testbench directory {directory!r} contains the PYTHONPATH "
+                    f"separator {os.pathsep!r}"
+                )
+        dirs = self.module_dirs if test_dir is None else [test_dir, *self.module_dirs]
+        # A package can appear beside the file between checks in one process.
+        PathFinder.invalidate_caches()
+        spec = PathFinder.find_spec(name, dirs)
+        origin = spec.origin if spec else None
+        expected = os.path.realpath(self.module_path)
+        if origin is None or os.path.realpath(origin) != expected:
+            raise FunctionalVerificationError(
+                f"testbench module {name!r} resolves to {origin!r}, "
+                f"expected {self.module_path!r}"
+            )
 
     def module_sha256(self) -> str:
         assert self.module_path is not None

@@ -308,6 +308,7 @@ def run_functional_verification_with_mutations(
             continue
 
         mutant_dir = os.path.join(mutants_dir, f"mutant_{index}")
+        target.verify_import(mutant_dir)
         try:
             os.makedirs(mutant_dir, exist_ok=True)
         except OSError as exc:

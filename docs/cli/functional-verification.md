@@ -102,9 +102,10 @@ The check finds `<module>.py` next to the request by default, or in the first
 `testbench.search_path` directory that contains it. It applies `--base-dir`
 just as a run does and reads the file without importing it. Moving the project
 or editing a shadowed copy leaves the check unchanged. If another copy becomes
-the first match, its bytes must match the recorded digest. A missing or
-unreadable module, or a present envelope with a missing or invalid digest,
-exits **1**.
+the first match, its bytes must match the recorded digest. The check exits
+**1** if Python would select a different file in the declared directories
+(for example, a package with the same name), if the module is missing or
+unreadable, or if the envelope lacks a valid digest.
 
 Older reports without the envelope still check their other inputs even when
 the module is absent. Regenerate them to include the module. Verilog-top and
@@ -3197,8 +3198,8 @@ per-mutant builds do not resolve the block's models) — the same posture as
 | `sources` | array\<string\> | RTL source file paths, resolved relative to the request. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable, so a committed request naming `$PDK_ROOT/...` runs as-is. Required, non-empty. May point at original RTL. Pointing it at `klt synthesize`'s `netlist_path` **by hand** is the *unverified* route — nothing ties the file to the run that produced it, so a stale netlist left in the build tree re-simulates cleanly; use `options.from_synthesize` instead. May be empty or omitted **only** when `options.from_synthesize` is present; otherwise required and non-empty. |
 | `hdl_toplevel` | string | The DUT module name. Required. |
 | `testbench.command` | object | Caller-run regression with a structured per-test summary. See [Caller-scored regressions](#caller-scored-regressions-with-testbenchcommand). |
-| `testbench.module` | string | The Python test module **name** (`"test_gcd"`, not `"test_gcd.py"`), resolved as `<module>.py` in the first `testbench.search_path` entry that contains it. With no search path, the default is the request directory. Required for the cocotb form. This verb does not synthesize testbenches; the module is human- or generator-authored. |
-| `testbench.search_path` | string \| array of strings | Optional. Directory (or ordered list of directories) to resolve `testbench.module` against, instead of the request's own directory — each entry absolute, or relative to the request, with `~` and `$VAR` expanded on a run or when checking a report that pins the module. With a list, the first entry containing `<module>.py` supplies the module, and **every** entry goes on the bench's Python import path in list order (so a helper module the testbench imports can live in a later entry); resolved duplicates collapse to their first occurrence. `[]`, empty or non-string entries are exit 1 naming `request.testbench.search_path`. Lets one unmodified testbench module be shared by several requests (e.g. RTL, gate-level netlist, and layout-extracted views of the same design) that live in different directories. Omitted: unchanged default behavior — the module is resolved next to the request. |
+| `testbench.module` | string | Required for cocotb. Give the top-level Python module name (for example, `"test_gcd"` for `test_gcd.py`). The first `testbench.search_path` entry containing `<module>.py` supplies the file. The default is the request directory. |
+| `testbench.search_path` | string \| array of strings | Optional directory or ordered list of directories in which to find the bench and its helpers. Entries may be absolute or relative to the request. Runs and checks of pinned reports expand `~` and `$VAR`. All directories precede the ambient Python path in list order, preserving the first occurrence of each resolved directory. An empty list, empty entry or non-string entry causes exit 1 naming `request.testbench.search_path`. |
 | `testbench.testcase` | string \| array\<string\> \| null | Optional testcase-name filter; `null`/omitted runs every `@cocotb.test()` in the module. Under cocotb ≥ 2.1 (the pinned line, issue #2583) filtered-out tests are **deselected, not skipped** — the runner compiles the names into a `COCOTB_TEST_FILTER` regex, and a deselected test does not appear in the report at all (`test_count` counts only selected tests). Cocotb 2.0.x instead recorded each filtered-out test as a `skipped` entry; `skipped_count` remains live for tests that *ran* and skipped themselves. |
 | `testbench.plusargs` | array\<string\> | Optional (issue #6906), default `[]`. Plusargs forwarded to the simulator run (`Runner.test(plusargs=...)`; for Icarus they land after the `.vvp` path on the `vvp` argv), so a DUT reading `$value$plusargs` / `$test$plusargs` runs unedited — the cocotb counterpart of the Verilog-bench field added in #5006. Non-empty strings each starting with `+`, one argv element per entry (no shell: values may contain `=` or spaces); a bad shape is exit 1 with the same messages the Verilog-bench path reports. A plusarg whose *name* (text after `+`, up to the first `=`) is `klt_init_seed` is exit 1 naming the entry on the cocotb path, whether or not `initial_state` is set: that name belongs to `options.initial_state`'s own `+klt_init_seed=<n>`. With `initial_state.mode: "random"`, each per-seed run receives the user entries followed by its own seed plusarg. **File arguments:** entries are not path-rewritten, and the simulator's cwd is the output directory (`<request_dir>/.klt/functional-verification` by default; `-o/--outdir` moves it) — use an absolute path or one relative to that directory (e.g. `+lut=../../rom.hex` for a file next to the request), and remember `-o` moves the relative anchor. Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. Works with `options.sdf` (a run-time argument composes with any elaboration root) and applies to `--mutations` baseline and variants alike. The echo is the plusargs' only footprint in the report: `provenance.input.content_hash` stays RTL-sources-only, and a file a plusarg points at is **not** hashed — a different `+lut=` file is a different run only insofar as the request document (and its `request_sha256`) differs. `--check` validates the field offline like every other request field. With `testbench.runs`, this list is the default each run inherits when its entry omits `plusargs` (see "Several runs on one build"). |
 | `testbench.runs` | array\<object\> | Optional (issue #11696), default none. An ordered, non-empty list of simulator runs that share the **one** build, each in a fresh process: `{"testcase"?, "plusargs"?, "env"?}`, the three keys taking the same shapes and rules as `testbench.testcase`, `testbench.plusargs` and `request.env`. An N tests × M runtime seeds matrix is N × M entries and one build instead of N × M requests. The request-level `testbench.testcase` / `testbench.plusargs` are the defaults a run inherits when its entry omits the key; a key present replaces them for that run alone (`null` = every test / no plusargs); an entry's `env` is laid over `request.env`. A malformed list or entry is exit 1 naming the entry before any build. Report: `environment.runs` (one entry per run) and `tests[].run_index`. Cocotb path only — exit 1 with `testbench.verilog_top`, `testbench.command`, `options.initial_state`, `options.trace`, `options.coverage` or `--mutations`. See "Several runs on one build". |
@@ -3587,6 +3588,18 @@ A bench split across two directories is described by listing both:
 `test_counter` is found in `bench/`, and `from bench_helpers import …` inside
 it resolves from `../lib` — no `PYTHONPATH` export in the invoking shell, and
 `env.PYTHONPATH` is rejected rather than silently ignored.
+
+The bench directories take precedence over the shell's `PYTHONPATH`, even
+when the only directory is the request directory. Use one top-level module
+name without commas or surrounding whitespace. Directory names must exclude
+the platform's `PYTHONPATH` separator.
+
+Before building, `klt` checks which file Python would import. If a package
+such as `bench/test_counter/__init__.py` hides `bench/test_counter.py`, the
+run exits **1** and names both files. The same applies to a conflicting
+file in the simulator's working directory, which cocotb searches first.
+Offline `--check` ignores run directories and checks the request's own
+search path.
 
 ## Out of scope
 
