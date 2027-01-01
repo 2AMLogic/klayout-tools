@@ -5469,9 +5469,12 @@ reports" and `docs/schemas/sim-merge-report.schema.json`.
 `klt sim --shard`/`--units` (issue #12425) runs one contiguous slice of a
 request's expanded units on a local backend and records it as the additive
 `environment.slice` (`offset`, `count`, `total`, `expansion_sha256`,
-`grading`, `shard_index`/`shard_count` for `--shard`, and
+`netlist_closure_sha256`, `grading`, `shard_index`/`shard_count` for `--shard`, and
 `replacement_identities` with `netlist_overrides`); a `--dry-run` plan carries the
-same block as top-level `slice`. `klt sim-merge --slices` recombines the saved
+same block as top-level `slice`. The local include digest covers nested
+netlist includes resolved under the run's PDK pin. `klt sim-merge --slices`
+requires original slice reports and rejects `reassess` reports, malformed
+rows and unreadable include trees with exit `1`. It recombines the saved
 slices into the unsliced report, with `merge.kind: "unit_slices"`, and adds
 the refusal exit code `11` (`overlapping_slices`). See
 [`docs/cli/sim.md`](cli/sim.md) "Running one slice per job".

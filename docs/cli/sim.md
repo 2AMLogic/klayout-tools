@@ -10806,6 +10806,7 @@ units, in unit order, plus `environment.slice`:
       "offset": 4, "count": 3, "total": 10,
       "shard_index": 1, "shard_count": 3,
       "expansion_sha256": "9f4aa30c...",
+      "netlist_closure_sha256": "4f53cda1...",
       "grading": {"fail_on_diagnostic": [], "on_unreached": {}}
     }
   }
@@ -10828,9 +10829,15 @@ units, in unit order, plus `environment.slice`:
 - `grading` — the policy the rows were graded under, which `request_identity`
   does not cover: the `options.fail_on_diagnostic` codes, sorted, and each
   measurement whose `on_unreached` is not the default `"error"`.
-- `replacement_identities` — only with `netlist_overrides`: for each replaced
-  subcircuit, the normalised identity of its replacement file and that file's
-  includes (`null` when an include cannot be read here).
+- `netlist_closure_sha256` covers the contents of all netlist includes in
+  resolution order. The local runner follows nested includes using its PDK
+  pin, even when a directive such as `.include "$PDK_ROOT/network.inc"`
+  leaves `environment.netlist_identity` null. The digest excludes host paths.
+  The runner records the top-level file separately in `netlist_sha256`.
+- With `netlist_overrides`, `replacement_identities` records each replacement's
+  normalised identity including its dependencies. If the runner resolves an
+  include locally, the entry holds the local include digest alongside the
+  separately recorded `replacement_sha256`.
 - `request_identity` and `environment.monte_carlo` are the unsplit request's.
   Each row's `corner_id`, `monte_carlo.sample_index`, `seed`, `process_seed`
   and `mismatch_seed` are the ones the unsplit run gives that unit.
@@ -10842,11 +10849,14 @@ samples). The merged report is the verdict on the request: a slice that exits
 errored rows as they ran. The `--format text` rendering marks a slice with a
 `slice: units 4-6 of 10 (shard 1/3)` line.
 
+**Cite the merged report for `klt signoff`.** Signoff can credit a passing
+slice for a spec row even when another slice fails that row.
+
 Inside a slice, `--max-workers` and `--hosts` (which sub-shards the slice in
 process) work as in any local run, and `--resume` lets a job that was cut
 short finish its own units. A slice's checkpoint is matched on its range, the
-whole expansion, `request_identity`, the grading policy and the
-`models.param_file` digest, besides what an unsliced run's is matched on. After
+whole expansion, `request_identity`, the grading policy and the same
+`models.param_file` digest the report records before dispatch. After
 any change to the request the slice runs all its units again, and another slice
 never reuses them. Give each job its own `-o` (one run owns an
 output directory at a time); with `-o` the report is also saved to
@@ -10858,6 +10868,7 @@ output directory at a time); with `-o` the report is also saved to
 | --- | --- |
 | `2` | a selector that is not `<index>/<count>` or `<start>:<count>` in non-negative decimal integers, a `--shard` index that is not below its count, a zero count, both selectors at once, or a selector with `--batch-set`, `--regrade`, `--check`, `--check-models`, `--op-lint`, `--job-status`, `--cancel`, `--list-jobs`, `--find-completed`, `--attach` or `--submit-only` |
 | `1` | a range past the last unit, or a shard that is empty because the request expands to fewer units than shards |
+| `1` | the local runner cannot read the full netlist include tree |
 | `1` | a backend other than `local`/`local-parallel`; `remote` and `batch` split their own jobs (`--hosts`, `--max-units-per-job`). On a host that defaults to `batch` through `$KLT_SIM_BACKEND`, pass `--backend` explicitly |
 | `1` | a `--fail-on-diagnostic` list other than the request's own `options.fail_on_diagnostic`: the merge grades by the request, so the slice could never be merged. Declare the codes in the request |
 | `1` | a deck-list or command-list request (they have no corner expansion), a request with a cross-corner `derive` measurement, and a `mismatch_sensitivity` request: each of the last two reduces units that a slice would not all hold |
@@ -10886,21 +10897,26 @@ only when it is that expansion, exactly once:
 - every report is a slice (`environment.slice`) with this request's
   `request_identity`, and its `total` and `expansion_sha256` are this
   expansion's;
-- its rows were graded under this request's policy (`slice.grading`). Saved
-  grades are merged, not judged again, so after an `on_unreached` change run
-  the slices again;
-- each row is the request's unit at its position: `corner_id`, sample index
-  and all three seeds;
+- each report contains the original grades under this request's policy
+  (`slice.grading`). Use the reports saved by `klt sim`. A report derived
+  with `klt sim-reassess` is ineligible even if it retains the slice record.
+  Run the slices again after an `on_unreached` change.
+- each row matches its unit by `corner_id`, integer sample index and all three
+  integer seeds. Each declared measurement occurs exactly once, including
+  entries with no result. Numeric values and margins must be finite.
+  An `absent` result requires `optional: true` and a `not_reached` result
+  requires `on_unreached: "null"`. Both carry a null value.
 - the slices cover units `0` to `total - 1` with no gap, repeat or overlap;
 - the slices agree on `schema_version`, the simulated netlist and its digests
-  (`netlist_sha256`, `netlist_identity`), the `netlist_overrides` replacements
+  (`netlist_sha256`, `netlist_identity`, `slice.netlist_closure_sha256`),
+  the `netlist_overrides` replacements
   (`replacement_sha256` and `slice.replacement_identities`), `engine`,
   `models_lib_sha256`, the digests of `corner_section_libs[]`,
   `models_param_file_sha256` and `coverage.capture_only`;
-- the request resolves to those same files where the slices are merged:
-  `netlist_identity` (the file digests when it is `null`), the replacements,
+- the request resolves to those same files where the slices are merged.
+  The merge checks the netlist, its full local include tree, the replacements,
   and the model library, section library and parameter file digests. Contents
-  are compared, so the merge may run in another directory or checkout;
+  are compared, so the merge may run in another directory or checkout.
 - no model library dependency changed between the slices. In
   [`environment.model_library_closure`](#model-library-dependency-hashes), a
   file listed under the same root library has one digest in every slice, and
@@ -10951,8 +10967,8 @@ slice's `<start>:<count>` spelling), `request` (the request's file name),
 
 When several classes apply the exit code is the first in the order `9, 8, 6,
 11, 5, 10`; the message lists every problem. Exit `1` (error envelope on
-stderr) covers an input that cannot be a slice at all: a request that does not
-expand, an unreadable report, a deck-list report, a report with a missing or
+stderr) covers a request that cannot be expanded, an unreadable netlist
+include, an unreadable report, a reassessed or deck-list report, a missing or
 malformed field that the merge reads (the message names the file and the
 field), and a report without a valid `environment.slice`. That last case keeps
 ordinary Monte Carlo reports ineligible: independent runs of a request, or

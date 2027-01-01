@@ -2736,8 +2736,12 @@ def _run_sim_corners(
         resolved, attach_job_id, hosts, *shard_attach_scope(resolved, attach_job_id)
     )
     corner_points, slice_env = sim_slice.apply(unit_slice, resolved, corner_points)
+    param_env = param_file_environment(
+        param_file, lambda p: env_provenance.repo_relative_path(p, repo_root=repo_root)
+    )
+    slice_key = sim_slice.checkpoint_key(resolved, slice_env, param_env)
     shard_fingerprint, netlist_digests, report_netlist_digests, pdk_pin = (
-        run_fingerprint(resolved, corner_points, slice_env)
+        run_fingerprint(resolved, corner_points, slice_key)
     )
     reuse_plan = sim_batch_matching.plan_reuse(
         reuse_matching, resolved, shard_fingerprint, netlist_digests
@@ -3326,12 +3330,7 @@ def _run_sim_corners(
         ),
         **reuse_plan.environment,
     }
-    environment.update(
-        param_file_environment(
-            param_file,
-            lambda p: env_provenance.repo_relative_path(p, repo_root=repo_root),
-        )
-    )
+    environment.update(param_env)
     environment.update(_threads_environment(effective_threads))
     environment.update(resolved.pool_environment)  # Issue #8348.
     environment.update(_corner_coverage_environment(request, corner_points))

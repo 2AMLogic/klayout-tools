@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import sim_merge, sim_slice
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 from .sim_measurement_grading import (
     _ABSENT_STATUS,
     _INCONCLUSIVE_STATUS,
@@ -22,9 +22,9 @@ from .sim_measurement_grading import (
 )
 from .sim_merge import MergeError
 from .sim_terminal_voltage import CHECK_KEY
+from .sim_transfer_meas import MARGIN_METRICS
 
 _ROW_STATUSES = frozenset({"pass", "fail", "error", _INCONCLUSIVE_STATUS})
-_MEASUREMENT_STATUSES = _ROW_STATUSES | {_ABSENT_STATUS, NOT_REACHED_STATUS}
 
 _KINDS: dict[type, str] = {dict: "an object", list: "an array", str: "a string"}
 
@@ -74,8 +74,8 @@ class _Field:
             raise self.refuse("one of " + ", ".join(sorted(allowed)))
 
     def number_or_null(self) -> None:
-        if self.value is not None and not is_number(self.value):
-            raise self.refuse("a number or null")
+        if self.value is not None and not is_finite_number(self.value):
+            raise self.refuse("a finite number or null")
 
     def _member(self, key: str) -> _Field:
         return _Field(self.path, f"{self.name}.{key}".lstrip("."), self.value.get(key))
@@ -99,11 +99,52 @@ class _Field:
         ]
 
 
-def _check_measurement(entry: _Field) -> None:
-    entry.of(dict).at("name").of(str)
-    entry.at("status").one_of(_MEASUREMENT_STATUSES)
-    entry.at("value").number_or_null()
+def _check_value(entry: _Field, spec: dict[str, Any]) -> None:
+    """Graded measurements need a value, except for a vacuously satisfied
+    margin on a clean band without a crossing (transfer and Tian)."""
+    status = entry.at("status")
+    allowed = _ROW_STATUSES
+    if spec.get("optional"):
+        allowed = allowed | {_ABSENT_STATUS}
+    if spec.get("on_unreached") == "null":
+        allowed = allowed | {NOT_REACHED_STATUS}
+    status.one_of(allowed)
+    reading = entry.at("value")
+    reading.number_or_null()
     entry.at("margin").number_or_null()
+    if (
+        status.value in (_ABSENT_STATUS, NOT_REACHED_STATUS)
+        and reading.value is not None
+    ):
+        raise reading.refuse(f"null for {status.value}")
+    if reading.value is None and status.value in ("pass", "fail"):
+        form = spec.get("transfer") or spec.get("tian") or {}
+        if status.value != "pass" or form.get("metric") not in MARGIN_METRICS:
+            raise reading.refuse("a finite number for a graded result")
+
+
+def _check_measurements(entries: _Field, specs: dict[str, dict[str, Any]]) -> None:
+    """A missing or repeated result must not silently change a population.
+    Even an unrun corner carries an error entry for each measurement."""
+    remaining = specs.copy()
+    for entry in entries.items():
+        name = entry.of(dict).at("name").of(str)
+        spec = remaining.pop(name.value, None)
+        if spec is None:
+            raise name.refuse("a declared measurement occurring once")
+        _check_value(entry, spec)
+    if remaining:
+        raise entries.refuse(f"complete (missing {sorted(remaining)})")
+
+
+def _check_sample(block: _Field) -> None:
+    # True and 1.0 compare equal to 1, but only 1 spells the /mc1 suffix
+    # that determines the sample's population in the per-corner rollup.
+    block.of(dict)
+    for key in ("sample_index", "seed", "process_seed", "mismatch_seed"):
+        field = block.at(key)
+        if not is_int(field.value):
+            raise field.refuse("an integer")
 
 
 def _check_terminal_voltage(block: _Field) -> None:
@@ -116,19 +157,20 @@ def _check_terminal_voltage(block: _Field) -> None:
     block.at("simulation_status").of(str)
 
 
-def _check_row(row: _Field) -> None:
+def _check_row(row: _Field, specs: dict[str, dict[str, Any]]) -> None:
     row.at("status").one_of(_ROW_STATUSES)
     for process in row.given("process"):
         process.of(str)
     for rails in row.given("supply_v"):
         rails.of(dict)
-    for entry in row.at("measurements").items():
-        _check_measurement(entry)
+    if "params" in row.value:
+        row.at("params").of(dict)
+    _check_measurements(row.at("measurements"), specs)
     for entry in row.at("diagnostics").items():
         entry.of(dict).at("code").of(str)
         entry.at("severity").of(str)
     for block in row.given("monte_carlo"):
-        block.of(dict)
+        _check_sample(block)
     for block in row.given(CHECK_KEY):
         _check_terminal_voltage(block)
 
@@ -140,15 +182,22 @@ def _check_objects(holder: _Field, keys: tuple[str, ...]) -> None:
             entry.of(dict)
 
 
+def check_rows(part: Slice, measurements: list[dict[str, Any]]) -> None:
+    """Validate against the request only after its identity has matched."""
+    specs = {spec["name"]: spec for spec in measurements}
+    top = _Field(part.path, "", part.report)
+    for row in top.at("corners").items():
+        _check_row(row, specs)
+
+
 def _check(path: str, report: dict[str, Any]) -> None:
     """Refuse a report whose shape the merge cannot read."""
     top = _Field(path, "", report)
-    for row in top.at("corners").items():
-        _check_row(row)
     _check_objects(top, ("diagnostics", "plots"))
     for block in top.given("coverage") + top.given("provenance"):
         block.of(dict)
     environment = top.at("environment")
+    environment.at(sim_slice.ENVIRONMENT_KEY).at("netlist_closure_sha256").of(str)
     _check_objects(environment, ("corner_section_libs", "netlist_closure"))
     for block in environment.given("netlist_overrides"):
         for entry in block.of(dict).at("subckt").items():
@@ -159,6 +208,11 @@ def _check(path: str, report: dict[str, Any]) -> None:
 def load(path: str) -> Slice:
     """The slice report at ``path``; :class:`MergeError` when it is not one."""
     report = sim_merge._load_json(path, "report")
+    if "reassess" in report:
+        raise MergeError(
+            f"{path}: reassessed grades cannot be merged as original slice "
+            "results. Supply the report saved by `klt sim`."
+        )
     if report.get("mode") in ("decks", "commands"):
         raise MergeError(f"{path}: deck-list and command-list reports have no units")
     corners = report.get("corners")

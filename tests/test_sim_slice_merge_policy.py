@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import sim_reassess_bench as bench
 from helpers.sim_slices import (
     SHARDS,
     install_engine,
@@ -23,6 +24,8 @@ from helpers.sim_slices import (
     write_request,
 )
 from klayout_tools import sim, sim_checkpoint, sim_merge, sim_slice_merge
+from klayout_tools.cli import main
+from klayout_tools.sim_reassess import reassess_report
 from klayout_tools.sim_slice import UnitSlice
 
 pytestmark = pytest.mark.usefixtures(
@@ -79,6 +82,44 @@ def test_slices_graded_under_another_on_unreached_are_refused(tmp_path, engine):
     assert sim_slice_merge.merge_slices(str(default), ours)
 
 
+def test_only_the_later_slice_was_reassessed(tmp_path, monkeypatch):
+    """Reassessment copies the original slice record even when grades change."""
+    reached = "tcross = 2.000e-08\nother = 1.500e-09\n"
+    bench.stub_engine(monkeypatch, {"1.62": reached, "1.8": bench.PLAIN_LOG})
+    specs = [bench.TCROSS, bench.OTHER]
+    request = bench.write_request(
+        tmp_path, specs, corners={"supply_v": {"vvdd": [1.62, 1.8]}}
+    )
+    halves = [UnitSlice(shard=(index, 2)) for index in range(2)]
+    paths = _cut(request, "s", halves)
+    original = sim_slice_merge.merge_slices(str(request), paths)
+    assert [c["status"] for c in original["corners"]] == ["pass", "error"]
+
+    later = bench.write_request(tmp_path, specs, name="later.json")
+    after = reassess_report(str(later), paths[1], ["tcross"])
+    assert after["status"] == "pass"
+    assert after["environment"] == json.loads(Path(paths[1]).read_text())["environment"]
+    derived = save(tmp_path, "derived.json", after)
+    refused(request, [derived, paths[0]], None, 1, "derived.json: .*reassess")
+
+
+@pytest.mark.parametrize(
+    ("policy", "status"),
+    [({"optional": True}, "absent"), ({"on_unreached": "null"}, "not_reached")],
+)
+def test_window_miss_needs_the_declared_policy(tmp_path, monkeypatch, policy, status):
+    bench.stub_engine(monkeypatch, bench.PLAIN_LOG)
+    specs = [{**bench.TCROSS, **policy}, bench.OTHER]
+    request = bench.write_request(tmp_path, specs)
+    paths = _cut(request, "miss", [UnitSlice(units=(0, 1))])
+    merged = sim_slice_merge.merge_slices(str(request), paths)
+    assert merged["corners"][0]["measurements"][0]["status"] == status
+    report = json.loads(Path(paths[0]).read_text())
+    report["corners"][0]["measurements"][0]["value"] = 0.5
+    bad = save(tmp_path, "bad.json", report)
+    refused(request, [bad], None, 1, r"bad.json: corners\[0\].measurements\[0\].value")
+
+
 def test_diagnostic_policy_of_a_slice_is_the_requests(tmp_path, engine):
     options = {"fail_on_diagnostic": ["singular_matrix", "nonconvergence"]}
     request = write_request(tmp_path, options=options)
@@ -109,18 +150,28 @@ _LOAD = ".subckt load a b\n.include value.inc\nR1 a b {rload}\n.ends load\n"
     [
         ("mine.spice", _LOAD.replace("{rload}", "4k"), "replacement digest"),
         ("value.inc", ".param rload=4k\n", "replacement identity"),
+        ("pdk/load.inc", ".param rload=4k\n", "replacement identity"),
     ],
 )
 def test_replacement_edited_between_slices_is_refused(
-    tmp_path, engine, edited, text, label
+    tmp_path, engine, monkeypatch, edited, text, label
 ):
     """``netlist_identity`` is the original netlist's, whatever replaces it."""
     replaced = {"subckt": [{"name": "LOAD", "replacement": "mine.spice"}]}
     request = write_request(tmp_path, netlist_overrides=replaced)
     with (tmp_path / "body.spice").open("a", encoding="utf-8") as netlist:
         netlist.write("X1 out 0 load\n.subckt load a b\nR1 a b 2k\n.ends load\n")
-    (tmp_path / "mine.spice").write_text(_LOAD)
-    (tmp_path / "value.inc").write_text(".param rload=1k\n")
+    if edited == "pdk/load.inc":
+        (tmp_path / "pdk").mkdir()
+        monkeypatch.setenv("PDK_ROOT", str(tmp_path / "pdk"))
+        (tmp_path / "mine.spice").write_text(
+            _LOAD.replace("value.inc", "$PDK_ROOT/value.inc")
+        )
+        (tmp_path / "pdk/value.inc").write_text(".include load.inc\n")
+        (tmp_path / "pdk/load.inc").write_text(".param rload=1k\n")
+    else:
+        (tmp_path / "mine.spice").write_text(_LOAD)
+        (tmp_path / "value.inc").write_text(".param rload=1k\n")
     paths = _cut(request, "before")
     assert sim_slice_merge.merge_slices(str(request), paths)
 
@@ -190,6 +241,9 @@ def _typ(section):
     }
 
 
+_WITH_PARAMS = {"models": {"lib": "corner.lib", "param_file": "params.inc"}}
+
+
 @pytest.mark.usefixtures("stub_sim_build")
 @pytest.mark.parametrize(
     ("before", "after", "reused"),
@@ -198,8 +252,15 @@ def _typ(section):
         ({"corners": _typ("tt")}, {"corners": _typ("ss")}, 0),
         ({}, {"options": {"fail_on_diagnostic": ["singular_matrix"]}}, 0),
         ({}, {"options": {"retry_on_convergence_error": True}}, 0),
+        (_WITH_PARAMS, _WITH_PARAMS, 0),
     ],
-    ids=["unchanged", "bundle-sections", "diagnostic-policy", "retry-option"],
+    ids=[
+        "unchanged",
+        "bundle-sections",
+        "diagnostic-policy",
+        "retry-option",
+        "param-file",
+    ],
 )
 def test_resume_reuses_only_rows_of_the_same_request(
     tmp_path, engine, monkeypatch, before, after, reused
@@ -207,6 +268,7 @@ def test_resume_reuses_only_rows_of_the_same_request(
     """The report stamps its rows with the request it was resumed under. None
     of these changes a corner id, a seed or the plain run fingerprint."""
     request = write_request(tmp_path, **before)
+    (tmp_path / "params.inc").write_text(".param rload=1k\n")
     (tmp_path / "corner.lib").write_text(
         "".join(f".lib {name}\n.endl {name}\n" for name in ("tt", "ss", "res"))
     )
@@ -222,6 +284,7 @@ def test_resume_reuses_only_rows_of_the_same_request(
     monkeypatch.setattr(sim.subprocess, "run", engine.run)
     text = (tmp_path / "corner.lib").read_text()
     request = write_request(tmp_path, **after)
+    (tmp_path / "params.inc").write_text(".param rload=2k\n")
     (tmp_path / "corner.lib").write_text(text)
     engine.decks.clear()
 
@@ -271,6 +334,20 @@ def test_plotted_capture_only_slices_merge(tmp_path, engine):
     merged = sim_slice_merge.merge_slices(str(request), paths)
     assert merged["coverage"]["capture_only"] is True
     assert merged["corner_count"] == 2
+
+
+def test_vacuous_margin_is_a_valid_null_pass(tmp_path, monkeypatch):
+    import test_sim_transfer_meas as transfer
+
+    transfer._stub_ngspice(monkeypatch, raw=transfer._rc_rawfile())
+    request = transfer._request(
+        tmp_path, [{"name": "gm", "transfer": transfer._GM_MIN, "limits": {"min": 6}}]
+    )
+    paths = _cut(request, "gm", [UnitSlice(units=(0, 1))])
+    merged = sim_slice_merge.merge_slices(str(request), paths)
+    result = merged["corners"][0]["measurements"][0]
+    assert (result["status"], result["value"]) == ("pass", None)
+    assert merged["status"] == "not_checked"
 
 
 _WRONG = ("<absent>", None, "x", 7, [1], {})
@@ -355,7 +432,7 @@ def test_damaged_report_never_escapes_as_another_error(tmp_path, engine, monkeyp
         ),
         (
             lambda r: r["corners"][0]["measurements"][0].update(value="1" * 99),
-            r"corners\[0\]\.measurements\[0\]\.value must be a number or null",
+            r"corners\[0\]\.measurements\[0\]\.value must be a finite number or null",
         ),
         (
             lambda r: r["environment"]["slice"].pop("grading"),
@@ -374,3 +451,47 @@ def test_damaged_report_names_the_file_and_field(tmp_path, engine, damage, messa
     ) as excinfo:
         sim_slice_merge.merge_slices(str(request), paths)
     assert excinfo.value.exit_code == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("monte_carlo.sample_index", False),
+        ("monte_carlo.sample_index", 0.0),
+        ("monte_carlo.seed", float),
+        ("monte_carlo.process_seed", float),
+        ("monte_carlo.mismatch_seed", float),
+        ("params", "not a map"),
+        ("params", None),
+        ("measurements", []),
+        ("measurements", lambda entries: entries * 2),
+        ("measurements[0].name", "different"),
+        ("measurements[0].status", "absent"),
+        ("measurements[0].status", "not_reached"),
+        pytest.param("measurements[0].value", 10**400, id="overflow"),
+        ("measurements[0].value", float("inf")),
+        ("measurements[0].value", None),
+        ("measurements[0].margin", float("nan")),
+    ],
+)
+def test_bad_population_row_names_file_and_field_in_cli_error(
+    tmp_path, engine, capsys, field, value
+):
+    request = write_request(tmp_path)
+    paths = _cut(request, "s")
+    report = json.loads(Path(paths[0]).read_text())
+    row = report["corners"][0]
+    assert row["status"] == "pass" and row["monte_carlo"]["sample_index"] == 0
+    parent, _, key = field.rpartition(".")
+    target = (
+        row["measurements"][0] if parent == "measurements[0]" else row.get(parent, row)
+    )
+    target[key] = value(target[key]) if callable(value) else value
+    if key == "status":
+        target.update(value=None, margin=None)
+    paths[0] = save(tmp_path, "bad.json", report)
+    assert (
+        main(["sim-merge", "--slices", str(request), *paths, "--format", "json"]) == 1
+    )
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "bad.json: corners[0]." + field in error["message"]

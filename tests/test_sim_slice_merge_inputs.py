@@ -21,7 +21,7 @@ from helpers.sim_slices import (
     save,
     write_request,
 )
-from klayout_tools import sim_slice_merge
+from klayout_tools import sim, sim_slice_merge
 from klayout_tools.sim_slice import UnitSlice
 
 pytestmark = pytest.mark.usefixtures(
@@ -173,6 +173,97 @@ def test_model_file_edited_between_slices_is_refused(
     path = tmp_path / edited
     path.write_text(path.read_text() + "* edited\n")
     refused(request, [first, cut(1)], "inconsistent_shards", 10, message)
+
+
+def test_param_file_digest_is_the_one_from_dispatch(tmp_path, monkeypatch, bundles):
+    request, cut = bundles
+    params = tmp_path / "params.inc"
+    before = hashlib.sha256(params.read_bytes()).hexdigest()
+    run_local = sim._BACKENDS["local"]
+
+    def edit_before_returning(**kwargs):
+        result = run_local(**kwargs)
+        params.write_text(".param corner_scale=2.0\n")
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setitem(sim._BACKENDS, "local", edit_before_returning)
+        first = cut(0)
+    second = cut(1)
+    env = json.loads(Path(first).read_text())["environment"]
+    assert env["models_param_file_sha256"] == before
+    refused(
+        request, [first, second], "inconsistent_shards", 10, "parameter file digest"
+    )
+
+
+@pytest.fixture
+def nested(tmp_path, engine, monkeypatch):
+    """The local deck expands $PDK_ROOT with the request's pin, not the ambient one."""
+    pin = tmp_path / "pinned"
+    models = pin / "sky130A/libs.tech/ngspice"
+    models.mkdir(parents=True)
+    (models / "sky130.lib.spice").write_text("* stub\n")
+    leaf = pin / "load.inc"
+    leaf.write_text("R2 out 0 1k\n")
+    (pin / "network.inc").write_text(".include load.inc\n")
+    ambient = tmp_path / "ambient"
+    ambient.mkdir()
+    (ambient / "network.inc").write_text("* different tree\n")
+    monkeypatch.setenv("PDK_ROOT", str(ambient))
+    request = write_request(
+        tmp_path,
+        corners={"temperature_c": [27, 85]},
+        monte_carlo=None,
+        models={"pdk": "sky130A", "pdk_root": str(pin)},
+    )
+    with (tmp_path / "body.spice").open("a") as body:
+        body.write('.include "$PDK_ROOT/network.inc"\n')
+
+    def cut(index: int, name: str) -> str:
+        report = run(request, name, UnitSlice(units=(index, 1)))
+        assert report["environment"]["netlist_identity"] is None
+        return save(tmp_path, f"{name}.json", report)
+
+    return request, cut, leaf
+
+
+def test_nested_pinned_include_checked_between_jobs_and_at_merge(nested):
+    request, cut, leaf = nested
+    first, second = cut(0, "first"), cut(1, "second")
+    assert sim_slice_merge.merge_slices(str(request), [first, second])
+    leaf.write_text("R2 out 0 4k\n")
+    late = cut(1, "late")
+    refused(request, [first, late], "inconsistent_shards", 10, "netlist.*first.json")
+    refused(request, [first, second], "inconsistent_shards", 10, "resolves to here")
+
+
+def test_direct_include_digests_alone_are_insufficient(tmp_path, nested):
+    request, cut, _ = nested
+    first, second = cut(0, "first"), cut(1, "second")
+    report = json.loads(Path(second).read_text())
+    del report["environment"]["slice"]["netlist_closure_sha256"]
+    old = save(tmp_path, "old.json", report)
+    refused(request, [first, old], None, 1, "old.json: .*netlist_closure_sha256")
+
+
+def test_matching_inputs_still_require_the_same_engine(tmp_path, nested):
+    request, cut, _ = nested
+    first, second = cut(0, "first"), cut(1, "second")
+    report = json.loads(Path(second).read_text())
+    report["environment"]["engine"] = "xyce"
+    other = save(tmp_path, "other.json", report)
+    refused(request, [first, other], "inconsistent_shards", 10, "other.json: engine")
+
+
+def test_unreadable_nested_include_prevents_dispatch_and_merge(nested, engine):
+    request, cut, leaf = nested
+    paths = [cut(0, "first"), cut(1, "second")]
+    leaf.unlink()
+    refused(request, paths, None, 1, "load.inc")
+    engine.forbidden = True
+    with pytest.raises(sim.SimError, match="load.inc"):
+        cut(1, "missing")
 
 
 def test_include_of_the_default_library_edited_between_slices_is_refused(

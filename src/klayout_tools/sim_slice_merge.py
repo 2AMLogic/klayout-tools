@@ -50,6 +50,7 @@ from . import (
     sim_slice_report,
 )
 from ._provenance import sha256_file
+from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 from .sim_measurement_grading import _attach_not_reached_count
 from .sim_merge import MergeError
@@ -108,29 +109,20 @@ def _resolve(request_path: str, pdk_root: str | None, *, plotted: bool) -> Any:
         ) from None
 
 
-def _identity(corner_id: str, sample: Any, seeds: Any) -> tuple[Any, ...]:
+def _matches_point(row: dict[str, Any], point: CornerPoint) -> bool:
+    """Compare a validated row with its position in the unsplit expansion."""
+    if row["corner_id"] != point.corner_id:
+        return False
+    sample = row.get("monte_carlo")
     if sample is None:
-        return (corner_id,)
-    return (corner_id, sample, *seeds)
-
-
-def _point_identity(point: Any) -> tuple[Any, ...]:
-    seed = point.mc_seed or {}
-    return _identity(
-        point.corner_id,
-        point.sample_index,
-        [seed.get(key) for key in ("rndseed", "process_seed", "mismatch_seed")],
-    )
-
-
-def _row_identity(row: dict[str, Any]) -> tuple[Any, ...]:
-    sampled = row.get("monte_carlo")
-    if not isinstance(sampled, dict):
-        return _identity(row["corner_id"], None, ())
-    return _identity(
-        row["corner_id"],
-        sampled.get("sample_index"),
-        [sampled.get(key) for key in ("seed", "process_seed", "mismatch_seed")],
+        return point.sample_index is None
+    seed = point.mc_seed
+    return (
+        seed is not None
+        and sample["sample_index"] == point.sample_index
+        and sample["seed"] == seed["rndseed"]
+        and sample["process_seed"] == seed["process_seed"]
+        and sample["mismatch_seed"] == seed["mismatch_seed"]
     )
 
 
@@ -167,12 +159,13 @@ def _foreign(
             f"{part.path}: carries {len(rows)} row(s) for a slice of "
             f"{part.count} unit(s)"
         )
+    sim_slice_report.check_rows(part, resolved.measurements_spec)
     for index, row in enumerate(rows, start=part.offset):
-        if _row_identity(row) != _point_identity(points[index]):
+        if not _matches_point(row, points[index]):
             return sim_merge.CODE_CORNER_MISMATCH, (
                 f"{part.path}: row {row['corner_id']!r} is not the request's "
                 f"unit {index} ({points[index].corner_id!r}) with its sample "
-                "index and seeds"
+                "index and seeds in monte_carlo"
             )
     return None
 
@@ -237,7 +230,10 @@ def merge_slices(
     plotted = any("plots" in part.report for part in parts)
     resolved = _resolve(request_path, pdk_root, plotted=plotted)
     points = resolved.corner_points
-    ours = sim_slice.describe(resolved, points)
+    try:
+        ours = sim_slice.describe(resolved, points)
+    except SimError as exc:
+        raise MergeError(f"request '{request_path}': {exc}") from None
     problems = [
         found for part in parts if (found := _foreign(part, resolved, ours))
     ] + _tiling(parts, len(points))

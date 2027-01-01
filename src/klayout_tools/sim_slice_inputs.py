@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from . import sim_merge
+from ._provenance import sha256_file
 from .sim_slice_report import Slice
 
 #: What the slices have to agree on besides their inputs, to be one run:
@@ -23,20 +24,7 @@ _AGREED = (
     ("report", "schema_version", "schema_version"),
     ("report", "netlist", "simulated netlist"),
     ("environment", "engine", "engine"),
-    ("environment", "netlist_sha256", "netlist digest"),
 )
-
-
-def _netlist(environment: dict[str, Any]) -> Any:
-    """The normalised identity of the netlist and its includes. A netlist with
-    an include left to the executing host has none: its files' digests then."""
-    identity = environment.get("netlist_identity")
-    if identity is not None:
-        return identity
-    return [environment.get("netlist_sha256")] + [
-        [entry.get("sha256"), entry.get("runner_sha256")]
-        for entry in environment.get("netlist_closure") or []
-    ]
 
 
 def _replacements(environment: dict[str, Any]) -> list[tuple[str, str]]:
@@ -57,8 +45,17 @@ def _section_libraries(environment: dict[str, Any]) -> list[Any]:
 
 #: The simulated files, as an ``environment`` block records their contents.
 _INPUTS: tuple[tuple[str, Callable[[dict[str, Any]], Any]], ...] = (
-    ("netlist identity", _netlist),
+    ("netlist identity", lambda env: env.get("netlist_identity")),
+    ("netlist digest", lambda env: env.get("netlist_sha256")),
+    (
+        "netlist identity (local includes)",
+        lambda env: env["slice"]["netlist_closure_sha256"],
+    ),
     ("netlist_overrides replacement digest", _replacements),
+    (
+        "netlist_overrides replacement identity",
+        lambda env: env["slice"].get("replacement_identities"),
+    ),
     ("model library digest", lambda env: env.get("models_lib_sha256")),
     (
         "model parameter file digest",
@@ -69,16 +66,13 @@ _INPUTS: tuple[tuple[str, Callable[[dict[str, Any]], Any]], ...] = (
 
 
 def _differing_inputs(
-    part: Slice, environment: dict[str, Any], replacements: Any, source: str
+    part: Slice, environment: dict[str, Any], source: str
 ) -> list[str]:
     """``part``'s inputs that are not those of ``environment``, which
     ``source`` names."""
-    found = [
+    found = (
         (label, read(part.environment), read(environment)) for label, read in _INPUTS
-    ]
-    # Recorded beside the digests: what a replacement includes counts as well.
-    mine = part.block.get("replacement_identities")
-    found.append(("netlist_overrides replacement identity", mine, replacements))
+    )
     return [
         f"{part.path}: {label} {ours!r} differs from {theirs!r} in {source}"
         for label, ours, theirs in found
@@ -138,12 +132,7 @@ def disagreements(parts: Sequence[Slice]) -> list[str]:
                     f"{part.path}: {label} {mine!r} differs from {theirs!r} "
                     f"in {first.path}"
                 )
-        problems += _differing_inputs(
-            part,
-            first.environment,
-            first.block.get("replacement_identities"),
-            first.path,
-        )
+        problems += _differing_inputs(part, first.environment, first.path)
         if sim_merge._capture_only(part.report) != sim_merge._capture_only(
             first.report
         ):
@@ -161,32 +150,22 @@ def changed_since(
     ``ours`` is the request's own :func:`klayout_tools.sim_slice.describe`. The
     files are digested as a local run digests them for its report.
     """
-    from . import sim_model_digests, sim_param_file, sim_provenance
-    from .sim_environment_report import NetlistDigests
+    from . import sim_model_digests
 
-    request, netlist_path = resolved.request, resolved.netlist_path
-    netlist = NetlistDigests.capture(
-        request, netlist_path, repo_root=resolved.repo_root
-    )
-    pin = sim_provenance.deck_pdk_root(resolved.provenance_pdk, resolved.engine)
-    netlist.settle_runner_sha256(request, netlist_path, "local", pin)
     models = sim_model_digests.ModelInputDigests.capture(
         resolved.models_lib, (), resolved.corner_section_libs
     )
     environment = {
+        "slice": ours,
         "netlist_identity": resolved.netlist_identity,
-        "netlist_sha256": netlist.sha256,
-        **netlist.closure,
+        "netlist_sha256": sha256_file(resolved.netlist_path),
         "netlist_overrides": resolved.netlist_overrides_report,
         "models_lib_sha256": models.models_lib_sha256,
         **models.environment(repo_root=resolved.repo_root),
-        **sim_param_file.param_file_environment(
-            resolved.param_file, lambda path: {"path": path}
-        ),
+        "models_param_file_sha256": sha256_file(resolved.param_file),
     }
     return _differing_inputs(
         part,
         environment,
-        ours.get("replacement_identities"),
         f"the files {request_path} resolves to here",
     )

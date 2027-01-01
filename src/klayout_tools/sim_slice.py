@@ -34,9 +34,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_derive, sim_staging, sim_subckt_override
+from . import sim_derive, sim_provenance, sim_staging, sim_subckt_override
+from ._digest import canonical_json_sha256
 from ._jsonnum import is_int
-from ._provenance import sha256_file
 from .sim_corner_point import CornerPoint
 from .sim_corners import _corner_points_to_wire
 from .sim_echo_checks import OFFHOST_BACKENDS
@@ -82,19 +82,41 @@ def grading_policy(resolved: Any) -> dict[str, Any]:
     }
 
 
-def replacement_identities(resolved: Any) -> dict[str, str | None]:
+def _closure_digest(resolved: Any, path: str) -> str:
+    """Hash the local include tree in resolution order, without host paths.
+
+    A runner-resolved directive can itself include other files. Use the
+    checkpoint walk with the deck's PDK pin. Its unresolved nonce prevents
+    reuse on resume, but cannot serve as evidence for merging a slice.
+    """
+    from .sim_checkpoint import netlist_closure_key
+
+    pin = sim_provenance.deck_pdk_root(resolved.provenance_pdk, resolved.engine)
+    closure = netlist_closure_key(resolved.request, path, local=True, pdk_root=pin)
+    for entry in closure:
+        if "unresolved" in entry:
+            raise SimError(
+                f"cannot verify local includes of '{path}' for slicing: "
+                f"{entry['unresolved']}"
+            )
+    return canonical_json_sha256(closure)
+
+
+def replacement_identities(resolved: Any) -> dict[str, str]:
     """The normalised identity of each ``netlist_overrides`` replacement, its
     own includes too: the report's ``netlist_identity`` is the original
-    netlist's. ``None`` for one whose includes this host cannot read."""
+    netlist's. If the runner resolves an include, use the local closure
+    digest alongside the already recorded replacement file digest."""
     spec = resolved.request.get("netlist_overrides")
     if spec is None:
         return {}
-    return {
-        item.name.lower(): sim_staging.netlist_identity(
-            resolved.request, item.replacement
-        )[0]
-        for item in sim_subckt_override.parse_spec(spec, resolved.request_dir)
-    }
+    identities = {}
+    for item in sim_subckt_override.parse_spec(spec, resolved.request_dir):
+        identity, _ = sim_staging.netlist_identity(resolved.request, item.replacement)
+        identities[item.name.lower()] = identity or _closure_digest(
+            resolved, item.replacement
+        )
+    return identities
 
 
 def describe(resolved: Any, points: Sequence[CornerPoint]) -> dict[str, Any]:
@@ -104,12 +126,15 @@ def describe(resolved: Any, points: Sequence[CornerPoint]) -> dict[str, Any]:
     return {
         "total": len(points),
         "expansion_sha256": expansion_sha256(points),
+        "netlist_closure_sha256": _closure_digest(resolved, resolved.netlist_path),
         "grading": grading_policy(resolved),
         **({"replacement_identities": replacements} if replacements else {}),
     }
 
 
-def checkpoint_key(resolved: Any, entry: dict[str, Any]) -> dict[str, Any]:
+def checkpoint_key(
+    resolved: Any, entry: dict[str, Any], param_env: dict[str, Any]
+) -> dict[str, Any]:
     """What a slice's ``--resume`` checkpoint is matched on besides the run
     fingerprint; empty for an unsliced run, whose key stays as it was.
 
@@ -125,7 +150,7 @@ def checkpoint_key(resolved: Any, entry: dict[str, Any]) -> dict[str, Any]:
     return {
         **{key: value for key, value in block.items() if key not in shard},
         "request_identity": resolved.request_identity,
-        "param_file_sha256": sha256_file(resolved.param_file),
+        "param_file_sha256": param_env.get("models_param_file_sha256"),
     }
 
 
