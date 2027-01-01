@@ -83,6 +83,10 @@ def _lookup_evidence(
     return evidence.get(str(item_id))
 
 
+#: The public name, for readers outside the ``signoff`` group (``klt release``).
+lookup_evidence = _lookup_evidence
+
+
 def read_disclosed_evidence(manifest: dict[str, Any]) -> dict[str, str]:
     """Validate the manifest's optional ``disclosed_evidence`` map (issue
     #6953), returning it unchanged -- ``{}`` when the manifest declared

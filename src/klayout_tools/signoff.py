@@ -2621,6 +2621,7 @@ def build_tier_report(
     tiers_doc: str | Path | None = None,
     repo_root: str | Path | None = None,
     generator_exec: GeneratorExecution | None = None,
+    include_power_parts: bool = False,
 ) -> dict[str, Any]:
     """Grade a block manifest against the T1-T4 evidence-tier item skeleton
     mechanically parsed from ``docs/design-evidence-tiers.md``
@@ -2633,34 +2634,22 @@ def build_tier_report(
     (``$KLT_TIERS_DOC``, then the copy bundled inside the installed package,
     then the source checkout's ``docs/`` -- issue #1050). ``source_doc`` in
     the result names the override when one is used, and the canonical
-    ``docs/design-evidence-tiers.md`` otherwise. ``source_doc`` names *which*
-    doc was read, not *what it said* -- two reports naming the same
-    ``source_doc`` may still have been graded against a checklist that grew
-    or reworded an item between the two runs (issue #2025 added item 11 to
-    the doc without either report's ``source_doc`` changing). ``result
-    ["source_doc_content_hash"]`` (issue #2175) closes that gap: the
-    ``sha256:<hex>`` digest of the resolved doc's own bytes
-    (:func:`~.design_evidence_tiers.parse_tier_doc`'s ``content_hash``,
-    ``None`` only in the pathological case it documents), pinned exactly the
-    way a ``content_hash``-carrying evidence entry already pins its own
-    input -- so two committed reports can be diffed to tell whether a changed
-    verdict came from changed evidence or a changed rulebook, and a caller
-    can compare it against the checklist it currently ships to catch a stale
-    read, entirely as its own policy (this function only emits the hash, it
-    never fails a report for a mismatch).
+    ``docs/design-evidence-tiers.md`` otherwise. ``source_doc_content_hash``
+    (issue #2175) quotes the resolved checklist's ``sha256:<hex>`` digest
+    from :func:`~.design_evidence_tiers.parse_tier_doc`. Callers can detect
+    changes to the checklist at the same path. Grading only reports the hash.
 
-    ``repo_root`` (``klt signoff --repo-root``, issue #2878) names the repo
-    root ``scope: "repo"`` input echoes resolve against, replacing the
-    default -- the nearest ``.git`` ancestor of the evidence file. Grading
-    evidence outside any git checkout (a source archive, a vendored copy, an
-    unpacked CI artifact) needs this to resolve repo-scoped citations at
-    all; with it absent, behaviour is exactly as before this parameter
-    existed. The caller validates the directory exists.
+    ``include_power_parts`` lets a release carry the physical evidence behind
+    an unmet power-delivery row. Reuse the resolutions collected for item 2
+    so even a partially resolved group survives without rerunning commands.
 
-    ``generator_exec`` (``klt signoff --allow-generator-exec``, issue #3289)
-    opts in to running an operator-approved item-1/2 regeneration generator
-    on the batch runner; ``None`` (the default) keeps the nonexecuting
-    attestation grading byte-identical. See :func:`_execute_regeneration`.
+    ``repo_root`` (``klt signoff --repo-root``, issue #2878) resolves
+    ``scope: "repo"`` inputs outside a checkout. It defaults to the nearest
+    ``.git`` ancestor of the evidence file. The caller validates the directory.
+
+    ``generator_exec`` opts in to operator-approved item-1/2 regeneration
+    (``klt signoff --allow-generator-exec``, issue #3289). The default
+    ``None`` disables execution. See :func:`_execute_regeneration`.
 
     ``manifest`` (JSON in)::
 
@@ -3269,6 +3258,16 @@ def build_tier_report(
                         power_port_policy=power_port_policy,
                         repo_root=repo_root,
                     )
+                    if include_power_parts and entry["status"] == "unmet":
+                        parts = [
+                            _citation(part)
+                            for part in sinks[t1_item["id"], partition]
+                            if part["kind"] in ("drc", "lvs")
+                        ]
+                        if parts:
+                            detail = entry.setdefault("detail", {})
+                            cited = detail.setdefault("cited_evidence", {})
+                            cited["parts"] = parts
                 else:
                     entry = _build_tier_item(
                         tier="T1",

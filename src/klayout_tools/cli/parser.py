@@ -78,6 +78,7 @@ from .parsers.physical_checks import (
     add_tap_distance_parser,
 )
 from .parsers.polygons import add_polygons_parser
+from .parsers.release import add_release_parser
 from .parsers.rescale import add_rescale_parser
 from .parsers.ring_check import add_ring_check_parser
 from .parsers.signoff import add_signoff_parser
@@ -132,12 +133,10 @@ def _deck_names_str() -> str:
     """Comma-joined, sorted list of every built-in deck name this build ships.
 
     Sourced from :func:`klayout_tools.decks.deck_names` -- the same registry
-    ``deck_source_path`` validates a ``--deck`` value against -- so this
-    build's ``--deck`` help text can never go stale relative to the registry
-    the way it did for ``sg13cmos5l`` (issue #1418): a family's deck module
-    landing in the registry (``decks/__init__.py``'s ``_registry()`` /
-    ``_extraction_registry()``) is now sufficient for every ``--deck`` help
-    string below to list it, with no separate doc-string edit required.
+    ``deck_source_path`` validates a ``--deck`` value against -- so ``--deck``
+    help text can never go stale relative to the registry the way it did for
+    ``sg13cmos5l`` (issue #1418): a deck module landing in the registry
+    (``decks/__init__.py``) is enough for every ``--deck`` help string to list it.
     """
     from ..decks import deck_names
 
@@ -253,6 +252,7 @@ def create_parser() -> argparse.ArgumentParser:
     add_env_provenance_parser(subparsers, _no_subcommand_handler, _add_format_arg)
     add_evidence_parser(subparsers, _no_subcommand_handler, _add_format_arg)
     add_artifact_parser(subparsers, _no_subcommand_handler, _add_format_arg)
+    add_release_parser(subparsers, _no_subcommand_handler, _add_format_arg)
     add_version_parser(subparsers, _add_format_arg)
 
     add_extract_parser(

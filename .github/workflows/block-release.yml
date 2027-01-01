@@ -1,0 +1,247 @@
+# Block release -- reusable workflow (issue #12407)
+# =================================================
+#
+# Packs a block's tagged release with `klt release pack`, verifies the package
+# with `klt release check`, publishes it as the GitHub release for the tag
+# with `klt release publish`, and verifies the published copy with
+# `klt release check --repo/--tag`. All four are the `klt` CLI a local user
+# runs; nothing is reimplemented here. See docs/cli/release.md.
+#
+# A block repo calls it from a short workflow of its own:
+#
+#   name: release
+#   on:
+#     push:
+#       tags: ["v*"]
+#   jobs:
+#     release:
+#       permissions:
+#         contents: write
+#       uses: 2AMLogic/klayout-tools/.github/workflows/block-release.yml@<ref>
+#       with:
+#         klt-requirement: klayout-tools==X.Y.Z
+#         manifest: manifests/my-block.json
+#         layout: layout/my_block.gds
+#         expect-block: my-block
+#         expect-pdk: gf180mcuD
+#
+# Opt-in by construction: it runs only where a caller asks for it, and the
+# caller grants `contents: write`. A tag that already has a release is
+# refused unless the caller sets `replace-existing: true`. A block that does
+# not pass T1 is published as a GitHub pre-release.
+#
+# Every input reaches a step through `env:`, never through `${{ }}` inside a
+# `run:` body, so an input value is data to the shell and not script text.
+# Pinned by tests/test_block_release_workflow.py.
+
+name: Block release
+
+on:
+  workflow_call:
+    inputs:
+      klt-requirement:
+        description: >-
+          pip requirement for the klt to run, pinned, e.g.
+          `klayout-tools==X.Y.Z` or
+          `klayout-tools @ git+https://github.com/2AMLogic/klayout-tools@<full sha>`.
+        required: true
+        type: string
+      manifest:
+        description: Path to the block's signoff manifest, from the repo root.
+        required: true
+        type: string
+      layout:
+        description: Path to the checked layout (GDSII, gzip GDSII or OASIS).
+        required: true
+        type: string
+      expect-block:
+        description: Block name the package must be for.
+        required: true
+        type: string
+      expect-pdk:
+        description: PDK name the package must be for (empty = not checked).
+        required: false
+        type: string
+        default: ""
+      tag:
+        description: Release tag, required unless the caller runs on a tag.
+        required: false
+        type: string
+        default: ""
+      netlist:
+        description: LVS reference netlist (default - the one the LVS report names).
+        required: false
+        type: string
+        default: ""
+      extract-reports:
+        description: Space-separated `klt extract` reports, for `--extract-report`.
+        required: false
+        type: string
+        default: ""
+      top:
+        description: Top cell (default - the stream's only top cell).
+        required: false
+        type: string
+        default: ""
+      pdk:
+        description: Supply the PDK name if the DRC reports omit it.
+        required: false
+        type: string
+        default: ""
+      pdk-revision:
+        description: Supply the PDK revision if the DRC reports omit it.
+        required: false
+        type: string
+        default: ""
+      render-pdk:
+        description: Deck whose `showcase` palette styles the overview render.
+        required: false
+        type: string
+        default: ""
+      fill-cells:
+        description: Space-separated cell-name globs of dummy-fill cells.
+        required: false
+        type: string
+        default: ""
+      fill-datatypes:
+        description: Space-separated datatypes of dummy-fill shapes.
+        required: false
+        type: string
+        default: ""
+      replace-existing:
+        description: >-
+          Replace the assets and notes of a release that already exists for
+          the tag. Off by default - an existing release is refused.
+        required: false
+        type: boolean
+        default: false
+      publish:
+        description: Publish the release (false = pack and check only).
+        required: false
+        type: boolean
+        default: true
+      lfs:
+        description: Check out Git LFS objects (a layout stored in LFS).
+        required: false
+        type: boolean
+        default: false
+      python-version:
+        description: Python version to run klt on.
+        required: false
+        type: string
+        default: "3.12"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Pack, check and publish
+    concurrency:
+      group: klt-release-${{ github.repository }}-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      EXPECT_BLOCK: ${{ inputs.expect-block }}
+      EXPECT_PDK: ${{ inputs.expect-pdk }}
+    steps:
+      - name: Resolve the release tag
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$TAG_INPUT"
+          if [[ -z "$tag" && "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          if [[ -z "$tag" ]] || ! git check-ref-format "refs/tags/$tag"; then
+            echo "::error::Provide a valid tag input or run the workflow on a tag."
+            exit 1
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          lfs: ${{ inputs.lfs }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Install klt
+        env:
+          KLT_REQUIREMENT: ${{ inputs.klt-requirement }}
+        run: |
+          set -euo pipefail
+          pip install "$KLT_REQUIREMENT"
+          klt --version
+          # A new, empty directory outside the checkout: `klt release pack`
+          # refuses one that holds anything, and the checkout stays clean.
+          echo "PACKAGE_DIR=$RUNNER_TEMP/klt-release" >> "$GITHUB_ENV"
+
+      - name: Pack the release
+        env:
+          MANIFEST: ${{ inputs.manifest }}
+          LAYOUT: ${{ inputs.layout }}
+          NETLIST: ${{ inputs.netlist }}
+          EXTRACT_REPORTS: ${{ inputs.extract-reports }}
+          TOP: ${{ inputs.top }}
+          PDK: ${{ inputs.pdk }}
+          PDK_REVISION: ${{ inputs.pdk-revision }}
+          RENDER_PDK: ${{ inputs.render-pdk }}
+          FILL_CELLS: ${{ inputs.fill-cells }}
+          FILL_DATATYPES: ${{ inputs.fill-datatypes }}
+          ASSET_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}
+        run: |
+          set -euo pipefail
+          set -f
+          args=(--manifest "$MANIFEST" --layout "$LAYOUT" -o "$PACKAGE_DIR")
+          args+=(--asset-base-url "$ASSET_BASE_URL")
+          [[ -z "$NETLIST" ]] || args+=(--netlist "$NETLIST")
+          [[ -z "$TOP" ]] || args+=(--top "$TOP")
+          [[ -z "$PDK" ]] || args+=(--pdk "$PDK")
+          [[ -z "$PDK_REVISION" ]] || args+=(--pdk-revision "$PDK_REVISION")
+          [[ -z "$RENDER_PDK" ]] || args+=(--render-pdk "$RENDER_PDK")
+          for report in $EXTRACT_REPORTS; do args+=(--extract-report "$report"); done
+          for glob in $FILL_CELLS; do args+=(--fill-cells "$glob"); done
+          for datatype in $FILL_DATATYPES; do args+=(--fill-datatypes "$datatype"); done
+          klt release pack "${args[@]}"
+
+      - name: Check the package
+        run: |
+          set -euo pipefail
+          args=("$PACKAGE_DIR" --expect-block "$EXPECT_BLOCK")
+          [[ -z "$EXPECT_PDK" ]] || args+=(--expect-pdk "$EXPECT_PDK")
+          klt release check "${args[@]}"
+
+      - name: Upload the package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: klt-release-package
+          path: ${{ env.PACKAGE_DIR }}
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPLACE_EXISTING: ${{ inputs.replace-existing }}
+        run: |
+          set -euo pipefail
+          args=("$PACKAGE_DIR" --repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG")
+          [[ "$REPLACE_EXISTING" != "true" ]] || args+=(--replace-existing)
+          klt release publish "${args[@]}"
+
+      - name: Check the published release
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=(--repo "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG")
+          args+=(--expect-block "$EXPECT_BLOCK")
+          [[ -z "$EXPECT_PDK" ]] || args+=(--expect-pdk "$EXPECT_PDK")
+          klt release check "${args[@]}"

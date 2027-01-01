@@ -1,0 +1,79 @@
+Build a block's release package from its signoff manifest and layout (`pack`),
+verify a package directory or a published GitHub release (`check`), and
+publish a package as a release (`publish`). See docs/cli/release.md.
+
+positional arguments:
+  <subcommand> pack write a block's release package into a new directory check verify a release package directory or a published release publish publish a release package as a GitHub release
+
+options:
+  -h, --help show this help message and exit
+
+--- klt release pack ---
+
+Grade the block manifest as `klt signoff --manifest --reproducible` does and
+write the layout (compressed GDSII and OASIS), the LVS reference netlist,
+three renders, the manifest, the signoff report, the DRC and LVS reports cited
+for T1 items 3, 4 and 11, provenance, release notes and SHA256SUMS into
+--output. Run it from the directory `klt signoff --manifest` is run from:
+evidence paths resolve against the working directory. A block that does not
+pass T1 is packed as a pre-release.
+
+options:
+  -h, --help show this help message and exit
+  --manifest FILE the block's signoff manifest
+  --layout FILE the checked layout: GDSII (plain or gzip-compressed) or OASIS
+  -o, --output DIR package directory to write; must be new or empty
+  --netlist FILE the netlist LVS compared the layout against (default: the reference the cited LVS report names)
+  --extract-report FILE a `klt extract` report that wrote the netlist a cited LVS report compared; needed when LVS ran on a pre- extracted netlist (repeatable)
+  --top CELL top cell (default: the stream's only top cell)
+  --pdk NAME supply the PDK name if the DRC reports omit it
+  --pdk-revision REV supply the PDK revision if the DRC reports omit it
+  --render-pdk {sky130,gf180mcu,ihp-sg13g2} style the overview render with `klt render --preset showcase --pdk`
+  --fill-cells GLOB cell-name glob of dummy-fill cells, removed from the overview and no-fill renders (repeatable; `klt render --exclude-cells`)
+  --fill-datatypes N datatype of dummy-fill shapes, removed from the overview and no-fill renders (repeatable; `klt render --exclude-datatypes`)
+  --width WIDTH render width in pixels (default: 2048)
+  --height HEIGHT render height in pixels (default: 2048)
+  --source-commit SHA the commit the files come from, for a tree that is not a git checkout; such a package is always a pre-release
+  --repo-root DIR the block checkout (default: the git work tree holding --manifest)
+  --tiers-doc FILE alternate signoff checklist (overrides KLT_TIERS_DOC)
+  --asset-base-url URL prefix for the overview image in the release notes, e.g. https://github.com/OWNER/REPO/releases/download/TAG
+  --format {text,json} output format (default: text)
+
+--- klt release check ---
+
+Verify a package `klt release pack` wrote: every file against SHA256SUMS, the
+packaged stream against the layout evidence the DRC, LVS and signoff reports
+cite, the netlist against the LVS reference, and the block and PDK against
+--expect-block / --expect-pdk. With --repo and --tag instead of a directory,
+download the published release's assets with `gh`, check them the same way,
+and also require the tag to resolve to the provenance commit and the release
+not to be a draft.
+
+positional arguments:
+  DIR package directory
+
+options:
+  -h, --help show this help message and exit
+  --repo OWNER/NAME repository of a published release
+  --tag TAG tag of a published release
+  --expect-block NAME fail unless the package is for this block
+  --expect-pdk NAME fail unless the package is for this PDK
+  --format {text,json} output format (default: text)
+
+--- klt release publish ---
+
+Create the GitHub release for --tag in --repo from a package directory, with
+`gh`: every packaged file as an asset, the packaged notes as the body,
+targeting the provenance commit, flagged as a pre-release unless the package
+is a passing release. Refuses a package that fails `klt release check`, and
+refuses a tag that already has a release unless --replace-existing is given.
+
+positional arguments:
+  DIR package directory
+
+options:
+  -h, --help show this help message and exit
+  --repo OWNER/NAME
+  --tag TAG
+  --replace-existing replace the assets and notes of an existing release for --tag
+  --format {text,json} output format (default: text)
