@@ -23,8 +23,8 @@ the unit's row:
     timed-out engine too. Unlike a pooled corner's (``RUSAGE_CHILDREN`` is
     process-wide, issue #8026) it is read per child, so concurrent units each
     report their own. Absent where it is not known to be the engine's own:
-    off Linux, and for an engine that stayed below the runner's own peak
-    memory, whose kernel figure is the runner's.
+    off Linux, and for an engine that stayed below the peak it was launched
+    at, whose kernel figure is the runner's.
 
 Every field is additive and travels in ``unit.json`` with the rest of the row.
 """
@@ -63,10 +63,15 @@ class Watch:
         self._oom = sim_memory_kill.Watch(context)
         self._peak: int | None = None
 
+    def engine_gone(self) -> None:
+        """Take the second counter reading, right after the engine is reaped
+        and before its streams are read back: a sibling killed during that
+        read is not evidence about this run."""
+        self._oom.engine_gone()
+
     def stop(self, spawn: Any) -> dict[str, str] | None:
-        """Take the second counter reading and classify how the engine
-        ended. Returns the ``engine_killed`` diagnostic when a signal klt did
-        not send ended it, else ``None``."""
+        """Classify how the engine ended. Returns the ``engine_killed``
+        diagnostic when a signal klt did not send ended it, else ``None``."""
         signal_name = killed_by_signal(spawn)
         self._oom.stop(signal_name)
         self._peak = spawn.peak_rss_bytes

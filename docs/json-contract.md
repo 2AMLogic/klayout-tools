@@ -523,12 +523,15 @@ signal, an exit code, a unit timeout and a launch failure.
 the unit's own engine process, reported per unit also when units ran at the
 same time and for a killed or timed-out engine. It is present on Linux only,
 and only for an engine whose peak is above the peak memory of the `klt`
-process that ran it: below that the kernel's figure for the child is the
-runner's memory, and the key is absent. The fields are recorded in
+process that ran it (not of whatever launched `klt`): below that the kernel's
+figure for the child is the runner's memory, and the key is absent. The fields are recorded in
 `unit.json` and survive `--resume`; a record without them is still accepted.
 A `remote` or `batch` report carries them only when the worker's `klt`
 includes this change (a runner released at `0.10.18` or earlier reports
-none). `environment.remote.exit_reason.units` of a failed deck-list job is
+none). A deck-list job that ended with exit 4 reports
+`environment.remote.exit_reason` when collected, as a corner job does, and a
+split run reports one per shard under
+`environment.remote.shards[].remote.exit_reason`. Its `units` is
 built from the report's `units[]`, each `first_not_passed` entry named by
 `id` where a corner entry has `corner_id`. No `schema_version` bump. See
 [`docs/cli/sim.md`](cli/sim.md#deck-kill-evidence).

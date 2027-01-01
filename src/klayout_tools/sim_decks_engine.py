@@ -16,6 +16,7 @@ from typing import Any, BinaryIO
 _EXEC_WITH_PARENT_DEATH = """
 import ctypes
 import os
+import resource
 import signal
 import sys
 
@@ -35,6 +36,9 @@ try:
     for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), signal.SIG_DFL)
+    # What the kernel already holds against this process, and keeps across exec.
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    os.write(error_fd, f'{peak}\\n'.encode('ascii'))
     os.execvpe(argv[0], argv, os.environ)
 except OSError as exc:
     os.write(error_fd, str(exc.errno).encode('ascii'))
@@ -59,7 +63,7 @@ def spawn_engine_process(
             )
         return subprocess.Popen(argv, cwd=cwd, stdout=stdout, stderr=stderr, env=env)
     read_fd, write_fd = os.pipe()
-    with os.fdopen(read_fd, "rb") as launch_error:
+    with os.fdopen(read_fd, "rb") as launch:
         try:
             process = subprocess.Popen(
                 [
@@ -80,26 +84,27 @@ def spawn_engine_process(
             )
         finally:
             os.close(write_fd)
+        # The caller can stop the engine only once it holds the handle.
         try:
-            error = launch_error.read()
+            # The launcher's peak and a newline, then the errno of a failed
+            # exec; the errno alone when it failed before reading its peak.
+            peak, _, error = launch.read().rpartition(b"\n")
+            if error:
+                errno = int(error)
+                raise OSError(errno, os.strerror(errno), argv[0])
+            metered: Any = process
+            metered._try_wait = _PeakRss(process.pid, _launch_peak_kib(peak))
         except BaseException:
             process.kill()
             process.wait()
             raise
-        if error:
-            process.wait()
-            errno = int(error)
-            raise OSError(errno, os.strerror(errno), argv[0])
-        metered: Any = process
-        metered._try_wait = _PeakRss(process.pid)
         return process
 
 
-def _own_peak_rss_kib() -> int:
-    """This process's own peak RSS so far, in the kernel's KiB."""
-    import resource
-
-    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+def _launch_peak_kib(reported: bytes) -> int | None:
+    """The peak RSS the launcher read for itself right before ``exec``, in the
+    kernel's KiB; ``None`` when it exited without reporting one."""
+    return int(reported) if reported else None
 
 
 class _PeakRss:
@@ -108,18 +113,19 @@ class _PeakRss:
     also returns the kernel's peak RSS for that child alone (issue #12541).
     The timeout and cancellation of ``Popen.wait`` are untouched.
 
-    The kernel starts a child's figure at the peak of the process that
-    launched it, and keeps it across ``exec``: an engine that stays below
-    this runner's memory reads as the runner's. So the figure is the engine's
-    own only above the runner's peak, sampled here once the engine has
-    launched. (The launcher is this interpreter with four imports and peaks
-    below any runner that imported this package.) At or below it ``bytes``
-    stays unset, as it does for a child reaped any other way, such as a
-    ``poll`` that finds it gone."""
+    The kernel starts a child's figure at the peak of the memory it was
+    launched from, and keeps it across ``exec``: an engine that stays below
+    this runner's memory reads as the runner's. ``floor`` is that starting
+    figure in KiB, read by the launcher in the engine's own process right
+    before ``exec``, and the figure is the engine's own only above it. This
+    runner's ``RUSAGE_SELF`` is not that floor: it also holds the peak of
+    whatever launched the runner, which the engine does not inherit. At or
+    below the floor, or without one, ``bytes`` stays unset, as it does for a
+    child reaped any other way, such as a ``poll`` that finds it gone."""
 
-    def __init__(self, pid: int) -> None:
+    def __init__(self, pid: int, floor: int | None) -> None:
         self._pid = pid
-        self._floor = _own_peak_rss_kib()
+        self._floor = floor
         self.bytes: int | None = None
 
     def __call__(self, wait_flags: int) -> tuple[int, int]:
@@ -127,7 +133,8 @@ class _PeakRss:
             pid, status, usage = os.wait4(self._pid, wait_flags)
         except ChildProcessError:  # as Popen does: the status is gone
             return self._pid, 0
-        if pid == self._pid and usage.ru_maxrss > self._floor:
+        floor = self._floor
+        if pid == self._pid and floor is not None and usage.ru_maxrss > floor:
             self.bytes = usage.ru_maxrss * 1024  # KiB on Linux
         return pid, status
 

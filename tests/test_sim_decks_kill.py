@@ -131,9 +131,9 @@ def _fake_host(tmp_path: Path, monkeypatch) -> Path:
 
 
 def _no_runner_floor(monkeypatch) -> None:
-    """Treat the runner as holding no memory, so every engine's kernel figure
+    """Treat every engine as launched at no memory, so its kernel figure
     counts as its own (under pytest it is pytest's)."""
-    monkeypatch.setattr(sim_decks_engine, "_own_peak_rss_kib", lambda: 0)
+    monkeypatch.setattr(sim_decks_engine, "_launch_peak_kib", lambda reported: 0)
 
 
 @pytest.fixture
@@ -237,6 +237,29 @@ def test_sigkill_with_neither_basis_claims_no_memory_kill(tmp_path, events):
     assert "memory kill" not in _killed(unit)["message"]
     assert unit["exit_code"] == -signal.SIGKILL and unit["status"] == "error"
     assert _codes(unit) == ["engine_exit", "engine_killed", "engine_output_tail"]
+
+
+def test_a_kill_counted_after_the_engine_is_reaped_is_not_evidence(
+    tmp_path, monkeypatch, events
+):
+    """A sibling OOM-killed while this unit's transcript is read back: the
+    counter rose, but not during this unit's run."""
+    real_read = sd._read_stream
+    reads = []
+
+    def read(stream_dir, name):
+        reads.append(name)
+        events.write_text(_events(3 + len(reads)))
+        return real_read(stream_dir, name)
+
+    monkeypatch.setattr(sd, "_read_stream", read)
+    (unit,) = run_local(tmp_path, _request(tmp_path, {"u0": "* kill-signal: 9"}))[
+        "units"
+    ]
+
+    assert len(reads) == 2 and unit["exit_code"] == -signal.SIGKILL
+    assert "memory_kill" not in unit
+    assert _killed(unit)["message"] == TODAY + POOL_1
 
 
 @pytest.mark.parametrize("backend", ["local", "local-parallel"])

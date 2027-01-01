@@ -73,7 +73,7 @@ import subprocess
 import tempfile
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from functools import partial
@@ -723,6 +723,7 @@ def run_deck_unit(
         diagnostics=diagnostics,
         binary=ngspice_binary,
         env=sim_include_env.engine_env(unit.get("pdk_root")),
+        on_reaped=watch.engine_gone,
     )
     duration_s = round(time.monotonic() - started, 3)
     killed = watch.stop(spawn)
@@ -828,15 +829,17 @@ def _spawn_engine(
     binary: str,
     env: Mapping[str, str] | None = None,
     stream_dir: str | None = None,
+    on_reaped: Callable[[], None] = lambda: None,
 ) -> _EngineSpawn:
     """Run ``ngspice -b <deck>`` in ``unit_dir``, its stdout and stderr going
     straight into ``stream_dir``'s (default ``unit_dir``) ``stdout.bin`` /
     ``stderr.bin`` (issue #10199):
     both are open before the engine spawns and are written as it prints, so a
     runner killed from outside still leaves the transcript in the uploaded
-    tree. Read back once it is gone, never reopened for writing. A timeout
-    keeps the partial output; a spawn failure records a diagnostic and leaves
-    both empty. Never raises for anything the engine (or its absence) did."""
+    tree. Read back once it is gone, never reopened for writing;
+    ``on_reaped`` is called in between. A timeout keeps the partial output; a
+    spawn failure records a diagnostic and leaves both empty. Never raises for
+    anything the engine (or its absence) did."""
     exit_code: int | None = None
     timed_out = False
     stream_dir = stream_dir or unit_dir
@@ -864,6 +867,7 @@ def _spawn_engine(
             if exit_code is None:  # timed out, or the runner was interrupted
                 process.kill()
                 process.wait()
+        on_reaped()
     return _EngineSpawn(
         stdout=_read_stream(stream_dir, DECK_STDOUT_FILENAME),
         stderr=_read_stream(stream_dir, DECK_STDERR_FILENAME),

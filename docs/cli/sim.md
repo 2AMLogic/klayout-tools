@@ -9569,7 +9569,8 @@ evidence instead of the generic cause list. The two bases, their order and
 their limits are under "Memory-kill classification" in
 [Execution backends](#execution-backends). The counter is host-wide: under a
 pool it shows that an OOM kill occurred while the unit ran, not that this
-unit was the victim.
+unit was the victim. Its second reading is taken when the engine is reaped,
+before the unit's streams are read back.
 
 | The engine ended by | `exit_code` | `engine_killed` | `memory_kill` |
 | --- | --- | --- | --- |
@@ -9591,10 +9592,14 @@ to be the engine's:
 - **Linux only.** On other POSIX hosts a supervisor process stands between
   klt and the engine, and the key is absent.
 - **Only above the runner's own memory.** The kernel starts a child's peak at
-  the peak of the process that launched it and keeps it across `exec`. An
+  the peak of the memory it was launched from and keeps it across `exec`. An
   engine that stays below the peak memory of the `klt` process that ran it
   would therefore read as that process's memory, so such a unit carries no
-  key. Measured on Linux 7.0 with Python 3.14: `klt sim` on a one-deck list
+  key. klt reads that starting figure in the engine's own process right
+  before `exec` and compares against it. The memory of whatever launched
+  `klt` does not count: `klt` itself starts with its caller's peak in
+  `RUSAGE_SELF`, but its engines do not inherit it, so a `klt sim` started
+  from a large process still reports them. Measured on Linux 7.0 with Python 3.14: `klt sim` on a one-deck list
   peaks at about 163 MiB, so a unit needs a larger engine than that to
   report a figure. In one run of three concurrent stand-in engines, the two
   that allocated 640 MiB and 320 MiB reported 650.4 MiB (after a `SIGKILL`)
@@ -9615,8 +9620,10 @@ released at `0.10.18` or earlier reports none of them, and a row without
 them from such a runner says nothing about why its engine ended;
 `environment.remote.runner_klt_version` names the runner's version.
 
-**`exit_reason.units` for a deck-list job.** `klt sim --job-status` on a deck
-job that ended `failed` with exit 4 now carries the per-unit summary: the
+**`exit_reason` for a deck-list job.** A deck job that ended `failed` with
+exit 4 carries `exit_reason` on `klt sim --job-status` and in the collected
+report's `environment.remote`; a split run has one per shard, under
+`environment.remote.shards[].remote`. Its `units` is the per-unit summary: the
 counts by `status` over `units[]` and the first five units that did not pass,
 each named by its `id` (a corner job names `corner_id`) with its first
 diagnostic. For a killed unit that is `engine_exit`; the row in the collected

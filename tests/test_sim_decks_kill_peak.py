@@ -45,11 +45,25 @@ def raw_peaks(monkeypatch):
 # -- the engine's own peak memory -------------------------------------------- #
 
 
+#: Hold and free ``argv[1]`` MiB, then run the rest of ``argv``, which starts
+#: with that peak in its own ``RUSAGE_SELF``.
+_CALLER = """
+import subprocess, sys
+block = bytearray(int(sys.argv[1]) * 1024 * 1024)
+block[::4096] = b"x" * len(block[::4096])
+del block
+sys.exit(subprocess.run(sys.argv[2:]).returncode)
+"""
+
+
 @linux_only
-def test_concurrent_units_each_report_their_own_peak(tmp_path):
+@pytest.mark.parametrize("caller_mib", [0, 780])
+def test_concurrent_units_each_report_their_own_peak(tmp_path, caller_mib):
     """A real ``klt sim``: both engines hold their memory at once, each more
     than the runner's own, and one is then killed. Each row carries the
-    figure of its own engine, also in its completion record."""
+    figure of its own engine, also in its completion record -- and also when
+    whatever launched ``klt sim`` once held more than either engine, a peak
+    the runner inherits and its engines do not."""
     meet = tmp_path / "meet"
     meet.mkdir()
     decks = {
@@ -60,6 +74,10 @@ def test_concurrent_units_each_report_their_own_peak(tmp_path):
     env = {k: v for k, v in os.environ.items() if k != sim.MAX_WORKERS_ENV}
     runner = subprocess.run(
         [
+            sys.executable,
+            "-c",
+            _CALLER,
+            str(caller_mib),
             sys.executable,
             "-m",
             "klayout_tools.cli",
@@ -137,6 +155,19 @@ def test_the_reap_keeps_popens_timeout_and_reports_a_killed_engine(tmp_path, raw
     assert process.wait() == -signal.SIGKILL
 
 
+@linux_only
+def test_an_engine_whose_launch_peak_is_unknown_has_no_peak(tmp_path, monkeypatch):
+    assert sim_decks_engine._launch_peak_kib(b"") is None
+    assert sim_decks_engine._launch_peak_kib(b"163840") == 163840
+    monkeypatch.setattr(sim_decks_engine, "_launch_peak_kib", lambda reported: None)
+    with (tmp_path / "out").open("wb") as out, (tmp_path / "err").open("wb") as err:
+        process = sim_decks_engine.spawn_engine_process(
+            [sys.executable, "-c", "pass"], cwd=str(tmp_path), stdout=out, stderr=err
+        )
+        assert process.wait() == 0
+    assert sim_decks_engine.engine_peak_rss_bytes(process) is None
+
+
 def test_a_handle_that_is_not_a_metered_child_has_no_peak(tmp_path):
     process = subprocess.Popen([sys.executable, "-c", "pass"])
     assert process.wait() == 0
@@ -186,6 +217,25 @@ def _assert_kill_evidence(unit: dict) -> None:
     assert ("peak_rss_bytes" in unit) == LINUX
 
 
+def _assert_exit_reason(remote: dict, by_status: dict, *killed: str) -> None:
+    """``remote`` names why its job ended 4, over the units of that job."""
+    reason = remote["exit_reason"]
+    assert reason["exit_code"] == 4 and reason["report_status"] == "error"
+    assert reason["units"] == {
+        "total": sum(by_status.values()),
+        "by_status": by_status,
+        "first_not_passed": [
+            {
+                "id": unit_id,
+                "status": "error",
+                "code": "engine_exit",
+                "message": "ngspice exited with code -9",
+            }
+            for unit_id in killed
+        ],
+    }
+
+
 def test_a_collected_batch_report_carries_the_fields(
     tmp_path, monkeypatch, events, raw_peaks
 ):
@@ -202,6 +252,8 @@ def test_a_collected_batch_report_carries_the_fields(
     assert fine["status"] == "pass" and "memory_kill" not in fine
     assert _record(tmp_path, "dead")["result"]["memory_kill"] == dead["memory_kill"]
     assert _record(tmp_path, "dead")["result"]["diagnostics"] == dead["diagnostics"]
+    remote = report["environment"]["remote"]
+    _assert_exit_reason(remote, {"error": 1, "pass": 1}, "dead")
 
 
 def test_a_split_run_merges_the_fields_of_every_shard(
@@ -225,3 +277,6 @@ def test_a_split_run_merges_the_fields_of_every_shard(
     _assert_kill_evidence(last)
     assert passed["status"] == "pass" and "memory_kill" not in passed
     assert GIB * 32 == first["memory_kill"]["host_memory_bytes"]
+    for shard in report["environment"]["remote"]["shards"]:
+        if shard["unit_ids"] != ["d1"]:
+            _assert_exit_reason(shard["remote"], {"error": 1}, *shard["unit_ids"])
