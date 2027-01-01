@@ -45,11 +45,13 @@ def resolve_osdi_preload(
     from .characterize import CharacterizeError
 
     skip: dict[int, str] = {}
-    if (backend or request.get("backend")) in sim.OFFHOST_BACKENDS:
-        skip = sim_staging.runner_resolved_osdi(
-            {"models": request.get("models"), "options": spec}, request_dir
-        )
     try:
+        # Inside the `try`: for a `pdk_relative` entry this reads
+        # `options.stage_model_inputs`, and refuses a non-boolean (#12538).
+        if (backend or request.get("backend")) in sim.OFFHOST_BACKENDS:
+            skip = sim_staging.runner_resolved_osdi(
+                {"models": request.get("models"), "options": spec}, request_dir
+            )
         resolved = iter(
             _resolve_preload(
                 spec,
