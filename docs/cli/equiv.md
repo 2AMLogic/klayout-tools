@@ -1015,7 +1015,8 @@ was reported `"equivalent"`. With a map, stage 1 therefore does two things:
   paired nets that can pass the gold's `x` to that register's clock. Such a
   net is logic on the way to the clock in the gate, and an `x` can reach it in
   the gold: from an `x` or `z` constant, a net nothing drives, an indexed
-  select that can be out of range, or a division whose divisor can be 0. Both
+  select whose index is wide enough to go out of range, or a division by
+  anything but a nonzero constant. Both
   searches pass through latches, which are transparent while open, and stop
   at flip-flops and memories. An unproven cell depends on the registers its
   gate side reads, directly or through other registers, up to the next paired
@@ -1057,7 +1058,8 @@ produces a `"counterexample"`:
   registers with different names behind it. Apart from the index and divisor
   checks above, the search does not check whether the `x` can occur. So once a
   gated register is unproven, the unused default of a full `case` in its clock
-  logic counts.
+  logic counts, and so does an index such as `w[idx + 1]` that stays in range
+  but is computed in more bits than it needs.
 
 The register-transition check (issue #8185) reads the map only when the
 request also gives `register_map` (issue #12355, "A re-encoded state machine
