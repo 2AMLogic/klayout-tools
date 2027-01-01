@@ -4314,9 +4314,9 @@ fresh directory per run (or remove the file) to avoid counting a line twice.
 
 For a corner request, unsharded `--attach <job_id>` checks the supplied
 request against the `request_sha256` in `<artifacts_dir>/batch-receipt.json`
-when that receipt is for the same job id. A deck-list attach does not read
-that field: it compares deck ids and file contents, and accepts changed
-request settings (see "What a deck-list attach compares" below). Corner
+when that receipt is for the same job id. A deck-list attach by job id does
+not read that field: it compares deck ids and file contents, and accepts
+changed request settings (see "What a deck-list attach compares" below). Corner
 receipts also record `attach_request_sha256`, the
 same digest without `batch.capacity_retries`, `batch.max_units_per_job`,
 `options.max_workers` and `options.wall_clock_budget_s`, and a request that
@@ -4498,9 +4498,10 @@ fleet is not read for it. That digest also covers the deck's `outputs`, its
 `timeout_s`, `models` and the worker options, so it can differ while every
 file is the same. For a deck it does not match, and for every deck when there
 is no record of the job (a fresh `-o`, or a map written before the digests
-were recorded), `klt` downloads the job's `inputs/` once and compares file by
-file. If that download fails, the attach is refused with `batch backend
-failed: …` and the outdir is untouched.
+were recorded), `klt` downloads that job's `inputs/` once (for a shard map,
+once per shard that needs it) and compares file by file. If a download fails,
+the attach is refused with `batch backend failed: …` and the outdir is
+untouched.
 
 An attach does **not** compare:
 

@@ -150,20 +150,31 @@ class TestJobIdAttach:
 
         assert report["status"] == "pass"
 
+    @pytest.mark.parametrize(
+        "change",
+        [
+            lambda request: request["decks"][1].update(timeout_s=45),
+            lambda request: request["decks"][1].update(outputs=[]),
+            lambda request: request["models"].update(pdk="gf180mcu"),
+            lambda request: request["options"].update(ngspice_init=["set x = 1"]),
+        ],
+        ids=["timeout_s", "outputs", "models", "ngspice_init"],
+    )
     def test_a_changed_setting_with_the_same_files_still_collects(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, change
     ):
-        """The receipt's digest also covers a deck's timeout, so it no longer
+        """The receipt's digest also covers these settings, so it no longer
         vouches for the deck. The files are then compared one by one, and
-        they are the submitted ones."""
+        they are the submitted ones. Refusing a changed setting is not this
+        check's job."""
         request = request_with_own_files(tmp_path)
         submitted, calls = _submit(tmp_path, monkeypatch, request)
         downloads = watch_input_downloads(monkeypatch)
-        request["decks"][1]["timeout_s"] = 45
+        change(request)
 
         report = run(tmp_path, request, attach_job_id=submitted["job_id"])
 
-        assert report["status"] == "pass"
+        assert [unit["status"] for unit in report["units"]] == ["pass", "pass"]
         assert calls == ["poll", "collect"]
         assert downloads == [submitted["job_id"]]
 
