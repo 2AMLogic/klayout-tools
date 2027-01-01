@@ -30,10 +30,19 @@ resolve its `uri`s. The broker has no public-read route.
 | Broker base URL | `--broker` | `KLT_ARTIFACT_BROKER` | none: required |
 | Repo the objects belong to | `--repo` | `KLT_ARTIFACT_REPO` | the `origin` remote of the current directory |
 
-There is no credential. The broker identifies the caller by its network
-identity, so `klt` holds no token, key or cloud credential and does not use a
-cloud SDK. If the broker refuses, `klt` reports the refusal and stops. It
-never falls back to a local copy or a direct store path.
+Use an HTTP or HTTPS broker URL without credentials, a query or a fragment.
+Presigned URLs from the broker can include a query, which the client sends
+unchanged. Both URLs must have a host that Python can encode with IDNA.
+Percent-encode spaces and non-ASCII characters in paths and queries before
+signing. If either URL fails these checks or contains an invalid port,
+unmatched IPv6 brackets, a raw space or a control character, `klt` and the
+standalone verifier exit `1` without printing the URL. In JSON mode the
+error code is `bad_url`.
+
+The broker identifies the caller by its network identity, so `klt` holds no
+token, key or cloud credential and does not use a cloud SDK. If the broker
+refuses, `klt` reports the refusal and stops. It never falls back to a local
+copy or a direct store path.
 
 ## The wire contract
 
