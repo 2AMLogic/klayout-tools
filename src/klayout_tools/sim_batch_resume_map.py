@@ -201,9 +201,9 @@ def resumes_a_recorded_shard(
     corner_points: list[Any],
 ) -> bool:
     """Use fleet dispatch for a recorded group even when one host suffices.
-    This preserves running jobs and replaces a missing shard as a group.
-    An unsharded run needs no shard fingerprint."""
-    from . import sim_batch
+    Keep running jobs, replace missing groups, and reuse a staged contract
+    when it covers the entire remaining job."""
+    from . import sim_batch, sim_batch_shard_map
     from .sim_batch_shards import resolve_fingerprint
 
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
@@ -214,7 +214,16 @@ def resumes_a_recorded_shard(
     kept, rest = kept_groups(
         manifest.prior, manifest.probed, corner_points, manifest.replacement_jobs
     )
-    return bool(kept or _replacement_groups(manifest, rest)[0])
+    if kept or _replacement_groups(manifest, rest)[0]:
+        return True
+    units = [point.corner_id for point in corner_points]
+    digest = sim_batch._ids_digest(units)
+    return any(
+        entry.get("state") == "submitted"
+        and not entry.get(sim_batch_shard_map.SUPERSEDED_FIELD)
+        and sim_batch_shard_map.records_units(entry, units, digest)
+        for entry in manifest.prior.values()
+    )
 
 
 def read_shard_map(

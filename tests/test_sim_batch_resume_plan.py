@@ -115,11 +115,12 @@ def test_a_kept_group_keeps_its_job_id_at_its_new_index(tmp_path):
     assert pending == {}
 
 
-def test_an_entry_that_may_not_be_running_is_matched_by_position_only(tmp_path):
-    """Only a shard kept with its job moves between indices: an entry that
-    never launched, or was collected, is reused at its own index alone."""
+@pytest.mark.parametrize("state", ["pending", "collected"])
+def test_pending_and_collected_entries_are_matched_at_their_own_index_only(
+    tmp_path, state
+):
     path = tmp_path / sb.BATCH_SHARDS_FILENAME
-    points = _prior_map(path, ["collected", "pending"])
+    points = _prior_map(path, ["collected", state])
     manifest = sb._ShardManifest.open(str(tmp_path), "fp-truncate", 1, resume=True)
 
     reusable, pending = sbm.dispatch_entries(manifest.prior, [[points[1]]], {})

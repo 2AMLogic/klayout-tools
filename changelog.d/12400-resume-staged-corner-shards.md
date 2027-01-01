@@ -1,0 +1,1 @@
+- A batch corner run resumed after a capacity refusal retries the staged job under its recorded ID when its corner group still matches, even after a sibling finishes (#12400).
