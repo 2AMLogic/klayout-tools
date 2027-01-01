@@ -238,6 +238,59 @@ def test_requests_without_corner_ids_refuse_a_selection(field):
         sim_unit_select.apply({field: []}, [_FIRST])
 
 
+@pytest.mark.parametrize("slice_flag", ["--shard 0/2", "--units 0:1"])
+def test_a_slice_cannot_narrow_a_selection(tmp_path, capsys, slice_flag):
+    """``--shard``/``--units`` slice the whole expansion for a later
+    ``sim-merge --slices``; together with ``--corner`` the report would name
+    two unit counts, so the pair is refused before launch -- at the CLI and
+    for API callers alike."""
+    path = _request(tmp_path)
+    code = main(["sim", str(path), "--corner", _FIRST, *slice_flag.split()])
+    out = capsys.readouterr()
+    assert code == 2
+    assert "--corner" in out.err and "--shard/--units" in out.err
+
+    from klayout_tools import sim_slice
+
+    with pytest.raises(SimError, match="--corner cannot be combined with --shard"):
+        sim.run_sim(
+            str(path),
+            dry_run=True,
+            select_corner_ids=[_FIRST],
+            unit_slice=sim_slice.parse("0/2", None),
+        )
+
+
+def test_a_selection_keeps_the_request_identity(tmp_path, monkeypatch):
+    """A selection is a subset of the grid, not another request: the recorded
+    ``request_identity`` is the unrestricted sweep's."""
+    runs: list = []
+    _stub_engine(monkeypatch, runs)
+    path = _request(tmp_path)
+    full = sim.run_sim(str(path), backend="local", artifacts_dir=str(tmp_path / "full"))
+    selected = sim.run_sim(
+        str(path),
+        backend="local",
+        artifacts_dir=str(tmp_path / "probe"),
+        select_corner_ids=[_FIRST],
+    )
+    assert (
+        selected["environment"]["request_identity"]
+        == full["environment"]["request_identity"]
+    )
+    # A real regrade tightens settings and stays a different definition.
+    tightened = {
+        "netlist": "body.spice",
+        "_regrade": {"select_corner_ids": ["a"], "tmax": "1p"},
+    }
+    plain = {"netlist": "body.spice", "_regrade": {"select_corner_ids": ["a"]}}
+    from klayout_tools import sim_netlist_identity
+
+    identity = sim_netlist_identity.request_identity
+    assert identity(plain) == identity({"netlist": "body.spice"})
+    assert identity(tightened) != identity({"netlist": "body.spice"})
+
+
 def test_a_request_selection_is_never_overwritten():
     request = {"_regrade": {"select_corner_ids": ["a"], "tmax": "25p"}}
     with pytest.raises(SimError, match="cannot be combined with a request"):

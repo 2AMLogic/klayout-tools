@@ -237,6 +237,7 @@ def _no_check_misuse(args: argparse.Namespace) -> int | None:
 #: only modes that do (issue #12548); in any other the flag used to be
 #: silently dropped.
 _CORNERLESS_MODES = (
+    ("--shard/--units", "slice"),
     ("--check-models", "check_models"),
     ("--op-lint", "op_lint"),
     ("--job-status", "job_status"),
@@ -251,6 +252,9 @@ def _corner_misuse(args: argparse.Namespace) -> int | None:
     units (``None`` when the flag is absent or the mode reads it)."""
     if not getattr(args, "corners", None):
         return None
+    # A slice is taken of the whole expansion (#12425); it cannot narrow a
+    # selection too, and `run_sim` refuses the same pair for API callers.
+    args.slice = getattr(args, "shard", None) or getattr(args, "units", None)
     for mode, dest in _CORNERLESS_MODES:
         value = getattr(args, dest, None)
         if value is not None and value is not False and value != "":

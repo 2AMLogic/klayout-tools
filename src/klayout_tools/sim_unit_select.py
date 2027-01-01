@@ -81,9 +81,19 @@ def validate_corner_ids(raw: Any) -> list[str]:
     return ids
 
 
-def apply(request: dict[str, Any], corner_ids: Sequence[str] | None) -> dict[str, Any]:
+def apply(
+    request: dict[str, Any],
+    corner_ids: Sequence[str] | None,
+    *,
+    unit_slice: Any | None = None,
+) -> dict[str, Any]:
     """``request`` carrying the ``--corner`` selection, or ``request`` itself
     when ``corner_ids`` is ``None`` (no selection: today's sweep unchanged).
+
+    ``unit_slice`` is the ``--shard``/``--units`` selection (#12425), refused
+    together with a ``--corner`` selection: a slice is described against the
+    whole expansion for ``sim-merge --slices``, so slicing a selection would
+    report two unit counts and a merge that cannot exist.
 
     The selection rides :data:`~klayout_tools.sim_regrade.REGRADE_REQUEST_FIELD`
     with ``select_corner_ids`` alone, so :func:`~klayout_tools.sim_regrade.
@@ -101,6 +111,12 @@ def apply(request: dict[str, Any], corner_ids: Sequence[str] | None) -> dict[str
     if corner_ids is None:
         return request
     ids = validate_corner_ids(corner_ids)
+    if unit_slice is not None:
+        raise SimError(
+            "--corner cannot be combined with --shard/--units: a slice is taken "
+            "of the whole expansion and merged with `klt sim-merge --slices`; "
+            "select named units without a slice, or slice the grid without --corner"
+        )
     if COMMANDS_FIELD in request or DECKS_FIELD in request:
         raise SimError(
             "--corner selects corner-sweep units by corner id; a deck-list or "

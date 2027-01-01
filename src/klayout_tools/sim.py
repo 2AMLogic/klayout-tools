@@ -1483,7 +1483,7 @@ def run_sim(
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
     request = sim_unit_select.apply(
-        submitting(load_request(request_path)), select_corner_ids
+        submitting(load_request(request_path)), select_corner_ids, unit_slice=unit_slice
     )
     if reuse_matching:
         sim_batch_matching.check_request(

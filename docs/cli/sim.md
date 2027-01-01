@@ -481,8 +481,9 @@ this document (and the code) win.
   `selected: 2 of 8 unit(s) by --corner: ...`. One selected unit under the
   `$KLT_SIM_BACKEND=batch` host default resolves to `local` like any
   single-unit probe; an explicit `--backend` is honoured. Refused (exit `2`)
-  with `--batch-set`, `--op-lint`, `--check`, `--check-models`,
-  `--job-status`, `--cancel`, `--list-jobs` and `--find-completed`; a
+  with `--shard`/`--units` (a slice is taken of the whole expansion),
+  `--batch-set`, `--op-lint`, `--check`, `--check-models`, `--job-status`,
+  `--cancel`, `--list-jobs` and `--find-completed`; a
   `decks`/`commands` request refuses it (exit `1`). `--regrade` and
   `--compare-decks` keep their own reading of the flag. See
   [Running named units](#running-named-units---corner-issue-12548) below.
@@ -20217,11 +20218,17 @@ selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
   the expansion's size, even when a valid id is given beside it. A repeated
   id and an empty selection are refused the same way. A `decks` or
   `commands` request has no corner ids and refuses the flag (exit `1`). The
-  flag is a usage error (exit `2`) with `--batch-set` (its members are
-  different requests), `--op-lint` (that is `--op-lint-corner`), `--check`,
-  `--check-models`, `--job-status`, `--cancel`, `--list-jobs` and
-  `--find-completed`. A plain `--corner` therefore always either selects the
-  named units or is rejected before launch.
+  flag is a usage error (exit `2`) with `--shard`/`--units` -- a slice is
+  taken of the whole expansion and merged with `klt sim-merge --slices`, so
+  it cannot narrow a selection too (`run_sim` refuses the same pair for API
+  callers) -- `--batch-set` (its members are different requests), `--op-lint`
+  (that is `--op-lint-corner`), `--check`, `--check-models`, `--job-status`,
+  `--cancel`, `--list-jobs` and `--find-completed`. A plain `--corner`
+  therefore always either selects the named units or is rejected before
+  launch. A cross-corner `derive` measurement needs every corner of its
+  group in one run, so a selection covering only part of a group reports
+  `status: "error"` (`missing_axis_points`, exit `4`): it fails safe, but
+  such a request has no passing partial probe.
 - **What the report says.** A sweep report carries
   `environment.unit_selection`:
 
@@ -20238,6 +20245,9 @@ selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
   and the verdict cover those two units alone, and the text output prints
   `selected: 2 of 8 unit(s) by --corner: ...` so a probe is never read as the
   grid's own verdict. An unrestricted sweep carries no `unit_selection`.
+  The selection is not part of the request's definition: a selected run
+  records the same `environment.request_identity` as the unrestricted sweep
+  of the same file (a `--regrade`, which tightens settings, does not).
 - **Backends.** The selection rides the request an off-host worker receives,
   and the worker applies the identical deterministic filter, so `batch` and
   `remote` run just the named units; a fleet runner too old to apply a
