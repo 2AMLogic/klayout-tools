@@ -1,0 +1,95 @@
+"""Unread constant bits must survive preparation for the FSM reset proof (#12421)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from klayout_tools.equiv import run_equiv
+from test_equiv_fsm_encoding import _COUNTER_RTL, _RING_RTL
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("yosys") is None, reason="yosys is not installed on this machine"
+)
+
+_TIES = """\
+library(ties) {
+  cell(TIE) {
+    area : 1;
+    pin(HI) { direction : output; function : "1"; }
+    pin(LO) { direction : output; function : "0"; }
+  }
+}
+"""
+_MAP = ".fsm top state\n.map 00 ---1\n.map 01 --1-\n.map 10 -1--\n.map 11 1---\n"
+
+_GOLD = _COUNTER_RTL.replace(
+    "endmodule",
+    """\
+  wire [3:0] padded;
+  assign padded = {2'b00, done, done};
+endmodule""",
+)
+_GOLD_CHILD = _COUNTER_RTL.replace(
+    "endmodule",
+    """\
+  wire [3:0] padded;
+  zero u(.o(padded[3:2]));
+  assign padded[1:0] = {done, done};
+endmodule
+module zero(output [1:0] o);
+  assign o = 2'b00;
+endmodule""",
+)
+_GATE = _RING_RTL.replace(
+    "endmodule",
+    """\
+  wire [3:0] padded;
+  wire lo2, lo3;
+  TIE t2(.LO(lo2));
+  TIE t3(.LO(lo3));
+  assign padded = {lo3, lo2, done, done};
+endmodule""",
+)
+
+
+def _prove(tmp_path: Path, gold: str, gate: str) -> dict:
+    (tmp_path / "gold.v").write_text(gold, encoding="utf-8")
+    (tmp_path / "gate.v").write_text(gate, encoding="utf-8")
+    (tmp_path / "ties.lib").write_text(_TIES, encoding="utf-8")
+    (tmp_path / "fsm.enc").write_text(_MAP, encoding="utf-8")
+    request = {
+        "engine": "yosys-sequential",
+        "fsm_encoding": "fsm.enc",
+        "gold": {"top": "top", "sources": ["gold.v"]},
+        "gate": {"top": "top", "sources": ["gate.v"], "liberty": "ties.lib"},
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request), encoding="utf-8")
+    return run_equiv(str(path))
+
+
+@pytest.mark.parametrize("gold", [_GOLD, _GOLD_CHILD], ids=["literal", "submodule"])
+def test_unread_tie_bits_prove_at_reset(tmp_path, gold):
+    report = _prove(tmp_path, gold, _GATE)
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    # Two state bits, done, and all four bits of padded, including the ties.
+    assert report["coverage"]["equiv_cells"] == {"total": 7, "proven": 7, "unproven": 0}
+    assert report["reset_check"]["status"] == "proven"
+
+
+def test_wrong_tie_driving_an_output_is_never_equivalent(tmp_path):
+    def expose_pad(rtl: str) -> str:
+        return rtl.replace("output done", "output done, output pad").replace(
+            "endmodule", "  assign pad = padded[3];\nendmodule"
+        )
+
+    gate = expose_pad(_GATE).replace(".LO(lo3)", ".HI(lo3)")
+    report = _prove(tmp_path, expose_pad(_GOLD), gate)
+
+    assert report["status"] != "equivalent"
+    assert report["coverage"]["equiv_cells"]["unproven"] > 0

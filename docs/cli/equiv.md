@@ -271,6 +271,12 @@ engine already made for `miter`/`sat`. Two stages:
    unbounded claim induction itself could not prove) — **never** silently
    upgraded to `"equivalent"`.
 
+**Unread wires.** On both `gold` and `gate`, the sequential engine runs
+`flatten` before `opt_clean` removes unused logic. This lets Yosys inline
+tie cells and constant submodules even when nothing reads their outputs.
+The bits they drive on a named wire keep their constant values when the
+`fsm_encoding` reset check compares the whole wire (#12421).
+
 **Trying the transition proof first.** Set `"transition_first": true` in
 a sequential request when you expect the registers to correspond, for
 example after buffering an enable net. The engine runs the register-transition
@@ -2391,18 +2397,17 @@ and a diagnostic
   A `(* whitebox *)` module in `sources` is logic ("`(* whitebox *)` modules"
   above).
 - **When the check runs.** A request that declares a blackbox is checked
-  before any proof. Any other request is proven as usual, but every proof
-  script asserts, after `hierarchy` and `proc` and before the first
+  before any proof. For other requests, the script that elaborates each
+  side asserts after `hierarchy` and `proc`, before either `flatten` or
   `opt_clean`, that nothing instantiates a black box
   (`select -assert-none =* * %d %C * %i`). When that assertion fails, the
   script stops and the same check runs to name the instances. A design with no
   such instance launches no extra Yosys run.
 - **The check.** Without a cut, both engines elaborate each side — the same
   reads, `hierarchy -check`, `proc` — and dump the design as JSON *before*
-  the `opt_clean` of the regular side preparation, the pass that would
-  otherwise remove an instance whose outputs nothing reads. The dump is
-  walked from the top module, so an instance nested in a submodule is found
-  like a top-level one and reported by its path (`gold.u_sub.u_sram`).
+  flattening or cleanup. The check walks the dump from the top module and
+  reports each opaque instance by its path (`gold.u_sub.u_sram`), even if
+  it sits inside a submodule or nothing reads its outputs.
   The check uses the side's `flatten_separator`. With a cut it reads the
   planner's hierarchy before flattening can erase a stub. It skips only
   the selected instance paths. An unselected copy of the same submodule
