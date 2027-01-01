@@ -134,13 +134,14 @@ _MIN_IDENTIFIER_LENGTH = 3
 # Only treat escapes as whitespace inside JSON strings. In a plain Windows
 # path, \new is a folder. In JSON, \\new is that folder and \n is a newline.
 _JSON_ESCAPE_RE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
-_JSON_STRING_RE = re.compile(rf'"(?:[^"\\]++|{_JSON_ESCAPE_RE.pattern})*+"')
+# The closing quote is optional so an unterminated string is consumed once.
+_JSON_STRING_RE = re.compile(rf'"(?:[^"\\]++|{_JSON_ESCAPE_RE.pattern})*+("?)')
 
 _WINDOWS_SEP = r"(?:/|\\{1,2})"
 _WINDOWS_HOME = rf"[A-Za-z]:{_WINDOWS_SEP}Users{_WINDOWS_SEP}[A-Za-z0-9._-]+"
 _POSIX_HOME = r"/(?:Users|home)/[A-Za-z0-9._-]+"
-# Only end a filename at punctuation when another home path follows it.
-_NEXT_HOME = rf"[,;:|](?:{_WINDOWS_HOME}|{_POSIX_HOME})"
+# End a filename at punctuation only before another home path, drive included.
+_NEXT_HOME = rf"(?:[,;:|]{_POSIX_HOME}|[^\w\s.\\/-]{_WINDOWS_HOME})"
 _PATH_TAIL = rf'[^\s"]*?(?=$|[\s"]|{_NEXT_HOME})'
 _HOME_PATH_RE = re.compile(
     rf"(?<![\w.-]){_WINDOWS_HOME}(?:[\\/]{_PATH_TAIL})?"
@@ -201,10 +202,12 @@ def opaque_host_id(hostname: str | None = None, *, salt: str | None = None) -> s
 # --------------------------------------------------------------------------- #
 
 
-def _replace_json_whitespace(escape: re.Match[str]) -> str:
-    code = escape[0][1:]
-    is_space = chr(int(code[1:], 16)).isspace() if code[0] == "u" else code in "nrtf"
-    return " " if is_space else escape[0]
+def _blank_spaces(string: re.Match[str]) -> str:
+    if not string[1]:  # unterminated or invalid, so not a JSON string
+        return string[0]
+    return _JSON_ESCAPE_RE.sub(
+        lambda e: " " if json.loads(f'"{e[0]}"').isspace() else e[0], string[0]
+    )
 
 
 def find_leaks(
@@ -235,11 +238,7 @@ def find_leaks(
         patterns.append(("identifier", pattern))
 
     for line_number, line in enumerate(text.splitlines(), start=1):
-        path_text = line
-        if "\\" in line:
-            path_text = _JSON_STRING_RE.sub(
-                lambda s: _JSON_ESCAPE_RE.sub(_replace_json_whitespace, s[0]), line
-            )
+        path_text = _JSON_STRING_RE.sub(_blank_spaces, line) if "\\" in line else line
         for kind, pattern in patterns:
             for match in pattern.finditer(path_text if kind == "home-path" else line):
                 leaks.append({"kind": kind, "match": match[0], "line": line_number})

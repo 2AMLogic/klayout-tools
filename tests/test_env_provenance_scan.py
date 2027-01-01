@@ -1,6 +1,7 @@
 """Windows home paths in text and JSON evidence (issue #12550)."""
 
 import json
+import time
 
 import pytest
 
@@ -29,11 +30,34 @@ def test_find_leaks_keeps_a_separate_posix_home_path(text):
         (r"C:\Users\alice\bin", ";", "/home/bob/bin"),
         ("/home/alice/a,b;c.gds", ",", "C:/Users/bob/b,c;d.gds"),
         ("C:/Users/alice/bin", ":", "/Users/bob/bin"),
+        ("/Users/alice/x", ":", "/Users/bob/y"),
+        ("C:/Users/alice/x", "=", "C:/Users/bob/y"),
+        ("/home/alice/x", "=", "C:/Users/bob/y"),
     ],
 )
 def test_find_leaks_separates_paths_at_delimiters(first, separator, second):
     text = f"PATH={first}{separator}{second}"
     assert [leak["match"] for leak in ep.find_leaks(text)] == [first, second]
+
+
+def test_find_leaks_keeps_the_drive_of_each_single_quoted_path():
+    text = "['C:/Users/alice/x','C:/Users/bob/y']"
+    assert [leak["match"] for leak in ep.find_leaks(text)] == [
+        "C:/Users/alice/x',",
+        "C:/Users/bob/y']",
+    ]
+
+
+@pytest.mark.parametrize("tail", ["", r'\q"}'])
+def test_find_leaks_reads_an_unterminated_json_string_once(tail):
+    path = "C:/Users/someone/a.gds"
+    log = json.dumps([{"a": "b"}] * 4000)
+    record = json.dumps({"file": path, "log": log}).removesuffix('"}') + tail
+    started = time.process_time()
+    leaks = ep.find_leaks(record)
+    # Rescanning from every escaped quote takes over ten CPU seconds here.
+    assert time.process_time() - started < 2
+    assert leaks == [{"kind": "home-path", "match": path, "line": 1}]
 
 
 def test_find_leaks_distinguishes_json_whitespace_from_windows_separators():

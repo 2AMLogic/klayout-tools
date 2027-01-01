@@ -188,7 +188,8 @@ leaked: 1 leak(s) in 1 file(s)
   backslashes. Escaped newlines and tabs in JSON separate paths without
   changing the physical line number. Findings preserve the source spelling.
 - Commas and semicolons separate adjacent home paths. The scan keeps them
-  in a filename unless another home path follows.
+  in a filename unless another home path follows. A Windows path also starts
+  a new finding after other punctuation, such as `=` or a single quote.
 - `kind` is `home-path` for the above, or `identifier` for a caller-supplied
   identifier (hostname/login/home directory) when calling
   `find_leaks(text, extra_identifiers=[…])` from Python. The CLI passes none,
