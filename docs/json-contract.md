@@ -389,6 +389,17 @@ one) — the "new optional member, absent when not applicable" rule above.
 No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Threshold-crossing time series (`measurements[].crossings`)".
 
+`measurements[].windowed` (issue #12534) accepts a first-crossing event
+in `from`, `to` or both for a single ngspice transient. A successful
+reduction with an event adds `corners[].measurements[].windowed` with
+numeric `from` and `to` in seconds. The scalar `value` still feeds limits,
+plausibility checks, spec rows and Monte Carlo statistics. Two literal
+bounds retain the original card and report shape. A missing event yields
+`value: null`, `margin: null` and no resolved window. Its status defaults to
+`error`. With `on_unreached: "null"`, a completed solve uses the existing
+`not_reached` status, diagnostic, count and skipped-limit coverage.
+See [Event bounds](cli/sim.md#event-bounds).
+
 `measurements[].noise.top_n` (issue #5558) follows the same shape for a noise
 measurement's largest contributors. `value` stays the scalar the entry would
 return without `top_n` (graded, `monte_carlo`-aggregated and `limits`-checked
