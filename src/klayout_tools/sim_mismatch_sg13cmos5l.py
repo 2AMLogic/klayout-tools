@@ -1,8 +1,8 @@
 """Read the instance gates on CMOS5L's shared IHP mismatch models (#12557).
 
 The corner libraries link into a sibling SG13G2 install. Its revision
-determines the mm_ok defaults, so look them up in the selected decks only
-when a design call omits the override. This scan never rewrites a card.
+determines whether a model declares mm_ok and what the default is. Verify
+both in the selected decks. This scan never rewrites a card.
 """
 
 from __future__ import annotations
@@ -81,22 +81,28 @@ class Cmos5lCalls:
         return family
 
     @cached_property
-    def _defaults(self) -> dict[str, float | None]:
-        """A default must be literal and consistent in every distinct deck."""
+    def _declared_defaults(self) -> dict[str, float | None]:
+        """Only models declaring mm_ok in every deck accept overrides (#5487).
+
+        A present key with a None value still accepts an override, but its
+        default is not a single verified literal across the selected decks.
+        """
         param_file, decks = sim_mismatch_declarations.deck_files(*self.library_context)
-        values: dict[str, set[float | None]] = {name: set() for name in _SHARED}
+        declared = set(_SHARED)
+        values: dict[str, set[float | None]] = {}
         for sections in decks:
             found: set[str] = set()
             for cards in sim_mismatch_declarations.deck_regions(
                 self.netlist_path, param_file, sections
             ):
                 for name, value in _declared_gates(cards):
-                    values[name].add(value)
+                    values.setdefault(name, set()).add(value)
                     found.add(name)
-            for name in _SHARED.keys() - found:
-                values[name].add(None)
+            declared.intersection_update(found)
         return {
-            model: next(iter(seen)) for model, seen in values.items() if len(seen) == 1
+            model: next(iter(seen)) if len(seen) == 1 else None
+            for model, seen in values.items()
+            if model in declared
         }
 
     def _gate_result(self, family: str) -> tuple[bool | None, str]:
@@ -104,8 +110,11 @@ class Cmos5lCalls:
         defaults: set[float] = set()
         unknown: set[str] = set()
         for model, override in self.calls[family]:
+            if model not in self._declared_defaults:
+                unknown.add(f"missing mm_ok declaration for {model} in a selected deck")
+                continue
             if override is None:
-                value = self._defaults.get(model)
+                value = self._declared_defaults[model]
                 if value is None:
                     unknown.add(f"no consistent literal mm_ok default for {model}")
                 else:

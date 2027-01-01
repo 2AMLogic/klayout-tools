@@ -93,6 +93,7 @@ def _rows(path):
         (1, " mm_ok=2", False),
         (1, " mm_ok={flag}", None),
         ("{gate}", "", None),
+        ("{gate}", " mm_ok=1", True),
     ],
 )
 def test_gate_in_design_include(tmp_path, monkeypatch, default, override, expected):
@@ -111,6 +112,65 @@ def test_gate_in_design_include(tmp_path, monkeypatch, default, override, expect
     if expected is None:
         assert "literal" in row["note"]
     assert (tmp_path / "devices.cir").read_text() == calls
+
+
+@pytest.mark.parametrize(
+    "tail, expected",
+    [("PARAMS:mm_ok=0", False), ("params: MM_OK = 0", False), ("", True)],
+)
+def test_params_separator_on_instance_and_model(tmp_path, monkeypatch, tail, expected):
+    sibling = _models(tmp_path, 1)
+    (sibling / "devices.lib").write_text(
+        ".subckt sg13_lv_nmos d g s b PARAMS:mm_ok=1 w=1u l=0.13u\n.ends\n"
+    )
+    calls = f"XN out vdd 0 0 sg13_lv_nmos {tail} w=1u l=0.13u\n"
+    path = _request(tmp_path, calls, "mos_tt_mismatch")
+    _stub_subprocess_run(monkeypatch)
+
+    assert _rows(path)["mosfet"]["active"] is expected
+
+
+@pytest.mark.parametrize("gate", [0, 1])
+def test_replaced_divider_controls_gate(tmp_path, monkeypatch, gate):
+    _models(tmp_path, 0)
+
+    def divider(value):
+        calls = _MOS.format(n=f" mm_ok={value}", p=f" mm_ok={value}")
+        return f".subckt divider vdd out\n{calls}.ends\n"
+
+    original = divider(1 - gate) + "Xdiv vdd out divider\n"
+    path = _request(tmp_path, original, "mos_tt_mismatch", include=True)
+    replacement = tmp_path / "replacement.cir"
+    replacement.write_text(divider(gate))
+    spec = json.loads(path.read_text())
+    spec["netlist_overrides"] = {
+        "subckt": [{"name": "divider", "replacement": replacement.name}]
+    }
+    path.write_text(json.dumps(spec))
+    _stub_subprocess_run(monkeypatch)
+
+    assert _rows(path)["mosfet"]["active"] is bool(gate)
+    assert (tmp_path / "devices.cir").read_text() == original
+    assert replacement.read_text() == divider(gate)
+
+
+def test_replaced_definition_controls_default(tmp_path, monkeypatch):
+    sibling = _models(tmp_path, 0)
+    (sibling / "devices.lib").write_text("* model supplied by design\n")
+    definition = ".subckt sg13_lv_nmos d g s b mm_ok={}\n.ends\n"
+    calls = definition.format(0) + "XN out vdd 0 0 sg13_lv_nmos\n"
+    path = _request(tmp_path, calls, "mos_tt_mismatch", include=True)
+    (tmp_path / "model.cir").write_text(definition.format(1))
+    spec = json.loads(path.read_text())
+    spec["netlist_overrides"] = {
+        "subckt": [{"name": "sg13_lv_nmos", "replacement": "model.cir"}]
+    }
+    path.write_text(json.dumps(spec))
+    _stub_subprocess_run(monkeypatch)
+
+    row = _rows(path)["mosfet"]
+    assert row["active"] is True
+    assert "default mm_ok=1" in row["note"]
 
 
 @pytest.mark.parametrize(
@@ -184,9 +244,19 @@ def test_dry_run_tolerates_incomplete_calls_and_model_definitions(tmp_path):
     assert "default" in rows[1]["note"]
 
 
-def test_models_lib_defaults_must_agree_across_corners(tmp_path, monkeypatch):
-    _models(tmp_path, 0)
-    path = _request(tmp_path, _MOS.format(n="", p=""), "mos_tt_mismatch")
+@pytest.mark.parametrize(
+    "override, declares_gate, expected",
+    [("", True, None), (" mm_ok=1", True, True), (" mm_ok=0", False, None)],
+)
+def test_gate_across_corners(tmp_path, monkeypatch, override, declares_gate, expected):
+    sibling = _models(tmp_path, 0)
+    if not declares_gate:
+        # ngspice ignores the caller's override of a global parameter.
+        (sibling / "other.lib").write_text(
+            ".param mm_ok=1\n.subckt sg13_lv_nmos d g s b w=1u l=0.13u\n.ends\n"
+        )
+    calls = f"XN out vdd 0 0 sg13_lv_nmos w=1u l=0.13u{override}\n"
+    path = _request(tmp_path, calls, "mos_tt_mismatch")
     spec = json.loads(path.read_text())
     spec["models"]["lib"] = f"{_DIR}/mos.lib"
     spec["corners"]["process"] = ["mos_tt_mismatch", "mos_ss_mismatch"]
@@ -195,8 +265,11 @@ def test_models_lib_defaults_must_agree_across_corners(tmp_path, monkeypatch):
 
     row = _rows(path)["mosfet"]
 
-    assert row["active"] is None
-    assert "default" in row["note"]
+    assert row["active"] is expected
+    if not declares_gate:
+        assert "sg13_lv_nmos" in row["note"] and "declar" in row["note"]
+    elif not override:
+        assert "default" in row["note"]
 
 
 def test_resistor_body_parameter_and_mixed_mos_calls(tmp_path, monkeypatch):

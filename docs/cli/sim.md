@@ -18344,8 +18344,9 @@ Put `exclude` at the top level of the request, alongside `corners`.
     `res_<corner>_mismatch`. Each call also needs **`mm_ok=1`** to draw.
     An instance assignment overrides the subcircuit default. For example,
     under `mos_tt_mismatch`, `XN out vdd 0 0 sg13_lv_nmos w=1u l=0.13u mm_ok=1`
-    enables the draw and `mm_ok=0` disables it. Plain and `*_stat` sections
-    supply no per-instance draws, even with `mm_ok=1`.
+    enables the draw and `mm_ok=0` disables it. The report also recognizes
+    `PARAMS:mm_ok=1` and `PARAMS: mm_ok=1`. Plain and `*_stat` sections supply
+    no per-instance draws, even with `mm_ok=1`.
 
     If the call omits `mm_ok`, the installed SG13G2 sibling matters. Its LV
     MOS models default to [`1` in v0.3.0](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/v0.3.0/ihp-sg13g2/libs.tech/ngspice/models/sg13g2_moslv_mod_mismatch.lib#L66-L174)
@@ -19240,11 +19241,18 @@ poly resistor calls, selecting `mos_tt_mismatch` and `res_typ` gives
 `active: true` for `mosfet` and `active: false` for `resistor`. Selecting
 `mos_tt` and `res_typ_mismatch` reverses those results. Under mismatch
 sections, the report gives `true` when all scanned calls enable draws
-and `false` when all disable them. Mixed gates, unevaluated expressions,
-missing defaults and conflicting defaults give `null`. A missing family
-section also gives `null`. For a mix of plain and mismatch sections the
-note names both sets. This check reads the design and its includes
-without changing any instance or enabling `monte_carlo.instances`.
+and `false` when all disable them. A missing family section gives `null`.
+For a mix of plain and mismatch sections the note names both sets.
+
+The CMOS5L scan reads calls and model definitions after applying
+`netlist_overrides.subckt`, including replacements in design includes.
+Each called model must declare `mm_ok` in every selected deck. A global
+`.param mm_ok` alone leaves activity unverified (`null`) because ngspice
+can ignore an instance assignment. A literal override works even when the
+declared default is an expression or differs between corners. Calls without
+an override need a consistent literal default. Mixed gate states and
+unresolved values give `null`. The scan leaves the inputs unchanged and
+does not enable `monte_carlo.instances`.
 
 The PDK is resolved from `models.pdk` (e.g. `"gf180mcuC"` → PDK family
 `"gf180mcu"`, mirroring the family-prefix resolution `klt extract`'s

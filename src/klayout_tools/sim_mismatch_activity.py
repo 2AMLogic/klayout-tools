@@ -359,6 +359,7 @@ def _mismatch_family_report(
     netlist_path: str,
     pdk_variant: str | None,
     *,
+    dispatch_netlist_path: str | None = None,
     request: dict[str, Any] | None = None,
     process_sections: list[str] | None = None,
     library_context: tuple[Any, ...] = (),
@@ -383,13 +384,14 @@ def _mismatch_family_report(
     # file, so a wrapper testbench reports the families its included flat
     # netlist actually instantiates. When ``scan`` is passed it is filled
     # with ``{"scanned": [...], "not_scanned": [...]}`` for the caller.
-    files, not_scanned = _mismatch_scan_closure(request, netlist_path, repo_root)
     pdk_family = pdk_variant_family(pdk_variant) if pdk_variant else None
-    cmos5l = (
-        Cmos5lCalls(netlist_path, library_context)
-        if pdk_family == "sg13cmos5l"
-        else None
-    )
+    cmos5l = None
+    if pdk_family == "sg13cmos5l":
+        # Read calls and declarations from the same post-override closure.
+        # Other PDKs retain their original, pre-instance-gating family scan.
+        netlist_path = dispatch_netlist_path or netlist_path
+        cmos5l = Cmos5lCalls(netlist_path, library_context)
+    files, not_scanned = _mismatch_scan_closure(request, netlist_path, repo_root)
     families: list[str] = []
     seen_families: set[str] = set()
     for _label, path in files:

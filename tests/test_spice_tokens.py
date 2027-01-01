@@ -137,6 +137,7 @@ def _values(tail: str, **options) -> dict[str, str]:
         # What does start one: a KLayout word (letters, digits, `_.$`) and `=`.
         ("L=6 a.b=3 $w=2 _x=1", {"L": "6", "a.b": "3", "$w": "2", "_x": "1"}),
         ("L=6 PARAMS: W=1", {"L": "6", "W": "1"}),
+        ("L=6 PaRaMs:W=1", {"L": "6", "W": "1"}),
     ],
 )
 def test_unbraced_value_runs_to_the_next_parameter(tail, expected):
@@ -146,3 +147,9 @@ def test_unbraced_value_runs_to_the_next_parameter(tail, expected):
 def test_unbraced_values_are_joined_only_on_request():
     # Every other caller reads ngspice cards, where a value is one token.
     assert _values("L=6 * 1e-6 W=1U") == {"L": "6", "W": "1U"}
+
+
+@pytest.mark.parametrize("separator", ["PARAMS:", "params: "])
+def test_params_separator_keeps_model_and_assignment_spelling(separator):
+    tokens = split_spice_tokens(f"d g s b nfet {separator}MM_ok = 0 w=1u")
+    assert split_card_assignments(tokens) == ([("MM_ok", "0"), ("w", "1u")], "nfet")
