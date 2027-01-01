@@ -167,6 +167,23 @@ def test_omitted_gate_requires_a_default_for_each_model(tmp_path, monkeypatch):
     assert "sg13_lv_pmos" in row["note"] and "default" in row["note"]
 
 
+def test_dry_run_tolerates_incomplete_calls_and_model_definitions(tmp_path):
+    """The advisory scan must leave netlist errors to the simulator."""
+    sibling = _models(tmp_path, 1)
+    (sibling / "devices.lib").write_text(".ends\n.param mm_ok=1\n")
+    path = _request(
+        tmp_path, "Xunfinished\nXN out g 0 0 sg13_lv_nmos\n", "mos_tt_mismatch"
+    )
+
+    rows = sim.run_sim(str(path), dry_run=True)["monte_carlo"]["family_mismatch"]
+
+    assert [(row["family"], row["active"]) for row in rows] == [
+        ("other", None),
+        ("mosfet", None),
+    ]
+    assert "default" in rows[1]["note"]
+
+
 def test_models_lib_defaults_must_agree_across_corners(tmp_path, monkeypatch):
     _models(tmp_path, 0)
     path = _request(tmp_path, _MOS.format(n="", p=""), "mos_tt_mismatch")
