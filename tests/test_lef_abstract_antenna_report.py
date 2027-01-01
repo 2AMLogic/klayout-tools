@@ -380,6 +380,13 @@ def test_cli_antenna_json_and_text(tmp_path, monkeypatch, capsys):
     assert "side=[li1=unavailable (missing_thickness)]" in text
     assert "pin 'IN': ANTENNAPARTIALMETALSIDEAREA on li1" in text
 
+    _install(tmp_path, monkeypatch)
+    assert main(argv) == 0
+    text = capsys.readouterr().out
+    assert "metal=[li1=0.391000] um^2\n" in text
+    assert "metal=[li1=0.266900] um^2\n" in text
+    assert "side=[" not in text
+
 
 def test_text_output_says_when_nothing_was_computed(tmp_path, monkeypatch, capsys):
     _install(tmp_path, monkeypatch)
