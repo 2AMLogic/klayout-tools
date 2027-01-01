@@ -152,6 +152,7 @@ def _checkpoint_fingerprint(
     snapshot: BatchNetlist | None = None,
     fingerprint_scheme: int = FINGERPRINT_SCHEME,
     terminal_voltage: dict[str, dict[str, float]] | None = None,
+    unit_slice: dict[str, Any] | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a sweep's
     corners actually run -- the basis for deciding whether an on-disk
@@ -232,6 +233,8 @@ def _checkpoint_fingerprint(
     _key_in_initial_conditions(payload, corner_points)
     # Issue #12146: the ratings decide each stored corner's verdict.
     payload.update({"terminal_voltage": terminal_voltage} if terminal_voltage else {})
+    # Issue #12425: a slice's rows are stamped with its whole request.
+    payload.update({"unit_slice": unit_slice} if unit_slice else {})
     if windows := _sao.windows_by_corner(corner_points):
         payload["analysis_overrides"] = windows  # issue #4970
     if corner_section_libs:
