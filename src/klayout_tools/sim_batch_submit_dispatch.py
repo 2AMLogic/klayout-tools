@@ -20,10 +20,10 @@ from .sim_batch_contract import BATCH_INTERRUPTED_CODE
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_refusal import (
     LAUNCH_UNKNOWN,
-    BatchLaunchUnknown,
     SplitSubmitUnconfirmed,
     unfinished_shard_cause,
 )
+from .sim_batch_transport import LAUNCH_LIMIT_EXHAUSTED
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 
@@ -211,18 +211,21 @@ def refuse_unfinished(
     failure = f"--submit-only: {listed}\nShard map '{manifest.path}' retained."
     if unconfirmed:
         # Even an ordinary launcher error can leave a paid job outstanding.
-        # Only an interruption of this submit takes precedence over that risk.
+        # An interruption of this submit takes precedence over that risk, and
+        # the fleet's launch ceiling (exit 76) rules it out: nothing launched.
+        cause = causes[unconfirmed[0]]
+        code = LAUNCH_UNKNOWN
         interrupt = next(
             (e for e in causes.values() if e.code == BATCH_INTERRUPTED_CODE), None
         )
+        if interrupt is not None:
+            cause, code = interrupt, BATCH_INTERRUPTED_CODE
+        elif all(causes[job].code == LAUNCH_LIMIT_EXHAUSTED for job in unconfirmed):
+            code = LAUNCH_LIMIT_EXHAUSTED
         raise SplitSubmitUnconfirmed(
-            failure,
-            unconfirmed,
-            manifest.path,
-            code=BATCH_INTERRUPTED_CODE if interrupt else LAUNCH_UNKNOWN,
-            units=units,
-        ) from (interrupt or causes[unconfirmed[0]])
-    cause = min(causes.values(), key=lambda e: not isinstance(e, BatchLaunchUnknown))
+            failure, unconfirmed, manifest.path, code=code, units=units
+        ) from cause
+    cause = next(iter(causes.values()))
     raise SimError(
         f"{failure} Re-run the same --submit-only to retry eligible shards, "
         "or use --attach with --collect-partial.",

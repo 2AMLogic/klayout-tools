@@ -2964,7 +2964,8 @@ compute. Invalid values, including explicit `null`, produce
 If the report fails or does not confirm the requested limit, the job
 stops with `batch_launch_attempts_unsupported`. Once the job has used all its
 paid launches, the fleet refuses another launch with exit 76 and `klt sim`
-reports `batch_launch_attempts_exhausted`.
+reports `batch_launch_attempts_exhausted`. A split `--submit-only` reports
+`batch_launch_unknown` instead if another shard's launch is unconfirmed.
 `environment.remote.max_launch_attempts` records the configured limit.
 Each shard has its own job ID, so three shards capped at two permit up to six
 paid launches. Resubmitting with a fresh job ID starts a new count. Track
@@ -2995,7 +2996,10 @@ exits 1 with `batch_launch_unknown`, even if another shard was refused for
 capacity. In JSON, `error.unconfirmed_job_ids` lists those jobs in shard
 index order, including any still unconfirmed from an earlier submit.
 `error.job_id` names the first one. An interrupted submit keeps
-`batch_client_interrupted` and the list of IDs. Starting over without the
+`batch_client_interrupted` and the list of IDs. A shard refused with exit 76
+also stays `launching`, although nothing was launched. If that is why every
+listed shard is there, the code is `batch_launch_attempts_exhausted`, with the
+list of IDs but no `error.job_id`. Starting over without the
 map could launch a job twice. Keep the map and follow the
 [recovery steps](#split-submit-unconfirmed) in the message. Use the map
 for `--attach` and individual job IDs for
