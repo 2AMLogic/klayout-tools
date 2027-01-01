@@ -15985,10 +15985,38 @@ statistics and `klt yield` consume it like any measurement:
   per measurement, all probes in the corner's single ngspice process. Monotonic
   behaviour is **assumed**: only the endpoints are checked, so a non-monotonic
   predicate between them yields *a* boundary, not necessarily the nearest.
-- **Value.** `value` is the midpoint of the final bracket, in the source's unit,
-  graded against `limits` like any scalar. An additive `search` sibling carries
-  `{source, direction, iterations, lo, hi, converged}`. The search runs after
-  the corner's own `analysis` and its other measurements.
+- **Value.** `value` is the midpoint of the final bracket, in the target's unit,
+  graded against `limits` like any scalar. Computing it takes no extra probe.
+  The `search` object reports the target, `direction`, `iterations`, `lo`, `hi`,
+  `converged` and `probes`. The search runs after the corner's own `analysis`
+  and its other measurements.
+- **Probe history.** Read `corners[].measurements[].search.probes` in order
+  for each named search, even with `options.keep_artifacts: false`. Round 0
+  checks the original `lo` then `hi`. Midpoint attempts start at round 1.
+  Only completed midpoint decisions count toward `iterations`. For example,
+  a search for the first input above 0.3 with `tol: 0.125` records
+
+  ```json
+  [
+    {"round": 0, "input": 0,     "predicate": false},
+    {"round": 0, "input": 1,     "predicate": true},
+    {"round": 1, "input": 0.5,   "predicate": true},
+    {"round": 2, "input": 0.25,  "predicate": false},
+    {"round": 3, "input": 0.375, "predicate": true}
+  ]
+  ```
+
+  To replay each decision, halve the current bracket and replace the endpoint
+  whose predicate matches the midpoint's. Here the final bracket is
+  `[0.25, 0.375]` and the graded value is `0.3125`. Use the original bounds
+  for the arithmetic. Each `input` shows the six significant digits that
+  ngspice passes to `alter` or `alterparam`, while the bracket retains higher
+  precision.
+
+  A failed analysis or unresolved predicate records `"predicate": null` and
+  stops the search. If the log ends before the final state, any complete
+  probe records remain available with `converged: false` and null
+  `iterations`, `lo` and `hi`. Older runners can omit `probes`.
 - **Errors.** A failure is `status: "error"`, `value: null`, and a
   `code: "measurement"` diagnostic whose message starts with a reason token --
   never a silent substitute or a pass:
@@ -16003,8 +16031,8 @@ statistics and `klt yield` consume it like any measurement:
   ngspice process, so a `SIGSEGV`, `SIGABRT` or `SIGKILL` can end it at any
   point. The corner stays `error`, and its `engine_killed` message says how far
   it got (issue [#11980](https://github.com/2AMLogic/klayout-tools/issues/11980)),
-  read from the begin marker and final state each search writes to the ngspice
-  log:
+  based on each search's begin marker, probe records and final state in the
+  ngspice log:
 
   | Token | What the output shows | Trusting a reported bracket |
   |---|---|---|

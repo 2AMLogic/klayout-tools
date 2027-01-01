@@ -59,6 +59,7 @@ FINISHED = "; [search_finished] "
         (ONE, "", NOT_STARTED, "no search starting"),
         (ONE, "No. of Data Rows : 1\n", NOT_STARTED, "before the first probe"),
         (ONE, "klt_s0_begin\n", UNFINISHED, "search 'trip' started"),
+        (ONE, "klt_s0_probe 0 0 0\n", UNFINISHED, "search 'trip' started"),
         # A print cut short (no `st` yet) is not a printed state.
         (ONE, "klt_s0_begin\nklt_s0_lo = 1e-4\n", UNFINISHED, "'trip' started"),
         # Nor is one cut inside a number.
@@ -111,6 +112,22 @@ def test_each_search_is_marked_once_ahead_of_its_first_probe():
     assert lines.count("echo klt_s0_begin") == lines.count("echo klt_s1_begin") == 1
     assert first < lines.index("op") < second
     assert second < lines.index("op", second)
+
+
+def test_only_complete_probe_records_are_observations():
+    log = (
+        "klt_s0_probe 0 0 0\n"
+        "klt_s0_probe 0 1e+ 1\n"
+        "klt_s0_probe 0 inf 1\n"
+        "klt_s0_probe 1 0.5\n1\n"
+        "klt_s0_probe 1 0.5 2\n"
+        "klt_s1_probe 0 -1e-4 -1\n"
+        "klt_s1_probe 0 1e-4"
+    )
+    assert sim_search_progress.parse_probes(log) == {
+        0: [{"round": 0, "input": 0.0, "predicate": False}],
+        1: [{"round": 0, "input": -1e-4, "predicate": None}],
+    }
 
 
 # -- wired into run_sim ------------------------------------------------------ #
@@ -179,6 +196,33 @@ def test_converged_bracket_on_a_killed_corner_stays_an_error(tmp_path, monkeypat
     assert message.index(FINISHED) < message.index("; last output:")
 
 
+@pytest.mark.parametrize("tail", ["klt_s0_probe 2 0.00025", _state(0).split("_x")[0]])
+def test_interruption_retains_probes_without_grading_a_bracket(
+    tmp_path, monkeypatch, tail
+):
+    log = (
+        "klt_s0_begin\n"
+        "klt_s0_probe 0 0 0\n"
+        "klt_s0_probe 0 0.001 1\n"
+        "klt_s0_probe 1 0.0005 1\n"
+    ) + tail
+
+    corner, message = _killed(tmp_path, monkeypatch, [_decl("trip")], log)
+
+    assert UNFINISHED in message
+    (trip,) = corner["measurements"]
+    assert trip["status"] == "error" and trip["value"] is None
+    search = trip["search"]
+    assert search["converged"] is False
+    assert search["iterations"] is search["lo"] is search["hi"] is None
+    assert search["probes"] == [
+        {"round": 0, "input": 0, "predicate": False},
+        {"round": 0, "input": 0.001, "predicate": True},
+        {"round": 1, "input": 0.0005, "predicate": True},
+    ]
+    assert sim_search.extract_corner_searches(ONE, log)[1].code == "search_no_result"
+
+
 def test_message_without_a_search_is_unchanged(tmp_path, monkeypatch):
     spec = [{"name": "vx", "expr": "v(x)"}]
 
@@ -204,3 +248,8 @@ def test_real_ngspice_log_carries_the_lines_the_clause_reads(tmp_path):
         log.index("klt_s0_begin") < log.index("klt_s0_st") < log.index("klt_s1_begin")
     )
     assert sim_search_progress.killed_clause(spec, log).startswith(FINISHED)
+    # The echoed input has the precision of alter, even though the final
+    # bracket is printed with more significant digits.
+    first = corner["measurements"][0]["search"]
+    assert first["lo"] == 0.0002998046875
+    assert first["probes"][-1]["input"] == 0.000299805
