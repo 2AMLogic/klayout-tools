@@ -143,6 +143,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
         "Signoff, reports and provenance",
         [
             "signoff",
+            "release",
             "report",
             "eval",
             "trajectory",

@@ -6418,6 +6418,39 @@ existing command's JSON changes — and follows the rules above:
 
 See [`cli/rescale.md`](cli/rescale.md).
 
+### `klt release` (issue #12407)
+
+`klt release` is a new grouped verb with three subcommands, each in the
+shared envelope at `schema_version: 1`. Its contract is additive-only — no
+existing command's JSON changes:
+
+- `klt release pack` reports `status: "packed"` with `release_status`
+  (`"release"` or `"prerelease"`), the block and PDK identity, the `source`
+  commit block, `layout_content_hash`, the signoff `tier` and T1 counts,
+  `unmet_items[]`, `files[]` (`{file, role, sha256}`) and `check`, the
+  verdict of `klt release check` on the directory it just wrote. A block
+  that does not pass T1 is packed as a pre-release and exits `0`; exit `3`
+  means a package was written that fails its own check.
+- `klt release check` reports `status: "pass"` or `"fail"` with
+  `failures[]` (`{code, message, file}`) and `failure_count`; `remote` is
+  `null` for a directory and an object (`repo`, `tag`, `url`, `draft`,
+  `prerelease`, `tag_commit`, `assets`, `gh_version`) for a published
+  release. Exit `3` on `fail`. New failure `code` values may be added
+  pre-1.0, as for every enum-like field.
+- `klt release publish` reports `status: "published"` or `"refused"`. A
+  refusal carries a `reason` (`package_check_failed`, `release_exists`,
+  `tag_commit_mismatch`), changes nothing on the forge and exits `3`.
+- The verb wraps the `gh` CLI for the published-release half, under
+  [Wrapping an external tool](#wrapping-an-external-tool): the published
+  release is read back and compared with what was asked for (requested vs
+  achieved), `gh_version` is what `gh --version` printed or `null`, and a
+  failed `gh` call's stderr is quoted in the error.
+- The package is itself a contract: its file names and
+  `provenance.json` (`"schema": "klt.release.provenance/1"`) are documented
+  in [`cli/release.md`](cli/release.md#the-package).
+
+See [`cli/release.md`](cli/release.md).
+
 ## Static typing of the envelope
 
 The envelope modules (`klayout_tools.cli.output`,

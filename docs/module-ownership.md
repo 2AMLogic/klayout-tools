@@ -159,6 +159,19 @@ The `place_and_route` verb runs placement, global/detail routing, and post-PnR o
 - **erc_strap_supplies** (`erc_strap_supplies.py`): Which special net's strap is on the supply it names (`--erc-spec`) — `klt erc`'s labelled connectivity over the whole committed stream, so a join through cell geometry the DEF does not draw cannot credit a strap to the wrong supply (issue #11569)
 - **place_and_route_blockage_audit** (`place_and_route_blockage_audit.py`): The tap and end-cap instances inside a macro `halo`/`keepout` placement blockage — the additive `power.placed.tapcells_in_blockage`/`endcaps_in_blockage` counts, measured off the produced DEF against the rectangle the floorplan Tcl emitted, and the `warnings` entry a nonzero count raises; the blockage does not bind `tapcell` (issue #10925)
 
+### release
+
+The `release` verb packs, checks and publishes a block's tagged release package (issue #12407).
+
+- **release_cmd** (`cli/release_cmd.py`): CLI interface for `pack`, `check` and `publish`, JSON output and text rendering; arguments are registered from `cli/parsers/release.py`
+- **release_package** (`release_package.py`): the on-disk contract both sides share — file names, `SHA256SUMS` format, the provenance schema id, deterministic gzip, stream-format detection, and reading citations out of a tier report. Stdlib only
+- **release_pack** (`release_pack.py`): `run_pack` — the layout in both encodings, the three renders, the provenance document and the write
+- **release_pack_evidence** (`release_pack_evidence.py`): what `pack` reads from the block repo besides the layout — the signoff grade, the cited evidence files, the LVS reference netlist, the PDK identity and the source commit
+- **release_notes** (`release_notes.py`): `RELEASE_NOTES.md`, rendered from the package's own documents
+- **release_check** (`release_check.py`): `check_package` — files against `SHA256SUMS`, identity, the source stream's digest, the conversion, the release status
+- **release_check_evidence** (`release_check_evidence.py`): the bindings between the packaged stream, the netlist and the DRC, LVS, extract and item 2 evidence the packaged signoff report cites
+- **release_remote** (`release_remote.py`): the `gh`-backed half — checking a published release (tag, draft, pre-release flag) and publishing a package
+
 ### signoff
 
 The `signoff` verb grades digital RTL-flow blocks and coordinates multi-stage verification.

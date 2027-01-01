@@ -75,6 +75,7 @@ docs/
     power-intent.md
     precheck.md
     route.md
+    release.md
     render.md
     report.md
     reset-coverage.md

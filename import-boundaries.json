@@ -1656,6 +1656,21 @@
         "klayout_tools.report_tables"
       ]
     },
+    "release": {
+      "kind": "verb",
+      "description": "`klt release` implementation: pack, check and publish a block's release package, plus CLI adapter.",
+      "modules": [
+        "klayout_tools.cli.release_cmd",
+        "klayout_tools.cli.parsers.release",
+        "klayout_tools.release_check",
+        "klayout_tools.release_check_evidence",
+        "klayout_tools.release_notes",
+        "klayout_tools.release_pack",
+        "klayout_tools.release_pack_evidence",
+        "klayout_tools.release_package",
+        "klayout_tools.release_remote"
+      ]
+    },
     "rescale": {
       "kind": "verb",
       "description": "`klt rescale` implementation: core module plus CLI adapter.",
@@ -3239,6 +3254,26 @@
       "consumer": "reset_coverage",
       "exporter": "cli-infra",
       "reason": "Verb CLI adapter uses the shared output envelope helpers, as every other verb does."
+    },
+    {
+      "consumer": "release",
+      "exporter": "cli-infra",
+      "reason": "Issue #12407: the verb's adapter uses the shared output envelope, as every verb does."
+    },
+    {
+      "consumer": "release",
+      "exporter": "diff",
+      "reason": "Issue #12407: `klt release check` proves the packaged GDSII and OASIS hold one geometry with `klt diff --flattened`'s own comparison (`layout_diff_flat.flattened_report`) instead of a second one."
+    },
+    {
+      "consumer": "release",
+      "exporter": "render",
+      "reason": "Issue #12407: `klt release pack` writes its three views with `klt render`'s own library call (`render.render_report`, presets and exclusions included)."
+    },
+    {
+      "consumer": "release",
+      "exporter": "signoff",
+      "reason": "Issue #12407: `klt release pack` packages the report `klt signoff --manifest --reproducible` grades (`build_tier_report`), and `klt release check` reads layout digests the way signoff does (`signoff_layout_stream`), so the two cannot disagree about which stream a report describes."
     },
     {
       "consumer": "rescale",

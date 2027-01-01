@@ -1,0 +1,504 @@
+"""``klt release check`` on a package directory (issue #12407): each way a
+package can fail to be one consistent release is caught, with its own code.
+Fixtures are described in ``tests/helpers/block_release_fixture.py``; the published
+copy is checked in ``tests/test_block_release_remote.py``.
+
+A package edited after packing usually has its ``SHA256SUMS`` recomputed by
+whoever edited it, so the tests that change a file do that too
+(``rewrite_checksums``): the check must catch the change from what the files
+say about each other, not only from a stale checksum.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+
+import klayout.db as kdb
+import pytest
+
+from helpers.block_release_fixture import (
+    BLOCK,
+    EXAMPLE,
+    build_block_repo,
+    commit,
+    edit_json,
+    grade_at_t1,
+    pack,
+    rewrite_checksums,
+    sha256,
+)
+from klayout_tools.release_check import check_package
+from klayout_tools.release_package import CHECKSUMS, ReleaseError
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return build_block_repo(tmp_path / "repo")
+
+
+@pytest.fixture
+def package(repo, tmp_path, monkeypatch):
+    out = tmp_path / "pkg"
+    assert pack(repo, out, monkeypatch)["check"]["status"] == "pass"
+    return out
+
+
+def _codes(report: dict) -> list[str]:
+    return sorted({failure["code"] for failure in report["failures"]})
+
+
+def _failure(report: dict, code: str) -> dict:
+    return next(f for f in report["failures"] if f["code"] == code)
+
+
+def test_a_valid_package_passes_and_reports_what_it_is(package, repo):
+    report = check_package(str(package), expect_block=BLOCK)
+
+    assert report["status"] == "pass" and report["failures"] == []
+    assert report["failure_count"] == 0 and report["remote"] is None
+    assert report["block"] == BLOCK and report["release_status"] == "prerelease"
+    assert report["layout_content_hash"] == "sha256:" + sha256(
+        repo / EXAMPLE / "block.gds"
+    )
+    assert report["verified_file_count"] == len(list(package.iterdir())) - 1
+
+
+def test_not_a_directory_is_an_error_not_a_report(tmp_path):
+    with pytest.raises(ReleaseError, match="is not a directory"):
+        check_package(str(tmp_path / "absent"))
+
+
+@pytest.mark.parametrize("name", ["render-full.png", "signoff-report.json", "lvs.json"])
+def test_a_missing_file_is_caught(package, name):
+    (package / name).unlink()
+
+    report = check_package(str(package))
+
+    assert report["status"] == "fail" and "file_missing" in _codes(report)
+    assert _failure(report, "file_missing")["file"] == name
+
+
+def test_a_required_file_dropped_with_its_checksum_entry_is_caught(package):
+    (package / "layout.oas").unlink()
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _failure(report, "file_missing")["file"] == "layout.oas"
+
+
+def test_a_missing_checksum_entry_is_caught(package):
+    lines = (package / CHECKSUMS).read_text().splitlines(keepends=True)
+    kept = [line for line in lines if not line.endswith("  drc.json\n")]
+    assert len(kept) == len(lines) - 1
+    (package / CHECKSUMS).write_text("".join(kept))
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["checksum_entry_missing"]
+    assert _failure(report, "checksum_entry_missing")["file"] == "drc.json"
+
+
+def test_a_file_beside_the_package_without_an_entry_is_caught(package):
+    (package / "extra.bin").write_bytes(b"not part of the release")
+
+    assert _codes(check_package(str(package))) == ["checksum_entry_missing"]
+
+
+def test_a_modified_asset_is_caught(package):
+    with open(package / "render-overview.png", "ab") as handle:
+        handle.write(b"\0")
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["hash_mismatch"]
+    assert _failure(report, "hash_mismatch")["file"] == "render-overview.png"
+
+
+def test_missing_or_malformed_checksums_are_caught(package):
+    (package / CHECKSUMS).write_text("not a checksum line\n")
+    assert "checksums_invalid" in _codes(check_package(str(package)))
+
+    (package / CHECKSUMS).unlink()
+    report = check_package(str(package))
+    assert _failure(report, "file_missing")["file"] == CHECKSUMS
+
+
+def test_a_report_for_another_layout_is_caught_after_checksums_are_recomputed(
+    package,
+):
+    other = "sha256:" + "5" * 64
+    edit_json(
+        package / "drc.json",
+        lambda report: report["provenance"]["input"].update(content_hash=other),
+    )
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["layout_evidence_mismatch", "signoff_citation_mismatch"]
+    assert _failure(report, "layout_evidence_mismatch")["file"] == "drc.json"
+    assert other in _failure(report, "layout_evidence_mismatch")["message"]
+
+
+def test_a_report_with_another_verdict_is_caught_after_checksums_are_recomputed(
+    package,
+):
+    edit_json(package / "drc.json", lambda report: report.update(status="violations"))
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["signoff_citation_mismatch"]
+    assert "'clean'" in report["failures"][0]["message"]
+
+
+def test_the_packaged_netlist_must_be_the_reference_lvs_compared(package, repo):
+    assert sha256(package / "netlist.spice") == sha256(
+        repo / EXAMPLE / "schematic.spice"
+    )
+    lvs = json.loads((package / "lvs.json").read_text())
+    assert lvs["environment"]["reference_sha256"] == sha256(package / "netlist.spice")
+
+    with open(package / "netlist.spice", "a") as handle:
+        handle.write("* edited after LVS\n")
+    rewrite_checksums(package)
+    assert _codes(check_package(str(package))) == ["netlist_evidence_mismatch"]
+
+    (package / "netlist.spice").unlink()
+    rewrite_checksums(package)
+    report = check_package(str(package))
+    assert _codes(report) == ["binding_unverifiable"]
+    assert "no netlist is packaged" in report["failures"][0]["message"]
+
+
+def test_an_lvs_report_without_a_reference_digest_is_unverifiable(package):
+    edit_json(
+        package / "lvs.json",
+        lambda report: report["environment"].pop("reference_sha256"),
+    )
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["binding_unverifiable"]
+    assert "reference_sha256" in report["failures"][0]["message"]
+
+
+def test_extracted_netlist_lvs_needs_the_extract_report(repo, tmp_path, monkeypatch):
+    out = tmp_path / "bare"
+    report = pack(repo, out, monkeypatch, extract_reports=())
+
+    assert report["check"]["status"] == "fail"
+    assert _codes(report["check"]) == ["binding_unverifiable"]
+    assert "--extract-report" in report["check"]["failures"][0]["message"]
+
+
+def test_an_extract_report_for_another_stream_is_caught(package):
+    edit_json(
+        package / "extract.json",
+        lambda report: report["provenance"]["input"].update(
+            content_hash="sha256:" + "6" * 64
+        ),
+    )
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["layout_evidence_mismatch"]
+    assert report["failures"][0]["file"] == "extract.json"
+
+
+def test_an_lvs_report_that_hashed_the_layout_is_bound_directly(package):
+    stream = json.loads((package / "provenance.json").read_text())["layout"]["source"][
+        "content_hash"
+    ]
+
+    def as_layout_run(report):
+        report["provenance"]["input"] = {"content_hash": stream, "role": "layout"}
+
+    edit_json(package / "lvs.json", as_layout_run)
+    edit_json(
+        package / "signoff-report.json",
+        lambda report: report["items"][3]["citation"].update(content_hash=stream),
+    )
+    (package / "extract.json").unlink()
+    edit_json(
+        package / "provenance.json",
+        lambda p: p.update(
+            evidence=[e for e in p["evidence"] if e["role"] != "extract_report"]
+        ),
+    )
+    rewrite_checksums(package)
+    assert check_package(str(package))["status"] == "pass"
+
+    edit_json(
+        package / "lvs.json",
+        lambda report: report["provenance"]["input"].pop("content_hash"),
+    )
+    rewrite_checksums(package)
+    report = check_package(str(package))
+    assert _codes(report) == ["binding_unverifiable"]
+    assert "records no layout digest" in report["failures"][0]["message"]
+
+
+def test_a_swapped_source_stream_is_caught(package, tmp_path):
+    layout = kdb.Layout()
+    layout.create_cell("current_mirror").shapes(layout.layer(1, 0)).insert(
+        kdb.Box(0, 0, 100, 100)
+    )
+    layout.write(str(tmp_path / "other.gds"))
+    (package / "layout.gds.gz").write_bytes(
+        gzip.compress((tmp_path / "other.gds").read_bytes())
+    )
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == [
+        "layout_conversion_mismatch",
+        "layout_evidence_mismatch",
+        "layout_hash_mismatch",
+    ]
+
+
+def test_a_conversion_that_is_not_the_source_stream_is_caught(package, tmp_path):
+    layout = kdb.Layout()
+    layout.read(str(package / "layout.oas"))
+    top = layout.cell("current_mirror")
+    top.shapes(layout.layer(250, 0)).insert(kdb.Box(0, 0, 100, 100))
+    layout.write(str(package / "layout.oas"))
+    rewrite_checksums(package)
+    report = check_package(str(package))
+    assert _codes(report) == ["layout_conversion_mismatch"]
+    assert "do not hold the same geometry" in report["failures"][0]["message"]
+
+    layout.rename_cell(top.cell_index(), "renamed")
+    layout.write(str(package / "layout.oas"))
+    rewrite_checksums(package)
+    assert _codes(check_package(str(package))) == ["layout_conversion_mismatch"]
+
+
+def test_an_unreadable_source_stream_is_caught(package):
+    (package / "layout.gds.gz").write_bytes(b"not gzip")
+    rewrite_checksums(package)
+
+    assert "layout_hash_mismatch" in _codes(check_package(str(package)))
+
+
+@pytest.mark.parametrize(
+    ("expected", "code"),
+    [
+        ({"expect_block": "another-block"}, "block_mismatch"),
+        ({"expect_pdk": "gf180mcuD"}, "pdk_mismatch"),
+    ],
+)
+def test_a_package_for_another_block_or_pdk_is_caught(package, expected, code):
+    report = check_package(str(package), **expected)
+
+    assert report["status"] == "fail" and _codes(report) == [code]
+
+
+def test_documents_that_name_different_blocks_are_caught(package):
+    edit_json(package / "signoff-manifest.json", lambda m: m.update(block="other"))
+    rewrite_checksums(package)
+
+    report = check_package(str(package), expect_block=BLOCK)
+
+    assert _codes(report) == ["block_mismatch"]
+    assert report["failures"][0]["file"] == "signoff-manifest.json"
+
+
+def test_the_pdk_comes_from_the_drc_report_or_is_declared(repo, tmp_path, monkeypatch):
+    recorded = {"name": "sky130A", "version": "open_pdks 1.0.0"}
+    edit_json(
+        repo / EXAMPLE / "drc.json",
+        lambda report: report["provenance"].update(pdk=recorded),
+    )
+    commit(repo, "pdk")
+    out = tmp_path / "from-report"
+    report = pack(repo, out, monkeypatch)
+    assert report["pdk"] == {
+        "name": "sky130A",
+        "revision": "open_pdks 1.0.0",
+        "source": "drc_report",
+    }
+    assert check_package(str(out), expect_pdk="sky130A")["status"] == "pass"
+
+    edit_json(
+        out / "drc.json", lambda r: r["provenance"]["pdk"].update(name="gf180mcuD")
+    )
+    rewrite_checksums(out)
+    assert _codes(check_package(str(out), expect_pdk="sky130A")) == ["pdk_mismatch"]
+
+    declared = tmp_path / "declared"
+    report = pack(repo, declared, monkeypatch, pdk="sky130B", pdk_revision="r2")
+    assert report["pdk"] == {"name": "sky130B", "revision": "r2", "source": "declared"}
+    assert check_package(str(declared), expect_pdk="sky130B")["status"] == "pass"
+
+
+def test_a_prerelease_relabelled_as_a_release_is_caught(package):
+    edit_json(package / "provenance.json", lambda p: p.update(release_status="release"))
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["release_status_mismatch"]
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "code"),
+    [
+        ("provenance.json", b"[]", "document_invalid"),
+        ("provenance.json", b'{"schema": "other/1"}', "provenance_invalid"),
+        ("signoff-report.json", b"{not json", "document_invalid"),
+    ],
+)
+def test_an_unreadable_document_is_caught(package, name, content, code):
+    (package / name).write_bytes(content)
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert report["status"] == "fail" and code in _codes(report)
+
+
+def test_a_provenance_without_a_source_stream_is_caught(package):
+    edit_json(package / "provenance.json", lambda p: p["layout"].pop("source"))
+    rewrite_checksums(package)
+
+    assert "provenance_invalid" in _codes(check_package(str(package)))
+
+
+def test_cited_evidence_that_is_not_packaged_is_caught(package):
+    (package / "drc.json").unlink()
+    edit_json(
+        package / "provenance.json",
+        lambda p: p.update(
+            evidence=[e for e in p["evidence"] if e["file"] != "drc.json"]
+        ),
+    )
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["evidence_missing"]
+    assert str(EXAMPLE / "drc.json") in report["failures"][0]["message"]
+
+
+def test_a_met_item_with_no_report_file_is_unverifiable(package):
+    edit_json(
+        package / "signoff-report.json",
+        lambda report: report["items"][2]["citation"].update(
+            file=None, command="klt drc block.gds"
+        ),
+    )
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["binding_unverifiable"]
+    assert (
+        "T1 item 3 is met but cites no drc report file"
+        in (report["failures"][0]["message"])
+    )
+
+
+def test_a_citation_pointer_selects_the_envelope_inside_a_composite(package):
+    edit_json(package / "drc.json", lambda report: report.update(nested=dict(report)))
+    edit_json(
+        package / "signoff-report.json",
+        lambda report: report["items"][2]["citation"].update(pointer="/nested"),
+    )
+    rewrite_checksums(package)
+    assert check_package(str(package))["status"] == "pass"
+
+    edit_json(
+        package / "signoff-report.json",
+        lambda report: report["items"][2]["citation"].update(pointer="/absent"),
+    )
+    rewrite_checksums(package)
+    report = check_package(str(package))
+    assert _codes(report) == ["binding_unverifiable"]
+    assert "no envelope at the cited place" in report["failures"][0]["message"]
+
+
+def test_a_met_layout_item_must_attest_the_packaged_stream(repo, tmp_path, monkeypatch):
+    grade_at_t1(monkeypatch, repo)
+    out = tmp_path / "t1"
+    assert pack(repo, out, monkeypatch)["check"]["status"] == "pass"
+    stream = "sha256:" + sha256(repo / EXAMPLE / "block.gds")
+    attestation = out / "layout-attestation.json"
+
+    def as_set(*members):
+        def change(envelope):
+            envelope["provenance"]["input"] = {
+                "content_hash": "sha256:" + "a" * 64,
+                "paths": list(members),
+            }
+
+        return change
+
+    # A set binds by its individual stream members, never by the aggregate.
+    edit_json(
+        attestation,
+        as_set(
+            {"role": "stream", "content_hash": stream},
+            {"role": "generator", "content_hash": "sha256:" + "b" * 64},
+        ),
+    )
+    rewrite_checksums(out)
+    assert check_package(str(out))["status"] == "pass"
+
+    edit_json(
+        attestation, as_set({"role": "stream", "content_hash": "sha256:" + "c" * 64})
+    )
+    rewrite_checksums(out)
+    assert _codes(check_package(str(out))) == ["layout_evidence_mismatch"]
+
+    edit_json(attestation, as_set({"role": "generator", "content_hash": stream}))
+    rewrite_checksums(out)
+    report = check_package(str(out))
+    assert _codes(report) == ["binding_unverifiable"]
+    assert "attests no layout stream digest" in report["failures"][0]["message"]
+
+    edit_json(attestation, lambda envelope: envelope.update(provenance="broken"))
+    rewrite_checksums(out)
+    assert _codes(check_package(str(out))) == ["binding_unverifiable"]
+
+    edit_json(
+        out / "signoff-report.json",
+        lambda report: report["items"][1].update(citation=None),
+    )
+    rewrite_checksums(out)
+    report = check_package(str(out))
+    assert _codes(report) == ["binding_unverifiable"]
+    assert (
+        "T1 item 2 is met but cites no attestation file"
+        in (report["failures"][0]["message"])
+    )
+
+
+def test_evidence_that_cannot_be_read_is_not_taken_as_verified(package):
+    (package / "drc.json").write_text("{not json")
+    rewrite_checksums(package)
+    report = check_package(str(package))
+    assert _codes(report) == ["evidence_missing"]
+
+    edit_json(
+        package / "provenance.json",
+        lambda p: p["evidence"][0].update(file="../drc.json"),
+    )
+    rewrite_checksums(package)
+    assert "evidence_missing" in _codes(check_package(str(package)))
+
+
+def test_a_report_with_a_malformed_provenance_is_unverifiable(package):
+    edit_json(package / "drc.json", lambda report: report.update(provenance="broken"))
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert _codes(report) == ["binding_unverifiable"]
+    assert report["failures"][0]["file"] == "drc.json"

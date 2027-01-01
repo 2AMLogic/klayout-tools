@@ -94,7 +94,7 @@ an agent needs instead:
 ## Status
 
 Early alpha — [released on PyPI](https://pypi.org/project/klayout-tools/)
-(the badge above always shows the current release); `main` has 80 verbs
+(the badge above always shows the current release); `main` has 81 verbs
 (see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
@@ -243,6 +243,8 @@ klt interface-check a.gds b.gds --place=-10,100 --pins 'OUT\[\d+\]'  # do block 
 klt lef-abstract design.gds --socket socket.json --macro-name m --cell-library sky130_fd_sc_hd  # layout+socket -> LEF MACRO abstract
 klt report result.json                   # render a klt JSON report as markdown summary
 klt signoff drc.json lvs.json            # aggregate drc/lvs/extract/sim JSON into one pass/fail verdict
+klt release pack --manifest manifests/block.json --layout layout/block.gds -o pkg  # a block's tagged release: layout, netlist, renders, signoff evidence, notes, SHA256SUMS
+klt release check pkg --expect-block my-block  # verify a package (or --repo/--tag: the published release) against the evidence it carries
 klt trajectory run.jsonl --plot t.svg    # optimization trajectory -> milestone table + plot
 klt deck resolve --content-hash sha256:... # pinned deck hash -> klayout-tools tag/version that shipped it
 klt deck hash --deck sky130              # the deck content hash this build will use, no layout needed
@@ -260,7 +262,7 @@ klt version --format json                # which build is this: version, commit,
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
 shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
 the one on [PyPI](https://pypi.org/project/klayout-tools/) (the badge above
-shows its version); `main` has 80 verbs, and the from-source install above
+shows its version); `main` has 81 verbs, and the from-source install above
 tracks `main`, so it may be ahead of the release.
 
 ## Development

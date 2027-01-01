@@ -132,6 +132,12 @@ That's the whole workflow. Every push and PR now gets:
 
 ## Rolling release: a README-stable layout image
 
+This section is about one image that is replaced on every run. For a fixed,
+versioned release of a block — layout, netlist, renders and signoff evidence
+as the assets of a tagged release — use the reusable workflow described in
+[`klt release`](../cli/release.md#publishing-from-a-block-repo) instead. The
+two are independent, and `publish-release-tag` is unchanged.
+
 Artifacts expire, and a README cannot link to one. A chip that changes
 daily wants its *current* layout in the README, with a statement of which
 commit the image shows and what DRC said. Set `publish-release-tag` and the
