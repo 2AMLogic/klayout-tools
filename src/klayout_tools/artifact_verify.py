@@ -51,7 +51,7 @@ RATE_LIMIT_ATTEMPTS = 8
 RATE_LIMIT_MAX_SLEEP_S = 30.0
 RATE_LIMIT_TOTAL_WAIT_S = 180.0
 _RATE_LIMIT_BASE_S = 1.0
-#: A presigned PUT that fails in transit: attempts in all, then each retry's sleep cap.
+#: One presigned PUT URL: wire attempts in all, then each retry's sleep cap.
 TRANSFER_ATTEMPTS = 3
 TRANSFER_BACKOFF_S = (1.0, 4.0)
 _sleep: Callable[[float], None] = time.sleep
@@ -338,6 +338,7 @@ def _transfer(
     body: IO[bytes] | None,
     size: int | None,
     sink: Callable[[bytes], object] | None,
+    first: int = 1,  # the wire attempt to start at, when the caller has spent some
 ) -> None:
     """Send a presigned request with the broker's headers and add Content-Length
     for uploads as needed. Stream into ``sink`` and keep the URL out of errors.
@@ -347,10 +348,8 @@ def _transfer(
             f"the artifact broker returned no URL for {method}", "broker_bad_response"
         )
     if (presigned.method or method).upper() != method:
-        raise ArtifactError(
-            f"the artifact broker presigned {presigned.method}, not {method}",
-            "broker_bad_response",
-        )
+        message = f"the artifact broker presigned {presigned.method}, not {method}"
+        raise ArtifactError(message, "broker_bad_response")
     parts = _split_http_url(presigned.url, "the presigned URL")
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     headers = {k: v for k, v in presigned.headers.items() if k.lower() != "host"}
@@ -358,7 +357,7 @@ def _transfer(
         headers["Content-Length"] = str(size)
     schedule = (*TRANSFER_BACKOFF_S, None) if method == "PUT" else (None,)
     consume = sink if sink is not None else (lambda chunk: None)  # an upload has none
-    for attempt, cap in enumerate(schedule, start=1):
+    for attempt, cap in enumerate(schedule[first - 1 :], start=first):
         conn = _connection(parts, TRANSFER_TIMEOUT_S)
         try:
             conn.request(method, target, body=body, headers=headers)

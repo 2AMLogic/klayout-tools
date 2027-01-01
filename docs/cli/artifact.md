@@ -161,6 +161,28 @@ a random time up to 1 s and before the third up to 4 s (full jitter, as for a
 is idempotent, an object being named by its sha256, so a retry after a lost
 answer stores the same bytes.
 
+### A busy store is asked again
+
+A `503` from the store (its `SlowDown` and `ServiceUnavailable`) or a `500`
+(its `InternalError`) asks for the same request again, so `klt` sends the
+presigned PUT again: the same file from its first byte, to the same URL with
+the same headers, and with no second presign. The status alone decides, so a
+`503` whose error body cannot be read is retried too.
+
+These retries share the attempts of a stalled upload. Each presigned URL gets
+3 attempts in all, whether an attempt failed in transit or was answered `500`
+or `503`, with the same sleeps before the second and third attempts (up to
+1 s, then up to 4 s) and none after the last. A dropped connection followed by
+two `503`s is therefore three PUTs, two sleeps and one presign. Once the upload
+succeeds, a `put` of several files carries on with the next file and writes
+one entry per file.
+
+If the last attempt is still answered `500` or `503`, `klt` exits `1` with
+`transfer_failed`. In `--format json` the `error` then carries `attempts: 3`
+beside the store's last answer (`http_status`, `store_code` and
+`store_request_id`) and the object's `name`, `key` and `sha256`. The manifest
+is not written.
+
 ### A refused URL is presigned again once
 
 If the store returns `403` on the first wire PUT for an object, `klt` asks the
@@ -170,15 +192,22 @@ digest. The next PUT rewinds and reads from the same open file. If the fresh
 answer reports the object already stored, `klt` skips the PUT and reports
 `uploaded: false` in JSON or `present` in text.
 
-A `403` on a transport retry or on the fresh URL ends the upload immediately,
-as does any other non-200 answer, such as a 500. A `GET` is still attempted
-once, because a sink that has already received bytes cannot be fed them
-twice. When the transport attempts run out, `klt` exits `1` with
-`transfer_failed`. In `--format json` it carries `attempts: 3`. A store
-rejection carries `http_status`, `store_code` and `store_request_id` instead.
-If the client receives the status but reading the error body fails, it still
-uses that status to decide whether to retry. The code and request ID are then
-`null`.
+Only a `403` on the first wire PUT earns a fresh URL. A `403` on a later
+attempt (after a transport retry, or after a `500` or `503`) or on the fresh
+URL ends the upload immediately, so a `503` followed by a `403` is two PUTs and
+one presign. The fresh URL has 3 attempts of its own. Any other non-200
+answer, such as a `400` or a `501`, ends the upload at once. A `GET` is still
+attempted once, whatever the store answers, because a sink that has already
+received bytes cannot be fed them twice.
+
+When the attempts run out, `klt` exits `1` with `transfer_failed`, and in
+`--format json` the `error` carries `attempts: 3`. If the last attempt failed
+in transit, the error carries no store answer. If the store answered it, the
+error also carries `http_status`, `store_code` and `store_request_id`. A
+rejection that ended the upload before the attempts ran out carries those
+three fields and no `attempts`. If the client receives the status but reading
+the error body fails, it still uses that status to decide whether to retry.
+The code and request ID are then `null`.
 
 ### A rejected upload names its object
 
@@ -193,7 +222,8 @@ klt artifact put: report.json (key evidence/acme__widgets/1e/1e49…, sha256 1e4
 `, request <id>` appears only when the store's error body carried a request
 id; the broker's own JSON replies carry none. In `--format json` the `error`
 carries `name`, `key` and `sha256` beside `http_status`, `store_code` and
-`store_request_id`, and `NAME` is the entry's `name`. Only `put` names the
+`store_request_id` (and `attempts`, when a `500` or `503` outlived its
+retries), and `NAME` is the entry's `name`. Only `put` names the
 object: a `GET` the store refuses, from `get` or `verify`, reports the store's
 answer alone, as before.
 
@@ -804,7 +834,7 @@ Campaign outputs are cited the same way.
 | Code | Meaning |
 |---|---|
 | `0` | Done: stored, fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
-| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`), a `put --manifest` that cannot be written (`write_failed`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify` with a `#SELECTOR` — a selector matching no entry or entries of different digests (`entry_not_found`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), or an entry of a kind the client cannot fetch (`bad_kind`), or — a single-object `get` and `get --all` alike — an output path that cannot be written (`write_failed`) |
+| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, a `500` or `503` that outlived its 3 attempts, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`; `attempts` is present when the attempts ran out), a `put --manifest` that cannot be written (`write_failed`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify` with a `#SELECTOR` — a selector matching no entry or entries of different digests (`entry_not_found`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), or an entry of a kind the client cannot fetch (`bad_kind`), or — a single-object `get` and `get --all` alike — an output path that cannot be written (`write_failed`) |
 | `2` | Usage error |
 | `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`; with a `#SELECTOR`, the one selected entry) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
 
