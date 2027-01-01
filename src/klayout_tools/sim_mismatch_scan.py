@@ -22,7 +22,6 @@ from ._spice_number import parse as _spice_literal
 from .sim_errors import SimError
 from .sim_include_expand import Card, DeckExpansion
 from .sim_include_reader import ClosureReader
-from .sim_include_search import IncludeSearchPath
 
 #: Suffix that marks a mismatch-sigma ``.param`` in a scanned library.
 SIGMA_SUFFIX = "_mm"
@@ -39,24 +38,16 @@ _ASSIGN_RE = re.compile(
 _COMMENT_RE = re.compile(r"'[^']*'|\"[^\"]*\"|\{[^}]*\}|([$;])")
 
 
-def _section_sigma_params(
-    field: str, path: str, section: str, search: IncludeSearchPath | None = None
-) -> dict[str, float]:
-    """:func:`_deck_sigma_params` for a deck selecting the one mismatch
-    section ``section`` of ``path``."""
-    return _deck_sigma_params(field, [(path, section, True)], search)
-
-
-def _deck_sigma_params(
+def _deck_assignments(
     field: str,
     deck: Sequence[tuple[str, str, bool]],
-    search: IncludeSearchPath | None = None,
     *,
     param_file: str | None = None,
     netlist_path: str | None = None,
-) -> dict[str, float]:
-    """The nominal of every ``<name>_mm`` sigma the mismatch sections of one
-    deck define, as that deck ends up with it.
+) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """``(scaled, assigned)`` of one deck, both keyed by lower-cased name: the
+    name as written of each sigma a mismatch section defines, and the
+    ``(value, file)`` of every ``_mm`` assignment the deck ends up with.
 
     ``deck`` is each ``(library, section, is a mismatch section)`` the deck's
     ``.lib`` cards select, in deck order, a repeated card included. The deck
@@ -66,30 +57,7 @@ def _deck_sigma_params(
     deck read first, then beside the library. A card naming a file this host
     did not read, or a search it cannot reproduce, refuses the scan.
     """
-    scaled, assigned = _deck_assignments(
-        field, deck, search, param_file=param_file, netlist_path=netlist_path
-    )
-    return {
-        name: _literal(field, assigned[key][1], name, assigned[key][0])
-        for key, name in scaled.items()
-    }
-
-
-def _deck_assignments(
-    field: str,
-    deck: Sequence[tuple[str, str, bool]],
-    search: IncludeSearchPath | None = None,
-    *,
-    param_file: str | None = None,
-    netlist_path: str | None = None,
-) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
-    """``(scaled, assigned)`` of one deck (:func:`_deck_sigma_params`), both
-    keyed by lower-cased name: the name as written of each sigma a mismatch
-    section defines, and the ``(value, file)`` of every ``_mm`` assignment the
-    deck ends up with."""
-    walk = DeckExpansion(
-        ClosureReader(SimError, strict=True, expand_variables=True, search=search)
-    )
+    walk = DeckExpansion(ClosureReader(SimError, strict=True, expand_variables=True))
     # ngspice reads every inline include before it expands any `.lib` card.
     read = walk.deck_reads(param_file, netlist_path)
     for path, found in zip((param_file, netlist_path), read, strict=True):

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import artifact_objects as store
 from klayout_tools import signoff_artifact
 from klayout_tools.signoff import input_set_digest
 from test_artifact_store import _sha
@@ -18,6 +19,7 @@ from test_signoff_layout_store import (
     GRADE,
     LIVE,
     MANIFEST,
+    REPORT,
     STREAM,
     _block,
     _cli,
@@ -28,6 +30,26 @@ from test_signoff_layout_store import (
 )
 from test_signoff_layout_store import layout as layout
 from test_signoff_layout_stream import _on_stream, _row
+
+
+def test_selected_verification_binds_only_the_named_layout(layout, monkeypatch, capsys):
+    """Two names share the same bytes and store key. Only one is attested."""
+    STREAM.unlink()
+    manifest = _read(MANIFEST)
+    entry = manifest["entries"][0]
+    manifest["entries"].append({**entry, "name": "copy.gds"})
+    _write(MANIFEST, manifest)
+    monkeypatch.setattr(store, "resolve_broker", lambda _: layout)
+
+    def grade(name):
+        report = _cli(capsys, ["artifact", "verify", f"{MANIFEST}#{name}"])
+        _write(REPORT, report)
+        return _item()
+
+    _refused(grade("copy.gds"))
+    item = grade(STREAM)
+    assert item["status"] == "met", item
+    assert item["citation"]["input_verified"] is None
 
 
 @pytest.mark.parametrize("name", ["layout/top.gds", "./layout//top.gds"])

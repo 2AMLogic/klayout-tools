@@ -227,9 +227,7 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch import (
-    _run_batch_fleet as _run_batch_fleet,
-)
+from .sim_batch import _run_batch_fleet as _run_batch_fleet
 from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_content_identity import narrow_to_job_units, note_submission
@@ -466,9 +464,7 @@ from .sim_measurement_grading import (
 from .sim_measurement_grading import (
     SAVE_MODE_NETLIST_NO_VALUE_HINT as SAVE_MODE_NETLIST_NO_VALUE_HINT,
 )
-from .sim_measurement_grading import (
-    _attach_not_reached_count,
-)
+from .sim_measurement_grading import _attach_not_reached_count
 from .sim_measurement_grading import (
     _cycle_mean_measurement_result as _cycle_mean_measurement_result,
 )
@@ -559,6 +555,7 @@ from .sim_request_overrides import (
 from .sim_request_overrides import _with_max_units_override as _with_max_units_override
 from .sim_request_overrides import _with_timeout_override as _with_timeout_override
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
+from .sim_run_context import run_context_environment
 from .sim_save_lines import save_control_lines as _save_control_lines
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
@@ -1764,9 +1761,7 @@ def _dispatch_deck_request(
 
 @dataclass(frozen=True)
 class _ResolvedSimRequest:
-    """Validated inputs from :func:`_prepare_sim_request` before dispatch.
-    Field names match the locals unpacked by :func:`_run_sim_corners`.
-    """
+    """Corner inputs validated by :func:`_prepare_sim_request` before dispatch."""
 
     analysis: Any
     artifacts_dir: Any
@@ -1797,6 +1792,7 @@ class _ResolvedSimRequest:
     netlist_identity: Any
     netlist_identity_error: Any
     request_identity: str
+    run_context_environment: dict[str, Any]
     adapt_environment: Any
     netlist_overrides_report: Any
     mismatch_sensitivity: Any
@@ -1868,6 +1864,7 @@ def _prepare_sim_request(
     for JSON error precedence. Only instance gating treats a dry run differently
     (#11404). Attach and reuse defer the T-line check to a launch (#12201).
     """
+    run_context = run_context_environment()
     request_identity = sim_netlist_identity.request_identity(request)  # #11395
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
@@ -2538,6 +2535,7 @@ def _prepare_sim_request(
         netlist_identity=netlist_identity,
         netlist_identity_error=netlist_identity_error,
         request_identity=request_identity,
+        run_context_environment=run_context,
         adapt_environment=adapt_env,
         netlist_overrides_report=netlist_overrides_report,
         mismatch_sensitivity=sensitivity_plan,
@@ -3343,6 +3341,7 @@ def _run_sim_corners(
     sim_netlist_identity.stamp_netlist_identity(
         environment, netlist_identity, netlist_identity_error, request_identity
     )
+    environment.update(resolved.run_context_environment)
     environment.update(sim_env_report.netlist_source_environment(netlist_source))
     environment.update(model_digests.environment(repo_root=repo_root))
     # Additive/optional (issue #3819): `.osdi` entries the executing host
