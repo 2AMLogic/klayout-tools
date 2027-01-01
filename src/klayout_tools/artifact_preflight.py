@@ -40,9 +40,8 @@ from .artifact_verify import (
     CLIENT_KINDS,
     ArtifactError,
     BrokerClient,
-    Presigned,
     _check_key,
-    _split_http_url,
+    store_marker,
 )
 
 #: The document whose put is asked about. Only its digest and size go to the
@@ -59,19 +58,6 @@ REPO_SOURCES = {
 }
 
 
-def _check_sendable(answer: Presigned) -> None:
-    """Refuse a put answer the upload could not act on: the checks
-    :func:`.artifact_put.upload` and the transfer under it make before a byte
-    is sent, with the same codes."""
-    _check_checksum_header(answer.headers, PROBE_SHA256)
-    if answer.url is None or (answer.method or "PUT").upper() != "PUT":
-        raise ArtifactError(
-            "the artifact broker's put answer carries no presigned PUT",
-            "broker_bad_response",
-        )
-    _split_http_url(answer.url, "the presigned URL")
-
-
 def preflight_put(
     client: BrokerClient, repo: str | None, cwd: str | None = None
 ) -> dict[str, Any]:
@@ -84,7 +70,7 @@ def preflight_put(
     about. Once the repo is known, every failure names it too -- in the
     message, and as ``repo`` and ``repo_source`` beside the error's own
     details -- so a refusal says which repo was refused. Nothing is uploaded
-    and nothing is written."""
+    and nothing is written. A test store's report adds ``test_store: true``."""
     resolved, source = locate_repo(repo, cwd)
     kind = CLIENT_KINDS[0]
     try:
@@ -92,7 +78,8 @@ def preflight_put(
         _check_key(answer.key, PROBE_SHA256)
         uri_for_key(answer.key)
         if not answer.exists:
-            _check_sendable(answer)
+            _check_checksum_header(answer.headers, PROBE_SHA256)
+            answer.transfer_url("PUT")
     except ArtifactError as exc:
         raise ArtifactError(
             f"{resolved} (repo from {REPO_SOURCES[source]}): {exc}",
@@ -104,4 +91,5 @@ def preflight_put(
         "repo": resolved,
         "repo_source": source,
         "kind": kind,
+        **store_marker(client),
     }

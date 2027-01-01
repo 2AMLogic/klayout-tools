@@ -5,7 +5,7 @@ identifies the caller by its network identity. Presigned URLs stay in-process
 and are never printed.
 
 positional arguments:
-  <subcommand> put store files and emit (or merge) manifest entries preflight check, before a long run, that the broker will take a put for the repo `put` would use (no file, no upload) get fetch one object, or every entry of a manifest with --all, writing each only if its sha256 verifies verify check manifest entries' size and sha256 against the store (every entry, or the one MANIFEST#SELECTOR names), or re-hash local files in place with --local delete delete stored objects through the broker (dry run unless --yes)
+  <subcommand> put store files and emit (or merge) manifest entries preflight check, before a long run, that the broker will take a put for the repo `put` would use (no file, no upload) get fetch one object, or every entry of a manifest with --all, writing each only if its sha256 verifies verify check manifest entries' size and sha256 against the store (every entry, or the one MANIFEST#SELECTOR names), or re-hash local files in place with --local delete delete stored objects through the broker (dry run unless --yes) test-store serve a loopback store for testing scripts that call put, preflight, get, verify or delete (not evidence storage)
 
 options:
   -h, --help show this help message and exit
@@ -14,8 +14,8 @@ options:
 
 Hash each file, ask the broker for a presigned PUT, upload with exactly the
 headers it returned, and emit one manifest entry per file. An object already
-stored is not re-sent and still succeeds. An upload that fails in transit is
-retried on a fresh connection.
+stored is not re-sent and still succeeds. An upload that fails in transit, or
+that the store answers with a 500 or a 503, is retried on a fresh connection.
 
 positional arguments:
   FILE file(s) to store
@@ -38,15 +38,15 @@ options:
 
 --- klt artifact preflight ---
 
-Ask the broker what `put` asks it -- may this caller store evidence under this
-repo? -- with no file and no upload, so a harness can run it before it submits
-a long job. The repo is resolved as `put` resolves it (--repo, then
-$KLT_ARTIFACT_REPO, then the git origin remote) and is named in the output
-whether the broker accepts or refuses. Exits 0 only when the broker accepts; 1
-on a refusal (its code and message are reported), a missing or invalid broker
-or repo, an unreachable broker, or an answer no upload could use. Nothing is
-stored and no manifest is written. This confirms the broker's answer now, not
-later: a put after the run can still be refused or fail.
+Before submitting a long job, check whether the broker accepts an evidence put
+from this caller. No file or upload is needed. The repo is resolved as for
+`put` (--repo, then $KLT_ARTIFACT_REPO, then the git origin remote) and is
+named in the output whether the broker accepts or refuses. Exits 0 only when
+the broker accepts. Exits 1 on a refusal (with the broker's code and message),
+a missing or invalid broker or repo, an unreachable broker, or an unusable
+answer. Nothing is stored and no manifest is written. This confirms current
+access to the selected broker only. A test store cannot confirm fleet access.
+A put after the run can still fail.
 
 options:
   -h, --help show this help message and exit
@@ -118,4 +118,21 @@ options:
   --force-referenced delete even objects a --keep manifest names
   --broker URL artifact broker base URL (default: $KLT_ARTIFACT_BROKER)
   --repo OWNER/NAME repo the objects are stored under (default: $KLT_ARTIFACT_REPO, else the git origin remote)
+  --format {text,json} output format (default: text)
+
+--- klt artifact test-store ---
+
+Serve a broker and object store over DIR on 127.0.0.1 until interrupted, and
+first print the broker URL to pass to --broker or $KLT_ARTIFACT_BROKER
+(--format json: one JSON object on one line). Run put, preflight, get, verify
+and delete against it unchanged. Every report identifies the test store.
+Objects are files under DIR/objects/<key>; DIR/faults.json, read on every
+request, names the failures to produce (docs/cli/artifact.md). It is not
+evidence storage: a report made against it is no proof that the fleet store
+holds anything.
+
+options:
+  -h, --help show this help message and exit
+  --dir DIR directory the store keeps its objects and faults.json in (created if absent)
+  --port N loopback port to listen on (default: 0, a free port)
   --format {text,json} output format (default: text)

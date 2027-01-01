@@ -67,7 +67,10 @@ does not name, or a label shared by disconnected layout nets
 - Written to **stdout only**, as indented JSON with a trailing newline.
   (`klt sim --report-out PATH` additionally writes the same bytes to a file,
   gzip-compressed for a `.gz` path; stdout is unchanged. `klt drc -o/--output
-  PATH` does the same.)
+  PATH` does the same.) One report is written on a single line instead: that
+  of `klt artifact test-store`, which goes on running after it, so its reader
+  takes one line and cannot wait for the end of the file (see
+  [the test store marker](#klt-artifact-test-store-marker-issue-12467)).
 
 ### Pre-1.0 caveat: value sets within an unchanged shape can grow
 
@@ -6566,6 +6569,48 @@ existing command's JSON changes — and follows the rules above:
   (issue #9530), so stdout is one JSON document whatever the stream.
 
 See [`cli/rescale.md`](cli/rescale.md).
+
+### `klt artifact` test store marker (issue #12467)
+
+`klt artifact test-store` serves a stand-in for the artifact store that a
+repo tests its artifact scripts against
+([`docs/cli/artifact.md`](cli/artifact.md#testing-against-a-test-store-test-store)).
+A report made against it is not evidence that the fleet store holds anything,
+so every such report says what it is. The client knows from the broker URL
+alone, whose path ends in `/klt-test-store`, so the marker does not depend on
+the store answering.
+
+- **Success reports.** `klt artifact put`, `preflight`, `get`, `get --all`,
+  `verify` and `delete` add `test_store: true` at the top level. A marked
+  `preflight` confirms access only to the test store.
+- **`verify`.** The report also carries `mode: "test_store"`. It never
+  carries `mode: "store"`, the value that records a verification against the
+  fleet store, so a consumer that requires `mode: "store"` rejects it without
+  knowing about test stores. The standalone `artifact_verify.py` emits the
+  same report.
+- **Error envelope.** `error.test_store: true`, beside `error.code`. It is
+  set whenever the run names a test store's URL, including
+  `broker_unreachable`, where nothing answered, and the `output_exists` of a
+  `get` that stops before it sends anything. A usage error (exit `2`) is not
+  marked.
+- **Text.** A report, or an error, ends with the line `test store: not
+  evidence storage`. `get -o -` keeps stdout for the object's bytes alone and
+  writes `klt artifact get: test store: not evidence storage` to stderr.
+- **Absent otherwise.** A report from any other broker has no `test_store`
+  field, its `verify` report is unchanged, and every `schema_version` stays
+  `1`: the fields are additive and appear only against a test store.
+
+A consumer that accepts `klt artifact` reports as evidence must reject one
+with `test_store: true`. For [offline item 2](cli/signoff.md#grading-a-store-held-layout-offline),
+`klt signoff` requires both `mode: "store"` and the absence of the
+`test_store` field.
+
+`klt artifact test-store` itself prints one report, `{schema_version: 1,
+status: "serving", test_store: true, broker, dir, port, pid}`, then serves
+until interrupted. Under `--format json` that report is on **one line**, the
+exception noted under [Success shape](#success-shape). `broker` is the URL
+the commands under test are given. A store that cannot start exits `1` with
+the shared error envelope and `error.code: "test_store_failed"`.
 
 ## Static typing of the envelope
 

@@ -6,8 +6,8 @@ caller passes in, so this module never imports :mod:`parser` back.
 
 The verb's logic lives in :mod:`klayout_tools.artifact_objects`,
 :mod:`klayout_tools.artifact_preflight`, :mod:`klayout_tools.artifact_verify`,
-:mod:`klayout_tools.artifact_verify_local`, :mod:`klayout_tools.artifact_restore`
-and :mod:`.artifact_cmd`; see docs/cli/artifact.md.
+:mod:`klayout_tools.artifact_verify_local`, :mod:`klayout_tools.artifact_restore`,
+:mod:`.artifact_cmd` and :mod:`.artifact_test_store_cmd`. See docs/cli/artifact.md.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import artifact_objects
-from . import artifact_cmd
+from . import artifact_cmd, artifact_test_store_cmd
 
 
 def add_artifact_parser(
@@ -25,9 +25,10 @@ def add_artifact_parser(
     _no_subcommand_handler: Callable[..., Any],
     _add_format_arg: Callable[..., Any],
 ) -> None:
-    """Register the ``artifact`` verb with nested ``put``/``preflight``/``get``/
-    ``verify``/``delete`` subcommands (issues #4063, #4101, #12545): the client
-    for the fleet artifact store's broker. See docs/cli/artifact.md.
+    """Register the artifact broker commands ``put``, ``preflight``, ``get``,
+    ``verify`` and ``delete`` (issues #4063, #4101, #12545). The ``test-store``
+    subcommand serves a loopback store for testing them (issue #12467).
+    See docs/cli/artifact.md.
     """
     artifact_parser = subparsers.add_parser(
         "artifact",
@@ -54,7 +55,8 @@ def add_artifact_parser(
             "Hash each file, ask the broker for a presigned PUT, upload with "
             "exactly the headers it returned, and emit one manifest entry per "
             "file. An object already stored is not re-sent and still succeeds. "
-            "An upload that fails in transit is retried on a fresh connection."
+            "An upload that fails in transit, or that the store answers with "
+            "a 500 or a 503, is retried on a fresh connection."
         ),
     )
     put_parser.add_argument("files", nargs="+", metavar="FILE", help="file(s) to store")
@@ -117,18 +119,17 @@ def add_artifact_parser(
         help="check, before a long run, that the broker will take a put for "
         "the repo `put` would use (no file, no upload)",
         description=(
-            "Ask the broker what `put` asks it -- may this caller store "
-            "evidence under this repo? -- with no file and no upload, so a "
-            "harness can run it before it submits a long job. The repo is "
-            "resolved as `put` resolves it (--repo, then "
+            "Before submitting a long job, check whether the broker accepts "
+            "an evidence put from this caller. No file or upload is needed. "
+            "The repo is resolved as for `put` (--repo, then "
             f"${artifact_objects.ENV_REPO}, then the git origin remote) and "
             "is named in the output whether the broker accepts or refuses. "
-            "Exits 0 only when the broker accepts; 1 on a refusal (its code "
-            "and message are reported), a "
-            "missing or invalid broker or repo, an unreachable broker, or an "
-            "answer no upload could use. Nothing is stored and no manifest is "
-            "written. This confirms the broker's answer now, not later: a put "
-            "after the run can still be refused or fail."
+            "Exits 0 only when the broker accepts. Exits 1 on a refusal (with "
+            "the broker's code and message), a missing or invalid broker or "
+            "repo, an unreachable broker, or an unusable answer. Nothing is "
+            "stored and no manifest is written. This confirms current access "
+            "to the selected broker only. A test store cannot confirm "
+            "fleet access. A put after the run can still fail."
         ),
     )
     _add_artifact_common_args(
@@ -265,6 +266,40 @@ def add_artifact_parser(
     )
     _add_artifact_common_args(delete_parser, repo=True, _add_format_arg=_add_format_arg)
     delete_parser.set_defaults(func=artifact_cmd.run_delete)
+
+    test_store_parser = artifact_sub.add_parser(
+        "test-store",
+        help="serve a loopback store for testing scripts that call put, "
+        "preflight, get, verify or delete (not evidence storage)",
+        description=(
+            "Serve a broker and object store over DIR on 127.0.0.1 until "
+            "interrupted, and first print the broker URL to pass to "
+            f"--broker or ${artifact_objects.ENV_BROKER} (--format json: one "
+            "JSON object on one line). Run put, preflight, get, verify and "
+            "delete against it unchanged. Every report identifies the test "
+            "store. Objects are files under DIR/objects/<key>; "
+            "DIR/faults.json, read on every request, names the failures to "
+            "produce (docs/cli/artifact.md). It is not evidence storage: a "
+            "report made against it is no proof that the fleet store holds "
+            "anything."
+        ),
+    )
+    test_store_parser.add_argument(
+        "--dir",
+        metavar="DIR",
+        required=True,
+        help="directory the store keeps its objects and faults.json in "
+        "(created if absent)",
+    )
+    test_store_parser.add_argument(
+        "--port",
+        metavar="N",
+        type=int,
+        default=0,
+        help="loopback port to listen on (default: 0, a free port)",
+    )
+    _add_format_arg(test_store_parser)
+    test_store_parser.set_defaults(func=artifact_test_store_cmd.run_test_store)
 
 
 def _add_artifact_common_args(

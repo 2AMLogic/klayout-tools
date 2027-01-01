@@ -144,6 +144,21 @@ UNUSABLE_ANSWERS: list[tuple[str, Tweak, str]] = [
         "broker_bad_response",
     ),
     (
+        "invalid-header-name",
+        _set(headers={"Bad:Name": SECRET}),
+        "broker_bad_response",
+    ),
+    (
+        "newline-in-header",
+        _set(headers={"X-Probe": f"{SECRET}\nnext"}),
+        "broker_bad_response",
+    ),
+    (
+        "unencodable-header",
+        _set(headers={"X-Probe": f"{SECRET}\u2603"}),
+        "broker_bad_response",
+    ),
+    (
         "another-documents-checksum",
         _set(headers={"x-amz-checksum-sha256": base64.b64encode(b"\0" * 32).decode()}),
         "key_mismatch",

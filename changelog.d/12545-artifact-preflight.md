@@ -15,4 +15,6 @@
   failure, where a refusal keeps `error.code: "broker_refused"` with
   `broker_status`, `broker_error` and `broker_message`. It confirms the
   broker's answer at that moment only: the `put` after the run can still be
-  refused or fail. `put` is unchanged.
+  refused or fail. Reports and errors identify a test store even when it is
+  unreachable. Both `preflight` and `put` reject malformed presigned headers
+  with `broker_bad_response` before any transfer.
