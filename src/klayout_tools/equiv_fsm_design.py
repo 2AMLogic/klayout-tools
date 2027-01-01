@@ -34,6 +34,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .equiv_coverage import paired_wire_names
+
 #: The paired module of the analysis.
 MODULE = "equiv_reset"
 #: The paired module's mapped gold registers, one net for the whole start.
@@ -94,6 +96,8 @@ class ProofPlan:
 
     autoidx: int = 1
     """The next private-name index from the analysis that exported the design."""
+    coverage: dict[str, int | None] = field(default_factory=dict)
+    """Pair and assertion counts from the analysis, before SAT imports them."""
 
     @property
     def start_step(self) -> int:
@@ -441,6 +445,32 @@ def plan_proof(
     )
 
 
+def _non_input_pairs(paired: set[str] | None, ports: Any) -> int | None:
+    """Only subtract inputs that were paired. Missing port evidence must
+    leave the proof and the other counts alone."""
+    if paired is None or not isinstance(ports, dict):
+        return None
+    inputs = set()
+    for name, port in ports.items():
+        direction = port.get("direction") if isinstance(port, dict) else None
+        if direction == "input":
+            inputs.add(name)
+        elif direction not in ("output", "inout"):
+            return None
+    return len(paired - inputs)
+
+
+def _analysis_coverage(module: dict[str, Any], stdout: str) -> dict[str, int | None]:
+    """Count paired names and generated assertions independently. Each
+    non-input comparison uses one $assert even for a multi-bit signal."""
+    paired = paired_wire_names(stdout)
+    return {
+        "paired_signals": len(paired) if paired is not None else None,
+        "non_input_pairs": _non_input_pairs(paired, module.get("ports")),
+        "asserted": sum(cell["type"] == "$assert" for cell in module["cells"].values()),
+    }
+
+
 def plan_from_analysis(
     document: dict[str, Any], signals: tuple[str, ...], stdout: str
 ) -> ProofPlan | NoPlan:
@@ -452,4 +482,5 @@ def plan_from_analysis(
     counter = proof_autoidx(stdout, document)
     if isinstance(counter, str):
         return "inconclusive", counter
-    return replace(plan, autoidx=counter)
+    coverage = _analysis_coverage(document["modules"][MODULE], stdout)
+    return replace(plan, autoidx=counter, coverage=coverage)
