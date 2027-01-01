@@ -10,7 +10,8 @@
   top-cell micrometres). Internal metal is the contact, metal and via shapes
   the cell's own wiring connects to none of its pins, so access to a pin
   through the cell's local wiring and a crossing with no via are not
-  reported. The warning is informational: `status`, `mismatches[]` and the
+  reported. As in flat extraction, a tap joins the pads in its well, and a
+  resistor body, an inductor winding or a MiM dielectric separates them. The warning is informational: `status`, `mismatches[]` and the
   error count are unchanged. The check is off by default, is echoed as
   `abstract_cell_contact_check` and replayed by `--check --rerun`. It is
   inline extraction only: refused beside `layout.netlist`, without

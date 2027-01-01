@@ -9,8 +9,76 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from ._layout import complement_well_tie
+from ._layout import region as _region
+
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .decks import ExtractionDeck
+
+
+def _pfet_only_islands(
+    layout: kdb.Layout, cell: kdb.Cell, deck: ExtractionDeck, active: kdb.Region
+) -> kdb.Region:
+    """Active islands touching a ``pfet_only`` flavour's marker (issue #4570).
+
+    A PMOS outside every ``Nwell`` (the LDPMOS, which sits in ``DNWELL``) has
+    ``Pplus`` over its diffusion, which the p-tap derivation would otherwise
+    read as substrate ties and cut out of ``active`` before the flavour could
+    claim it.
+    """
+    import klayout.db as kdb
+
+    islands = kdb.Region()
+    for flavour in deck.mos_flavours:
+        if flavour.pfet_only:
+            marker = _region(layout, cell, flavour.marker)
+            if not marker.is_empty():
+                islands += active.merged().interacting(marker)
+    return islands
+
+
+def derived_taps(
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    active: kdb.Region,
+    poly: kdb.Region,
+    nwell: kdb.Region,
+) -> kdb.Region | None:
+    """The tap geometry of a deck with no drawn ``tap`` layer (issue #1084),
+    or ``None`` when the deck draws one or declares no way to derive it.
+
+    Derived exactly how the PDK's own LVS deck recognises a tie with no
+    dedicated tap mask (see ``ExtractionDeck.tap_nplus``/``tap_pplus``). A
+    well tie is ``tap_nplus``-covered diffusion *inside* ``nwell`` (opposite
+    doping from a PMOS source/drain); a substrate tie is
+    ``tap_pplus``-covered diffusion *outside* every ``nwell`` (opposite
+    doping from an NMOS source/drain), so neither can collide with a real
+    device's own diffusion. ``- poly`` drops any sliver a gate crosses.
+
+    ``tap_nplus_complement`` (issue #2591) adds a second well-tie form for a
+    family whose own LVS deck derives n+ from the *absence* of its p+
+    implant (IHP SG13G2's ``nactiv = activ.not(psd_drw...)``): unimplanted
+    Activ inside the well, minus any piece touching a gate. Unioned with the
+    ``tap_nplus`` form so a layout drawn either way extracts the same tie.
+    """
+    if deck.tap is not None or (
+        deck.tap_nplus is None
+        and deck.tap_pplus is None
+        and deck.tap_nplus_complement is None
+    ):
+        return None
+    outside = active - nwell - _pfet_only_islands(layout, cell, deck, active)
+    taps = (
+        (_region(layout, cell, deck.tap_nplus) & active & nwell)
+        | (_region(layout, cell, deck.tap_pplus) & outside)
+    ) - poly
+    if deck.tap_nplus_complement is not None:
+        p_implant = _region(layout, cell, deck.tap_nplus_complement)
+        taps = taps | complement_well_tie(active, poly, nwell, p_implant)
+    return taps
 
 
 def connect_tap_ties(

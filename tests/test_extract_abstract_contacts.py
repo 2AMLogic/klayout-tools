@@ -187,8 +187,8 @@ def test_contact_check_and_extraction_share_one_lef_read(tmp_path):
     warnings = []
     with patch.object(
         extract_abstract,
-        "read_lef_macro_pin_ports",
-        wraps=extract_abstract.read_lef_macro_pin_ports,
+        "parse_lef_macro_pin_ports",
+        wraps=extract_abstract.parse_lef_macro_pin_ports,
     ) as read:
         extract_netlist_from_layout(
             str(gds),
@@ -197,7 +197,7 @@ def test_contact_check_and_extraction_share_one_lef_read(tmp_path):
             abstract_cell_lef_paths=(str(lef),),
             abstract_contacts_out=warnings,
         )
-    read.assert_called_once_with(str(lef))
+    read.assert_called_once_with(lef.read_text())
     assert warnings == []
 
 

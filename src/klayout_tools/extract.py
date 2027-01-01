@@ -148,7 +148,6 @@ from . import extract_resistor_bends as _bends
 from . import extract_split_terminal as _split_terminal
 from . import parasitics_temperature as _rc_temperature
 from ._annotation import is_reserved_annotation_layer
-from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
 from ._layout import texts as _texts
 
@@ -236,7 +235,11 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
 from .extract_cap_top_plate import _recognised_capacitor_top_regions
-from .extract_core_connectivity import connect_metal_stack, connect_tap_ties
+from .extract_core_connectivity import (
+    connect_metal_stack,
+    connect_tap_ties,
+    derived_taps,
+)
 from .extract_declared_ports import (
     ResistancePort,
     require_measured_nets,
@@ -3142,6 +3145,7 @@ def extract_netlist_from_layout(
     hierarchical: bool = False,
     parasitics_exclude_mom_cap_metal: bool = False,
     abstract_contacts_out: list[str] | None = None,
+    abstract_lefs_out: list[list[str]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3189,7 +3193,8 @@ def extract_netlist_from_layout(
     which ``resolution_source`` reports as ``"request"`` (#9929). A list
     passed as ``abstract_contacts_out`` (#12497) opts in to
     :func:`~klayout_tools.extract_abstract_contacts.parent_contact_warnings`
-    and receives its warnings.
+    and receives its warnings. ``abstract_lefs_out`` receives
+    ``[path, sha256]`` of the bytes parsed from each LEF, in precedence order.
 
     ``pdk_info`` (issue #2658) is the caller's resolved
     :func:`~klayout_tools.pdk.find_pdk` dict, or ``None`` when neither
@@ -3492,7 +3497,9 @@ def extract_netlist_from_layout(
             layout, deck, abstract_instances, abstract_cell_pins
         )
         if abstract_cell_lef_paths:
-            lef_macros = load_abstract_cell_lefs(abstract_cell_lef_paths)
+            lef_macros = load_abstract_cell_lefs(
+                abstract_cell_lef_paths, abstract_lefs_out
+            )
             # Issue #2658: probe each PORT on its mapped metal first. Without
             # a PDK layer map the points remain role-free.
             abstract_cell_lef_layer_roles = lef_layer_probe_roles(deck, pdk_info)
@@ -4599,30 +4606,6 @@ def _connect_mos_capacitors(
         l2n.connect(sd, contact)
 
 
-def _deck_complement_well_tie(
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    deck: ExtractionDeck,
-    active: kdb.Region,
-    poly: kdb.Region,
-    well: kdb.Region,
-) -> kdb.Region:
-    """The deck's ``tap_nplus_complement`` well-tie geometry (issue #2591),
-    or an empty ``Region`` when the deck does not declare that layer.
-
-    Kept out of ``_extract_netlist`` so the optional complement form does
-    not add a branch to that (already baselined) function's complexity.
-    """
-    if deck.tap_nplus_complement is None:
-        return _region(layout, top_cell, None)
-    return _complement_well_tie(
-        active,
-        poly,
-        well,
-        _region(layout, top_cell, deck.tap_nplus_complement),
-    )
-
-
 def _netlist_extractor(deck: ExtractionDeck) -> Callable[..., Any]:
     """The netlist-extraction function for ``deck``: the FinFET recogniser
     (:func:`klayout_tools.extract_finfet.extract_netlist_tuple`, issue #2761)
@@ -4731,27 +4714,6 @@ def _apply_declared_pins(
         warnings.extend(
             duplicate_pin_warnings(netlist, top_name, declared_pins, kind="declared")
         )
-
-
-def _pfet_only_islands(
-    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck, active: kdb.Region
-) -> kdb.Region:
-    """Active islands touching a ``pfet_only`` flavour's marker (issue #4570).
-
-    A PMOS outside every ``Nwell`` (the LDPMOS, which sits in ``DNWELL``) has
-    ``Pplus`` over its diffusion, which the p-tap derivation would otherwise
-    read as substrate ties and cut out of ``active`` before the flavour could
-    claim it.
-    """
-    import klayout.db as kdb
-
-    islands = kdb.Region()
-    for flavour in deck.mos_flavours:
-        if flavour.pfet_only:
-            marker = _region(layout, top_cell, flavour.marker)
-            if not marker.is_empty():
-                islands += active.merged().interacting(marker)
-    return islands
 
 
 def _extract_connected_netlist(
@@ -5211,61 +5173,18 @@ def _extract_netlist(
     dummy_devices_dropped += mos_capacitor_dummy_dropped
 
     # Derived tap for a PDK family with no distinct tap layer (issue #1084):
-    # when the deck declares no `tap` but does declare one or both of
-    # `tap_nplus`/`tap_pplus`, derive an equivalent tap region from the
-    # deck's own `active`/`nwell` plus those implant layers -- exactly how
-    # the PDK's own official LVS deck recognises a well/substrate tie with
-    # no dedicated tap mask (see `ExtractionDeck.tap_nplus`/`tap_pplus`'s
-    # docstring for the full derivation and doping-side reasoning). A well
-    # tie is `tap_nplus`-covered diffusion *inside* `nwell` (opposite
-    # doping from an ordinary PMOS source/drain, which is `tap_pplus`-
-    # covered there); a substrate tie is `tap_pplus`-covered diffusion
-    # *outside* every `nwell` (opposite doping from an ordinary NMOS
-    # source/drain, `tap_nplus`-covered there) -- so this can never collide
-    # with a real device's own source/drain diffusion. `- poly` drops any
-    # sliver still crossed by a gate, matching the PDK's own "AND COMP NOT
-    # Poly2" tie derivation the issue's own guidance cites.
-    #
-    # `tap` computed this way feeds the *same* tap/`tap_substrate`
-    # connectivity mechanism below (issue #490) a directly-drawn `tap`
-    # layer already uses, so nothing downstream needs a second, parallel
-    # code path. `tap_declared` records whether *some* tap mechanism (drawn
-    # or derived) exists for this deck -- gating the connectivity block
-    # below the same way `deck.tap is not None` alone used to.
-    #
-    # `tap_nplus_complement` (issue #2591) adds a second well-tie form for a
-    # family whose own LVS deck derives n+ from the *absence* of its p+
-    # implant (IHP SG13G2's `nactiv = activ.not(psd_drw...)`): unimplanted
-    # Activ inside the well, minus any piece touching a gate (see
-    # `_complement_well_tie`). Unioned with the positive `tap_nplus` form so
-    # a layout drawn either way extracts the same tie.
+    # see `derived_taps` for the doping-side reasoning. It feeds the *same*
+    # tap/`tap_substrate` connectivity mechanism below (issue #490) a
+    # directly-drawn `tap` layer already uses. `tap_declared` records whether
+    # *some* tap mechanism (drawn or derived) exists for this deck.
     tap_declared = deck.tap is not None
-    if deck.tap is None and (
-        deck.tap_nplus is not None
-        or deck.tap_pplus is not None
-        or deck.tap_nplus_complement is not None
-    ):
-        tap_nplus_region = _region(layout, top_cell, deck.tap_nplus)
-        tap_pplus_region = _region(layout, top_cell, deck.tap_pplus)
-        # `nwell_body_cover`, not `nwell` (issue #1911): this is a
-        # body-identity *classification* -- which doping side of the well a
-        # tie strip sits on -- so it must read the well as *drawn*, not as
-        # `--abstract-cells` erasure left it (see `nwell_body_cover`'s own
-        # comment above).
-        tap = (
-            (tap_nplus_region & active & nwell_body_cover)
-            | (
-                tap_pplus_region
-                & (
-                    active
-                    - nwell_body_cover
-                    - _pfet_only_islands(layout, top_cell, deck, active)
-                )
-            )
-        ) - poly
-        tap = tap | _deck_complement_well_tie(
-            layout, top_cell, deck, active, poly, nwell_body_cover
-        )
+    # `nwell_body_cover`, not `nwell` (issue #1911): this is a body-identity
+    # *classification* -- which doping side of the well a tie strip sits on
+    # -- so it must read the well as *drawn*, not as `--abstract-cells`
+    # erasure left it (see `nwell_body_cover`'s own comment above).
+    derived_tap = derived_taps(layout, top_cell, deck, active, poly, nwell_body_cover)
+    if derived_tap is not None:
+        tap = derived_tap
         # Exclude the derived tie geometry from `active` before the NMOS/
         # PMOS source/drain split just below, so a tie strip is never also
         # registered as ordinary device-terminal diffusion (`nfet_sd`/

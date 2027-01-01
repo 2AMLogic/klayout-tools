@@ -14,15 +14,10 @@ and wires that black box back into the surrounding extracted netlist as a
 independent ``--def-net-names`` net-renaming pass
 (:func:`_def_net_name_probes` / :func:`_apply_def_net_name_overrides`, issue
 #951), which shares this module's DEF shape-property scanning but is
-otherwise unrelated to cell abstraction; it stayed alongside these functions
-in ``extract.py`` before this split and is moved verbatim rather than split
-again.
+otherwise unrelated to cell abstraction.
 
-This is the same shape as the SPEF-export split (``extract_spef.py``, issue
-#1195): a self-contained, single-purpose subsystem that used to live inline
-in the 8800-line extraction engine, with only two call sites, both in
-``extract.py`` (``run_extract_klayout_engine``'s pre-extraction erase/mask
-setup and ``_extract_netlist``'s pin resolution + wiring). Every function
+Its two call sites are in ``extract.py``: the pre-extraction erase/mask setup
+and ``_extract_netlist``'s pin resolution + wiring. Every function
 here takes the caller's ``layout``/``top_cell``/``deck`` as explicit
 parameters -- nothing closes over ``extract.py``'s module state.
 
@@ -37,6 +32,8 @@ here, the same way it already imports ``ExtractError``/``_write_spef`` from
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import io
 import os
 import re
 from typing import TYPE_CHECKING, Any
@@ -67,7 +64,7 @@ from .extract_warnings import (
 from .extract_warnings import (
     isolated_substrate_global_warning as isolated_substrate_global_warning,
 )
-from .lef_header import read_lef_macro_pin_ports
+from .lef_header import parse_lef_macro_pin_ports
 from .pdk import load_gds_to_lef_layer_map, resolve_klayout_layer_map
 
 if TYPE_CHECKING:
@@ -696,21 +693,28 @@ def abstract_cell_lef_files(lef_paths: tuple[str, ...]) -> Iterable[str]:
             yield path
 
 
-def load_abstract_cell_lefs(lef_paths: tuple[str, ...]) -> LefMacros:
+def load_abstract_cell_lefs(
+    lef_paths: tuple[str, ...], read_out: list[list[str]] | None = None
+) -> LefMacros:
     """Read ``--abstract-cell-lef`` files into ``{macro: (path, {pin: boxes})}``.
 
     The first definition wins. Directories contribute their immediate
     ``*.lef`` and ``*.tlef`` files in filename order at that argument's position.
+    ``read_out`` receives ``[path, sha256]`` of the bytes parsed from each.
     """
     macros: LefMacros = {}
     for entry in abstract_cell_lef_files(lef_paths):
         try:
-            parsed = read_lef_macro_pin_ports(entry)
+            with open(entry, "rb") as handle:
+                data = handle.read()
         except OSError as exc:
             raise ExtractError(
                 f"could not read --abstract-cell-lef '{entry}': {exc}"
             ) from exc
-        for macro_name, pins in parsed.items():
+        if read_out is not None:
+            read_out.append([entry, hashlib.sha256(data).hexdigest()])
+        text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace")
+        for macro_name, pins in parse_lef_macro_pin_ports(text.read()).items():
             macros.setdefault(macro_name, (entry, pins))
     return macros
 

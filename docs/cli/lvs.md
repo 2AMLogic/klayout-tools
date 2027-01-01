@@ -6036,12 +6036,22 @@ see what a contact joins, compare those placements without abstraction.
 **What counts as internal metal.** Before the cell's devices are erased, the
 check traces the cell's own wiring from each pin extraction resolves for it
 (in-cell labels, `abstract_cell_pins`, `abstract_cell_lef` ports), through
-diffusion (split at each gate), poly, drawn taps, contacts, metals and
-routing vias. On SKY130, two pads joined through a drawn tap can both reach
-a metal pin. A MiM capacitor's top-plate via does not connect to the bottom
-plate just because they overlap. The contact, metal and routing via shapes
-that the trace does not reach are internal. A parent wire that reaches a
-pin through the cell's own wiring, away from its label, is not reported.
+diffusion (split at each gate), poly, taps, contacts, metals and routing
+vias. It follows the same rules as flat extraction:
+
+- A tap, drawn (SKY130) or derived from implants (GF180MCU, SG13G2,
+  SG13CMOS5L), joins its contacts to the other taps in the same well or in
+  the same substrate. Two pads joined only that way can both reach a metal
+  pin.
+- A recognised device ends the wire. The body of a marked resistor (poly,
+  diffusion or metal) and the winding of a recognised inductor do not
+  conduct, so the far end is internal unless it has a pin of its own.
+- A MiM capacitor's top-plate via does not connect to the bottom plate under
+  it, whether the cell or the parent draws the via.
+
+The contact, metal and routing via shapes that the trace does not reach are
+internal. A parent wire that reaches a pin through the cell's own wiring,
+away from its label, is not reported.
 
 **What counts as a contact.** A shape drawn outside every abstracted cell
 that overlaps or abuts an internal shape on the same layer, or on a layer
@@ -6058,9 +6068,10 @@ via between them is not reported.
   abstracted placements whose own shapes overlap or abut are not examined.
 - A parent stub that touches internal metal and leads nowhere is reported
   like any other contact.
-- The trace passes through poly and diffusion, so metal that a pin reaches
-  only through a resistor body counts as pin metal, and a contact on it is
-  not reported.
+- A MiM capacitor's top plate and the vias on it are not examined. A parent
+  via or metal that lands only on those is not reported.
+- The trace reads each cell on its own. Pads joined only through a well, a
+  wire or a device marker that is drawn outside the cell count as separate.
 - A pin labelled on a well, or bound to the substrate, marks no metal. Metal
   tied to such a pin only through a tap counts as internal.
 - A LEF port is read at the centre of each port rectangle. `klt lvs`

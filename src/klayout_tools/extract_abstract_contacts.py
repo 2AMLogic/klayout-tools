@@ -12,13 +12,18 @@ before the cell's device layers are erased, while the cell's own connectivity
 can still say which of its metal reaches a pin:
 
 1. Per matched cell type, a cell-local connectivity pass (diffusion, poly,
-   drawn taps, contacts, metals, routing vias) finds the conductors that
-   carry one of the cell's resolved pins. Other routing shapes are *internal*.
+   taps and the wells they tie, contacts, metals, routing vias) finds the
+   conductors that carry one of the cell's resolved pins. Other routing
+   shapes are *internal*.
 2. Per placement, each internal shape is tested against the shapes drawn
    outside every abstracted cell, on the same layer and on the layers the
    deck connects to it (a via to the metal above and below, the contact to
    the first metal). KLayout joins shapes that overlap or touch, so that is
    the test.
+
+Both steps use the flat extractor's own device cuts (:func:`_conductors`): a
+resistor body or an inductor winding does not conduct, and a MiM top-plate
+via does not reach the bottom plate under it.
 
 The result is a warning, never a verdict: the check cannot tell a short from
 a deliberate connection to an undeclared node.
@@ -27,18 +32,28 @@ a deliberate connection to an undeclared node.
 from __future__ import annotations
 
 from itertools import pairwise
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ._layout import region as _region
+from .erc_islands import partition_region_by_islands, sorted_islands
 from .extract_abstract import (
     _matches_abstract_pattern,
     _resolve_abstract_cell_pins,
     _sanitize_instance_name,
 )
-from .extract_cap_top_plate import _exclude_capacitor_top_via_overlap
-from .extract_core_connectivity import connect_metal_stack, connect_tap_ties
+from .extract_cap_top_plate import capacitor_plate_regions
+from .extract_core_connectivity import (
+    connect_metal_stack,
+    connect_tap_ties,
+    derived_taps,
+)
+from .extract_inductors import cut_inductor_windings, port_layers
+from .extract_mos_capacitor import _resolve_mos_capacitors
+from .extract_passive_regions import device_cut_conductors
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
@@ -68,6 +83,101 @@ def connected_layers(deck: ExtractionDeck) -> dict[Layer, list[Layer]]:
     return joined
 
 
+class _Conductors(NamedTuple):
+    """A cell's drawn conductors with its recognised devices cut out."""
+
+    poly: kdb.Region
+    active: kdb.Region
+    metals: list[kdb.Region]
+    vias: list[kdb.Region]
+    #: One inductor port pin each, with the metal levels it joins.
+    ports: list[tuple[kdb.Region, list[int]]]
+
+
+def _conductors(
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    metals: list[kdb.Region],
+    vias: list[kdb.Region],
+) -> _Conductors:
+    """``metals`` and ``vias`` of ``cell``, and its poly and diffusion, after
+    the cuts the flat extractor makes before it builds its nets: resistor
+    bodies, MiM top-plate vias over the bottom plate (#364) and inductor
+    windings. An inductor's port pin stays a conductor on each metal it
+    joins. A level no device cuts is returned as the region passed in."""
+    poly, active, metals, vias = device_cut_conductors(
+        layout,
+        cell,
+        deck,
+        _region(layout, cell, deck.poly),
+        _region(layout, cell, deck.active),
+        metals,
+        vias,
+    )
+    metals, vias, inductors = cut_inductor_windings(layout, cell, deck, metals, vias)
+    metals = list(metals)
+    ports: list[tuple[kdb.Region, list[int]]] = []
+    for found in inductors:
+        if found.markers.is_empty():
+            continue
+        entry = found.entry
+        shared = entry.windings if entry.pins_join_every_winding else ()
+        for _layer, port, metal in zip(
+            port_layers(entry), found.ports, entry.port_metals, strict=True
+        ):
+            joined = {entry.port_metal, metal, *shared} - {None}
+            levels = [i for i, drawn in enumerate(deck.metals) if drawn in joined]
+            ports.append((port, levels))
+            for level in levels:
+                metals[level] = metals[level] + port
+    return _Conductors(poly, active, metals, vias, ports)
+
+
+def _connect_taps(
+    l2n: kdb.LayoutToNetlist,
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    nwell: kdb.Region,
+    tap: kdb.Region,
+    contact: kdb.Region,
+) -> None:
+    """Join each tap to its contacts, and through its well or the substrate
+    to the other taps there. An isolated p-well is a substrate of its own."""
+    islands = sorted_islands(
+        _region(layout, cell, deck.substrate_isolation),
+        nwell if deck.substrate_isolation_needs_nwell_ring else None,
+    )
+    shared, isolated = partition_region_by_islands(tap - nwell, islands)
+    l2n.connect(nwell)
+    connect_tap_ties(l2n, nwell, tap, contact, (shared, *isolated))
+    for index, ties in enumerate((shared, *isolated)):
+        l2n.connect_global(ties, f"{deck.substrate_net}_{index}")
+
+
+def _connect_capacitor_top_plates(
+    l2n: kdb.LayoutToNetlist,
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    metals: list[kdb.Region],
+) -> None:
+    """Join the metal over each MiM top plate through the plate and its vias,
+    which :func:`_conductors` cut from the routing vias."""
+    for capacitor in deck.capacitors:
+        if capacitor.top_plate_via is None or capacitor.top_plate_via not in deck.vias:
+            continue
+        plate, bottom = capacitor_plate_regions(layout, cell, capacitor)
+        if plate.is_empty() or bottom.is_empty():
+            continue
+        vias = _region(layout, cell, capacitor.top_plate_via) & plate
+        l2n.connect(plate)
+        l2n.connect(vias)
+        l2n.connect(plate, vias)
+        l2n.connect(vias, metals[deck.vias.index(capacitor.top_plate_via) + 1])
+
+
 def internal_conductors(
     layout: kdb.Layout,
     cell: kdb.Cell,
@@ -79,23 +189,35 @@ def internal_conductors(
     connects to none of its pins, per layer, in cell-local coordinates.
 
     Must run before the cell's device layers are erased. Trace diffusion
-    split at the gate, poly, drawn taps, contacts, metals and routing vias.
+    split at the gate, poly, drawn or derived taps, contacts, metals and
+    routing vias, with the recognised devices cut out (:func:`_conductors`).
     A pin's access point marks the conductor on its own layer. A LEF port
     with no layer role marks every metal and the poly
     under it. A pin bound to a well or the substrate marks no metal.
     """
     import klayout.db as kdb
 
-    active = _region(layout, cell, deck.active)
-    poly = _region(layout, cell, deck.poly)
+    poly, active, metals, vias, ports = _conductors(
+        layout,
+        cell,
+        deck,
+        [_region(layout, cell, layer) for layer in deck.metals],
+        [_region(layout, cell, layer) for layer in deck.vias],
+    )
     contact = _region(layout, cell, deck.contact)
-    metals = [_region(layout, cell, layer) for layer in deck.metals]
-    vias = [_region(layout, cell, layer) for layer in deck.vias]
-    # A MiM top-plate via can legally overlap the bottom metal without
-    # connecting to it. Use the same cut as the flat extractor (#364).
-    vias = _exclude_capacitor_top_via_overlap(layout, cell, deck, vias)
+    nwell = _region(layout, cell, deck.nwell)
     gate = active & poly
     source_drain = active - poly
+    if deck.tap is not None:
+        tap = _region(layout, cell, deck.tap)
+    else:
+        # As in flat extraction, a MOS capacitor's diffusion is never a tie.
+        dummy = _region(layout, cell, deck.dummy)
+        uncapped = _resolve_mos_capacitors(
+            layout, cell, deck, active, poly, nwell, dummy
+        )[1]
+        tap = derived_taps(layout, cell, deck, uncapped, poly, nwell) or kdb.Region()
+        source_drain -= tap
 
     l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, cell, []))
     for conductor in (source_drain, gate, poly, contact):
@@ -103,12 +225,13 @@ def internal_conductors(
     l2n.connect(gate, poly)
     l2n.connect(source_drain, contact)
     l2n.connect(poly, contact)
-    if deck.tap is not None:
-        tap = _region(layout, cell, deck.tap)
-        nwell = _region(layout, cell, deck.nwell)
-        l2n.connect(nwell)
-        connect_tap_ties(l2n, nwell, tap, contact, ())
+    _connect_taps(l2n, layout, cell, deck, nwell, tap, contact)
     connect_metal_stack(l2n, contact, metals, vias, [])
+    _connect_capacitor_top_plates(l2n, layout, cell, deck, metals)
+    for port, levels in ports:
+        l2n.connect(port)
+        for level in levels:
+            l2n.connect(port, metals[level])
     l2n.extract_netlist()
 
     layers = (deck.contact, *deck.metals, *deck.vias)
@@ -140,9 +263,7 @@ def internal_conductors(
 
 
 def _placement_contacts(
-    top_cell: kdb.Cell,
-    abstracted: list[int],
-    parent_layers: dict[Layer, int],
+    parent_shapes: dict[Layer, Callable[[kdb.Box], kdb.Region]],
     joined: dict[Layer, list[Layer]],
     internal: dict[Layer, kdb.Region],
     trans: kdb.ICplxTrans,
@@ -155,15 +276,12 @@ def _placement_contacts(
     for layer, local in internal.items():
         mine = local.transformed(trans)
         for other in joined[layer]:
-            if other not in parent_layers:
+            if other not in parent_shapes:
                 continue
-            nearby = top_cell.begin_shapes_rec_touching(
-                parent_layers[other], mine.bbox()
-            )
-            nearby.unselect_cells(abstracted)
-            if nearby.at_end():
+            nearby = parent_shapes[other](mine.bbox())
+            if nearby.is_empty():
                 continue
-            parent = kdb.Region(nearby).interacting(mine)
+            parent = nearby.interacting(mine)
             if parent.is_empty():
                 continue
             # Edge intersections include corner touches as zero-length edges.
@@ -200,20 +318,50 @@ def _placement_contacts(
     return sorted(contacts, key=lambda c: (c[0], c[2].x, c[2].y))
 
 
-def _parent_layers(
-    layout: kdb.Layout, top_cell: kdb.Cell, abstracted: list[int], layers: list[Layer]
-) -> dict[Layer, int]:
-    """The layout index of each of ``layers`` that carries at least one shape
-    outside every abstracted cell."""
-    found: dict[Layer, int] = {}
-    for layer in layers:
-        index = layout.find_layer(*layer)
-        if index is None:
-            continue
-        shapes = top_cell.begin_shapes_rec(index)
+def _parent_shapes(
+    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck, abstracted: list[int]
+) -> dict[Layer, Callable[[kdb.Box], kdb.Region]]:
+    """For each checked layer with a shape outside every abstracted cell, a
+    lookup of those shapes near a box. Where a recognised device anywhere in
+    the layout cuts the layer, the shapes carry the same cut."""
+    import klayout.db as kdb
+
+    def outside(index: int, box: kdb.Box | None = None) -> kdb.RecursiveShapeIterator:
+        shapes = (
+            top_cell.begin_shapes_rec(index)
+            if box is None
+            else top_cell.begin_shapes_rec_touching(index, box)
+        )
         shapes.unselect_cells(abstracted)
-        if not shapes.at_end():
-            found[layer] = index
+        return shapes
+
+    def drawn(index: int) -> Callable[[kdb.Box], kdb.Region]:
+        return lambda box: kdb.Region(outside(index, box))
+
+    def indexed(shapes: kdb.Shapes) -> Callable[[kdb.Box], kdb.Region]:
+        return lambda box: kdb.Region(
+            [shape.polygon for shape in shapes.each_touching(box)]
+        )
+
+    layers = (*deck.metals, *deck.vias)
+    raw = [_region(layout, top_cell, layer) for layer in layers]
+    levels = len(deck.metals)
+    cut = _conductors(layout, top_cell, deck, raw[:levels], raw[levels:])
+    after_cuts = dict(zip(layers, (*cut.metals, *cut.vias), strict=True))
+    before_cuts = dict(zip(layers, raw, strict=True))
+    found: dict[Layer, Callable[[kdb.Box], kdb.Region]] = {}
+    for layer in (deck.contact, *layers):
+        index = layout.find_layer(*layer)
+        if index is None or outside(index).at_end():
+            continue
+        after = after_cuts.get(layer)
+        if after is None or after is before_cuts[layer]:
+            found[layer] = drawn(index)
+            continue
+        remaining = kdb.Shapes()
+        remaining.insert(kdb.Region(outside(index)) & after)
+        if not remaining.is_empty():
+            found[layer] = indexed(remaining)
     return found
 
 
@@ -265,10 +413,10 @@ def parent_contact_warnings(
         for index in top_cell.called_cells()
         if _matches_abstract_pattern(layout.cell(index).name, patterns)
     ]
-    joined = connected_layers(deck)
-    parent_layers = _parent_layers(layout, top_cell, abstracted, list(joined))
-    if not parent_layers:
+    parent_shapes = _parent_shapes(layout, top_cell, deck, abstracted)
+    if not parent_shapes:
         return []
+    joined = connected_layers(deck)
 
     grouped: dict[int, list[kdb.ICplxTrans]] = {}
     for cell_index, trans in instances:
@@ -284,9 +432,7 @@ def parent_contact_warnings(
             continue
         affected: list[str] = []
         for index, trans in enumerate(transforms):
-            contacts = _placement_contacts(
-                top_cell, abstracted, parent_layers, joined, internal, trans
-            )
+            contacts = _placement_contacts(parent_shapes, joined, internal, trans)
             if contacts:
                 name = _sanitize_instance_name(f"{cell.name}_{index}")
                 affected.append(_placement_text(name, trans, contacts, layout.dbu))

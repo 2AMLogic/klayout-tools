@@ -2393,6 +2393,7 @@ def _resolve_layout(
         # minutes-long) inline extraction, on `klt extract`'s own timer.
         progress_scope = extract_layout_progress(progress)
         contacts = contact_warnings_out(abstraction)  # issue #12497, opt-in
+        lefs_read: list[list[str]] = []  # a checkpoint binds the bytes parsed
         try:
             # Borrow the extracted netlist for the duration of the LVS comparison
             # when the caller supplies its extractor lifetime.
@@ -2440,9 +2441,7 @@ def _resolve_layout(
                 # --deck-option`. `None` when the field was never given,
                 # unchanged from every request that predates it.
                 deck_options=deck_options,
-                # Issue #2686: `request.layout.label_layers` -- mirrors `klt
-                # extract --label-layer`. `None` when the field was never
-                # given, unchanged from every request that predates it.
+                # Issue #2686: as `klt extract --label-layer`; `None` if not given.
                 label_layers=label_layers,
                 # Issue #2853: `layout.abstract_cells`/`abstract_cell_lef`, as `klt
                 # extract --abstract-cells`/`--abstract-cell-lef`; `()` if not given.
@@ -2457,6 +2456,7 @@ def _resolve_layout(
                 # loaded layout before pin resolution; `None` when never given.
                 abstract_cell_pins=_declared_pins(abstraction),
                 abstract_contacts_out=contacts,
+                abstract_lefs_out=lefs_read,
                 # Issue #4347: `request.layout.def_net_names`/`def_pins`
                 # (validated by `_parse_layout_def_net_names`/
                 # `_parse_layout_def_pins`), mirroring `klt extract
@@ -2505,7 +2505,7 @@ def _resolve_layout(
                 top=top_cell_name,
                 layout_path=layout_file,
                 deck=deck_name,
-                extraction=identity,
+                extraction={**identity, "abstract_cell_lef": lefs_read},
                 state={
                     "abstracted_cells": list(_abstracted_cells),
                     "pin_renames": _pin_renames,
