@@ -2,7 +2,8 @@
 streams and renders are what they claim, that the notes say what the packaged
 files say, and that the same commit packs to the same bytes. Fixtures are
 described in ``tests/helpers/block_release_fixture.py``; the check side is in
-``tests/test_block_release_check.py``.
+``tests/test_block_release_check.py`` and
+``tests/test_block_release_check_evidence.py``.
 """
 
 from __future__ import annotations

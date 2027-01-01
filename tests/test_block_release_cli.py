@@ -1,7 +1,7 @@
 """The ``klt release`` CLI (issue #12407): envelopes and exit codes of
 ``pack``, ``check`` and ``publish``. The behaviour behind them is in
-``tests/test_block_release_pack.py``, ``test_block_release_check.py`` and
-``test_block_release_remote.py``.
+``tests/test_block_release_pack.py``, ``test_block_release_check.py``,
+``test_block_release_check_evidence.py`` and ``test_block_release_remote.py``.
 """
 
 from __future__ import annotations
