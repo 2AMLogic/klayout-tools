@@ -16,6 +16,8 @@ translation", "Pins" and "Layout-free mode" -- and are not restated here.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 from typing import Any
 
 from . import env_provenance_repo
@@ -244,7 +246,7 @@ def run_lef_abstract(
     # Issue #2769: validate the bytes actually written, not `pins_report`.
     # Expected pins come from the original descriptor, so a pin the writer
     # dropped (or put in the wrong macro) cannot pass by construction.
-    lef_text = _read_back_lef(output_path)
+    lef_text, output_sha256, output_size_bytes = _read_back_lef(output_path)
     self_check = check_lef_structure(
         lef_text,
         {macro_name: [pin["name"] for pin in descriptor["pins"]]},
@@ -268,6 +270,8 @@ def run_lef_abstract(
         "file": env_provenance_repo.input_envelope(layout_path),  # None -> absent
         "socket": socket_path,
         "output": output_path,
+        "output_sha256": output_sha256,
+        "output_size_bytes": output_size_bytes,
         "macro_name": macro_name,
         "class": macro_class,
         "site": None,
@@ -613,16 +617,11 @@ def _synthesized_pin_box(
 # matched upper-case, identifiers are compared exactly (case preserved).
 
 
-def _read_back_lef(output_path: str) -> str:
-    """Read the just-written LEF back from disk for :func:`check_lef_structure`.
-
-    The self-check deliberately validates the bytes actually on disk, not the
-    in-memory data the writer was handed. A read/decode failure is an
-    application error (:class:`LefAbstractError`, CLI exit 1), not a
-    structural finding."""
+def _read_back_lef(output_path: str) -> tuple[str, str, int]:
+    """Return UTF-8 text, SHA-256 and byte count from the same on-disk LEF bytes."""
     try:
-        with open(output_path, encoding="utf-8") as handle:
-            return handle.read()
+        data = Path(output_path).read_bytes()
+        return data.decode("utf-8"), hashlib.sha256(data).hexdigest(), len(data)
     except (OSError, UnicodeDecodeError) as exc:
         raise LefAbstractError(
             f"could not read back LEF abstract '{output_path}' for its "

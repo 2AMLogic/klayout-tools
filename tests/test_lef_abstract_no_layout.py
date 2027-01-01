@@ -55,6 +55,7 @@ def test_no_layout_emits_synthesized_black_box(tmp_path, monkeypatch):
         tmp_path, monkeypatch, descriptor=descriptor
     )
     assert report["schema_version"] == 2
+    base._assert_output_identity(report)
     assert report["self_check"]["status"] == "pass"
     assert report["file"] == {"path": None, "scope": "absent"}
     assert report["size_um"] == {"width": 5.0, "height": 5.0}
@@ -224,12 +225,15 @@ def test_no_layout_usage_errors_exit_2(tmp_path, capsys, extra):
     assert not (tmp_path / "o.lef").exists()
 
 
-def test_cli_no_layout_json(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("default_output", [False, True])
+def test_cli_no_layout_json(tmp_path, monkeypatch, capsys, default_output):
     _isolate_pdk(monkeypatch, tmp_path)
     install_root = tmp_path / "install"
     _make_pdk_install(install_root, "sky130A")
     monkeypatch.setenv("PDK_ROOT", str(install_root))
     socket_path = _write_socket(_basic_descriptor(), tmp_path / "socket.json")
+    monkeypatch.chdir(tmp_path)
+    output = "analog_block.lef" if default_output else str(tmp_path / "out.lef")
     exit_code = main(
         [
             "lef-abstract",
@@ -240,8 +244,7 @@ def test_cli_no_layout_json(tmp_path, monkeypatch, capsys):
             "analog_block",
             "--cell-library",
             "sky130_fd_sc_hd",
-            "-o",
-            str(tmp_path / "out.lef"),
+            *([] if default_output else ["-o", output]),
             "--format",
             "json",
         ]
@@ -250,6 +253,8 @@ def test_cli_no_layout_json(tmp_path, monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["file"] == {"path": None, "scope": "absent"}
     assert payload["obs_mode"] == "detailed"
+    assert payload["output"] == output
+    base._assert_output_identity(payload)
 
 
 def test_no_layout_reports_zero_duplicate_shapes(tmp_path, monkeypatch):

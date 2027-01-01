@@ -431,6 +431,8 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
   "file": {"path": "analog_block.gds", "scope": "repo"},
   "socket": "analog_block.socket.json",
   "output": "analog_block.lef",
+  "output_sha256": "6ae49b99bc55d281b14ea8ad3c1fa4954107abf9e9b5e8095fefce6e3160ddbd",
+  "output_size_bytes": 544,
   "macro_name": "analog_block",
   "class": "BLOCK",
   "site": null,
@@ -475,6 +477,8 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `file` | object | (issue #2703) The input layout as `{path, scope}` (`schema_version` 2): repo-relative `path` with `scope: "repo"`, or `path: null` with `scope: "external"` outside any repo. |
 | `socket` | string | Echo of the socket path exactly as provided. |
 | `output` | string | The LEF path actually written. |
+| `output_sha256` | string | SHA-256 of the exact LEF bytes read back from disk, as 64 lowercase hexadecimal digits. |
+| `output_size_bytes` | integer | Size of the generated LEF in bytes, including all line endings and the final newline. |
 | `macro_name` | string | Echo of `--macro-name`. |
 | `class` | string | Echo of `--class` (default `"BLOCK"`). |
 | `site` | null | Always `null` in this version — this command never declares a `SITE` reference (real hard-macro LEFs, e.g. sky130's own SRAM macros, declare none either); reserved for a future explicit `--site` flag. |
@@ -495,7 +499,13 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `warnings` | array\<string\> | Non-fatal notes: a pin fell back to synthesized geometry, a pin's layer did not resolve to a known routing LEF layer, a routing layer's `routing_resource` entry could not enumerate a track grid (no usable `DIRECTION`/`PITCH`/`WIDTH` — that layer reports `free_tracks: null` instead of a guess), or, since issue #10902, a `PORT` covered by `OBS` on a higher layer (`obs_covering_layers`), a `coarse`-mode opening that does not reach the outline edge, or a `coarse`-mode layer left closed for want of a usable `WIDTH + SPACING` (see "Pin access through the obstruction"). `[]` on a run with no such notes. |
 | `self_check` | object | Structural self-check of the LEF file **read back from disk** after writing (issue #2769) — see "Structural self-check" below. `{status, findings, missing_macros, unexpected_macros}`; `status` is `"pass"` or `"fail"` and is the verdict of record for whether `output` may be consumed. |
 | `power_pins` | object | Issue #2839 (additive): the supply-pin verdict over the same read-back bytes — see "Supply-pin verdict" below. Affects the exit code only with `--require-power-pins`. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names `--cell-library` and hashes the resolved tech LEF; `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `<file>`. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names `--cell-library` and hashes the resolved tech LEF. `pdk` is `find_pdk()`'s resolved triple. `input` hashes the layout (role `layout`) or, with `--no-layout`, the socket descriptor (role `source`). |
+
+To verify a separately stored LEF, compare `output_sha256` and
+`output_size_bytes` with the `sha256` and `size` of its
+[`klt artifact` manifest entry](artifact.md#manifest). On exit 3 these
+fields identify the file left for diagnosis. Always check the exit code
+before using the LEF.
 
 ## Structural self-check
 
