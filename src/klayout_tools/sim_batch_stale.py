@@ -1,5 +1,6 @@
-"""The ``stale`` verdict of a ``klt sim --job-status`` read (issues #4616,
-#9712).
+"""What a ``klt sim --job-status`` read measures against its own clock: the
+``stale`` verdict (issues #4616, #9712) and ``running_seconds`` (issue
+#12458).
 
 Split out of :mod:`klayout_tools.sim_batch_async` so that module stays under
 its per-file size ratchet -- the same shape as
@@ -21,6 +22,12 @@ The result is a stale-*record* heuristic, not a liveness check: an absent
 submitted timeout above the fleet's ceiling down to it, and it uploads
 artifacts before it publishes the terminal state, so the record also stays
 frozen for that upload once the command has ended.
+
+That frozen record is also why ``running_seconds`` exists. The harness samples
+``elapsed_seconds`` when it writes, so through a long command the field holds
+the few seconds before the command started. ``running_seconds`` is the span
+from the same ``started_at`` to the read instead. It is a clock reading and
+nothing more: it advances the same for a job whose instance was lost.
 """
 
 from __future__ import annotations
@@ -53,6 +60,11 @@ KILL_GRACE_S = 30.0
 #: healthy job holds, frozen, for as long as its own budget.
 _EXECUTING = ("running", "executing")
 
+#: The one state that carries ``running_seconds``. ``interrupted`` has no
+#: command running, and a terminal job's duration is the runner's own
+#: ``elapsed_seconds``, which must not move between reads.
+_RUNNING_STATE = "running"
+
 #: States never reported stale whatever their age: the terminal ones, and
 #: the ``pending`` state :func:`~klayout_tools.sim_batch_async.read_job_status`
 #: reports for a job with no ``status.json`` yet.
@@ -61,6 +73,43 @@ _NEVER_STALE_STATES = frozenset(BATCH_TERMINAL_STATES) | {"pending"}
 #: Bound of the one ``job.json`` read, the same as the payload's other
 #: best-effort enrichment reads.
 _SPEC_READ_TIMEOUT_S = 60.0
+
+
+def clock_fields(
+    config: BatchConfig,
+    job_id: str,
+    state: str,
+    document: dict[str, Any],
+    run: CommandRunner,
+    now: datetime | None,
+) -> dict[str, Any]:
+    """:func:`running_fields` and :func:`stale_fields` of one read, measured
+    against one sample of the clock so the two ages in a payload agree."""
+    now = now or datetime.now(UTC)
+    return {
+        **running_fields(state, document, now),
+        **stale_fields(config, job_id, state, document, run, now),
+    }
+
+
+def running_fields(
+    state: str, document: dict[str, Any], now: datetime | None
+) -> dict[str, Any]:
+    """``{"running_seconds": age}`` for a ``running`` job, else ``{}``: the
+    wall time from the record's ``started_at`` to this read.
+
+    ``elapsed_seconds`` is the same span as the runner measured it at its last
+    write; it is passed through untouched and this field is reported beside
+    it. Nothing is claimed without a usable start: a ``started_at`` that is
+    missing, unparseable or later than the read gives ``{}``, never a zero or
+    a negative duration. Every other state gives ``{}`` too.
+    """
+    if state != _RUNNING_STATE:
+        return {}
+    age_s = _age_s(document.get("started_at"), now)
+    if age_s is None or age_s < 0:
+        return {}
+    return {"running_seconds": round(age_s, 1)}
 
 
 def stale_fields(
@@ -98,10 +147,19 @@ def _record_age_s(state: str, updated_at: Any, now: datetime | None) -> float | 
     """Age in seconds of ``updated_at`` for a job that can be stale at all;
     ``None`` for a terminal or pending job and for a missing or unparseable
     ``updated_at`` -- never a stale claim without evidence."""
-    if state in _NEVER_STALE_STATES or not isinstance(updated_at, str):
+    if state in _NEVER_STALE_STATES:
+        return None
+    return _age_s(updated_at, now)
+
+
+def _age_s(stamp: Any, now: datetime | None) -> float | None:
+    """Seconds from the ISO-8601 ``stamp`` (UTC when it names no zone) to
+    ``now``, negative for a stamp ahead of it; ``None`` when the stamp is
+    missing, not a string or unparseable."""
+    if not isinstance(stamp, str):
         return None
     try:
-        parsed = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     except ValueError:
         return None
     if parsed.tzinfo is None:

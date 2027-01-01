@@ -1,11 +1,15 @@
-"""A fake fleet's ``status.json`` reads, as S3 answers them."""
+"""A fake fleet's ``status.json`` reads, as S3 answers them, and the clock a
+status read is made by."""
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable
+from datetime import datetime, timedelta
 
 from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim_batch_stale
 
 _NO_STATUS = "An error occurred (NoSuchKey) when calling the GetObject operation"
 
@@ -22,6 +26,19 @@ NO_INSTANCES = json.dumps(
 )
 
 Transport = Callable[[list[str], float], object]
+
+
+def freeze_status_clock(monkeypatch, now: datetime, *, tick_s: float = 0.0) -> None:
+    """Pin the clock a ``--job-status`` read samples when its caller passes
+    none, as the CLI does. ``tick_s`` moves it on after every sample."""
+    samples = itertools.count()
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now + timedelta(seconds=tick_s * next(samples))
+
+    monkeypatch.setattr(sim_batch_stale, "datetime", _Clock)
 
 
 def missing_until_launched(transport: Transport) -> Transport:
