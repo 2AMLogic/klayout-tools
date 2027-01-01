@@ -228,20 +228,31 @@ def test_a_wrong_enable_without_a_dont_care_is_still_inconclusive(tmp_path, name
     assert report["status"] == "inconclusive"
 
 
-def test_unrelated_refinement_keeps_both_clock_latches_paired(tmp_path):
+@pytest.mark.parametrize("packed", [False, True], ids=["scalar", "mixed-bus"])
+def test_unrelated_refinement_keeps_both_clock_latches_paired(tmp_path, packed):
     """Both sides gate q identically. Only the unrelated wire n differs."""
 
     def with_clock(rtl: str, enable: str, logic: str) -> str:
+        config = f"{_CFG}  wire en = {enable};\n"
+        if packed:
+            # Blacklisting cfg by name would also lose the latch in bit 0.
+            config = (
+                "  reg [1:0] cfg;\n"
+                "  always @* begin\n"
+                "    if (cwe) cfg[0] = ci;\n"
+                f"    cfg[1] = ({enable}) & r;\n"
+                "  end\n"
+            )
+        clock = _LATCH.format(net="cfg[0] & cfg[1]" if packed else "en & cfg")
         return rtl.replace(
             "output done",
             f"output done{_CFG_PORTS}, output z, input [1:0] d, output reg [1:0] q",
         ).replace(
             "endmodule",
-            f"{_CFG}  wire en = {enable};\n"
-            f"{_LATCH.format(net='en & cfg')}"
-            "  always @(posedge gclk or posedge rst) if (rst) q <= 0; else q <= d;\n"
             "  reg r; always @(posedge clk or posedge rst)\n"
             "    if (rst) r <= 0; else r <= d[0];\n"
+            f"{config}{clock}"
+            "  always @(posedge gclk or posedge rst) if (rst) q <= 0; else q <= d;\n"
             f"  {logic}\nendmodule",
         )
 
@@ -253,6 +264,23 @@ def test_unrelated_refinement_keeps_both_clock_latches_paired(tmp_path):
     assert _unpaired(report) == ["gclk", "n"]
     assert _cells(report) == (10, 10)
     assert report["reset_check"]["status"] == "proven"
+
+
+def test_a_mixed_clock_bus_can_be_unpaired_when_its_register_has_a_pair(tmp_path):
+    """The separate tog pair preserves state when refinement drops the bus."""
+
+    gold = _gold(
+        f"{_TOG}  wire [1:0] bus = {{tog, {_DONT_CARE}(state == 2'd1 && tog)}};\n",
+        "bus[0] && bus[1]",
+    )
+    gate = _gate(
+        f"{_TOG}  wire [1:0] bus = {{tog, state[1] & tog}};\n", net="bus[0] & bus[1]"
+    )
+    report = _report(tmp_path, gold, gate)
+
+    assert report["status"] == "equivalent"
+    assert _unpaired(report) == ["bus"]
+    assert _cells(report) == (6, 6)
 
 
 @pytest.mark.parametrize("enable", [_RIGHT, _WRONG], ids=["right", "wrong"])

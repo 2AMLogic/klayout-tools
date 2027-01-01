@@ -101,9 +101,9 @@ def clock_fanin(clocks: list[Any], sources: dict[Any, list[Any]]) -> set[Any]:
     return cone
 
 
-def _clock_nets(module: dict[str, Any], *, include_latches: bool = False) -> set[str]:
-    """Named nets driven by logic on a gate clock path. Include latch
-    outputs for port diagnostics only, never to unpair them as clock logic."""
+def _clock_bits(module: dict[str, Any]) -> tuple[set[Any], set[Any]]:
+    """Return bits driven by logic or latches on clock paths, and all bits
+    that hold state. The sets overlap at latch outputs."""
 
     sources: dict[Any, list[Any]] = {}
     clock_bits: list[Any] = []
@@ -111,37 +111,44 @@ def _clock_nets(module: dict[str, Any], *, include_latches: bool = False) -> set
     for cell in module.get("cells", {}).values():
         ports = cell.get("connections", {})
         ways = cell.get("port_directions", {})
+        held.update(ports.get("Q", ()))
         # Elsewhere ``C`` is a data input, as on ``$_AOI3_``.
         clocks = [port for port in ("CLK", "C") if "Q" in ports and port in ports]
         clocks += [port for port in ("WR_CLK", "RD_CLK") if port in ports]
         if clocks:
             clock_bits.extend(bit for port in clocks for bit in ports[port])
             continue
-        # A latch can pass an undefined enable while transparent, but its
-        # Q is state while closed. Follow its inputs even when keeping Q.
-        if not include_latches:
-            held.update(ports.get("Q", ()))
+        # Follow a latch's inputs even though its Q holds state when closed.
         inputs = [
             bit for port in ports if ways.get(port) == "input" for bit in ports[port]
         ]
         for port in ports:
             if ways.get(port) == "output":
                 sources.update(dict.fromkeys(ports[port], inputs))
-    cone = clock_fanin(clock_bits, sources)
-    cone.intersection_update(sources)
-    cone.difference_update(held)
-    return {
-        name
-        for name, net in module.get("netnames", {}).items()
-        if not net.get("hide_name") and not cone.isdisjoint(net.get("bits", ()))
-    }
+    return clock_fanin(clock_bits, sources).intersection(sources), held
 
 
 def paired_clock_nets(netlist_path: str, stdout: str) -> set[str]:
     """Paired combinational nets that feed a clock, even through a latch.
     The caller protects ports and mapped registers from refinement."""
 
-    return _clock_nets(_gate_module(netlist_path)) & set(_PAIRED_RE.findall(stdout))
+    module = _gate_module(netlist_path)
+    cone, held = _clock_bits(module)
+    cone.difference_update(held)
+    nets = module.get("netnames", {})
+    # equiv_make blacklists entire wires. Keep a mixed bus unless every
+    # stored bit in it also has a pair outside the candidates.
+    candidates = {}
+    for name in _PAIRED_RE.findall(stdout):
+        net = nets.get(name, {})
+        if net.get("hide_name"):
+            continue
+        bits = net.get("bits", ())
+        if cone.isdisjoint(bits):
+            held.difference_update(bits)
+        else:
+            candidates[name] = bits
+    return {name for name, bits in candidates.items() if held.isdisjoint(bits)}
 
 
 def clock_port_diagnostics(
@@ -151,8 +158,12 @@ def clock_port_diagnostics(
     that left cells unproven: they stay paired, so the limit may be the cause."""
 
     module = {} if not encfile else _gate_module(netlist_path)
+    cone, _ = _clock_bits(module)
     ports = sorted(
-        _clock_nets(module, include_latches=True) & module.get("ports", {}).keys()
+        name
+        for name, port in module.get("ports", {}).items()
+        if port.get("direction") == "output"
+        and not cone.isdisjoint(port.get("bits", ()))
     )
     if not ports:
         return []

@@ -1023,9 +1023,12 @@ was reported `"equivalent"`. With a map, stage 1 therefore does two things:
 needs their values to agree while they hold, even when an unrelated wire
 caused the retry. For example, if a clock gate latches `en & cfg` and
 `cfg` is a configuration latch, refinement can unpair the logic driving
-`en` while keeping `cfg` and the clock gate's latch paired. The ordinary
-refinement rule still applies to an internal wire whose own comparison
-failed. Mapped state registers and top-level ports are always protected.
+`en` while keeping `cfg` and the clock gate's latch paired. Yosys unpairs a
+whole wire at a time. If a bus mixes storage and combinational logic, the
+search keeps it paired unless each stored bit has a separate pairing.
+The ordinary refinement rule still applies to an internal wire whose own
+comparison failed. Mapped state registers and top-level ports are always
+protected.
 
 If a paired register or output port still passes the gold's `x` to a gate
 clock, even a correct gate can remain `"inconclusive"`. This alone never

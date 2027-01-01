@@ -58,6 +58,7 @@ _NETS = {
     "gclk": [_GCLK],
     "nclk": [_NCLK],
     "wide": [_D, _EN, "0", "x"],
+    "mixed": [_LAT, _EN],
 }
 _HIDDEN = {"$and$gate.v:7$3_Y": [_AND], "$0\\tog[0:0]": [_NTOG]}
 _PAIRED = ("clk", "rst", "d", "q", "state", "tog", "en", "wide", "$and$gate.v:7$3_Y")
@@ -178,6 +179,13 @@ def test_clock_logic_crosses_latches_but_keeps_their_outputs_paired(tmp_path):
         "nclk",
     }
     assert paired_clock_nets(netlist, "") == set()
+
+
+def test_a_mixed_bus_keeps_the_last_pair_for_a_latch_bit(tmp_path):
+    netlist = _export(tmp_path)
+
+    assert paired_clock_nets(netlist, _log(("mixed",))) == set()
+    assert paired_clock_nets(netlist, _log(("mixed", "lat"))) == {"mixed"}
 
 
 def test_a_gate_level_flip_flop_and_a_memory_port_start_a_cone(tmp_path):
