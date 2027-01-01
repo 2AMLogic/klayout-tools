@@ -1,10 +1,10 @@
 """The leads a transcript holds for a cocotb run that left no ``results.xml``
-(issues #1103 and #11266).
+(issues #1103, #11266 and #12482).
 
 ``_fv._parse_run_results`` raises ``parse_results_xml``'s own "produced no
 results file" error for that case with the first lead found here appended --
 and nothing appended when the transcripts hold none, so a plain crash keeps
-its plain message. Two leads, in this order:
+its plain message. Three leads, in this order:
 
 1. **A library the simulator could not load** (issue #11266). cocotb's GPI
    logs ``utils_dyn_open`` failing and then ``gpi_load_users`` giving up
@@ -14,8 +14,9 @@ its plain message. Two leads, in this order:
    when ``vvp`` cannot start Python (finding 4 in
    ``functional_verification_python_runtime``). Each quoted line can name
    the library and the unresolved symbol, when the loader reports one.
-2. **An interpreter-mismatch marker** (issue #1103): ``_fv``'s own scan and
-   wording, unchanged.
+2. **A Python traceback** (issue #12482). When cocotb fails to import a
+   testbench, the exception names the missing module or symbol.
+3. **An interpreter-mismatch marker** (issue #1103).
 
 The loader error goes first because a bundled ``vvp`` (OSS CAD Suite's, for
 one) prints the benign ``Unexpected sys.executable`` banner on its way to
@@ -30,6 +31,8 @@ takes.
 """
 
 from __future__ import annotations
+
+import re
 
 #: Case-insensitive fragments of library load errors (issue #11266).
 #: The third spelling comes from the issue's description.
@@ -92,13 +95,36 @@ def _library_load_failure_hint(engine: str, failures: list[str]) -> str:
     return hint
 
 
+def _scan_traceback_exception(*log_paths: str) -> str | None:
+    """Quote the first traceback's exception before any cleanup failure.
+
+    Python indents frames, source and carets between the traceback header
+    and the exception. cocotb 2.0.1 can then print a second traceback for
+    a missing ``_running_test`` during cleanup.
+    """
+    for log_path in log_paths:
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as handle:
+                in_traceback = False
+                for line in handle:
+                    if line[0].isspace():
+                        continue
+                    if in_traceback and re.match(r"[\w.]*(?:Error|Exception): ", line):
+                        return line.rstrip()
+                    in_traceback = line.rstrip() == "Traceback (most recent call last):"
+        except OSError:
+            continue
+    return None
+
+
 def _missing_results_hint(engine: str, *log_paths: str) -> str | None:
-    """The lead for a run whose ``results.xml`` is missing: the loader errors
-    a transcript in ``log_paths`` reports (issue #11266), else the
-    interpreter-mismatch augmentation (issue #1103), else ``None``."""
+    """Prefer loader errors, then a Python exception, then interpreter markers."""
     failures = _scan_library_load_failures(*log_paths)
     if failures:
         return _library_load_failure_hint(engine, failures)
+    exception = _scan_traceback_exception(*log_paths)
+    if exception:
+        return f"probable cause: the {engine} transcript contains {exception!r}"
     diagnostic = _fv._scan_interpreter_mismatch_diagnostics(*log_paths)
     if diagnostic is None:
         return None
