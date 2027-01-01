@@ -266,14 +266,16 @@ built from a clean checkout of the commit it is submitted with
 (`uv build --wheel`), and a `dist/control/<wheel>` built from that commit
 with #9491's diff to `src/klayout_tools/extract_fragment_resistance.py`
 reversed (`git diff 265f3e0b^1 265f3e0b -- <that file> | patch -p1 -R`) and
-committed. The driver, its three companion modules and their offline tests
-are `scripts/sky130_sram_spef_live_bench.py`,
+committed. The driver, its four companion modules, the wheel venv they share
+with the gf180 single-pin check and their offline tests are
+`scripts/sky130_sram_spef_live_bench.py`,
 `scripts/_sky130_sram_spef_checks.py`, `scripts/_sky130_sram_spef_leg.py`,
 `scripts/_sky130_sram_spef_verdict.py`, `scripts/_sky130_sram_spef_job.py`,
+`scripts/_klt_wheel_venv.py`,
 `tests/test_sky130_sram_spef_live_bench.py`,
 `tests/test_sky130_sram_spef_job_verdict.py`,
-`tests/test_sky130_sram_spef_job_env.py` and
-`tests/test_sky130_sram_spef_leg.py`.
+`tests/test_sky130_sram_spef_job_env.py`,
+`tests/test_sky130_sram_spef_leg.py` and `tests/test_klt_wheel_venv.py`.
 
 **What it took to run.** Two submits, both launched at once against the
 shared Spot budget. The first (`rs-20261221T060610Z-cb6e49eb`, 2,805 s) passed

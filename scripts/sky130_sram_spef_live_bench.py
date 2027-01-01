@@ -47,6 +47,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from _klt_wheel_venv import ensure_klt_venv, wheel_expected_klayout
 from _sky130_sram_spef_checks import (
     HDL_TOPLEVEL,
     ISSUE,
@@ -65,13 +66,11 @@ from _sky130_sram_spef_checks import (
     spef_dnet_hashes,
     spef_summary,
     sram_views,
-    wheel_expected_klayout,
     wheel_identity,
     write_json,
 )
 from _sky130_sram_spef_job import (
     collect_evidence,
-    ensure_klt_venv,
     image_identity,
     keep,
     klt_json,

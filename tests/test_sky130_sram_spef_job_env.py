@@ -13,6 +13,7 @@ verdict and the job's exit code are in
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -32,6 +33,7 @@ def _load(name: str):
 
 
 live = _load("_sky130_sram_spef_checks")
+venv = _load("_klt_wheel_venv")  # the job and the driver import this sibling
 job = _load("_sky130_sram_spef_job")
 driver = _load("sky130_sram_spef_live_bench")
 
@@ -252,3 +254,23 @@ def test_a_fleet_job_submitted_without_a_commit_is_refused():
 
 def test_a_local_run_needs_no_submitted_commit():
     driver._check_identity(_identity_record(rs_commit=None, rs_src_sha256=None))
+
+
+def test_the_driver_binds_the_shared_wheel_venv_and_never_imports_klayout_tools():
+    """The driver runs under the job interpreter before its venvs exist, so
+    neither it nor its companions may import the image's own
+    ``klayout_tools`` (the in-venv leg does, by design, and is not listed);
+    and the venv each wheel installs into is the one shared with the gf180
+    single-pin check, not a copy of it."""
+    for name in (
+        "sky130_sram_spef_live_bench",
+        "_sky130_sram_spef_checks",
+        "_sky130_sram_spef_job",
+        "_sky130_sram_spef_verdict",
+        "_klt_wheel_venv",
+    ):
+        source = (SCRIPTS_DIR / f"{name}.py").read_text()
+        assert re.search(r"^\s*(?:from|import)\s+klayout_tools", source, re.M) is None
+
+    assert driver.ensure_klt_venv is venv.ensure_klt_venv
+    assert driver.wheel_expected_klayout is venv.wheel_expected_klayout
