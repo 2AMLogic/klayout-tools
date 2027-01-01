@@ -40,10 +40,15 @@ def _has_layout(metadata: Path) -> bool:
         layout = json.loads(metadata.read_text())
     except (OSError, ValueError):
         return False
-    if not isinstance(layout, dict) or not layout.get("layout_file"):
+    if not isinstance(layout, dict):
         return False
     source = layout.get("source")
     source_path = source.get("path") if isinstance(source, dict) else None
+    # A card whose layout came from a release asset (issue #12446) stages no
+    # copy; its recorded stream stands in for `layout_file`.
+    from_release = isinstance(source, dict) and bool(source.get("url")) and source_path
+    if not (layout.get("layout_file") or from_release):
+        return False
     # Older metadata can name only the staged file.
     path = PurePosixPath(str(source_path or layout["layout_file"]))
     return is_layout_name(path.name) and all(

@@ -243,9 +243,56 @@ both the pointed and flat layouts with public canaries.
 [Ingest tests](../tests/test_ingest_canary.py),
 [pointer tests](../tests/test_ingest_canary_latest_pointer.py)
 
+**Staging limit and release assets (issue #12446).** A stream the checkout
+holds is copied into `blocks/<slug>/output/` only while it is at most
+5,000,000 bytes as produced; a larger one is measured and rendered where it
+lies and the card names no `layout_file`. The four copies already committed
+above that limit (`asap7-riscv-core`, `gf180-efuse-otp`,
+`sky130-sigma-delta-adc`, `asap7-ucie-phy`) stay in place: a refresh keeps
+naming such a copy while it is byte-identical to upstream and never replaces
+it, so a newer upstream revision with the same filename leaves the file
+untouched and the card stops naming it. `downloadable` is `true` only when a
+named copy also fits the 25 MiB Pages limit.
+
+When the checkout holds no layout but a committed `*.manifest.json` — a
+[`klt artifact` manifest](../docs/cli/artifact.md#manifest) — stores one,
+the refresh takes the stream from the canary's published release instead:
+
+1. **The entry.** Every `*.manifest.json` in the checkout is read for
+   entries whose `name` is a repo-relative stream (`.gds`, `.gds.gz`,
+   `.oas`, outside the check directories above) that the checkout does not
+   hold. When a `reports/LATEST` pointer resolves to a run with no usable
+   stream, only an entry inside that run counts: the pointer stays
+   authoritative, and a stored export of an older run is not the layout.
+2. **The asset.** A release declares the layout when one of its assets is
+   named the entry's basename, or that plus `.gz`; drafts do not count. No
+   such asset and the card stays in design, with a note naming the stored
+   stream. The card being refreshed names the stream when its `source.path`
+   is among the entries; otherwise a routed stream wins, and failing that the
+   choice must be unambiguous — two released streams with no routed one, or
+   one stream recorded under two digests, fail the block.
+3. **The check.** Assets are tried newest release first, the one whose forge
+   digest matches first. Only the **uncompressed** GDS is verified: a `.gz`
+   asset is inflated and its content must hash to the entry's `sha256`. A pin
+   on the gzip wrapper — what batch DRC hashes — fails like any other
+   mismatch. Earlier releases carrying the same asset name are skipped this
+   way, so one entry and several revisions resolve by digest.
+
+A verified stream is downloaded into a scratch directory, never staged; the
+card records `source.url` and `source.sha256` (the uncompressed digest)
+alongside `repo`, `ref` and the entry's `name` as `path`, with counts and
+renders from those bytes, no `layout_file` and `downloadable: false`. An
+unavailable asset, a digest mismatch or an ambiguous entry raises before a
+byte of the block is written, so the previous output stays intact; in a
+`--manifest` run the other blocks still refresh and the command exits
+non-zero. The gallery needs no broker access: the `artifact:` URI is never
+resolved, and only `klt artifact verify` establishes store custody.
+[Release tests](../tests/test_ingest_canary_release_asset.py)
+
 `ingest-canary.py --check-manifest` prints `with layout: N, without layout: M`
-over the manifest slugs. It counts staged layouts from each block's
-`output/layout.json`, using the recorded source path to exclude control
+over the manifest slugs. It counts layouts from each block's
+`output/layout.json` -- a staged `layout_file`, or a release-sourced card's
+recorded stream -- using the recorded source path to exclude control
 streams and check fixtures. A source under `reports/<run>/` can count as
 a pointed layout. Entries awaiting their first ingest count as without layout.
 
@@ -274,8 +321,10 @@ canaries' `layout.json` still carries both alongside their real
   pass/fail/error value for it.
 
 Every canary block also carries `source: {repo, ref, path}` provenance and
-`downloadable: true` (the public-repo gate having just confirmed the repo
-is public) — see `site/src/data/types.ts`'s `LayoutSource`/
+`downloadable` (the public-repo gate having just confirmed the repo is
+public; `true` for a staged copy within the Pages limit and for a pre-layout
+card, `false` for an oversized stream and for a release-sourced one, whose
+`source` adds `url` and `sha256`) — see `site/src/data/types.ts`'s `LayoutSource`/
 `LayoutSpecSummary` for the field-level TypeScript contract, and
 `scripts/ingest-canary.py`'s module docstring for the full derivation
 (including the markdown-parsing helpers for the two different `sim/`

@@ -6,7 +6,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
-from _canary_layout_streams import file_within
+from _canary_layout_streams import file_within, is_layout_name
 
 
 def recorded_component(repo_dir: Path, block_dir: Path, repo: str) -> Path | None:
@@ -40,6 +40,24 @@ def layout_source(
     elif component is not None:
         source["component"] = str(component.relative_to(repo_dir))
     return source
+
+
+def recorded_stream_name(block_dir: Path, repo: str) -> str | None:
+    """The stream `block_dir`'s card names in `source.path`, when the same
+    repo recorded it and the name is a repo-relative layout stream."""
+    card = block_dir / "output" / "layout.json"
+    try:
+        source = json.loads(card.read_text())["source"]
+        name = source["path"]
+        ours = source["repo"] == repo
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not ours or not isinstance(name, str):
+        return None
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts or not is_layout_name(path.name):
+        return None
+    return name
 
 
 def components_under(root: Path) -> Iterator[Path]:
