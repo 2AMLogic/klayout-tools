@@ -2416,6 +2416,39 @@ cannot safely dismiss their body-pin findings merely from a pin name.
 The practical contract remains: **abstracting one cell type must preserve
 the net identities of physically unrelated geometry elsewhere in the design.**
 
+**A LEF-backed macro's isolated routing is not traced (issue #12398).**
+Erasure keeps an abstracted cell's `contact`/`metals`/`vias`, and in a large
+macro (a pad, an SRAM) most of that routing joins nothing once the devices are
+gone. For a matched cell type with a `--abstract-cell-lef` `MACRO`,
+connectivity extraction (`klt extract` and `klt lvs`) now leaves out the
+conductor clusters nothing can observe. A cluster is traced when, on any
+instance of the cell, it carries a pin access point, meets parent or
+neighbouring-instance geometry or a label, or meets a restored well-tie,
+terminal-poly or capacitor-via bridge. That includes routing beyond the LEF
+`PORT` boxes: a parent wire landing on it keeps the whole connected cluster.
+The dropped shapes are put back before dead-metal detection, so `dead_metal[]`
+reports them as before. Supply rails and any other routing joined to a pin are
+still traced in full, once per instance.
+
+The whole routing is traced, with no message, when any of these holds:
+
+- the cell type has no LEF `MACRO`, the `MACRO` has a `PIN` with no readable
+  `PORT` geometry, an instance is scaled or rotated off a 90-degree step, or
+  the cell holds fewer than 1000 routing shapes (counted flattened);
+- the run asks for parasitics, probes, DEF net names or pin-source cells, or
+  the layout draws reserved annotation layers;
+- a pin access point sits between two cuts with no metal joining them there;
+- the deck is FinFET, or can recognise a device from routing layers alone.
+
+A cell that qualifies on the LEF side but whose walk from those seeds does not
+settle within a fixed number of layer steps also keeps all of its routing.
+
+Nets, devices, subcircuit pin bindings and LVS verdicts are the same either
+way. What follows KLayout's internal cluster numbering is not: anonymous
+`$<n>` net names, `net_id`, and, without `--pins`, the order of the top-level
+`.SUBCKT` ports can differ from a full trace (see "Top-level `.SUBCKT` port
+order without `--pins` is NOT a cross-build contract" above).
+
 **Output.** Every distinct matched cell type becomes its own
 `.SUBCKT <cell type> <pins...> ... .ENDS` block in the written SPICE (empty
 body — a black box declares no devices), and every matched instance becomes
