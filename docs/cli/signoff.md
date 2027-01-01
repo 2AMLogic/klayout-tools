@@ -4986,7 +4986,7 @@ an inventory the author did not write.
 | | `uncited_rows`: list of `{"row": "<id>", "issue": <positive int>}` | no | one `uncited_row` check per entry (role `row`), **passing**: the known, owned gap and the issue that owns closing it are visible to the grader instead of the row being dropped from `spec_rows` — item 8's counterpart of item 9's `unbenched_rows`. The `row` must be declared in `spec_rows` and have no cited paths: a row that is both listed and cited, a row not in `spec_rows`, or a malformed entry is refused (exit `1`). Whether an uncited row should fail T1 item 8 is a grading-policy decision this producer does not make. *First ships in `klt 0.10.0`; `v0.9.2` refuses `uncited_rows` as an unknown field.* |
 | | `envelope_checks`: `{envelope path: command}` | yes, one per cited envelope | each command exits `0` (`command`, role `freshness`) — e.g. the cited verb's own `--check`: `klt yield --check <report>` for a cited `klt yield` report (it re-hashes the `samples`/`limits` files the report names, resolving a relative recorded path from the command's working directory — so write the `cwd` of the entry, or run the attest, where those paths resolve; see [`yield.md`](yield.md#verifying-a-committed-report---check)), `klt sim --check <report>` for a sim report ([`sim.md`](sim.md)), `klt drc --check <report>` for a DRC report, or `klt pex --check <report>` for a PEX report ([`pex.md`](pex.md)). The PEX check exits `3` when a recorded input has changed or cannot be verified. Recognition uses the same classifier as `--manifest` grading (valid JSON with `schema_version`, a self-declared `kind: generic` or a native verb shape); it does not check kind, verdict or hashes -- all content verification beyond recognition is this command's job |
 | | `external_records`: list of repo paths | no | the citation path for records produced **outside klt** (issue #6939) — an ORFS result collect, a vendor tool report, a lab measurement sheet. A listed path skips recognition: its `envelope` check records `kind: "external"` and passes on presence alone, its bytes are hashed by its `present` check like any citation, and the caller's `envelope_checks` command stays the freshness proof. Every listed path must be cited by at least one spec row (an uncited one is refused, exit `1`, the same refusal an `envelope_checks` entry naming an uncited path gets); a non-list, empty list or non-string member is refused (exit `1`), as is any path under the ordinary rules (absolute, `..`, symlink). A path that *is* a recognised klt envelope may also be listed — recognition is still skipped, `kind` reads `"external"`. An unlisted non-klt citation fails exactly as before (#5688). klt records the record's hash and runs the freshness command; it did not produce the numbers and does not verify them — an external record's *content* is the claimant's word. A `.json.gz` record is read gzip-transparent, so it can be metric-bound too |
-| | `corners`: list of names, with `metrics`: `{corner: {fmax\|area\|power: {"envelope": path, "field": "dotted.path"}}}` | digital partitions only (both or neither) | for every corner and each of `area`, `fmax`, `power`, the named field of the named cited envelope is a finite number (`metric`, role `digital`; the value is recorded). A missing binding or non-numeric field is a **failed check**. Digit segments index lists, e.g. `result.0.fmax_mhz`. A binding may additionally declare `"transform": "reciprocal"` with `"scale": <finite number > 0>` (issue #6939): the metric value is `scale / raw`, so a record carrying a minimum period binds the frequency metric — `{"field": "min_period_ns", "transform": "reciprocal", "scale": 1000}` turns a 2.5 ns period into a 400 MHz Fmax. The check additively records `raw_value`, `transform` and `scale`. Both keys or neither, any other transform, or a `scale` that is `<= 0`, non-finite or not a number is refused (exit `1`); a raw value of `0`, missing, non-numeric or one the division cannot consume is a **failed metric check**, not a malformed inventory. Allowed on any cited envelope, not only an `external_records` one |
+| | `corners`: list of names, with `metrics`: `{corner: {fmax\|area\|power: {"envelope": path, "field": "dotted.path"}}}` | digital partitions only (both or neither) | for every corner and each of `area`, `fmax`, `power`, the named field of the named cited envelope is a finite number (`metric`, role `digital`; the value is recorded). A missing binding or non-numeric field is a **failed check**. Digit segments index lists, e.g. `result.0.fmax_mhz`; the index is **positional**, so the check also fails when the list element it selects is labelled as a *different* declared corner (issue #12507; see "A list index is positional" below). A binding may additionally declare `"transform": "reciprocal"` with `"scale": <finite number > 0>` (issue #6939): the metric value is `scale / raw`, so a record carrying a minimum period binds the frequency metric — `{"field": "min_period_ns", "transform": "reciprocal", "scale": 1000}` turns a 2.5 ns period into a 400 MHz Fmax. The check additively records `raw_value`, `transform` and `scale`. Both keys or neither, any other transform, or a `scale` that is `<= 0`, non-finite or not a number is refused (exit `1`); a raw value of `0`, missing, non-numeric or one the division cannot consume is a **failed metric check**, not a malformed inventory. Allowed on any cited envelope, not only an `external_records` one |
 | | `unmeasured_metrics`: list of `{"corner": "<declared corner>", "metric": "area\|"fmax\|"power", "reason": "<non-blank text>"}` | no (digital partitions only) | one `unmeasured_metric` check per entry (role `digital`), **passing**, in the corner/metric position its `metric` check would have held: the gap is disclosed to the grader with its corner, metric and reason instead of failing the attestation or being hidden by dropping the `corners`/`metrics` block (issue #7259). A **declared** gap is a passing disclosure; an *undeclared* missing binding is still a **failed check**. Refused (exit `1`): a non-list value, an entry that is not exactly `{corner, metric, reason}`, a `corner` not in `corners`, a `metric` other than `area`/`fmax`/`power`, a blank or non-string `reason`, the same pair declared twice, a pair that `metrics` also binds (measured and unmeasured is a contradiction), and the field on an inventory with no `corners`/`metrics` block (even an empty list). An empty list on a digital inventory is accepted and adds no check. An invalid bound value and a failed citation or freshness command still fail. *First ships in `klt 0.10.0`; earlier builds refuse `unmeasured_metrics` as an unknown field.* See "A declared gap" below. |
 | **9** Testbenches shipped | `testbenches`: list of paths, `{"glob": "<pattern>"}` objects (schema 2; every match runs under the top-level `cold_start`, see "Glob members" below), or `{"path", "cold_start", "depends_on", "sources"}` objects (mixing is fine; the object form first ships in 0.9.0, `sources` in 0.9.3) | yes, non-empty | each file exists (`present`, role `testbench`); every member also emits a passing `dependency_binding` check (role `testbench`) recording how many dependencies it declared |
 | | `sources` (on a `{"path", ...}` entry): non-empty list of paths | no | each file exists (`present`, role `source`, plus `testbenches: [<bench path>, ...]` — the sorted benches that declared it). The same source named by several benches is hashed once and lists all of them; a path declared both as a bench and as a source is refused (exit `1` — its bytes are already pinned as the bench). *First ships in 0.9.3.* |
@@ -5321,6 +5321,52 @@ report and cited envelopes are recorded by hash in their `present` checks, and
 metric value. The `field` of each metric binding is chosen by the inventory
 author for the cited envelope's kind (for example `place-and-route` reports
 Fmax as `fmax_mhz`); the producer reads only what is named.
+
+**A list index is positional (issue #12507).** A digit segment selects a list
+element by its position, not by name: `result.1.fmax_mhz` reads whichever
+element is second in `result` when the attestation runs. klt's own
+multi-corner reports label each element with the corner it describes —
+`corner` on `klt sta` `corners[]` and `klt place-and-route` `corner_runs[]`,
+`corner_id` on `klt sim` `corners[]` — so a `metric` check also **fails** when
+the element its field selects is labelled as a *different corner declared in
+`corners`*. The failing check still records `field` and `value`, and
+additively records the label it found as `element_corner`, which tells a
+wrong corner from a missing value (`value: null`):
+
+```json
+{"check": "metric", "role": "digital", "corner": "tt", "metric": "fmax",
+ "envelope": "sim/corners.json", "field": "result.1.fmax_mhz", "value": 300.0,
+ "passed": false, "element_corner": "ss"}
+```
+
+```text
+[FAIL] digital tt fmax: 300.0 (field result.1.fmax_mhz selects the list element labelled ss, not tt)
+```
+
+The label is the non-empty string `corner` — or, without one, the non-empty
+string `corner_id` — on the innermost object that carries it, looking from the
+selected list element down to the leaf: `corners.1.power_breakdown_mw.total`
+is judged by the label on `corners.1`. Names are compared exactly, as
+`corners`, `metrics` and `unmeasured_metrics` are. All three metrics are
+covered, with or without a `transform`.
+
+The comparison is deliberately narrow, so a passing check does not prove the
+index is right:
+
+- **A label that matches no declared corner is not checked.** Inventory corner
+  names are free-form — filing the `tt_025C_1v80` element under `tt` is
+  correct — so klt cannot tell such a label from a wrong one, and the check
+  passes on the value alone. To have every binding compared, declare `corners`
+  with the names the cited report uses.
+- An element with no label (or a non-string one) is not checked, and neither
+  is a field that goes through no list.
+- Nothing outside the selected list element is read: not a label on an
+  enclosing object, and not `interconnect_corner`.
+
+A passing `metric` check is unchanged and gains no key. `--check` against an
+envelope an earlier klt committed therefore still reports `match` when its
+bindings are correct, and reports `drifted` — on that check's `passed` and
+`element_corner` — when one of them reads another declared corner's element.
 
 **The report's content is not verified (issue #11201).** klt checks that the
 `report` file exists and records its hash; it never reads what is in it. In
