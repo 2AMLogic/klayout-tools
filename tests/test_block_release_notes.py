@@ -45,7 +45,13 @@ def _row(item, status, partition=None, reason=None, citation=None):
 
 
 def _notes(rows, **provenance) -> str:
-    report = {"tier": None, "t1_met_count": 1, "t1_item_count": 3, "items": rows}
+    report = {
+        "tier": None,
+        "t1_met_count": 1,
+        "t1_item_count": len(rows),
+        "build_t1_item_count": len(rows),
+        "items": rows,
+    }
     digests = {"layout.gds.gz": "2" * 64, "unlisted.bin": "3" * 64}
     return render_notes({**PROVENANCE, **provenance}, report, {}, digests).decode()
 

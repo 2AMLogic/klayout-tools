@@ -64,7 +64,7 @@ on:
         type: string
         default: ""
       tag:
-        description: Release tag (default - the tag that triggered the caller).
+        description: Release tag, required unless the caller runs on a tag.
         required: false
         type: string
         default: ""
@@ -84,12 +84,12 @@ on:
         type: string
         default: ""
       pdk:
-        description: PDK name to record (default - the cited DRC report's).
+        description: Supply the PDK name if the DRC reports omit it.
         required: false
         type: string
         default: ""
       pdk-revision:
-        description: PDK revision to record (default - the cited DRC report's).
+        description: Supply the PDK revision if the DRC reports omit it.
         required: false
         type: string
         default: ""
@@ -142,10 +142,24 @@ jobs:
     permissions:
       contents: write
     env:
-      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
       EXPECT_BLOCK: ${{ inputs.expect-block }}
       EXPECT_PDK: ${{ inputs.expect-pdk }}
     steps:
+      - name: Resolve the release tag
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="$TAG_INPUT"
+          if [[ -z "$tag" && "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          fi
+          if [[ -z "$tag" ]] || ! git check-ref-format "refs/tags/$tag"; then
+            echo "::error::Provide a valid tag input or run the workflow on a tag."
+            exit 1
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           lfs: ${{ inputs.lfs }}
@@ -177,7 +191,7 @@ jobs:
           RENDER_PDK: ${{ inputs.render-pdk }}
           FILL_CELLS: ${{ inputs.fill-cells }}
           FILL_DATATYPES: ${{ inputs.fill-datatypes }}
-          ASSET_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ inputs.tag || github.ref_name }}
+          ASSET_BASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ env.RELEASE_TAG }}
         run: |
           set -euo pipefail
           set -f

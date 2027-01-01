@@ -3,8 +3,8 @@
 :func:`run_pack` takes a block's signoff manifest and layout and writes one
 flat directory: the layout as compressed GDSII and as OASIS, the netlist the
 LVS reports compare against, three renders, the manifest with the
-``klt signoff`` report graded from it and the DRC and LVS reports that report
-cites, a provenance document, release notes and ``SHA256SUMS``. File names
+``klt signoff`` report graded from it and the DRC and LVS reports cited for
+items 3 and 4, a provenance document, release notes and ``SHA256SUMS``. File names
 and formats are :mod:`.release_package`'s.
 
 Nothing written depends on the clock, the host or the directory: gzip headers
@@ -14,7 +14,7 @@ settings and tool versions gives the same bytes in every file.
 
 A block that is not graded at a tier is still packed. Its provenance says
 ``"release_status": "prerelease"`` and its notes open with that; only a block
-graded at a tier, built from a clean checkout of the commit it names, is a
+graded at a tier on the full checklist from a clean, committed tree is a
 ``"release"``.
 
 The finished directory is read back by :func:`.release_check.check_package`
@@ -34,6 +34,7 @@ from . import release_pack_evidence as evidence_source
 from ._layout import load_layout, resolve_top_cell, write_layout
 from ._provenance import klayout_version, klt_build_handle, klt_version
 from .release_check import check_package
+from .release_citations import pdk_identity
 from .release_notes import render_notes
 from .release_package import (
     CHECKSUMS,
@@ -47,6 +48,7 @@ from .release_package import (
     PROVENANCE,
     PROVENANCE_SCHEMA,
     RENDER_VIEWS,
+    ROLE_DRC_REPORT,
     SIGNOFF_MANIFEST,
     SIGNOFF_REPORT,
     ReleaseError,
@@ -319,16 +321,28 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
     be found, a source commit that cannot be established, or an output
     directory that is not empty."""
     _require_free_output(options.output_dir)
+    override = evidence_source.checklist_override(options.tiers_doc)
     manifest_bytes, manifest, signoff = evidence_source.grade(
-        options.manifest, options.tiers_doc, options.repo_root
+        options.manifest, override, options.repo_root
     )
     root = evidence_source.repository_root(options.repo_root, options.manifest)
     evidence = evidence_source.cited_evidence(signoff, manifest)
+    pdk = pdk_identity(
+        signoff,
+        manifest,
+        evidence_source.documents(evidence, ROLE_DRC_REPORT),
+        name=options.pdk,
+        revision=options.pdk_revision,
+    )
     evidence.extend(evidence_source.extract_evidence(options.extract_reports))
     netlist = evidence_source.netlist(options.netlist, evidence, root)
     layout_files, layout = _layout_files(options)
     render_files, renders = _renders(options, layout["top_cell"])
     inputs = [options.manifest, options.layout, *(item.path for item in evidence)]
+    inputs.extend(evidence_source.grading_inputs(signoff, manifest))
+    if override is not None:
+        inputs.append(override)
+        signoff["source_doc"] = evidence_source.checklist_label(root, override)
     if netlist is not None:
         inputs.append(netlist.path)
     source = evidence_source.source_identity(root, options.source_commit, inputs)
@@ -338,9 +352,7 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
         "schema": PROVENANCE_SCHEMA,
         "block": manifest.get("block"),
         "kind": manifest.get("kind"),
-        "pdk": evidence_source.pdk_identity(
-            options.pdk, options.pdk_revision, evidence
-        ),
+        "pdk": pdk,
         "source": source,
         "tools": {
             "klt_version": klt_version(),

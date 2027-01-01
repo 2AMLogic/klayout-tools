@@ -9,11 +9,11 @@ trust where the files can answer instead:
   required file is listed, and no file sits beside them unlisted;
 * the packaged source stream hashes -- decompressed first when it was
   packaged gzip-compressed -- to the digest the provenance records, and the
-  converted stream holds the same geometry under the same top cell;
+  converted stream holds the same top cells with the same geometry;
 * each packaged stream is in the format its name promises;
 * the signoff report, the provenance and the files agree on what the package
   holds (:mod:`.release_check_documents`);
-* the signoff report's cited DRC and LVS reports are in the package and are
+* the DRC and LVS reports cited for items 3 and 4 are in the package and are
   the reports it graded (:mod:`.release_check_evidence`), each bound to that
   stream, and the packaged netlist is the reference the LVS reports compared;
 * the block and PDK are the ones the caller expects, when it names them;
@@ -32,15 +32,16 @@ from collections.abc import Mapping
 from typing import Any
 
 from ._jsongz import READ_ERRORS
+from ._layout import load_layout
 from .layout_diff import LayoutDiffError
-from .layout_diff_flat import flattened_report
+from .layout_diff_flat import compare_flattened
 from .release_check_documents import (
     check_inventory,
     check_signoff,
     read_document,
     read_provenance,
 )
-from .release_check_evidence import Findings, check_evidence, recorded_pdk_names
+from .release_check_evidence import Findings, check_evidence
 from .release_package import (
     CHECKSUMS,
     ENCODING_GZIP,
@@ -57,8 +58,8 @@ from .release_package import (
     parse_checksums,
     read_bytes,
     release_status,
-    signoff_passed,
     stream_format,
+    tier_is_supported,
 )
 
 #: The format each packaged stream's name promises.
@@ -87,10 +88,12 @@ def _digest(path: str) -> str | None:
         return None
 
 
-def _check_files(directory: str, listed: Mapping[str, str], findings: Findings) -> int:
+def _check_files(
+    directory: str, listed: Mapping[str, str], findings: Findings
+) -> dict[str, str]:
     """Compare the directory with ``SHA256SUMS`` both ways and against the
-    required file set; return how many listed files hashed to their entry."""
-    verified = 0
+    required file set. Keep the digests we could verify for inventory checks."""
+    verified = {}
     for name in sorted(listed):
         path = os.path.join(directory, name)
         if not os.path.isfile(path):
@@ -102,7 +105,7 @@ def _check_files(directory: str, listed: Mapping[str, str], findings: Findings) 
                 "hash_mismatch", f"{name} does not hash to its {CHECKSUMS} entry", name
             )
         else:
-            verified += 1
+            verified[name] = listed[name]
     present = sorted(os.listdir(directory))
     for name in present:
         if name != CHECKSUMS and name not in listed:
@@ -144,24 +147,6 @@ def _check_identity(
         findings.add(
             "pdk_mismatch",
             f"the package's PDK is {pdk!r}, not the expected {expect_pdk!r}",
-            PROVENANCE,
-        )
-
-
-def _check_pdk_source(
-    directory: str, provenance: Mapping[str, Any], findings: Findings
-) -> None:
-    """A PDK identity said to come from the DRC report is the one a packaged
-    DRC report records."""
-    pdk = provenance["pdk"]
-    if pdk.get("source") != "drc_report":
-        return
-    recorded = recorded_pdk_names(directory, provenance["evidence"])
-    if pdk.get("name") not in recorded:
-        findings.add(
-            "pdk_mismatch",
-            f"{PROVENANCE} says PDK {pdk.get('name')!r} comes from the DRC "
-            f"report, but the packaged DRC reports record {sorted(recorded)!r}",
             PROVENANCE,
         )
 
@@ -232,9 +217,8 @@ def _check_formats(directory: str, findings: Findings) -> None:
 def _check_streams(
     directory: str, provenance: Mapping[str, Any], findings: Findings
 ) -> None:
-    """The two packaged streams hold the recorded top cell and, under it, the
-    same geometry -- so the conversion is the source stream, not merely a
-    file beside it.
+    """Check each top separately, since comparing their union can hide
+    geometry missing from one cell behind another cell's geometry.
 
     The comparison is ``klt diff --flattened``'s: per-layer XOR of the merged
     geometry, the drawn layer set, the bounding box and the labels. It is
@@ -244,19 +228,32 @@ def _check_streams(
     oasis = os.path.join(directory, LAYOUT_OASIS)
     if not (os.path.isfile(gds) and os.path.isfile(oasis)):
         return
-    top = provenance["layout"].get("top_cell")
     try:
-        report = flattened_report(gds, oasis, top=top, max_items=1)
+        left = load_layout(gds, LayoutDiffError)
+        right = load_layout(oasis, LayoutDiffError)
+        gds_tops = {cell.name for cell in left.top_cells()}
+        oasis_tops = {cell.name for cell in right.top_cells()}
+        if gds_tops != oasis_tops:
+            findings.add(
+                "layout_conversion_mismatch",
+                f"Top cells only in {LAYOUT_GDS}: {sorted(gds_tops - oasis_tops)!r}. "
+                f"Only in {LAYOUT_OASIS}: {sorted(oasis_tops - gds_tops)!r}.",
+            )
+            return
+        # An explicit --top can select a cell within the hierarchy.
+        for top in sorted(gds_tops | {provenance["layout"]["top_cell"]}):
+            report = compare_flattened(
+                (gds, left), (oasis, right), top=top, max_items=1
+            )
+            if not report["equivalent"]:
+                findings.add(
+                    "layout_conversion_mismatch",
+                    f"{LAYOUT_GDS} and {LAYOUT_OASIS} do not hold the same geometry "
+                    f"under top cell {top!r} ({report['different_layer_count']} of "
+                    f"{report['layer_count']} layers differ)",
+                )
     except LayoutDiffError as exc:
         findings.add("layout_conversion_mismatch", str(exc))
-        return
-    if not report["equivalent"]:
-        findings.add(
-            "layout_conversion_mismatch",
-            f"{LAYOUT_GDS} and {LAYOUT_OASIS} do not hold the same geometry "
-            f"under top cell {top!r} ({report['different_layer_count']} of "
-            f"{report['layer_count']} layers differ)",
-        )
 
 
 def _check_status(
@@ -268,7 +265,9 @@ def _check_status(
     the source block support -- a package never reads as a passing release
     on its own say-so."""
     supported = release_status(signoff, provenance["source"])
-    if signoff and signoff.get("tier") is not None and not signoff_passed(signoff):
+    # The grader can legitimately award a tier for a shorter checklist.
+    # That supports a pre-release only, even if the rows add up.
+    if signoff and signoff.get("tier") is not None and not tier_is_supported(signoff):
         findings.add(
             "document_invalid",
             f"{SIGNOFF_REPORT} claims a tier without a complete, satisfied "
@@ -307,7 +306,7 @@ def check_package(
     manifest = read_document(directory, SIGNOFF_MANIFEST, findings)
     _check_formats(directory, findings)
     if provenance is not None:
-        check_inventory(directory, provenance, listed, findings)
+        check_inventory(directory, provenance, listed, verified, findings)
         _check_identity(
             provenance,
             {SIGNOFF_REPORT: signoff, SIGNOFF_MANIFEST: manifest},
@@ -315,7 +314,6 @@ def check_package(
             expect_pdk,
             findings,
         )
-        _check_pdk_source(directory, provenance, findings)
         digest = _source_digest(directory, provenance, findings)
         _check_streams(directory, provenance, findings)
         if signoff is not None:
@@ -334,7 +332,7 @@ def check_package(
         "release_status": known.get("release_status"),
         "source_commit": known["source"].get("commit"),
         "layout_content_hash": known["layout"]["source"].get("content_hash"),
-        "verified_file_count": verified,
+        "verified_file_count": len(verified),
         "failure_count": len(findings.failures),
         "failures": findings.failures,
         "remote": None,

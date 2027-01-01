@@ -419,8 +419,17 @@ def flattened_report(
     Label ``x``/``y`` are in database units when ``dbu_equal`` is true and in
     micrometres otherwise; ``xor_area_dbu2`` is always in ``comparison_dbu_um``.
     """
-    layout_a = load_layout(file_a, LayoutDiffError)
-    layout_b = load_layout(file_b, LayoutDiffError)
+    left = file_a, load_layout(file_a, LayoutDiffError)
+    right = file_b, load_layout(file_b, LayoutDiffError)
+    return compare_flattened(left, right, top=top, max_items=max_items)
+
+
+def compare_flattened(
+    left: tuple[str, Any], right: tuple[str, Any], *, top: str | None, max_items: int
+) -> dict[str, Any]:
+    """Compare two (path, layout) pairs without rereading them for each root."""
+    file_a, layout_a = left
+    file_b, layout_b = right
     dbu_equal = layout_a.dbu == layout_b.dbu
     grid = _comparison_grid(layout_a.dbu, layout_b.dbu)
     if grid is not None and not dbu_equal:

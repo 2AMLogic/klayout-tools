@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .design_evidence_tiers import CANONICAL_DOC_LABEL
 from .release_citations import row_citations
 from .release_package import (
     CHECKSUMS,
@@ -23,6 +24,7 @@ from .release_package import (
     RENDER_NO_FILL,
     RENDER_OVERVIEW,
     STATUS_RELEASE,
+    full_checklist,
     t1_rows,
     t1_satisfied,
 )
@@ -65,7 +67,7 @@ def _source_line(source: Mapping[str, Any]) -> str:
     untracked = source.get("untracked_inputs") or []
     if untracked:
         names = ", ".join(_code(name) for name in untracked)
-        line += f"; packaged inputs not tracked at this commit: {names}"
+        line += f"; inputs not tracked at this commit: {names}"
     return line
 
 
@@ -96,7 +98,18 @@ def _identity(provenance: Mapping[str, Any]) -> list[str]:
 def _notice(report: Mapping[str, Any]) -> list[str]:
     """The notice a pre-release opens with: T1 not met, or met by a package
     that was not built from the commit it names."""
-    if report.get("tier"):
+    if not full_checklist(report):
+        count = report.get("build_t1_item_count")
+        scope = (
+            f"The grading build requires {count} distinct items."
+            if count is not None
+            else "The grading build's checklist size is unknown."
+        )
+        reason = (
+            f"{PRERELEASE_NOTICE}** The {report.get('t1_item_count')}-item "
+            f"checklist does not establish a full T1 pass. {scope}"
+        )
+    elif report.get("tier"):
         reason = (
             f"{PRERELEASE_NOTICE}:** the block is graded "
             f"{_code(report.get('tier'))}, but this package was not built "
@@ -123,9 +136,11 @@ def _signoff(report: Mapping[str, Any]) -> list[str]:
             unmet.append(row)
     tier = report.get("tier")
     extra = f", {len(exempt)} not applicable" if exempt else ""
-    lines = [
-        "## T1 signoff",
-        "",
+    lines = ["## T1 signoff", ""]
+    doc = report.get("source_doc")
+    if doc and doc != CANONICAL_DOC_LABEL:
+        lines += [f"Graded using the alternate checklist {_code(doc)}.", ""]
+    lines += [
         f"Tier: {_code(tier) if tier else '**none**'} -- "
         f"{report.get('t1_met_count')} of {report.get('t1_item_count')} T1 "
         f"items met{extra}.",
@@ -147,7 +162,11 @@ def _signoff(report: Mapping[str, Any]) -> list[str]:
         "",
         *(
             [f"- {_row_label(row)} -- `{row.get('reason')}`" for row in unmet]
-            or ["- none"]
+            or [
+                "- none"
+                if full_checklist(report)
+                else "- The full T1 checklist remains unverified."
+            ]
         ),
         "",
     ]

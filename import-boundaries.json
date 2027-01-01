@@ -3265,7 +3265,7 @@
     {
       "consumer": "release",
       "exporter": "diff",
-      "reason": "Issue #12407: `klt release check` proves the packaged GDSII and OASIS hold one geometry with `klt diff --flattened`'s own comparison (`layout_diff_flat.flattened_report`) instead of a second one."
+      "reason": "Issue #12407: `klt release check` compares each top cell in the packaged GDSII and OASIS streams with `klt diff --flattened`'s `layout_diff_flat.compare_flattened`."
     },
     {
       "consumer": "release",

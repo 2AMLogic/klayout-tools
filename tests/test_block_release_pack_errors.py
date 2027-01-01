@@ -228,7 +228,7 @@ def test_the_source_commit_comes_from_git_or_is_declared(repo, tmp_path, monkeyp
 def test_release_status_needs_a_tier_and_a_committed_source():
     committed = {"origin": "git", "dirty": False, "untracked_inputs": []}
     rows = [{"tier": "T1", "id": item, "status": "met"} for item in (2, 3, 4)]
-    passed = {"tier": "T1", "items": rows}
+    passed = {"tier": "T1", "items": rows, "t1_item_count": 3, "build_t1_item_count": 3}
     assert release_status(passed, committed) == "release"
     assert release_status({"tier": "T1"}, committed) == "prerelease"
     assert release_status({**passed, "tier": None}, committed) == "prerelease"
@@ -242,6 +242,8 @@ def test_release_status_needs_a_tier_and_a_committed_source():
         assert release_status(passed, {**committed, **change}) == "prerelease"
     assert release_status(passed, None) == "prerelease"
     for counts in (
+        {"build_t1_item_count": None},
+        {"build_t1_item_count": 11},
         {"t1_item_count": 4},
         {"t1_met_count": 2},
         {"t1_not_applicable_count": 1},

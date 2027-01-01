@@ -12,9 +12,9 @@ options:
 
 Grade the block manifest as `klt signoff --manifest --reproducible` does and
 write the layout (compressed GDSII and OASIS), the LVS reference netlist,
-three renders, the manifest, the signoff report, the DRC and LVS reports it
-cites, a provenance file, release notes and SHA256SUMS into --output. Run it
-from the directory `klt signoff --manifest` is run from: evidence paths
+three renders, the manifest, the signoff report, the DRC and LVS reports cited
+for T1 items 3 and 4, provenance, release notes and SHA256SUMS into --output.
+Run it from the directory `klt signoff --manifest` is run from: evidence paths
 resolve against the working directory. A block that does not pass T1 is packed
 as a pre-release.
 
@@ -26,8 +26,8 @@ options:
   --netlist FILE the netlist LVS compared the layout against (default: the reference the cited LVS report names)
   --extract-report FILE a `klt extract` report that wrote the netlist a cited LVS report compared; needed when LVS ran on a pre- extracted netlist (repeatable)
   --top CELL top cell (default: the stream's only top cell)
-  --pdk NAME PDK name to record (default: the one the cited DRC report records)
-  --pdk-revision REV PDK revision to record (default: the cited DRC report's)
+  --pdk NAME supply the PDK name if the DRC reports omit it
+  --pdk-revision REV supply the PDK revision if the DRC reports omit it
   --render-pdk {sky130,gf180mcu,ihp-sg13g2} style the overview render with `klt render --preset showcase --pdk`
   --fill-cells GLOB cell-name glob of dummy-fill cells, removed from the overview and no-fill renders (repeatable; `klt render --exclude-cells`)
   --fill-datatypes N datatype of dummy-fill shapes, removed from the overview and no-fill renders (repeatable; `klt render --exclude-datatypes`)
@@ -35,7 +35,7 @@ options:
   --height HEIGHT render height in pixels (default: 2048)
   --source-commit SHA the commit the files come from, for a tree that is not a git checkout; such a package is always a pre-release
   --repo-root DIR the block checkout (default: the git work tree holding --manifest)
-  --tiers-doc FILE as `klt signoff --tiers-doc`
+  --tiers-doc FILE alternate signoff checklist (overrides KLT_TIERS_DOC)
   --asset-base-url URL prefix for the overview image in the release notes, e.g. https://github.com/OWNER/REPO/releases/download/TAG
   --format {text,json} output format (default: text)
 

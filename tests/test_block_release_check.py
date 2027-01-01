@@ -23,6 +23,7 @@ from helpers.block_release_fixture import (
     BLOCK,
     EXAMPLE,
     build_block_repo,
+    cite,
     commit,
     edit_json,
     grade_at_t1,
@@ -171,6 +172,44 @@ def test_an_unreadable_source_stream_is_caught(package):
     assert "layout_hash_mismatch" in _codes(check_package(str(package)))
 
 
+def test_an_extra_top_cell_in_the_conversion_is_caught(package):
+    layout = kdb.Layout()
+    layout.read(str(package / "layout.oas"))
+    layout.create_cell("SECOND_TOP").shapes(layout.layer(1, 0)).insert(
+        kdb.Box(0, 0, 10_000_000, 10_000_000)
+    )
+    layout.write(str(package / "layout.oas"))
+    rewrite_checksums(package)
+    report = check_package(str(package))
+    assert _codes(report) == ["layout_conversion_mismatch"]
+    assert "SECOND_TOP" in report["failures"][0]["message"]
+
+
+def test_each_top_cell_is_compared_even_when_one_was_selected(
+    repo, tmp_path, monkeypatch
+):
+    layout = kdb.Layout()
+    layer = layout.layer(1, 0)
+    for name in ("ONE", "TWO"):
+        layout.create_cell(name).shapes(layer).insert(kdb.Box(0, 0, 1000, 1000))
+    layout.write(str(repo / "pair.gds"))
+    edit_json(repo / EXAMPLE / "manifest.json", lambda m: m.update(evidence={}))
+    commit(repo, "two overlapping top cells")
+    out = tmp_path / "pair"
+    report = pack(
+        repo, out, monkeypatch, layout="pair.gds", extract_reports=(), top="ONE"
+    )
+    assert report["check"]["status"] == "pass"
+
+    # The union across both tops is unchanged, only TWO lost geometry.
+    layout.cell("TWO").shapes(layer).clear()
+    layout.write(str(out / "layout.oas"))
+    rewrite_checksums(out)
+    checked = check_package(str(out))
+    assert _codes(checked) == ["layout_conversion_mismatch"]
+    assert "under top cell 'TWO'" in checked["failures"][0]["message"]
+
+
 @pytest.mark.parametrize(
     ("expected", "code"),
     [
@@ -194,7 +233,7 @@ def test_documents_that_name_different_blocks_are_caught(package):
     assert report["failures"][0]["file"] == "signoff-manifest.json"
 
 
-def test_the_pdk_comes_from_the_drc_report_or_is_declared(repo, tmp_path, monkeypatch):
+def test_the_pdk_comes_from_the_drc_report(repo, tmp_path, monkeypatch):
     recorded = {"name": "sky130A", "version": "open_pdks 1.0.0"}
     edit_json(
         repo / EXAMPLE / "drc.json",
@@ -216,10 +255,93 @@ def test_the_pdk_comes_from_the_drc_report_or_is_declared(repo, tmp_path, monkey
     rewrite_checksums(out)
     assert _codes(check_package(str(out), expect_pdk="sky130A")) == ["pdk_mismatch"]
 
+    for override in ({"pdk": "sky130B"}, {"pdk_revision": "r2"}):
+        with pytest.raises(ReleaseError, match="PDK"):
+            pack(repo, tmp_path / "conflict", monkeypatch, **override)
+
+
+def test_a_declaration_supplies_only_missing_pdk_fields(repo, tmp_path, monkeypatch):
     declared = tmp_path / "declared"
     report = pack(repo, declared, monkeypatch, pdk="sky130B", pdk_revision="r2")
     assert report["pdk"] == {"name": "sky130B", "revision": "r2", "source": "declared"}
     assert check_package(str(declared), expect_pdk="sky130B")["status"] == "pass"
+
+    edit_json(
+        repo / EXAMPLE / "drc.json",
+        lambda r: r["provenance"].update(pdk={"name": "sky130A"}),
+    )
+    commit(repo, "record only the PDK name")
+    supplemented = pack(repo, tmp_path / "supplement", monkeypatch, pdk_revision="r2")
+    assert supplemented["check"]["status"] == "pass"
+    assert supplemented["pdk"] == {
+        "name": "sky130A",
+        "revision": "r2",
+        "source": "declared",
+    }
+
+
+@pytest.mark.parametrize("field", ["name", "revision"])
+@pytest.mark.parametrize("source", ["declared", "drc_report", None])
+def test_any_recorded_pdk_field_must_agree_after_rehashing(package, field, source):
+    edit_json(
+        package / "drc.json",
+        lambda r: r["provenance"].update(pdk={"name": "gf180mcuD", "version": "AAAA"}),
+    )
+    pdk = {"name": "gf180mcuD", "revision": "AAAA", "source": source}
+    pdk[field] = "forged"
+    edit_json(package / "provenance.json", lambda p: p.update(pdk=pdk))
+    rewrite_checksums(package)
+    report = check_package(str(package), expect_pdk=pdk["name"])
+    assert _codes(report) == ["pdk_mismatch"]
+    assert field in report["failures"][0]["message"]
+
+
+def test_pdk_fields_are_bound_across_all_drc_reports(repo, tmp_path, monkeypatch):
+    first = repo / EXAMPLE / "drc.json"
+    second = repo / EXAMPLE / "other.json"
+    second.write_bytes(first.read_bytes())
+    edit_json(first, lambda r: r["provenance"].update(pdk={"name": "sky130A"}))
+    edit_json(second, lambda r: r["provenance"].update(pdk={"version": "v1"}))
+    cite(repo, 3, first.name, second.name)
+    out = tmp_path / "multiple"
+    report = pack(repo, out, monkeypatch)
+    assert report["check"]["status"] == "pass"
+    assert report["pdk"] == {
+        "name": "sky130A",
+        "revision": "v1",
+        "source": "drc_report",
+    }
+
+    edit_json(out / "drc-2.json", lambda r: r["provenance"]["pdk"].update(name="wrong"))
+    rewrite_checksums(out)
+    assert _codes(check_package(str(out))) == ["pdk_mismatch"]
+
+
+def test_pdk_uses_the_cited_drc_envelope_inside_a_bundle(repo, tmp_path, monkeypatch):
+    path = repo / EXAMPLE / "drc.json"
+    drc = json.loads(path.read_text())
+    drc["provenance"]["pdk"] = {"name": "sky130A", "version": "r1"}
+    path.write_text(json.dumps({"nested": drc}))
+    edit_json(
+        repo / EXAMPLE / "manifest.json",
+        lambda m: m["evidence"]["3"].update(pointer="/nested"),
+    )
+    commit(repo, "cite a nested DRC report")
+    out = tmp_path / "nested"
+    report = pack(repo, out, monkeypatch)
+    assert report["check"]["status"] == "pass"
+    assert report["pdk"] == {
+        "name": "sky130A",
+        "revision": "r1",
+        "source": "drc_report",
+    }
+
+    edit_json(
+        out / "drc.json",
+        lambda d: d["nested"]["provenance"]["pdk"].update(version="r2"),
+    )
+    rewrite_checksums(out)
+    assert _codes(check_package(str(out))) == ["pdk_mismatch"]
 
 
 def test_a_prerelease_relabelled_as_a_release_is_caught(package):
@@ -229,6 +351,29 @@ def test_a_prerelease_relabelled_as_a_release_is_caught(package):
     report = check_package(str(package))
 
     assert _codes(report) == ["release_status_mismatch"]
+
+
+def test_both_engines_of_a_drc_crosscheck_must_agree_on_the_pdk(package):
+    path = package / "drc.json"
+    drc = json.loads(path.read_text())
+    drc["provenance"]["pdk"] = {"name": "sky130A", "version": "r1"}
+    crosscheck = {
+        "mode": "crosscheck",
+        "status": drc["status"],
+        "reports": {"curated": drc, "native": drc},
+    }
+    path.write_text(json.dumps(crosscheck))
+    pdk = {"name": "sky130A", "revision": "r1", "source": "drc_report"}
+    edit_json(package / "provenance.json", lambda p: p.update(pdk=pdk))
+    rewrite_checksums(package)
+    assert check_package(str(package))["status"] == "pass"
+
+    edit_json(
+        path,
+        lambda r: r["reports"]["native"]["provenance"]["pdk"].update(version="r2"),
+    )
+    rewrite_checksums(package)
+    assert _codes(check_package(str(package))) == ["pdk_mismatch"]
 
 
 @pytest.mark.parametrize("items", ["unmet", "empty", "missing"])

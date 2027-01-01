@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from pathlib import Path
 
 import pytest
 
@@ -66,7 +67,7 @@ def test_a_mistyped_provenance_field_is_a_coded_failure(package, capsys, path, v
 def test_a_mistyped_field_anywhere_is_reported_not_raised(package, monkeypatch):
     """Every field near the top of every document, replaced by other types."""
     monkeypatch.setattr(
-        "klayout_tools.release_check.flattened_report",
+        "klayout_tools.release_check.compare_flattened",
         lambda *args, **kwargs: {"equivalent": True},
     )
 
@@ -190,3 +191,19 @@ def test_a_netlist_digest_that_is_not_the_files_is_caught(package):
     )
     rewrite_checksums(package)
     assert _codes(check_package(str(package))) == ["netlist_evidence_mismatch"]
+
+
+def test_an_unreadable_netlist_is_a_finding(package, monkeypatch, capsys):
+    # chmod alone would not exercise the error on a privileged runner.
+    original = open
+
+    def deny_netlist(path, *args, **kwargs):
+        if Path(path) == package / "netlist.spice":
+            raise PermissionError("netlist is unreadable")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", deny_netlist)
+    assert main(["release", "check", str(package), "--format", "json"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert "hash_mismatch" in _codes(report)
+    assert any(f["file"] == "netlist.spice" for f in report["failures"])

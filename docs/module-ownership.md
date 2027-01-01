@@ -165,9 +165,9 @@ The `release` verb packs, checks and publishes a block's tagged release package 
 
 - **release_cmd** (`cli/release_cmd.py`): CLI interface for `pack`, `check` and `publish`, JSON output and text rendering; arguments are registered from `cli/parsers/release.py`
 - **release_package** (`release_package.py`): the on-disk contract both sides share — file names, `SHA256SUMS` format, the provenance schema id, deterministic gzip and stream-format detection. Stdlib only
-- **release_citations** (`release_citations.py`): `row_citations` — every report one signoff row was graded from, shared by `pack`, `check` and the notes
+- **release_citations** (`release_citations.py`) resolves a signoff row's citations for `pack`, `check` and the notes, and reconciles PDK identity across DRC reports
 - **release_pack** (`release_pack.py`): `run_pack` — the layout in both encodings, the three renders, the provenance document and the write
-- **release_pack_evidence** (`release_pack_evidence.py`): what `pack` reads from the block repo besides the layout — the signoff grade, the cited evidence files, the LVS reference netlist, the PDK identity and the source commit
+- **release_pack_evidence** (`release_pack_evidence.py`) reads the signoff grade, cited evidence files, LVS reference netlist and source commit, and checks which inputs Git tracks
 - **release_notes** (`release_notes.py`): `RELEASE_NOTES.md`, rendered from the package's own documents
 - **release_check** (`release_check.py`): `check_package` — files against `SHA256SUMS`, identity, the source stream's digest, the stream formats, the conversion, the release status
 - **release_check_documents** (`release_check_documents.py`): the shape of the packaged JSON documents and their agreement on what the package holds

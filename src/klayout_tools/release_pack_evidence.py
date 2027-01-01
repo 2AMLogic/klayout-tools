@@ -15,7 +15,7 @@ import subprocess
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from .design_evidence_tiers import DesignEvidenceTiersError
+from .design_evidence_tiers import DOC_PATH_ENV_VAR, DesignEvidenceTiersError
 from .release_citations import row_citations
 from .release_package import (
     DRC_ITEM,
@@ -31,7 +31,6 @@ from .release_package import (
     is_gzip,
     load_json_bytes,
     read_bytes,
-    report_pdk,
     t1_rows,
 )
 from .signoff import SignoffError, build_tier_report
@@ -84,6 +83,23 @@ def _package_name(stem: str, index: int, data: bytes) -> str:
     return f"{stem}{number}.json" + (".gz" if is_gzip(data) else "")
 
 
+def checklist_override(tiers_doc: str | None) -> str | None:
+    """Resolve the explicit or environment override in signoff's order."""
+    if tiers_doc is None:
+        tiers_doc = os.environ.get(DOC_PATH_ENV_VAR) or None
+    return os.path.expanduser(tiers_doc) if tiers_doc is not None else None
+
+
+def grading_inputs(report: Mapping[str, Any], manifest: Mapping[str, Any]) -> list[str]:
+    """Every file cited for a T1 grade, including reports we do not ship."""
+    return [
+        citation["file"]
+        for row in t1_rows(report)
+        for citation in row_citations(row, manifest, None)
+        if citation["file"] is not None
+    ]
+
+
 def cited_evidence(
     report: Mapping[str, Any], manifest: Mapping[str, Any]
 ) -> list[Evidence]:
@@ -128,13 +144,13 @@ def extract_evidence(paths: tuple[str, ...]) -> list[Evidence]:
     return found
 
 
-def documents(evidence: list[Evidence], role: str) -> list[Any]:
-    """The parsed JSON of every evidence file of ``role``."""
-    return [
-        load_json_bytes(item.data, f"evidence '{item.entry['file']}'")
+def documents(evidence: list[Evidence], role: str) -> dict[str, Any]:
+    """Parsed documents by the path the signoff report cites."""
+    return {
+        item.path: load_json_bytes(item.data, f"evidence '{item.entry['file']}'")
         for item in evidence
         if item.entry["role"] == role
-    ]
+    }
 
 
 def _reference_path(report: Any, repo_root: str) -> str | None:
@@ -164,7 +180,7 @@ def netlist(
     path = explicit
     lvs_reports = documents(evidence, ROLE_LVS_REPORT)
     if path is None and lvs_reports:
-        path = _reference_path(lvs_reports[0], repo_root)
+        path = _reference_path(next(iter(lvs_reports.values())), repo_root)
         if path is None:
             raise ReleaseError(
                 "the cited LVS report does not name a reference netlist this "
@@ -176,25 +192,6 @@ def netlist(
     extension = os.path.splitext(os.path.basename(path))[1]
     name = "netlist" + (extension if _EXTENSION.fullmatch(extension) else "")
     return Evidence(path, {"file": name, "content_hash": content_hash(data)}, data)
-
-
-def pdk_identity(
-    name: str | None, revision: str | None, evidence: list[Evidence]
-) -> dict[str, Any]:
-    """``{name, revision, source}``: the ``--pdk``/``--pdk-revision`` values
-    (``source: "declared"``), else what the first packaged DRC report's
-    ``provenance.pdk`` records (``source: "drc_report"``), else unknown."""
-    if name is not None:
-        return {"name": name, "revision": revision, "source": "declared"}
-    for report in documents(evidence, ROLE_DRC_REPORT):
-        recorded = report_pdk(report)
-        if recorded["name"] is not None:
-            return {
-                "name": recorded["name"],
-                "revision": revision or recorded["revision"],
-                "source": "drc_report",
-            }
-    return {"name": None, "revision": revision, "source": None}
 
 
 def _git(root: str, *args: str) -> str | None:
@@ -221,18 +218,30 @@ def repository_root(explicit: str | None, manifest_path: str) -> str:
     return top.strip() if top and top.strip() else os.getcwd()
 
 
+def _relative_input(root: str, path: str) -> str | None:
+    relative = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
+    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
+        return None
+    return relative.replace(os.sep, "/")
+
+
+def checklist_label(root: str, path: str) -> str:
+    """Keep the override distinct from signoff's canonical document label."""
+    relative = _relative_input(root, path)
+    return f"./{relative}" if relative else os.path.basename(path)
+
+
 def _untracked(root: str, inputs: list[str]) -> list[str]:
     """Report repo-relative names, or just the basename for external inputs.
     External files are untracked even if their basename exists in the repo."""
-    real_root = os.path.realpath(root)
-    relative = []
+    relative = set()
     untracked = []
-    for path in inputs:
-        inside = os.path.relpath(os.path.realpath(path), real_root)
-        if inside == os.pardir or inside.startswith(os.pardir + os.sep):
+    for path in set(inputs):
+        inside = _relative_input(root, path)
+        if inside is None:
             untracked.append(os.path.basename(path))
         else:
-            relative.append(inside.replace(os.sep, "/"))
+            relative.add(inside)
     if relative:
         listed = _git(root, "--literal-pathspecs", "ls-files", "-z", "--", *relative)
         tracked = set((listed or "").split("\0"))
@@ -244,10 +253,10 @@ def source_identity(
     root: str, declared: str | None, inputs: list[str]
 ) -> dict[str, Any]:
     """The provenance ``source`` block: the commit the package was built from
-    and whether the packaged inputs are that commit's files.
+    and whether the package and grading inputs are that commit's files.
 
     Read from git at ``root``: ``HEAD``, whether a tracked file is modified
-    (``dirty``) and which packaged ``inputs`` are not tracked files
+    (``dirty``) and which ``inputs`` are not tracked files
     (``untracked_inputs``). Without a git checkout ``declared``
     (``--source-commit``) is recorded as given, with both unknown
     (``null``) -- which :func:`~.release_package.release_status` reads as a

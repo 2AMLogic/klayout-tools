@@ -40,9 +40,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._json_pointer import resolve_json_pointer
 from ._provenance import INPUT_ROLE_NETLIST
-from .release_citations import row_citations
+from .release_citations import cited_document, pdk_identity, row_citations
 from .release_package import (
     DRC_ITEM,
     LAYOUT_ITEM,
@@ -58,7 +57,7 @@ from .release_package import (
     is_plain_name,
     load_json_bytes,
     read_bytes,
-    report_pdk,
+    sha256_hex,
     t1_rows,
 )
 from .signoff import SignoffError
@@ -120,16 +119,35 @@ def _packaged(directory: str, entry: Any) -> tuple[str, Any] | None:
         return None
 
 
-def recorded_pdk_names(directory: str, evidence: list[Any]) -> set[str]:
-    """The PDK names the packaged DRC reports record."""
-    names = set()
-    for entry in evidence:
-        loaded = _packaged(directory, entry)
-        if loaded is not None and entry.get("role") == ROLE_DRC_REPORT:
-            name = report_pdk(loaded[1])["name"]
-            if name is not None:
-                names.add(name)
-    return names
+def _check_pdk(
+    pdk: Mapping[str, Any], signoff: Mapping[str, Any], context: _Context
+) -> None:
+    """Reconstruct the identity from the packaged reports before accepting it."""
+    files = {
+        path: doc
+        for (role, path), (_, doc) in context.cited.items()
+        if role == ROLE_DRC_REPORT
+    }
+    declared = pdk if pdk["source"] == "declared" else {}
+    try:
+        expected = pdk_identity(
+            signoff,
+            context.manifest,
+            files,
+            name=declared.get("name"),
+            revision=declared.get("revision"),
+        )
+    except ReleaseError as exc:
+        context.findings.add("pdk_mismatch", str(exc), PROVENANCE)
+        return
+    for key, value in expected.items():
+        if pdk[key] != value:
+            context.findings.add(
+                "pdk_mismatch",
+                f"{PROVENANCE} records PDK {key} {pdk[key]!r}, "
+                f"but the cited DRC reports support {value!r}",
+                PROVENANCE,
+            )
 
 
 def _context(
@@ -159,10 +177,11 @@ def _context(
     netlist = provenance.get("netlist")
     name = netlist.get("file") if isinstance(netlist, Mapping) else None
     if is_plain_name(name) and os.path.isfile(os.path.join(directory, name)):
-        with contextlib.suppress(OSError, ReleaseError):
+        with contextlib.suppress(ReleaseError):
             path = os.path.join(directory, name)
-            context.netlist_hex = file_sha256(path)
-            text = read_bytes(path, name).decode("utf-8", errors="replace")
+            data = read_bytes(path, name)
+            context.netlist_hex = sha256_hex(data)
+            text = data.decode("utf-8", errors="replace")
             context.netlist_includes = _INCLUDE.search(text) is not None
     return context
 
@@ -182,13 +201,9 @@ def _envelope(
             f"the signoff report cites '{cited_as}', which is not in the package",
         )
         return None
-    name, document = loaded
-    pointer = entry.get("pointer")
-    if isinstance(pointer, str):
-        document, found = resolve_json_pointer(document, pointer)
-        if not found:
-            document = None
-    if not isinstance(document, Mapping):
+    name, raw = loaded
+    document = cited_document(raw, entry)
+    if document is None:
         context.findings.add(
             "binding_unverifiable", f"{name} holds no envelope at the cited place", name
         )
@@ -460,6 +475,7 @@ def check_evidence(
     of the packaged source stream, or ``None`` when it could not be read
     (already a finding)."""
     context = _context(directory, provenance, manifest, stream, findings)
+    _check_pdk(provenance["pdk"], signoff, context)
     for row in t1_rows(signoff):
         item = row.get("id")
         if isinstance(item, int) and item in _CHECKS:

@@ -238,7 +238,7 @@ def t1_satisfied(row: Mapping[str, Any]) -> bool:
     )
 
 
-def signoff_passed(report: Any) -> bool:
+def tier_is_supported(report: Any) -> bool:
     """A claimed tier must agree with the T1 checklist and its counts."""
     rows = t1_rows(report)
     if not rows or not all(t1_satisfied(row) for row in rows):
@@ -249,16 +249,38 @@ def signoff_passed(report: Any) -> bool:
     return (
         isinstance(tier, str)
         and bool(tier.strip())
-        and report.get("t1_item_count", len(rows)) == len(rows)
+        and report.get("t1_item_count") == len(rows)
         and report.get("t1_met_count", met) == met
         and report.get("t1_not_applicable_count", exempt) == exempt
     )
 
 
+def full_checklist(report: Mapping[str, Any]) -> bool:
+    """A shorter override can earn a tier without covering the build's T1.
+    Count distinct rows so repeating an item cannot make up the shortfall."""
+    expected = report.get("build_t1_item_count")
+    if type(expected) is not int or expected != report.get("t1_item_count"):
+        return False
+    mixed = report.get("kind") == "mixed-signal"
+    distinct = {
+        (row["id"], row.get("partition") if mixed else None)
+        for row in t1_rows(report)
+        if type(row.get("id")) is int
+        and row.get("partition") in (None, "analog", "digital")
+        and row.get("graded_by_build", True) is True
+    }
+    return len(distinct) == expected
+
+
+def signoff_passed(report: Any) -> bool:
+    """Require both the claimed grade and the full scope of the grading build."""
+    return tier_is_supported(report) and full_checklist(report)
+
+
 def source_is_committed(source: Any) -> bool:
     """Whether a provenance ``source`` block says the package was built from
     the commit it names: read from a git checkout, with no uncommitted change
-    to a tracked file, and every packaged input a tracked file."""
+    to a tracked file, and every package and grading input a tracked file."""
     return (
         isinstance(source, Mapping)
         and source.get("origin") == "git"

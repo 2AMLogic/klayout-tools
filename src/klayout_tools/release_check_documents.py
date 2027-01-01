@@ -29,7 +29,6 @@ from .release_package import (
     SIGNOFF_REPORT,
     ReleaseError,
     bare_hex,
-    file_sha256,
     is_commit,
     is_plain_name,
     load_json_bytes,
@@ -179,6 +178,7 @@ def check_inventory(
     directory: str,
     provenance: Mapping[str, Any],
     listed: Mapping[str, str],
+    verified: Mapping[str, str],
     findings: Findings,
 ) -> None:
     """The files the provenance says the package holds are the files it
@@ -205,10 +205,8 @@ def check_inventory(
             )
     if netlist is None or not is_plain_name(name := netlist.get("file")):
         return
-    path = os.path.join(directory, name)
-    if os.path.isfile(path) and file_sha256(path) != bare_hex(
-        netlist.get("content_hash")
-    ):
+    # Missing, unreadable and mismatched assets already have a finding.
+    if name in verified and verified[name] != bare_hex(netlist.get("content_hash")):
         findings.add(
             "netlist_evidence_mismatch",
             f"{name} is not the netlist {PROVENANCE} records "

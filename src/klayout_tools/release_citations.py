@@ -24,7 +24,8 @@ import shlex
 from collections.abc import Iterator, Mapping
 from typing import Any
 
-from .release_package import LAYOUT_ITEM
+from ._json_pointer import resolve_json_pointer
+from .release_package import DRC_ITEM, LAYOUT_ITEM, ReleaseError, report_pdk, t1_rows
 from .signoff_disclosed_evidence import lookup_evidence
 
 #: Verdicts reached without reading a report of the item's own kind: there is
@@ -145,3 +146,59 @@ def row_citations(
             }
         )
     return found
+
+
+def cited_document(document: Any, entry: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The report at a citation's JSON pointer, or the whole document."""
+    pointer = entry.get("pointer")
+    if isinstance(pointer, str):
+        document, _ = resolve_json_pointer(document, pointer)
+    return document if isinstance(document, Mapping) else None
+
+
+def _drc_reports(
+    signoff: Mapping[str, Any], manifest: Mapping[str, Any], files: Mapping[str, Any]
+) -> Iterator[Mapping[str, Any]]:
+    """Read the same DRC envelopes as the grader, including both engines."""
+    for row in t1_rows(signoff):
+        if row.get("id") != DRC_ITEM:
+            continue
+        for entry in row_citations(row, manifest, "drc"):
+            report = cited_document(files.get(entry["file"]), entry)
+            if report is None:
+                continue  # The binding check reports any missing envelope.
+            yield report
+            engines = report.get("reports")
+            if report.get("mode") == "crosscheck" and isinstance(engines, Mapping):
+                for engine in ("curated", "native"):
+                    side = engines.get(engine)
+                    if isinstance(side, Mapping):
+                        yield side
+
+
+def pdk_identity(
+    signoff: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    files: Mapping[str, Any],
+    *,
+    name: str | None = None,
+    revision: str | None = None,
+) -> dict[str, str | None]:
+    """Unify the PDK fields from all cited DRC reports and any declaration.
+    A declaration can supply missing fields but cannot change a recorded one."""
+    identity = {"name": name, "revision": revision}
+    declared = name is not None or revision is not None
+    for report in _drc_reports(signoff, manifest, files):
+        for field, value in report_pdk(report).items():
+            if value is None:
+                continue
+            if identity[field] not in (None, value):
+                raise ReleaseError(
+                    f"PDK {field} {identity[field]!r} conflicts with the "
+                    f"cited DRC report's {value!r}"
+                )
+            identity[field] = value
+    source = (
+        "declared" if declared else "drc_report" if any(identity.values()) else None
+    )
+    return {**identity, "source": source}

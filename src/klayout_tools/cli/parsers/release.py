@@ -48,8 +48,8 @@ def _add_pack(commands: Any, add_format_arg: Callable[..., Any]) -> None:
             "Grade the block manifest as `klt signoff --manifest "
             "--reproducible` does and write the layout (compressed GDSII "
             "and OASIS), the LVS reference netlist, three renders, the "
-            "manifest, the signoff report, the DRC and LVS reports it "
-            "cites, a provenance file, release notes and SHA256SUMS into "
+            "manifest, the signoff report, the DRC and LVS reports cited "
+            "for T1 items 3 and 4, provenance, release notes and SHA256SUMS into "
             "--output. Run it from the directory `klt signoff --manifest` "
             "is run from: evidence paths resolve against the working "
             "directory. A block that does not pass T1 is packed as a "
@@ -96,12 +96,12 @@ def _add_pack(commands: Any, add_format_arg: Callable[..., Any]) -> None:
     pack.add_argument(
         "--pdk",
         metavar="NAME",
-        help="PDK name to record (default: the one the cited DRC report records)",
+        help="supply the PDK name if the DRC reports omit it",
     )
     pack.add_argument(
         "--pdk-revision",
         metavar="REV",
-        help="PDK revision to record (default: the cited DRC report's)",
+        help="supply the PDK revision if the DRC reports omit it",
     )
     pack.add_argument(
         "--render-pdk",
@@ -153,7 +153,9 @@ def _add_pack(commands: Any, add_format_arg: Callable[..., Any]) -> None:
         help="the block checkout (default: the git work tree holding --manifest)",
     )
     pack.add_argument(
-        "--tiers-doc", metavar="FILE", help="as `klt signoff --tiers-doc`"
+        "--tiers-doc",
+        metavar="FILE",
+        help="alternate signoff checklist (overrides KLT_TIERS_DOC)",
     )
     pack.add_argument(
         "--asset-base-url",

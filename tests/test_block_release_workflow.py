@@ -126,6 +126,10 @@ class _Run:
         shim.chmod(0o755)
         monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
         self.env = {
+            "TAG_INPUT": "",
+            "GITHUB_REF_TYPE": "tag",
+            "GITHUB_REF_NAME": TAG,
+            "GITHUB_ENV": str(tmp_path / "github_env"),
             "PACKAGE_DIR": str(self.package),
             "RELEASE_TAG": TAG,
             "EXPECT_BLOCK": BLOCK,
@@ -165,6 +169,38 @@ class _Run:
 def run(tmp_path, monkeypatch):
     repo = build_block_repo(tmp_path / "repo")
     return _Run(repo, tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("ref_type", "ref_name", "tag", "expected"),
+    [
+        ("branch", "main", "", None),
+        ("branch", "main", TAG, TAG),
+        ("tag", TAG, "", TAG),
+        ("tag", TAG, "v2", "v2"),
+        ("branch", "main", "v1\nUNRELATED=value", None),
+    ],
+)
+def test_only_a_tag_ref_or_an_explicit_tag_can_select_the_release(
+    run, ref_type, ref_name, tag, expected
+):
+    job = _workflow()["jobs"]["release"]
+    first = job["steps"][0]
+    assert first["name"] == "Resolve the release tag"
+    assert first["env"]["TAG_INPUT"] == "${{ inputs.tag }}"
+    assert "RELEASE_TAG" not in job["env"]
+    assert _steps()[STEPS[0]]["env"]["ASSET_BASE_URL"].endswith(
+        "/${{ env.RELEASE_TAG }}"
+    )
+    result = run.step(
+        first["name"], GITHUB_REF_TYPE=ref_type, GITHUB_REF_NAME=ref_name, TAG_INPUT=tag
+    )
+    env_file = Path(run.env["GITHUB_ENV"])
+    if expected is None:
+        assert result.returncode != 0 and not env_file.exists()
+    else:
+        assert result.returncode == 0
+        assert env_file.read_text() == f"RELEASE_TAG={expected}\n"
 
 
 def test_the_steps_publish_a_prerelease_that_verifies(run, tmp_path, monkeypatch):
