@@ -6,13 +6,15 @@ KLayout's device extractors compute only the single-term forms -- ``R = L /
 W * sheet_rho_ohm_sq`` for a resistor, ``C = area_cap_f_um2 * A`` for a
 capacitor. The deck's :class:`~klayout_tools.decks.ResistorDevice` and
 :class:`~klayout_tools.decks.CapacitorDevice` entries refine those into the
-two-term forms the real PDK models use, and the five functions here apply
+two-term forms the real PDK models use, and the six functions here apply
 that refinement to the live ``kdb.Device`` objects of an extracted
 ``kdb.Netlist``:
 
 * :func:`_parameter_id` -- the guarded by-name parameter lookup every read
   and write below goes through.
 * :func:`_corrected_resistor_r_ohm` -- one resistor's three corrections.
+* :func:`corrected_resistor_r_ohm` -- the same arithmetic for one deck row
+  and a given ``R`` and ``W``, for a caller outside this module.
 * :func:`resistor_r_ohm_for_geometry` -- the same arithmetic for a drawn
   ``L`` x ``W``, so the ``klt lvs`` reference-netlist side and the layout
   side share one implementation of the formula.
@@ -98,20 +100,32 @@ def _corrected_resistor_r_ohm(
     return r_ohm
 
 
-def resistor_r_ohm_for_geometry(resistor: Any, l_um: float, w_um: float) -> float:
-    """The ``r_ohm`` ``klt extract`` reports for a ``resistor``
-    (:class:`~klayout_tools.decks.ResistorDevice`) of drawn ``l_um`` x
-    ``w_um`` micrometres: ``L / W * sheet_rho_ohm_sq`` run through
-    :func:`_corrected_resistor_r_ohm` with the deck's fixed offset, end term
-    and width offset (issue #2905). The one shared code path for the
-    ``klt lvs`` ``subckt-call`` reference side, so it cannot drift from the
-    layout side."""
+def corrected_resistor_r_ohm(resistor: Any, r_ohm: float, w_um: float | None) -> float:
+    """``r_ohm`` with the three corrections of ``resistor``
+    (:class:`~klayout_tools.decks.ResistorDevice`) applied for a device of
+    width ``w_um``: :func:`_corrected_resistor_r_ohm` with the deck row's
+    fixed offset, end term and width offset. What
+    :func:`apply_resistor_fixed_offset_corrections` writes to one device,
+    for a caller that needs the value without writing it (issue #12413)."""
     return _corrected_resistor_r_ohm(
-        l_um / w_um * resistor.sheet_rho_ohm_sq,
+        r_ohm,
         w_um,
         resistor.fixed_offset_ohm,
         resistor.end_term_ohm_um,
         resistor.width_offset_um,
+    )
+
+
+def resistor_r_ohm_for_geometry(resistor: Any, l_um: float, w_um: float) -> float:
+    """The ``r_ohm`` ``klt extract`` reports for a ``resistor``
+    (:class:`~klayout_tools.decks.ResistorDevice`) of drawn ``l_um`` x
+    ``w_um`` micrometres: ``L / W * sheet_rho_ohm_sq`` run through
+    :func:`corrected_resistor_r_ohm` with the deck's fixed offset, end term
+    and width offset (issue #2905). The one shared code path for the
+    ``klt lvs`` ``subckt-call`` reference side, so it cannot drift from the
+    layout side."""
+    return corrected_resistor_r_ohm(
+        resistor, l_um / w_um * resistor.sheet_rho_ohm_sq, w_um
     )
 
 
