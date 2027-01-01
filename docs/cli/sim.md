@@ -4668,8 +4668,8 @@ makes no claim about its contents:
 | `diagnostics[]` | An `attach_model_inputs_unverified` warning naming the fields |
 | `environment.staged_model_inputs` | Absent. The model closure cannot be staged without every declared library, so no client digest of any part of it is reported |
 | `environment.corner_section_libs[].sha256` | `null` for the missing library; other libraries keep their local digests |
-| `environment.remote.worker_environment.pdk_stamp_comparison` | `not_comparable` with `reason: "client_staged_inputs_unavailable"` when the worker staged its models. It is never `match` |
-| `environment.remote.corner_section_libs_comparison` | `not_comparable`: `models_staged`, `client_libs_unavailable`, or `client_libs_incomplete` when the runner loaded a library this host resolved but could not hash. A library whose digest really differs is still a `mismatch` |
+| `environment.remote.worker_environment.pdk_stamp_comparison` | When the worker's capture says it staged its models: `not_comparable` with `reason: "client_staged_inputs_unavailable"`, never `match` |
+| `environment.remote.corner_section_libs_comparison` | Never `match` on the strength of the missing library. `not_comparable` with `runner_libs_unavailable`, `client_libs_unavailable`, `models_staged`, or `client_libs_incomplete` (the runner loaded a library this host resolved but could not hash); absent when neither side reported a digest. A library whose digest really differs is still a `mismatch`, and libraries hashed on both sides still compare |
 
 The worker's own observations are unchanged and stay under their worker keys:
 `environment.remote.worker_environment.model_inputs[]` and

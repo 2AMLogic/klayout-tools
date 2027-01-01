@@ -335,3 +335,44 @@ def test_a_shard_of_a_split_request_is_not_collected_without_the_library(
     assert "stages no file for corners.process[0].sections[0].lib" in str(refused.value)
     assert not _reads_of(store, "/outputs/")
     assert store.writes() == []
+
+
+def test_a_present_models_lib_beside_an_absent_section_library(tmp_path, store):
+    """``models.lib`` must still resolve here; only the section library that
+    does not is listed as unverified."""
+    a = tmp_path / "A"
+    a.mkdir()
+    (a / "top.lib").write_text(".lib tt\n.param top=1\n.endl tt\n")
+    library = a / "extra.lib"
+    library.write_text(".lib ss\n.param foo=1\n.endl ss\n")
+    sections = ["tt", {"lib": str(library), "section": "ss"}]
+    corners = {"process": [{"name": "p", "sections": sections}]}
+    _write_body(a)
+    request = _batch_request(
+        a,
+        models={"lib": "top.lib"},
+        corners=corners,
+        options={"stage_model_inputs": True},
+    )
+    path = str(_write_request(a, request))
+    job_id = sim.run_sim(path, submit_only=True, artifacts_dir=str(tmp_path / "first"))[
+        "job_id"
+    ]
+    store.finish(job_id, sim.expand_corners(corners, []), version="0.10.0")
+    library.unlink()
+
+    environment = sim.run_sim(
+        path, backend="batch", attach_job_id=job_id, artifacts_dir=str(tmp_path / "o")
+    )["environment"]
+
+    (entry,) = environment[attach_staged.UNVERIFIED_KEY]
+    assert entry["field"] == "corners.process[0].sections[1].lib"
+    assert environment["models_lib_sha256"] is not None
+    (a / "top.lib").unlink()
+    with pytest.raises(sim.SimError, match="model library not found"):
+        sim.run_sim(
+            path,
+            backend="batch",
+            attach_job_id=job_id,
+            artifacts_dir=str(tmp_path / "o2"),
+        )
