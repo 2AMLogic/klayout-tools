@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +65,27 @@ def launch_facts(entry: dict[str, Any]) -> dict[str, Any]:
 class DeckShardManifest(sim_batch._ShardManifest):
     """A deck submission relies on a durable map before it can launch a job."""
 
+    _deferred = False
+
+    @contextmanager
+    def defer_updates(self) -> Iterator[None]:
+        """Buffer attach transitions until every shard passes its file check."""
+        prior = self._entries
+        self._deferred = True
+        try:
+            yield
+            self._deferred = False
+            if self._entries is not prior:
+                self.flush()
+        except BaseException:
+            self._entries = prior
+            raise
+        finally:
+            self._deferred = False
+
     def _flush_locked(self, entries: dict[str, dict[str, Any]] | None = None) -> None:
+        if self._deferred:
+            return
         document = sim_batch_shard_map.map_document(self, entries)
         try:
             sim_batch_shard_map._publish_batch_json(self.path, document)

@@ -193,7 +193,9 @@ this document (and the code) win.
   See “Reusing matching jobs in a blocking sweep” below.
 - `--attach-deck ID` — select a deck when attaching by job ID to a batch job
   that ran a subset of the request. Repeat for every submitted deck. The job
-  must contain exactly the selected decks in request order.
+  must contain exactly the selected decks in request order. Only the selected
+  decks' files are compared with the job's (see "What a deck-list attach
+  compares" below), so an edit to another deck does not block the attach.
 - `--collect-partial` — with `--attach <batch-shards.json>`: read each shard's
   `status.json` once instead of waiting. Finished shards merge as in a plain
   attach; every other shard's units come back `lost_shard` and are listed in
@@ -4318,9 +4320,12 @@ fresh directory per run (or remove the file) to avoid counting a line twice.
 
 ### Waiting, job id, and re-attaching ([#2978](https://github.com/2AMLogic/klayout-tools/issues/2978))
 
-Unsharded `--attach <job_id>` checks the supplied request against the
-`request_sha256` in `<artifacts_dir>/batch-receipt.json` when that receipt is
-for the same job id. Corner receipts also record `attach_request_sha256`, the
+For a corner request, unsharded `--attach <job_id>` checks the supplied
+request against the `request_sha256` in `<artifacts_dir>/batch-receipt.json`
+when that receipt is for the same job id. A deck-list attach by job id
+compares deck ids and file contents. It ignores `request_sha256` and accepts
+changed request settings (see "What a deck-list attach compares" below).
+Corner receipts also record `attach_request_sha256`, the
 same digest without `batch.capacity_retries`, `batch.max_units_per_job`,
 `options.max_workers` and `options.wall_clock_budget_s`, and a request that
 matches it is accepted too. A `--batch-set` flag (`--capacity-retries`,
@@ -4455,7 +4460,72 @@ leaves the other shards' unit directories as they are; collect a split run
 through its shard map (`--attach <batch-shards.json>`). A job whose submitted
 request cannot be read, or is not a deck-list request, is not attached
 either: it fails with `batch backend failed: …`, likewise before the outdir
-is touched. `--resume` is refused with `--submit-only` and `--attach`.
+is touched.
+
+**What a deck-list attach compares**
+([#12422](https://github.com/2AMLogic/klayout-tools/issues/12422)). `klt` checks the
+SHA-256 of each requested deck file, each declared `inputs[]` file and each
+staged `.include` or `.lib` file against the files submitted with the job.
+A difference stops the attach with `error.code: "attach_request_mismatch"`.
+For example, if both the deck and a model file changed, the error reads
+
+```text
+--attach: the local files of deck(s) tt_27c differ from the ones their batch
+job was submitted with (tt_27c: deck tt.spice, include models.inc, batch job
+klt-sim-0123456789ab). Restore the submitted files and attach again, or submit
+the edited decks as a new job (refused before the output directory was
+modified)
+```
+
+The message names every differing deck, and for each one its job and the
+files that differ, as `deck`, `input` or `include` followed by the file's name
+inside the unit directory. A file only one side has is marked `(not
+submitted)` (for example an include the deck gained since) or `(submitted,
+not in this request)`. Nothing under the outdir changes. Earlier versions
+collected such a job and reported the old deck's result, `status: "pass"`
+included, under the edited deck.
+
+A job-id attach checks the files even in a fresh `-o`. With `--attach-deck`,
+it checks only the selected decks. A shard map attach checks every submitted
+shard, including with `--collect-partial`. A shard held back at submission
+(`runner_version_refusal`) has no job to check.
+
+1. Before polling, `klt` looks for a digest for each deck in the receipt or
+   shard map (`deck_inputs`). A match skips the file download only if the
+   job id and recorded location (bucket, jobs prefix, region and profile)
+   match the resolved job. The digest also covers settings such as
+   `timeout_s`, so a different digest alone cannot establish a file change.
+2. For decks without a matching digest, `klt` downloads the job's `inputs/`
+   once per job. It compares each available file independently. A known
+   difference stops the attach before the first poll, even if another file
+   is missing. A transfer failure stops the attach with
+   `batch backend failed: …`.
+3. If the download succeeds but leaves gaps, `klt` checks the worker report's
+   `deck_sha256`, `input_sha256` and `include_sha256` and verified `unit.json`
+   records in temporary storage. This also checks completed units of a job
+   killed at its whole-job ceiling, even if it left no report. For a split
+   run, `klt` waits to install any shard or update the map until all these
+   checks finish. A mismatch leaves the output directory and map untouched.
+
+If no difference is established and some files still cannot be checked,
+`klt` collects the result and adds a warning with
+`code: "attach_files_not_compared"` to the affected `units[]` row. The
+warning names the job. Verify those files against your copy of the submission
+before using that result.
+
+**Settings and worker files**
+
+- A job-id attach accepts changes to `timeout_s`, `outputs`, `models` and
+  `options.ngspice_init`. It does not check the receipt's `request_sha256`.
+  The report describes the init lines the job ran
+  ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)). A shard
+  map attach still refuses a request whose JSON differs from the one its map
+  records ([#9983](https://github.com/2AMLogic/klayout-tools/issues/9983)).
+- The worker reads targets in `units[].host_resolved`, such as
+  `$PDK_ROOT/...`, in place. The attach ignores local copies of those files.
+  See `units[].host_resolved_files` for what the worker read.
+
+`--resume` is refused with `--submit-only` and `--attach`.
 `--wait-for-capacity` combines with `--submit-only`. With `--attach` it is
 ignored, since a collection submits nothing
 ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)): the report
