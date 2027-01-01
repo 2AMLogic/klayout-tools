@@ -1,0 +1,4 @@
+{
+  "error": "repo_not_admitted",
+  "message": "the repo is not a fleet repo and holds no side_dispatch grant"
+}

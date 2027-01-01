@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://2amlogic.com/schema/spot-launch/stage1/cancel.json",
+  "title": "DELETE /v1/requests/{id} answer (contract 15.3)",
+  "type": "object",
+  "properties": {
+    "cancel": {
+      "const": "recorded"
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    }
+  },
+  "required": [
+    "cancel",
+    "id"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
+    }
+  }
+}

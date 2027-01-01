@@ -105,6 +105,7 @@ from . import (
     sim_batch_record_resume,
     sim_batch_resume,
     sim_batch_reuse,
+    sim_batch_service,
     sim_commands,
     sim_complex_vectors,
     sim_crossings,
@@ -220,6 +221,9 @@ from .sim_alter_scan import (
 )
 from .sim_attach import apply_attach as _apply_attach
 from .sim_attach import select_decks as _select_attach_decks
+from .sim_backend_names import BACKEND_ENV as BACKEND_ENV
+from .sim_backend_names import SUPPORTED_BACKENDS as SUPPORTED_BACKENDS
+from .sim_backend_names import refuse_unknown_backend as _refuse_unknown_backend
 from .sim_batch import (
     _run_batch,
     _validate_batch_models_lib,
@@ -747,36 +751,6 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
 #: ``_run_corner``'s ``engine`` branch and docs/design/xyce-oracle.md.
 SUPPORTED_ENGINES = ("ngspice", "xyce")
 
-#: Execution backends behind ``run_sim``. ``local`` runs the corner matrix
-#: sequentially in-process (the original behaviour). ``local-parallel`` fans
-#: the same expanded corner list across a bounded local worker pool (Epic
-#: #253 Phase 1) -- corners share nothing (each is a pure function of
-#: netlist + models + corner), so this is purely a concurrency seam: same
-#: request in, same report out, just faster on a multi-core box. ``remote``
-#: (Epic #253 Phase 2, issue #265) provisions one right-sized EC2 instance
-#: (``remote_launcher.RemoteLauncher``, #264) and runs the *same*
-#: ``local-parallel`` worker-pool code on that box instead of the caller's
-#: own cores, via the SSH/SCP push-then-pull transport in
-#: :mod:`klayout_tools.remote_transport` -- see ``_run_remote`` and
-#: ``docs/design/remote-sim-backend-spike.md`` decisions 2/5. Like
-#: ``engine``, ``backend`` is a request *data* field, not part of the JSON
-#: shape. Unknown names raise :class:`SimError` before any corner runs,
-#: mirroring ``engine`` validation. ``batch`` (issue #2080) submits the
-#: same ``local-parallel`` invocation to 2am's EDA batch fleet as an S3 job
-#: contract instead of provisioning an instance itself -- see
-#: :mod:`klayout_tools.sim_batch` and docs/cli/sim.md's "Batch backend".
-SUPPORTED_BACKENDS = ("local", "local-parallel", "remote", "batch")
-
-#: Host-level default backend (2am#1004): consulted only when neither the
-#: ``--backend`` flag nor the request's own ``backend`` field names one. A
-#: fleet host that should not run SPICE grids itself (the AWS dispatch
-#: workers) sets ``KLT_SIM_BACKEND=batch`` in its daemon environment so every
-#: sweep's ``klt sim`` goes to the Spot batch fleet without editing ~20
-#: repos' request files. It is a *preference*, not a requirement -- see
-#: :func:`resolve_backend` and ``yield_host_default_backend`` for the cases
-#: where it steps aside to ``local``.
-BACKEND_ENV = "KLT_SIM_BACKEND"
-
 
 def resolve_backend(backend: str | None, request: dict[str, Any]) -> tuple[str, bool]:
     """``(backend, from_host_default)`` by the precedence ``--backend`` flag >
@@ -797,16 +771,6 @@ def resolve_backend(backend: str | None, request: dict[str, Any]) -> tuple[str, 
     if env_value:
         return env_value, True
     return "local", False
-
-
-def _refuse_unknown_backend(backend: str, from_host_default: bool) -> None:
-    """Refuse an unsupported backend, naming ``$KLT_SIM_BACKEND`` as source."""
-    if backend not in SUPPORTED_BACKENDS:
-        source = f" (from ${BACKEND_ENV})" if from_host_default else ""
-        raise SimError(
-            f"unsupported backend '{backend}'{source} "
-            f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
-        )
 
 
 def _backend_source(backend: str | None, request: dict[str, Any]) -> str:
@@ -1606,7 +1570,7 @@ def _dispatch_command_request(
         budget_s, plot_dir, fail_fast_probe, fail_on_diagnostic
     )
     resolved_backend, from_host_default = resolve_backend(backend, request)
-    _refuse_unknown_backend(resolved_backend, from_host_default)
+    _refuse_unknown_backend(resolved_backend, from_host_default, "command-list")
     resolved_backend = yield_host_default_backend(
         resolved_backend,
         from_host_default,
@@ -1663,7 +1627,7 @@ def _dispatch_deck_request(
     resolving the backend as for corners (flag > request > host default)
     and refusing corner-only flags by name."""
     host_backend, from_host_default = resolve_backend(backend, request)
-    _refuse_unknown_backend(host_backend, from_host_default)
+    _refuse_unknown_backend(host_backend, from_host_default, "deck-list")
     # One deck stays local under a host default unless PDK matching needs batch.
     resolved_backend = yield_host_default_backend(
         host_backend,
@@ -2490,7 +2454,7 @@ def _prepare_sim_request(
         engine_version_pin,
         settle=yielded_on_host,
     )
-    if resume and backend == "remote":
+    if resume and backend in ("remote", sim_batch_service.BACKEND):
         raise SimError(
             f"options.resume is not yet supported for backend {backend!r} -- "
             f"wiring the {backend} backend into the same checkpoint machinery "
@@ -3026,7 +2990,7 @@ def _run_sim_corners(
                 runner_out=published_runner,
                 hosts=fleet_hosts,
             )
-        return _build_dry_run_report(
+        dry_report = _build_dry_run_report(
             request,
             prelaunch_diagnostics=prelaunch_diagnostics,
             instance_refusal=instance_refusal,
@@ -3044,6 +3008,9 @@ def _run_sim_corners(
             corner_points=corner_points,
             monte_carlo_info=monte_carlo_info,
             staged_model_environment=staged_model_environment,
+        )
+        return sim_batch_service.with_estimate(
+            dry_report, request, timeout_s, fleet_hosts
         )
 
     if submit_only:
@@ -4400,6 +4367,7 @@ _BACKENDS: dict[str, Callable[..., ShardResult]] = {
     "local-parallel": _run_local_parallel,
     "remote": _run_remote,
     "batch": _run_batch,
+    sim_batch_service.BACKEND: sim_batch_service.run_batch_service,
 }
 
 

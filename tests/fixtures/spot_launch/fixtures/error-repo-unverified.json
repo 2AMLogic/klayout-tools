@@ -1,0 +1,5 @@
+{
+  "error": "repo_unverified",
+  "message": "the fleet manifest could not be read",
+  "retry_after_s": 15
+}

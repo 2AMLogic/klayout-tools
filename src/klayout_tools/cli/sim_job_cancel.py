@@ -44,6 +44,7 @@ from ..sim_request_overrides import (
     with_pdk_root_override,
 )
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
+from .sim_service_args import cancel_through_service
 
 EXIT_PASS = 0
 #: A shard map's cancel left a job unsettled or unrecorded.
@@ -53,6 +54,7 @@ EXIT_INCOMPLETE = 4
 #: centrally in ``cli/sim_cmd.py``'s ``_run_batch_set`` conflict list.
 _CONFLICTS = (
     ("dry_run", "--dry-run"),
+    ("estimate_only", "--estimate-only"),
     ("submit_only", "--submit-only"),
     ("wait_for_capacity", "--wait-for-capacity: it launches nothing"),
     ("attach_job_id", "--attach"),
@@ -77,6 +79,8 @@ def _run_job_cancel(args: argparse.Namespace) -> int:
                 args.format,
                 exit_code=EXIT_USAGE_ERROR,
             )
+    if (served := cancel_through_service(args)) is not None:
+        return served
     if args.backend not in (None, "batch"):
         return emit_error(
             "sim",

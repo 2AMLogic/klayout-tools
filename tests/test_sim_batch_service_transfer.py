@@ -1,0 +1,191 @@
+"""Uploads and downloads of ``klt sim --backend batch-service``: a presigned
+URL that expired, or that the store refuses, is replaced by asking the
+service again -- including when sending the inputs takes longer than one
+URL lives."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from helpers import spot_launch_client
+from helpers.spot_launch_client import write_request
+from helpers.spot_launch_fake import KEY, URL_LIFETIME_S, fixture
+from klayout_tools import sim
+from klayout_tools.sim_batch_service_errors import ServiceError
+from klayout_tools.sim_batch_service_http import (
+    ServiceClient,
+    load_settings,
+    post_file,
+)
+from klayout_tools.sim_batch_service_transfer import (
+    StagedInput,
+    Transfers,
+    expired,
+    output_destination,
+)
+
+NOW = datetime(2027, 1, 6, 12, 0, 0, tzinfo=UTC)
+
+# The fake launch service, and the guard that no subprocess is run.
+worker = spot_launch_client.worker
+no_subprocess = spot_launch_client.no_subprocess
+
+
+def test_expired_reads_the_margin_and_distrusts_what_it_cannot_read():
+    assert not expired("2027-01-06T12:15:00Z", NOW)
+    assert expired("2027-01-06T12:00:20Z", NOW)  # inside the 30 s margin
+    assert expired("2027-01-06T11:59:00Z", NOW)
+    assert expired("2027-01-06T12:15:00", NOW)  # no zone: not trusted
+    assert expired("soon", NOW) and expired(None, NOW)
+
+
+@pytest.mark.parametrize("path", ["../x", "/etc/x", "a//b", "a/./b", "", "a\\b"])
+def test_an_output_name_that_leaves_the_directory_is_refused(tmp_path, path):
+    with pytest.raises(ServiceError) as caught:
+        output_destination(str(tmp_path), path)
+    assert caught.value.code == "batch_service_bad_response"
+
+
+def staged_request(worker, tmp_path, sizes=(1832, 412)):
+    """A request accepted by the fake, with local files for its inputs."""
+    body = fixture("request-create-sim")
+    inputs = []
+    for declared, size in zip(body["inputs"], sizes, strict=True):
+        content = (declared["path"].encode() * size)[:size]
+        local = tmp_path / declared["path"].replace("/", "_")
+        local.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        declared.update(bytes=size, sha256=digest)
+        inputs.append(StagedInput(declared["path"], str(local), size, digest))
+    worker.create(body)
+    return body, inputs
+
+
+def test_inputs_that_take_longer_than_one_url_lives_still_upload(worker, tmp_path):
+    """Each upload here takes longer than a URL's whole lifetime, so the
+    second input's first URL is dead by the time it is reached: the client
+    asks again and uploads with the new one."""
+    clock = [NOW]
+    worker.now = lambda: clock[0]
+    body, inputs = staged_request(worker, tmp_path)
+    posts = []
+
+    def slow_post(url, fields, source, size):
+        posts.append(fields["x-amz-signature"])
+        post_file(url, fields, source, size)
+        clock[0] += timedelta(seconds=URL_LIFETIME_S + 60)
+
+    transfers = Transfers(
+        ServiceClient(load_settings()),
+        body["job_id"],
+        interval_s=0.0,
+        now=lambda: clock[0],
+        post=slow_post,
+    )
+
+    transfers.upload_inputs(inputs, transfers.read())
+    document = transfers.ready(inputs)
+
+    assert document["state"] == "queued"
+    stored = worker.requests[body["job_id"]]
+    assert sorted(stored.uploaded) == ["deck/tb.sp", "manifest.json"]
+    # One URL generation per input: the first was never reused after it died.
+    assert len(set(posts)) == 2 and stored.generation == 2
+
+
+def test_an_upload_url_that_is_already_expired_is_never_posted_to(worker, tmp_path):
+    worker.first_upload_lifetime_s = -1
+    body, inputs = staged_request(worker, tmp_path)
+    transfers = Transfers(ServiceClient(load_settings()), body["job_id"], interval_s=0)
+
+    transfers.upload_inputs(inputs, transfers.read())
+
+    assert worker.requests[body["job_id"]].generation == 2
+    # Two inputs, two posts: none was spent on the dead generation.
+    assert len(worker.transfer_headers) == 2
+
+
+def test_an_upload_the_store_refuses_is_retried_with_a_new_url(worker, tmp_path):
+    worker.upload_refusals = {"netlist.cir": 1}
+    original = worker.store_upload
+
+    def refuse_then_expire(job_id, generation, raw, boundary):
+        status, payload = original(job_id, generation, raw, boundary)
+        if status == 403:  # a refused URL stays refused
+            stored = worker.requests[job_id]
+            for entry in stored.document["uploads"]:
+                entry["expires_at"] = "2000-01-01T00:00:00Z"
+        return status, payload
+
+    worker.store_upload = refuse_then_expire
+
+    report = sim.run_sim(str(write_request(tmp_path)))
+
+    assert len(report["corners"]) == 1
+    (stored,) = worker.requests.values()
+    assert stored.generation == 2
+
+
+def test_an_upload_that_keeps_failing_is_terminal_and_withdraws_the_request(
+    worker, tmp_path, capsys
+):
+    worker.upload_refusals = {"netlist.cir": 99}
+
+    with pytest.raises(sim.SimError) as caught:
+        sim.run_sim(str(write_request(tmp_path)))
+
+    assert caught.value.code == "batch_service_upload_failed"
+    assert "netlist.cir" in str(caught.value)
+    assert "AccessDenied" in str(caught.value)
+    (body,) = worker.creates
+    assert worker.called("DELETE", body["job_id"])
+    assert not worker.called("POST", "/ready")
+    text = str(caught.value) + capsys.readouterr().err
+    assert "/store/" not in text and KEY not in text
+
+
+def test_an_output_url_the_store_refuses_is_replaced_by_asking_again(worker, tmp_path):
+    worker.download_refusals = {"report.json": 1}
+
+    report = sim.run_sim(str(write_request(tmp_path)))
+
+    assert len(report["corners"]) == 1
+    assert len(worker.called("POST", "/outputs")) == 2
+
+
+def test_outputs_are_downloaded_into_their_directories(worker, tmp_path):
+    worker.outputs = {"report.json": b"{}", "artifacts/a/b.log": b"log\n"}
+    body, _ = staged_request(worker, tmp_path)
+    transfers = Transfers(ServiceClient(load_settings()), body["job_id"], interval_s=0)
+    target = tmp_path / "collected"
+    target.mkdir()
+
+    fetched = transfers.download_outputs(str(target))
+
+    assert sorted(fetched) == ["artifacts/a/b.log", "report.json"]
+    assert (target / "artifacts" / "a" / "b.log").read_bytes() == b"log\n"
+
+
+def test_a_truncated_download_is_not_kept(worker, tmp_path):
+    worker.outputs = {"report.json": b"{}"}
+    body, _ = staged_request(worker, tmp_path)
+    original = worker._output_entries
+
+    def overstated(stored):
+        entries = original(stored)
+        entries[0]["bytes"] += 5
+        return entries
+
+    worker._output_entries = overstated
+    transfers = Transfers(ServiceClient(load_settings()), body["job_id"], interval_s=0)
+    target = tmp_path / "collected"
+    target.mkdir()
+
+    with pytest.raises(ServiceError) as caught:
+        transfers.download_outputs(str(target))
+
+    assert caught.value.code == "batch_service_download_failed"
+    assert list(target.iterdir()) == []

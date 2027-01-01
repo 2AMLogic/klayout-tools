@@ -68,6 +68,7 @@ from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
 from .sim_report_out import _track_error_report, emit_sweep_error
 from .sim_report_out import _write_report_out as _write_report_out
+from .sim_service_args import with_service_options
 
 EXIT_PASS = 0
 EXIT_MEASUREMENT_FAILED = 3
@@ -152,6 +153,7 @@ def run(args: argparse.Namespace) -> int:
         return _run_sweep(args, ownership)
 
 
+@with_service_options
 @keeping_request_strings()
 def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
     try:

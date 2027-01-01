@@ -1,0 +1,103 @@
+{
+  "cases": [
+    {
+      "shape": "sim",
+      "max_seconds": 600,
+      "max_launch_attempts": null,
+      "attempts_allowed": 2,
+      "kill_seconds": 900,
+      "per_attempt_usd_micros": 357000,
+      "hold_usd_micros": 714000
+    },
+    {
+      "shape": "sim",
+      "max_seconds": null,
+      "max_launch_attempts": null,
+      "attempts_allowed": 2,
+      "kill_seconds": 3900,
+      "per_attempt_usd_micros": 1547000,
+      "hold_usd_micros": 3094000
+    },
+    {
+      "shape": "sim",
+      "max_seconds": 60,
+      "max_launch_attempts": 1,
+      "attempts_allowed": 1,
+      "kill_seconds": 360,
+      "per_attempt_usd_micros": 142800,
+      "hold_usd_micros": 142800
+    },
+    {
+      "shape": "sim",
+      "max_seconds": 600,
+      "max_launch_attempts": 9,
+      "attempts_allowed": 3,
+      "kill_seconds": 900,
+      "per_attempt_usd_micros": 357000,
+      "hold_usd_micros": 1071000
+    },
+    {
+      "shape": "cmos5l",
+      "max_seconds": 1800,
+      "max_launch_attempts": null,
+      "attempts_allowed": 2,
+      "kill_seconds": 2100,
+      "per_attempt_usd_micros": 833000,
+      "hold_usd_micros": 1666000
+    },
+    {
+      "shape": "fpga",
+      "max_seconds": null,
+      "max_launch_attempts": null,
+      "attempts_allowed": 2,
+      "kill_seconds": 3900,
+      "per_attempt_usd_micros": 1547000,
+      "hold_usd_micros": 3094000
+    },
+    {
+      "shape": "kicad",
+      "max_seconds": null,
+      "max_launch_attempts": null,
+      "attempts_allowed": 2,
+      "kill_seconds": 7500,
+      "per_attempt_usd_micros": 2975000,
+      "hold_usd_micros": 5950000
+    },
+    {
+      "shape": "heavy",
+      "max_seconds": 7200,
+      "max_launch_attempts": 1,
+      "attempts_allowed": 1,
+      "kill_seconds": 7500,
+      "per_attempt_usd_micros": 2975000,
+      "hold_usd_micros": 2975000
+    },
+    {
+      "shape": "simxlong",
+      "max_seconds": null,
+      "max_launch_attempts": null,
+      "attempts_allowed": 2,
+      "kill_seconds": 14700,
+      "per_attempt_usd_micros": 5831000,
+      "hold_usd_micros": 11662000
+    },
+    {
+      "shape": "heavylong",
+      "max_seconds": null,
+      "max_launch_attempts": null,
+      "attempts_allowed": 2,
+      "kill_seconds": 29100,
+      "per_attempt_usd_micros": 17110800,
+      "hold_usd_micros": 34221600
+    },
+    {
+      "shape": "heavylong",
+      "max_seconds": 28800,
+      "max_launch_attempts": 3,
+      "attempts_allowed": 3,
+      "kill_seconds": 29100,
+      "per_attempt_usd_micros": 17110800,
+      "hold_usd_micros": 51332400
+    }
+  ]
+}

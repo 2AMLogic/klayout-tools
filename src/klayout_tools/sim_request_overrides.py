@@ -344,7 +344,7 @@ def _check_capacity_wait_applies(
         )
         reason = f"{reason} the $KLT_SIM_BACKEND=batch host default"
         return [_ignored_capacity_wait_note(capacity_wait_s, reason)]
-    if backend != "batch":
+    if backend not in ("batch", "batch-service"):
         raise SimError(
             f"--wait-for-capacity requires backend 'batch' (got '{backend}')"
         )

@@ -1804,9 +1804,14 @@ JSON, in the same corner order**, for the same request; the backend only
 changes how fast (and where) the sweep runs. An unsupported name is an
 application error (exit 1), exactly like an unsupported `engine`.
 
-Every backend also accepts **deck-list requests** (a request with a `decks`
-list — pre-composed caller-owned decks transported, not re-composed; see
-"Pre-composed decks" below), with the same backend semantics.
+Every backend except `batch-service` also accepts **deck-list requests** (a
+request with a `decks` list — pre-composed caller-owned decks transported,
+not re-composed; see "Pre-composed decks" below), with the same backend
+semantics.
+
+`batch-service` runs a corner request on the batch fleet through the fleet's
+launch service, so the submitting host holds no cloud credential; see
+[Batch service backend](#batch-service-backend).
 
 **Host default — `$KLT_SIM_BACKEND`.** Precedence is `--backend` >
 `request.backend` > `$KLT_SIM_BACKEND` > `local`. A fleet host that must not
@@ -9041,6 +9046,118 @@ preloaded in `environment.osdi_preload[]`. For a batch run, compare the
 expected digests to `environment.remote.runner_osdi_preload` from the
 worker that performed the simulation. A client-machine preflight describes
 only that client's install. [Verification and pin-file format](pdk.md#klt-pdk-osdi)
+
+## Batch service backend
+
+`--backend batch-service` (or `request.backend`, or `$KLT_SIM_BACKEND`) runs
+the same job on the same batch fleet as `batch`, through the fleet's launch
+service. The submitting host holds no cloud credential: `klt sim` runs no
+`aws` command and no launch script. It asks the service, the service decides
+whether the request may run and charges it to the requesting repository's
+monthly compute budget, and the fleet's own launcher starts the instance.
+`batch` is unchanged and remains available.
+
+**Settings.** Both are read from the environment and are required:
+
+| Variable | Meaning |
+|----------|---------|
+| `KLT_BATCH_SERVICE_URL` | The launch service's URL. `https` only (plain `http` is accepted for a loopback address, for tests). |
+| `KLT_BATCH_SERVICE_KEY_FILE` | Path of a file holding this host's key for the service. The file must be readable by its owner only (`chmod 600`). The key is read into memory and sent in a request header; it is never put on a command line, printed or included in an error. |
+
+A missing setting, an unreadable key file or one other users can read fails
+with `error.code: "batch_service_unconfigured"` before any network call.
+
+**Who the run is charged to.** Every submission names a repository and an
+issue or pull request in it:
+
+- `--repo OWNER/NAME`, else `$LOOM_REPO`, else the `origin` remote of the
+  request's directory.
+- `--issue NUMBER`, else `$LOOM_ISSUE`. There is no fallback: without one the
+  run fails with `batch_service_issue_required` before any network call.
+
+The service checks that this host has a live dispatch on that issue. If the
+check fails the request is refused and nothing is held or launched:
+`batch_binding_no_live_dispatch` (no live dispatch of this host on the issue)
+or `batch_binding_issue_not_found` (no such issue in that repository).
+
+**The hold, shown before submitting.** Before it accepts a request the
+service holds the most the run could cost against the repository's budget:
+
+```text
+kill_seconds = max_seconds + kill margin
+per attempt  = ceil(hourly rate of the shape x kill_seconds / 3600)
+hold         = attempts allowed x per attempt
+```
+
+`max_seconds` is the job's bound (`batch.job_timeout_s`, else
+`options.timeout_s` x units + 120 s), which the service enforces by stopping
+the job. Attempts allowed is `batch.max_launch_attempts`, else the service's
+default, never above its maximum. `klt sim` reads the rates from the service,
+computes the same figure and prints it on stderr before it submits:
+
+```text
+klt sim: batch-service: the job (12 unit(s)) holds up to $1.48 of the repo's monthly compute budget (2 attempts x $0.74; shape sim, killed at 1860s)
+```
+
+`--estimate-only` validates the request as `--dry-run` does, prints that
+figure and exits without submitting anything. It needs the two settings but
+no issue. In JSON the dry-run report gains `batch_service.estimate`, with
+`hold_usd_micros` (integer millionths of a dollar) and one entry per job.
+When the run ends, what was held beyond the actual cost is released.
+
+**Budget refusal.** If the hold does not fit what is left of the month's
+budget the service refuses the request, records the refusal on the issue, and
+`klt sim` fails with `error.code: "batch_budget_exceeded"`. The message names
+the repository, the month and the totals; `error.details.budget` carries them
+as numbers. It is not retried, and `--wait-for-capacity` does not apply to it:
+waiting does not free budget.
+
+**Splitting.** One request carries a limited number of units and its bound
+must fit the shape's longest job. A run over either limit is sent as several
+balanced jobs, each with its own hold, and the results are merged in unit
+order. `remote.hosts` / `--hosts` sets the least number of jobs. A single unit
+whose own bound exceeds the shape's longest job is bounded there, with a
+notice; `batch.image_profile: "simlong"` selects the longer shape.
+
+**Waiting for capacity.** Every request queues until the fleet has room, so
+there is always a wait: `--wait-for-capacity`, `batch.capacity_wait_s` or
+`$KLT_BATCH_CAPACITY_WAIT_S` sets it, and unset or `0` takes the service's
+default. A wait that runs out withdraws the request (its hold is released)
+and fails with the codes `batch` uses: `batch_no_capacity` when the fleet
+found no Spot capacity, `batch_concurrency_cap` when its shared headroom
+stayed in use.
+
+**Inputs and outputs** travel by short-lived presigned URLs the service
+relays: one upload per input, bound to that input's name and size, and one
+download per output. A URL that has expired or that the store refuses is
+replaced by asking the service again, so a run whose transfers take longer
+than one URL lives still completes. No URL is printed or logged.
+
+**Re-running the same command** re-attaches instead of submitting twice. The
+job ID of each request not yet seen to finish is kept in
+`<outdir>/batch-service-requests.json`; the same request run again from the
+same output directory sends the same ID and digest, and the service answers
+with the request it already holds. A run stopped with Ctrl-C while its job is
+staged or queued leaves the request with the service for that reason.
+
+**Cancel.** `klt sim --cancel JOB_ID --backend batch-service` records a
+cancel with the service and prints `cancel recorded`. The fleet's launcher
+stops the job on its next pass; nothing is terminated from the submitting
+host.
+
+**Retries.** Answers that mean "not now" (the service could not confirm the
+request was stored, could not verify the binding, or could not read the
+budget) and lost connections are retried with the same job ID, a bounded
+number of times. Every other refusal is final: `batch_service_refused`, with
+the service's own reason in the message.
+
+**Not served yet.** These are refused by name on `batch-service`: deck-list
+and command-list requests, `--resume`, `--attach`, `--submit-only`,
+`--reuse-matching` and `batch.capacity: "on-demand"`. `--job-status`,
+`--list-jobs` and `--find-completed` read the fleet's job store directly and
+are not available to a host without that access. The report's
+`environment.remote.service` block records the request (`request_id`, `repo`,
+`issue`, `state`, `hold_usd_micros`, `attempts`, `cost_usd_micros`, `month`).
 
 ## Pre-composed decks (`decks` requests)
 

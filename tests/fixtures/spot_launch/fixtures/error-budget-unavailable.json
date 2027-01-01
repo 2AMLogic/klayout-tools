@@ -1,0 +1,5 @@
+{
+  "error": "budget_unavailable",
+  "message": "the budget ledger could not be read; nothing is granted",
+  "retry_after_s": 15
+}

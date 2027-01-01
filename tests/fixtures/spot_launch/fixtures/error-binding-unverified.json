@@ -1,0 +1,5 @@
+{
+  "error": "binding_unverified",
+  "message": "the issue or its lease could not be read; nothing is held",
+  "retry_after_s": 15
+}

@@ -1,0 +1,284 @@
+"""Inputs up and outputs down for one ``batch-service`` request.
+
+The launch service never carries a job's bytes. It relays presigned URLs the
+fleet's launcher minted: one POST per input, bound to that input's exact key
+and size, and one GET per output. Each is valid for a short time only, so the
+two loops here share one rule: **a URL that has expired, or that the store
+refuses, is replaced by asking the service again** -- never by retrying the
+dead URL. A job with many inputs, or one input that takes longer to send than
+a URL lives, therefore still completes.
+
+No URL is logged, printed or put in an error (see
+:mod:`klayout_tools.sim_batch_service_http`).
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from ._jsonnum import is_int
+from .sim_batch_service_errors import (
+    BAD_RESPONSE_CODE,
+    DOWNLOAD_FAILED_CODE,
+    UPLOAD_FAILED_CODE,
+    ServiceError,
+    TransferRejected,
+)
+from .sim_batch_service_http import ServiceClient, get_file, post_file
+
+#: A URL this close to its expiry is not started on: ask for a fresh one.
+EXPIRY_MARGIN_S = 30.0
+#: Attempts at one input before the upload is reported failed.
+UPLOAD_ATTEMPTS = 4
+#: Rounds of "ask for URLs, fetch what they cover" that may pass without one
+#: more output arriving before the download is reported failed.
+DOWNLOAD_STALLED_ROUNDS = 4
+#: Reads of the request while waiting for the launcher to mint URLs, and how
+#: often the ask is repeated meanwhile.
+URL_POLLS = 120
+OUTPUT_REASK_EVERY = 10
+_POLL_MIN_S = 2.0
+_POLL_MAX_S = 10.0
+
+
+@dataclass(frozen=True)
+class StagedInput:
+    """One input as staged for upload: its name under ``inputs/``, the local
+    file holding its bytes, and the size and digest declared to the service."""
+
+    path: str
+    file: str
+    size: int
+    sha256: str
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def expired(expires_at: Any, now: datetime, margin_s: float = EXPIRY_MARGIN_S) -> bool:
+    """Whether a URL expiring at ``expires_at`` should no longer be started
+    on. A timestamp that cannot be read counts as expired: asking again is
+    always safe, using a dead URL is not."""
+    if not isinstance(expires_at, str):
+        return True
+    try:
+        moment = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if moment.tzinfo is None:
+        return True
+    return (moment - now).total_seconds() <= margin_s
+
+
+def _entries(listing: Any, what: str) -> dict[str, dict[str, Any]]:
+    """``path -> entry`` of a relayed ``uploads`` or ``outputs`` list."""
+    if listing is None:
+        return {}
+    if not isinstance(listing, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("path"), str)
+        for entry in listing
+    ):
+        raise ServiceError(
+            f"the launch service relayed a malformed {what} list",
+            code=BAD_RESPONSE_CODE,
+        )
+    return {entry["path"]: entry for entry in listing}
+
+
+def output_destination(root: str, path: str) -> str:
+    """Where output ``path`` lands under ``root``. A name that would leave
+    ``root`` is refused: the listing is the fleet's, not the caller's."""
+    segments = path.split("/")
+    if (
+        not path
+        or "\\" in path
+        or os.path.isabs(path)
+        or any(segment in ("", ".", "..") for segment in segments)
+    ):
+        raise ServiceError(
+            "the launch service listed an output outside the job's outputs",
+            code=BAD_RESPONSE_CODE,
+        )
+    return os.path.join(root, *segments)
+
+
+class Transfers:
+    """The upload and download loops of one request."""
+
+    def __init__(
+        self,
+        client: ServiceClient,
+        job_id: str,
+        *,
+        interval_s: float,
+        now: Callable[[], datetime] = _utc_now,
+        post: Callable[..., None] = post_file,
+        get: Callable[..., None] = get_file,
+    ) -> None:
+        self._client = client
+        self._job_id = job_id
+        self._pause_s = min(max(interval_s, _POLL_MIN_S), _POLL_MAX_S)
+        self._now = now
+        self._post = post
+        self._get = get
+
+    @property
+    def _route(self) -> str:
+        return f"/v1/requests/{self._job_id}"
+
+    def read(self) -> dict[str, Any]:
+        """The request as the service holds it now."""
+        return self._client.call("GET", self._route, what="read the request")[1]
+
+    # -- inputs ------------------------------------------------------------ #
+
+    def _live_uploads(self, path: str) -> dict[str, dict[str, Any]]:
+        """Read the request until it offers a live upload URL for ``path``."""
+        for _ in range(URL_POLLS):
+            document = self.read()
+            if document.get("state") != "staging":
+                raise ServiceError(
+                    "the request left staging before its inputs were uploaded "
+                    f"(state {document.get('state')!r})",
+                    code=UPLOAD_FAILED_CODE,
+                )
+            offered = _entries(document.get("uploads"), "uploads")
+            entry = offered.get(path)
+            if entry is not None and not expired(entry.get("expires_at"), self._now()):
+                return offered
+            time.sleep(self._pause_s)
+        raise ServiceError(
+            "the launch service offered no upload URL for an input",
+            code=UPLOAD_FAILED_CODE,
+        )
+
+    def upload_inputs(
+        self, inputs: Sequence[StagedInput], document: dict[str, Any]
+    ) -> None:
+        """Send every input to its presigned URL, replacing any URL that has
+        expired or that the store refuses by reading the request again."""
+        offered = _entries(document.get("uploads"), "uploads")
+        for item in inputs:
+            failure: ServiceError | None = None
+            for _ in range(UPLOAD_ATTEMPTS):
+                entry = offered.get(item.path)
+                if entry is None or expired(entry.get("expires_at"), self._now()):
+                    offered = self._live_uploads(item.path)
+                    entry = offered[item.path]
+                fields = entry.get("fields")
+                try:
+                    self._post(
+                        entry.get("url"),
+                        fields if isinstance(fields, dict) else {},
+                        item.file,
+                        item.size,
+                    )
+                except ServiceError as exc:
+                    failure = exc
+                    if isinstance(exc, TransferRejected):
+                        # The store said no to this URL: a fresh one is needed.
+                        offered = {k: v for k, v in offered.items() if k != item.path}
+                    continue
+                failure = None
+                break
+            if failure is not None:
+                raise ServiceError(
+                    f"input {item.path!r} could not be uploaded after "
+                    f"{UPLOAD_ATTEMPTS} attempts: {failure.detail}",
+                    code=UPLOAD_FAILED_CODE,
+                    status=failure.status,
+                    error=failure.error,
+                )
+
+    def ready(self, inputs: Sequence[StagedInput]) -> dict[str, Any]:
+        """Tell the service every input is uploaded, with each one's digest."""
+        body = {"inputs": [{"path": i.path, "sha256": i.sha256} for i in inputs]}
+        return self._client.call(
+            "POST", f"{self._route}/ready", body, what="mark the inputs uploaded"
+        )[1]
+
+    # -- outputs ----------------------------------------------------------- #
+
+    def _usable(self, listing: Any, done: set[str], dead: set[str]) -> Any:
+        """The relayed ``outputs`` list, once every output still to fetch has
+        a URL that is neither expired nor one the store already refused --
+        the service goes on showing the old list until new URLs are minted."""
+        if listing is None:
+            return None
+        offered = list(_entries(listing, "outputs").values())
+        if not all(is_int(e.get("bytes")) and e["bytes"] >= 0 for e in offered):
+            raise ServiceError(
+                "the launch service relayed a malformed outputs list",
+                code=BAD_RESPONSE_CODE,
+            )
+        now = self._now()
+        for entry in offered:
+            if entry["path"] in done:
+                continue
+            if entry.get("url") in dead or expired(entry.get("expires_at"), now):
+                return None
+        return offered
+
+    def _ask_outputs(self, done: set[str], dead: set[str]) -> list[dict[str, Any]]:
+        """Ask for output URLs and wait for the launcher's next pass to mint
+        them. The ask is repeated while waiting: it is how a caller whose
+        URLs expired gets new ones."""
+        ask = f"{self._route}/outputs"
+        document = self._client.call("POST", ask, what="ask for the outputs")[1]
+        for poll in range(1, URL_POLLS + 1):
+            offered = self._usable(document.get("outputs"), done, dead)
+            if offered is not None:
+                return list(offered)
+            time.sleep(self._pause_s)
+            if poll % OUTPUT_REASK_EVERY == 0:
+                document = self._client.call("POST", ask, what="ask for the outputs")[1]
+            else:
+                document = self.read()
+        raise ServiceError(
+            "the launch service offered no usable output URLs",
+            code=DOWNLOAD_FAILED_CODE,
+        )
+
+    def download_outputs(self, root: str) -> list[str]:
+        """Fetch every output the job produced into ``root`` and return their
+        names. A URL that expired or was refused ends the round; the next
+        round asks again and resumes with the outputs still missing."""
+        fetched: list[str] = []
+        dead: set[str] = set()
+        stalled = 0
+        failure: ServiceError | None = None
+        while stalled < DOWNLOAD_STALLED_ROUNDS:
+            before = len(fetched)
+            offered = self._ask_outputs(set(fetched), dead)
+            url: Any = None
+            try:
+                for entry in offered:
+                    if entry["path"] in fetched:
+                        continue
+                    if expired(entry.get("expires_at"), self._now()):
+                        break
+                    destination = output_destination(root, entry["path"])
+                    os.makedirs(os.path.dirname(destination), exist_ok=True)
+                    url = entry.get("url")
+                    self._get(url, destination, entry["bytes"])
+                    fetched.append(entry["path"])
+                else:
+                    return fetched
+            except ServiceError as exc:
+                if exc.code != DOWNLOAD_FAILED_CODE:
+                    raise
+                failure = exc
+                if isinstance(exc, TransferRejected) and isinstance(url, str):
+                    dead.add(url)
+            stalled = 0 if len(fetched) > before else stalled + 1
+        reason = failure.detail if failure else "the output URLs kept expiring"
+        raise ServiceError(
+            f"the job's outputs could not all be downloaded: {reason}",
+            code=DOWNLOAD_FAILED_CODE,
+        )
