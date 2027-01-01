@@ -16,8 +16,11 @@ places that name -- so a second, different definition of it is an error.
 Every other declared master name is reserved: a view's own cell of that name
 never fills the master, whether another view provides it later or, for a
 LEF-only macro, none does. The standard-cell library GDS given as one path is
-read as it is, so reservation does not reach it: a declared macro view must
-define its master itself (``LibraryMergeInfo.defined_masters``).
+read as it is, so reservation does not reach it. Every declared macro view must
+define its masters itself (``LibraryMergeInfo.undefined_masters``).
+
+A cell a standard-cell view defines as empty, other than a placed or macro
+master, is a definition too: no later view fills it.
 
 A generated ``<name>$<n>`` never takes a name that some view spells out
 (``LibraryMergeInfo.literal_names``): that name belongs to that view's
@@ -107,15 +110,25 @@ class LibraryMergeInfo:
     rounded: list[dict[str, Any]] = field(default_factory=list)
     master_gds: dict[str, str] = field(default_factory=dict)
     empty_macro_leaves: set[str] = field(default_factory=set)
-    defined_masters: set[str] = field(default_factory=set)
+    #: ``(master, path)`` for each declared macro view lacking its master.
+    undefined_masters: list[tuple[str, str]] = field(default_factory=list)
     literal_names: frozenset[str] = frozenset()
 
 
-def _defined_names(layout: Any, names: frozenset[str]) -> set[str]:
-    """The ``names`` this view defines itself, read before another view's
-    cell of the same name can stand in for one."""
-    cells = (layout.cell(name) for name in names)
-    return {cell.name for cell in cells if cell is not None and not _is_empty(cell)}
+def _undefined_masters(layout: Any, names: frozenset[str]) -> list[str]:
+    """The ``names`` this view lacks or leaves empty, read before another
+    view's cell of the same name can stand in for one."""
+    cells = ((name, layout.cell(name)) for name in sorted(names))
+    return [name for name, cell in cells if cell is None or _is_empty(cell)]
+
+
+def _library_empty_cells(layout: Any, masters: frozenset[str]) -> set[int]:
+    """Cells a standard-cell view defines as empty, apart from ``masters``."""
+    return {
+        cell.cell_index()
+        for cell in layout.each_cell()
+        if cell.name not in masters and _is_empty(cell) and not cell.is_ghost_cell()
+    }
 
 
 def _defined_empty_leaves(layout: Any, masters: frozenset[str]) -> set[int]:
@@ -176,11 +189,13 @@ def _merge_gds_view(
     scratch = kdb.Layout()
     read_layout(scratch, gds_path)
     empty_leaves = _defined_empty_leaves(scratch, provides or frozenset())
-    if info is not None:
-        info.defined_masters |= _defined_names(scratch, provides or frozenset())
+    if info is not None and provides:
+        lacking = _undefined_masters(scratch, provides)
+        info.undefined_masters += [(name, gds_path) for name in lacking]
     if external is not None:
         provides = external.record(kdb, scratch, gds_path)
         reserved = reserved | (external.masters - provides)
+        empty_leaves = _library_empty_cells(scratch, reserved | provides)
     view_dbu = scratch.dbu
     off_grid: list[Any] = []
     collapsed: list[Any] = []
@@ -207,8 +222,12 @@ def _merge_gds_view(
             empty_leaves=empty_leaves,
             literal_names=frozenset() if info is None else info.literal_names,
         )
-        if info is not None:
+        if info is not None and external is None:
             info.empty_macro_leaves.update(scratch.cell(i).name for i in empty_leaves)
+    elif sources is not None:
+        # The single-path library is read as it is, but owns what it defines.
+        owned = _library_empty_cells(scratch, reserved)
+        sources.update({scratch.cell(index).name: gds_path for index in owned})
     if info is not None and off_grid:
         # Read the names now: a shared cell may just have been renamed.
         info.rounded.append(

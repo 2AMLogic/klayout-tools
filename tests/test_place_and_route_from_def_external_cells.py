@@ -213,11 +213,7 @@ def _add_wrapper_macros(external, lib, names):
     """Place one macro per ``names`` entry, each drawing a box and referencing
     ``contact$1``: a name the second external view is a candidate to take. Only
     ``OTHER`` defines it, as an empty cell; ``WRAP`` leaves it unresolved."""
-    request, routed = map(Path, external)
-    fields = json.loads(request.read_text())
-    components = ""
-    fields["macros"] = []
-    for i, name in enumerate(names):
+    for name in names:
         view = kdb.Layout()
         view.dbu = 0.00025
         master = view.create_cell(name)
@@ -226,6 +222,16 @@ def _add_wrapper_macros(external, lib, names):
         leaf.ghost_cell = name == "WRAP"  # GDS omits a ghost cell's definition.
         master.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
         view.write(str(lib / f"{name}.gds"))
+    _place_macros(external, lib, names)
+
+
+def _place_macros(external, lib, names):
+    """Place a macro for each ``<name>.gds`` view already in ``lib``."""
+    request, routed = map(Path, external)
+    fields = json.loads(request.read_text())
+    components = ""
+    fields["macros"] = []
+    for i, name in enumerate(names):
         _write_cell_lef(lib / f"{name}.lef", name)
         x = 2600 + 600 * i
         components += f"- u_{name} {name} + FIXED ( {x} 100 ) N ;\n"
@@ -271,6 +277,39 @@ def test_external_alias_leaves_a_defined_literal_name_to_its_definition(
     for name, width in (("INV", 203), ("VIA_BUF", 601)):
         metal = kdb.Region(layout.cell(name).begin_shapes_rec(layout.layer(70, 3)))
         assert (metal ^ kdb.Region(kdb.Box(1, 2, width, 200))).is_empty()
+
+
+@pytest.mark.parametrize("names", [["WRAP", "TILE"], ["TILE", "WRAP"]])
+def test_macro_private_cell_cannot_fill_an_external_views_empty_cell(
+    external, tmp_path, capsys, names
+):
+    lib = tmp_path / "views"
+    first = kdb.Layout()
+    first.read(str(lib / "first.gds"))
+    corner = first.create_cell("corner")
+    first.cell("INV").insert(kdb.CellInstArray(corner.cell_index(), kdb.Trans()))
+    first.write(str(lib / "first.gds"))
+    # WRAP's private "corner" is empty like the external view's; TILE's is drawn.
+    for name in names:
+        view = kdb.Layout()
+        view.dbu = 0.00025
+        master = view.create_cell(name)
+        master.shapes(view.layer(70, 3)).insert(kdb.Box(0, 0, 40, 40))
+        leaf = view.create_cell("corner")
+        if name == "TILE":
+            leaf.shapes(view.layer(70, 3)).insert(kdb.Box(0, 0, 60, 40))
+        master.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
+        view.write(str(lib / f"{name}.gds"))
+    _place_macros(external, lib, names)
+
+    report = _run_cli_json(capsys, *external)
+
+    layout = kdb.Layout()
+    layout.read(report["gds_path"])
+    children = [layout.cell(i) for i in layout.cell("INV").called_cells()]
+    assert {cell.name for cell in children} == {"contact", "corner"}
+    assert layout.cell("corner").is_empty()
+    assert not layout.cell("corner$1").is_empty()
 
 
 @pytest.mark.parametrize("problem", ["missing", "label_only", "duplicate"])

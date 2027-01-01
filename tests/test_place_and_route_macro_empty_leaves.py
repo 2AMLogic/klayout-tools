@@ -1,10 +1,14 @@
 """Readback checks for colliding private macro definitions in the DEF/GDS merge."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from klayout_tools.place_and_route_base import PlaceAndRouteError
 from klayout_tools.place_and_route_merge_only import run_merge_from_def
 from test_place_and_route_def_drcfill import _write_cell_gds
+from test_place_and_route_from_def import _run_cli_json
 from test_place_and_route_macro_gds_dedup import (
     _M1,
     _MASTER,
@@ -121,6 +125,57 @@ def test_library_private_cell_cannot_fill_an_empty_declared_master(
     cells.write(str(library))
 
     with pytest.raises(
-        PlaceAndRouteError, match=rf"empty \(unmatched\) cells: {_MASTER}$"
+        PlaceAndRouteError, match=rf"empty \(unmatched\) cells: {_MASTER} \(not defined"
     ):
+        run_merge_from_def(request, routed_def)
+
+
+def _metal_um(layout, name):
+    region = kdb.Region(layout.cell(name).begin_shapes_rec(layout.layer(*_M1)))
+    return sorted(str(polygon.to_dtype(layout.dbu)) for polygon in region.each_merged())
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["empty-first", "drawn-first"])
+def test_private_macro_leaf_cannot_fill_the_librarys_empty_cell(
+    tmp_path, monkeypatch, capsys, reverse
+):
+    _write_corner_view(tmp_path, "WRAP", None, 0.001)
+    _write_corner_view(tmp_path, "TILE", 60, 0.001)
+    request, routed_def = _placed_macro_inputs(
+        tmp_path, monkeypatch, ["WRAP", "TILE"], reverse=reverse
+    )
+    library = tmp_path / "install/asap7/libs.ref/testcell/gds/testcell.gds"
+    cells = _reopen(library)
+    cell = cells.cell("testcell")
+    cell.clear()
+    cell.shapes(cells.layer(*_M1)).insert(kdb.Box(100, 100, 200, 200))
+    corner = cells.create_cell("corner")
+    cell.insert(kdb.CellInstArray(corner.cell_index(), kdb.Trans()))
+    cells.write(str(library))
+    source = _reopen(library)
+
+    merged = _reopen(_run_cli_json(capsys, request, routed_def)["gds_path"])
+
+    assert _metal_um(merged, "testcell") == _metal_um(source, "testcell")
+    (kept,) = (inst.cell for inst in merged.cell("testcell").each_inst())
+    assert kept.name == "corner" and kept.is_empty() and not kept.is_ghost_cell()
+    (drawn,) = (inst.cell for inst in merged.cell("TILE").each_inst())
+    assert drawn.name == "corner$1" and not drawn.is_empty()
+
+
+@pytest.mark.parametrize("view_cell", [_MASTER, "unrelated"], ids=["empty", "absent"])
+@pytest.mark.parametrize("bad", [0, 1], ids=["bad-first", "bad-second"])
+def test_one_declared_view_cannot_stand_in_for_another(
+    tmp_path, monkeypatch, view_cell, bad
+):
+    request, routed_def, _ = _macro_env(tmp_path, monkeypatch, [True, True])
+    macro = kdb.Layout()
+    macro.create_cell(view_cell)
+    macro.write(str(tmp_path / "bad.gds"))
+    fields = json.loads(Path(request).read_text(encoding="utf-8"))
+    fields["macros"][bad]["gds"] = "bad.gds"
+    Path(request).write_text(json.dumps(fields), encoding="utf-8")
+
+    offender = rf"{_MASTER} \(not defined by declared macro GDS '[^']*bad\.gds'\)"
+    with pytest.raises(PlaceAndRouteError, match=rf"cells: {offender}$"):
         run_merge_from_def(request, routed_def)

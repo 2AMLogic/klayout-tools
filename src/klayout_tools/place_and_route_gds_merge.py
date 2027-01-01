@@ -85,10 +85,10 @@ def _merge_library_views(
 
     sources: dict[str, str] = {}
     views, info.literal_names = macro_gds_views(kdb, macros, cell_gds)
+    macro_names = frozenset(m["cell_name"] for m in macros if m.get("cell_name"))
     if isinstance(cell_gds, str):
-        merge_view(cell_gds, "standard-cell")
+        merge_view(cell_gds, "standard-cell", reserved=macro_names, sources=sources)
     else:
-        macro_names = frozenset(m["cell_name"] for m in macros)
         external = PlacedCellSources(placed - macro_names)
         for path in cell_gds:
             merge_view(

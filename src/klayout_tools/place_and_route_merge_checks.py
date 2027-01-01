@@ -112,10 +112,12 @@ def check_empty_and_orphan_cells(
     physical = {macro["cell_name"] for macro in macros if macro["gds"] is not None}
     allowed_empty = (declared - physical) | (library.empty_macro_leaves - placed)
     # Another view's same-named cell does not stand in for a declared view.
-    undefined = physical - library.defined_masters
+    undefined: dict[str, str] = {}
+    for name, path in library.undefined_masters:
+        undefined[name] = f"{name} (not defined by declared macro GDS '{path}')"
     # A placed master containing only empty descendants also needs a definition.
     missing = sorted(
-        cell.name
+        undefined.get(cell.name, cell.name)
         for cell in top_only.each_cell()
         if cell.name in undefined
         or (
