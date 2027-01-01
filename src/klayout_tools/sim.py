@@ -123,7 +123,6 @@ from . import (
     sim_mismatch_scale,
     sim_mismatch_sensitivity,
     sim_model_bins,
-    sim_model_closure,
     sim_model_warnings,
     sim_noise,
     sim_noise_mechanism,
@@ -140,6 +139,7 @@ from . import (
     sim_search_progress,
     sim_settled,
     sim_slice,
+    sim_slice_launch,
     sim_slope_band_meas,
     sim_snm_meas,
     sim_spiceinit,
@@ -181,6 +181,7 @@ from . import sim_cause as sim_cause
 from . import sim_environment_report as sim_env_report
 from . import sim_memory_cap as sim_memory_cap
 from . import sim_memory_kill as sim_memory_kill
+from . import sim_model_closure as sim_model_closure
 from . import sim_netlist_identity as sim_netlist_identity
 from . import sim_on_absent as sim_on_absent
 from . import sim_op_check as sim_op_check
@@ -2714,7 +2715,6 @@ def _run_sim_corners(
     summarise_coverage = resolved.summarise_coverage
     sweep_started = resolved.sweep_started
     report_warnings = resolved.report_warnings
-    threads_per_worker = resolved.threads_per_worker
     timeout_s = resolved.timeout_s
     want_waveforms = resolved.want_waveforms
     waveform_max_bytes = resolved.waveform_max_bytes
@@ -2742,7 +2742,8 @@ def _run_sim_corners(
     param_env = param_file_environment(
         param_file, lambda p: env_provenance.repo_relative_path(p, repo_root=repo_root)
     )
-    slice_key = sim_slice.checkpoint_key(resolved, slice_env, param_env)
+    launch = sim_slice_launch.settle(slice_env, resolved, corner_points)
+    slice_key = sim_slice.checkpoint_key(resolved, slice_env, param_env, launch)
     shard_fingerprint, netlist_digests, report_netlist_digests, pdk_pin = (
         run_fingerprint(resolved, corner_points, slice_key)
     )
@@ -2853,13 +2854,14 @@ def _run_sim_corners(
     # Off-host runner feature gates cover transfer/dual injection (#2924, #3159).
 
     # Hoisted above the probe (issue #6047): it takes the corners' pinned init.
-    effective_threads = _effective_threads_per_worker(
-        threads_per_worker, backend, max_workers, len(dispatch_points), engine
+    effective_threads = sim_slice_launch.threads_per_worker(
+        launch, resolved, backend, len(dispatch_points)
     )
     ngspice_init_env = sim_spiceinit.record(  # Issue #5648
         ngspice_init_lines, effective_threads, engine, backend in OFFHOST_BACKENDS
     )
-    model_library_closure = sim_model_closure.capture(
+    model_library_closure = sim_slice_launch.model_library_closure(
+        launch,
         resolved,
         backend,
         dispatch_points,
@@ -4692,22 +4694,6 @@ def _validate_threads_per_worker(value: Any) -> int | None:
     if not is_int(value) or value < 1:
         raise SimError("options.threads_per_worker must be a positive integer")
     return value
-
-
-def _effective_threads_per_worker(
-    explicit: int | None, backend: str, max_workers: int | None, units: int, engine: str
-) -> int | None:
-    """Resolve the pin once on the executing host, before probing or dispatch."""
-    if backend in OFFHOST_BACKENDS:
-        return None
-    if explicit is not None:
-        return explicit
-    workers = (
-        sim_memory_cap.resolve_max_workers(max_workers)
-        if backend == "local-parallel"
-        else 1
-    )
-    return sim_spiceinit.default_threads_per_worker(min(workers, units), engine)
 
 
 def _run_corner(

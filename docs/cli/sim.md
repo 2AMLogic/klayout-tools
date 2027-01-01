@@ -1931,6 +1931,7 @@ under a pool `RUSAGE_CHILDREN` is process-wide. An unreadable counter
 Off-host, the job instance classifies against its own cgroup and memory and
 its report carries the field.
 
+<a id="threads-per-worker"></a>
 **Threads per worker (issue [#2970](https://github.com/2AMLogic/klayout-tools/issues/2970)).**
 When several workers run concurrently, klt gives each ngspice corner process
 `OMP_NUM_THREADS=1` and writes `set num_threads=1` to its `.spiceinit`. A
@@ -1939,7 +1940,9 @@ average exceeds its logical CPU count. At or below that threshold, or if
 either reading is unavailable, a lone worker inherits the ambient settings.
 The fail-fast probe and all pending corners share the pin klt resolves
 before dispatch. The generated file replaces the host's `~/.spiceinit`,
-with a warning on stderr if the home file exists.
+with a warning on stderr if the home file exists. In a `--shard`/`--units`
+slice the workers are counted over the whole request's units, so a slice gets
+the unsplit run's pin even if it dispatches one unit.
 
 Set `options.threads_per_worker` to a positive integer to choose a count
 independent of load on `local` or `local-parallel`, including a batch worker.
@@ -10853,12 +10856,23 @@ errored rows as they ran. The `--format text` rendering marks a slice with a
 slice for a spec row even when another slice fails that row.
 
 Inside a slice, `--max-workers` and `--hosts` (which sub-shards the slice in
-process) work as in any local run, and `--resume` lets a job that was cut
-short finish its own units. A slice's checkpoint is matched on its range, the
-whole expansion, `request_identity`, the grading policy and the same
-`models.param_file` digest the report records before dispatch. After
-any change to the request the slice runs all its units again, and another slice
-never reuses them. Give each job its own `-o` (one run owns an
+process) work as in any local run. The
+[thread pin](#threads-per-worker) is the one the unsplit run would get on this
+host with the same flags: it follows the request's unit count, not the
+slice's. A one-unit `local-parallel` job therefore writes the same
+`set num_threads=1` init file, in place of `~/.spiceinit`, as the unsplit
+run.
+
+`--resume` lets a job that was cut short finish its own units. A slice's
+checkpoint is matched on its range, the whole expansion, `request_identity`,
+the grading policy, the same `models.param_file` digest the report records
+before dispatch, the `~/.spiceinit` its units read (if any) and the
+[model library closure](#model-library-dependency-hashes) of its whole range.
+After any change to the request or to those files the slice runs all its units
+again, and another slice never reuses them. A resumed slice reports the
+closure, since its saved rows were matched on it. When the closure is `null`
+(unknown), an edit to a file that a model library includes goes unnoticed and
+saved rows are reused. Give each job its own `-o` (one run owns an
 output directory at a time); with `-o` the report is also saved to
 `<dir>/report.json`, which is what the merge reads.
 
@@ -10931,11 +10945,16 @@ only when it is that expansion, exactly once:
   resolves each root library, so a file read through `models.lib` in one job
   and through `corner_section_libs[0]` in another is compared, and two files
   that only share a name are not. Slices of different process corners list
-  different sections, which is not a disagreement.
+  different sections, which is not a disagreement;
+- every slice read the same `~/.spiceinit`, or none did
+  (`environment.ngspice_init`). A run-directory init file, which holds the
+  thread pin or `options.ngspice_init`, replaces the home file, so jobs can
+  differ here when only some were pinned: a `local` job is pinned on a busy
+  host only, and `--max-workers 1` removes the pool's pin. Declare the lines
+  the request needs in `options.ngspice_init` to rule this out.
 
-The last check compares the slices with one another only, on what their reports
-recorded. A slice whose closure is
-`null` (unknown, which includes a slice finished with `--resume`) has no
+The last two checks compare the slices with one another only, on what their
+reports recorded. A slice whose closure is `null` (unknown) has no
 dependency digests to compare, and a dependency that only one slice read has
 nothing to compare with. Files that `models.param_file` includes and
 `osdi_preload` objects are not compared. Keep the model files fixed until every
@@ -20036,7 +20055,8 @@ array means the deck selected no library.
 
 A missing field or `null` means the closure is unknown. This includes
 unreadable files, cycles, ambiguous or unsupported syntax, resource limits,
-and local results reused from a checkpoint. The scan covers default ngspice
+and local results reused from a checkpoint (except in a `--shard`/`--units`
+slice, whose checkpoint is matched on the closure). The scan covers default ngspice
 search settings, numeric thread, precision and width flags, and simple
 `ngbehavior=hs` or `hsa` settings. A custom search path, an unrecognized
 init command, a per-corner netlist rewrite, or a working-directory file

@@ -16,6 +16,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from ._provenance import sha256_file
+from .sim_slice import ambient_init
 from .sim_slice_report import Slice
 
 #: What the slices have to agree on besides their inputs, to be one run:
@@ -158,6 +159,16 @@ def disagreements(parts: Sequence[Slice], resolved: Any) -> list[str]:
                     f"{part.path}: {label} {mine!r} differs from {theirs!r} "
                     f"in {first.path}"
                 )
+        # Compared between the slices only: nothing is simulated where they merge.
+        mine, theirs = (
+            ambient_init(p.environment.get("ngspice_init")) for p in (part, first)
+        )
+        if mine != theirs:
+            problems.append(
+                f"{part.path}: read {mine or 'no ~/.spiceinit'}, where "
+                f"{first.path} read {theirs or 'no ~/.spiceinit'}; declare the "
+                "needed lines in options.ngspice_init so that every job uses them"
+            )
         problems += _differing_inputs(part, first.environment, first.path)
     return problems + _edited_dependencies(parts, resolved)
 

@@ -2212,6 +2212,7 @@
         "klayout_tools.sim_merge",
         "klayout_tools.sim_slice",
         "klayout_tools.sim_slice_inputs",
+        "klayout_tools.sim_slice_launch",
         "klayout_tools.sim_slice_merge",
         "klayout_tools.sim_slice_report",
         "klayout_tools.sim_reassess",

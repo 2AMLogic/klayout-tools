@@ -223,6 +223,8 @@ def _check(path: str, report: dict[str, Any]) -> None:
     environment = top.at("environment")
     environment.at(sim_slice.ENVIRONMENT_KEY).at("netlist_closure_sha256").of(str)
     _check_objects(environment, ("corner_section_libs", "netlist_closure"))
+    for init in environment.given("ngspice_init"):
+        init.of(dict)
     for block in environment.given("netlist_overrides"):
         for entry in block.of(dict).at("subckt").items():
             entry.of(dict).at("name").of(str)

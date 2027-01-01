@@ -132,8 +132,23 @@ def describe(resolved: Any, points: Sequence[CornerPoint]) -> dict[str, Any]:
     }
 
 
+def ambient_init(block: dict[str, Any] | None) -> str | None:
+    """The digest of the ``~/.spiceinit`` behind an ``environment.ngspice_init``
+    block, ``None`` for a run that read none.
+
+    A run-directory ``.spiceinit`` replaces that file, so these are the only
+    init settings that are neither the request's nor klt's own thread pin.
+    """
+    if not block or block.get("source") != "home":
+        return None
+    return block.get("sha256")
+
+
 def checkpoint_key(
-    resolved: Any, entry: dict[str, Any], param_env: dict[str, Any]
+    resolved: Any,
+    entry: dict[str, Any],
+    param_env: dict[str, Any],
+    launch: Any,
 ) -> dict[str, Any]:
     """What a slice's ``--resume`` checkpoint is matched on besides the run
     fingerprint; empty for an unsliced run, whose key stays as it was.
@@ -141,7 +156,9 @@ def checkpoint_key(
     The report stamps every row with this invocation's request, so a row may
     only be reused from the same one. The fingerprint alone matches on corner
     ids, which spell neither a bundle's sections nor a rail, and covers no
-    diagnostic policy, retry option or parameter file.
+    diagnostic policy, retry option or parameter file, nor a file that a model
+    library includes or the home init file. ``launch`` is the slice's
+    :class:`klayout_tools.sim_slice_launch.Launch`, which observed those two.
     """
     block = entry.get(ENVIRONMENT_KEY)
     if block is None:
@@ -151,6 +168,8 @@ def checkpoint_key(
         **{key: value for key, value in block.items() if key not in shard},
         "request_identity": resolved.request_identity,
         "param_file_sha256": param_env.get("models_param_file_sha256"),
+        "ambient_init": launch.ambient_init,
+        "model_library_closure": launch.closure,
     }
 
 
