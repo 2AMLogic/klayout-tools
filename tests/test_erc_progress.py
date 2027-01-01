@@ -155,7 +155,10 @@ def test_progress_goes_to_stderr_and_stdout_stays_json(tmp_path, capsys):
     report = json.loads(captured.out)
     assert report["gate_count"] == 2 and "timing" not in report
     assert captured.err
-    assert all(line.startswith("klt erc: ") for line in captured.err.splitlines())
+    unexpected_lines = [
+        line for line in captured.err.splitlines() if not line.startswith("klt erc: ")
+    ]
+    assert not unexpected_lines
 
 
 def test_tie_stages_appear_only_when_the_spec_declares_ties(tmp_path, capsys):
