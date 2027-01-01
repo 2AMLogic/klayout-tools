@@ -207,7 +207,27 @@ reg {flag} = 1'b{value};
     assert right["status"] == "equivalent", right["diagnostics"]
 
 
-def test_a_gate_that_reads_the_gold_x_is_never_equivalent(tmp_path):
+@pytest.mark.parametrize(
+    ("gold_assigns", "gate_assigns"),
+    [
+        (
+            "assign w = 1'bx; assign ok = 1'b1;",
+            "assign w = ^count; assign ok = &count ? w === 1'bx : 1'b1;",
+        ),
+        (
+            # x in the reset state only. The gold reads w without effect, so
+            # that cleanup keeps its driver.
+            "assign w = state == 2'd0 ? 1'bx : 1'b0;"
+            " assign ok = ~(w & count[0] & ~count[0]);",
+            "assign w = state[0] & state[1];"
+            " assign ok = state[0] & (&count[3:2]) ? w === 1'bx : 1'b1;",
+        ),
+    ],
+    ids=["constant", "reset-state"],
+)
+def test_a_gate_that_reads_the_gold_x_is_never_equivalent(
+    tmp_path, gold_assigns, gate_assigns
+):
     """Stage 1 makes the gate's ``w === 1'bx`` read the gold's x and proves
     every cell, but w is never x and the gate drives a wrong output."""
 
@@ -223,10 +243,8 @@ def test_a_gate_that_reads_the_gold_x_is_never_equivalent(tmp_path):
 endmodule""",
         )
 
-    gold = with_output(_COUNTER_RTL, "assign w = 1'bx; assign ok = 1'b1;")
-    gate = with_output(
-        _RING_RTL, "assign w = ^count; assign ok = &count ? w === 1'bx : 1'b1;"
-    )
+    gold = with_output(_COUNTER_RTL, gold_assigns)
+    gate = with_output(_RING_RTL, gate_assigns)
     report = _prove(tmp_path, gold, gate)
 
     assert report["coverage"]["equiv_cells"]["unproven"] == 0
