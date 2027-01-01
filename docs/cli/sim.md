@@ -16014,8 +16014,10 @@ statistics and `klt yield` consume it like any measurement:
   precision.
 
   A failed analysis or unresolved predicate records `"predicate": null` and
-  stops the search. If the log ends before the final state, any complete
-  probe records remain available with `converged: false` and null
+  stops the search. If ngspice rejects the target, the measurement omits
+  `search` because the circuit never received the requested inputs.
+  If the log ends before the last line of the final state is complete, the
+  recorded probes remain available with `converged: false` and null
   `iterations`, `lo` and `hi`. Older runners can omit `probes`.
 - **Errors.** A failure is `status: "error"`, `value: null`, and a
   `code: "measurement"` diagnostic whose message starts with a reason token --
@@ -16024,7 +16026,7 @@ statistics and `klt yield` consume it like any measurement:
   | Token | Meaning |
   |---|---|
   | `[search_bracket_invalid]` | the predicate has the same outcome at `lo` and `hi` |
-  | `[search_probe_failed]` | an endpoint or midpoint probe's own analysis failed, or its predicate vector did not resolve (check node names and `options.save_mode`). An aborted transient or DC sweep fails the search even when ngspice retains a partial plot. |
+  | `[search_probe_failed]` | ngspice rejected the source or parameter, a probe analysis failed, or its predicate vector did not resolve (check node names and `options.save_mode`). An aborted transient or DC sweep fails the search even when ngspice retains a partial plot. |
   | `[search_not_converged]` | `max_iter` was spent before `tol` (strict; there is no unconverged mode) |
   | `[search_no_result]` | the control block ended before the search reported |
 - **Engine killed by a signal.** The searches run inside the corner's one

@@ -6,7 +6,7 @@ probed with ``alter``) or a top-level deck ``.param`` (``param``, probed with
 everything that differs between the two so :mod:`klayout_tools.sim_search`
 stays target-agnostic: target validation, the probe's first line(s), the
 report's target key, the corner-axis overlap check and the runtime
-``alterparam`` rejection decode.
+``alter`` and ``alterparam`` rejection checks.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from .sim_alter_rejection import missing_devices
 from .sim_errors import SimError
 
 #: Exactly one of these names what the search varies: a source's value
@@ -113,11 +114,15 @@ def check_axis(spec: dict[str, Any], axis_params: set[str] | None) -> bool:
 
 
 def rejection(spec: dict[str, Any], log_text: str) -> str | None:
-    """An error message when the engine refused this entry's ``alterparam``
-    (an unknown ``.param``): every probe would otherwise run the nominal
-    circuit and report a bracket of nothing."""
+    """A rejected target leaves the circuit unchanged. Its predicate results
+    cannot be attributed to the requested probe inputs."""
     body = spec["search"]
     if not is_param(body):
+        if body["source"].lower() in missing_devices(log_text):
+            return (
+                f"measurement '{spec['name']}': the engine rejected "
+                f"`alter` for search.source '{body['source']}' (no such device)"
+            )
         return None
     for match in _ALTERPARAM_FAILURE_RE.finditer(log_text):
         named = match.group("name")

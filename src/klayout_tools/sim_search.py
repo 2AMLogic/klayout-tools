@@ -392,7 +392,7 @@ def control_lines(
                 "  end",
                 "end",
                 "set numdgt=15",
-                f"print {pre}_lo {pre}_hi {pre}_n {pre}_st {pre}_x",
+                progress.state_line(k),
                 "unset numdgt",
             ]
         )
@@ -431,7 +431,7 @@ class SearchOutcome:
 
 def _outcome(spec: dict[str, Any], state: dict[str, float] | None) -> SearchOutcome:
     name = spec["name"]
-    if state is None or not progress.is_complete(state):
+    if state is None:
         return SearchOutcome(
             code="search_no_result",
             error=(
@@ -484,9 +484,8 @@ def extract_corner_searches(
     declared = [(i, s) for i, s in enumerate(measurements_spec) if is_search(s)]
     if not declared:
         return {}
-    states = progress.parse_state(log_text)
+    logs, states = progress.search_logs(log_text)
     probes = progress.parse_probes(log_text)
-    logs = progress.search_logs(log_text)
     outcomes = {}
     for k, (position, spec) in enumerate(declared):
         error = sim_search_param.rejection(spec, logs.get(k, "") if logs else log_text)

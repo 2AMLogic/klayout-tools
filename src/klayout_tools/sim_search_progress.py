@@ -15,11 +15,17 @@ import math
 import re
 from typing import Any, TypedDict
 
-_PRINT_RE = re.compile(
-    r"^\s*klt_s(\d+)_(lo|hi|n|st|x)\s*=\s*([-+0-9.eE]+(?:inf|nan)?)\s*$",
+_STATE_FIELDS = ("lo", "hi", "n", "st", "x")
+# Match one contiguous print, including the newline after x. At EOF even a
+# valid number like "3" can be the start of "3.750000000000000e-01".
+_STATE_RE = re.compile(
+    r"^[ \t]*(?P<prefix>(?:const\.)?klt_s(?P<k>\d+))"
+    + r"[ \t]*(?P=prefix)".join(
+        rf"_{field}[ \t]*=[ \t]*(?P<{field}>\S+)[ \t]*\r?\n" for field in _STATE_FIELDS
+    ),
     re.MULTILINE,
 )
-_BEGIN_RE = re.compile(r"^\s*klt_s(\d+)_begin\s*$", re.MULTILINE)
+_BEGIN_RE = re.compile(r"^[ \t]*klt_s(\d+)_begin[ \t]*\r?$", re.MULTILINE)
 _PROBE_RE = re.compile(
     r"^[ \t]*klt_s(\d+)_probe[ \t]+(\d+)[ \t]+(\S+)[ \t]+(-1|0|1)[ \t]*$",
     re.MULTILINE,
@@ -35,15 +41,6 @@ class Probe(TypedDict):
 def begin_line(k: int) -> str:
     """The deck line marking that search ``k`` (in declared order) started."""
     return f"echo klt_s{k}_begin"
-
-
-def search_logs(log_text: str) -> dict[int, str]:
-    """Scope unlabelled engine diagnostics to the search that produced them.
-
-    In particular, ngspice's 'alterparam skipped' line omits the target name.
-    """
-    parts = _BEGIN_RE.split(log_text)
-    return {int(parts[i]): parts[i + 1] for i in range(1, len(parts), 2)}
 
 
 def probe_line(k: int) -> str:
@@ -72,23 +69,37 @@ def parse_probes(log_text: str) -> dict[int, list[Probe]]:
     return probes
 
 
+def state_line(k: int) -> str:
+    """Qualify the vectors so their prints cannot overwrite user expressions."""
+    return "print " + " ".join(f"const.klt_s{k}_{field}" for field in _STATE_FIELDS)
+
+
 def parse_state(log_text: str) -> dict[int, dict[str, float]]:
-    """``{k: {"lo": ..., "hi": ..., "n": ..., "st": ..., "x": ...}}`` for
-    whatever each search's final ``print`` left in the log."""
+    """Read only complete final records, including older unqualified prints."""
     states: dict[int, dict[str, float]] = {}
-    for match in _PRINT_RE.finditer(log_text):
+    for match in _STATE_RE.finditer(log_text):
         try:
-            number = float(match.group(3))
+            k = int(match["k"])
+            state = {field: float(match[field]) for field in _STATE_FIELDS}
         except ValueError:
             continue
-        if math.isfinite(number):
-            states.setdefault(int(match.group(1)), {})[match.group(2)] = number
+        if all(math.isfinite(value) for value in state.values()):
+            states[k] = state
     return states
 
 
-def is_complete(state: dict[str, float] | None) -> bool:
-    """Whether a parsed state is enough to report that search's outcome."""
-    return state is not None and {"lo", "hi", "n", "st", "x"} <= state.keys()
+def search_logs(log_text: str) -> tuple[dict[int, str], dict[int, dict[str, float]]]:
+    """Scope final records and unnamed 'alterparam skipped' errors to their
+    search. Older logs without begin markers can still have complete prints."""
+    parts = _BEGIN_RE.split(log_text)
+    logs = {int(parts[i]): parts[i + 1] for i in range(1, len(parts), 2)}
+    if not logs:
+        return {}, parse_state(log_text)
+    states = {}
+    for k, section in logs.items():
+        if (state := parse_state(section).get(k)) is not None:
+            states[k] = state
+    return logs, states
 
 
 def killed_clause(measurements_spec: list[dict[str, Any]], log_text: str) -> str:
@@ -104,16 +115,15 @@ def killed_clause(measurements_spec: list[dict[str, Any]], log_text: str) -> str
     ]
     if not names:
         return ""
-    states = parse_state(log_text)
-    printed = [k for k in range(len(names)) if is_complete(states.get(k))]
+    logs, states = search_logs(log_text)
+    printed = [k for k in range(len(names)) if k in states]
     if len(printed) == len(names):
         return (
             f"; [search_finished] every search printed its final state "
             f"({_quoted(names, printed)}), so the signal came after the searches; "
             "earlier memory corruption is not ruled out"
         )
-    begun = {int(k) for k in _BEGIN_RE.findall(log_text)}
-    begun.update(parse_probes(log_text))
+    begun = logs.keys() | parse_probes(log_text).keys()
     reached = [k for k in range(len(names)) if k in begun or k in printed]
     if not reached:
         return (

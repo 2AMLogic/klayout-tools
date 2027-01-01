@@ -104,15 +104,25 @@ def test_real_ngspice_replay_per_corner_and_search(tmp_path, monkeypatch):
                 )
 
 
-def test_rejected_parameter_does_not_hide_another_search(tmp_path):
-    missing = {"name": "bad", "search": {**_SEARCH, "param": "missing"}}
-    request = _request(tmp_path, [missing, _TRIP], body=_BODY)
+@pytest.mark.parametrize(
+    "target, name, valid",
+    [("param", "missing", _TRIP), ("source", "Imissing", _FALLING)],
+)
+def test_rejected_target_does_not_hide_another_search(tmp_path, target, name, valid):
+    missing = {"name": "bad", "search": {**_SEARCH, target: name}}
+    request = _request(tmp_path, [missing, valid], body=_BODY)
 
     (corner,) = sim.run_sim(str(request))["corners"]
 
     failed, trip = corner["measurements"]
     assert failed["status"] == "error" and failed["value"] is None
+    assert "search" not in failed  # Neither input reached the circuit.
+    assert any(
+        d["message"].startswith("[search_probe_failed]") and name in d["message"]
+        for d in corner["diagnostics"]
+    )
     assert trip["status"] == "pass"
+    assert trip["value"] == 0.3125
     _replay(trip["search"])
 
 

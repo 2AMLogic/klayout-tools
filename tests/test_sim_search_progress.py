@@ -1,7 +1,7 @@
 """How far a ``search`` corner got when its engine died by a signal (#11980).
 
-The crash itself is never real here: ``subprocess.run`` is a fake that writes a
-synthetic ngspice log and returns a signal's negative return code. The one
+The crash itself is never real here. A fake ``subprocess.run`` writes a synthetic
+ngspice log and returns a signal's negative return code or zero. The one
 ``real_ngspice`` test pins that a normal run leaves the lines being parsed.
 """
 
@@ -35,7 +35,7 @@ def _decl(name: str) -> dict:
 
 
 def _state(k: int) -> str:
-    """The final ``print`` of search ``k``, converged, as ngspice writes it."""
+    """A converged search's final print in the original unqualified format."""
     return (
         f"klt_s{k}_lo = 2.998046875000000e-04\n"
         f"klt_s{k}_hi = 3.007812500000000e-04\n"
@@ -98,6 +98,39 @@ def test_unfinished_clause_names_the_searches_that_did_report():
     assert clause.endswith("(state printed for 'first')")
 
 
+def test_final_print_must_belong_to_the_search_that_started():
+    log = _state(0) + "klt_s0_begin\n" + _state(1)
+
+    assert sim_search_progress.killed_clause(TWO, log).startswith(UNFINISHED)
+    outcomes = sim_search.extract_corner_searches(TWO, log)
+    assert outcomes[0].code == outcomes[1].code == "search_no_result"
+
+
+@pytest.mark.parametrize("value", ["3e+", "inf", "nan"])
+def test_invalid_final_value_is_not_a_completed_search(value):
+    state = _state(0).replace("klt_s0_", "const.klt_s0_")
+    log = "klt_s0_begin\n" + state.split("_x")[0] + f"_x = {value}\n"
+
+    assert sim_search_progress.killed_clause(ONE, log).startswith(UNFINISHED)
+    assert sim_search.extract_corner_searches(ONE, log)[1].code == "search_no_result"
+
+
+def test_rejection_must_match_both_the_search_and_the_source():
+    log = (
+        "klt_s0_begin\nError: no such device or model name IB.\n"
+        "klt_s0_probe 0 0 0\n"
+        "klt_s1_begin\nError: no such device or model name other\n"
+        "klt_s1_probe 0 0 0\n"
+    ) + _state(1)
+
+    outcomes = sim_search.extract_corner_searches(TWO, log)
+
+    assert outcomes[0].code == "search_probe_failed"
+    assert not outcomes[0].probes
+    assert outcomes[1].value is not None
+    assert outcomes[1].probes == [{"round": 0, "input": 0, "predicate": False}]
+
+
 def test_no_search_entry_has_no_clause_and_no_marker():
     spec = [{"name": "v", "expr": "v(x)"}]
 
@@ -150,8 +183,8 @@ def _request(tmp_path: Path, measurements: list[dict], **options) -> str:
     return str(path)
 
 
-def _killed(tmp_path, monkeypatch, measurements, log, returncode=-11):
-    """``run_sim`` over one corner whose engine leaves ``log`` and dies."""
+def _run_with_log(tmp_path, monkeypatch, measurements, log, returncode):
+    """``run_sim`` over one corner with a synthetic engine log and exit status."""
     real_run = sim.subprocess.run
 
     def fake_run(cmd, *args, **kwargs):
@@ -162,6 +195,11 @@ def _killed(tmp_path, monkeypatch, measurements, log, returncode=-11):
 
     monkeypatch.setattr(sim.subprocess, "run", fake_run)
     (corner,) = sim.run_sim(_request(tmp_path, measurements))["corners"]
+    return corner
+
+
+def _killed(tmp_path, monkeypatch, measurements, log, returncode=-11):
+    corner = _run_with_log(tmp_path, monkeypatch, measurements, log, returncode)
     (diagnostic,) = [d for d in corner["diagnostics"] if d["code"] == "engine_killed"]
     return corner, diagnostic["message"]
 
@@ -196,22 +234,47 @@ def test_converged_bracket_on_a_killed_corner_stays_an_error(tmp_path, monkeypat
     assert message.index(FINISHED) < message.index("; last output:")
 
 
-@pytest.mark.parametrize("tail", ["klt_s0_probe 2 0.00025", _state(0).split("_x")[0]])
+@pytest.mark.parametrize("returncode", [-11, 0], ids=["sigsegv", "zero-exit"])
+@pytest.mark.parametrize(
+    "prefix, tail",
+    [
+        ("", "klt_s0_probe 2 0.00025"),
+        ("", _state(0).split("_x")[0]),
+        ("", _state(0).split("_x")[0] + "_x = 3"),
+        (
+            "klt_expr_begin klt_s0_x\nklt_s0_x = 0.000000e+00\nklt_expr_end\n",
+            _state(0).split("klt_s0_x")[0],
+        ),
+    ],
+    ids=["partial-probe", "partial-label", "numeric-prefix", "earlier-scalar"],
+)
 def test_interruption_retains_probes_without_grading_a_bracket(
-    tmp_path, monkeypatch, tail
+    tmp_path, monkeypatch, prefix, tail, returncode
 ):
     log = (
-        "klt_s0_begin\n"
+        f"{prefix}klt_s0_begin\n"
         "klt_s0_probe 0 0 0\n"
         "klt_s0_probe 0 0.001 1\n"
         "klt_s0_probe 1 0.0005 1\n"
-    ) + tail
+        f"{tail}"
+    )
+    spec = [_decl("trip")]
+    if prefix:
+        spec.insert(0, {"name": "klt_s0_x", "expr": "v(x)"})
 
-    corner, message = _killed(tmp_path, monkeypatch, [_decl("trip")], log)
+    corner = _run_with_log(tmp_path, monkeypatch, spec, log, returncode)
 
-    assert UNFINISHED in message
-    (trip,) = corner["measurements"]
-    assert trip["status"] == "error" and trip["value"] is None
+    messages = [d["message"] for d in corner["diagnostics"]]
+    if returncode:
+        # Engine aborts suppress the per-measurement diagnostic.
+        assert any(UNFINISHED in message for message in messages)
+    else:
+        assert any(message.startswith("[search_no_result]") for message in messages)
+    outcome = sim_search.extract_corner_searches(spec, log)[len(spec) - 1]
+    assert outcome.code == "search_no_result"
+    trip = corner["measurements"][-1]
+    assert corner["status"] == trip["status"] == "error"
+    assert trip["value"] is None
     search = trip["search"]
     assert search["converged"] is False
     assert search["iterations"] is search["lo"] is search["hi"] is None
@@ -220,7 +283,6 @@ def test_interruption_retains_probes_without_grading_a_bracket(
         {"round": 0, "input": 0.001, "predicate": True},
         {"round": 1, "input": 0.0005, "predicate": True},
     ]
-    assert sim_search.extract_corner_searches(ONE, log)[1].code == "search_no_result"
 
 
 def test_message_without_a_search_is_unchanged(tmp_path, monkeypatch):
@@ -237,7 +299,7 @@ def test_message_without_a_search_is_unchanged(tmp_path, monkeypatch):
 
 @_SKIP_NO_NGSPICE
 def test_real_ngspice_log_carries_the_lines_the_clause_reads(tmp_path):
-    spec = [_decl("first"), _decl("second")]
+    spec = [_decl("first"), {"name": "klt_s0_x", "expr": "v(x)"}, _decl("second")]
     request = _request(tmp_path, spec, keep_artifacts=True)
 
     (corner,) = sim.run_sim(request, artifacts_dir=str(tmp_path / "out"))["corners"]
@@ -248,6 +310,8 @@ def test_real_ngspice_log_carries_the_lines_the_clause_reads(tmp_path):
         log.index("klt_s0_begin") < log.index("klt_s0_st") < log.index("klt_s1_begin")
     )
     assert sim_search_progress.killed_clause(spec, log).startswith(FINISHED)
+    # The search's last input must not overwrite an ordinary expression.
+    assert corner["measurements"][1]["value"] == 0
     # The echoed input has the precision of alter, even though the final
     # bracket is printed with more significant digits.
     first = corner["measurements"][0]["search"]
