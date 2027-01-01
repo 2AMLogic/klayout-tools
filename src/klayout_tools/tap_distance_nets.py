@@ -14,9 +14,9 @@ order: ``--tap-connect-to``, the spec's ``tap_connect_to``, then
 ``stackup[0]``. Nothing else in the file selects it. A ``klt erc`` spec is
 accepted as it stands, but its ``nets``, ``ties`` (including
 ``ties[].connect_to``) and ``stackup[].role`` are not read, and its
-``stackup[0]`` is the gate role, which a tap does not touch. So the default
-loses every tap on such a file, and :meth:`Taps.why_none` says so in the
-``no_tap`` violation instead of leaving a bare count of zero.
+``stackup[0]`` is the gate role. If no tap touches the gate, the default
+loses every tap and :meth:`Taps.why_none` explains why in the ``no_tap``
+violation.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from ._layout import region
-from ._paths import load_request_json, parse_layer_datatype
+from ._paths import load_request_json, parse_layer_datatype, validate_via_entries
 from .build_identity import require_supported_klayout
 
 #: ``tap_connect_to_source`` values: where the connection role came from.
@@ -108,42 +108,6 @@ class Taps:
         )
 
 
-def _parse_vias(
-    spec: dict[str, Any], path: str, stackup_names: list[str]
-) -> list[dict[str, Any]]:
-    raw = spec.get("vias") or []
-    if not isinstance(raw, list):
-        raise TapDistanceError(f"--net-spec '{path}': 'vias' must be an array")
-    vias: list[dict[str, Any]] = []
-    for i, entry in enumerate(raw):
-        between = entry.get("between") if isinstance(entry, dict) else None
-        if (
-            not isinstance(entry, dict)
-            or not {"name", "layer", "between"} <= entry.keys()
-            or not isinstance(between, list)
-            or len(between) != 2
-            or between[0] == between[1]
-            or any(n not in stackup_names for n in between)
-        ):
-            raise TapDistanceError(
-                f"--net-spec '{path}': vias[{i}] must have 'name', 'layer' and "
-                "'between' naming two distinct stackup entries"
-            )
-        name = str(entry["name"])
-        if name in stackup_names or any(name == v["name"] for v in vias):
-            raise TapDistanceError(f"--net-spec '{path}': duplicate name {name!r}")
-        vias.append(
-            {
-                "name": name,
-                "layer": parse_layer_datatype(
-                    entry["layer"], path, f"vias[{i}].layer", TapDistanceError
-                ),
-                "between": (between[0], between[1]),
-            }
-        )
-    return vias
-
-
 def load_net_spec(path: str, connect_to: str | None = None) -> dict[str, Any]:
     """Validate a ``--net-spec`` file: ``stackup`` (name/layer/label_layer),
     optional ``vias`` and ``tap_connect_to`` (a stackup name). ``connect_to``
@@ -185,7 +149,12 @@ def load_net_spec(path: str, connect_to: str | None = None) -> dict[str, Any]:
             }
         )
     names = [s["name"] for s in stackup]
-    vias = _parse_vias(spec, path, names)
+    vias = [
+        {"name": name, "layer": layer, "between": between}
+        for _, _, name, layer, between in validate_via_entries(
+            spec, path, names, TapDistanceError, extra_allowed_keys=None
+        )
+    ]
     source = SOURCE_OPTION
     if connect_to is None:
         connect_to, source = spec.get("tap_connect_to"), SOURCE_NET_SPEC
@@ -217,22 +186,24 @@ def tied_taps(
 
     require_supported_klayout(TapDistanceError)
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
+    # Refer to regions by object or index. Let KLayout name them so spec
+    # names like "tap" or "met1_label" cannot collide with internal layers.
     regions: dict[str, Any] = {}
     for entry in spec["stackup"]:
         conductor = region(layout, top_cell, entry["layer"])
         regions[entry["name"]] = conductor
-        l2n.register(conductor, entry["name"])
+        l2n.register(conductor)
         l2n.connect(conductor)
         register_label_layer(l2n, layout, top_cell, entry, conductor, None)
     for via in spec["vias"]:
         via_region = region(layout, top_cell, via["layer"])
-        l2n.register(via_region, via["name"])
+        l2n.register(via_region)
         l2n.connect(via_region)
         role_a, role_b = via["between"]
         l2n.connect(regions[role_a], via_region)
         l2n.connect(via_region, regions[role_b])
     role_region = regions[spec["tap_connect_to"]]
-    tap_index = l2n.register(tap_region, "tap")
+    tap_index = l2n.register(tap_region)
     l2n.connect(tap_region)
     l2n.connect(tap_region, role_region)
     try:

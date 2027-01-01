@@ -284,6 +284,8 @@ def _resolve_geometry(
             )
             return _unsupported(base, "no_extraction", detail), None, None, []
         taps, missing = tied_taps(layout, top_cell, tap_region, nets, spec)
+        base["tap_connect_to"] = taps.role
+        base["tap_connect_to_source"] = taps.source
         if missing:
             detail = f"no net carries label(s): {', '.join(missing)}"
             return _unsupported(base, "net_not_found", detail), None, None, []
@@ -379,12 +381,13 @@ def run_tap_distance(
     straddling an island edge counts for each island it touches). Subject outside every
     island is not checked. ``tap_nets`` restricts taps to those wired to one of the
     named nets through ``net_spec`` (``{"stackup", "vias", "tap_connect_to"}``); a net
-    filter without a ``net_spec`` is ``"unsupported"``. ``tap_connect_to`` names the
-    ``stackup`` role the taps are connected to, ahead of the spec's own key and the
-    ``stackup[0]`` default (see :mod:`.tap_distance_nets`). ``region_um`` is an optional
-    micrometre clip window on the subject. Status is ``"pass"``, ``"fail"`` or
-    ``"unsupported"`` (not evaluable: empty or absent layer, unknown net, no
-    extraction; never a pass). See docs/cli/tap-distance.md."""
+    filter without a ``net_spec`` is ``"unsupported"``. ``tap_connect_to`` requires both
+    ``tap_nets`` and ``net_spec``. It selects the ``stackup`` role for the taps ahead of
+    the spec's own key and the ``stackup[0]`` default (see :mod:`.tap_distance_nets`).
+    ``region_um`` is an optional micrometre clip window on the subject.
+    Status is ``"pass"``, ``"fail"`` or ``"unsupported"``. An empty or absent layer,
+    unknown net or missing extraction prevents evaluation and yields
+    ``"unsupported"``. See docs/cli/tap-distance.md."""
     if not isinstance(max_distance_um, (int, float)) or max_distance_um <= 0:
         raise TapDistanceError("--max-distance-um must be a positive number")
     terms = {
@@ -395,8 +398,11 @@ def run_tap_distance(
     nets = [n for n in (tap_nets or []) if n]
     if tap_nets and not nets:
         raise TapDistanceError("--tap-net must be a non-empty net name")
-    if tap_connect_to is not None and not net_spec:
-        raise TapDistanceError("--tap-connect-to needs --net-spec")
+    if tap_connect_to is not None:
+        if not net_spec:
+            raise TapDistanceError("--tap-connect-to needs --net-spec")
+        if not nets:
+            raise TapDistanceError("--tap-connect-to needs --tap-net")
     spec = load_net_spec(net_spec, tap_connect_to) if net_spec else None
 
     layout = load_layout(layout_path, TapDistanceError)
@@ -413,8 +419,8 @@ def run_tap_distance(
         "island": island,
         "tap_nets": nets,
         "net_spec": net_spec,
-        "tap_connect_to": spec["tap_connect_to"] if spec else None,
-        "tap_connect_to_source": spec["tap_connect_to_source"] if spec else None,
+        "tap_connect_to": None,
+        "tap_connect_to_source": None,
         "max_distance_um": float(max_distance_um),
         "max_distance_scope": "all_subject_geometry",
         "region_um": list(region_um) if region_um else None,

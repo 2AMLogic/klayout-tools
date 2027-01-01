@@ -17,13 +17,14 @@ from klayout_tools.cli import main
 from klayout_tools.tap_distance import TapDistanceError, run_tap_distance
 from test_tap_distance import _box, _cli, _write
 
+_UNNAMED_VIA = {"layer": "67/44", "between": ["li1", "met1"]}
 _ERC_SPEC = {
     "stackup": [
         {"name": "poly", "layer": "66/20", "role": "gate"},
         {"name": "li1", "layer": "67/20"},
         {"name": "met1", "layer": "68/20", "label_layer": "68/5"},
     ],
-    "vias": [{"name": "mcon", "layer": "67/44", "between": ["li1", "met1"]}],
+    "vias": [{**_UNNAMED_VIA, "name": "mcon"}],
     "nets": [{"name": "VSS", "kind": "supply"}],
     "ties": [
         {
@@ -71,8 +72,7 @@ def _argv(layout, spec, *options, net="VSS", limit="15"):
         "65/20",
         "--taps",
         "65/44 & 66/44",
-        "--tap-net",
-        net,
+        *(["--tap-net", net] if net is not None else []),
         "--net-spec",
         spec,
         "--max-distance-um",
@@ -83,6 +83,7 @@ def _argv(layout, spec, *options, net="VSS", limit="15"):
 
 def _json(argv, capsys):
     code, out = _cli([*argv, "--format", "json"], capsys)
+    assert out.out, out.err
     return code, json.loads(out.out)
 
 
@@ -141,6 +142,57 @@ def test_one_erc_spec_serves_both_commands(tmp_path, capsys):
     # The tap ends at x = 2 and the diffusion at x = 9, on the same row.
     upper = report["measurement"]["measured_max_distance_um"]
     assert report["measurement"]["lower_bound_um"] <= 7.0 <= upper < 7.1
+
+
+@pytest.mark.parametrize(
+    ("gate_name", "via_name"),
+    [("poly", None), ("poly", "tap"), ("tap", "mcon"), ("poly", "met1_label")],
+)
+def test_erc_layer_names_do_not_conflict_with_extraction(
+    tmp_path, capsys, gate_name, via_name
+):
+    layout = _layout(tmp_path, [(0, "VSS")])
+    gate, *metals = _ERC_SPEC["stackup"]
+    via = _UNNAMED_VIA if via_name is None else {**_UNNAMED_VIA, "name": via_name}
+    spec = _spec(tmp_path, stackup=[{**gate, "name": gate_name}, *metals], vias=[via])
+    assert main(["erc", "--validate-spec", spec, "--format", "json"]) == 0
+    capsys.readouterr()
+
+    code, report = _json(_argv(layout, spec, "--tap-connect-to", "li1"), capsys)
+    assert code == 0
+    assert report["islands"][0]["tap_count"] == 1
+    assert report["tap_connect_to"] == "li1"
+
+
+def test_net_filter_still_ignores_extra_via_metadata(tmp_path, capsys):
+    layout = _layout(tmp_path, [(0, "VSS")])
+    via = {**_ERC_SPEC["vias"][0], "resistance_ohm": 1.0}
+    spec = _spec(tmp_path, vias=[via])
+    assert main(["erc", "--validate-spec", spec, "--format", "json"]) == 1
+    assert "unknown field 'vias[0].resistance_ohm'" in capsys.readouterr().err
+
+    code, report = _json(_argv(layout, spec, "--tap-connect-to", "li1"), capsys)
+    assert code == 0 and report["islands"][0]["tap_count"] == 1
+
+
+@pytest.mark.parametrize(
+    ("vias", "message"),
+    [
+        ("mcon", "'vias' must be an array"),
+        ([None], "vias[0] must be a JSON object"),
+        ([{"layer": "67/44"}], "vias[0] missing 'between'"),
+        (
+            [_UNNAMED_VIA, {**_UNNAMED_VIA, "name": "via0"}],
+            "duplicate via/stackup name 'via0'",
+        ),
+    ],
+)
+def test_invalid_vias_are_run_errors(tmp_path, capsys, vias, message):
+    layout = _layout(tmp_path, [(0, "VSS")])
+    argv = _argv(layout, _spec(tmp_path, vias=vias), "--format", "json")
+    code, out = _cli(argv, capsys)
+    assert code == 1 and not out.out
+    assert message in json.loads(out.err)["error"]["message"]
 
 
 def test_spec_key_selects_the_role_and_the_option_overrides_it(tmp_path, capsys):
@@ -242,6 +294,37 @@ def test_counts_without_a_net_filter(tmp_path):
     assert skipped["role_touching_tap_count"] is None
 
 
+def test_spec_alone_does_not_report_a_connection_role(tmp_path, capsys):
+    layout = _layout(tmp_path, [(0, "VSS")])
+    spec = _spec(tmp_path)
+    code, report = _json(_argv(layout, spec, net=None), capsys)
+    assert code == 0
+    assert report["net_spec"] == spec
+    assert report["tap_connect_to"] is None
+    assert report["tap_connect_to_source"] is None
+    assert report["islands"][0]["tap_count"] == 1
+    assert report["islands"][0]["role_touching_tap_count"] is None
+
+
+def test_empty_taps_stop_before_net_extraction(tmp_path, capsys):
+    layout = _layout(tmp_path, [(0, None)])
+    argv = _argv(layout, _spec(tmp_path), "--tap-connect-to", "li1")
+    code, report = _json(argv, capsys)
+    assert code == 4 and report["reason"] == "taps_empty"
+    assert report["tap_connect_to"] is None
+    assert report["tap_connect_to_source"] is None
+
+
+def test_role_option_needs_a_tap_net(tmp_path, capsys):
+    layout = _layout(tmp_path, [(0, "VSS")])
+    argv = _argv(layout, _spec(tmp_path), "--tap-connect-to", "li1", net=None)
+    code, out = _cli([*argv, "--format", "json"], capsys)
+    assert code == 1 and not out.out
+    error = json.loads(out.err)["error"]
+    assert error["command"] == "tap-distance"
+    assert "--tap-connect-to" in error["message"] and "--tap-net" in error["message"]
+
+
 def test_role_option_needs_a_spec_and_a_stackup_name(tmp_path, capsys):
     layout = _layout(tmp_path, [(0, "VSS")])
     spec = _spec(tmp_path)
@@ -265,5 +348,6 @@ def test_help_says_how_the_connection_role_is_chosen(capsys):
         main(["tap-distance", "--help"])
     help_text = " ".join(capsys.readouterr().out.split())
     assert "--tap-connect-to ROLE" in help_text
+    assert "needs --tap-net and --net-spec" in help_text
     assert "Overrides the spec's 'tap_connect_to'" in help_text
     assert "A klt erc spec is accepted as it stands" in help_text

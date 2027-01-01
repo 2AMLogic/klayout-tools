@@ -298,11 +298,11 @@ def add_tap_distance_parser(
         "--net-spec",
         default=None,
         help=(
-            "path to a JSON connectivity spec for --tap-net: {'stackup': "
-            "[{'name', 'layer', 'label_layer'}], 'vias': [{'name', 'layer', "
-            "'between': [a, b]}], 'tap_connect_to': <stackup name>}. A klt erc "
-            "spec is accepted as it stands; its other keys ('nets', 'ties', "
-            "...) are not read"
+            "path to a JSON connectivity spec for --tap-net. Each 'stackup' "
+            "entry needs 'name' and 'layer' and may set 'label_layer'. "
+            "Optional 'vias' entries need 'layer' and 'between' (two stackup "
+            "names). A klt erc spec is accepted as it stands. Its 'nets' and "
+            "'ties' are ignored"
         ),
     )
     tap_parser.add_argument(
@@ -311,9 +311,9 @@ def add_tap_distance_parser(
         metavar="ROLE",
         help=(
             "stackup name of the conductor that contacts the taps (needs "
-            "--net-spec). Overrides the spec's 'tap_connect_to'; without "
-            "either, taps are connected to stackup[0], which in a klt erc "
-            "spec is the gate role and contacts no tap"
+            "--tap-net and --net-spec). Overrides the spec's 'tap_connect_to'. "
+            "The default is stackup[0], the gate role in a klt erc spec, "
+            "which may not touch any taps"
         ),
     )
     tap_parser.add_argument(

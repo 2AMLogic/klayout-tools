@@ -43,14 +43,15 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
   subject is reported `no_subject` and ignored. Subject outside every island
   is not checked.
 - `--tap-net` (repeatable) / `--net-spec` -- count only taps electrically
-  wired to a named net. `--net-spec` is a JSON file:
-  `{"stackup": [{"name", "layer", "label_layer"}], "vias": [{"name", "layer",
-  "between": [a, b]}], "tap_connect_to": "<stackup name>"}`. Nets are matched
-  by label like `klt erc` does. A `klt erc` spec is accepted as it stands, but
-  only its `stackup` and `vias` are read.
+  wired to a named net. Nets are matched by label. You can reuse a `klt erc`
+  JSON spec unchanged. The filter reads its `stackup` and optional `vias`.
+  Each `stackup` entry needs a `name` and `layer` and may set `label_layer`.
+  Each via needs a `layer` and a `between` array naming two distinct roles.
+  An omitted via `name` defaults to `via0`, `via1`, etc. by array index.
+  All via and stackup names must be unique.
 - `--tap-connect-to` -- the `stackup` name of the conductor that contacts the
-  taps. It overrides the spec's `tap_connect_to` and needs `--net-spec`.
-  Without either, the taps are connected to `stackup[0]`. See
+  taps. It requires both `--tap-net` and `--net-spec` and overrides the
+  spec's optional `tap_connect_to` key. The default is `stackup[0]`. See
   [Which conductor the taps connect to](#which-conductor-the-taps-connect-to).
 - `--region` -- optional micrometre clip window `[left, bottom, right, top]`
   applied to the subject.
@@ -61,7 +62,7 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
 | Code | Meaning |
 | ---- | ------- |
 | `0` | `status: "pass"` -- every subject point in scope meets the distance limit. |
-| `1` | Failed to run (bad file, malformed expression/spec, `--tap-connect-to` without `--net-spec` or naming no `stackup` entry, unknown `--top`, or an imported `klayout` module below the supported floor when `--tap-net` and `--net-spec` select taps by net, issue #10842 -- a geometry-only run is unaffected). Error envelope on stderr. See [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility). |
+| `1` | Failed to run. Causes include a bad file, malformed expression or spec, or unknown `--top`. With `--tap-connect-to`, omitting either `--tap-net` or `--net-spec` or naming an unknown `stackup` role also fails. Net filtering requires a supported `klayout` version (#10842). Geometry-only runs are unaffected by this version check. Error envelope on stderr. See [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility). |
 | `3` | `status: "fail"` -- some subject area is too far from every tap (or an island has no tap). |
 | `4` | `status: "unsupported"` -- the rule could not be evaluated; **never a pass**. |
 
@@ -140,14 +141,14 @@ the first of:
 Nothing else selects it. A `klt erc` spec's `nets`, `ties` (including
 `ties[].connect_to`) and `stackup[].role` are not read, so a tie that
 `klt erc` checks clean says nothing about which role this verb uses. The
-report names the role in `tap_connect_to`, with `tap_connect_to_source`;
-both are `null` without `--net-spec`.
+report names the role in `tap_connect_to` and its source in
+`tap_connect_to_source`. Both are `null` when the filter does not run.
+Supplying `--net-spec` alone validates the spec and leaves all taps eligible.
 
-[`klt erc`](erc.md) requires `stackup[0]` to be the gate role, and no tap
-touches the gate. A `klt erc` spec passed as `--net-spec` therefore loses
-every tap under the default. With a tap contacted through `li1` up to a
-`met1` labelled `VSS`, and this `spec.json` (valid for `klt erc`, which
-checks its `VSS` tie and reports no finding):
+[`klt erc`](erc.md) requires `stackup[0]` to be the gate role. In this
+example, no tap touches the gate, so the default loses every tap. The tap
+connects through `li1` to `met1` labelled `VSS`. With the following
+`spec.json`, `klt erc` checks the `VSS` tie and reports no finding.
 
 ```json
 {

@@ -17,7 +17,8 @@ options:
   --max-distance-um MAX_DISTANCE_UM maximum allowed Euclidean subject-to-tap distance in micrometres. One limit covers the subject remaining after any --region and --island filters, including geometry in sky130 areaid.ld (81/14). No marker layer overrides it automatically
   --island ISLAND optional island-partition layer expression (e.g. a well layer): each merged polygon is checked on its own, counting only taps that touch it; an island with subject but no tap fails
   --tap-net NET repeatable net name; count only taps wired to one of these nets (needs --net-spec)
-  --net-spec NET_SPEC path to a JSON connectivity spec for --tap-net: {'stackup': [{'name', 'layer', 'label_layer'}], 'vias': [{'name', 'layer', 'between': [a, b]}], 'tap_connect_to': <stackup name>}
+  --net-spec NET_SPEC path to a JSON connectivity spec for --tap-net. Each 'stackup' entry needs 'name' and 'layer' and may set 'label_layer'. Optional 'vias' entries need 'layer' and 'between' (two stackup names). A klt erc spec is accepted as it stands. Its 'nets' and 'ties' are ignored
+  --tap-connect-to ROLE stackup name of the conductor that contacts the taps (needs --tap-net and --net-spec). Overrides the spec's 'tap_connect_to'. The default is stackup[0], the gate role in a klt erc spec, which may not touch any taps
   --region REGION optional subject clip window as an inline JSON array of four micrometre coordinates [left, bottom, right, top]
   --top TOP top cell to check when the stream has more than one
   --format {text,json} output format (default: text)

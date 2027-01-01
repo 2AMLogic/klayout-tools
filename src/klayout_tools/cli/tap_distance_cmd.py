@@ -7,8 +7,8 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/tap-distance.md`` for the full table):
     0 - pass
-    1 - failed to run (bad file, malformed expression/spec, a
-        --tap-connect-to with no --net-spec or no such stackup name, unknown --top)
+    1 - failed to run (bad file, malformed expression/spec, unknown --top,
+        --tap-connect-to missing --tap-net or --net-spec or naming an unknown role)
         -- returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``
     3 - ran successfully, a subject point is too far from every tap
     4 - ran successfully but the rule could not be evaluated (``unsupported``)
