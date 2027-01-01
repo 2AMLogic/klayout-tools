@@ -21,7 +21,7 @@ from helpers.sim_slices import (
     save,
     write_request,
 )
-from klayout_tools import sim, sim_slice_merge
+from klayout_tools import env_provenance_repo, sim, sim_slice_merge
 from klayout_tools.sim_slice import UnitSlice
 
 pytestmark = pytest.mark.usefixtures(
@@ -307,3 +307,88 @@ def test_include_of_the_default_library_edited_between_slices_is_refused(
     entry["files"]["dev.inc"] = known["files"]["dev.inc"]
     path = save(tmp_path, "extra-file.json", device_only)
     refused(request, [paths[0], path, paths[2]], "inconsistent_shards", 10, "extra")
+
+
+@pytest.mark.parametrize(
+    ("second", "shared"),
+    [
+        ("lib/corner.lib", True),
+        ("link/corner.lib", True),
+        ("lib/sibling.lib", True),
+        ("other/corner.lib", False),
+    ],
+    ids=["same-file", "symlinked-directory", "same-directory", "same-basename"],
+)
+def test_one_dependency_read_through_two_library_names(
+    tmp_path, engine, second, shared
+):
+    """``models.lib`` and a per-section library can be one file, or share an
+    include. Each job then read it under another name."""
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "lib", target_is_directory=True)
+    request = write_request(
+        tmp_path,
+        models={"lib": "lib/corner.lib"},
+        corners={
+            "process": [
+                "tt",
+                {"name": "ss", "sections": [{"lib": second, "section": "ss"}]},
+            ]
+        },
+        monte_carlo=None,
+    )
+    text = "".join(f".lib {name}\n.include dev.inc\n.endl\n" for name in ("tt", "ss"))
+    for library in {"lib/corner.lib", second}:
+        (tmp_path / library).write_text(text)
+    device = tmp_path / "lib/dev.inc"
+    device.write_text(".param rload=1000\n")
+    (tmp_path / "other/dev.inc").write_text("* unrelated\n")
+
+    def cut(name: str, index: int) -> str:
+        report = run(request, name, UnitSlice(units=(index, 1)))
+        [[entry]] = report["environment"]["model_library_closure"]
+        assert entry["library"] == ("models.lib", "corner_section_libs[0]")[index]
+        assert list(entry["files"]) == ["dev.inc"]
+        return save(tmp_path, f"{name}.json", report)
+
+    first, last = cut("first", 0), cut("last", 1)
+    assert ids(sim_slice_merge.merge_slices(str(request), [first, last])) == [
+        "tt/novdd/27C",
+        "ss/novdd/27C",
+    ]
+    device.write_text(".param rload=4000\n")
+    late = cut("late", 1)
+    if shared:
+        message = r"late.json: corner_section_libs\[0\] dependency 'dev\.inc'"
+        refused(request, [first, late], "inconsistent_shards", 10, message)
+    else:
+        assert sim_slice_merge.merge_slices(str(request), [first, late])
+
+
+def test_closure_of_an_undeclared_library_is_refused(tmp_path, engine):
+    request = write_request(tmp_path)
+    report = run(request, "whole", UnitSlice(units=(0, 10)))
+    report["environment"]["model_library_closure"][0][0]["library"] = (
+        "corner_section_libs[3]"
+    )
+    path = save(tmp_path, "foreign.json", report)
+    refused(request, [path], "inconsistent_shards", 10, "does not declare")
+
+
+def test_jobs_in_other_directories_of_a_checkout_merge(tmp_path, engine, monkeypatch):
+    """The netlist's display path says where a job ran. Its contents decide."""
+    monkeypatch.setattr(
+        env_provenance_repo, "find_repo_root", lambda *_: str(tmp_path.resolve())
+    )
+    paths, requests = [], []
+    for index, shard in enumerate(SHARDS):
+        home = tmp_path / str(index)
+        home.mkdir()
+        requests.append(write_request(home))
+        paths.append(save(home, "report.json", run(requests[-1], "out", shard)))
+    netlists = [json.loads(Path(path).read_text())["netlist"] for path in paths]
+    assert [n["path"] for n in netlists] == [f"{i}/body.spice" for i in range(3)]
+    merged = sim_slice_merge.merge_slices(str(requests[2]), paths[::-1])
+    assert ids(merged) == UNITS
+    assert merged["netlist"] == netlists[0]

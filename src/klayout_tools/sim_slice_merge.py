@@ -49,7 +49,7 @@ from . import (
     sim_slice_inputs,
     sim_slice_report,
 )
-from ._provenance import sha256_file
+from ._json_file import load_request_json_with_digest
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 from .sim_measurement_grading import _attach_not_reached_count
@@ -68,8 +68,11 @@ _GRID_JUDGED = (
 )
 
 
-def _resolve(request_path: str, pdk_root: str | None, *, plotted: bool) -> Any:
-    """The request as a run resolves it, with nothing written or dispatched.
+def _resolve(
+    request_path: str, pdk_root: str | None, *, plotted: bool
+) -> tuple[Any, str]:
+    """The request as a run resolves it, with nothing written or dispatched,
+    and the SHA-256 of the bytes it was read from.
 
     It is the resolution of a local ``--dry-run``, so the engine binary has to
     be found on this host and an ``engine_version`` pin is checked against it;
@@ -79,13 +82,14 @@ def _resolve(request_path: str, pdk_root: str | None, *, plotted: bool) -> Any:
     from . import sim
 
     try:
-        request = sim.load_request(request_path)
+        document, digest = load_request_json_with_digest(request_path, SimError)
+        request = sim.check_loaded_request(document)
         if "commands" in request or "decks" in request:
             raise SimError(
                 "unit slices are cut from a corner request; deck-list and "
                 "command-list requests have none"
             )
-        return sim._prepare_sim_request(
+        resolved = sim._prepare_sim_request(
             request_path,
             request=request,
             artifacts_dir=None,
@@ -107,6 +111,7 @@ def _resolve(request_path: str, pdk_root: str | None, *, plotted: bool) -> Any:
         raise MergeError(
             f"request '{request_path}' cannot be expanded: {exc}"
         ) from None
+    return resolved, digest.removeprefix("sha256:")
 
 
 def _matches_point(row: dict[str, Any], point: CornerPoint) -> bool:
@@ -159,7 +164,7 @@ def _foreign(
             f"{part.path}: carries {len(rows)} row(s) for a slice of "
             f"{part.count} unit(s)"
         )
-    sim_slice_report.check_rows(part, resolved.measurements_spec)
+    sim_slice_report.check_rows(part, resolved)
     for index, row in enumerate(rows, start=part.offset):
         if not _matches_point(row, points[index]):
             return sim_merge.CODE_CORNER_MISMATCH, (
@@ -228,7 +233,7 @@ def merge_slices(
     """
     parts = [sim_slice_report.load(path) for path in report_paths]
     plotted = any("plots" in part.report for part in parts)
-    resolved = _resolve(request_path, pdk_root, plotted=plotted)
+    resolved, request_sha256 = _resolve(request_path, pdk_root, plotted=plotted)
     points = resolved.corner_points
     try:
         ours = sim_slice.describe(resolved, points)
@@ -251,14 +256,18 @@ def merge_slices(
         )
     parts.sort(key=lambda part: part.offset)
     disagreements = sim_slice_inputs.disagreements(
-        parts
+        parts, resolved
     ) or sim_slice_inputs.changed_since(parts[0], request_path, resolved, ours)
     if disagreements:
         raise MergeError(
             "refusing to merge: " + "; ".join(disagreements),
             code=sim_merge.CODE_INCONSISTENT_SHARDS,
         )
-    return _merge(request_path, resolved, parts, ours["expansion_sha256"])
+    merged = _merge(resolved, parts)
+    merged["merge"] = _merge_block(
+        parts, ours, os.path.basename(request_path), request_sha256
+    )
+    return merged
 
 
 def _diagnostics(
@@ -284,9 +293,34 @@ def _diagnostics(
     sim_mismatch_scale.attach_no_spread(merged, info, resolved.request.get("models"))
 
 
-def _merge(
-    request_path: str, resolved: Any, parts: list[Slice], digest: str
+def _merge_block(
+    parts: list[Slice], ours: dict[str, Any], request: str, request_sha256: str
 ) -> dict[str, Any]:
+    """The ``merge`` block: what was merged, one entry per slice."""
+    return {
+        "schema_version": sim_merge.MERGE_SCHEMA_VERSION,
+        "kind": MERGE_KIND,
+        "shard_count": len(parts),
+        "unit_count": ours["total"],
+        "expansion_sha256": ours["expansion_sha256"],
+        "shards": [
+            {
+                "id": f"{part.offset}:{part.count}",
+                "request": request,
+                "request_sha256": request_sha256,
+                "corner_count": part.count,
+                **{
+                    key: part.block[key]
+                    for key in ("offset", "count", "shard_index", "shard_count")
+                    if key in part.block
+                },
+            }
+            for part in parts
+        ],
+    }
+
+
+def _merge(resolved: Any, parts: list[Slice]) -> dict[str, Any]:
     reports = [part.report for part in parts]
     sim_artifact_paths.align_shard_outdirs(reports)
     corners = [copy.deepcopy(c) for r in reports for c in r["corners"]]
@@ -298,9 +332,9 @@ def _merge(
     coverage = sim_report_rollup.build_coverage(
         measurements,
         corners,
-        capture_only=sim_merge._capture_only(reports[0]),  # agreed: disagreements
+        capture_only=resolved.capture_only,
         grid_stats=grid_stats,
-        summarise=sim_merge._all_summarised(reports),
+        summarise=resolved.summarise_coverage,
     )
     measurements.extend(grid_stats)
     graded = sim_report_rollup.grade_corners(corners, measurements, coverage)
@@ -340,26 +374,4 @@ def _merge(
     _attach_not_reached_count(
         merged, sim_derive.per_corner_measurements(specs), corners
     )
-    request_sha256 = sha256_file(request_path)
-    merged["merge"] = {
-        "schema_version": sim_merge.MERGE_SCHEMA_VERSION,
-        "kind": MERGE_KIND,
-        "shard_count": len(parts),
-        "unit_count": len(corners),
-        "expansion_sha256": digest,
-        "shards": [
-            {
-                "id": f"{part.offset}:{part.count}",
-                "request": os.path.basename(request_path),
-                "request_sha256": request_sha256,
-                "corner_count": part.count,
-                **{
-                    key: part.block[key]
-                    for key in ("offset", "count", "shard_index", "shard_count")
-                    if key in part.block
-                },
-            }
-            for part in parts
-        ],
-    }
     return merged

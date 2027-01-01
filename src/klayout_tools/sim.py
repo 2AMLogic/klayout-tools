@@ -1068,14 +1068,17 @@ def _resolve_ngspice_binary(options: dict[str, Any], request_dir: str) -> str:
 def load_request(request_path: str) -> dict[str, Any]:
     """Read and minimally validate a ``klt sim`` request JSON file.
 
-    Raises :class:`SimError` if the file is missing/unreadable, invalid JSON,
-    not an object, or missing a required top-level field (``netlist``, one of
-    ``analysis`` or -- #2482 -- ``analysis_steps``; which one, and that not
-    both are declared, is validated in :func:`run_sim`). ``models`` is
-    validated in :func:`run_sim`, only for a ``corners.process`` axis (see
-    ``resolve_models_lib``). No ``schema`` field is required.
+    Raises :class:`SimError` for an unreadable file, invalid JSON, a non-object
+    or a missing ``netlist`` or ``analysis``/``analysis_steps`` (#2482).
+    :func:`run_sim` validates the rest, including that not both are declared and
+    ``models`` for a ``corners.process`` axis. No ``schema`` field is required.
     """
-    request = sim_errors.note_request(load_request_json(request_path, SimError))
+    return check_loaded_request(load_request_json(request_path, SimError))
+
+
+def check_loaded_request(document: Any) -> dict[str, Any]:
+    """:func:`load_request` for a ``document`` its caller has already decoded."""
+    request = sim_errors.note_request(document)
     if not isinstance(request, dict):  # #7720: guard before membership tests
         raise SimError("request file must contain a JSON object")
     if sim_commands.COMMANDS_FIELD in request or "decks" in request:

@@ -11,10 +11,10 @@ Contents are compared, not paths: a job may have run in another checkout.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from . import sim_merge
 from ._provenance import sha256_file
 from .sim_slice_report import Slice
 
@@ -22,7 +22,6 @@ from .sim_slice_report import Slice
 #: ``(where, key, label)``.
 _AGREED = (
     ("report", "schema_version", "schema_version"),
-    ("report", "netlist", "simulated netlist"),
     ("environment", "engine", "engine"),
 )
 
@@ -80,45 +79,72 @@ def _differing_inputs(
     ]
 
 
-def _edited_dependencies(parts: Sequence[Slice]) -> list[str]:
+def _library_files(resolved: Any) -> dict[str, str]:
+    """The file behind each root library name a closure uses.
+
+    A name is a place in the request, and one file can fill several:
+    ``models.lib`` is often a per-section library as well.
+    """
+    named = {"models.lib": resolved.models_lib} | {
+        f"corner_section_libs[{index}]": path
+        for index, path in enumerate(resolved.corner_section_libs)
+    }
+    return {name: os.path.realpath(path) for name, path in named.items() if path}
+
+
+def _edited_dependencies(parts: Sequence[Slice], resolved: Any) -> list[str]:
     """Model library dependencies that two slices read differently.
 
     Whole closures are not comparable: a slice lists only the sections it ran,
     and what one ``.lib`` card resolves to depends on the cards before it. Two
-    facts are. A path relative to one root library is one file, whichever
-    section reached it, so its digest may not change; and one sequence of cards
-    resolves to one set of files. A slice without an observation (``null``)
-    says nothing here.
+    facts are. A path relative to a root library's directory is one file,
+    whichever library or section reached it, so its digest may not change; and
+    one sequence of cards resolves to one set of files. Root libraries are told
+    apart by the file the request resolves them to, not by their name in the
+    report. A slice without an observation (``null``) says nothing here.
     """
     from . import sim_model_closure  # reaches the runners, as _resolve's sim does
 
-    digests: dict[tuple[str, str], tuple[str, Slice]] = {}
+    roots = _library_files(resolved)
+    digests: dict[str, tuple[str, Slice]] = {}
     resolutions: dict[tuple[tuple[str, str], ...], tuple[list[Any], Slice]] = {}
     problems: dict[str, None] = {}  # ordered, each once: sections share files
     for part in parts:
         for group in sim_model_closure.runner_closure(part.report) or []:
+            unknown = sorted({entry["library"] for entry in group} - roots.keys())
+            if unknown:
+                problems[
+                    f"{part.path}: environment.model_library_closure names "
+                    f"{unknown}, which this request does not declare"
+                ] = None
+                continue
             for entry in group:
+                base = os.path.dirname(roots[entry["library"]])
                 for name, digest in entry["files"].items():
-                    key = (entry["library"], name)
-                    known, first = digests.setdefault(key, (digest, part))
+                    file = os.path.normpath(os.path.join(base, name))
+                    known, first = digests.setdefault(file, (digest, part))
                     if known != digest:
                         problems[
                             f"{part.path}: {entry['library']} dependency {name!r} "
                             f"has digest {digest}, {known} in {first.path}"
                         ] = None
-            cards = tuple((entry["library"], entry["section"]) for entry in group)
+            cards = tuple(
+                (roots[entry["library"]], entry["section"]) for entry in group
+            )
             files = [sorted(entry["files"]) for entry in group]
-            resolved, first = resolutions.setdefault(cards, (files, part))
-            if resolved != files:
+            before, first = resolutions.setdefault(cards, (files, part))
+            if before != files:
+                shown = [(entry["library"], entry["section"]) for entry in group]
                 problems[
-                    f"{part.path}: the model cards {list(cards)} read files {files}, "
-                    f"{resolved} in {first.path}"
+                    f"{part.path}: the model cards {shown} read files {files}, "
+                    f"{before} in {first.path}"
                 ] = None
     return list(problems)
 
 
-def disagreements(parts: Sequence[Slice]) -> list[str]:
-    """What the slices record differently, as one message per difference."""
+def disagreements(parts: Sequence[Slice], resolved: Any) -> list[str]:
+    """What the slices of the request ``resolved`` record differently, as one
+    message per difference."""
     first = parts[0]
     problems = []
     for part in parts[1:]:
@@ -133,13 +159,7 @@ def disagreements(parts: Sequence[Slice]) -> list[str]:
                     f"in {first.path}"
                 )
         problems += _differing_inputs(part, first.environment, first.path)
-        if sim_merge._capture_only(part.report) != sim_merge._capture_only(
-            first.report
-        ):
-            problems.append(
-                f"{part.path}: coverage.capture_only differs from {first.path}"
-            )
-    return problems + _edited_dependencies(parts)
+    return problems + _edited_dependencies(parts, resolved)
 
 
 def changed_since(

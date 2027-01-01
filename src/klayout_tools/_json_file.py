@@ -49,9 +49,17 @@ def load_request_json(request_path: str, error_cls: type[Exception]) -> Any:
     present" checks (their exact wording is module-specific, and some
     callers reuse them across stdin/inline sources that never reach here).
     """
+    return load_request_json_with_digest(request_path, error_cls)[0]
+
+
+def load_request_json_with_digest(
+    request_path: str, error_cls: type[Exception]
+) -> tuple[Any, str]:
+    """:func:`load_request_json` plus the ``sha256:`` digest of the bytes it
+    parsed, for a caller that records which request it worked from (#12425)."""
     return _read_json_file(
         request_path, noun="request", missing="file not found", error_cls=error_cls
-    )[0]
+    )
 
 
 def load_spec_json(spec_path: str, error_cls: type[Exception]) -> dict[str, Any]:

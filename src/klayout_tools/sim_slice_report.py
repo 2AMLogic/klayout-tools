@@ -15,12 +15,14 @@ from typing import Any
 
 from . import sim_merge, sim_slice
 from ._jsonnum import is_finite_number, is_int
+from .sim_errors import SimError
 from .sim_measurement_grading import (
     _ABSENT_STATUS,
     _INCONCLUSIVE_STATUS,
     NOT_REACHED_STATUS,
 )
 from .sim_merge import MergeError
+from .sim_slice import UnitSlice
 from .sim_terminal_voltage import CHECK_KEY
 from .sim_transfer_meas import MARGIN_METRICS
 
@@ -112,6 +114,8 @@ def _check_value(entry: _Field, spec: dict[str, Any]) -> None:
     reading = entry.at("value")
     reading.number_or_null()
     entry.at("margin").number_or_null()
+    for detail in entry.given("transfer") + entry.given("tian"):
+        detail.of(dict)
     if (
         status.value in (_ABSENT_STATUS, NOT_REACHED_STATUS)
         and reading.value is not None
@@ -147,8 +151,18 @@ def _check_sample(block: _Field) -> None:
             raise field.refuse("an integer")
 
 
-def _check_terminal_voltage(block: _Field) -> None:
-    for reason in block.of(dict).at("reasons").items():
+def _check_terminal_voltage(row: _Field, limits: dict[str, Any] | None) -> None:
+    """Every row of a request with the check carries it, held to the request's
+    ``limits``, and no other row does: its coverage counts as checked work."""
+    if limits is None:
+        for block in row.given(CHECK_KEY):
+            raise block.refuse("absent: this request does not declare the check")
+        return
+    block = row.at(CHECK_KEY)
+    ratings = block.of(dict).at("limits")
+    if ratings.value != limits:
+        raise ratings.refuse(f"this request's own, {limits}")
+    for reason in block.at("reasons").items():
         reason.of(str)
     for device in block.at("devices").items():
         pairs = device.of(dict).at("pairs").of(dict)
@@ -157,7 +171,11 @@ def _check_terminal_voltage(block: _Field) -> None:
     block.at("simulation_status").of(str)
 
 
-def _check_row(row: _Field, specs: dict[str, dict[str, Any]]) -> None:
+def _check_row(
+    row: _Field,
+    specs: dict[str, dict[str, Any]],
+    terminal_voltage: dict[str, Any] | None,
+) -> None:
     row.at("status").one_of(_ROW_STATUSES)
     for process in row.given("process"):
         process.of(str)
@@ -171,8 +189,7 @@ def _check_row(row: _Field, specs: dict[str, dict[str, Any]]) -> None:
         entry.at("severity").of(str)
     for block in row.given("monte_carlo"):
         _check_sample(block)
-    for block in row.given(CHECK_KEY):
-        _check_terminal_voltage(block)
+    _check_terminal_voltage(row, terminal_voltage)
 
 
 def _check_objects(holder: _Field, keys: tuple[str, ...]) -> None:
@@ -182,12 +199,19 @@ def _check_objects(holder: _Field, keys: tuple[str, ...]) -> None:
             entry.of(dict)
 
 
-def check_rows(part: Slice, measurements: list[dict[str, Any]]) -> None:
-    """Validate against the request only after its identity has matched."""
-    specs = {spec["name"]: spec for spec in measurements}
+def check_rows(part: Slice, resolved: Any) -> None:
+    """Validate the rows, and the checks they earn credit for, against what the
+    request declares. Call it only once the request's identity has matched: a
+    difference here is then the report's damage, not another request."""
+    specs = {spec["name"]: spec for spec in resolved.measurements_spec}
     top = _Field(part.path, "", part.report)
+    recorded = (part.report.get("coverage") or {}).get("capture_only", False)
+    if recorded is not resolved.capture_only:
+        raise _Field(part.path, "coverage.capture_only", recorded).refuse(
+            f"{resolved.capture_only}, as this request's options.capture_only"
+        )
     for row in top.at("corners").items():
-        _check_row(row, specs)
+        _check_row(row, specs, resolved.terminal_voltage)
 
 
 def _check(path: str, report: dict[str, Any]) -> None:
@@ -203,6 +227,25 @@ def _check(path: str, report: dict[str, Any]) -> None:
         for entry in block.of(dict).at("subckt").items():
             entry.of(dict).at("name").of(str)
             entry.at("replacement_sha256").of(str)
+
+
+def _check_shard(path: str, block: dict[str, Any]) -> None:
+    """A ``--shard`` slice records which shard it was: the one whose units it
+    holds. The merged report repeats both numbers."""
+    keys = ("shard_index", "shard_count")
+    if not any(key in block for key in keys):
+        return
+    shard: Any = tuple(block.get(key) for key in keys)
+    try:
+        bounds = UnitSlice(shard=shard).bounds(block["total"])
+    except SimError:
+        bounds = None
+    if bounds != (block["offset"], block["count"]):
+        raise MergeError(
+            f"{path}: environment.{sim_slice.ENVIRONMENT_KEY}.shard_index "
+            f"{shard[0]!r} and shard_count {shard[1]!r} do not select its "
+            f"{block['count']} unit(s) from {block['offset']} of {block['total']}"
+        )
 
 
 def load(path: str) -> Slice:
@@ -243,5 +286,6 @@ def load(path: str) -> Slice:
             f"{path}: environment.{sim_slice.ENVIRONMENT_KEY} is not a valid "
             "slice record (offset, count, total, expansion_sha256, grading)"
         )
+    _check_shard(path, block)
     _check(path, report)
     return Slice(path, report, offset, count, block)

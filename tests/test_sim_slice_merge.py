@@ -358,10 +358,6 @@ def test_slices_that_simulated_different_netlists_are_refused(tmp_path, slices):
         10,
         "netlist digest",
     )
-    report = json.loads(Path(paths[2]).read_text())
-    report["coverage"]["capture_only"] = True
-    other = save(tmp_path, "capture-only.json", report)
-    refused(request, [*paths[:2], other], "inconsistent_shards", 10, "capture_only")
 
 
 def test_independent_monte_carlo_reports_stay_ineligible(tmp_path, engine, slices):

@@ -5474,7 +5474,8 @@ request's expanded units on a local backend and records it as the additive
 same block as top-level `slice`. The local include digest covers nested
 netlist includes resolved under the run's PDK pin. `klt sim-merge --slices`
 requires original slice reports and rejects `reassess` reports, malformed
-rows and unreadable include trees with exit `1`. It recombines the saved
+rows, checks the request does not declare and unreadable include trees with
+exit `1`. It recombines the saved
 slices into the unsliced report, with `merge.kind: "unit_slices"`, and adds
 the refusal exit code `11` (`overlapping_slices`). See
 [`docs/cli/sim.md`](cli/sim.md) "Running one slice per job".

@@ -7,6 +7,7 @@ another grid are refused or run again, and a damaged report is named.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import shutil
 from pathlib import Path
@@ -319,21 +320,8 @@ def test_unsliced_checkpoint_keys_are_unchanged(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# Waveform-only slices and damaged reports
+# Damaged reports
 # --------------------------------------------------------------------------- #
-
-
-def test_plotted_capture_only_slices_merge(tmp_path, engine):
-    """``--plot`` is what makes this request valid, so the merge has to resolve
-    it as the jobs did."""
-    request = write_request(
-        tmp_path, measurements=[], monte_carlo=None, options={"capture_only": True}
-    )
-    halves = [UnitSlice(shard=(index, 2)) for index in range(2)]
-    paths = _cut(request, "s", halves, plot_dir=str(tmp_path / "plots"))
-    merged = sim_slice_merge.merge_slices(str(request), paths)
-    assert merged["coverage"]["capture_only"] is True
-    assert merged["corner_count"] == 2
 
 
 def test_vacuous_margin_is_a_valid_null_pass(tmp_path, monkeypatch):
@@ -383,13 +371,22 @@ def test_damaged_report_never_escapes_as_another_error(tmp_path, engine, monkeyp
         report["environment"][key] = None
     report["coverage"] = {"capture_only": False}
     pair = {"status": "pass"}
-    report["corners"][0]["terminal_voltage"] = {
-        "reasons": ["no_data"],
-        "simulation_status": "pass",
-        "devices": [{"pairs": {"vgs": pair}}],
-    }
-    resolved = sim_slice_merge._resolve(str(request), None, plotted=True)
-    monkeypatch.setattr(sim_slice_merge, "_resolve", lambda *_, **__: resolved)
+    for row in report["corners"]:
+        row["terminal_voltage"] = {
+            "limits": {"nfet": {"vgs": 1.0}},
+            "reasons": ["no_data"],
+            "simulation_status": "pass",
+            "devices": [{"pairs": {"vgs": pair}}],
+        }
+    # A distrusted value: its coverage reads why no limit was applied to it.
+    report["corners"][0]["measurements"][0].update(
+        status="inconclusive", transfer={"verdict": "ambiguous"}, tian={}
+    )
+    resolved, digest = sim_slice_merge._resolve(str(request), None, plotted=True)
+    resolved = dataclasses.replace(resolved, terminal_voltage={"nfet": {"vgs": 1.0}})
+    monkeypatch.setattr(
+        sim_slice_merge, "_resolve", lambda *_, **__: (resolved, digest)
+    )
     monkeypatch.setattr(
         sim_slice_merge.sim_slice_inputs, "changed_since", lambda *_: []
     )
@@ -398,6 +395,7 @@ def test_damaged_report_never_escapes_as_another_error(tmp_path, engine, monkeyp
     resolved.corner_points[:] = resolved.corner_points[4:7]
     digest = sim_slice_merge.sim_slice.expansion_sha256(resolved.corner_points)
     block.update(offset=0, total=3, expansion_sha256=digest)
+    block.update(shard_index=0, shard_count=1)
     assert sim_slice_merge.merge_slices(
         str(request), [save(tmp_path, "whole.json", report)]
     )
@@ -472,6 +470,8 @@ def test_damaged_report_names_the_file_and_field(tmp_path, engine, damage, messa
         ("measurements[0].value", float("inf")),
         ("measurements[0].value", None),
         ("measurements[0].margin", float("nan")),
+        ("measurements[0].transfer", "bad"),
+        ("measurements[0].tian", [1]),
     ],
 )
 def test_bad_population_row_names_file_and_field_in_cli_error(

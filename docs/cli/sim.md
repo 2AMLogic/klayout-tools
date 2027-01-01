@@ -10906,22 +10906,32 @@ only when it is that expansion, exactly once:
   entries with no result. Numeric values and margins must be finite.
   An `absent` result requires `optional: true` and a `not_reached` result
   requires `on_unreached: "null"`. Both carry a null value.
+- each report claims only the checks this request declares.
+  `coverage.capture_only` is the request's `options.capture_only`. Every row
+  carries a `terminal_voltage` result with the request's own `limits` when
+  `checks.terminal_voltage` is declared, and no row does otherwise;
+- the `shard_index` and `shard_count` of a `--shard` slice select exactly the
+  units the slice records;
 - the slices cover units `0` to `total - 1` with no gap, repeat or overlap;
-- the slices agree on `schema_version`, the simulated netlist and its digests
+- the slices agree on `schema_version`, the digests of the simulated netlist
   (`netlist_sha256`, `netlist_identity`, `slice.netlist_closure_sha256`),
   the `netlist_overrides` replacements
   (`replacement_sha256` and `slice.replacement_identities`), `engine`,
-  `models_lib_sha256`, the digests of `corner_section_libs[]`,
-  `models_param_file_sha256` and `coverage.capture_only`;
+  `models_lib_sha256`, the digests of `corner_section_libs[]` and
+  `models_param_file_sha256`;
 - the request resolves to those same files where the slices are merged.
   The merge checks the netlist, its full local include tree, the replacements,
   and the model library, section library and parameter file digests. Contents
-  are compared, so the merge may run in another directory or checkout.
+  are compared, not paths, so each job and the merge may run in another
+  directory or checkout. The merged `netlist` is the first slice's path;
 - no model library dependency changed between the slices. In
-  [`environment.model_library_closure`](#model-library-dependency-hashes), a
-  file listed under the same root library has one digest in every slice, and
-  the same sequence of `.lib` cards reads the same files. Slices of different
-  process corners list different sections, which is not a disagreement.
+  [`environment.model_library_closure`](#model-library-dependency-hashes), one
+  file has one digest in every slice, and the same sequence of `.lib` cards
+  reads the same files. The merge tells files apart by where the request
+  resolves each root library, so a file read through `models.lib` in one job
+  and through `corner_section_libs[0]` in another is compared, and two files
+  that only share a name are not. Slices of different process corners list
+  different sections, which is not a disagreement.
 
 The last check compares the slices with one another only, on what their reports
 recorded. A slice whose closure is
@@ -10936,7 +10946,8 @@ unit order, and `corner_count`, `passed`/`failed`/`errored`/`inconclusive`,
 `status`, `metrics`, `diagnostic_counts`, `coverage` and the per-measurement
 rollup recomputed over all rows by the code `klt sim` uses. That includes each
 measurement's `monte_carlo` block (the pooled statistics, `by_corner[]`, the
-sigma window and population limits) and a `probit_sigma` grid statistic. The
+sigma window and population limits) and a `probit_sigma` grid statistic.
+`coverage` is summarised when the request sets `options.summarise_coverage`. The
 report-level `diagnostics[]` judged over all rows (`process_leg_check`,
 `mc_no_spread`, `mismatch_scale_unreached_family`) are judged again; the
 others are kept once. The exit code is `klt sim`'s for the merged `status`.
@@ -10950,7 +10961,8 @@ dropped: the union is no longer a slice, so a merged report cannot be merged
 again. The additive `merge` block carries `kind: "unit_slices"`, `unit_count`,
 `expansion_sha256` and one `shards[]` entry per slice in unit order: `id` (the
 slice's `<start>:<count>` spelling), `request` (the request's file name),
-`request_sha256`, `corner_count`, `offset`, `count` and, for shard slices,
+`request_sha256` (of the bytes the merge checked the slices against),
+`corner_count`, `offset`, `count` and, for shard slices,
 `shard_index`/`shard_count`. `measurements[].plot` is not carried over.
 
 **Merge refusals** use the `klt sim-merge` payload (`status: "refused"`,
@@ -10970,7 +10982,7 @@ When several classes apply the exit code is the first in the order `9, 8, 6,
 stderr) covers a request that cannot be expanded, an unreadable netlist
 include, an unreadable report, a reassessed or deck-list report, a missing or
 malformed field that the merge reads (the message names the file and the
-field), and a report without a valid `environment.slice`. That last case keeps
+field), a report that claims a check the request does not declare, and a report without a valid `environment.slice`. That last case keeps
 ordinary Monte Carlo reports ineligible: independent runs of a request, or
 runs of smaller requests, each
 draw their own sample sequence, and nothing in them says which units of one
