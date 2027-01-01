@@ -47,7 +47,7 @@ def _row(item, status, partition=None, reason=None, citation=None):
 def _notes(rows, **provenance) -> str:
     report = {"tier": None, "t1_met_count": 1, "t1_item_count": 3, "items": rows}
     digests = {"layout.gds.gz": "2" * 64, "unlisted.bin": "3" * 64}
-    return render_notes({**PROVENANCE, **provenance}, report, digests).decode()
+    return render_notes({**PROVENANCE, **provenance}, report, {}, digests).decode()
 
 
 def test_partitioned_rows_are_named_by_partition():
@@ -71,7 +71,12 @@ def test_coverage_is_quoted_whatever_shape_the_signoff_report_gives_it():
         "deck_scope": [f"chapter{n}" for n in range(3)],
         "layers_in_stream_without_rules": [f"{n}/0" for n in range(20)],
     }
-    citation = {"file": "drc.json", "check_status": "clean", "coverage": coverage}
+    citation = {
+        "file": "drc.json",
+        "kind": "drc",
+        "check_status": "clean",
+        "coverage": coverage,
+    }
     notes = _notes([_row(3, "met", citation=citation)])
 
     assert f"- `rules_skipped`: `{redacted}`" in notes
@@ -80,9 +85,7 @@ def test_coverage_is_quoted_whatever_shape_the_signoff_report_gives_it():
     assert "- `layers_in_stream_without_rules` (20):\n\n  <details>" in notes
     assert all(f"`{n}/0`" in notes for n in range(20))
 
-    bare = _notes(
-        [_row(3, "met", citation={"file": "drc.json", "check_status": "clean"})]
-    )
+    bare = _notes([_row(3, "met", citation={"file": "drc.json", "kind": "drc"})])
     assert "- the signoff report quotes no coverage for this citation" in bare
 
     uncited = _notes([_row(3, "unmet", reason="no_evidence")])

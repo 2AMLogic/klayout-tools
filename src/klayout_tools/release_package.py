@@ -288,35 +288,6 @@ def report_pdk(report: Any) -> dict[str, Any]:
     }
 
 
-def cited_entries(citation: Any, kind: str | None) -> list[Mapping[str, Any]]:
-    """The file-backed entries of a signoff row's ``citation``, in order: the
-    citation itself and every entry of its ``parts`` and ``members`` lists.
-    With ``kind``, only the entries of that envelope kind."""
-    found: list[Mapping[str, Any]] = []
-    stack = [citation]
-    while stack:
-        entry = stack.pop(0)
-        if not isinstance(entry, Mapping):
-            continue
-        path = entry.get("file")
-        if isinstance(path, str) and path and kind in (None, entry.get("kind")):
-            found.append(entry)
-        for key in ("parts", "members"):
-            nested = entry.get(key)
-            if isinstance(nested, list):
-                stack.extend(nested)
-    return found
-
-
-def cited_files(citation: Any, kind: str | None) -> list[str]:
-    """The evidence files :func:`cited_entries` names, once each."""
-    files: list[str] = []
-    for entry in cited_entries(citation, kind):
-        if entry["file"] not in files:
-            files.append(entry["file"])
-    return files
-
-
 def file_sha256(path: str, *, inflate: bool = False) -> str:
     """The bare hex SHA-256 of the file at ``path``, read in chunks; with
     ``inflate``, of its gzip-decompressed content. Reading a damaged file

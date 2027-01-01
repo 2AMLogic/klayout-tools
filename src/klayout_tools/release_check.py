@@ -10,6 +10,9 @@ trust where the files can answer instead:
 * the packaged source stream hashes -- decompressed first when it was
   packaged gzip-compressed -- to the digest the provenance records, and the
   converted stream holds the same geometry under the same top cell;
+* each packaged stream is in the format its name promises;
+* the signoff report, the provenance and the files agree on what the package
+  holds (:mod:`.release_check_documents`);
 * the signoff report's cited DRC and LVS reports are in the package and are
   the reports it graded (:mod:`.release_check_evidence`), each bound to that
   stream, and the packaged netlist is the reference the LVS reports compared;
@@ -23,6 +26,7 @@ Pure library. The report's ``status`` is ``"pass"`` or ``"fail"``.
 
 from __future__ import annotations
 
+import gzip
 import os
 from collections.abc import Mapping
 from typing import Any
@@ -30,26 +34,35 @@ from typing import Any
 from ._jsongz import READ_ERRORS
 from .layout_diff import LayoutDiffError
 from .layout_diff_flat import flattened_report
+from .release_check_documents import (
+    check_inventory,
+    check_signoff,
+    read_document,
+    read_provenance,
+)
 from .release_check_evidence import Findings, check_evidence, recorded_pdk_names
 from .release_package import (
     CHECKSUMS,
     ENCODING_GZIP,
+    FORMAT_GDS,
+    FORMAT_OASIS,
     LAYOUT_GDS,
     LAYOUT_OASIS,
     PROVENANCE,
-    PROVENANCE_SCHEMA,
     REQUIRED_FILES,
     SIGNOFF_MANIFEST,
     SIGNOFF_REPORT,
     ReleaseError,
     file_sha256,
-    is_commit,
-    load_json_bytes,
     parse_checksums,
     read_bytes,
     release_status,
     signoff_passed,
+    stream_format,
 )
+
+#: The format each packaged stream's name promises.
+_FORMATS = {LAYOUT_GDS: FORMAT_GDS, LAYOUT_OASIS: FORMAT_OASIS}
 
 
 def _listed_digests(directory: str, findings: Findings) -> dict[str, str]:
@@ -74,10 +87,9 @@ def _digest(path: str) -> str | None:
         return None
 
 
-def _check_files(directory: str, findings: Findings) -> int:
+def _check_files(directory: str, listed: Mapping[str, str], findings: Findings) -> int:
     """Compare the directory with ``SHA256SUMS`` both ways and against the
     required file set; return how many listed files hashed to their entry."""
-    listed = _listed_digests(directory, findings)
     verified = 0
     for name in sorted(listed):
         path = os.path.join(directory, name)
@@ -101,45 +113,6 @@ def _check_files(directory: str, findings: Findings) -> int:
         if name not in present and name not in listed:
             findings.add("file_missing", f"required file {name} is missing", name)
     return verified
-
-
-def _document(directory: str, name: str, findings: Findings) -> dict[str, Any] | None:
-    """The JSON object in packaged file ``name``; ``None`` (with a finding
-    when the file is there but is not one) otherwise."""
-    path = os.path.join(directory, name)
-    if not os.path.isfile(path):
-        return None
-    try:
-        document = load_json_bytes(read_bytes(path, name), name)
-    except ReleaseError as exc:
-        findings.add("document_invalid", str(exc), name)
-        return None
-    if not isinstance(document, dict):
-        findings.add("document_invalid", f"{name} is not a JSON object", name)
-        return None
-    return document
-
-
-def _provenance(directory: str, findings: Findings) -> dict[str, Any] | None:
-    """The provenance document, when it is one this build reads."""
-    document = _document(directory, PROVENANCE, findings)
-    if document is None:
-        return None
-    shape = {"layout": dict, "source": dict, "pdk": dict, "evidence": list}
-    wrong = [
-        key for key, kind in shape.items() if not isinstance(document.get(key), kind)
-    ]
-    if "source" not in wrong and not is_commit(document["source"].get("commit")):
-        wrong.append("source.commit")
-    if document.get("schema") != PROVENANCE_SCHEMA or wrong:
-        findings.add(
-            "provenance_invalid",
-            f"{PROVENANCE} is not a {PROVENANCE_SCHEMA} document"
-            + (f" (bad or missing: {', '.join(wrong)})" if wrong else ""),
-            PROVENANCE,
-        )
-        return None
-    return document
 
 
 def _check_identity(
@@ -200,13 +173,13 @@ def _source_digest(
     from the decompressed content when the stream was packaged gzip-compressed
     -- and required to be the digest the provenance records. ``None`` when
     the stream cannot be read."""
-    source = provenance["layout"].get("source")
-    source = source if isinstance(source, Mapping) else {}
-    name = source.get("file")
-    if name not in (LAYOUT_GDS, LAYOUT_OASIS):
+    source = provenance["layout"]["source"]
+    name = source["file"]
+    if _FORMATS.get(name) != source["format"]:
         findings.add(
             "provenance_invalid",
-            f"{PROVENANCE} names no packaged source stream",
+            f"{PROVENANCE} names no packaged source stream: {name!r} as "
+            f"{source['format']!r}",
             PROVENANCE,
         )
         return None
@@ -227,6 +200,33 @@ def _source_digest(
             name,
         )
     return digest
+
+
+def _head(path: str, *, inflate: bool) -> bytes:
+    opener = gzip.open if inflate else open
+    with opener(path, "rb") as handle:
+        return bytes(handle.read(64))
+
+
+def _check_formats(directory: str, findings: Findings) -> None:
+    """``layout.gds.gz`` is gzip-compressed GDSII and ``layout.oas`` is OASIS.
+    KLayout opens a stream by its content, so the geometry comparison alone
+    would accept one format under both names."""
+    for name, promised in _FORMATS.items():
+        path = os.path.join(directory, name)
+        if not os.path.isfile(path):
+            continue
+        compressed = name == LAYOUT_GDS
+        try:
+            actual = stream_format(_head(path, inflate=compressed))
+        except READ_ERRORS:
+            actual = None
+        if actual != promised:
+            findings.add(
+                "layout_format_mismatch",
+                f"{name} is not {'gzip-compressed ' if compressed else ''}{promised}",
+                name,
+            )
 
 
 def _check_streams(
@@ -300,11 +300,14 @@ def check_package(
     if not os.path.isdir(directory):
         raise ReleaseError(f"package directory '{directory}' is not a directory")
     findings = Findings()
-    verified = _check_files(directory, findings)
-    provenance = _provenance(directory, findings)
-    signoff = _document(directory, SIGNOFF_REPORT, findings)
-    manifest = _document(directory, SIGNOFF_MANIFEST, findings)
+    listed = _listed_digests(directory, findings)
+    verified = _check_files(directory, listed, findings)
+    provenance = read_provenance(directory, findings)
+    signoff = read_document(directory, SIGNOFF_REPORT, findings)
+    manifest = read_document(directory, SIGNOFF_MANIFEST, findings)
+    _check_formats(directory, findings)
     if provenance is not None:
+        check_inventory(directory, provenance, listed, findings)
         _check_identity(
             provenance,
             {SIGNOFF_REPORT: signoff, SIGNOFF_MANIFEST: manifest},
@@ -316,20 +319,21 @@ def check_package(
         digest = _source_digest(directory, provenance, findings)
         _check_streams(directory, provenance, findings)
         if signoff is not None:
-            check_evidence(directory, provenance, signoff, digest, findings)
+            check_signoff(signoff, provenance, findings)
+            check_evidence(
+                directory, provenance, signoff, manifest or {}, digest, findings
+            )
         _check_status(provenance, signoff, findings)
-    provenance = provenance or {}
+    known = provenance or {"source": {}, "layout": {"source": {}}}
     return {
         "schema_version": 1,
         "status": "fail" if findings.failures else "pass",
         "package": directory,
-        "block": provenance.get("block"),
-        "pdk": provenance.get("pdk"),
-        "release_status": provenance.get("release_status"),
-        "source_commit": (provenance.get("source") or {}).get("commit"),
-        "layout_content_hash": (
-            (provenance.get("layout") or {}).get("source") or {}
-        ).get("content_hash"),
+        "block": known.get("block"),
+        "pdk": known.get("pdk"),
+        "release_status": known.get("release_status"),
+        "source_commit": known["source"].get("commit"),
+        "layout_content_hash": known["layout"]["source"].get("content_hash"),
         "verified_file_count": verified,
         "failure_count": len(findings.failures),
         "failures": findings.failures,

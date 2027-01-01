@@ -6439,7 +6439,8 @@ existing command's JSON changes:
   pre-1.0, as for every enum-like field.
 - `klt release publish` reports `status: "published"` or `"refused"`. A
   refusal carries a `reason` (`package_check_failed`, `release_exists`,
-  `tag_commit_mismatch`), changes nothing on the forge and exits `3`.
+  `tag_commit_mismatch`, `tag_unresolved`), changes nothing on the forge and
+  exits `3`.
 - The verb wraps the `gh` CLI for the published-release half, under
   [Wrapping an external tool](#wrapping-an-external-tool): the published
   release is read back and compared with what was asked for (requested vs

@@ -87,7 +87,7 @@ A tagged release is a fixed, versioned package.
 | `render-no-fill.png` | The full view with any cells and datatypes selected by `--fill-cells` and `--fill-datatypes` excluded. |
 | `signoff-manifest.json` | The block's signoff manifest, byte for byte. |
 | `signoff-report.json` | The `klt signoff --manifest --reproducible` report graded from it. |
-| `drc.json`, `lvs.json` | The DRC and LVS reports T1 items 3 and 4 cite, byte for byte (`drc-2.json`, … for a second one; `.json.gz` kept). |
+| `drc.json`, `lvs.json` | Every DRC and LVS report T1 items 3 and 4 were graded from, byte for byte: each member of a list, and a report whose check failed (`drc-2.json`, … after the first; `.json.gz` kept). |
 | `layout-attestation.json` | The evidence T1 item 2 cites, when it cites a file. |
 | `extract.json` | A `klt extract` report given with `--extract-report`. |
 | `provenance.json` | Block, PDK and revision, source commit, tool versions, the layout hash, and what each file is. See [Provenance](#provenance). |
@@ -219,14 +219,16 @@ by checksum. Each failure has a `code`.
 | `hash_mismatch` | A file does not hash to its `SHA256SUMS` entry. |
 | `checksum_entry_missing` | A file in the package has no `SHA256SUMS` entry. |
 | `checksums_invalid` | `SHA256SUMS` is not `<sha256>  <name>` lines. |
-| `document_invalid`, `provenance_invalid` | A packaged JSON document cannot be read, the signoff tier contradicts the T1 rows or counts, or the provenance lacks the expected schema or full source commit. |
+| `document_invalid`, `provenance_invalid` | A packaged JSON document cannot be read; the signoff report has no T1 checklist, or its rows contradict its tier, its counts or the provenance's summary of it; or the provenance lacks the expected schema or a full source commit, or has a missing or mistyped field. |
+| `inventory_mismatch` | The provenance's `files[]`, `evidence[]` and `netlist` do not account for what is in the package, or it packages a report the signoff report does not cite. |
 | `block_mismatch` | The block differs from `--expect-block`, or the provenance, signoff report and manifest name different blocks. |
 | `pdk_mismatch` | The PDK differs from `--expect-pdk`, or is said to come from a DRC report that records another. |
 | `layout_hash_mismatch` | The packaged source stream does not hash to the checked-stream digest the provenance records. A stream packaged gzip-compressed is decompressed first. |
+| `layout_format_mismatch` | `layout.gds.gz` is not gzip-compressed GDSII, or `layout.oas` is not OASIS. |
 | `layout_conversion_mismatch` | The two packaged streams do not hold the same geometry under the recorded top cell (the [`klt diff --flattened`](diff.md#flattened-mode---flattened) comparison). |
 | `layout_evidence_mismatch` | A cited DRC or LVS report, the extract report behind an LVS report, or the item 2 attestation describes another stream. |
-| `netlist_evidence_mismatch` | The packaged netlist is not the reference an LVS report compared (`environment.reference_sha256`). |
-| `signoff_citation_mismatch` | A packaged report is not the one the signoff report graded: its input digest or status differs from the citation's. |
+| `netlist_evidence_mismatch` | The packaged netlist is not the reference an LVS report compared (`environment.reference_sha256`), or not the one the provenance records. |
+| `signoff_citation_mismatch` | A packaged report is not the one the signoff report graded: its input digest or status differs from the citation's, or is missing. Also an LVS report whose `environment.layout_sha256` and `provenance.input.content_hash` differ. |
 | `evidence_missing` | The signoff report cites a file that is not in the package. |
 | `binding_unverifiable` | A link cannot be verified. See below. |
 | `release_status_mismatch` | The provenance says `release` where the packaged signoff report and source support only `prerelease`, or the reverse. |
@@ -237,26 +239,38 @@ by checksum. Each failure has a `code`.
 ### How the stream is bound to the evidence
 
 The packaged source stream's bytes are hashed again, and that digest — not
-the one written in the provenance — is compared with the evidence:
+the one written in the provenance — is compared with **every** DRC and LVS
+report the block was graded from: each member of a list, in any order, and a
+report whose check failed or whose manifest pin is stale. A failing verdict
+does not fail `check`; evidence for another stream does, on a pre-release
+too. Evidence the signoff could not read as a report of the item's kind
+(`unreadable_evidence`, `wrong_kind`, …) is not packaged or checked.
 
 - **DRC reports** and **LVS reports that hashed the layout**: the report's
   layout-role `provenance.input.content_hash` must be the stream's digest.
 - **LVS reports that compared a pre-extracted netlist** hash that netlist
   instead (`provenance.input.role: "netlist"`). The link then runs through a
-  packaged `klt extract` report whose `netlist_sha256` is that netlist and
-  whose own layout digest is the stream's.
+  packaged `klt extract` report whose `netlist_sha256` is the digest the
+  signoff report graded and whose own layout digest is the stream's. Every
+  packaged extract report must describe the stream, linked or not.
 - **T1 item 2**, when met, must attest the stream: the attestation's single
   layout digest, or one of the individual `role: "stream"` members of its
   `provenance.input.paths` set — never the set's aggregate digest. These are
-  the digests `klt signoff` itself reads.
-- **The netlist** must be the reference each LVS report compared.
+  the digests `klt signoff` itself reads. Its `status` must be the one the
+  signoff report quotes.
+- **The netlist** must be the reference each LVS report compared, and all of
+  it. A package holds one netlist file, so a reference that reads others
+  (`.include`, or a composite reference's Verilog sources) fails: its digest
+  covers only the top-level file. Run `klt lvs` on a netlist with its
+  includes expanded.
 
 **An unverifiable binding fails.** `binding_unverifiable` covers an item
-graded met on a command-backed citation (no file to package), a report that
+graded on a command-backed citation (no file to package), a report that
 records no layout digest, an extracted-netlist LVS report with no extract
-report, an LVS report with no `environment.reference_sha256` or no packaged
-netlist, and a met item 2 whose attestation names no stream. A report
-claiming a tier must include items 2, 3 and 4 for each partition.
+report, an LVS report with no `environment.reference_sha256`, no packaged
+netlist or a netlist with includes, and a met item 2 whose attestation names
+no stream. The signoff report must include items 2, 3 and 4 for each
+partition, whatever its tier.
 
 A release holds **one stream and one netlist**. A block whose items 3 and 4
 cite a list of per-cell reports on other streams fails `check`, although
@@ -317,9 +331,14 @@ Nothing on the forge is changed, and `status` is `"refused"`, when:
 | `package_check_failed` | The package fails `klt release check`; `failures` lists why. |
 | `release_exists` | A release for the tag exists and `--replace-existing` was not given. `existing_assets` lists what is there. |
 | `tag_commit_mismatch` | The tag already resolves to a commit other than the package's. |
+| `tag_unresolved` | The tag already exists but does not lead to a commit, so it cannot be compared with the package's. |
 
 With `--replace-existing`, an existing release's assets are made exactly the
-package's (stale ones deleted) and its notes, title and flags rewritten.
+package's (stale ones deleted) and its notes, title and flags rewritten. The
+release is **withdrawn while that happens**: it becomes a draft pre-release
+before the first asset changes, and is published again once the uploaded
+assets are confirmed. If a step fails in between, the release stays a draft
+and the command exits `1`; running it again finishes the replacement.
 Publishing a draft without a tag uses the package's source commit as the
 target. After creation or replacement, `publish` resolves the tag again
 and reports an error if it fails to resolve to that commit.
@@ -382,5 +401,6 @@ stderr.
 else: what the block is (block, PDK and revision, top cell, source commit,
 layout digest, tool versions), the overview image, the T1 items met and not
 met with each unmet item's reason, the DRC coverage gaps exactly as the
-signoff report quotes them from the cited report's `coverage` block, and the
-file table with each file's SHA-256.
+signoff report quotes them from each cited report's `coverage` block (with
+each report's status, a failed one included), and the file table with each
+file's SHA-256.

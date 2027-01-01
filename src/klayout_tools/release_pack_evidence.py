@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from .design_evidence_tiers import DesignEvidenceTiersError
+from .release_citations import row_citations
 from .release_package import (
     DRC_ITEM,
     LAYOUT_ITEM,
@@ -25,7 +26,6 @@ from .release_package import (
     ROLE_LAYOUT_ATTESTATION,
     ROLE_LVS_REPORT,
     ReleaseError,
-    cited_files,
     content_hash,
     is_commit,
     is_gzip,
@@ -84,20 +84,23 @@ def _package_name(stem: str, index: int, data: bytes) -> str:
     return f"{stem}{number}.json" + (".gz" if is_gzip(data) else "")
 
 
-def cited_evidence(report: Mapping[str, Any]) -> list[Evidence]:
-    """The files the tier report's item 2, 3 and 4 rows cite, read from the
-    working directory they were graded from. A command-backed citation names
-    no file and contributes nothing."""
+def cited_evidence(
+    report: Mapping[str, Any], manifest: Mapping[str, Any]
+) -> list[Evidence]:
+    """The files the tier report's item 2, 3 and 4 rows rest on, read from
+    the working directory they were graded from: every member of a list, and
+    the report behind a failed check. A command-backed citation names no file
+    and contributes nothing."""
     found: list[Evidence] = []
     for item, kind, role, stem in _CITED:
-        paths: list[str] = []
-        for row in t1_rows(report):
-            if row.get("id") == item:
-                paths += [
-                    path
-                    for path in cited_files(row.get("citation"), kind)
-                    if path not in paths
-                ]
+        # A dict keeps the order and drops a file two partitions share.
+        paths = {
+            citation["file"]: None
+            for row in t1_rows(report)
+            if row.get("id") == item
+            for citation in row_citations(row, manifest, kind)
+            if citation["file"] is not None
+        }
         for index, path in enumerate(paths):
             data = read_bytes(path, f"T1 item {item} evidence")
             entry = {

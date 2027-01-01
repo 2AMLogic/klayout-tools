@@ -140,6 +140,35 @@ def edit_json(path: Path, change) -> None:
     path.write_text(json.dumps(document, indent=2) + "\n")
 
 
+def drop_files(package: Path, *names: str) -> None:
+    """Take files out of ``package`` and out of every list that names them --
+    what is left to find is what the signoff report says about them."""
+    for name in names:
+        (package / name).unlink()
+
+    def change(provenance):
+        for key in ("evidence", "files"):
+            provenance[key] = [e for e in provenance[key] if e["file"] not in names]
+        if (provenance["netlist"] or {}).get("file") in names:
+            provenance["netlist"] = None
+
+    edit_json(package / "provenance.json", change)
+    rewrite_checksums(package)
+
+
+def cite(root: Path, item: int, *names: str) -> None:
+    """Make the example manifest cite the named example files for ``item``:
+    one as a path, several as a list. Commits the block."""
+    paths = [str(EXAMPLE / name) for name in names]
+    edit_json(
+        root / EXAMPLE / "manifest.json",
+        lambda m: m["evidence"].update(
+            {str(item): paths[0] if len(paths) == 1 else paths}
+        ),
+    )
+    commit(root, f"cite {', '.join(names)}")
+
+
 def grade_at_t1(monkeypatch, root: Path, *, item6_not_applicable: bool = False) -> None:
     """Grade at T1 with a layout attestation and optionally a digital item 6."""
     attestation = EXAMPLE / "item-2.json"
@@ -267,7 +296,9 @@ if args == ["--version"]:
     print(os.environ.get("GH_FAKE_VERSION", "gh version 2.99.0 (2026-12-01)"))
     sys.exit(0)
 command = " ".join(args[:2])
-if os.environ.get("GH_FAKE_FAIL") == command:
+# GH_FAKE_FAIL is the start of a command line, or that plus one later option.
+broken, _, flag = os.environ.get("GH_FAKE_FAIL", "").partition(" --")
+if broken == command and (not flag or "--" + flag in args):
     fail("HTTP 403: Resource not accessible by integration")
 release = load(state, None)
 if args[0] == "api":
@@ -312,11 +343,14 @@ elif command == "release delete-asset":
     (assets / args[3]).unlink()
     save(release)
 elif command == "release edit":
-    ensure_tag(option("--target", release.get("targetCommitish")))
-    release["title"] = option("--title")
-    release["notes"] = Path(option("--notes-file")).read_text()
-    release["isDraft"] = option("--draft") == "true"
+    release["title"] = option("--title", release["title"])
+    if option("--notes-file"):
+        release["notes"] = Path(option("--notes-file")).read_text()
+    if os.environ.get("GH_FAKE_IGNORE_DRAFT") != "1":
+        release["isDraft"] = option("--draft") == "true"
     release["isPrerelease"] = option("--prerelease") == "true"
+    if not release["isDraft"]:
+        ensure_tag(option("--target", release.get("targetCommitish")))
     save(release)
 else:
     fail("unknown command: " + command)

@@ -1663,7 +1663,9 @@
         "klayout_tools.cli.release_cmd",
         "klayout_tools.cli.parsers.release",
         "klayout_tools.release_check",
+        "klayout_tools.release_check_documents",
         "klayout_tools.release_check_evidence",
+        "klayout_tools.release_citations",
         "klayout_tools.release_notes",
         "klayout_tools.release_pack",
         "klayout_tools.release_pack_evidence",
@@ -3273,7 +3275,7 @@
     {
       "consumer": "release",
       "exporter": "signoff",
-      "reason": "Issue #12407: `klt release pack` packages the report `klt signoff --manifest --reproducible` grades (`build_tier_report`), and `klt release check` reads layout digests the way signoff does (`signoff_layout_stream`), so the two cannot disagree about which stream a report describes."
+      "reason": "Issue #12407: `klt release pack` packages the report `klt signoff --manifest --reproducible` grades (`build_tier_report`), and `klt release check` reads citations, layout digests and two-engine DRC envelopes the way signoff does (`signoff_disclosed_evidence`, `signoff_evidence_pin`, `signoff_layout_stream`, `signoff_drc_crosscheck`), so the two cannot disagree about which stream a report describes."
     },
     {
       "consumer": "rescale",

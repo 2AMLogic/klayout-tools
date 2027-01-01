@@ -210,6 +210,69 @@ def test_replacing_an_existing_release_is_explicit_and_complete(package, forge):
     assert check_release(REPO, TAG)["status"] == "pass"
 
 
+@pytest.mark.parametrize(
+    "step",
+    [
+        "release edit --draft=true",
+        "release delete-asset",
+        "release upload",
+        "release edit --draft=false",
+    ],
+)
+def test_a_failed_replacement_never_leaves_new_assets_on_a_public_release(
+    package, forge, monkeypatch, step
+):
+    commit = json.loads((package / "provenance.json").read_text())["source"]["commit"]
+    existing = {"layout.oas": b"the earlier release's layout", "old.txt": b"old"}
+    forge.seed_release(TAG, commit, existing)
+    before = forge.release
+    monkeypatch.setenv("GH_FAKE_FAIL", step)
+
+    with pytest.raises(ReleaseError, match="HTTP 403"):
+        publish_package(str(package), REPO, TAG, replace_existing=True)
+
+    if step == "release edit --draft=true":
+        assert forge.assets == existing and forge.release == before
+    else:
+        assert forge.release["isDraft"] is True
+        assert forge.release["isPrerelease"] is True
+
+    # The same command picks the withdrawn draft up again.
+    monkeypatch.delenv("GH_FAKE_FAIL")
+    publish_package(str(package), REPO, TAG, replace_existing=True)
+    assert forge.assets == _files(package)
+    assert check_release(REPO, TAG)["status"] == "pass"
+
+
+def test_assets_are_untouched_when_a_release_cannot_be_withdrawn(
+    package, forge, monkeypatch
+):
+    commit = json.loads((package / "provenance.json").read_text())["source"]["commit"]
+    forge.seed_release(TAG, commit, {"old.txt": b"old"})
+    monkeypatch.setenv("GH_FAKE_IGNORE_DRAFT", "1")
+
+    with pytest.raises(ReleaseError, match="withdrawn for v1.0.0 is not what was"):
+        publish_package(str(package), REPO, TAG, replace_existing=True)
+
+    assert forge.assets == {"old.txt": b"old"}
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_tag_that_leads_to_no_commit_is_refused_before_any_write(
+    package, forge, replace
+):
+    commit = json.loads((package / "provenance.json").read_text())["source"]["commit"]
+    if replace:
+        forge.seed_release(TAG, commit, {"old.txt": b"old"})
+    tags = {"refs": {TAG: {"type": "tree", "sha": "a" * 40}}, "tags": {}}
+    (forge.root / "tags.json").write_text(json.dumps(tags))
+
+    report = publish_package(str(package), REPO, TAG, replace_existing=replace)
+
+    assert report["status"] == "refused" and report["reason"] == "tag_unresolved"
+    assert _mutations(forge) == []
+
+
 def test_replacing_an_untagged_draft_overrides_its_old_target(package, forge):
     forge.seed_release(TAG, OTHER_COMMIT, {}, draft=True)
     assert resolve_tag(REPO, TAG) is None
@@ -228,9 +291,9 @@ def test_publish_checks_the_final_tag_even_after_a_successful_upload(
 ):
     if replace:
         forge.seed_release(TAG, OTHER_COMMIT, {}, draft=True)
-    resolutions = iter([None, observed])
+    found = iter([(False, None), (observed is not None, observed)])
     monkeypatch.setattr(
-        "klayout_tools.release_remote.resolve_tag", lambda repo, tag: next(resolutions)
+        "klayout_tools.release_remote.look_up_tag", lambda repo, tag: next(found)
     )
 
     with pytest.raises(ReleaseError, match="tag.*commit"):

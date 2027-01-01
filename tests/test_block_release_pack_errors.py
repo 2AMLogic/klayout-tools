@@ -26,7 +26,6 @@ from klayout_tools.release_package import (
     CHECKSUMS,
     ReleaseError,
     bare_hex,
-    cited_files,
     gunzip,
     load_json_bytes,
     parse_checksums,
@@ -281,19 +280,3 @@ def test_byte_helpers_refuse_what_they_cannot_read(tmp_path):
     assert load_json_bytes(gzip.compress(b'{"a": 1}'), "thing") == {"a": 1}
     with pytest.raises(ReleaseError, match="is not valid JSON"):
         load_json_bytes(b"\xff", "thing")
-
-
-def test_citations_are_read_through_parts_and_members():
-    citation = {
-        "file": "a.json",
-        "kind": "erc",
-        "parts": [
-            {"file": "a.json", "kind": "erc"},
-            {"file": "b.json", "kind": "lvs"},
-            "not an entry",
-        ],
-        "members": [{"file": "c.json", "kind": "lvs"}, {"command": "klt lvs"}],
-    }
-    assert cited_files(citation, None) == ["a.json", "b.json", "c.json"]
-    assert cited_files(citation, "lvs") == ["b.json", "c.json"]
-    assert cited_files(None, "lvs") == [] and cited_files({"parts": 3}, None) == []

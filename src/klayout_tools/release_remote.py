@@ -16,9 +16,11 @@ the provenance names, the release is not a draft, and a package that is not
 a passing release is flagged as a GitHub pre-release.
 
 **Publishing** refuses by default to touch a tag that already has a release,
-and refuses a tag that resolves to another commit, before it changes
-anything. What it then creates is read back and compared with what was asked
-for.
+and refuses a tag that resolves to another commit or to none, before it
+changes anything. A release it replaces is first made a draft pre-release,
+and published again only once its assets are the package's, so a failure part
+way never leaves mixed assets on a public release. What it then creates is
+read back and compared with what was asked for.
 """
 
 from __future__ import annotations
@@ -107,25 +109,33 @@ def view_release(repo: str, tag: str) -> dict[str, Any] | None:
     return release
 
 
-def resolve_tag(repo: str, tag: str) -> str | None:
-    """The commit ``tag`` resolves to in ``repo``, following annotated tags;
-    ``None`` when the tag does not exist or does not lead to a commit."""
+def look_up_tag(repo: str, tag: str) -> tuple[bool, str | None]:
+    """``(exists, commit)`` for ``tag`` in ``repo``, following annotated tags.
+    ``commit`` is ``None`` when the tag does not exist, and also when it does
+    but does not lead to a commit."""
     text = _gh(
         "api", f"repos/{repo}/git/ref/tags/{quote(tag, safe='/')}", absent="HTTP 404"
     )
+    exists = text is not None
     for _hop in range(_MAX_TAG_HOPS):
         if text is None:
-            return None
+            break
         document = _json(text, f"tag {tag}")
         target = document.get("object") if isinstance(document, dict) else None
         if not isinstance(target, dict) or not isinstance(target.get("sha"), str):
-            return None
+            break
         if target.get("type") == "commit":
-            return target["sha"]
+            return True, target["sha"]
         if target.get("type") != "tag":
-            return None
+            break
         text = _gh("api", f"repos/{repo}/git/tags/{target['sha']}", absent="HTTP 404")
-    return None
+    return exists, None
+
+
+def resolve_tag(repo: str, tag: str) -> str | None:
+    """The commit ``tag`` resolves to in ``repo``; ``None`` when the tag does
+    not exist or does not lead to a commit."""
+    return look_up_tag(repo, tag)[1]
 
 
 def _asset_names(release: dict[str, Any]) -> list[str]:
@@ -227,6 +237,29 @@ def _refusal(
     }
 
 
+def _require_state(
+    repo: str,
+    tag: str,
+    what: str,
+    *,
+    draft: bool,
+    prerelease: bool,
+    names: list[str] | None = None,
+) -> dict[str, Any]:
+    """Read the release back and raise unless its flags, and its assets when
+    ``names`` is given, are what was asked for."""
+    release = view_release(repo, tag) or {}
+    assets = _asset_names(release)
+    flags = (release.get("isPrerelease"), release.get("isDraft"))
+    if flags != (prerelease, draft) or names not in (None, assets):
+        raise ReleaseError(
+            f"{what} {tag} is not what was asked for: assets {assets!r} "
+            f"(wanted {'any' if names is None else repr(names)}), "
+            f"prerelease/draft {flags!r} (wanted {(prerelease, draft)!r})"
+        )
+    return release
+
+
 def _upload(
     directory: str,
     repo: str,
@@ -236,7 +269,11 @@ def _upload(
     existing: dict[str, Any] | None,
 ) -> None:
     """Create the release with the package's files, or -- for an existing
-    one the caller asked to replace -- make its assets exactly the package's."""
+    one the caller asked to replace -- make its assets exactly the package's.
+
+    An existing release is withdrawn to a draft pre-release before its first
+    asset changes and published again after the last one is confirmed. A
+    failure in between leaves a draft, which ``--replace-existing`` picks up."""
     paths = [os.path.join(directory, name) for name in names]
     prerelease = check["release_status"] != STATUS_RELEASE
     # Publishing a draft can create the tag just as creating a release can.
@@ -251,9 +288,14 @@ def _upload(
         flags = ["--prerelease"] if prerelease else []
         _gh("release", "create", tag, *fields, *flags, *paths)
         return
+    _gh("release", "edit", tag, "--repo", repo, "--draft=true", "--prerelease=true")
+    _require_state(repo, tag, "the release withdrawn for", draft=True, prerelease=True)
     for stale in sorted(set(_asset_names(existing)) - set(names)):
         _gh("release", "delete-asset", tag, stale, "--repo", repo, "--yes")
     _gh("release", "upload", tag, "--repo", repo, "--clobber", *paths)
+    _require_state(
+        repo, tag, "the draft uploaded for", draft=True, prerelease=True, names=names
+    )
     _gh(
         "release",
         "edit",
@@ -267,7 +309,7 @@ def _upload(
 def _refused(
     check: dict[str, Any],
     existing: dict[str, Any] | None,
-    tag_commit: str | None,
+    found_tag: tuple[bool, str | None],
     tag: str,
     replace_existing: bool,
 ) -> dict[str, Any] | None:
@@ -284,6 +326,15 @@ def _refused(
             "release_exists",
             f"a release for tag {tag} already exists; pass --replace-existing "
             "to replace its assets and notes",
+            check,
+            existing,
+        )
+    tag_exists, tag_commit = found_tag
+    if tag_exists and tag_commit is None:
+        return _refusal(
+            "tag_unresolved",
+            f"tag {tag} already exists but does not resolve to a commit, so it "
+            "cannot be shown to be the package's source commit",
             check,
             existing,
         )
@@ -306,8 +357,8 @@ def publish_package(
 
     ``status`` is ``"refused"`` -- and nothing on the forge is changed --
     when the package fails its own check, when a release for the tag exists
-    and ``replace_existing`` is not set, or when the tag already resolves to
-    a commit other than the package's. Otherwise the release is created (or
+    and ``replace_existing`` is not set, or when the tag already exists and
+    does not resolve to the package's commit. Otherwise the release is created (or
     replaced) targeting the package's source commit, flagged as a pre-release
     unless the package is a passing release, and read back: a published
     release whose tag, assets or flags are not what was asked for raises
@@ -326,7 +377,7 @@ def publish_package(
         else []
     )
     existing = view_release(repo, tag)
-    tag_commit = resolve_tag(repo, tag)
+    found_tag = look_up_tag(repo, tag)
     base = {
         "schema_version": 1,
         "repo": repo,
@@ -336,11 +387,10 @@ def publish_package(
         "source_commit": check["source_commit"],
         "gh_version": gh_version(),
     }
-    refusal = _refused(check, existing, tag_commit, tag, replace_existing)
+    refusal = _refused(check, existing, found_tag, tag, replace_existing)
     if refusal is not None:
         return {**base, **refusal}
     _upload(directory, repo, tag, names, check, existing)
-    published = view_release(repo, tag) or {}
     published_commit = resolve_tag(repo, tag)
     if published_commit != check["source_commit"]:
         raise ReleaseError(
@@ -348,13 +398,14 @@ def publish_package(
             f"commit {check['source_commit']} (got {published_commit!r})"
         )
     prerelease = check["release_status"] != STATUS_RELEASE
-    achieved = (published.get("isPrerelease"), published.get("isDraft"))
-    if _asset_names(published) != names or achieved != (prerelease, False):
-        raise ReleaseError(
-            f"the release published for {tag} is not what was asked for: "
-            f"assets {_asset_names(published)!r} (wanted {names!r}), "
-            f"prerelease/draft {achieved!r} (wanted {(prerelease, False)!r})"
-        )
+    published = _require_state(
+        repo,
+        tag,
+        "the release published for",
+        draft=False,
+        prerelease=prerelease,
+        names=names,
+    )
     return {
         **base,
         "status": "published",

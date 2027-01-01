@@ -14,6 +14,7 @@ say about each other, not only from a stale checksum.
 from __future__ import annotations
 
 import gzip
+import json
 
 import klayout.db as kdb
 import pytest
@@ -298,6 +299,9 @@ def test_a_missing_binding_in_one_partition_fails_even_on_a_prerelease(
         )
 
     edit_json(out / "signoff-report.json", drop_digital_lvs)
+    signoff = json.loads((out / "signoff-report.json").read_text())
+    counts = {key: signoff[key] for key in ("t1_item_count", "t1_met_count")}
+    edit_json(out / "provenance.json", lambda p: p["signoff"].update(counts))
     rewrite_checksums(out)
     report = check_package(str(out))
     assert _codes(report) == ["binding_unverifiable"]

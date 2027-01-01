@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from .release_citations import row_citations
 from .release_package import (
     CHECKSUMS,
     DRC_ITEM,
@@ -179,24 +180,33 @@ def _coverage_value(name: str, value: Any) -> list[str]:
     ]
 
 
-def _coverage(report: Mapping[str, Any]) -> list[str]:
+def _graded_as(citation: Mapping[str, Any]) -> str:
+    """The verdict of one citation: the status the signoff report quotes, or
+    why it refused the report when it quotes none."""
+    if "check_status" in citation:
+        return f"status {_code(citation['check_status'])}"
+    reason = citation.get("graded_reason")
+    return f"not credited ({_code(reason)})" if reason else "status not quoted"
+
+
+def _coverage(report: Mapping[str, Any], manifest: Mapping[str, Any]) -> list[str]:
     lines = ["## Known DRC coverage gaps", ""]
     cited = [
-        row
+        (row, citation)
         for row in t1_rows(report)
-        if row.get("id") == DRC_ITEM and isinstance(row.get("citation"), Mapping)
+        if row.get("id") == DRC_ITEM
+        for citation in row_citations(row, manifest, "drc")
     ]
     if not cited:
         return lines + [
             "No DRC report is cited, so nothing is known about DRC coverage.",
             "",
         ]
-    for row in cited:
-        citation = row["citation"]
+    for row, citation in cited:
+        source = citation["file"] or citation.get("command")
         lines.append(
-            f"{_row_label(row)}: {_code(citation.get('file'))}, status "
-            f"{_code(citation.get('check_status'))}. Quoted from the cited "
-            "report's `coverage` block:"
+            f"{_row_label(row)}: {_code(source)}, {_graded_as(citation)}. "
+            "Quoted from the cited report's `coverage` block:"
         )
         lines.append("")
         coverage = citation.get("coverage")
@@ -248,14 +258,16 @@ def _files(provenance: Mapping[str, Any], digests: Mapping[str, str]) -> list[st
 def render_notes(
     provenance: Mapping[str, Any],
     report: Mapping[str, Any],
+    manifest: Mapping[str, Any],
     digests: Mapping[str, str],
     asset_base_url: str | None = None,
 ) -> bytes:
     """``RELEASE_NOTES.md`` for a package.
 
     ``provenance`` is the package's provenance document, ``report`` its
-    ``klt signoff`` report and ``digests`` the bare SHA-256 of every packaged
-    file the table lists (all but the notes and ``SHA256SUMS``).
+    ``klt signoff`` report, ``manifest`` the manifest that report grades and
+    ``digests`` the bare SHA-256 of every packaged file the table lists (all
+    but the notes and ``SHA256SUMS``).
     ``asset_base_url`` prefixes the overview image so it renders in a GitHub
     release body; without it the link is relative to the package directory.
     """
@@ -271,6 +283,6 @@ def render_notes(
     lines += [f"![layout overview]({base}{RENDER_OVERVIEW})", ""]
     lines += _identity(provenance)
     lines += _signoff(report)
-    lines += _coverage(report)
+    lines += _coverage(report, manifest)
     lines += _files(provenance, digests)
     return "\n".join(lines).encode("utf-8")

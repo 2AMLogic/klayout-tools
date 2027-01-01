@@ -323,7 +323,7 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
         options.manifest, options.tiers_doc, options.repo_root
     )
     root = evidence_source.repository_root(options.repo_root, options.manifest)
-    evidence = evidence_source.cited_evidence(signoff)
+    evidence = evidence_source.cited_evidence(signoff, manifest)
     evidence.extend(evidence_source.extract_evidence(options.extract_reports))
     netlist = evidence_source.netlist(options.netlist, evidence, root)
     layout_files, layout = _layout_files(options)
@@ -367,7 +367,9 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
     files[SIGNOFF_REPORT] = evidence_source.report_bytes(signoff)
     files[PROVENANCE] = dump_json(provenance)
     digests = {name: sha256_hex(data) for name, data in files.items()}
-    files[NOTES] = render_notes(provenance, signoff, digests, options.asset_base_url)
+    files[NOTES] = render_notes(
+        provenance, signoff, manifest, digests, options.asset_base_url
+    )
     digests[NOTES] = sha256_hex(files[NOTES])
     files[CHECKSUMS] = format_checksums(digests)
     _write(options.output_dir, files)
