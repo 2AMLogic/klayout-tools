@@ -91,6 +91,20 @@ def _holds(inventory: dict) -> list[dict] | None:
     return [_hold(row) for row in rows]
 
 
+def _reservation_status(inventory: dict, stderr: str) -> str:
+    """Classify the provisioner's report without forwarding paths or AWS errors."""
+    if "vcpus_reserved" not in inventory:
+        return "omitted"
+    if inventory["vcpus_reserved"] is not None:
+        return "reported"
+    for line in stderr.splitlines():
+        if line.startswith("WARNING: cannot read the launch reservations under "):
+            if "(not all were checked within " in line:
+                return "timeout"
+            return "read_failed"
+    return "unavailable"
+
+
 def _reservations(inventory: dict) -> dict:
     """Return the launch reservation fields, all null if the vCPU held is unknown.
 
@@ -165,7 +179,7 @@ def _group_jobs(rows: list) -> list[dict]:
     )
 
 
-def _inventory_payload(inventory: Any) -> dict:
+def _inventory_payload(inventory: Any, stderr: str) -> dict:
     if not isinstance(inventory, dict) or not isinstance(
         inventory.get("instances"), list
     ):
@@ -187,14 +201,18 @@ def _inventory_payload(inventory: Any) -> dict:
     )
     held = _reservations(inventory)
     reserved = held["vcpus_reserved"]
+    # A hold can cover several instances. Even a complete list of holds
+    # gives the number of reserved instances only when the ledger is empty.
+    no_holds = held["reservation_count"] == 0
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "observed_at": inventory["observed_at"],
         "fleet": {
             "instance_count": count,
             "instance_cap": cap,
-            "instance_headroom": cap - count,
+            "instance_headroom": cap - count if no_holds else None,
             "vcpus_in_use": used,
+            "reservation_status": _reservation_status(inventory, stderr),
             **held,
             "vcpu_budget": budget,
             "vcpu_headroom": (
@@ -262,7 +280,7 @@ def read_fleet_inventory(
             str(exc).replace(config.bucket, "<bucket>"), code=_UNREADABLE
         ) from exc
     try:
-        return _inventory_payload(json.loads(result.stdout))
+        return _inventory_payload(json.loads(result.stdout), result.stderr or "")
     except (ValueError, KeyError) as exc:
         detail = (result.stderr or "").strip().replace(config.bucket, "<bucket>")
         message = f"invalid batch fleet inventory: {exc}"

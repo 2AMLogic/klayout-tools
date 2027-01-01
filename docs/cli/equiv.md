@@ -991,6 +991,76 @@ With a map, and only then, the engine changes in three ways:
 3. **The re-encoding and the start are proven** (below) before any
    map-based `"equivalent"` verdict is returned.
 
+**A clock the gold leaves undefined** (issue #12502). A paired net is a cut
+point: the gate's readers of it read the gold's value. So where the gold
+leaves a net undefined (`assign en = state == 2'd3 ? 1'bx : state == 2'd1;`)
+the gate's logic reads `x`, and with `-undef` that `x` normally reaches a
+register, where it is never proven equal to a defined gold bit. A clock was
+the exception. `clk2fflogic` detects a clock edge with an `$eqx`, which an
+`x` never matches, so a flip-flop behind a clock gate that read the undefined
+enable held its value in the proof, while the netlist, whose enable is 0 or
+1, may load. A gate that loads a register in a state where the gold holds it
+was reported `"equivalent"`. With a map, stage 1 therefore does two things:
+
+- **A flip-flop whose clock is undefined is undefined.** Stage 1 marks the
+  `$eqx` cells the designs bring themselves (`setattr -set klt_source_eqx 1
+  t:$eqx`), runs `clk2fflogic`, and turns the edge detectors it added into
+  `$eq` (`chtype -map $eqx $eq t:$eqx a:klt_source_eqx %d`). While a clock is
+  `x`, the register is `x` too unless holding and loading give the same
+  value. This holds on both sides and for a memory's write port, and an `===`
+  written in a design keeps its meaning. It is what makes the verdict sound,
+  whatever is paired and however the `x` reaches the clock.
+- **A retry lets the gate read its own enable.** If a cell that depends on a
+  gated register remains unproven, cut-point refinement first drops the
+  paired nets that can pass the gold's `x` to that register's clock. Such a
+  net is logic on the way to the clock in the gate, and an `x` can reach it in
+  the gold: from an `x` or `z` constant, a net nothing drives, an indexed
+  select whose index is wide enough to go out of range, or a division by
+  anything but a nonzero constant. Both
+  searches pass through latches, which are transparent while open, and stop
+  at flip-flops and memories. An unproven cell depends on the registers its
+  gate side reads, directly or through other registers, up to the next paired
+  net. If stage 1 cannot find the cell's net in the gate, every gate clock
+  counts. Each mapped pass writes the two modules it
+  searched to `equiv_seq_pair.json` beside its script. The
+  `equiv_cutpoint_refinement` diagnostic reports a retry and
+  `artifacts.stage1_blacklist_path` lists the nets it unpaired. A first-pass
+  proof keeps every pair.
+
+**Stored values stay paired** in this step. Induction needs registers and
+latches to agree, and often only the pair of the same name says so. A net
+therefore stays paired if it is the output of a flip-flop or latch on
+*either* side. Synthesis can store the complement of a register, for example
+when the register resets to 1 and the library has no flip-flop that does. The
+gate's net of that name is then an inverter's output, but the gold's is the
+register. A net that no `x` can reach in the gold also stays paired, and so
+does all clock logic while only unrelated cells are unproven. Nothing extra is
+therefore unpaired when the gold has no `x`. Yosys unpairs a whole wire at a
+time. If a bus mixes storage and logic, it stays paired unless each stored
+bit has a separate pairing. Mapped state registers and top-level ports are
+always protected.
+
+Wires whose own comparison failed are dropped when there is no such net to
+drop. A register behind an undefined clock is unproven in the first
+pass, and may need its pair once the gate reads its own enable.
+
+Some correct gates still end `"inconclusive"`. None of these cases alone
+produces a `"counterexample"`:
+
+- A paired register, latch or output port passes the gold's `x` to a gate
+  clock. When a mapped stage 1 ends with unproven cells, the warning
+  `fsm_clock_reads_output_port` names the output ports in the clock logic.
+  Check whether the gold leaves the port undefined. A port that simply
+  aliases a register bit (`assign en = state[1];`) is not clock logic, and
+  such a pair proves.
+- A dropped net was the only pair relating two registers. This needs a net
+  that is logic on both sides, that an `x` can reach in the gold, and
+  registers with different names behind it. Apart from the index and divisor
+  checks above, the search does not check whether the `x` can occur. So once a
+  gated register is unproven, the unused default of a full `case` in its clock
+  logic counts, and so does an index such as `w[idx + 1]` that stays in range
+  but is computed in more bits than it needs.
+
 The register-transition check (issue #8185) reads the map only when the
 request also gives `register_map` (issue #12355, "A re-encoded state machine
 with generated names" above). Without it, for a re-encoded pair whose names
@@ -1024,13 +1094,14 @@ and encoded again* in place of the register itself. So every map-based
    defined value. The check therefore compares a bit that the gate does not
    hold constant even while the gold is `x` in two cases: the gate contains a
    cell that detects an `x` (`===` or `!==`), or the bit reaches the clock of a
-   gate flip-flop, for example as the enable of a clock gate. Stage 1 sees no
-   clock edge where the clock is `x`. A correct clock gate can then report
-   `fsm_reset_mismatch` if its enable is a don't-care in the reset state of the
-   gold. Every output bit and the whole mapped register are always compared
-   exactly. From the export the check reads the decoder and encoder, every
-   flip-flop's
-   **asynchronous** reset net with its active level, its clock, the primary
+   gate flip-flop, even through latches or other flip-flops. The reset proof
+   uses the original `clk2fflogic` edge detector, which sees no edge when
+   the clock is `x`. A correct clock gate can therefore report
+   `fsm_reset_mismatch` if its paired enable is a don't-care in the gold's
+   reset state. The check always compares every output bit and the whole
+   mapped register exactly. From the export the check reads the decoder and
+   encoder, every flip-flop's **asynchronous** reset net with its active
+   level, its clock, the primary
    inputs that reach the re-encoded registers' next-state logic, and whether
    any register declares an initial value.
 2. *The re-encoding is faithful.* For every value of the gate register, each
@@ -1757,7 +1828,11 @@ fails to converge and stage 2's bounded search runs as before. When
 refinement ran, `diagnostics` carries an `equiv_cutpoint_refinement` info
 entry with the count and `artifacts.stage1_blacklist_path` records the
 exact list, so the weakened obligation set can be audited rather than
-taken on trust.
+taken on trust. With an FSM encoding map, a pass that leaves cells unproven
+first feeds back the paired nets that can pass an undefined gold value to a
+gate clock, even when their comparisons succeeded (issue #12502, "FSM
+encoding map" above). That step keeps stored values paired. Ports and mapped
+state registers are always excluded from the blacklist.
 
 "Minus any top-level port" includes ports whose names are Verilog
 **escaped identifiers** — the leading-`\` spelling a synthesis/P&R flow
@@ -2005,6 +2080,9 @@ at `0`. If the check falls back, stage 1 can reuse its usual verified record.
     Version 3 imports Liberty set/reset flip-flops as the file states them
     (issue #12114), version 4 the latches too (issue #12155), and version 5
     stops at blackbox instances the request did not declare (issue #10911).
+    Version 6 leaves a flip-flop undefined while its clock is, under an FSM
+    encoding map (issue #12502): an `all_proven` record an earlier build
+    committed for a pair with a map is not adopted.
     The **elaborated RTLIL digest** replaces the per-side fields when a proof
     has an FSM map (issue #10176) or when its run directory needs quoting
     and it has no opaque cut. A mapped proof also fingerprints the **map bytes**.

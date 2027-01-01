@@ -6,7 +6,7 @@ Split from :mod:`klayout_tools.sim_batch_contract` (issue #4065), moved verbatim
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from .remote_launcher import (
     RemoteLaunchError,
@@ -38,9 +38,7 @@ from .sim_report_terminals import FEATURE as _TERMINALS
 from .sim_report_terminals import WORKER_PROBE as _TERMINALS_PROBE
 from .sim_staging_data import WORKER_PROBE
 from .sim_terminal_voltage import WORKER_PROBE as _TERMINAL_VOLTAGE_PROBE
-
-if TYPE_CHECKING:
-    pass
+from .sim_windowed import WORKER_PROBE as _WINDOWED_PROBE
 
 
 def runner_preflight_script(
@@ -406,6 +404,7 @@ def _mandatory_feature_probe_shell(features: tuple[str, ...]) -> str:
         ("crossings_pulse_width", _CROSSINGS_PULSE_WIDTH_PROBE),
         ("eye_step_or_phase", _EYE_STEP_PROBE),
         ("transition", _TRANSITION_PROBE),
+        ("windowed_event", _WINDOWED_PROBE),
         ("osdi_pdk_relative", _OSDI_PDK_PROBE),
         ("filesource_data", WORKER_PROBE),
         ("checks.terminal_voltage", _TERMINAL_VOLTAGE_PROBE),

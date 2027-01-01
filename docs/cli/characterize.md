@@ -50,7 +50,9 @@ positional file args. Relative paths inside it (`cell.netlist`,
   **single corner**, so the default `local` is normally correct. For
   `batch`/`remote` with `options.osdi_preload`, see
   [OSDI (Verilog-A) model preload](#osdi-verilog-a-model-preload) for the
-  `$PDK_ROOT/<rel>` spelling.
+  `$PDK_ROOT/<rel>` spelling. Those backends read `models.lib` from the
+  runner image unless the request sets
+  [`options.stage_model_inputs`](#staging-model-inputs-optionsstage_model_inputs).
 - `--wait-for-capacity SECONDS` — with `--backend batch`, wait up to SECONDS
   (>= 0) for fleet capacity when a launch is refused (`batch_no_capacity` /
   `batch_concurrency_cap`), as in `klt sim`. Forwarded to **every** `klt sim`
@@ -855,25 +857,29 @@ library, and several open PDKs ship their core devices that way — IHP's
 device in the cell's netlist fails with `Unable to find definition of model
 …` and the whole grid errors.
 
-`options.osdi_preload` is a list of `.osdi` paths, resolved against this
-request's directory and existence-checked before any testbench is written.
-They are forwarded as-is to the generated `klt sim` request's own
-[`options.osdi_preload`](sim.md#osdi-verilog-a-model-preload) (issue #2513),
-which emits them as `pre_osdi` commands inside the `.control` block `klt sim`
+`options.osdi_preload` accepts `.osdi` paths and `{"pdk_relative": "..."}`
+objects. Relative strings use the request's directory. Objects use the
+variant selected by `models.pdk`. Before writing any testbench,
+`klt characterize` checks that each file it needs on this host exists.
+It forwards the entries in order to each generated `klt sim` request's
+[`options.osdi_preload`](sim.md#osdi-verilog-a-model-preload) (issue #2513).
+`klt sim` emits them as `pre_osdi` commands inside the `.control` block it
 generates for each corner. The generated testbench itself carries **no**
 `.control` block — it is a plain circuit body, per [`sim.md`](sim.md)'s "a
 circuit body, not a full deck" convention — and `klt sim`'s report records
 each preloaded library and its SHA-256 under `environment.osdi_preload`. The
 same `klt sim` rules apply: host-local paths work on the `local`/`local-parallel`
-backends (the default here) and are refused by name for `remote`/`batch`.
+backends (the default here) and are refused by name for `remote`/`batch`,
+unless the request sets
+[`options.stage_model_inputs`](#staging-model-inputs-optionsstage_model_inputs),
+which uploads them with each job.
 
-For `--backend batch` (or `remote`), name the library the way `klt sim` does
-(issue #3819): a literal `$PDK_ROOT/<rel>.osdi`, or a path under
+To use a library on the `batch` or `remote` runner (issue #3819), write
+a literal `$PDK_ROOT/<rel>.osdi` or a string path under
 `models.pdk_root`. Such an entry is image-baked on the runner, so
 `klt characterize` does not expand or existence-check it on the submitting
 host and forwards it **unexpanded** to the generated `klt sim` request.
-Host-local entries keep the resolve + existence check, and a mixed list keeps
-its declared order. On the `local` backend the same `$PDK_ROOT/...` entry is
+On the `local` backend the same `$PDK_ROOT/...` entry is
 still existence-checked (`osdi_preload file not found` when `PDK_ROOT` is unset).
 This is also the fix for `osdi_abi_mismatch` on a host with ngspice < 44.
 
@@ -956,6 +962,53 @@ leg is re-simulated), and `klt sim`'s own backend rules apply unchanged: on
 default `runner_version_check` a fleet image that predates one of them is
 refused before launch (see [`klt sim`'s request-feature
 check](sim.md#request-feature-capability-check-3249)).
+
+## Staging model inputs: `options.stage_model_inputs`
+
+On `batch`/`remote`, `klt sim` reads `models.lib` and `.osdi` binaries from
+the runner image unless the request opts in to shipping its own
+([staging the request's model inputs](sim.md#staging-the-requests-model-inputs-optionsstage_model_inputs)).
+`klt characterize` forwards that switch
+([#12538](https://github.com/2AMLogic/klayout-tools/issues/12538)). Before
+that it accepted the option and dropped it, so a run that asked for its own
+model files used the runner's.
+
+```json
+"options": { "stage_model_inputs": true }
+```
+
+- **`true`** is written to `options.stage_model_inputs` of every generated
+  `klt sim` request: each cell's timing/power/leakage deck, each
+  `--split-grid` leg and every constraint probe deck. `klt sim` then uploads
+  this request's `models.lib`, and its host-local `options.osdi_preload`
+  files, with each job.
+- **`false`, or absent,** leaves staging off. No key is added, so the
+  generated requests are byte-identical to the ones generated without the
+  option.
+- **Any other value** (`"true"`, `1`, `null`) is an application error (exit
+  `1`) naming `request.options.stage_model_inputs`, raised before any
+  testbench is written or simulated, on every backend.
+- On `local`/`local-parallel` (the default here) the option is accepted and
+  has no effect, as in `klt sim`: those backends read the files where they
+  are.
+
+To upload your copy of a PDK binary, set `models.pdk` and use an entry
+such as `{"pdk_relative": "libs.tech/ngspice/osdi/psp103.osdi"}` in
+`options.osdi_preload`. With staging on, the submitter resolves the file
+inside the selected variant, honoring `models.pdk_root`. With staging off,
+the runner resolves it. The runner always resolves `$PDK_ROOT/<rel>`,
+`${PDK_ROOT}/<rel>` and string paths under `models.pdk_root` on `batch` and
+`remote`. Those strings never trigger an upload, even with staging on.
+
+What is staged, the size caps and the refusals are `klt sim`'s and are
+described on its page. To confirm what a run was given, read `options` in a
+generated `sim-request.json` under the output directory. The value is part
+of `--resume`'s reuse key: change it and each leg is re-simulated.
+
+`klt characterize` reads only the `options` keys this page documents. Any
+other key is ignored without a diagnostic, including a misspelling such as
+`stage_model_inptus` and every `klt sim` option not listed here (for example
+`options.pdk_revision`), so check the generated request when in doubt.
 
 ## Request
 
@@ -1113,10 +1166,11 @@ says which input edge produces the *rising* output edge under this arc's own
 | `options.split_grid` | integer | Same as `--split-grid`. Default `1`. |
 | `options.keep_artifacts` | boolean | Keep the ngspice log/deck. Default `false`; `--keep-artifacts` overrides. |
 | `options.resume` | boolean | Same as `--resume`. Default `false`. |
-| `options.osdi_preload` | array of string | `.osdi` shared libraries to `pre_osdi`, forwarded to `klt sim`'s `options.osdi_preload`. See "OSDI (Verilog-A) model preload". |
+| `options.osdi_preload` | array of strings or `{pdk_relative}` objects | `.osdi` shared libraries to `pre_osdi`, forwarded to `klt sim`'s `options.osdi_preload`. See "OSDI (Verilog-A) model preload". |
 | `options.ngspice_options` | object | Allowlisted ngspice solver `.options`, forwarded to `klt sim`'s `options.ngspice_options` on every generated deck. See "Solver aids". |
 | `options.ngspice_init` | array of string | `.spiceinit` lines, forwarded to `klt sim`'s `options.ngspice_init` on every generated deck. See "Solver aids". |
 | `options.nodeset` | array of `{match, values}` | Initial-guess hints, forwarded to `klt sim`'s `options.nodeset` on every generated deck. See "Solver aids". |
+| `options.stage_model_inputs` | boolean | Forwarded to `klt sim`'s `options.stage_model_inputs` on every generated deck when `true`: `batch`/`remote` upload this request's model files instead of using the runner image's. Default `false`; a non-boolean is an error. See "Staging model inputs". |
 | `netlist_source` | string | Forwarded to `klt sim` (`"schematic"` / `"extracted"` / `"gate-level"`), for provenance on a post-extraction or gate-level run. |
 | `batch` | object | Forwarded verbatim to every generated `klt sim` request (each cell's main sweep and constraint decks), e.g. `{"capacity_wait_s": 600}`; `--wait-for-capacity` overrides it. |
 

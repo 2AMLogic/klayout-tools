@@ -1659,7 +1659,8 @@ When a step result needs more than seven significant digits:
   `TRIG`/`TARG`) at more digits needs the scalar `analysis` form, which
   reports the line: run that measurement as its own request with
   `measureprec`. A scalar [`windowed`](#windowed-transient-expression-reductions)
-  reduction also expands to a `.meas` card and is refused inside a step.
+  reduction with literal bounds also expands to a `.meas` card. All
+  `windowed` entries are refused inside a step.
 - Build a derived figure that has to resolve a small difference from `expr`
   results, not from cards.
 
@@ -4162,18 +4163,28 @@ cancelled one only while the fleet inventory lists no instance for it
 job ([a cancelled job can come back `running`](#cancel-can-come-back)).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
-which jobs have pending or running instances and how much of the fleet's instance
-cap and shared vCPU budget remains. Both are fleet-wide figures. A job that fits
-both budgets can still exceed its profile's vCPU slice or find no instance in
-the requested Spot pools. After a shared vCPU budget refusal, `--wait-for-capacity`
+which jobs have pending or running instances and how much fleet capacity
+remains. Launch reservations count against both the instance cap and the shared
+vCPU budget. Even a fleet with no visible instances can refuse a launch.
+
+- `instance_headroom` is the cap minus the visible count only when the fleet
+  confirms there are no reservations. A hold can cover several instances and
+  the inventory omits those quantities. With any holds, even if every row is
+  listed, remaining instance capacity is unknown.
+- `vcpu_headroom` subtracts both the vCPU in use and the vCPU reserved from
+  the shared budget. It is unknown if the budget is unavailable.
+- If the provisioner omits the reservation total or returns null, both
+  headroom fields are null. The jobs and visible counts remain available.
+  `fleet.reservation_status` and the text output explain what the provisioner
+  reported, including a timeout or read failure when it identifies one.
+
+This snapshot cannot predict admission. The launch gate evaluates a specific
+request, and the waiting split below cannot tell how many instances are in
+flight or held by launches with unconfirmed admission. A job that fits both
+budgets can still exceed its profile's vCPU slice or find no instance in the
+requested Spot pools. After a shared vCPU budget refusal, `--wait-for-capacity`
 reads the same `vcpu_headroom` to bring a waiting launch forward ("Capacity
 refusal and `batch_no_capacity`").
-
-The provisioner also counts unreleased launch reservations against both limits,
-so a fleet with no instances can still refuse a launch. `vcpu_headroom` subtracts
-the vCPU those reservations hold. `instance_headroom` does not account for them
-and can be too high. If the provisioner does not report reservations, the
-remaining vCPU is unknown and `vcpu_headroom` is null.
 
 A reservation belongs to a launch that is still waiting for admission, or to
 something else: an admitted launch whose instance is not in the inventory yet,
@@ -4287,8 +4298,9 @@ returns the same four identity fields (absent for a job without them) and
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version`, `observed_at` | Version 2 and the observation time reported by the fleet. In version 1, `vcpu_headroom` ignored reservations. |
-| `fleet` (instances) | `instance_count`, `instance_cap` and their difference `instance_headroom`, which does not account for reservations. |
+| `schema_version`, `observed_at` | Version 3 and the observation time reported by the fleet. Versions 1 and 2 always subtracted only visible instances for `instance_headroom`. Version 1 also ignored reservations for `vcpu_headroom`. |
+| `fleet` (instances) | `instance_count` and `instance_cap` describe the visible instances and the fleet limit. `instance_headroom` is `instance_cap - instance_count` when `reservation_count` is zero, otherwise null. |
+| `fleet.reservation_status` | `reported` for a known `vcpus_reserved` (including zero), `omitted` when the provisioner left it out. For an explicit null, `timeout` means the provisioner ran out of time checking holds, `read_failed` means it reported a ledger read failure, and `unavailable` means it gave no recognized reason. |
 | `fleet` (reservations) | `vcpus_reserved` is the vCPU held by unreleased launch reservations whose instances are not yet in this inventory. `reservation_count` is how many there are. `oldest_reservation_at` is the time of the oldest, null when there are none or the provisioner gave no time. All three are null when the provisioner omits `vcpus_reserved` or reports it as null. |
 | `fleet` (waiting) | `vcpus_waiting` and `waiting_launch_count` are the part of `vcpus_reserved` and `reservation_count` held by launches still waiting for admission. Both are null when the provisioner omits them or reports them as null, which is what a provisioner older than the split does, and whenever `vcpus_reserved` is null. |
 | `fleet` (vCPU) | `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. The headroom is `vcpu_budget - vcpus_in_use - vcpus_reserved` and can be negative. It is null when `vcpu_budget` is null (no budget is configured) or when `vcpus_reserved` is null (reservations were not reported). |
@@ -4639,6 +4651,81 @@ carries an `info` `capacity_wait_ignored` entry in `diagnostics[]` and stderr a
 `klt sim: note:` line, so a harness can pass the flag on every call. A bad
 value and a non-batch backend are still refused.
 
+### Collecting a staged job from another host ([#12558](https://github.com/2AMLogic/klayout-tools/issues/12558))
+
+A request that names a corner section library by an absolute path
+(`corners.process[].sections[].lib`, or `corners.units[].process` the same
+way) can be submitted only where that path exists. Under
+`options.stage_model_inputs` the job then runs on its own uploaded copy of
+the library, so collecting it does not need the file. `--attach <job_id>`
+with the **unchanged request** therefore works from a host that does not
+hold the library:
+
+```bash
+# on the submitting host
+klt sim request.json --backend batch --submit-only -o out/
+# on any other host, with the same request.json and netlist
+klt sim request.json --backend batch --attach klt-sim-0123456789ab -o fresh/
+```
+
+Do not edit the path to make the attach pass: keep the request as it was
+submitted.
+
+**What is checked first.** Before the job's status or outputs are read, the
+job's archived worker request (`inputs/request.json` in the job store, one
+`head-object` and one read) must carry the staging marker and name a staged
+file for each library that is missing here. That is the evidence that the job
+ran on its own copy. `options.stage_model_inputs` in the supplied request is
+not: a job whose archived request records no staged model inputs, or stages no
+file for that field, is refused with the ordinary `corner section library not
+found: <path>` error, which then also says why the job does not stand in for
+the file. Nothing is uploaded, launched or written to the store.
+
+**What is not verified.** This host never read the library, so the report
+makes no claim about its contents:
+
+| Where | What it says |
+| --- | --- |
+| `environment.unverified_model_inputs[]` | One entry per missing library: `field` (the request field), `kind` (`"library"`), `name` (the file's basename), `local` (`"not_found"`), `sha256` (always `null`), `job_staged_name` (the name the job staged it under) and `job_evidence` (`"archived_request"`). Present only on such a collection |
+| `diagnostics[]` | An `attach_model_inputs_unverified` warning naming the fields |
+| `environment.staged_model_inputs` | Absent. The model closure cannot be staged without every declared library, so no client digest of any part of it is reported |
+| `environment.corner_section_libs[].sha256` | `null` for the missing library; other libraries keep their local digests |
+| `environment.remote.worker_environment.pdk_stamp_comparison` | When the worker's capture says it staged its models: `not_comparable` with `reason: "client_staged_inputs_unavailable"`, never `match` |
+| `environment.remote.corner_section_libs_comparison` | Never `match` on the strength of the missing library. `not_comparable` with `runner_libs_unavailable`, `client_libs_unavailable`, `models_staged`, or `client_libs_incomplete` (the runner loaded a library this host resolved but could not hash); absent when neither side reported a digest. A library whose digest really differs is still a `mismatch`, and libraries hashed on both sides still compare |
+
+The worker's own observations are unchanged and stay under their worker keys:
+`environment.remote.worker_environment.model_inputs[]` and
+`model_inputs_closure`, `environment.remote.runner_model_inputs[]` and
+`environment.remote.runner_corner_section_libs[]`. Join
+`unverified_model_inputs[].job_staged_name` to `model_inputs[].name` to read
+the digest the worker hashed for a file this host could not. That digest is
+the worker's statement about what it read. It is not a comparison with the
+submitter's file, which only the submitting host (or a host given the same
+bytes at the same path) can make. Text output adds a `model_inputs: unverified
+(not on this host): <fields>` line after the comparison lines.
+
+The other collection checks are unchanged. A receipt for the same job in the
+`-o` directory still refuses a request that is not the submitted one
+(`resume_fingerprint_mismatch`), and a runner-reported netlist digest still
+refuses an edited deck.
+
+**Dry run.** `--attach <job_id> --dry-run` previews the same collection
+without reading the job: `staged_files` is empty and the
+`attach_model_inputs_unverified` warning says that whether the job holds a
+staged copy is checked only when the job is collected. A dry run that passes
+is therefore not a promise that the attach will.
+
+**Limits.** This covers one unsharded job attached by its id. A submission, a
+plain `--dry-run`, `--resume`, `--find-completed` and `--attach
+<batch-shards.json>` still refuse the missing library before any upload,
+launch or store read, as does a request without `options.stage_model_inputs`.
+A shard of a split request is refused too, because its archived request
+carries its units in another form. `models.lib`, `models.param_file` and
+`options.osdi_preload` entries must still resolve on the collecting host.
+For a request that will be collected from other checkouts, a path relative to
+the request file (`"lib": "extra.lib"`, with the file beside the request in
+each checkout) avoids the question.
+
 ### Finding completed jobs by their inputs (`--find-completed`, [#12097](https://github.com/2AMLogic/klayout-tools/issues/12097))
 
 A client that lost its job ids (a removed worktree, another host) can ask the
@@ -4901,16 +4988,16 @@ when the provisioner printed no per-pool error codes. If a split deck
 `--submit-only` reports multiple failures, the structured fields describe the
 first failing shard in shard order, the same shard that supplies `error.code`.
 
-`--list-jobs` reports headroom under the instance cap and shared vCPU budget.
-Its vCPU figure subtracts launch reservations, or is null when the provisioner
-does not report them. Its instance figure never accounts for them. It also
-reports how much of the reserved vCPU is held by launches still waiting for
-admission (`fleet.vcpus_waiting`, `fleet.waiting_launch_count`; see "List jobs
-on the fleet"). `--wait-for-capacity` reads `vcpu_headroom` alone, after a
-shared vCPU budget refusal ("Capacity refusal and `batch_no_capacity`"), and
-never that split: it cannot tell a busy fleet from the room being held with
-no launch waiting, so a caller that wants to stop waiting or escalate reads
-the split from `--list-jobs`.
+`--list-jobs` reports remaining instance capacity only for a confirmed empty
+reservation ledger. With holds, it can still report remaining vCPU by subtracting
+the reserved and running vCPU from the budget. If reservations are unknown, both
+figures are null. To see how much of the reserved vCPU belongs to launches
+still waiting for admission, check `fleet.vcpus_waiting` and
+`fleet.waiting_launch_count` (see "List jobs on the fleet"). After a shared
+vCPU budget refusal, `--wait-for-capacity` reads only `vcpu_headroom`
+("Capacity refusal and `batch_no_capacity`"). It cannot tell whether any
+launches are waiting for admission. Check the split in `--list-jobs` when
+deciding whether to stop waiting or escalate.
 Spot availability and the profile's vCPU slice are assessed separately at
 launch. A `WARNING: stale image for profile=…` line alongside a refusal is a
 pin-digest advisory. At 2am revision `b9cab8d26`, the provisioner compares the
@@ -8362,8 +8449,10 @@ no `models.lib` to attest.
   hash does.
 - `corner_section_libs_comparison` (issue #5457): `status` of `match`,
   `mismatch` (with `warning` and the unmatched `names`) or `not_comparable`
-  (with `reason`: `runner_libs_unavailable`, `client_libs_unavailable` or
-  `models_staged`), comparing that list with the client's
+  (with `reason`: `runner_libs_unavailable`, `client_libs_unavailable`,
+  `models_staged`, or `client_libs_incomplete` when the runner loaded a
+  library the client resolved but could not hash, issue #12558), comparing
+  that list with the client's
   `environment.corner_section_libs`. **Present only when the client or the
   runner actually reported per-section libraries** — an ordinary request gains
   nothing but `runner_corner_section_libs: null`. Text output prints a
@@ -8490,7 +8579,9 @@ when a sampled file's digest differs or is missing; `mismatch` with
 `warning` and `worker_file_count` (no `differing`) when the closure digests
 differ beyond what the sample can name. `not_comparable` names why:
 `client_staged_inputs_unavailable` means the report carries no
-`staged_model_inputs`; `client_staged_inputs_incomplete` means an entry lacks
+`staged_model_inputs` (including an `--attach` from a host that does not hold
+a staged library, see "Collecting a staged job from another host");
+`client_staged_inputs_incomplete` means an entry lacks
 `name` or `sha256` (dropped evidence never reads `match`);
 `worker_model_inputs_unavailable` means the worker hashed nothing;
 `variant_differs` means the worker's `pdk.variant` is not the request's
@@ -13458,7 +13549,8 @@ diagnostic (`measurement 'x' produced no value -- ngspice reported: out of
 interval`), corner `status: "error"`, exit `4`.
 
 Set `on_unreached: "null"` on a `spice` measurement to record that outcome as
-data instead:
+data. The same policy applies to a [window bound defined by a crossing](#event-bounds)
+when the saved signal never crosses the requested level.
 
 - the measurement is reported `status: "not_reached"`, `value: null`,
   `margin: null`, with an `info` diagnostic `code: "measurement_not_reached"`;
@@ -13484,7 +13576,7 @@ grader, with a positive control and a missed target, before starting the solver.
 Batch collection reports the observed capability. When the observation is
 unavailable, it reports `unknown`. Use an image that includes the step policy.
 
-The classification is deliberately narrow: it applies only when ngspice
+For a `spice` card, the classification applies only when ngspice
 logged the reason `out of interval` together with `failed!` for that card
 **and** the corner carries no error-severity diagnostic (diverged solve,
 timeout, …). The one exception is gmin/source-stepping narration
@@ -14001,9 +14093,10 @@ combined supply current between 3 and 17 microseconds and grades it in amps.
 ```
 
 The supported reductions are `min`, `max`, `avg`, `rms`, and `pp`
-(peak-to-peak). Both bounds are required. Use seconds or SPICE literals and
-a start earlier than the end. Both bounds must fall within the transient analysis
-interval, including its endpoints. The expression must fit on one line and cannot
+(peak-to-peak). Both bounds are required. Each can be a number of seconds,
+a SPICE time literal or an [event](#event-bounds). The start must precede
+the end. Both must fall within the transient analysis interval, including
+its endpoints. The expression must fit on one line and cannot
 contain quotes or braces. A windowed entry takes exactly one measurement form.
 Use it with a scalar transient analysis. Xyce, `analysis_steps[]` and an
 explicit save set (`options.save_mode: "netlist"` or `options.save_vectors`;
@@ -14018,13 +14111,14 @@ section for the corresponding `par()` syntax in a hand-written card.
 .meas tran isumpk MIN par('i(vdd1)+i(vdd2)') FROM=3u TO=17u
 ```
 
-A windowed entry needs the default saved set. ngspice lifts the `par('...')`
-expression into a helper vector it names itself (`v(pa_00)`, numbered in deck
+A windowed entry needs the default saved set. For two literal bounds,
+ngspice lifts the `par('...')` expression into a helper vector it names
+itself (`v(pa_00)`, numbered in deck
 declaration order, so a `par()` card in the netlist body shifts the number),
 and the card reads that vector. An explicit save set retains only the vectors
 it names, and the request cannot state that name reliably, so the measurement
 would error on every corner. `klt sim` refuses `options.save_mode: "netlist"`
-or `options.save_vectors` beside a windowed entry at request time (exit 1,
+or `options.save_vectors` beside any windowed entry at request time (exit 1,
 `--dry-run` included) and names the measurement. Keep the default `save_mode`
 (or `"all"`), or expose the expression as a named node in the netlist and
 grade that node with a plain card, which works under an explicit save set.
@@ -14045,6 +14139,84 @@ Bisum xisum 0 V = i(vdd1)+i(vdd2)
 
 A hand-written `par('...')` card (following section) depends on the same
 helper vector under an explicit save set, and `klt sim` does not lint it.
+
+#### Event bounds
+
+To measure the peak disturbance from 15 ns until the next rising decision
+edge, put the crossing in `to`. A rise before 15 ns is ignored.
+
+```json
+{
+  "name": "peak_to_decision", "unit": "V",
+  "windowed": {
+    "reduce": "max", "of": "abs(v(x))", "from": "15n",
+    "to": {"when": "v(y)", "crosses": 0.6, "edge": "rise", "after": "15n"}
+  },
+  "on_unreached": "null"
+}
+```
+
+Either or both bounds can be events. Each search is independent. To start
+at the decision and finish at 60 ns, move the event to `from` and set `to`
+to `"60n"`.
+
+- `when` is a required single-line ngspice vector expression.
+- `crosses` is a required finite number in the signal's unit or a supply
+  fraction such as `{"frac_of": "vdd", "fraction": 0.5}`. Each corner uses
+  its own `corners.supply_v`. A missing rail is a request error (exit 1).
+- `edge` is `"rise"` (default), `"fall"` or `"either"`. The first crossing
+  at or after `after` wins. Omit `after` to search from the first saved
+  sample. An explicit time must be inside the transient. The time equals
+  `crossings.times[0]` for the same signal, level, edge and `from`.
+
+With an event bound, ngspice evaluates `of` and `when` as control-language
+vector expressions (`let`). Both must produce one value per time point.
+They cannot contain `<`, `>`, semicolons or backticks. Each corner
+interpolates the crossing and the expression at the window edges linearly
+between saved samples. `avg` and `rms` integrate over elapsed time. These
+results can differ slightly from a literal card on a coarse grid.
+`options.waveforms` works independently. The `batch` and `remote` backends
+require the `windowed_event` worker feature and dry-run a sample request
+on the worker before running the deck. Two literal bounds skip this check.
+
+If the example crosses at 42 ns and peaks at 0.4 V, the corresponding
+`corners[].measurements[]` entry looks like this.
+
+```json
+{"name": "peak_to_decision", "unit": "V", "value": 0.4, "status": "pass",
+ "margin": null, "windowed": {"from": 1.5e-8, "to": 4.2e-8}}
+```
+
+The times are in seconds. A missing crossing never substitutes the end of
+the analysis. By default the measurement grades `error` with a null value
+(exit 4). With [`on_unreached: "null"`](#unreached-meas-targets-measurementson_unreached)
+on the measurement, a completed solve reports `not_reached` and skips the
+limits. A missing vector, failed solve, timeout or start at or after the
+end still grades `error`. An empty window's diagnostic gives both times.
+
+#### Using cards in an analysis step
+
+Within an `analysis_steps[]` step, ngspice runs `meas` commands in order.
+A later command can use an earlier result as a bound. This example works
+when the decision edge is guaranteed to occur.
+
+```json
+{
+  "analysis_steps": [{
+    "name": "s", "analysis": {"kind": "tran", "args": "0.05n 80n"},
+    "measurements": [
+      {"name": "t_ev", "spice": ".meas tran t_ev when v(y)=0.6 rise=1 td=15n"},
+      {"name": "absx", "expr": "abs(v(x))", "intermediate": true},
+      {"name": "pk", "unit": "V", "spice": ".meas tran pk MAX absx from=15n to=t_ev"}
+    ]
+  }]
+}
+```
+
+If the edge never occurs, `to=t_ev` cannot be evaluated. The dependent
+card produces a syntax error and the corner grades `error` even with
+`on_unreached: "null"` on both cards. Use a single transient analysis
+with an event bound when a miss is an expected result.
 
 ### An expression in a `.meas` signal position must be wrapped in `par('...')`
 
@@ -22584,7 +22756,7 @@ the *response* echoes back.
 | `monte_carlo.window_scope` | string          | `"pooled"` (default) or `"per_corner"`: which `mean ± k*stddev` window gates status. `"per_corner"` fails a measurement if any `by_corner[]` window fails and adds `failing_corners` to its `monte_carlo` block; see "Pooled vs. per corner". |
 | `analysis`               | object            | `kind` (e.g. `"op"`, `"dc"`, `"ac"`, `"tran"`) and `args`, the engine-syntax analysis-card arguments. One analysis per corner. `"op"` is a valid `kind`, but see `measurements[]` below — it cannot be paired with a `.meas op` card; measure an operating-point quantity with `measurements[].expr` instead. Required unless the request declares `analysis_steps` instead; declaring both is an application error (exit 1). |
 | `analysis_steps[]`       | array\<object\>   | Issue #2482. Additive alternative to `analysis`: an ordered, non-empty sequence of named solves run inside each corner's one deck — each step `{name, analysis: {kind, args}, alter?, reset?, measurements?}` (`alter` values are a finite number, or `{"pwl": [t0, v0, ...]}` for a `pwl`-declared source). With it, the top-level `measurements[]` are **derived** `expr`s over `<step>.<measurement>` results. ngspice only (refused for `engine: "xyce"`); refuses `options.waveforms`/`--plot`. See "Several solves per corner (`analysis_steps[]`)" above for the full rules. |
-| `measurements[]`         | array\<object\>   | Each entry requires a `name` (stable response key) and **exactly one measurement form**. Declaring two or more forms, or none, is an application error (exit 1). See [Measurements that are not `.meas` cards](#measurements-that-are-not-meas-cards-measurementsexpr) and the form-specific sections that follow for accepted forms and their fields. Optional fields include `unit`, `optional` (issue #2925 — boolean, default `false`; `true` grades a value-less result `status: "absent"` instead of `error`, `spice`/`expr` on the scalar `analysis` only — see [Optional measurements](#optional-measurements-measurementsoptional)), `limits` (`min`/`max`, either optional; each a number or a supply-relative object — a string or boolean bound is refused up front, issue #10228, see [Measurement limits](#measurement-limits)), `k_sigma` (per-measurement override of `monte_carlo.k_sigma`), `population_limits` (issue #6967 — `{[max_k_sigma], [min_k_sigma], [quantization_variance]}` with at least one of the two bounds, a ceiling and a strict floor (issue #11153) on each `by_corner[]` population's `k·σ` dispersion with worst-corner aggregation; requires `monte_carlo` and a resolvable `k_sigma`; see [Population limits](#monte-carlo-statistics) under "Monte Carlo statistics"), and `plausible_range` (issue #2493 — `min`/`max`, either optional but at least one required; per-measurement plausibility bound, unscoped by `unit`; overrides `options.node_voltage_bounds` when both apply), and `spec_row` (issue #3778 — non-empty string, the spec row this measurement grades, echoed on the rollup entry only when declared; `klt signoff` item 5 derives a citation's row coverage from it, see `docs/cli/signoff.md` "Derived coverage". Same meaning as `spec_row` in `klt pex` delta rows). Optional `on_unreached` (issue #3108 — `"error"` (default) or `"null"`, `spice` only; see [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached)). Optional `on_absent` (issue #11903 — `"absent"` (default) or `"inconclusive"`, only on a measurement that declares `optional: true`; the opt-in grades a corner whose opted-in measurement is absent `inconclusive` and rolls that measurement up `inconclusive`, leaving every other entry unchanged; see [Absence that must not read as a pass](#absence-that-must-not-read-as-a-pass-measurementson_absent)). No `limits` -> reported, never fails; no `plausible_range` (and no applicable `options.node_voltage_bounds`) -> plausibility check never runs, exactly as before this issue. `spice`'s declared analysis type must be one ngspice's own `.MEASURE` implements (`dc`/`ac`/`tran`/`sp`) — there is no `.MEASURE OP`; a `.meas op` card is rejected up front (`SimError`), regardless of the request's own `analysis.kind`. `expr` must reduce to a single real scalar, must be one line, must have a name matching `[A-Za-z_][A-Za-z0-9_]*` unique across `measurements[]`, and is refused for `engine: "xyce"`. An entry may also be a **template**: write `{case}` where a copy's own names go and declare the scopes under `options.measurement_cases`, and `klt sim` expands the entry into one ordinary measurement per case before any of the rules above run — see [Measurement templates over a case list](#measurement-templates-over-a-case-list-optionsmeasurement_cases-issue-5731). |
+| `measurements[]`         | array\<object\>   | Each entry requires a `name` (stable response key) and **exactly one measurement form**. Declaring two or more forms, or none, is an application error (exit 1). See [Measurements that are not `.meas` cards](#measurements-that-are-not-meas-cards-measurementsexpr) and the form-specific sections that follow for accepted forms and their fields. Optional fields include `unit`, `optional` (issue #2925 — boolean, default `false`; `true` grades a value-less result `status: "absent"` instead of `error`, `spice`/`expr` on the scalar `analysis` only — see [Optional measurements](#optional-measurements-measurementsoptional)), `limits` (`min`/`max`, either optional; each a number or a supply-relative object — a string or boolean bound is refused up front, issue #10228, see [Measurement limits](#measurement-limits)), `k_sigma` (per-measurement override of `monte_carlo.k_sigma`), `population_limits` (issue #6967 — `{[max_k_sigma], [min_k_sigma], [quantization_variance]}` with at least one of the two bounds, a ceiling and a strict floor (issue #11153) on each `by_corner[]` population's `k·σ` dispersion with worst-corner aggregation; requires `monte_carlo` and a resolvable `k_sigma`; see [Population limits](#monte-carlo-statistics) under "Monte Carlo statistics"), and `plausible_range` (issue #2493 — `min`/`max`, either optional but at least one required; per-measurement plausibility bound, unscoped by `unit`; overrides `options.node_voltage_bounds` when both apply), and `spec_row` (issue #3778 — non-empty string, the spec row this measurement grades, echoed on the rollup entry only when declared; `klt signoff` item 5 derives a citation's row coverage from it, see `docs/cli/signoff.md` "Derived coverage". Same meaning as `spec_row` in `klt pex` delta rows). Optional `on_unreached` (issue #3108 — `"error"` (default) or `"null"` for `spice` or [an event bound](#event-bounds), see [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached)). Optional `on_absent` (issue #11903 — `"absent"` (default) or `"inconclusive"`, only on a measurement that declares `optional: true`; the opt-in grades a corner whose opted-in measurement is absent `inconclusive` and rolls that measurement up `inconclusive`, leaving every other entry unchanged; see [Absence that must not read as a pass](#absence-that-must-not-read-as-a-pass-measurementson_absent)). No `limits` -> reported, never fails; no `plausible_range` (and no applicable `options.node_voltage_bounds`) -> plausibility check never runs, exactly as before this issue. `spice`'s declared analysis type must be one ngspice's own `.MEASURE` implements (`dc`/`ac`/`tran`/`sp`) — there is no `.MEASURE OP`; a `.meas op` card is rejected up front (`SimError`), regardless of the request's own `analysis.kind`. `expr` must reduce to a single real scalar, must be one line, must have a name matching `[A-Za-z_][A-Za-z0-9_]*` unique across `measurements[]`, and is refused for `engine: "xyce"`. An entry may also be a **template**: write `{case}` where a copy's own names go and declare the scopes under `options.measurement_cases`, and `klt sim` expands the entry into one ordinary measurement per case before any of the rules above run — see [Measurement templates over a case list](#measurement-templates-over-a-case-list-optionsmeasurement_cases-issue-5731). |
 | `options.node_voltage_bounds` | object       | Issue #2493. Run-wide plausibility default (`min`/`max`, either optional but at least one required) — see "Plausibility bounds" above. **Voltage-scoped**: only auto-applies to a measurement declaring `unit: "V"` that has no own `plausible_range`. Omit for no default (today's behaviour, unchanged). |
 | `options.timeout_s`      | number            | Per-corner wall-clock budget. Must be finite. Defaults to `120`. Exceeding it kills the process and yields an `error`-status corner.                                                    |
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
