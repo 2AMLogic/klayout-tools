@@ -193,7 +193,9 @@ this document (and the code) win.
   See “Reusing matching jobs in a blocking sweep” below.
 - `--attach-deck ID` — select a deck when attaching by job ID to a batch job
   that ran a subset of the request. Repeat for every submitted deck. The job
-  must contain exactly the selected decks in request order.
+  must contain exactly the selected decks in request order. Only the selected
+  decks' files are compared with the job's (see "What a deck-list attach
+  compares" below), so an edit to another deck does not block the attach.
 - `--collect-partial` — with `--attach <batch-shards.json>`: read each shard's
   `status.json` once instead of waiting. Finished shards merge as in a plain
   attach; every other shard's units come back `lost_shard` and are listed in
@@ -4310,9 +4312,12 @@ fresh directory per run (or remove the file) to avoid counting a line twice.
 
 ### Waiting, job id, and re-attaching ([#2978](https://github.com/2AMLogic/klayout-tools/issues/2978))
 
-Unsharded `--attach <job_id>` checks the supplied request against the
-`request_sha256` in `<artifacts_dir>/batch-receipt.json` when that receipt is
-for the same job id. Corner receipts also record `attach_request_sha256`, the
+For a corner request, unsharded `--attach <job_id>` checks the supplied
+request against the `request_sha256` in `<artifacts_dir>/batch-receipt.json`
+when that receipt is for the same job id. A deck-list attach does not read
+that field: it compares deck ids and file contents, and accepts changed
+request settings (see "What a deck-list attach compares" below). Corner
+receipts also record `attach_request_sha256`, the
 same digest without `batch.capacity_retries`, `batch.max_units_per_job`,
 `options.max_workers` and `options.wall_clock_budget_s`, and a request that
 matches it is accepted too. A `--batch-set` flag (`--capacity-retries`,
@@ -4447,7 +4452,76 @@ leaves the other shards' unit directories as they are; collect a split run
 through its shard map (`--attach <batch-shards.json>`). A job whose submitted
 request cannot be read, or is not a deck-list request, is not attached
 either: it fails with `batch backend failed: …`, likewise before the outdir
-is touched. `--resume` is refused with `--submit-only` and `--attach`.
+is touched.
+
+**What a deck-list attach compares**
+([#12422](https://github.com/2AMLogic/klayout-tools/issues/12422)). Matching
+deck ids do not show that the job ran the files the request names now. Before
+polling, `klt` therefore also compares, for every requested deck, the SHA-256
+of the deck file, of each declared `inputs[]` file and of each staged
+`.include` / `.lib` file with the file the job was submitted with. A deck that
+differs in any of them is refused with `error.code:
+"attach_request_mismatch"`:
+
+```text
+--attach: the local files of deck(s) tt_27c differ from the ones their batch
+job was submitted with (tt_27c: deck tt.spice, include models.inc, batch job
+klt-sim-0123456789ab). Restore the submitted files and attach again, or submit
+the edited decks as a new job (refused before the output directory was
+modified)
+```
+
+The message names every differing deck, and for each one its job and the
+files that differ, as `deck`, `input` or `include` followed by the file's name
+inside the unit directory. Nothing under the outdir changes. Earlier versions
+collected such a job and reported the old deck's result, `status: "pass"`
+included, under the edited deck.
+
+The comparison applies on every attach route:
+
+- `--attach <job_id>`, whether `-o` holds the submit receipt or is fresh.
+- `--attach <job_id> --attach-deck ...`: only the selected decks are compared.
+- `--attach <batch-shards.json>`, with or without `--collect-partial`. Every
+  shard is compared before the first one is collected, so one differing deck
+  in any shard leaves the other shards' unit directories, and the map, as they
+  are. A shard the submit held back (`runner_version_refusal`) has no job and
+  is not compared.
+- A job killed at its whole-job ceiling: the attach is refused before any
+  unit is recovered from its `unit.json`.
+
+`klt` learns which files a job was submitted with in two ways. A submit
+receipt and a shard map record one digest per deck (`deck_inputs`); a deck
+whose local digest equals the recorded one has the submitted files, and the
+fleet is not read for it. That digest also covers the deck's `outputs`, its
+`timeout_s`, `models` and the worker options, so it can differ while every
+file is the same. For a deck it does not match, and for every deck when there
+is no record of the job (a fresh `-o`, or a map written before the digests
+were recorded), `klt` downloads the job's `inputs/` once and compares file by
+file. If that download fails, the attach is refused with `batch backend
+failed: …` and the outdir is untouched.
+
+An attach does **not** compare:
+
+- **Request settings.** On a job-id attach, `timeout_s`, `outputs`, `models`
+  and `options.ngspice_init` may differ from the submitted request, and the
+  job is still collected; the receipt's `request_sha256` is not read for a
+  deck list. The report describes the init lines the job ran
+  ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)). A shard
+  map attach is stricter: it still refuses a request whose JSON differs from
+  the one its map records
+  ([#9983](https://github.com/2AMLogic/klayout-tools/issues/9983)).
+- **Files the worker reads in place.** A target listed in
+  `units[].host_resolved`, such as `$PDK_ROOT/...`, was never uploaded. A
+  local file at that path is not compared and never causes a refusal; what the
+  worker read is in `units[].host_resolved_files`.
+- **A deck whose uploaded files cannot be read**: the job's `inputs/` no
+  longer holds its request document or one of that deck's files. The deck is
+  still collected, and its `units[]` row carries a `warning` diagnostic with
+  `code: "attach_files_not_compared"` that names the job. Compare that row's
+  `deck_sha256`, `input_sha256` and `include_sha256` with your local files
+  before using its result.
+
+`--resume` is refused with `--submit-only` and `--attach`.
 `--wait-for-capacity` combines with `--submit-only`. With `--attach` it is
 ignored, since a collection submits nothing
 ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)): the report

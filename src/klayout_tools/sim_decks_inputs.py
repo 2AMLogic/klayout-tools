@@ -85,15 +85,12 @@ def upload_snapshot(
         yield root, staged_digests(root)
 
 
-def submitted_digests(
-    config: sim_batch.BatchConfig, job_id: str, current: dict[str, str]
-) -> dict[str, str] | None:
-    """:func:`input_digests` of the decks ``job_id`` was submitted with, from
-    the ``inputs/`` it uploaded. ``None`` when those are not a complete
-    deck-list job: nothing then shows which files the job runs. A download
-    that fails raises :class:`~klayout_tools.sim_batch.BatchError`. Decks that
-    differ from ``current`` are reported on stderr, because they are paid for
-    again."""
+@contextlib.contextmanager
+def downloaded_inputs(config: sim_batch.BatchConfig, job_id: str) -> Iterator[str]:
+    """A temporary directory holding the ``inputs/`` that ``job_id`` uploaded.
+    A download that fails raises :class:`~klayout_tools.sim_batch.BatchError`.
+    One that finds nothing succeeds and leaves the directory empty, as the
+    AWS CLI does."""
     with tempfile.TemporaryDirectory(prefix="klt-batch-inputs-") as local_dir:
         sim_batch._run_checked(
             sim_batch._run_subprocess,
@@ -111,6 +108,19 @@ def submitted_digests(
             aws_transfer=True,
             redact=config.bucket,
         )
+        yield local_dir
+
+
+def submitted_digests(
+    config: sim_batch.BatchConfig, job_id: str, current: dict[str, str]
+) -> dict[str, str] | None:
+    """:func:`input_digests` of the decks ``job_id`` was submitted with, from
+    the ``inputs/`` it uploaded. ``None`` when those are not a complete
+    deck-list job: nothing then shows which files the job runs. A download
+    that fails raises :class:`~klayout_tools.sim_batch.BatchError`. Decks that
+    differ from ``current`` are reported on stderr, because they are paid for
+    again."""
+    with downloaded_inputs(config, job_id) as local_dir:
         try:
             ran = staged_digests(local_dir)
         except (OSError, ValueError, AttributeError, SimError):

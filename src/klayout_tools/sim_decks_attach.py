@@ -30,17 +30,17 @@ from . import (
     sim_batch_observer,
     sim_batch_plan,
     sim_decks,
+    sim_decks_attach_files,
     sim_decks_collect,
     sim_decks_jobs,
     sim_decks_reattach,
 )
 from .sim_batch_cancel import terminal_or_cancelled
+from .sim_decks_attach_files import ATTACH_MISMATCH_CODE as ATTACH_MISMATCH_CODE
 from .sim_decks_batch import ClientTimestamps
 from .sim_decks_shard_map import DeckShardManifest
 from .sim_errors import SimError, request_options
 from .sim_report_destination import enable_error_report
-
-ATTACH_MISMATCH_CODE = "attach_request_mismatch"
 
 
 def _require_matching_ids(job_id: str, ran: list[str], expected: list[str]) -> None:
@@ -132,6 +132,7 @@ def attach_single_job(
     worker_request: dict[str, Any],
     job_id: str,
     *,
+    request_dir: str,
     outdir: str,
 ) -> dict[str, Any]:
     """``--attach <job_id>`` for a deck list (issue #3958): stage, upload and
@@ -139,7 +140,9 @@ def attach_single_job(
     request, then poll and collect it exactly as a blocking run would. The
     request names the unit directories installed under ``outdir``, so a job
     submitted from another deck list is refused before it is polled
-    (issue #9140), and its collected report is checked again. The request's
+    (issue #9140), and its collected report is checked again. So is one
+    submitted with other deck, input or include files than the local ones
+    (issue #12422, :mod:`sim_decks_attach_files`). The request's
     own PDK policy grades the collected report (issue #9399): repeat
     ``--require-pdk-match`` at attach for a flag-only policy. Its init lines
     are not used: the job's own are (:func:`_with_submitted_init`). The
@@ -159,6 +162,9 @@ def attach_single_job(
         sim_batch.require_recorded_job(config, job_id)
         submitted = sim_batch._submitted_job_config(config, job_id)
         job_request = refuse_mismatched_job(submitted, job_id, expected)
+        uncompared = sim_decks_attach_files.refuse_changed(
+            request, submitted, job_id, request_dir=request_dir, outdir=outdir
+        )
         sim_decks_jobs.keep_reported_job(request, outdir)
         enable_error_report()
         report = sim_decks_collect.collect(
@@ -170,7 +176,7 @@ def attach_single_job(
             policy=request,
         )
         sim_decks_reattach.settle_receipt(outdir, job_id, report)
-        return report
+        return sim_decks_attach_files.note_uncompared(report, uncompared)
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
 

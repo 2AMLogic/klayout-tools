@@ -16,13 +16,13 @@ from . import (
     sim_batch_launch_fields,
     sim_batch_launch_process,
     sim_batch_observer,
-    sim_batch_plan,
     sim_batch_receipt,
     sim_batch_shards,
     sim_batch_transport,
     sim_deck_init_provenance,
     sim_decks,
     sim_decks_attach,
+    sim_decks_attach_files,
     sim_decks_batch,
     sim_decks_collect,
     sim_decks_pool,
@@ -421,6 +421,9 @@ def attach_split(
     manifest = DeckShardManifest.from_document(manifest_path, document)
     slices = document[SLICES_KEY]
     collection_request = sim_batch_shards.without_submission_only(request)
+    uncompared = sim_decks_attach_files.refuse_changed_shards(
+        collection_request, manifest, slices, request_dir=request_dir
+    )
     reports: list[dict[str, Any]] = []
     shards: list[dict[str, Any]] = []
     unfinished: list[dict[str, Any]] = []
@@ -431,13 +434,7 @@ def attach_split(
         _files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         units = worker[sim_decks.DECKS_FIELD]
         try:
-            config = sim_batch.resolve_batch_config(
-                sub,
-                corner_count=1,
-                timeout_s=sim_batch_plan.deck_serial_worst_s(units),
-                check_runner=False,
-                check_budget_ceiling=False,
-            )
+            config = sim_decks_reattach._collect_config(sub, units)
             report, state = sim_decks_reattach.attach_shard(
                 config,
                 manifest,
@@ -465,7 +462,7 @@ def attach_split(
     extra = config.launch_environment(shards=shards)
     if unfinished:
         extra.update(unfinished_shards=unfinished, resumable=True)
-    return merge_reports(
+    merged = merge_reports(
         reports,
         shards,
         outdir=outdir,
@@ -473,6 +470,7 @@ def attach_split(
         order=_order(request),
         extra_remote=extra,
     )
+    return sim_decks_attach_files.note_uncompared(merged, uncompared)
 
 
 def attach(
@@ -496,5 +494,5 @@ def attach(
                 collect_partial=collect_partial,
             )
     return sim_decks_attach.attach_single_job(
-        request, worker_request, attach_job_id, outdir=outdir
+        request, worker_request, attach_job_id, request_dir=request_dir, outdir=outdir
     )
