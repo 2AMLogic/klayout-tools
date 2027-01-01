@@ -64,11 +64,10 @@ def merge_sim_options(target: dict[str, Any], options: dict[str, Any]) -> None:
     """Add what the characterize request forwards into one generated ``klt
     sim`` request's ``options`` (``target``), in place.
 
-    ``osdi_preload`` (issue #2513) is already resolved to absolute paths
-    against the characterize request's directory, so it means the same thing
-    from the generated request's own (work) directory. The solver aids and
-    ``stage_model_inputs`` are what :func:`resolve_sim_options` validated
-    once, up front. A key the request did not set is not added.
+    ``osdi_preload`` (issue #2513) already has absolute paths for request-local
+    files. Off-host requests retain runner paths and ``pdk_relative`` objects.
+    The solver aids and ``stage_model_inputs`` are what :func:`resolve_sim_options`
+    validated up front. A key the request did not set is not added.
     """
     if options["osdi_preload"]:
         target["osdi_preload"] = list(options["osdi_preload"])

@@ -857,11 +857,13 @@ library, and several open PDKs ship their core devices that way — IHP's
 device in the cell's netlist fails with `Unable to find definition of model
 …` and the whole grid errors.
 
-`options.osdi_preload` is a list of `.osdi` paths, resolved against this
-request's directory and existence-checked before any testbench is written.
-They are forwarded as-is to the generated `klt sim` request's own
-[`options.osdi_preload`](sim.md#osdi-verilog-a-model-preload) (issue #2513),
-which emits them as `pre_osdi` commands inside the `.control` block `klt sim`
+`options.osdi_preload` accepts `.osdi` paths and `{"pdk_relative": "..."}`
+objects. Relative strings use the request's directory. Objects use the
+variant selected by `models.pdk`. Before writing any testbench,
+`klt characterize` checks that each file it needs on this host exists.
+It forwards the entries in order to each generated `klt sim` request's
+[`options.osdi_preload`](sim.md#osdi-verilog-a-model-preload) (issue #2513).
+`klt sim` emits them as `pre_osdi` commands inside the `.control` block it
 generates for each corner. The generated testbench itself carries **no**
 `.control` block — it is a plain circuit body, per [`sim.md`](sim.md)'s "a
 circuit body, not a full deck" convention — and `klt sim`'s report records
@@ -872,13 +874,12 @@ unless the request sets
 [`options.stage_model_inputs`](#staging-model-inputs-optionsstage_model_inputs),
 which uploads them with each job.
 
-For `--backend batch` (or `remote`), name the library the way `klt sim` does
-(issue #3819): a literal `$PDK_ROOT/<rel>.osdi`, or a path under
+To use a library on the `batch` or `remote` runner (issue #3819), write
+a literal `$PDK_ROOT/<rel>.osdi` or a string path under
 `models.pdk_root`. Such an entry is image-baked on the runner, so
 `klt characterize` does not expand or existence-check it on the submitting
 host and forwards it **unexpanded** to the generated `klt sim` request.
-Host-local entries keep the resolve + existence check, and a mixed list keeps
-its declared order. On the `local` backend the same `$PDK_ROOT/...` entry is
+On the `local` backend the same `$PDK_ROOT/...` entry is
 still existence-checked (`osdi_preload file not found` when `PDK_ROOT` is unset).
 This is also the fix for `osdi_abi_mismatch` on a host with ngspice < 44.
 
@@ -990,6 +991,14 @@ model files used the runner's.
 - On `local`/`local-parallel` (the default here) the option is accepted and
   has no effect, as in `klt sim`: those backends read the files where they
   are.
+
+To upload your copy of a PDK binary, set `models.pdk` and use an entry
+such as `{"pdk_relative": "libs.tech/ngspice/osdi/psp103.osdi"}` in
+`options.osdi_preload`. With staging on, the submitter resolves the file
+inside the selected variant, honoring `models.pdk_root`. With staging off,
+the runner resolves it. The runner always resolves `$PDK_ROOT/<rel>`,
+`${PDK_ROOT}/<rel>` and string paths under `models.pdk_root` on `batch` and
+`remote`. Those strings never trigger an upload, even with staging on.
 
 What is staged, the size caps and the refusals are `klt sim`'s and are
 described on its page. To confirm what a run was given, read `options` in a
@@ -1157,7 +1166,7 @@ says which input edge produces the *rising* output edge under this arc's own
 | `options.split_grid` | integer | Same as `--split-grid`. Default `1`. |
 | `options.keep_artifacts` | boolean | Keep the ngspice log/deck. Default `false`; `--keep-artifacts` overrides. |
 | `options.resume` | boolean | Same as `--resume`. Default `false`. |
-| `options.osdi_preload` | array of string | `.osdi` shared libraries to `pre_osdi`, forwarded to `klt sim`'s `options.osdi_preload`. See "OSDI (Verilog-A) model preload". |
+| `options.osdi_preload` | array of strings or `{pdk_relative}` objects | `.osdi` shared libraries to `pre_osdi`, forwarded to `klt sim`'s `options.osdi_preload`. See "OSDI (Verilog-A) model preload". |
 | `options.ngspice_options` | object | Allowlisted ngspice solver `.options`, forwarded to `klt sim`'s `options.ngspice_options` on every generated deck. See "Solver aids". |
 | `options.ngspice_init` | array of string | `.spiceinit` lines, forwarded to `klt sim`'s `options.ngspice_init` on every generated deck. See "Solver aids". |
 | `options.nodeset` | array of `{match, values}` | Initial-guess hints, forwarded to `klt sim`'s `options.nodeset` on every generated deck. See "Solver aids". |

@@ -25,6 +25,7 @@ from test_characterize_sim_options import (
     _resume_leg,
 )
 from test_characterize_split import _stub_run_sim
+from test_sim_osdi_pdk_relative import ENTRY, VARIANT, _install
 
 _MODELS = ".model nfet_demo nmos level=1\n.model pfet_demo pmos level=1\n"
 
@@ -43,7 +44,9 @@ def _generated(calls: list) -> list[tuple[str, dict]]:
     return [(path, json.loads(Path(path).read_text())) for path, _ in calls]
 
 
-def _staged_model_names(path: str, sim_request: dict) -> list[str]:
+def _staged_model_names(
+    path: str, sim_request: dict, backend: str = "batch"
+) -> list[str]:
     """The model files `klt sim` would upload for this generated request on an
     off-host backend, by its own stager."""
     job = sim_staging.stage_sim_job(
@@ -51,7 +54,7 @@ def _staged_model_names(path: str, sim_request: dict) -> list[str]:
         sim_request["netlist"],
         request_dir=os.path.dirname(path),
         netlist_staged_name="netlist.cir",
-        backend="batch",
+        backend=backend,
     )
     return [staged.staged_name for staged in job.model_files]
 
@@ -151,7 +154,75 @@ def test_true_reaches_every_split_leg_of_every_cell(tmp_path, monkeypatch, backe
             "ngspice_options": {"itl1": 400},
             "stage_model_inputs": True,
         }
-        assert _staged_model_names(sim_path, sim_request) == ["models.lib"]
+        assert _staged_model_names(sim_path, sim_request, backend) == ["models.lib"]
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize("with_runner_paths", [False, True])
+def test_stages_pdk_relative_osdi_with_pinned_root(
+    tmp_path, monkeypatch, backend, with_runner_paths
+):
+    """A variant object requests the submitter's binary even when its absolute
+    path would tell the stager to use the runner's copy."""
+    calls: list = []
+    monkeypatch.setattr(sim, "run_sim", _stub_run_sim(calls))
+    root = tmp_path / "pdk"
+    device = _install(root)
+    (root / VARIANT / "models.lib").write_text(_MODELS)
+    local = tmp_path / "local.osdi"
+    local.write_bytes(b"request binary")
+    runner = (
+        ["$PDK_ROOT/image.osdi", str(root / "baked.osdi")] if with_runner_paths else []
+    )
+    request = _inverter_request(
+        tmp_path,
+        models={"lib": "models.lib", "pdk": VARIANT, "pdk_root": str(root)},
+        options={
+            "stage_model_inputs": True,
+            "osdi_preload": [ENTRY, *runner, local.name],
+        },
+    )
+    path = _write_request(tmp_path, request)
+
+    characterize.run_characterize(
+        str(path), outdir=str(tmp_path / "o"), backend=backend
+    )
+
+    ((sim_path, sim_request),) = _generated(calls)
+    assert _staged_model_names(sim_path, sim_request, backend) == [
+        "models.lib",
+        device.name,
+        local.name,
+    ]
+    assert sim_request["options"]["osdi_preload"] == [ENTRY, *runner, str(local)]
+
+
+def test_batch_checks_for_missing_variant_binary_only_when_staging(
+    tmp_path, monkeypatch
+):
+    calls: list = []
+    monkeypatch.setattr(sim, "run_sim", _stub_run_sim(calls))
+    root = tmp_path / "pdk"
+    (root / VARIANT / "libs.tech").mkdir(parents=True)
+    request = _inverter_request(
+        tmp_path,
+        models={"pdk": VARIANT, "pdk_root": str(root)},
+        options={"osdi_preload": [ENTRY], "stage_model_inputs": True},
+    )
+    outdir = tmp_path / "o"
+    path = _write_request(tmp_path, request)
+    with pytest.raises(
+        characterize.CharacterizeError, match=r"osdi_preload\[0\].*file not found"
+    ):
+        characterize.run_characterize(str(path), outdir=str(outdir), backend="batch")
+    assert not calls and not outdir.exists()
+
+    request["options"]["stage_model_inputs"] = False
+    path = _write_request(tmp_path, request)
+    characterize.run_characterize(str(path), outdir=str(outdir), backend="batch")
+    ((sim_path, sim_request),) = _generated(calls)
+    assert sim_request["options"]["osdi_preload"] == [ENTRY]
+    assert _staged_model_names(sim_path, sim_request) == []
 
 
 @pytest.mark.parametrize("options", [{}, {"stage_model_inputs": False}])
