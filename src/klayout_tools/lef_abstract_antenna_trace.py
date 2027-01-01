@@ -66,6 +66,12 @@ class AntennaStack:
             name if name in routing_layers else None
             for name in (gds_to_lef.get(pair) for pair in deck.metals)
         ]
+        # A missing thickness on a layer with a side-area rule is reportable.
+        self.side_area_thickness_um: dict[str, float | None] = {
+            name: layer["thickness_um"]
+            for name, layer in routing_layers.items()
+            if layer["has_antenna_side_area_ratio"]
+        }
         self.cut_names = [
             name if name in cut_layers else None
             for name in (gds_to_lef.get(pair) for pair in deck.vias)
@@ -207,6 +213,17 @@ class AntennaStack:
     def um2(self, shapes: Any) -> float:
         """A merged Region's area in um^2."""
         return round(shapes.area() * self._dbu2_um2, 9)
+
+    def side_area_um2(self, metal: Any, port: Any | None, thickness_um: float) -> float:
+        """Sidewall area of merged net metal outside the pin's PORT, in um^2.
+
+        Clip the original edges to avoid creating a sidewall at the join
+        where a wire continues into a PORT on the same layer.
+        """
+        perimeter = (
+            metal.perimeter() if port is None else (metal.edges() - port).length()
+        )
+        return round(perimeter * self._layout.dbu * thickness_um, 9)
 
 
 def _mim_landings(

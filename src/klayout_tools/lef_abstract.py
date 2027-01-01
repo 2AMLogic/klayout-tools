@@ -103,10 +103,10 @@ def run_lef_abstract(
     For a descriptor-only black box, pass ``layout_path=None`` and omit ``top``.
 
     ``antenna=True`` (the CLI's ``--antenna``, issue #11330) additionally
-    traces each ``PIN``'s net through the layout and writes its
-    ``ANTENNAGATEAREA`` / ``ANTENNADIFFAREA`` / ``ANTENNAPARTIALMETALAREA``
-    statements; every pin's ``antenna`` report block then carries the areas
-    written, or the reason none were computed. Off, no ``ANTENNA*``
+    traces each ``PIN``'s net through the layout and writes gate, diffusion
+    and partial metal areas, including side area where the tech LEF limits
+    it. Each pin's ``antenna`` block reports the values and the reasons for
+    any unavailable measurements. Off, no ``ANTENNA*``
     statement is written. See docs/cli/lef-abstract.md, "Antenna areas".
 
     The structural self-check reads the written LEF back from disk. Check

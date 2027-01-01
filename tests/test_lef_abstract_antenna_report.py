@@ -43,6 +43,15 @@ from klayout_tools.lef_abstract_antenna import (
 )
 from klayout_tools.lef_abstract_write import antenna_statements
 
+_PWL_TECH_LEF = _TECH_LEF_WITH_MET2.replace(
+    "END li1",
+    """  THICKNESS 0.10 ;
+  ANTENNADIFFSIDEAREARATIO PWL (
+    ( 0 75 ) ( 0.0125 75 ) ( 0.0225 85.125 ) ( 22.5 10200 )
+  ) ;
+END li1""",
+)
+
 
 def test_pin_on_a_routing_layer_the_deck_does_not_stack_is_no_net(
     tmp_path, monkeypatch
@@ -161,6 +170,17 @@ def test_without_the_opt_in_no_antenna_statement_is_written(tmp_path, monkeypatc
     for pin in report["pins"]:
         assert pin["antenna"] == {"status": "not_computed", "reason": "opt_in_off"}
     assert report["warnings"] == []
+    with_rules, other_lef = _run(
+        tmp_path,
+        monkeypatch,
+        _two_pin_block(),
+        _descriptor(IN_PIN, OUT_PIN),
+        antenna=False,
+        tech_lef=_PWL_TECH_LEF,
+    )
+    assert other_lef == lef
+    assert with_rules["pins"] == report["pins"]
+    assert with_rules["warnings"] == []
 
 
 def test_synthesized_and_missing_ports_are_not_computed(tmp_path, monkeypatch):
@@ -309,7 +329,7 @@ def test_no_layout_with_antenna_is_a_usage_error(tmp_path):
 
 
 def test_cli_antenna_json_and_text(tmp_path, monkeypatch, capsys):
-    _install(tmp_path, monkeypatch)
+    _install(tmp_path, monkeypatch, tech_lef=_PWL_TECH_LEF)
     block = _two_pin_block()
     layout_path = tmp_path / "block.gds"
     block.layout.write(str(layout_path))
@@ -332,19 +352,40 @@ def test_cli_antenna_json_and_text(tmp_path, monkeypatch, capsys):
     assert _pin(payload, "IN")["antenna"]["lef_statements"] == [
         "ANTENNAGATEAREA 0.240000",
         "ANTENNAPARTIALMETALAREA 0.391000 LAYER li1",
+        "ANTENNAPARTIALMETALSIDEAREA 0.494000 LAYER li1",
+    ]
+    assert _pin(payload, "OUT")["antenna"]["lef_statements"] == [
+        "ANTENNADIFFAREA 0.400000",
+        "ANTENNAPARTIALMETALAREA 0.266900 LAYER li1",
+        "ANTENNAPARTIALMETALSIDEAREA 0.348000 LAYER li1",
     ]
     assert payload["self_check"]["status"] == "pass"
+    assert payload["warnings"] == []
 
     assert main(argv) == 0
     text = capsys.readouterr().out
     assert (
         "    antenna: gate=0.240000 um^2, diff=0.000000 um^2, "
-        "metal=[li1=0.391000] um^2" in text
+        "metal=[li1=0.391000] um^2, side=[li1=0.494000] um^2" in text
     )
     assert (
         "    antenna: gate=0.000000 um^2, diff=0.400000 um^2, "
-        "metal=[li1=0.266900] um^2" in text
+        "metal=[li1=0.266900] um^2, side=[li1=0.348000] um^2" in text
     )
+
+    missing = _PWL_TECH_LEF.replace("THICKNESS 0.10 ;", "")
+    _install(tmp_path, monkeypatch, tech_lef=missing)
+    assert main(argv) == 0
+    text = capsys.readouterr().out
+    assert "side=[li1=unavailable (missing_thickness)]" in text
+    assert "pin 'IN': ANTENNAPARTIALMETALSIDEAREA on li1" in text
+
+    _install(tmp_path, monkeypatch)
+    assert main(argv) == 0
+    text = capsys.readouterr().out
+    assert "metal=[li1=0.391000] um^2\n" in text
+    assert "metal=[li1=0.266900] um^2\n" in text
+    assert "side=[" not in text
 
 
 def test_text_output_says_when_nothing_was_computed(tmp_path, monkeypatch, capsys):
