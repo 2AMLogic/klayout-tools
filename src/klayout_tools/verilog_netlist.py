@@ -133,21 +133,15 @@ declared bus in its declared direction, and a plain concatenation operand
 must be declared. Replication (`{N{x}}`), a
 nested concatenation, an unsized or `x`/`z` constant, a constant whose value
 does not fit its width, and any other expression stay rejected. The per-bit
-nets are bound to the cell's real per-bit pins only in
-:func:`convert_gate_level_verilog`, once the PDK pin order is known: a
-library cell's `<PORT>[<index>]` pins are ordered by **numeric bit index,
-descending** (the highest index is the MSB -- the `[N-1:0]` convention
-every real vector-ported macro checked declares its Verilog ports with:
-sky130's OpenRAM `sky130_sram_*` and gf180mcu's `gf180mcu_fd_ip_sram__*`,
-whose `.subckt`/`.cdl` pins are named `din0[31]`..`din0[0]` / `D[7]`..`D[0]`).
-The index, not the pin's position in the `.subckt` header, decides the
-binding, so a library that declares its bits in another header order still
-binds correctly; a library whose bus pins are not named `<PORT>[<index>]`
-(e.g. `D<7>`) has no per-bit pins to bind and fails loudly rather than
-guessing. A width mismatch between the expression and the pin
-count is an error naming the instance, port and both widths, never a
-silent truncate or pad. (An `assign` right-hand side keeps its own,
-narrower concatenation grammar above -- unchanged by this.)
+nets are bound to the cell's real per-bit pins in
+:func:`convert_gate_level_verilog`, once the PDK pin order is known.
+Library pins accept a single numeric index in square or angle brackets
+(`D[7]` or `D<7>`, issue #12464). Binding uses **descending numeric index**
+regardless of `.subckt` header order, following the `[N-1:0]` convention.
+The emitted SPICE keeps the original pin names and header order. If two
+pins declare the same bit of a connected port, the error names both pins.
+A width mismatch names the instance, port and both widths. An `assign`
+right-hand side keeps its own narrower concatenation grammar above.
 
 Anything else -- positional instance connections, a non-constant
 expression, `always`/`case`/other behavioral statements -- raises
@@ -259,8 +253,8 @@ def convert_gate_level_verilog(
     `.A(net)` alike -- still errors.
 
     A multi-bit connection (issue #2657) is bound here, where the real pin
-    names are first known, by :func:`_bind_connections`: a library cell's
-    `<PORT>[<index>]` pins in descending numeric index order, a parsed
+    names are first known. :func:`_bind_connections` binds a library cell's
+    pins (`D[7]` or `D<7>`) in descending numeric index order and a parsed
     sub-module's bit-expanded ports in their declared order.
 
     ``port_case_folds`` (issue #4815), when given, is extended with one
