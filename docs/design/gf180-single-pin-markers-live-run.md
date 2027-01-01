@@ -257,13 +257,15 @@ fleet job submitted without one, and refuses a `klt` that does not report it.
 
 A rerun of a different tree needs a `dist/<wheel>` built from the commit it
 is submitted with (`uv build --wheel`) and that commit as `--commit`. The
-driver, its three companion modules and their offline tests are
+driver, its three companion modules, the wheel venv they share with the
+sky130 SRAM SPEF benchmark and their offline tests are
 `scripts/gf180_single_pin_live_verify.py`,
 `scripts/_gf180_single_pin_checks.py`,
 `scripts/_gf180_single_pin_verdict.py`,
-`scripts/_gf180_single_pin_job.py`,
-`tests/test_gf180_single_pin_live_verify.py` and
-`tests/test_gf180_single_pin_job_verdict.py`.
+`scripts/_gf180_single_pin_job.py`, `scripts/_klt_wheel_venv.py`,
+`tests/test_gf180_single_pin_live_verify.py`,
+`tests/test_gf180_single_pin_job_verdict.py` and
+`tests/test_klt_wheel_venv.py`.
 
 **What it took to run.** Four submits led to this run. `rs-klt9202-34c8495c`
 stopped after 7 s at `klt pdk find` (the image has no PDK, §3) and is why

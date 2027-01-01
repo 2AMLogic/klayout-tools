@@ -82,13 +82,24 @@ UNMODELED_DEVICE_MARKERS: dict[tuple[int, int], str] = {
 #: transcribe (issue #3854): the pad rules (``Pad.*``) and the latch-up rules
 #: (``LU.*``). They need layers outside the curated set (``dfpad``, EdgeSeal)
 #: and compound expressions ``DrcRule`` cannot evaluate. The ``*R`` pad ids
-#: are the runset's recommended-only rules (``$recommendedRules``); the
+#: are the runset's recommended-only rules (``$recommendedRules``); these
 #: ``LU.*`` ids are gated by ``$latchUpRules``. ESD structures have no rule id
 #: in the runset (only ``Recog.esd`` device recognition, absent from
 #: ``EXTRACTION_DECK``), so nothing ESD-related can be listed here.
+#:
+#: ``LU.b`` is the one latch-up id that runset does not define (issue
+#: #12495). It is the whole of the main deck's ``feol/7_2_latchup.drc`` table
+#: (DRM 7.2, ``unless PRECHECK_DRC``): max. space from any portion of N+Activ
+#: inside PWell to a pSD-PWell tie, 20.00 um (``drc_rules['LU_b']``). The
+#: runset grows the ties by that distance in 0.5 um octagon steps and reports
+#: each N+Activ polygon the result does not reach. ``DrcRule``'s
+#: ``"tap_distance"`` check reads gf180mcu's well and implant layers
+#: (``TapDistanceSpec``) and no rule in ``DECK`` uses it, so an NFET row with
+#: no substrate tie within 20 um reads ``clean``.
 #: Remove an id here when its rule is added.
 _PAD_LATCHUP_UNMODELED_RULES: tuple[str, ...] = (
     "LU.a",
+    "LU.b",
     "LU.c",
     "LU.c1",
     "LU.d",
