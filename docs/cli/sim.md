@@ -4908,9 +4908,22 @@ combinations. `pool_error_counts` counts only the errors it printed during the
 **final refused launch call**. Across that call's internal attempts, each
 instance-type/subnet pair counts once per error code. A row missing either
 identifier counts as one observation. The summary omits subnet IDs and says
-when the provisioner printed no per-pool error codes. If a split deck
-`--submit-only` reports multiple failures, the structured fields describe the
-first failing shard in shard order, the same shard that supplies `error.code`.
+when the provisioner printed no per-pool error codes. If several shards fail,
+`image_profile`, `limit` and `pool_error_counts` describe the shard that
+supplies the capacity code.
+
+**Partial launches on a split submit.** For a deck list or corner grid,
+either capacity code can mean that other shards already launched. The command
+exits 1 without a receipt. Check `error.launched_job_ids` for the jobs marked
+`launched` in shard order, including those from earlier attempts. The field
+is absent when no row is `launched`. Use `--job-status JOB_ID` to check
+whether a job is still running.
+
+Keep `batch-shards.json` and repeat `--submit-only` with the same request,
+split settings and **same `-o` directory**. This retries only `pending` and
+`submitted` shards under their original IDs. A fresh directory can duplicate
+work and charges. To collect available results without launching more jobs,
+use `--attach <outdir>/batch-shards.json --collect-partial`.
 
 `--list-jobs` reports remaining instance capacity only for a confirmed empty
 reservation ledger. With holds, it can still report remaining vCPU by subtracting
