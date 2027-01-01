@@ -10,8 +10,9 @@ routed DEF + SPEF):
 
 - the default export is unchanged (``(TIMESCALE 1ps)``, no new fields);
 - the explicit-unit export has ``(TIMESCALE 1ns)``, equals the default
-  file with every value moved three decimal places (``DATE`` excluded), and
-  reports the hash of the delivered bytes;
+  file with every value moved three decimal places -- byte for byte, both
+  being separate engine runs delivered with the one fixed ``DATE`` (issue
+  #12499) -- and reports the hash of the delivered bytes;
 - a loaded, timed Icarus control (output loads 0.02 pF and 0.2 pF, the
   issue's measured pair, 0.080 ns and 0.790 ns there) passes only with the
   converted file: no SDF, a header-only rewrite, and the raw ps file
@@ -57,15 +58,11 @@ _NEEDS_ICARUS = pytest.mark.skipif(not HAVE_ICARUS, reason="iverilog/vvp not ins
 
 #: The issue's measured loads and edge delays (OpenROAD 26Q3-1510).
 _MEASURED_NS = {"0.02": Decimal("0.080"), "0.2": Decimal("0.790")}
-_DATE = re.compile(r'\(DATE "[^"]*"\)')
+_FIXED_DATE = '(DATE "Thu Jan 01 00:00:00 1970")'
 
 
 def _sha256(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _undated(text: str) -> str:
-    return _DATE.sub("(DATE)", text)
 
 
 @pytest.fixture(scope="module")
@@ -100,11 +97,14 @@ def _assert_converted(default_sdf: Path, unit_sdf: Path) -> None:
     unit_text = unit_sdf.read_text(encoding="utf-8")
     assert "(TIMESCALE 1ps)" in default_text
     assert "(TIMESCALE 1ns)" in unit_text and "(TIMESCALE 1ps)" not in unit_text
+    # Two engine runs, so two wall-clock stamps; both are delivered fixed.
+    assert default_text.count(_FIXED_DATE) == unit_text.count(_FIXED_DATE) == 1
+    assert default_text.count("(DATE ") == unit_text.count("(DATE ") == 1
     # Moving every value back three places restores the default file.
     back, original = convert_sdf_text(unit_text, "1ps")
     assert original == "1ns"
-    assert _undated(back) == _undated(default_text)
-    assert _undated(convert_sdf_text(default_text, "1ns")[0]) == _undated(unit_text)
+    assert back == default_text
+    assert convert_sdf_text(default_text, "1ns")[0] == unit_text
 
 
 def test_place_and_route_default_and_explicit_unit(routed):

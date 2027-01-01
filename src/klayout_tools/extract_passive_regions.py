@@ -34,9 +34,6 @@ from .extract_cap_top_plate import (
 from .extract_cap_top_plate import (
     capacitor_top_via_overlap_region as capacitor_top_via_overlap_region,
 )
-from .extract_mom_capacitor import (
-    _build_mom_capacitor_extractor as _build_mom_capacitor_extractor,
-)
 from .extract_mom_capacitor_class import (
     mom_capacitor_device_class as mom_capacitor_device_class,
 )

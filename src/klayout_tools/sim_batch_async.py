@@ -58,7 +58,7 @@ from .sim_batch_shards import (  # noqa: F401
     shard_attach_scope,
     shard_map_request_fields,
 )
-from .sim_batch_stale import stale_fields
+from .sim_batch_stale import clock_fields
 from .sim_batch_submit_plan import (
     open_submit_manifest,
     receipt_unit_starts,
@@ -423,12 +423,12 @@ def read_job_status(
     nothing, whatever the state (an ``interrupted`` job is the fleet's own
     reconcile to relaunch).
 
-    A non-terminal job whose ``updated_at`` is older than its staleness
-    threshold additionally carries ``stale: true`` and ``stale_seconds``
-    (the age of ``updated_at``): :data:`~klayout_tools.sim_batch_stale.
-    STALE_AFTER_S`, or for an old ``running`` / ``executing`` record the
-    job's own submitted timeout when that is longer (one bounded, best-effort
-    ``job.json`` read, issue #9712). ``state`` stays the runner's own value.
+    For running jobs, ``running_seconds`` measures wall time from a usable
+    ``started_at`` to this read. The runner's ``elapsed_seconds`` stays unchanged.
+    Stale non-terminal records include ``stale: true`` and ``stale_seconds``
+    (the age of ``updated_at``). For old ``executing`` records, see
+    :mod:`~klayout_tools.sim_batch_stale` for the ``job.json`` timeout check.
+
     Return the request digest, unit count, shard position and submit token
     when present in the staged object metadata.
     ``request_path`` is named in the text-only never-started commands; ``now``
@@ -469,7 +469,7 @@ def read_job_status(
             payload[key] = document[key]
     if state == "failed":
         payload.update(failed_job_exit_reason(config, job_id, document, run))
-    payload.update(stale_fields(config, job_id, state, document, run, now))
+    payload.update(clock_fields(config, job_id, state, document, run, now))
     payload.update(status_fields(config, job_id, job_head, run))
     if payload["terminal"] and (version := read_runner_version(config, job_id, run)):
         payload["runner_klt_version"] = version

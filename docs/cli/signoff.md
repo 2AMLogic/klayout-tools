@@ -2008,6 +2008,24 @@ Envelope aggregation has always reported this state at
 `checks[].detail.coverage_state`/`coverage_error`; `--manifest` refusing
 with the same message is what makes the two modes agree (issue #5643).
 
+**Item 11 reads two blocks from its `erc` part** (issue #12500). A `klt erc`
+report states its antenna checks in `coverage` and its connectivity checks in
+`erc_coverage`, and the connectivity checks are the ones item 11 grades. Both
+blocks answer to the same validator, and `detail.coverage_error` says which
+one was refused:
+
+| `detail.coverage_error` | Block refused |
+| --- | --- |
+| The validator's message alone, e.g. `"skipped: work records require id and reason and disallow extra fields"` | A `coverage` block, on the part `detail.cited_evidence` names |
+| The same message behind an `erc_coverage: ` prefix, e.g. `"erc_coverage: skipped: work records require id and reason and disallow extra fields"` | The connectivity block of the cited ERC report, which `detail.cited_evidence` names |
+
+The prefix is the block's key in the ERC report, so a connectivity error
+points at the list to repair: `erc_coverage.skipped` in the example. The usual
+fix is to re-run `klt erc` and cite the new report: `klt erc` runs the same
+validator on the block before writing it. `erc_coverage: null` is refused as
+`"erc_coverage: coverage must be an object"`. A report with no `erc_coverage`
+key at all states no connectivity block and is graded as before.
+
 ### A sim envelope that applied no bound (`no_limits_checked`)
 
 Issue #3769: `klt sim` counts a produced measurement with no `limits` as a
@@ -4970,7 +4988,7 @@ an inventory the author did not write.
 | | `uncited_rows`: list of `{"row": "<id>", "issue": <positive int>}` | no | one `uncited_row` check per entry (role `row`), **passing**: the known, owned gap and the issue that owns closing it are visible to the grader instead of the row being dropped from `spec_rows` — item 8's counterpart of item 9's `unbenched_rows`. The `row` must be declared in `spec_rows` and have no cited paths: a row that is both listed and cited, a row not in `spec_rows`, or a malformed entry is refused (exit `1`). Whether an uncited row should fail T1 item 8 is a grading-policy decision this producer does not make. *First ships in `klt 0.10.0`; `v0.9.2` refuses `uncited_rows` as an unknown field.* |
 | | `envelope_checks`: `{envelope path: command}` | yes, one per cited envelope | each command exits `0` (`command`, role `freshness`) — e.g. the cited verb's own `--check`: `klt yield --check <report>` for a cited `klt yield` report (it re-hashes the `samples`/`limits` files the report names, resolving a relative recorded path from the command's working directory — so write the `cwd` of the entry, or run the attest, where those paths resolve; see [`yield.md`](yield.md#verifying-a-committed-report---check)), `klt sim --check <report>` for a sim report ([`sim.md`](sim.md)), `klt drc --check <report>` for a DRC report, or `klt pex --check <report>` for a PEX report ([`pex.md`](pex.md)). The PEX check exits `3` when a recorded input has changed or cannot be verified. Recognition uses the same classifier as `--manifest` grading (valid JSON with `schema_version`, a self-declared `kind: generic` or a native verb shape); it does not check kind, verdict or hashes -- all content verification beyond recognition is this command's job |
 | | `external_records`: list of repo paths | no | the citation path for records produced **outside klt** (issue #6939) — an ORFS result collect, a vendor tool report, a lab measurement sheet. A listed path skips recognition: its `envelope` check records `kind: "external"` and passes on presence alone, its bytes are hashed by its `present` check like any citation, and the caller's `envelope_checks` command stays the freshness proof. Every listed path must be cited by at least one spec row (an uncited one is refused, exit `1`, the same refusal an `envelope_checks` entry naming an uncited path gets); a non-list, empty list or non-string member is refused (exit `1`), as is any path under the ordinary rules (absolute, `..`, symlink). A path that *is* a recognised klt envelope may also be listed — recognition is still skipped, `kind` reads `"external"`. An unlisted non-klt citation fails exactly as before (#5688). klt records the record's hash and runs the freshness command; it did not produce the numbers and does not verify them — an external record's *content* is the claimant's word. A `.json.gz` record is read gzip-transparent, so it can be metric-bound too |
-| | `corners`: list of names, with `metrics`: `{corner: {fmax\|area\|power: {"envelope": path, "field": "dotted.path"}}}` | digital partitions only (both or neither) | for every corner and each of `area`, `fmax`, `power`, the named field of the named cited envelope is a finite number (`metric`, role `digital`; the value is recorded). A missing binding or non-numeric field is a **failed check**. Digit segments index lists, e.g. `result.0.fmax_mhz`. A binding may additionally declare `"transform": "reciprocal"` with `"scale": <finite number > 0>` (issue #6939): the metric value is `scale / raw`, so a record carrying a minimum period binds the frequency metric — `{"field": "min_period_ns", "transform": "reciprocal", "scale": 1000}` turns a 2.5 ns period into a 400 MHz Fmax. The check additively records `raw_value`, `transform` and `scale`. Both keys or neither, any other transform, or a `scale` that is `<= 0`, non-finite or not a number is refused (exit `1`); a raw value of `0`, missing, non-numeric or one the division cannot consume is a **failed metric check**, not a malformed inventory. Allowed on any cited envelope, not only an `external_records` one |
+| | `corners`: list of names, with `metrics`: `{corner: {fmax\|area\|power: {"envelope": path, "field": "dotted.path"}}}` | digital partitions only (both or neither) | for every corner and each of `area`, `fmax`, `power`, the named field of the named cited envelope is a finite number (`metric`, role `digital`; the value is recorded). A missing binding or non-numeric field is a **failed check**. Digit segments index lists, e.g. `result.0.fmax_mhz`; the index is **positional**, so the check also fails when the list element it selects is labelled as a *different* declared corner (issue #12507; see "A list index is positional" below). A binding may additionally declare `"transform": "reciprocal"` with `"scale": <finite number > 0>` (issue #6939): the metric value is `scale / raw`, so a record carrying a minimum period binds the frequency metric — `{"field": "min_period_ns", "transform": "reciprocal", "scale": 1000}` turns a 2.5 ns period into a 400 MHz Fmax. The check additively records `raw_value`, `transform` and `scale`. Both keys or neither, any other transform, or a `scale` that is `<= 0`, non-finite or not a number is refused (exit `1`); a raw value of `0`, missing, non-numeric or one the division cannot consume is a **failed metric check**, not a malformed inventory. Allowed on any cited envelope, not only an `external_records` one |
 | | `unmeasured_metrics`: list of `{"corner": "<declared corner>", "metric": "area\|"fmax\|"power", "reason": "<non-blank text>"}` | no (digital partitions only) | one `unmeasured_metric` check per entry (role `digital`), **passing**, in the corner/metric position its `metric` check would have held: the gap is disclosed to the grader with its corner, metric and reason instead of failing the attestation or being hidden by dropping the `corners`/`metrics` block (issue #7259). A **declared** gap is a passing disclosure; an *undeclared* missing binding is still a **failed check**. Refused (exit `1`): a non-list value, an entry that is not exactly `{corner, metric, reason}`, a `corner` not in `corners`, a `metric` other than `area`/`fmax`/`power`, a blank or non-string `reason`, the same pair declared twice, a pair that `metrics` also binds (measured and unmeasured is a contradiction), and the field on an inventory with no `corners`/`metrics` block (even an empty list). An empty list on a digital inventory is accepted and adds no check. An invalid bound value and a failed citation or freshness command still fail. *First ships in `klt 0.10.0`; earlier builds refuse `unmeasured_metrics` as an unknown field.* See "A declared gap" below. |
 | **9** Testbenches shipped | `testbenches`: list of paths, `{"glob": "<pattern>"}` objects (schema 2; every match runs under the top-level `cold_start`, see "Glob members" below), or `{"path", "cold_start", "depends_on", "sources"}` objects (mixing is fine; the object form first ships in 0.9.0, `sources` in 0.9.3) | yes, non-empty | each file exists (`present`, role `testbench`); every member also emits a passing `dependency_binding` check (role `testbench`) recording how many dependencies it declared |
 | | `sources` (on a `{"path", ...}` entry): non-empty list of paths | no | each file exists (`present`, role `source`, plus `testbenches: [<bench path>, ...]` — the sorted benches that declared it). The same source named by several benches is hashed once and lists all of them; a path declared both as a bench and as a source is refused (exit `1` — its bytes are already pinned as the bench). *First ships in 0.9.3.* |
@@ -5305,6 +5323,52 @@ report and cited envelopes are recorded by hash in their `present` checks, and
 metric value. The `field` of each metric binding is chosen by the inventory
 author for the cited envelope's kind (for example `place-and-route` reports
 Fmax as `fmax_mhz`); the producer reads only what is named.
+
+**A list index is positional (issue #12507).** A digit segment selects a list
+element by its position, not by name: `result.1.fmax_mhz` reads whichever
+element is second in `result` when the attestation runs. klt's own
+multi-corner reports label each element with the corner it describes —
+`corner` on `klt sta` `corners[]` and `klt place-and-route` `corner_runs[]`,
+`corner_id` on `klt sim` `corners[]` — so a `metric` check also **fails** when
+the element its field selects is labelled as a *different corner declared in
+`corners`*. The failing check still records `field` and `value`, and
+additively records the label it found as `element_corner`, which tells a
+wrong corner from a missing value (`value: null`):
+
+```json
+{"check": "metric", "role": "digital", "corner": "tt", "metric": "fmax",
+ "envelope": "sim/corners.json", "field": "result.1.fmax_mhz", "value": 300.0,
+ "passed": false, "element_corner": "ss"}
+```
+
+```text
+[FAIL] digital tt fmax: 300.0 (field result.1.fmax_mhz selects the list element labelled ss, not tt)
+```
+
+The label is the non-empty string `corner` — or, without one, the non-empty
+string `corner_id` — on the innermost object that carries it, looking from the
+selected list element down to the leaf: `corners.1.power_breakdown_mw.total`
+is judged by the label on `corners.1`. Names are compared exactly, as
+`corners`, `metrics` and `unmeasured_metrics` are. All three metrics are
+covered, with or without a `transform`.
+
+The comparison is deliberately narrow, so a passing check does not prove the
+index is right:
+
+- **A label that matches no declared corner is not checked.** Inventory corner
+  names are free-form — filing the `tt_025C_1v80` element under `tt` is
+  correct — so klt cannot tell such a label from a wrong one, and the check
+  passes on the value alone. To have every binding compared, declare `corners`
+  with the names the cited report uses.
+- An element with no label (or a non-string one) is not checked, and neither
+  is a field that goes through no list.
+- Nothing outside the selected list element is read: not a label on an
+  enclosing object, and not `interconnect_corner`.
+
+A passing `metric` check is unchanged and gains no key. `--check` against an
+envelope an earlier klt committed therefore still reports `match` when its
+bindings are correct, and reports `drifted` — on that check's `passed` and
+`element_corner` — when one of them reads another declared corner's element.
 
 **The report's content is not verified (issue #11201).** klt checks that the
 `report` file exists and records its hash; it never reads what is in it. In
@@ -6686,19 +6750,60 @@ were really re-hashed). The fetch verifies sha256, key and size against the
 manifest entry before anything is written; gzip bytes are read directly.
 The citation's `file` stays the URI.
 
-Anything that stops the bytes being obtained — no `--artifact-manifest`, no
-entry for the key, no broker configured or reachable, a hash/size mismatch —
-grades `unmet` with reason `artifact_unavailable` and
-`detail: {"artifact": "<uri>", "problem": "<code>: <message>"}`; it never
-falls back to a literal path and is never `met`. URI citations always need
-the broker. For item 2 the grader also refuses conflicting digests for
-the entry name in the supplied manifests or at that tracked path. For
-[offline layout grading](#grading-a-store-held-layout-offline), keep the
-repo path in the envelope and cite the verification report in the block.
+URI citations always need the broker. If `--artifact-manifest` or the entry
+is missing, the broker is unavailable, or the bytes fail verification,
+the item grades `unmet` with reason `artifact_unavailable` and
+`citation: null`. The grader never treats the URI as a literal path.
+`detail.artifact` names the URI and `detail.problem` gives the failure
+code and message.
 
-The fetch checks the store during grading. To record evidence for future
-offline grades, run `klt artifact verify` and commit the result. See
+For item 2, the grader also rejects conflicting digests for the same layout
+path across the supplied manifests or in the tracked file. To
+[grade a store-held layout offline](#grading-a-store-held-layout-offline),
+keep the repo path in the attestation, run `klt artifact verify` with broker
+access, commit the report and cite it in the block. The grader still needs
+to read the attestation. See
 [What counts as a committed stream](#what-counts-as-a-committed-stream).
+
+When the unavailable URI is the **evidence file** and the block manifest
+pins its `content_hash`, `detail.expected_content_hash` repeats that pin
+verbatim and `detail.content_hash_pin` is `"unverifiable"` (#12460). The
+store entry's SHA-256 identifies the stored envelope and can differ from
+the input hash the block claims. The claim earns no credit and says
+nothing about freshness. Both fields are absent for an unpinned file
+or when only an input named inside the envelope is unavailable.
+
+If the pin applies to an envelope inside a composite file, `detail.pointer`
+records its JSON Pointer. Each `citations_graded[]` member or group retains
+its own claim for a pinned unavailable file, even when several citations
+share a URI.
+
+An item 11 compound citation reports its first failing part in manifest
+order. `detail.unverifiable_pins` also lists every pinned part whose stored
+file was unavailable, in the same order. Each entry includes `artifact`,
+`problem`, `expected_content_hash`, `content_hash_pin` and the zero-based
+`part_index` in the original group, counting unpinned parts too. It also
+includes `pointer` when the part names a nested envelope. The list survives
+an earlier failure such as `stale_evidence`. In the grouped form, each
+group's list is in its own `citations_graded[]` entry.
+
+An unchanged offline `--manifest --check` against a report recording the
+claim returns `match` (exit 0). Changing the pin or moving it between
+parts of the same stored file gives `drifted` (exit 3), with the old and
+new values in `drift[]` and the new claim in `fresh`. If the saved report
+predates this disclosure, the new fields themselves count as drift.
+Render the report again and commit it.
+
+Check the manifest that cites the file directly. The summary compared by
+`--fleet --check` omits these claims. A
+[`composed_of` parent](#composed-parent-manifests-composed_of-issue-6927)
+also omits them when summarizing items 3 and 4. To catch a change to a
+child's pin, run
+`klt signoff --manifest child.json --check child-report.json`.
+
+Even in the citing manifest, `--check` cannot see a change to a readable
+envelope's pin when its input is the unavailable URI. It also cannot see
+a change to the pin of a readable item 11 part after the first failing part.
 
 ### An overridden doc can outrun the build: `graded_by_build`
 
@@ -10834,9 +10939,12 @@ v1 rules, deliberately narrow:
   `met_by_composition` row is deliberately absent from it — decided and
   intended: the rollup answers "why is this still unmet", and a composed
   row is not unmet, it is *not yet the parent's own*.
-- `--check` re-grades the parent and re-reads every sub-block manifest, so
-  editing a sub-block's evidence after committing a composed report flips
-  the check to `drifted` with no new mechanism.
+- `--check` re-grades the parent and re-reads every sub-block manifest.
+  For items 3 and 4 where the parent has no evidence of its own, a change
+  to a child's status or resolved citation hash gives `drifted`. The parent
+  omits the child's failure details. To detect a change to an
+  [unavailable file's pin](#citing-stored-evidence---artifact-manifest),
+  check the child manifest directly.
 
 If the operator ever wants composition to qualify for parent T1, that is a
 separate, explicit checklist change (defining what evidence covers the
@@ -11007,7 +11115,7 @@ actually ran and failed):
 | `"evidence_not_klt_native"` | yes | **(issue #6953)** The item has no `evidence` entry, but the manifest's `disclosed_evidence` map named a local artifact for it that this grader cannot read — evidence produced outside `klt` (an OpenROAD STA report, a netlist synthesized from foreign RTL) which no T1 item accepts as a citation. The grader's only claim is that the disclosed path names a readable file (`detail.disclosed_evidence`); its contents are never parsed or interpreted as a grading envelope, and the item still grades `unmet` with no `citation` and no credit — a disclosure is identification, never a verdict. Distinct from `"no_evidence"` (whose meaning, "the manifest has no entry for the item", would otherwise read as "the work was never done"); an unreadable disclosed path renders `"unreadable_evidence"` instead. See the `disclosed_evidence` manifest field above. |
 | `"invalid_evidence"`      | yes | The manifest's entry for this item is present but malformed (neither a string, nor an object with a string `"file"`, nor an object with a non-empty list-of-strings `"command"`; or, issue #2342, one carrying a `"pointer"` that is not a string). **Item 11 only** (issue #5597): also rendered when a compound cited set names two parts of the same kind (previously resolved last-wins — an order-dependent reduction that could grade a partition `met` on its clean stream alone), or when a grouped citation's nesting is not all-or-nothing (an outer list mixing a group with a bare entry, or carrying an empty inner list). **Item 7 only** (issue #10301): also rendered, with `detail.problem`, when an entry sets `require_digital_in_place: true` on a block whose `kind` is not `mixed-signal` (there is no digital partition to be in place), and when an entry's `digital_in_place_cell` is not a non-blank string or has no `require_digital_in_place: true` beside it. |
 | `"unreadable_evidence"`   | yes | A file-backed entry's named file does not exist, is not readable, or is not valid JSON; or a command-backed entry's subprocess exited zero but its stdout was not valid JSON. A gzip-compressed file is read directly (issue #5452) — only a *truncated* or *damaged* gzip stream lands here on that account. A `not_applicable` object (item 6) also lands here under a grader older than 0.8.0, which predates that form. |
-| `"artifact_unavailable"`  | yes | **(issues #5882, #12439)** The declared item 2 store evidence could not be bound (`detail` identifies the manifest or URI and problem), or a cited `artifact:<key>` URI — the evidence file, or the input path of a cited envelope — could not be turned into verified bytes: no `--artifact-manifest`, no entry for the key, no broker configured or reachable, or the fetched bytes failed the manifest's sha256/size. `detail` carries `artifact` and `problem`. See "Citing stored evidence: `--artifact-manifest`" above. |
+| `"artifact_unavailable"`  | yes | **(issues #5882, #12439, #12460)** The grader could not verify a cited `artifact:<key>` file or input, or could not bind item 2's store evidence to the attested layout. `detail.artifact` names the URI or manifest and `detail.problem` explains the failure. For a pinned unavailable evidence file, `detail.expected_content_hash` records the block's claim for `--manifest --check`, `detail.content_hash_pin` is `"unverifiable"` and `detail.pointer` identifies a nested envelope when specified. Item 11 lists each such claim with its original `part_index` in `detail.unverifiable_pins`. The item remains `unmet` with `citation: null`. See [Citing stored evidence](#citing-stored-evidence---artifact-manifest). |
 | `"unrecognized_envelope"` | yes | The resolved evidence parsed as JSON but is not a JSON object, does not match any recognised `klt` envelope shape, or matches one but is malformed for it — missing a required field, carrying one of the wrong type, or carrying a `provenance` block (or a `provenance.input` inside one) that is present but not an object (issue #9553; see "Envelope validation" above). |
 | `"envelope_version_skew"` | yes | **(issue #2198)** The resolved evidence *is* a `klt` envelope, carrying a kind's **primary** marker but none of the shape discriminators that marker is paired with — the shape a response written before those (additive) fields existed has. Today this applies to one kind: **`sta`**, whose `geometry_source` marker shipped with the verb but whose `timing_status`/`corners` discriminators are additive (issues #1865/#1915), so any `klt sta` response committed before them lands here. Refused exactly like `"unrecognized_envelope"` — it is never graded as that kind's evidence — but reported distinguishably, because the remedy differs: re-run the check under the current `klt`, rather than fix a citation pointing at the wrong artifact. A kind whose markers are *both* original (`place-and-route`'s `stage_reached`+`power`) has no version-skew shape and is unaffected. See "Digital-flow evidence" above. |
 | `"invalid_pointer"`       | yes | **(issue #2342)** The evidence entry carried a `"pointer"` (an RFC 6901 JSON Pointer naming where inside the cited document the envelope lives) that did not resolve to a JSON object: malformed syntax (no leading `/`, a `~` followed by neither `0` nor `1`), a path the document does not contain, or a value that is not an object (a string, number, array, or `null` — none of which can ever be a `klt` envelope). Deliberately distinct from `"unrecognized_envelope"`: nothing was ever classified, so this says nothing about the cited bytes, and the remedy is to fix the pointer rather than the citation. See "Citing an envelope nested inside a composite report" above. |
@@ -11061,7 +11169,7 @@ actually ran and failed):
 | `"undersized_sample"`     | yes | **(issue #2467)** **Item 6 only** today. The evidence resolved to a recognised, *passing* `klt yield` envelope, but at least one of its own measurements reports `sample_size.verdict: "insufficient"` — the report stating, about itself, that the draw it published is not sized for the claim (`required_n`/`required_n_for_target` above the `n` actually drawn; see [`yield.md`](yield.md)'s "Sample-size verdict"). No contradiction with its `status`: that token answers only "did every *declared* `target_yield` hold at the stated confidence", and `"reported"` means none was declared at all, so it can never fail. The cited check did not fail on its own terms — draw the `required_n` the report names and re-run *this* campaign, do not go looking for a design defect. The item's `detail.yield_campaign` names which measurements are undersized. See "Campaign discipline on item 6" below. |
 | `"negative_control_not_detected"` | yes | **(issue #2467)** **Item 6 only** today. The cited `klt yield` campaign *did* declare a `negative_control` — a seeded, known-bad variant's own samples — and that self-check **failed**: `negative_control.verdict` is `"not_detected"`, i.e. the deliberate defect did not show up as a statistically distinguishable degradation ([`yield.md`](yield.md)'s "Negative control"). The campaign has demonstrated that its statistics cannot detect a degraded design, which is the opposite of what item 6's "deterministic negative control" requirement asks the citation to establish. Deliberately **not** rendered for a campaign that declared no control at all — that state is *disclosed* on the `"met"` citation instead (`citation.yield_campaign.negative_control: "not_declared"`), never refused. See "Campaign discipline on item 6" below. |
 | `"coverage_unknown"`      | yes | The evidence resolved to a recognised, *passing* envelope of a kind this item accepts, but its coverage cannot be classified: either its `coverage` block explicitly declares `known: false`, or (the legacy path) it is a KLayout-engine DRC result carrying a raw `violations` list with no `coverage` block at all to consult. The cited check did not fail on its own terms; it just does not establish whether the requested work was covered. |
-| `"malformed_coverage"`    | yes | The evidence resolved to a recognised, *passing* envelope of a kind this item accepts, but its `coverage` block is present and structurally invalid — it is not an object, or it fails the schema/consistency checks a v1 block must satisfy. The cited check did not fail on its own terms; its own coverage claim simply cannot be trusted. **Item 11's compound citation applies this gate per resolved part** (issue #5643): any cited part whose `coverage` block does not validate — `erc`, `lvs`, `place-and-route`, `socket-check` or `lef-abstract` alike, and identically whether or not a valid `erc_coverage` scope stands beside the ERC part's antenna block — renders the item `unmet` with this reason. A part that failed is reported as the failure it is first; the coverage complaint is ordered after every failure verdict. The refusal names what was read: `detail.cited_evidence` (the refusing part, in the shape a `"met"` citation would have carried) and `detail.coverage_error` (the validator's own message) — see "An unmet item names what was read" above. |
+| `"malformed_coverage"`    | yes | The evidence resolved to a recognised, *passing* envelope of a kind this item accepts, but its `coverage` block is present and structurally invalid — it is not an object, or it fails the schema/consistency checks a v1 block must satisfy. The cited check did not fail on its own terms; its own coverage claim simply cannot be trusted. **Item 11's compound citation applies this gate per resolved part** (issue #5643): any cited part whose `coverage` block does not validate — `erc`, `lvs`, `place-and-route`, `socket-check` or `lef-abstract` alike, and identically whether or not a valid `erc_coverage` scope stands beside the ERC part's antenna block — renders the item `unmet` with this reason. **Item 11 reads two blocks from its `erc` part and holds both to the same validator** (issue #12500): `coverage` describes the antenna checks, and `erc_coverage` describes the connectivity checks, which are the ones this item grades. A report that has an `erc_coverage` key whose block does not validate — a `skipped` or `inapplicable` list that is not a list of `{id, reason}` records, or `erc_coverage: null` — renders the item `unmet` with this reason too. Every part's `coverage` block is checked before `erc_coverage`, so a malformed `coverage` block reads exactly as it did, and a report with no `erc_coverage` key (every report before #2179) is not affected. A part that failed is reported as the failure it is first; the coverage complaint is ordered after every failure verdict, so a declared tie missing from `erc_coverage.checked` still reads `tie_coverage_incomplete` and a failing LVS part still reads `lvs_did_not_pass`. The refusal names what was read: `detail.cited_evidence` (the refusing part, in the shape a `"met"` citation would have carried) and `detail.coverage_error` (the validator's own message, behind an `erc_coverage: ` prefix when the connectivity block is the one refused) — see "An unmet item names what was read" above. |
 | `"partial_coverage"`      | no  | The evidence resolved to a recognised envelope whose producer applied the common rollup rule and reported its **partial** status token — `"clean_partial"`, `"pass_partial"`, the per-kind spelling of `f"{success}_partial"` (issue #2109, [coverage-contract.md](../coverage-contract.md)). Every check it ran passed, *and* it skipped requested work, so its result is real but not unconditional. The cited check did not fail on its own terms — re-run it over the work it skipped, do not go looking for a violation. Ordered like `"check_failed"` rather than like the three coverage reasons above it: it is decided from the envelope's own verdict, so it is reported even for a kind the item does not accept (exactly as a *failing* report of that kind reports `check_failed`, not `wrong_kind`). |
 | `"timing_margin_missing"` | no  | **(issue #4314)** Digital item 5 cites only passing `klt sim` envelopes (the full-custom sub-case) but no `spec_rows` row with `timing_margin: true` is evidenced by a passing, limited, `spec_row`-tagged measurement at every corner. `detail.missing_timing_margin` names the rows and corners. |
 | `"composed_from_sub_blocks_only"` | yes | **(issue #6927)** **Items 3 and 4 of a `composed_of` parent only — and the one reason in this table carried by a row whose `status` is not `"unmet"`** (it is `"met_by_composition"`). The parent cites no evidence of its own for the item (it would otherwise grade `unmet`/`no_evidence`) and every sub-block's own report is `met` at the same `(id, partition)`; the row names those verdicts in `composed_from` and holds no `citation`. The parent has no check of its own on the item — the sub-blocks' checks ran and passed, but say nothing about how the parent wires them together — so the row is outside the statuses that satisfy T1, and the block stays `tier: null` until it cites its own item 3/4 evidence. It is the `reason` a fleet `blocking_item` carries when a composed row is the block's blocker, and it is deliberately absent from `unmet_reason_counts`, which counts `unmet` rows only. See "Composed (parent) manifests" above. |

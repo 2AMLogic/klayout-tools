@@ -245,10 +245,22 @@ export interface LayoutSource {
    *  HEAD` after checkout) -- always a full 40-char sha, never a branch
    *  name, so it stays meaningful after the source repo moves on. */
   ref: string;
-  /** Repo-relative stream path, or "." when there is no layout stream. */
+  /** Repo-relative stream path, or "." when there is no layout stream. For
+   *  a release-sourced layout (below) it is the path the stream would have
+   *  had in the canary tree: the artifact manifest entry's `name`. */
   path: string;
   /** Repo-relative component whose current run contained no usable stream. */
   component?: string;
+  /**
+   * The public release asset a refresh took the layout from (issue #12446),
+   * when the pinned tree stores the stream in an artifact manifest and holds
+   * no copy of it. Such a card stages no `layout_file` and is never
+   * `downloadable`; this is where the bytes came from.
+   */
+  url?: string;
+  /** The sha256 of the uncompressed GDS verified against the manifest entry
+   *  named by `path` (64 lower-case hex digits, no `sha256:` prefix). */
+  sha256?: string;
 }
 
 /**

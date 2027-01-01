@@ -73,6 +73,24 @@ def test_signoff_rejects_a_test_store_report_even_with_store_mode(
     assert item["citation"]["content_hash_basis"] == "artifact_verification"
 
 
+def test_prior_layout_verification_cannot_replace_an_unavailable_attestation(layout):
+    STREAM.unlink()
+    block = _block()
+    assert _item(block)["citation"]["content_hash_basis"] == "artifact_verification"
+
+    # The committed report verifies the layout. The grader still needs the
+    # attestation itself to compare the block's pin with the attested digest.
+    spec = block["evidence"]["2"]
+    data = ENV.read_bytes()
+    spec["file"] = _entry(_sha(data), len(data))["uri"]
+    item = _item(block)
+    _refused(item)
+    assert item["reason"] == "artifact_unavailable"
+    assert item["detail"]["artifact"] == spec["file"]
+    assert item["detail"]["expected_content_hash"] == spec["content_hash"]
+    assert item["detail"]["content_hash_pin"] == "unverifiable"
+
+
 def test_selected_verification_binds_only_the_named_layout(layout, monkeypatch, capsys):
     """Two names share the same bytes and store key. Only one is attested."""
     STREAM.unlink()
@@ -258,6 +276,8 @@ def test_live_rehash_and_integrity_failure_override_history(
     item = _row(_cli(capsys, [*GRADE, *LIVE], code=3), 2)
     assert item["reason"] == "artifact_unavailable"
     assert "hash_mismatch" in item["detail"]["problem"]
+    assert "expected_content_hash" not in item["detail"]
+    assert "content_hash_pin" not in item["detail"]
 
 
 @pytest.mark.parametrize("fault", ["duplicate", "across_manifests"])

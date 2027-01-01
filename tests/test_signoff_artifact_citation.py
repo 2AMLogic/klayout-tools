@@ -15,6 +15,7 @@ from klayout_tools import artifact_objects as store
 from klayout_tools.signoff import artifact_resolution, build_tier_report
 from test_artifact_store import REPO, _key, _sha
 from test_artifact_store import broker as broker
+from test_signoff import LVS_MATCH_ENVELOPE, _manifest, _write
 from test_signoff_input_index_basis import _git, _git_checkout
 
 INPUT_BYTES = b"design source\n"
@@ -152,6 +153,7 @@ def test_real_path_control_is_unchanged(tmp_path, real_input):
 def _assert_artifact_unmet(item, uri, cause):
     assert item["status"] == "unmet"
     assert item["reason"] == "artifact_unavailable"
+    assert item["citation"] is None
     assert item["detail"]["artifact"] == uri
     assert cause in item["detail"]["problem"]
     assert "artifact:" not in item["detail"].get("path", "")
@@ -161,6 +163,113 @@ def test_no_manifest_flag_is_artifact_unavailable(tmp_path):
     uri = f"artifact:{_key(REPO, 'a' * 64)}"
     item = _grade({"file": uri, "content_hash": INPUT_HASH}, tmp_path)
     _assert_artifact_unmet(item, uri, "no_manifest")
+
+
+@pytest.mark.parametrize(
+    "problem", ["broker_unconfigured", "no_manifest", "no_entry", None]
+)
+def test_check_detects_repin_of_stored_evidence(
+    broker, tmp_path, real_input, capsys, monkeypatch, problem
+):
+    from klayout_tools.cli import main
+
+    envelope = {**_envelope(real_input), "status": "fail"}
+    uri, entry = _store(broker, json.dumps(envelope).encode())
+    args = ["signoff", "--repo-root", str(tmp_path), "--format", "json"]
+    if problem:
+        monkeypatch.delenv(store.ENV_BROKER)
+    if problem != "no_manifest":
+        entries = [] if problem == "no_entry" else [entry]
+        args.extend(["--artifact-manifest", _write_manifest(tmp_path, *entries)])
+
+    def run(pin, *options):
+        evidence = {"1": {"file": uri, "content_hash": pin}}
+        block = _write(tmp_path, "block.json", _manifest(evidence=evidence))
+        code = main([*args, "--manifest", block, *options])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, report = run(INPUT_HASH)
+    assert code == 3
+    check = ("--check", _write(tmp_path, "report.json", report))
+    code, same = run(INPUT_HASH, *check)
+    assert (code, same["status"], same["drift"]) == (0, "match", [])
+
+    changed = INPUT_HASH[:-1] + "2"
+    code, result = run(changed, *check)
+    assert (code, result["status"]) == (3, "drifted")
+    original, fresh = report["items"][0], result["fresh"]["items"][0]
+    if problem:
+        for item, pin in ((original, INPUT_HASH), (fresh, changed)):
+            _assert_artifact_unmet(item, uri, problem)
+            assert item["detail"]["expected_content_hash"] == pin
+            assert item["detail"]["content_hash_pin"] == "unverifiable"
+        assert result["drift"] == [
+            {
+                "field": "items.0.detail.expected_content_hash",
+                "committed": INPUT_HASH,
+                "fresh": changed,
+            }
+        ]
+    else:
+        assert original["reason"] == fresh["reason"] == "check_failed"
+        assert original["detail"]["content_hash_pin"] == "verified"
+        assert fresh["detail"]["content_hash_pin"] == "stale"
+        assert "items.0.detail.content_hash_pin" in [
+            d["field"] for d in result["drift"]
+        ]
+
+    code, restored = run(INPUT_HASH, *check)
+    assert (code, restored["status"], restored["drift"]) == (0, "match", [])
+
+
+def test_cached_failure_keeps_pins_separate_across_items_and_parts(tmp_path):
+    uri = f"artifact:{_key(REPO, 'a' * 64)}"
+    first = {"file": uri, "pointer": "/first", "content_hash": INPUT_HASH}
+    second = {"file": uri, "content_hash": "sha256:" + "b" * 64}
+    lvs = _write(tmp_path, "lvs.json", LVS_MATCH_ENVELOPE)
+    evidence = {"1": first, "8": uri, "11": [lvs, second, first]}
+    with artifact_resolution([_write_manifest(tmp_path)]):
+        report = build_tier_report(_manifest(evidence=evidence))
+    items = {item["id"]: item for item in report["items"]}
+    for item_id in (1, 8, 11):
+        _assert_artifact_unmet(items[item_id], uri, "no_entry")
+    assert items[1]["detail"]["expected_content_hash"] == INPUT_HASH
+    assert items[1]["detail"]["pointer"] == "/first"
+    assert set(items[8]["detail"]) == {"artifact", "problem"}
+    assert items[11]["detail"]["expected_content_hash"] == second["content_hash"]
+    assert "pointer" not in items[11]["detail"]
+    claims = items[11]["detail"]["unverifiable_pins"]
+    assert [
+        (claim["part_index"], claim.get("pointer"), claim["expected_content_hash"])
+        for claim in claims
+    ] == [
+        (1, None, second["content_hash"]),
+        (2, "/first", INPUT_HASH),
+    ]
+
+
+@pytest.mark.parametrize("item_id", [3, 11])
+def test_unavailable_list_members_keep_their_own_claims(item_id):
+    uri = "artifact:missing"
+    members = [uri, {"file": uri, "content_hash": INPUT_HASH}]
+    entry = [[member] for member in members] if item_id == 11 else members
+    report = build_tier_report(_manifest(evidence={str(item_id): entry}))
+    item = next(i for i in report["items"] if i["id"] == item_id)
+    _assert_artifact_unmet(item, uri, "no_manifest")
+    assert "expected_content_hash" not in item["detail"]
+    unpinned, pinned = item["citations_graded"]
+    assert "detail" not in unpinned
+    assert pinned["content_hash"] is pinned["input_verified"] is None
+    assert pinned["detail"]["expected_content_hash"] == INPUT_HASH
+    assert pinned["detail"]["content_hash_pin"] == "unverifiable"
+
+
+def test_unavailable_input_does_not_inherit_the_envelope_pin(tmp_path):
+    uri = "artifact:missing"
+    path = _write(tmp_path, "envelope.json", _envelope(uri))
+    item = _grade({"file": path, "content_hash": INPUT_HASH}, tmp_path)
+    _assert_artifact_unmet(item, uri, "no_manifest")
+    assert set(item["detail"]) == {"artifact", "problem"}
 
 
 def test_unavailable_citation_with_spec_rows_does_not_escape(tmp_path):

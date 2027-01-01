@@ -36,6 +36,11 @@ def _load_ingest_canary():
 
 ic = _load_ingest_canary()
 
+# The release-asset helpers (`scripts/_canary_release.py`) are the module the
+# ingest's two forge reads live in; tests monkeypatch them there. Loading
+# `ingest_canary` above put `scripts/` on `sys.path`.
+cr = importlib.import_module("_canary_release")
+
 
 def _write_manifest(tmp_path, entries):
     path = tmp_path / "canaries.json"

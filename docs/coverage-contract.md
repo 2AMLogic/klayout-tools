@@ -323,6 +323,13 @@ second scope, including every one written before #2179, grades exactly as it
 did: absence of a scope is absence of evidence, never a pass. Nothing here
 widens a *failing* verdict, and no exit code changes.
 
+T1 item 11 grades the connectivity scope, so it holds that block to the
+common validation as well (issue #12500). An ERC part whose `erc_coverage`
+key is present with a block that does not validate is `malformed_coverage`,
+and `detail.coverage_error` carries the validator's message behind an
+`erc_coverage: ` prefix. See [cli/signoff.md](cli/signoff.md), "An unmet item
+names what was read".
+
 Missing legacy coverage is readable and never relabeled full. This migration
 does not retroactively require versioned coverage from every historical
 artifact. Optional functional-verification `coverage` percentages retain

@@ -174,6 +174,35 @@ def mask_syntax(text: str) -> str:
     return _SDF_LITERAL.sub(mask, text)
 
 
+#: How much of a file :func:`header_syntax` masks before looking for the
+#: first ``CELL``; doubled until one is in reach.
+_HEADER_CHUNK = 4096
+
+
+def header_syntax(text: str) -> str:
+    """:func:`mask_syntax` of ``text`` up to its first ``(CELL``: the header
+    clauses, at their offsets in ``text``.
+
+    The header is a few lines of a file that can run to hundreds of megabytes,
+    so the file is masked a prefix at a time. Each prefix ends where a literal
+    begins, which makes its mask the file's own up to there, and a ``(CELL``
+    is taken only when the prefix also holds the character after it, so it is
+    the first one the whole file's mask has.
+    """
+    size = _HEADER_CHUNK
+    for literal in _SDF_LITERAL.finditer(text):
+        if literal.start() < size:
+            continue
+        syntax = mask_syntax(text[: literal.start()])
+        cell = _CELL_RE.search(syntax)
+        if cell is not None and cell.end() < len(syntax):
+            return syntax[: cell.start()]
+        size = 2 * literal.start()
+    syntax = mask_syntax(text)
+    cell = _CELL_RE.search(syntax)
+    return syntax if cell is None else syntax[: cell.start()]
+
+
 def _integral_multiplier(written: str) -> int | None:
     """Read an exact positive integer, including SDF real-number spellings."""
     try:

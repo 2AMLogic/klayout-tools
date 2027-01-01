@@ -11562,17 +11562,15 @@ def test_item_11_grade_is_unchanged_by_the_substrate_continuity_disclosure(tmp_p
     grade stays `met` -- downgrading on it is a separate decision."""
     erc = {
         **ERC_CLEAN_ENVELOPE,
-        "erc_coverage": {
-            "scope": "connectivity",
-            "checked": ['erc.missing_tie:["nwell_tie"]'],
-            "skipped": [],
-            "inapplicable": [
+        "erc_coverage": _erc_coverage_block(
+            checked=['erc.missing_tie:["nwell_tie"]'],
+            inapplicable=[
                 {
                     "id": "erc.supply_short",
                     "reason": "substrate_continuity_not_modelled",
                 }
             ],
-        },
+        ),
     }
 
     result = build_tier_report(

@@ -18,6 +18,7 @@ def add_sim_parser(
     subparsers: argparse._SubParsersAction,
     _add_pdk_args: Callable[..., Any],
     _add_format_arg: Callable[..., Any],
+    _record_request_argv_flags: Callable[..., Any],
 ) -> None:
     """Register the sim verb for headless SPICE corner sweeps."""
     sim_parser = subparsers.add_parser(
@@ -488,8 +489,12 @@ def add_sim_parser(
         help=(
             "with --regrade: one corners[].corner_id from the source report "
             "to re-run tightened (repeatable; each unit is dispatched "
-            "exactly once; zero --corner flags submits zero jobs)"
+            "exactly once; zero --corner flags submits zero jobs). "
+            "With --compare-decks, select exactly one corner in both reports."
         ),
     )
     add_sim_check_args(sim_parser)
+    _record_request_argv_flags(
+        sim_parser, exclude=("help", "format", "compare_decks", "corners")
+    )
     sim_parser.set_defaults(func=sim_check_cmd.run)

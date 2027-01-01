@@ -32,7 +32,6 @@ from .extract_spef_def import DefName as DefName
 from .extract_spef_def import DefNetConnections as DefNetConnections
 from .extract_spef_def import _def_net_spellings as _def_net_spellings
 from .extract_spef_def import _def_spef as _def_spef
-from .extract_spef_def import _net_spef as _net_spef
 from .extract_spef_def import _renamed_def_name as _renamed_def_name
 from .extract_spef_def import _spef_name as _spef_name
 from .extract_spef_def import (

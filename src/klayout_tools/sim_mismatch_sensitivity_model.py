@@ -108,8 +108,9 @@ def _assignments(tokens: list[str]) -> dict[str, str]:
 
 
 class _Collector:
-    """:data:`sim_mismatch_declarations.Visit` callback keeping the first
-    definition of each wanted subcircuit, as its comment-free logical lines."""
+    """Keeps the first definition of each wanted subcircuit, as its
+    comment-free logical lines. Called once per card of a deck region; only
+    the card's folded, comment-free ``code`` is read."""
 
     def __init__(self, wanted: set[str]) -> None:
         self.wanted = wanted

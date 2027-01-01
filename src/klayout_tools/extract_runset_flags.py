@@ -139,6 +139,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "declared_pins": "--pins",
     "apply_resistor_fixed_offset": "--defer-resistor-fixed-offset",
     "omit_dead_metal": "--omit-dead-metal",
+    "omit_nets": "--omit-nets",
     "deck_options": "--deck-option",
     "label_layers": "--label-layer",
     "label_scope": "--label-scope",

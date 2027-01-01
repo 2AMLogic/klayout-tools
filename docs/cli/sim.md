@@ -6,6 +6,7 @@ report per-corner measurement pass/fail as structured data.
 ```
 klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--closure-ignored-paths] [--format text|json]
 klt sim --check <report.json> [--root <dir>] [--netlist-at <index>=<path>] [--format text|json]
+klt sim --compare-decks <left-report.json> <right-report.json> --corner <corner_id> [--format text|json]
 klt sim --check-models <netlist.spice> --pdk <variant> [--pdk-root <dir>] [--fail-on-diagnostic <code>] [--format text|json]
 ```
 
@@ -445,9 +446,12 @@ this document (and the code) win.
   sandbox copy and how `--check` and `klt signoff` read the entry. The flag
   governs the closure this invocation captures for its own report and is
   not sent to a `remote`/`batch` worker. It is a usage error (exit `2`) with
-  `--check`, `--regrade`, `--batch-set`, `--op-lint`, `--job-status`,
+  `--check`, `--compare-decks`, `--regrade`, `--batch-set`, `--op-lint`, `--job-status`,
   `--cancel`, `--list-jobs`, `--find-completed` or `--check-models`, and a deck-list or command-list request
   refuses it (exit `1`): those reports record no closure.
+- `--compare-decks LEFT RIGHT --corner ID` compares the kept deck and recorded
+  inputs for one corner in two reports offline. See
+  [Comparing a completed batch corner](#comparing-a-completed-batch-corner).
 - `--check <report.json>` (issue #5821) — **re-verify a finished report's
   netlist evidence without simulating** (no engine, network or PDK). Compares
   each `environment.netlist_closure` entry's recorded raw `sha256` against the
@@ -3801,7 +3805,8 @@ backend" for the resolution order and the no-bucket error):
 | `state` | `pending` (no `status.json` yet — the instance has not booted; not an error), `running`, `interrupted`, `done`, `failed`, `timeout` or `cancelled` |
 | `terminal` | `true` for `done`/`failed`/`timeout`/`cancelled` |
 | `runner_klt_version` | The runner's own `klt` version, read once from `outputs/runner_identity.json` for a terminal job. Also printed in text format. Omitted for non-terminal jobs, a missing or malformed file, or a missing, blank, unprintable, non-string or `null` version. If the read fails (for example, access denied or a timeout), the field is omitted with a stderr warning and the status still exits `0` ([#12412](https://github.com/2AMLogic/klayout-tools/issues/12412)). |
-| `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted |
+| `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted. `updated_at` is the time of the runner's last write and `elapsed_seconds` the time from `started_at` to that write. Neither advances between writes, so while the job command runs both stay at the values from just before it started: for the time since the start, read `running_seconds` |
+| `running_seconds` | Derived by `klt`, present only while `state` is `running`: the wall time in seconds from the record's `started_at` to this read, rounded to 0.1 s ([#12458](https://github.com/2AMLogic/klayout-tools/issues/12458)). It is measured on the reading host's clock and grows on every read. `started_at` is when the harness started on the instance now running the job, so setup and input fetching are counted, and time in the queue or on an earlier, interrupted attempt is not. The harness counts the job's timeout from the start of the job command, not from `started_at`: while `detail` is `executing`, `running_seconds` minus `elapsed_seconds` is the time since the command started. Absent in every other state: `pending`, `interrupted`, and the terminal ones, where the job's duration is the runner's `elapsed_seconds` and is the same on every later read. Also absent when `started_at` is missing, later than the read, or not a full timestamp: `YYYY-MM-DDTHH:MM:SS`, optionally with a fraction and with `Z` or a valid UTC offset (no zone reads as UTC). A bare date, a time without seconds or an offset such as `+00:99` is not completed or normalised into a start; `klt` reports no negative or substitute duration, and the read still exits `0`. It is a clock reading, not evidence that the job is alive or advancing (see "Wall time, the last runner update and evidence of progress" below). Costs no extra read. Additive, so callers must treat it as optional |
 | `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is older than its staleness threshold: `stale: true` and the age of `updated_at` in seconds — the age itself, never the amount past the threshold. The threshold is 900 s (`STALE_AFTER_S`, three heartbeat periods), except for a `running` / `executing` record. The harness writes that record right before it starts the job command, and nothing rewrites it until the command ends, so a unit that legitimately outlives 900 s is the normal reading of a healthy job; for that record — and only once the 900 s rule would already flag it — `klt` reads the job's `job.json` once (bounded, best-effort) and uses the later of 900 s and the submitted `timeout_seconds` plus the harness's 30 s kill grace ([#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The budget counts from the record's own `updated_at`, so time spent in the queue, an earlier attempt or a long input fetch spends none of it. A missing, unreadable or malformed `job.json`, or one whose `timeout_seconds` is not a positive integer, keeps the 900 s rule and never fails the status read. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
 | `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job whose `status.json` is confirmed missing (S3 answers that there is no such object) and whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and a "never started" message that names the `klt sim` commands to list the fleet and withdraw the job, with no local path or setting in it. `klt` confirms the object is missing with a second read: a status record that read returns is reported like any other (its `state`, `terminal` and the rest), and a read that failed (throttled, denied) or returned something other than a status record leaves `pending` without these three fields. The text format prints all three, then the ready-to-run `list_command` and `cancel_command` lines. The verdict is a missing runner report plus age, not proof that nothing booted or that the job is abandoned (see "A `never_started` job" below). Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332), [#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)) |
 | `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read metadata for batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
@@ -3840,12 +3845,45 @@ provision script. When the status was read from another bucket or prefix (a
 provisioner of that store
 ([#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)).
 
+**Wall time, the last runner update and evidence of progress.** A status
+payload answers three different questions, each from different fields
+([#12458](https://github.com/2AMLogic/klayout-tools/issues/12458)):
+
+| Question | Fields | What they can and cannot say |
+| -------- | ------ | ---------------------------- |
+| How long has the job been running? | `running_seconds` | The wall time since `started_at` as of this read. It advances whether or not the instance is still there |
+| When did the runner last report? | `updated_at`, `elapsed_seconds`, `detail`; `stale`, `stale_seconds` once that report is older than its threshold | The harness writes `status.json` at state transitions only and sends no heartbeat while the job command runs, so these hold one value from the `executing` write until the job ends |
+| Is the job advancing? | `progress`, when the runner publishes one | The only field that moves because the job did work. `unit_count` is the total staged at submit; no count of finished units is published |
+
+A deck-list job of 10 units, read 32 and then 40 minutes after it started:
+
+```json
+{
+  "state": "running",
+  "detail": "executing",
+  "started_at": "2027-01-01T09:48:28Z",
+  "updated_at": "2027-01-01T09:48:32Z",
+  "elapsed_seconds": 4,
+  "running_seconds": 1920.0,
+  "unit_count": 10
+}
+```
+
+The second read differs only in `"running_seconds": 2400.0`. `elapsed_seconds:
+4` is not a job that has just started: it is the 4 s the harness spent before
+the command, as it recorded them at 09:48:32Z, so at the first read the
+command had been running for 1916 s. When the job ends the runner writes
+again, and the terminal record's `elapsed_seconds` (here `2884`) is its own
+measure of the whole run. (Harness behaviour as of 2am `7d7945c3e`.)
+
 **An absent `stale` is not proof that the job is alive.** `stale` describes
 the *record*, and `status.json` is written at state transitions only: during
 execution `updated_at`, `elapsed_seconds` and `detail` stay frozen whether
 the flag is set or not, and `progress` appears only when the runner publishes
 one. A job inside its budget whose instance was lost without writing a
-terminal state reads exactly like a healthy one. Two things widen that
+terminal state reads exactly like a healthy one, `running_seconds` included:
+that field is the reader's clock against `started_at`, so it goes on growing
+for a lost job. Two things widen that
 window further. `job.json`'s `timeout_seconds` is the job's whole-job bound —
 the serial worst case `options.timeout_s × units + 120`, or a stated
 `batch.job_timeout_s` — so on a multi-unit job a lost instance is not flagged
@@ -4278,7 +4316,9 @@ The command conflicts with
 **Progress and unit counts.** The fleet's `status.json` is written at state
 transitions only and carries no completed/total unit count; `outputs/` is
 uploaded only after the job ends, and `klt` does not estimate progress from
-elapsed time. A simulated-time `progress` object appears in the status payload
+elapsed time: `--job-status`'s `running_seconds` is the wall time since the
+job started and says nothing about how much of it is done. A simulated-time
+`progress` object appears in the status payload
 only if the runner publishes one; the client side is a passthrough, so a runner
 that does not write it leaves the field absent (runner dependency tracked on
 [#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)).
@@ -8615,8 +8655,9 @@ symlink-resolved form is replaced too. The same substitution is applied to
 The persisted `corner.cir` is **a record, not a re-runnable input**: ngspice
 expands only a `$NAME` that starts an include path, from its own environment,
 where most of these tokens are not set. So klt executes the real-path deck
-and rewrites it only after the engine has exited. With the option off, deck
-and log bytes are unchanged.
+and rewrites it only after the engine has exited. With the option off, the
+worker leaves both files unchanged. The batch client can still rewrite the
+deck's netlist include when it collects the output for local replay.
 
 `environment.portable_artifacts.substitutions` lists each token and what it
 stood for (normalised like every other path in the report, never a host
@@ -8647,12 +8688,14 @@ engine log (`ngspice.log` / `xyce.log`) and, when the request needs them,
 with measurements, `values.json` (see "Values artifact"). Two things are made usable on
 the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)):
 
-- **The deck's netlist include.** A kept `corner.cir` points to the submitted
-  netlist, or to the installed `netlist.expanded.cir` or
-  `netlist.supply_waveforms.cir` when the worker generated that copy for the
-  corner. These copies preserve the worker's include expansion and the
-  corner's swept supply levels. Includes of staged DUT files point back to
-  their original files on the submitting host, even when staging renamed
+- **The deck's netlist include.** During collection (including `--attach`),
+  the batch client replaces the staged netlist path in `corner.cir` with the
+  absolute path of the netlist in the collecting checkout. If the worker
+  generated a copy, the client points the deck to the installed
+  `netlist.expanded.cir` or `netlist.supply_waveforms.cir`. These copies
+  preserve the worker's include expansion and the corner's swept supply
+  levels. Includes of staged DUT files point back to
+  their original files on the collecting host, even when staging renamed
   two files with the same basename. On a receiptless attach to a legacy job
   that reported no input digests, a missing local include prevents klt from
   mapping those paths. The report and any retained log are still collected,
@@ -8690,6 +8733,102 @@ case the diagnostic and `environment.remote` give `job_id` and `region`;
 the remaining evidence (`status.json`, `harness.log`, `outputs/`) lives at
 `s3://<bucket>/<jobs prefix>/<job_id>/` (the bucket is your configured
 `batch.bucket`; reports never print it, see "Reports omit the bucket" below).
+
+### Comparing a completed batch corner
+
+Two checkouts can collect the same job and keep different absolute
+`.include` paths. With `options.keep_artifacts: true` in the request, keep
+each report in its collecting checkout. If you already have the reports and
+decks, run just the last command. The example uses two checkouts named
+`A` and `B` and the same finished job ID in `$JOB`.
+
+```sh
+klt sim A/request.json --backend batch --attach "$JOB" -o A/kept
+klt sim B/request.json --backend batch --attach "$JOB" -o B/kept
+klt sim --compare-decks A/kept/report.json B/kept/report.json --corner default/novdd/27C --format json
+```
+
+Use the exact `corners[].corner_id` from the reports. The comparison reads
+each corner's `artifacts.deck` and leaves both replay decks untouched.
+It looks for the one `.include` whose argument is this report's top netlist:
+`environment.netlist_closure[0]` under the Git checkout that holds the
+report. Other includes can come first, such as that of `models.param_file`.
+The checkout prefix may be a symlink that still points to that checkout.
+The path below the root must match the recorded path exactly, even when
+another path leads to the same file. Quotes added for spaces can differ. All other
+bytes count, including `.temp` and library paths. An argument with an
+unclosed quote counts as written.
+
+Includes of generated siblings count too. If the worker generated
+`netlist.expanded.cir` or `netlist.supply_waveforms.cir`, each kept deck
+includes the copy in its own output directory. Without portable tokens, two
+collections of the same job then report `deck: "different"` with
+`inputs_match: true` and exit 3.
+
+Portable tokens compare literally.
+Set `options.portable_artifacts` at submission to get tokens from the worker.
+Changing it at attach leaves the worker's saved output unchanged.
+`--portable-paths` changes paths in the report only. It names the deck
+relative to `outdir`, so that directory must be inside the checkout. When
+`outdir.scope` is `external` the report does not say where the deck is, and
+the comparison exits 1 rather than open a file of the same name. It also
+exits 1 if both reports name one deck file: a second collection into the same
+directory replaces the first one's deck.
+
+The JSON result (`schema_version: 1`, `mode: "compare_decks"`) gives the
+selected `corner_id`, `deck` (`identical`, `checkout_path_only` or `different`)
+and `inputs_match`. A changed digest counts even if the filename and deck bytes
+are identical. The command compares these digests:
+
+- from the client: the ordered netlist closure, `netlist_overrides`,
+  `models.lib`, `models.param_file`, per-section libraries, staged model files
+  and OSDI objects.
+- from the worker: its netlist closure, `models.lib`, per-section libraries,
+  OSDI objects, staged model files and `runner_model_library_closure`, which
+  covers the files the libraries include. For a local run the comparison
+  reads `environment.model_library_closure` for those dependencies.
+
+For staged models, the worker's `worker_environment.model_inputs_closure`
+covers the complete set. The comparison also checks `runner_model_inputs`,
+the sample of up to 64 files. An older capture may have only the sample.
+
+The ngspice init file (`.spiceinit`) is compared as well, because the deck does
+not show it. A local run records it in `environment.ngspice_init`. For a batch
+corner the command reads `worker_environment.ngspice_init` of its job. If the
+report kept no such block, it reads `environment.ngspice_init.observed`, which
+is set only when every job saw the same file. The recorded lines must match,
+except blank lines and a leading `set num_threads=N`. klt adds that pin
+according to the host's load, so its presence or value can change when the
+same request runs again. It still counts if a later line could read the
+value, for example through `$num_threads`. For a file from the home directory
+the report has only the digest, so that must match. The command does not check
+files that the init loads with `source`.
+
+For a corner that used `corners.supply_waveforms`, the recorded
+`corners[].supply_waveforms` must match too. klt writes those levels into the
+corner's netlist copy, and portable decks include every such copy under the
+same name.
+
+The worker's digests are those of the job in `corners[].job_id`. For a corner
+that a `--resume` reused, that job can be in `environment.remote.run.jobs[]`.
+If its record was not kept, the command uses the library in
+`environment.resume.models_lib_reuse`. With neither, it exits 1.
+
+Two process bundles can both select `tt` from different libraries. The
+comparison uses the ordered sections and library digests for the selected
+corner to identify its dependencies within each job. It retains the client's
+digests even when they differ from the worker's. If the report leaves several
+libraries as possible matches, the comparison includes all those candidates.
+
+A digest that only one report recorded is a difference. A file that neither
+report recorded is not compared, and neither are engine builds. A match
+describes the saved evidence. For a legacy attach the client's digests may
+describe its files at collection time.
+Use `klt sim --check` to check the current files.
+
+The command exits 0 (`status: "match"`) when the decks and inputs match, 3
+(`status: "different"`) for a difference, 1 for unusable evidence such as a
+missing deck or an input without a digest, and 2 for usage errors.
 
 ### Reports omit the bucket
 
@@ -9213,9 +9352,9 @@ directory of the request is left alone.
 | Field | Description |
 | ----- | ----------- |
 | `mode` | `"decks"` |
-| `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. |
+| `status` | `"pass"` when every unit exited 0 within its timeout; `"error"` otherwise. klt never grades the deck's electrical result. An exit 0 is the engine process's, not each analysis's: see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487). |
 | `unit_count` / `passed` / `errored` / `timed_out` | Counts over `units[]`. |
-| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; an `info` named `transient_op_recovery`, with `recovered_via: "transient_op"` and an `occurrences` count, when the unit's streams hold ngspice's successful transient operating-point fallback line ([#12424](https://github.com/2AMLogic/klayout-tools/issues/12424)) -- evidence only, on any `status` and changing none, see [A transient operating-point fallback in a unit's streams](#a-transient-operating-point-fallback-in-a-units-streams-transient_op_recovery-12424); a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
+| `units[]` | One entry per deck, in request order: `id`, `status` (`"pass"` / `"error"` / `"timeout"`), `exit_code` (`null` when the engine never launched), `timed_out`, `duration_s`, `engine_version` (the ngspice version, taken from the engine's stdout banner when present, else from `ngspice --version` -- the binary the unit was launched from, asked of it for a unit killed at its `timeout_s` too, [#10833](https://github.com/2AMLogic/klayout-tools/issues/10833); `null` only for a unit whose engine never launched — recorded per unit and top-level as engine identity), `deck` (unit-relative name as run), `deck_sha256`, `stdout`, `stderr`, `outputs`, `missing_outputs`, `host_resolved` (include targets left to the executing host), `diagnostics[]` (`timeout`, `engine_exit`, `engine_not_found`, and under `options.prune_staged_includes` a `warning` named `staged_include_prune_failed` when a staged closure copy could not be removed ([#11730](https://github.com/2AMLogic/klayout-tools/issues/11730)) -- evidence only, never a status change; an `info` named `transient_op_recovery`, with `recovered_via: "transient_op"` and an `occurrences` count, when the unit's streams hold ngspice's successful transient operating-point fallback line ([#12424](https://github.com/2AMLogic/klayout-tools/issues/12424)) -- evidence only, on any `status` and changing none, see [A transient operating-point fallback in a unit's streams](#a-transient-operating-point-fallback-in-a-units-streams-transient_op_recovery-12424); an `error` named `timestep_too_small`, with `time_s`, `timestep_s`, `node` and an `occurrences` count, when the unit's streams hold ngspice's `doAnalyses: … Timestep too small` abort line ([#12487](https://github.com/2AMLogic/klayout-tools/issues/12487)) -- evidence only, on any `status` and changing none, so a `pass` unit can carry it, see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487); a `warning` named `content_hashes_unavailable` on a row the runner reported without the content hashes and no verified `unit.json` completed ([#11902](https://github.com/2AMLogic/klayout-tools/issues/11902)), its message saying whether the record is missing, does not verify, or disagrees with the row -- evidence only, never a status change; on `timeout`, additively and only when `stdout.bin` holds a complete ngspice `Reference value` record, `observed_reference_s` in seconds -- see "A deck timeout's transcript observation" ([#11359](https://github.com/2AMLogic/klayout-tools/issues/11359)); a non-zero engine exit also carries the ngspice deck-abort cause classified from the captured streams — `ngspice_fatal` for ngspice's `Error in netlist line no. N … :` library-parse form (message holds that line plus the next, e.g. `Undefined parameter [expr]`), `missing_include`, `netlist`, … — or, when nothing classifies, `engine_output_tail` with a bounded tail of stderr/stdout; evidence only, never changes `status`; off-host job failures carry `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout`, with the job's own klt error envelope attached where one was recoverable, or `remote_job_failed` when the `remote` backend's SSH run fails — the unit trees already written on the instance are pulled back before teardown, so `stdout`/`stderr`/`outputs` point at whatever evidence was recovered and the message says which streams came back). |
 | `units[].output_sha256` | Map from each declared output's unit-relative path to its SHA-256 digest. Includes every name in `outputs` and `missing_outputs`. A missing output or one without a completion-time digest has value `null`. |
 | `units[].stdout_sha256` / `units[].stderr_sha256` | SHA-256 of the raw bytes the engine wrote to each stream. An empty, completed stream has the digest of zero bytes. A stream without a recorded digest, including one marked partial after a job interruption, has value `null`. |
 | `units[].input_sha256` / `units[].include_sha256` | Maps from unit-relative names to the SHA-256 of the declared inputs and staged include closure, respectively, as recorded in `unit.json` under `key.inputs` and `key.includes`. A recorded empty set is `{}`. An unknown set is `null`. Host-resolved references are outside the staged closure; their files are under `host_resolved_files`. |
@@ -9278,10 +9417,10 @@ transient op that only started or that failed, and a longer line containing
 the phrase are not counted. Neither is the deck's own title: ngspice prints
 it after `Circuit:` and repeats it alone on a line above each `print` table,
 so a line that reads exactly as a title the engine printed after `Circuit:`
-is left out. ngspice 47 lowercases the title, so under a deck titled with the
-note's own text its capitalised note is still counted; an engine that printed
-such a title unchanged would leave nothing to tell the two apart, and the
-unit would report no entry.
+on the same stream is left out. ngspice 47 prints both echoes on stdout and
+the note on stderr, so under a deck titled with the note's own text the note
+is still counted. Only a note on the same stream as a title spelled exactly
+like it cannot be told from the echo, and is not counted.
 
 **Effect on status: none.** The entry changes nothing else. The unit's
 `status` and `exit_code`, the report's `status` and counts, the CLI exit
@@ -9301,6 +9440,101 @@ A runner released at `0.10.18` or earlier does not emit the entry, and
 neither does a `unit.json` such a runner wrote that `--resume` reuses: an
 empty `diagnostics[]` from either says nothing about a fallback, and the
 unit's streams are the evidence.
+
+### An aborted analysis in a unit that passed (`timestep_too_small`, [#12487](https://github.com/2AMLogic/klayout-tools/issues/12487))
+
+A unit's `status` says how its engine process ended, not whether each
+analysis in the deck completed. In `-b` mode ngspice carries on to the next
+command of a `.control` block after an analysis aborts, and it can still
+exit 0. Measured with ngspice 47 on a source that feeds back on its own node
+from 1 ns on: `tran 10p 2n` alone aborts at 1 ns and the engine exits 1, so
+the unit is `error`. With `tran 10p 500p` after it, which completes, the same
+abort goes to stderr and the engine exits 0, so the unit is `pass`. With the
+two in the other order the engine exits 1 again. The aborted transient has
+no results past 1 ns in any of the three.
+
+Once the engine is gone the runner reads the unit's two streams, and when they
+hold ngspice's timestep abort line it appends one entry to the unit's
+`diagnostics[]` (additive; no `schema_version` bump):
+
+```json
+{
+  "severity": "error",
+  "code": "timestep_too_small",
+  "time_s": 1e-09,
+  "timestep_s": 1.25e-23,
+  "node": "x",
+  "occurrences": 1,
+  "message": "ngspice aborted 1 analysis with a timestep too small at time = 1e-09 s (trouble with node \"x\"); an aborted analysis has no results past its abort, and the unit's status reports only how the engine exited (engine log: doAnalyses: TRAN:  Timestep too small; time = 1e-09, timestep = 1.25e-23: trouble with node \"x\")"
+}
+```
+
+**Reading the fields.** `occurrences` is the number of abort lines in
+`stderr.bin` and `stdout.bin` together, and a unit gets one entry however
+many there are: a deck that runs the failing transient twice before the one
+that completes reports `2`. `time_s`, `timestep_s` and `node` describe the
+first abort line, `stderr.bin` read before `stdout.bin` because ngspice
+reports an abort on stderr. They are read by the pattern a corner report's
+`timestep_too_small` uses, and each is `null` when the line does not state
+that part in that form. A time or timestep too large for a double (`1e400`,
+which only a line the deck printed itself can hold) is `null` too, because
+JSON has no infinity; the line is still counted and quoted. An abort at the
+initial timepoint (`Timestep too small; initial timepoint: …`) and the abort
+of a `dc` sweep (measured:
+`doAnalyses: DC:  Timestep too small;  v1 = 2: trouble with node "x"`) name
+no time, and all three fields are `null` for them. `message` quotes the first
+400 characters of the line either way. The entry carries no analysis index.
+To see which analyses aborted, and what the later abort lines say, find them
+in the streams.
+
+**What counts.** A line that starts with `doAnalyses:`, names the analysis or
+not (`TRAN:`, `DC:`), and goes on `Timestep too small`, spelled as ngspice
+prints it: the report the engine writes when an analysis gives up. Leading
+blanks are ignored. A bare carriage return starts a line too, because
+ngspice 47 ends each `Reference value` progress record on stdout with one.
+Not counted:
+
+- the phrase inside a longer line, or in another letter case;
+- stepping narration without that report (`Warning: source stepping failed`,
+  `Error: Transient op failed, timestep too small`). Stepping that ended in a
+  successful recovery is reported as before, by `transient_op_recovery`;
+- the deck's own title. ngspice prints it after `Circuit:` and repeats it
+  alone on a line above each `print` table, so a line that reads exactly as a
+  title the engine printed after `Circuit:` on the same stream is left out.
+  Measured with ngspice 47: a title on the deck's first line is echoed
+  lowercased and one set by a `.title` directive as written, both echoes are
+  on stdout, and the abort report is on stderr. Under a deck titled with the
+  abort line itself a real abort is therefore still counted, whichever way
+  the title was set. Only an abort line on the same stream as a title spelled
+  exactly like it cannot be told from the echo, and is not counted.
+
+**What it does not cover.** Only this abort is classified. An analysis that
+ended another way, such as `doAnalyses: iteration limit reached`, leaves no
+entry, so an empty `diagnostics[]` on a passing unit does not say that every
+analysis completed. ngspice 47 follows each aborted analysis with a line such
+as `tran simulation(s) aborted` on stderr, and the unit's streams remain the
+evidence for those.
+
+**Effect on status: none.** The severity is `error`, as it is for this code
+on a corner report, because an analysis failed. It does not make the unit
+`error`: the unit's `status` and `exit_code`, the report's `status` and
+counts, the CLI exit code, the raw streams, the outputs and every hash are
+what they are without the entry. A unit that failed or timed out carries it
+too, behind the engine's own diagnostics (`engine_exit` and its classified
+cause or output tail, or `timeout`), which are unchanged, and ahead of a
+`transient_op_recovery`. klt grades nothing on it for a deck list:
+`--fail-on-diagnostic` is refused for deck requests, and naming the code in
+`options.fail_on_diagnostic` leaves the unit passing. A caller that must not
+take a unit with a timestep abort for a completed one checks each unit's
+`diagnostics[]` for the code as well as its `status`.
+
+**Where it appears.** The runner writes the entry into the unit's row and
+into the `result` of its `unit.json` from the same object, so a `--resume`
+that reuses the unit and a `batch` or `remote` collection report the entry the
+runner recorded, once. Nothing re-reads the streams on the reporting host.
+A runner released at `0.10.18` or earlier does not emit the entry, and
+neither does a `unit.json` such a runner wrote that `--resume` reuses: an
+empty `diagnostics[]` from either says nothing about an abort.
 
 ### Files the executing host supplied (#12323)
 
@@ -10316,7 +10550,7 @@ decks with the reduction skipped. A request without `reduce` behaves as before.
 
 | Code | Meaning |
 | ---- | ------- |
-| `0` | Every unit ran to completion with engine exit 0 (`status: "pass"`). |
+| `0` | Every unit ran to completion with engine exit 0 (`status: "pass"`). The engine's exit does not say each analysis completed: see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487). |
 | `1` | Failed to run at all — bad deck list, unstageable include, unsupported engine/image selection, backend failure before or during dispatch. |
 | `2` | Usage error (argparse), as always. |
 | `4` | At least one unit errored or timed out (`status: "error"`) — the run is incomplete. Per-unit exit codes, streams, and missing-output lists say which and why. |
@@ -20864,7 +21098,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `code`             | Detected from                                                              |
 | ------------------ | --------------------------------------------------------------------------- |
 | `singular_matrix`  | A `Warning: singular matrix` line.                                          |
-| `timestep_too_small` | ngspice's own transient abort, `Timestep too small; time = <t>, timestep = <dt>: trouble with node "<node>"` (issue [#2918](https://github.com/2AMLogic/klayout-tools/issues/2918)). Carries additional `time_s` (number \| null: simulation time of the abort), `timestep_s` (number \| null: the timestep ngspice had shrunk to) and `node` (string \| null: the node/branch ngspice blamed, e.g. `"vctl#branch"`) fields — each `null` when ngspice's line omitted that part — repeated in `message`. Surfaced from the log the classifier already reads, so `keep_artifacts` is not needed to see it. Always `error`, **never** downgraded by the stepping-recovery rule below: it is a terminal abort, not recovery narration. Previously such a run surfaced only as one `measurement` diagnostic per `.meas`. See "Known limitation: `trnoise()` with non-DC control sources" below for the commonest trigger, and "Transient startup failure after source stepping" for a transient that never started. |
+| `timestep_too_small` | ngspice's own transient abort, `Timestep too small; time = <t>, timestep = <dt>: trouble with node "<node>"` (issue [#2918](https://github.com/2AMLogic/klayout-tools/issues/2918)). Carries additional `time_s` (number \| null: simulation time of the abort), `timestep_s` (number \| null: the timestep ngspice had shrunk to) and `node` (string \| null: the node/branch ngspice blamed, e.g. `"vctl#branch"`) fields — each `null` when ngspice's line omitted that part — repeated in `message`. Surfaced from the log the classifier already reads, so `keep_artifacts` is not needed to see it. Always `error`, **never** downgraded by the stepping-recovery rule below: it is a terminal abort, not recovery narration. Previously such a run surfaced only as one `measurement` diagnostic per `.meas`. See "Known limitation: `trnoise()` with non-DC control sources" below for the commonest trigger, and "Transient startup failure after source stepping" for a transient that never started. A deck-list unit reports the code ungraded, once per unit with an `occurrences` count, and can carry it while `pass` ([#12487](https://github.com/2AMLogic/klayout-tools/issues/12487)): see [An aborted analysis in a unit that passed](#an-aborted-analysis-in-a-unit-that-passed-timestep_too_small-12487). |
 | `nonconvergence`   | Iteration-limit / gmin-stepping / source-stepping / time-step-too-small text (Xyce's `Time step too small`; ngspice's own `Timestep too small` abort is `timestep_too_small` above). |
 | `dc_homotopy_recovery` | **Emitted, never selectable.** ngspice explicitly completed a DC operating-point stepping method. The `recovered_via` field names the last completed method (`dynamic_gmin_stepping`, `true_gmin_stepping`, `spice3_gmin_stepping`, or `source_stepping`). For a named analysis step, `step` identifies the step. The message lists earlier attempts from the same step since the previous recovery, in engine order. This informational diagnostic is appended after grading, so it never changes status and cannot be selected in `options.fail_on_diagnostic`. |
 | `transient_op_recovery` | ngspice reported that its transient operating-point fallback finished successfully. The resulting point may differ from a DC equilibrium. This `info` diagnostic carries `recovered_via: "transient_op"`. A scalar analysis reports it once per corner. In an `analysis_steps[]` request, each affected step gets a diagnostic with its name in `step`. Select `--fail-on-diagnostic transient_op_recovery` or add the code to `options.fail_on_diagnostic` to grade an otherwise passing or failing corner `inconclusive`. Ordinary gmin or source stepping alone does not trigger this code. A deck-list unit reports the code ungraded, once per unit with an `occurrences` count ([#12424](https://github.com/2AMLogic/klayout-tools/issues/12424)): see [A transient operating-point fallback in a unit's streams](#a-transient-operating-point-fallback-in-a-units-streams-transient_op_recovery-12424). |

@@ -53,6 +53,17 @@ from .lvs_base import LvsError
 #: Seconds between stderr heartbeat lines.
 HEARTBEAT_INTERVAL_S = 30.0
 
+#: Longest the caller stays in one wait for the result before it loops
+#: (issue #12515). CPython runs a Python-level signal handler only from the
+#: eval loop: the C handler just trips a flag, so a termination signal that
+#: lands while the main thread is inside C code on its way into the blocking
+#: poll, or that a sibling thread takes, is not acted on until that poll
+#: returns. One wait per heartbeat deferred a host's SIGTERM handler by up to
+#: :data:`HEARTBEAT_INTERVAL_S` while the supervisor and the worker held the
+#: caller's pipes open. Re-entering the wait every :data:`~_WAIT_INTERVAL_S`
+#: bounds that deferral to one interval, as the engine driver's does.
+_WAIT_INTERVAL_S = 0.25
+
 #: Maximum time to wait for a heartbeat still writing to stderr on context exit.
 _HEARTBEAT_JOIN_TIMEOUT_S = 0.25
 
@@ -367,7 +378,8 @@ def _wait_for_result(
         now = time.monotonic()
         if now >= deadline:
             raise CompareTimeout(timeout_s, now - started)
-        if conn.poll(min(deadline, next_beat) - now):
+        until = min(deadline, next_beat, now + _WAIT_INTERVAL_S)
+        if conn.poll(until - now):
             try:
                 error = conn.recv()
             except EOFError:

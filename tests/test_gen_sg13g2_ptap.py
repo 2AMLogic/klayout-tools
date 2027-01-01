@@ -1,9 +1,13 @@
-"""sg13g2 P-substrate tap ring + on-grid ring Cont (issue #5231)."""
+"""sg13g2 P-substrate tap ring + on-grid ring Cont (issue #5231), and the
+`LU.b` disclosure on the layouts that ring is for (issue #12495)."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from klayout_tools.cli import main
 from klayout_tools.drc import run_drc
 from klayout_tools.gen import generate
 from test_gen import _SG13G2_VARIANT, _make_install, sg13g2_pdk_root  # noqa: F401
@@ -78,6 +82,109 @@ def test_sg13g2_ptap_ring_has_no_psd_rule_violations(tmp_path, sg13g2_pdk_root):
     )
     rep = run_drc(str(out), "sg13g2")
     assert not [v for v in rep["violations"] if v["rule"].startswith("psd.")]
+
+
+_ACTIV = (1, 0)
+#: Farther than `LU.b`'s 20 um from N+Activ in PWell to a pSD-PWell tie.
+_OUT_OF_REACH_UM = 25.0
+
+
+def _nfet_array(tmp_path, root):
+    """Issue #5231's 1x8 nfet array: N+Activ in PWell with no tie of its own."""
+    return _gen(
+        tmp_path,
+        root,
+        _SG13G2_VARIANT,
+        "mos_array",
+        {"rows": 1, "cols": 8, "w_um": 2, "l_um": 0.5, "dummy": 0},
+        "arr",
+    )
+
+
+def _with_ptap_ring(tmp_path, root, arr, name, gap_um=None):
+    """``arr`` plus a P-tap ring (``add_well: false``) sized to surround it
+    with a 1 um margin. The ring is centred on the array, or, given
+    ``gap_um``, moved right until that much separates the array's Activ from
+    the ring's."""
+    import klayout.db as kdb
+
+    ly = kdb.Layout()
+    ly.read(str(arr))
+    top = ly.top_cell()
+    box = top.dbbox()
+    pad = 1.0
+    ring = _gen(
+        tmp_path,
+        root,
+        _SG13G2_VARIANT,
+        "guard_ring",
+        {
+            "inner_width_um": box.width() + 2 * pad,
+            "inner_height_um": box.height() + 2 * pad,
+            "contacts_per_side": 6,
+            "add_well": False,
+        },
+        "ring",
+    )
+    rly = kdb.Layout()
+    rly.read(str(ring))
+    rtop = rly.top_cell()
+    rbox = rtop.dbbox()
+    dx = box.center().x - rbox.center().x
+    dy = box.center().y - rbox.center().y
+    if gap_um is not None:
+        activ = top.dbbox(ly.layer(*_ACTIV))
+        dx = activ.right + gap_um - rtop.dbbox(rly.layer(*_ACTIV)).left
+    # Snapped to the 5 nm manufacturing grid.
+    dx = round(dx / 0.005) * 0.005
+    dy = round(dy / 0.005) * 0.005
+    cell = ly.create_cell("PTAP_RING")
+    cell.copy_tree(rtop)
+    shift = kdb.Trans(round(dx / ly.dbu), round(dy / ly.dbu))
+    top.insert(kdb.CellInstArray(cell.cell_index(), shift))
+    out = tmp_path / f"{name}.gds"
+    ly.write(str(out))
+    return out
+
+
+def _cli_json(capsys, *argv):
+    assert main([*argv, "--format", "json"]) == 0
+    return json.loads(capsys.readouterr().out)
+
+
+def test_sg13g2_reports_disclose_lu_b_with_a_tie_in_reach_or_not(
+    tmp_path,
+    capsys,
+    sg13g2_pdk_root,  # noqa: F811
+):
+    """Issue #12495: the curated deck does not measure ``LU.b``, so the nfet
+    array reads ``clean`` inside its P-tap ring and 25 um away from it alike.
+    Both reports therefore name ``LU.b`` once, in the list ``klt deck info``
+    and ``klt deck rules`` publish, and never as a rule that was checked.
+    Rewrite together with the registry when the deck starts to enforce it."""
+    rules = _cli_json(capsys, "deck", "rules", "--deck", "sg13g2")
+    published = rules["unmodeled_rules"]
+    info = _cli_json(capsys, "deck", "info", "--deck", "sg13g2")
+    assert info["decks"][0]["unmodeled_rules"] == published
+    assert published == sorted(set(published))
+    assert published.count("LU.b") == 1
+    enforced = {rule["id"] for rule in rules["rules"]}
+    cited = {r["provenance"]["rule_id"] for r in rules["rules"] if r["provenance"]}
+    assert "LU.b" not in enforced | cited
+
+    arr = _nfet_array(tmp_path, sg13g2_pdk_root)
+    for name, gap_um in (("ringed", None), ("distant", _OUT_OF_REACH_UM)):
+        path = _with_ptap_ring(tmp_path, sg13g2_pdk_root, arr, name, gap_um)
+        report = _cli_json(capsys, "drc", str(path), "--deck", "sg13g2")
+
+        assert report["status"] == "clean", name
+        assert report["violation_count"] == 0, name
+        coverage = report["coverage"]
+        assert coverage["unmodeled_rules"] == published, name
+        assert coverage["unmodeled_rules_partial"] is True, name
+        assert "LU.b" not in coverage["rules_checked"], name
+        assert "LU.b" not in coverage["drm_rule_ids"].values(), name
+        assert "LU.b" not in {row["rule"] for row in coverage["unchecked_rules"]}, name
 
 
 # --------------------------------------------------------------------------- #
@@ -155,49 +262,25 @@ def test_sg13g2_ring_has_no_native_cont_offgrid(
 def test_sg13g2_ptap_ring_clears_native_lu_b(tmp_path, sg13g2_pdk_root):  # noqa: F811
     """Issue #5231: an nfet array trips ``LU.b`` unringed; the same array
     inside a P-tap ring (``add_well: false``) reports none."""
-    import klayout.db as kdb
-
-    arr = _gen(
-        tmp_path,
-        sg13g2_pdk_root,
-        _SG13G2_VARIANT,
-        "mos_array",
-        {"rows": 1, "cols": 8, "w_um": 2, "l_um": 0.5, "dummy": 0},
-        "arr",
-    )
+    arr = _nfet_array(tmp_path, sg13g2_pdk_root)
     assert _native_rule_counts(arr).get("LU.b", 0) > 0
 
-    ly = kdb.Layout()
-    ly.read(str(arr))
-    top = ly.top_cell()
-    box = top.dbbox()
-    pad = 1.0
-    ring = _gen(
-        tmp_path,
-        sg13g2_pdk_root,
-        _SG13G2_VARIANT,
-        "guard_ring",
-        {
-            "inner_width_um": box.width() + 2 * pad,
-            "inner_height_um": box.height() + 2 * pad,
-            "contacts_per_side": 6,
-            "add_well": False,
-        },
-        "ring",
-    )
-    rly = kdb.Layout()
-    rly.read(str(ring))
-    rbox = rly.top_cell().dbbox()
-    # Centre the ring on the array, snapped to the 5 nm manufacturing grid.
-    dx = round((box.center().x - rbox.center().x) / 0.005) * 0.005
-    dy = round((box.center().y - rbox.center().y) / 0.005) * 0.005
-    cell = ly.create_cell("PTAP_RING")
-    cell.copy_tree(rly.top_cell())
-    shift = kdb.Trans(round(dx / ly.dbu), round(dy / ly.dbu))
-    top.insert(kdb.CellInstArray(cell.cell_index(), shift))
-    ringed = tmp_path / "ringed.gds"
-    ly.write(str(ringed))
-
+    ringed = _with_ptap_ring(tmp_path, sg13g2_pdk_root, arr, "ringed")
     counts = _native_rule_counts(ringed)
     assert counts.get("LU.b", 0) == 0
     assert counts.get("cont_drw_Offgrid", 0) == 0
+
+
+@_SKIP_NO_NATIVE
+def test_sg13g2_ptap_ring_out_of_reach_trips_native_lu_b(
+    tmp_path,
+    sg13g2_pdk_root,  # noqa: F811
+):
+    """Issue #12495: the ring clears ``LU.b`` only within its 20 um reach.
+    Moved 25 um off the array it is still in the layout, and the native deck
+    reports the rule the curated deck discloses but does not measure."""
+    arr = _nfet_array(tmp_path, sg13g2_pdk_root)
+    distant = _with_ptap_ring(
+        tmp_path, sg13g2_pdk_root, arr, "distant", _OUT_OF_REACH_UM
+    )
+    assert _native_rule_counts(distant).get("LU.b", 0) > 0

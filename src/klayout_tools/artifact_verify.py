@@ -78,8 +78,7 @@ _S3_REQUEST_ID_RE = re.compile(r"<RequestId>([A-Za-z0-9._-]{1,128})</RequestId>"
 
 
 class ArtifactError(Exception):
-    """A failure with a machine-readable ``code`` and optional ``details``. No message
-    has a presigned URL: each describes the failure (status, code), not the request."""
+    """A coded failure. Never include a presigned URL in the message or details."""
 
     def __init__(
         self, message: str, code: str, details: dict[str, Any] | None = None
@@ -91,7 +90,7 @@ class ArtifactError(Exception):
 
 @dataclass(frozen=True)
 class Presigned:
-    """One broker answer. ``repr`` omits ``url`` and ``headers``: no log leaks them."""
+    """A broker answer. Omit the URL and headers from ``repr`` to prevent leaks."""
 
     key: str
     exists: bool
@@ -103,11 +102,19 @@ class Presigned:
 
 # --- HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type) ---
 def _split_http_url(url: str, what: str) -> SplitResult:
-    """Parse an ``http(s)`` URL, refusing anything else. The message names
-    ``what`` was malformed, never the URL itself (it may be presigned)."""
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ArtifactError(f"{what} is not an http(s) URL", "bad_url")
+    """Reject malformed URLs before connecting. Parser errors can quote the URL."""
+    if re.search(r"[\x00-\x20\x7f-\x9f]", url):
+        raise ArtifactError(f"{what} contains spaces or control characters", "bad_url")
+    try:
+        parts = urlsplit(url)
+        _ = parts.port  # urlsplit defers port validation until this property is read.
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ArtifactError(f"{what} is not an http(s) URL", "bad_url")
+        parts.hostname.encode("idna")
+    except ValueError:  # Includes UnicodeError from the resolver's IDNA codec.
+        raise ArtifactError(f"{what} is malformed", "bad_url") from None
+    if not parts.path.isascii() or not parts.query.isascii():
+        raise ArtifactError(f"{what} needs an ASCII path and query", "bad_url")
     if parts.username is not None or parts.password is not None:
         raise ArtifactError(f"{what} must not carry credentials", "bad_url")
     return parts
@@ -119,13 +126,8 @@ def _connection(parts: SplitResult, timeout: float) -> http.client.HTTPConnectio
     return http.client.HTTPConnection(parts.netloc, timeout=timeout)
 
 
-def _request_target(parts: SplitResult) -> str:
-    return (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-
-
 def _run_headers() -> dict[str, str]:
-    """The caller-reported run headers (2am#9177), built once from the environment:
-    an unset or malformed value leaves its header off, never the request."""
+    """Build run headers once, omitting unset or malformed values (2am#9177)."""
     headers = {"X-Loom-Artifact-Kind": CLIENT_KINDS[0]}
     sweep_id = os.environ.get("LOOM_SWEEP_ID", "")
     repo = os.environ.get("LOOM_REPO", "")
@@ -227,11 +229,8 @@ class BrokerClient:
     def fetch_into(
         self, target: FetchTarget, sink: Callable[[bytes], object] | None
     ) -> dict[str, Any]:
-        """Fetch ``target`` streaming into ``sink`` while hashing; return
-        ``{"key", "sha256", "size"}`` of what was observed. Raises on a broker
-        refusal (including 404). A method, not a module function, so
-        :func:`verify_manifest` can take any object with ``presign`` and
-        ``fetch_into`` -- an in-process fake for offline CI -- in its place."""
+        """Stream into ``sink`` and return the observed key, SHA-256 and size.
+        A broker refusal, including HTTP 404, raises ``ArtifactError``."""
         answer = self.presign("get", target.kind, target.repo, target.sha256)
         _check_key(answer.key, target.sha256, target.key)
         hasher = hashlib.sha256()
@@ -346,6 +345,7 @@ def _transfer(
             "broker_bad_response",
         )
     parts = _split_http_url(presigned.url, "the presigned URL")
+    target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     headers = {k: v for k, v in presigned.headers.items() if k.lower() != "host"}
     if body is not None and not any(k.lower() == "content-length" for k in headers):
         headers["Content-Length"] = str(size)
@@ -354,7 +354,7 @@ def _transfer(
     for attempt, cap in enumerate(schedule, start=1):
         conn = _connection(parts, TRANSFER_TIMEOUT_S)
         try:
-            conn.request(method, _request_target(parts), body=body, headers=headers)
+            conn.request(method, target, body=body, headers=headers)
             response = conn.getresponse()
             if response.status != 200:
                 raw = b""  # A failed diagnostic read cannot undo the HTTP rejection.

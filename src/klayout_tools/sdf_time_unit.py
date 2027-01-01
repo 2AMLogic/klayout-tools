@@ -33,6 +33,7 @@ import tempfile
 from decimal import Decimal
 from typing import Any
 
+from . import sdf_date
 from ._provenance import sha256_file
 from .sdf_syntax import (
     TIMESCALE_RE,
@@ -158,6 +159,8 @@ def deliver_for_spef_sta(
     """Every ``spef_sta`` field that describes the SDF ``sdf_path`` names:
     :func:`deliver_prefixed`'s, plus ``sdf_interconnect_delays`` (issue
     #11383) over the delivered file; neither when there is nothing to say.
+    The file is first given the fixed header ``DATE`` of :mod:`.sdf_date`
+    (issue #12499), whether or not a unit was requested.
 
     ``klt place-and-route``'s SPEF models every net as one lumped capacitance
     reached through zero ohms from each load pin, so the parasitics reach
@@ -166,6 +169,8 @@ def deliver_for_spef_sta(
     A downstream ``entries: "interconnect"`` simulation of such a file
     annotates no delay at all; the count shows that before it is launched.
     """
+    if path is not None:
+        sdf_date.deliver(path, "request.post_route_sdf", error_cls)
     fields: dict[str, Any] = dict(deliver_prefixed(path, unit, error_cls))
     counts = None if path is None else interconnect_delays([path])
     if counts is not None:

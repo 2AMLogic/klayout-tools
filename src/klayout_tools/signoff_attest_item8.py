@@ -21,7 +21,9 @@ metric bindings (``corners`` / ``metrics``), including the optional
 period, so the frozen :mod:`signoff_attest` module stays at its size
 baseline: ``AttestationError`` and the repo-path normalizer arrive as
 callables, the way :mod:`signoff_attest_pins` takes its helpers (it cannot
-import :mod:`signoff_attest` -- that module imports this).
+import :mod:`signoff_attest` -- that module imports this). Reading one
+binding's value, and the corner label of the list element it came from
+(issue #12507), is :mod:`signoff_attest_metric_value`.
 
 Issue #7259 adds the declared gap: ``unmeasured_metrics`` names, per
 ``{corner, metric, reason}``, a required metric nobody measured, so a
@@ -40,8 +42,8 @@ from collections.abc import Callable, Mapping, Sequence, Set
 from typing import Any
 
 from . import signoff_attest_gaprows as gaprows
-from ._jsonnum import is_finite_number, is_number
-from .signoff_attest_pins import json_node
+from ._jsonnum import is_finite_number
+from .signoff_attest_metric_value import metric_value, other_declared_corner
 from .signoff_base import AttestationError, SignoffError, _read_envelope
 from .signoff_classify import _classify, _classify_failure_reason
 from .signoff_drc_crosscheck import crosscheck_project
@@ -356,25 +358,6 @@ def _validated_transform(
     return {"transform": binding["transform"], "scale": scale}
 
 
-def metric_value(root: str, binding: Mapping[str, Any]) -> tuple[Any, Any]:
-    """``(value, raw)`` for one metric binding: the finite number at the
-    binding's dotted ``field`` of the JSON envelope at ``envelope``, or
-    ``None`` when unreadable/absent/non-numeric. With a ``transform`` the
-    value is ``scale / raw`` (issue #6939) and ``raw`` is the untransformed
-    node -- a zero, non-numeric or overflowing raw yields a ``None`` value
-    (a failed metric check), never an exception."""
-    raw = json_node(root, binding["envelope"], binding["field"])
-    if "transform" not in binding:
-        return (raw if is_number(raw) else None), None
-    if not is_finite_number(raw):
-        return None, raw
-    try:
-        value = binding["scale"] / raw
-    except (ZeroDivisionError, OverflowError):
-        return None, raw
-    return (value if is_finite_number(value) else None), raw
-
-
 def metric_checks(
     root: str,
     normalized: Mapping[str, Any],
@@ -388,7 +371,13 @@ def metric_checks(
     ``transform`` and ``scale`` (issue #6939); an untransformed one is
     byte-identical to before. A pair declared in ``unmeasured_metrics``
     (issue #7259) holds its slot with a passing ``unmeasured_metric``
-    disclosure -- corner, metric and reason, no value -- instead."""
+    disclosure -- corner, metric and reason, no value -- instead.
+
+    A binding that reads a list element labelled as a *different declared
+    corner* fails too (issue #12507), still recording ``field`` and
+    ``value`` and additively ``element_corner``, the label it found. A
+    passing check gains no key, so an envelope committed before that rule
+    still ``--check``s as a match."""
     checks: list[dict[str, Any]] = []
     unmeasured = normalized["unmeasured_metrics"]
     for corner in sorted(normalized["corners"]):
@@ -408,8 +397,10 @@ def metric_checks(
             binding = normalized["metrics"].get(corner, {}).get(name)
             value: Any = None
             raw: Any = None
+            label: str | None = None
             if binding is not None and binding["envelope"] in present:
-                value, raw = metric_value(root, binding)
+                value, raw, label = metric_value(root, binding)
+            other = other_declared_corner(label, corner, normalized["corners"])
             check: dict[str, Any] = {
                 "check": "metric",
                 "role": "digital",
@@ -418,12 +409,14 @@ def metric_checks(
                 "envelope": binding["envelope"] if binding else None,
                 "field": binding["field"] if binding else None,
                 "value": value,
-                "passed": value is not None,
+                "passed": value is not None and other is None,
             }
             if binding and "transform" in binding:
                 check["raw_value"] = raw
                 check["transform"] = binding["transform"]
                 check["scale"] = binding["scale"]
+            if other is not None:
+                check["element_corner"] = other
             checks.append(check)
     return checks
 

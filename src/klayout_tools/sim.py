@@ -295,7 +295,6 @@ from .sim_corners import (
     expand_corners,
 )
 from .sim_corners import _corner_points_to_wire as _corner_points_to_wire
-from .sim_corners import _normalize_nodeset_values as _normalize_nodeset_values
 from .sim_corners import (
     validate_nodeset_rules as _validate_nodeset_rules,
 )
@@ -491,9 +490,6 @@ from .sim_measurement_grading import (
 )
 from .sim_measurement_grading import (
     _stress_measurement_result as _stress_measurement_result,
-)
-from .sim_measurement_grading import (
-    _tian_measurement_result as _tian_measurement_result,
 )
 from .sim_measurement_grading import (
     _within_plausible_range as _within_plausible_range,

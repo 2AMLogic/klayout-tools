@@ -65,10 +65,13 @@ from .post_route_sta import (
 #: ``engine_log`` is the whole object -- ``invocation_id`` (a fresh ``uuid4``
 #: per OpenROAD invocation) and the retained log
 #: ``directory``/``stdout_path``/``stderr_path``/``metadata_path`` named after
-#: it -- so two identical runs never agree on it. The ``sdf`` digest is a hash
-#: of bytes OpenSTA stamps with a ``(DATE ...)`` header, so it differs between
-#: two runs of one request (``docs/cli/sta.md``, "Post-route SDF per corner");
-#: only the digest is dropped, ``sdf.path``/``scope`` are still compared.
+#: it -- so two identical runs never agree on it. The ``sdf`` digest was
+#: dropped because OpenSTA's ``(DATE ...)`` header made it differ between two
+#: runs of one request. The delivered header is fixed since issue #12499
+#: (:mod:`.sdf_date`), but a report committed before that carries the digest
+#: of a dated file, so comparing it is a separate decision and the exclusion
+#: stands (``docs/cli/sta.md``, "Post-route SDF per corner"); only the digest
+#: is dropped, ``sdf.path``/``scope`` are still compared.
 #: Paths, never bare key names: the ``io_constraints`` maps are keyed by port
 #: name, and a port called ``engine_log`` must still be compared.
 RERUN_BOOKKEEPING_PATHS: frozenset[tuple[str, ...]] = frozenset(
