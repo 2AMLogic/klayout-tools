@@ -8499,8 +8499,14 @@ report. Other includes can come first, such as that of `models.param_file`.
 The checkout prefix may be a symlink that still points to that checkout.
 The path below the root must match the recorded path exactly, even when
 another path leads to the same file. Quotes added for spaces can differ. All other
-bytes count, including `.temp`, library paths and includes of generated
-siblings. An argument with an unclosed quote counts as written.
+bytes count, including `.temp` and library paths. An argument with an
+unclosed quote counts as written.
+
+Includes of generated siblings count too. If the worker generated
+`netlist.expanded.cir` or `netlist.supply_waveforms.cir`, each kept deck
+includes the copy in its own output directory. Without portable tokens, two
+collections of the same job then report `deck: "different"` with
+`inputs_match: true` and exit 3.
 
 Portable tokens compare literally.
 Set `options.portable_artifacts` at submission to get tokens from the worker.
@@ -8529,6 +8535,18 @@ For staged models, the worker's `worker_environment.model_inputs_closure`
 covers the complete set. The comparison also checks `runner_model_inputs`,
 the sample of up to 64 files. An older capture may have only the sample.
 
+The ngspice init file (`.spiceinit`) is compared as well, because the deck does
+not show it. A local run records it in `environment.ngspice_init`. For a batch
+corner the command reads `worker_environment.ngspice_init` of its job. If the
+report kept no such block, it reads `environment.ngspice_init.observed`, which
+is set only when every job saw the same file. The recorded lines must match,
+except blank lines and a leading `set num_threads=N`. klt adds that pin
+according to the host's load, so its presence or value can change when the
+same request runs again. It still counts if a later line could read the
+value, for example through `$num_threads`. For a file from the home directory
+the report has only the digest, so that must match. The command does not check
+files that the init loads with `source`.
+
 The worker's digests are those of the job in `corners[].job_id`. For a corner
 that a `--resume` reused, that job can be in `environment.remote.run.jobs[]`.
 If its record was not kept, the command uses the library in
@@ -8541,9 +8559,9 @@ digests even when they differ from the worker's. If the report leaves several
 libraries as possible matches, the comparison includes all those candidates.
 
 A digest that only one report recorded is a difference. A file that neither
-report recorded is not compared, and neither are `.spiceinit` settings or
-engine builds. A match describes the saved evidence. For a legacy attach the
-client's digests may describe its files at collection time.
+report recorded is not compared, and neither are engine builds. A match
+describes the saved evidence. For a legacy attach the client's digests may
+describe its files at collection time.
 Use `klt sim --check` to check the current files.
 
 The command exits 0 (`status: "match"`) when the decks and inputs match, 3

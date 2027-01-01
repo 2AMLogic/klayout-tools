@@ -16,6 +16,7 @@ from .sim_closure_paths import entry_path
 from .sim_errors import SimError
 from .sim_include_digest import RUNNER_SHA256, _job_digest
 from .sim_netlist_scope import RUNNER_CLOSURE
+from .sim_replay_init import DIGEST, agree, settings
 
 
 def _load(path: str, corner_id: str) -> tuple[str, str, dict[str, Any]]:
@@ -92,7 +93,8 @@ def _retained_library(env: dict[str, Any], corner_id: str) -> str | None:
     """The worker library a resume kept for a corner it reused (#10653)."""
     reuse = get_path(env, ("resume", "models_lib_reuse", "libraries"))
     for library in report_entries(reuse):
-        if corner_id in (library.get("corner_ids") or ()):
+        ids = library.get("corner_ids")
+        if isinstance(ids, list) and corner_id in ids:
             return normalize_sha256(library.get("runner_models_lib_sha256"))
     return None
 
@@ -118,7 +120,8 @@ def _selected_libs(
     known.append(default)
     if not all(digest and digest in known for digest in used):
         return host, client
-    selected = sorted(row for row in host if row[1] in used)
+    # By repr: a row without a name has None there, which str cannot sort with.
+    selected = sorted((row for row in host if row[1] in used), key=repr)
     return selected or None, _client_libs(client, selected)
 
 
@@ -211,6 +214,31 @@ def _model_inputs(
     }
 
 
+def _init_block(env: dict[str, Any], job: dict[str, Any] | None) -> Any:
+    """What the report records of the ``.spiceinit`` this corner ran under.
+
+    That is the block its own job's worker reported. Otherwise it is the
+    report's: of this host for a local run, or ``observed`` for a batch one,
+    which is set only if every job behind the report saw the same file."""
+    block = get_path(job, ("worker_environment", "ngspice_init"))
+    if block is None:
+        block = env.get("ngspice_init")
+    if get_path(block, ("source",)) == "runner":
+        return get_path(block, ("observed",))
+    return block
+
+
+def _same_init(a: Any, b: Any) -> bool:
+    """Whether two init files hold the same settings. klt's own thread pin
+    follows the host's load, so the digest of an unchanged request can change
+    between runs: compare the lines. A home file has only its digest."""
+    left, right = (settings({"environment": {"ngspice_init": x}}) for x in (a, b))
+    if agree(left, right):
+        return True
+    digests = [get_path(block, ("sha256",)) for block in (a, b)]
+    return DIGEST in (left.kind, right.kind) and digests[0] == digests[1]
+
+
 def _netlist_closure(
     env: dict[str, Any], job: dict[str, Any] | None, path: str
 ) -> list[dict[str, Any]]:
@@ -274,6 +302,7 @@ def _inputs(
         "osdi_preload": _rows(env.get("osdi_preload"), "name", "sha256"),
         "runner_netlist_closure": record.get(RUNNER_CLOSURE),
         "runner_osdi_preload": _rows(preload, "name", "sha256"),
+        "ngspice_init": _init_block(env, job),
     }
 
 
@@ -336,7 +365,8 @@ def compare_decks(left: str, right: str, *, corner_id: str) -> dict[str, Any]:
             f"{left} and {right} name the same deck file, which holds only the "
             f"last deck written there: {deck_a}"
         )
-    inputs_match = inputs_a == inputs_b
+    same_init = _same_init(inputs_a.pop("ngspice_init"), inputs_b.pop("ngspice_init"))
+    inputs_match = same_init and inputs_a == inputs_b
     deck = "identical"
     if a != b:
         parts = _around_netlist(a, inputs_a, left)
