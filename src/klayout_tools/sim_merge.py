@@ -53,6 +53,7 @@ EXIT_UNEXPECTED_SHARD = 7
 EXIT_CORNER_MISMATCH = 8
 EXIT_REQUEST_MISMATCH = 9
 EXIT_INCONSISTENT_SHARDS = 10
+EXIT_OVERLAPPING_SLICES = 11  # `--slices` only (issue #12425)
 
 CODE_MISSING_SHARD = "missing_shard"
 CODE_DUPLICATE_SHARD = "duplicate_shard"
@@ -60,6 +61,7 @@ CODE_UNEXPECTED_SHARD = "unexpected_shard"
 CODE_CORNER_MISMATCH = "corner_mismatch"
 CODE_REQUEST_MISMATCH = "request_mismatch"
 CODE_INCONSISTENT_SHARDS = "inconsistent_shards"
+CODE_OVERLAPPING_SLICES = "overlapping_slices"
 
 _EXIT_BY_CODE = {
     CODE_MISSING_SHARD: EXIT_MISSING_SHARD,
@@ -68,6 +70,7 @@ _EXIT_BY_CODE = {
     CODE_CORNER_MISMATCH: EXIT_CORNER_MISMATCH,
     CODE_REQUEST_MISMATCH: EXIT_REQUEST_MISMATCH,
     CODE_INCONSISTENT_SHARDS: EXIT_INCONSISTENT_SHARDS,
+    CODE_OVERLAPPING_SLICES: EXIT_OVERLAPPING_SLICES,
 }
 
 #: When several refusal classes apply at once the exit code is the first
@@ -77,6 +80,7 @@ _REFUSAL_PRIORITY = (
     CODE_CORNER_MISMATCH,
     CODE_UNEXPECTED_SHARD,
     CODE_DUPLICATE_SHARD,
+    CODE_OVERLAPPING_SLICES,
     CODE_MISSING_SHARD,
     CODE_INCONSISTENT_SHARDS,
 )
@@ -99,7 +103,7 @@ _SPEC_FIELDS = (
 
 
 class MergeError(Exception):
-    """A merge that could not run (``exit_code`` 1) or was refused (5-10)."""
+    """A merge that could not run (``exit_code`` 1) or was refused (5-11)."""
 
     def __init__(self, message: str, *, code: str | None = None) -> None:
         super().__init__(message)

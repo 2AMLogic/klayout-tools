@@ -245,14 +245,14 @@ def add_pex_extraction_args(
         dest="resistance_network",
         action="store_true",
         help=(
-            "write the Kron-reduced terminal network of --resistance-graph "
-            "in place of the star for every net whose graph solved ok with "
-            "3+ terminals and whose graph ports can be mapped to the emitted "
-            "terminals. Faces and landings owned by the same card terminal "
-            "are held at one potential. Pin labels at different positions on "
-            "one net become separate .SUBCKT pins with the route resistance "
-            "between them. Other "
-            "nets keep their established model, listed per net under "
+            "replace the star with a Kron-reduced network when a solved "
+            "graph's ports map to the emitted terminals. This covers graphs "
+            "with 3+ ports and two-port graphs with shared diffusion. "
+            "Contacts on a shared diffusion region and faces or landings "
+            "on one card terminal are held at one potential. Pin labels at "
+            "different positions on one net become separate .SUBCKT pins "
+            "with the route resistance between them. Other nets keep their "
+            "established model, listed per net under "
             "`extraction.resistance_graph.nets[].network`. Requires "
             "--resistance-graph; cannot be combined with --distributed-rc "
             "(inherited) or --engine klayout-runset. Off by default -- "

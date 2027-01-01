@@ -1,7 +1,9 @@
-"""``klt artifact put|get|verify|delete``: the fleet artifact-store client (issue
-#4063). The logic lives in :mod:`klayout_tools.artifact_objects` (put/get/
-delete), :mod:`klayout_tools.artifact_put` (the upload step of put),
+"""``klt artifact put|preflight|get|verify|delete``: the fleet artifact-store
+client (issue #4063). The logic lives in :mod:`klayout_tools.artifact_objects`
+(put/get/delete), :mod:`klayout_tools.artifact_put` (the upload step of put),
 :mod:`klayout_tools.artifact_manifest_write` (its manifest write),
+:mod:`klayout_tools.artifact_preflight` (``preflight``: put's broker question,
+asked with no file),
 :mod:`klayout_tools.artifact_verify` (the verify closure),
 :mod:`klayout_tools.artifact_verify_local` (``verify --local``) and
 :mod:`klayout_tools.artifact_restore` (``get --all``); this module only maps
@@ -19,7 +21,8 @@ A run against a test store says so: its report carries ``test_store: true``
 and the text of either ends with a line naming the test store.
 
 Exit codes:
-    0 - put: every file stored (or already present). get: the object was
+    0 - put: every file stored (or already present). preflight: the broker
+        accepts a put for the resolved repo. get: the object was
         fetched, re-hashed, matched and written (``--all``: every entry
         restored or already present). verify: every checked entry ok.
     1 - not done: no broker configured, a broker refusal (its ``error`` and
@@ -30,9 +33,11 @@ Exit codes:
         bytes that did not re-hash to the manifest's digest and the key's
         (nothing is written) -- ``output.ERROR_EXIT_CODE``. put adds: a
         ``--manifest`` that cannot be written (``write_failed``; the files
-        are stored already). verify --local adds: no entry resolved to a
-        file (``nothing_verified``) and an entry name that escapes the
-        verify root (``name_escapes_root``).
+        are stored already). preflight: any of the above that a put with
+        no file can meet, its ``error`` naming the resolved ``repo`` and
+        ``repo_source`` once the repo is known. verify --local adds: no
+        entry resolved to a file (``nothing_verified``) and an entry name
+        that escapes the verify root (``name_escapes_root``).
         get --all adds: nothing to restore (``entry_not_found``), an entry
         name that escapes the output directory (``name_escapes_root``), two
         entries with different digests claiming one file (``duplicate_name``)
@@ -59,6 +64,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from .. import artifact_objects as store
+from .. import artifact_preflight as preflight
 from .. import artifact_restore as restore
 from .. import artifact_verify_local as verify_local
 from .output import emit_error, emit_success
@@ -211,6 +217,25 @@ def _print_put_text(payload: dict[str, Any]) -> None:
             f"manifest: {payload['manifest']} ({merge['appended']} appended, "
             f"{merge['restamped']} re-stamped)"
         )
+
+
+def run_preflight(args: argparse.Namespace) -> int:
+    client = None
+    try:
+        client = store.resolve_broker(args.broker)
+        report = preflight.preflight_put(client, args.repo)
+    except store.ArtifactError as exc:
+        return _error("preflight", exc, args.format, client)
+    _emit(client, {"schema_version": 1, **report}, args.format, _print_preflight_text)
+    return 0
+
+
+def _print_preflight_text(payload: dict[str, Any]) -> None:
+    where = preflight.REPO_SOURCES[payload["repo_source"]]
+    print(
+        f"accepted: the broker takes {payload['kind']} puts for "
+        f"{payload['repo']} (repo from {where})"
+    )
 
 
 def _is_bare_sha256(ref: str) -> bool:

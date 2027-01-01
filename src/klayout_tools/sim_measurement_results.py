@@ -17,6 +17,7 @@ live in the stdlib-only leaf :mod:`klayout_tools.sim_measurement_grading`
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
 from . import (
@@ -32,32 +33,29 @@ from . import (
     sim_slope_band_meas,
     sim_snm_meas,
     sim_step_resolution,
+    sim_stepping_narration,
     sim_steps,
     sim_stress,
     sim_tian,
     sim_transfer_meas,
     sim_transition,
+    sim_windowed,
 )
 from .sim_expr_log import discard_stale_expr_prints
 from .sim_measurement_grading import (
     _INCONCLUSIVE_STATUS,
     _grade_measurement_value,
+    _not_reached_result,
+    _scalar_measurement_result,
     _tian_measurement_result,
     _transition_measurement_result,
     _vector_measurement_result,
 )
+from .sim_measurement_grading import (
+    NOT_REACHED_DIAGNOSTIC_CODE as NOT_REACHED_DIAGNOSTIC_CODE,
+)
+from .sim_measurement_grading import not_reached_diagnostic as not_reached_diagnostic
 from .sim_measurement_template import expand_request as expand_request
-
-#: Re-exported for ``sim.py``'s load path (``load_request``), which applies
-#: the issue #5731 case expansion before anything else reads a request; this
-#: module is the measurement-side seam ``sim.py`` already imports names from,
-#: and ``sim.py``'s own size ratchet has no line to spare for a new import
-#: statement. Self-aliased per the repo's re-export convention.
-
-#: The ``code`` of the info diagnostic an ``on_unreached: "null"`` measurement
-#: whose target was never reached carries (its status is
-#: ``sim.NOT_REACHED_STATUS``).
-NOT_REACHED_DIAGNOSTIC_CODE = "measurement_not_reached"
 
 #: The marker diagnostic :func:`_margin_measurement_result` attaches to a
 #: ``transfer`` or ``tian`` margin measurement (issue #3088) whose limit was
@@ -70,25 +68,9 @@ MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE = "margin_ambiguous"
 #: ``sim._grade_corner`` attaches to a corner it graded ``inconclusive``
 #: because an ``on_absent: "inconclusive"`` optional measurement was absent
 #: (issue #11903). The policy that decides when lives in
-#: :mod:`klayout_tools.sim_on_absent`; the builder sits here, beside
-#: ``not_reached_diagnostic``, so the live grader and ``klt sim-reassess``
-#: write one entry and ``test_sim.py``'s drift guard derives its code.
+#: :mod:`klayout_tools.sim_on_absent`; the live grader and sim-reassess
+#: share this builder so the drift guard can derive the code.
 UNEVALUATED_DIAGNOSTIC_CODE = "measurement_unevaluated"
-
-
-def not_reached_diagnostic(spec: dict[str, Any]) -> dict[str, Any]:
-    """The ``info`` :data:`NOT_REACHED_DIAGNOSTIC_CODE` diagnostic of a scalar
-    ``spice`` measurement whose target a completed analysis never reached
-    (issue #3108). One builder for the live grader below and for
-    ``klt sim-reassess``, which re-grades an archived miss offline under
-    ``on_unreached: "null"`` and must write the same entry (issue #11395)."""
-    return {
-        "severity": "info",
-        "code": NOT_REACHED_DIAGNOSTIC_CODE,
-        "message": f"measurement '{spec['name']}' target not reached: the "
-        "analysis completed but ngspice's .meas never satisfied "
-        f"its condition ({spec['spice'].strip()})",
-    }
 
 
 def unevaluated_diagnostic(names: Sequence[str]) -> dict[str, str]:
@@ -110,6 +92,32 @@ def unevaluated_diagnostic(names: Sequence[str]) -> dict[str, str]:
     }
 
 
+def _windowed_measurement_result(
+    spec: dict[str, Any],
+    outcome: sim_windowed.WindowOutcome | None,
+    *,
+    save_mode: str,
+    blocked: bool,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    if blocked and outcome and not outcome.error:
+        # Even a partial rawfile may contain both crossings.
+        outcome = sim_windowed.WindowOutcome(
+            error=f"measurement '{spec['name']}': engine error invalidated the window"
+        )
+    if outcome and outcome.unreached:
+        if spec.get("on_unreached") == "null":
+            return _not_reached_result(spec, outcome.unreached)
+        outcome = sim_windowed.WindowOutcome(error=outcome.unreached)
+    return _scalar_measurement_result(
+        spec,
+        outcome,
+        save_mode=save_mode,
+        key="windowed",
+        value_attr="value",
+        missing_noun="windowed reduction",
+    )
+
+
 def _corner_measurement_results(
     measurement_values: dict[str, float],
     measurements_spec: list[dict[str, Any]],
@@ -121,6 +129,7 @@ def _corner_measurement_results(
     crossings: dict[int, sim_crossings.CrossingsOutcome] | None = None,
     energy: dict[int, sim_energy.EnergyOutcome] | None = None,
     stress: dict[int, sim_stress.StressOutcome] | None = None,
+    windowed: dict[int, sim_windowed.WindowOutcome] | None = None,
     cycle_means: dict[int, sim_cycle_mean.CycleMeanOutcome] | None = None,
     transfers: dict[int, sim_transfer_meas.TransferOutcome] | None = None,
     snms: dict[int, sim_snm_meas.SnmOutcome] | None = None,
@@ -138,27 +147,11 @@ def _corner_measurement_results(
     ) = None,
     engine_diagnostics: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
-    """One corner's ``(measurement_results, diagnostics, extra_corner_fields)``
-    from its harvested log values.
+    """Assemble results in declaration order from log values and sidecars.
 
-    ``crossings`` (issue #2868) maps a ``measurements_spec`` position to that
-    ``crossings`` entry's extracted series (see
-    :func:`klayout_tools.sim_crossings.extract_corner_crossings`); such an
-    entry is graded by :func:`_crossings_measurement_result` instead of being
-    looked up in the log. ``energy`` (issue #3033) does the same for ``energy``
-    entries, graded by :func:`_energy_measurement_result`.
-
-    An ``analysis_steps[]`` corner (issue #2482) is graded by
-    :func:`klayout_tools.sim_steps.grade_step_measurements`, which adds the
-    per-step outcome list and the step/derived failure propagation. Every
-    other corner gets one result per spec in order, a ``measurement`` diagnostic
-    for each missing value, and empty ``extra_corner_fields``.
-
-    ``engine_diagnostics`` (issue #3108) are the corner's diagnostics so far
-    (solver/timeout classification); a ``spice`` measurement declaring
-    ``on_unreached: "null"`` is graded :data:`NOT_REACHED_STATUS` instead of
-    ``error`` only when none of them is error-severity. The same guard
-    reaches ``analysis_steps[]`` corners through the step grader (#7072).
+    A step sequence supplies its own grader and extra corner fields. Both
+    paths use the engine diagnostics so a failed solve cannot count as an
+    opted-in missed target.
     """
     from . import sim as _sim
 
@@ -185,6 +178,17 @@ def _corner_measurement_results(
     )
     unreached_names = set() if is_xyce else _sim._parse_meas_unreached_names(log_text)
     attributed: set[str] = set()
+    window_result = partial(
+        _windowed_measurement_result,
+        blocked=bool(windowed)
+        and (
+            # The analysis_aborted diagnostic is appended after grading.
+            sim_stepping_narration.SIMULATION_ABORTED_RE.search(log_text) is not None
+            or sim_stepping_narration.blocks_not_reached(
+                engine_diagnostics or [], log_text
+            )
+        ),
+    )
     # Forms whose value comes from a rawfile reduction rather than the log:
     # (spec predicate, response-entry builder, position -> outcome map).
     sidecar_forms: tuple[
@@ -198,6 +202,7 @@ def _corner_measurement_results(
         (sim_crossings.is_crossings, _sim._crossings_measurement_result, crossings),
         (sim_energy.is_energy, _sim._energy_measurement_result, energy),
         (sim_stress.is_stress, _sim._stress_measurement_result, stress),
+        (sim_windowed.is_windowed, window_result, windowed),
         (
             sim_cycle_mean.is_cycle_mean,
             _sim._cycle_mean_measurement_result,
@@ -255,16 +260,9 @@ def _corner_measurement_results(
             log_text=log_text,
         ):
             attributed.add(str(name).lower())
-            measurement_results.append(
-                {
-                    "name": name,
-                    "value": None,
-                    "unit": unit,
-                    "status": _sim.NOT_REACHED_STATUS,
-                    "margin": None,
-                }
-            )
-            diagnostics.append(not_reached_diagnostic(spec))
+            result, extra = _not_reached_result(spec)
+            measurement_results.append(result)
+            diagnostics.extend(extra)
             continue
         if value is None:
             result, diagnostic, was_attributed = _sim._no_value_measurement(

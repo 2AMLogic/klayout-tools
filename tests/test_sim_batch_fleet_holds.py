@@ -16,6 +16,7 @@ from test_sim_batch_async import _stderr_json
 from test_sim_batch_fleet_status import (
     EARLY,
     LIST,
+    UNREPORTED,
     instance,
     inventory,
     reservations,
@@ -97,6 +98,106 @@ def text_lines(runner, capsys, document):
 
 def test_json_carries_the_rows_as_sent(runner, capsys):
     assert listed(runner, capsys, listing(*ROWS))["reservations"] == list(ROWS)
+
+
+def test_hold_rows_and_waiting_split_do_not_count_instances(runner, capsys):
+    rows = [
+        hold("a", "dated", "job-1", vcpu=16, waiting=True),
+        hold("b", "dated", "job-2", vcpu=16, waiting=True),
+        hold("c", "request", "job-3", vcpu=16),
+    ]
+    document = listing(*rows)
+    fleet = listed(runner, capsys, document)
+    assert fleet["instance_headroom"] is None
+    assert fleet["vcpu_headroom"] == 32
+    assert fleet["reservations"] == rows
+    assert (fleet["waiting_launch_count"], fleet["vcpus_waiting"]) == (2, 32)
+
+    lines = text_lines(runner, capsys, document)
+    assert "Instance cap: 1 of 10 (remaining unknown)" in lines
+    assert "Shared vCPU budget: 16 in use + 48 reserved of 96 (32 remaining)" in lines
+    assert "  Waiting launches: 2 holding 32 vCPU" in lines
+    assert any(
+        line.startswith("  Other reservations: 1 holding 16 vCPU") for line in lines
+    )
+    assert len([line for line in lines if line.startswith("  Held by job ")]) == 3
+
+
+@pytest.fixture
+def fleet_inventory():
+    rows = [instance(f"i-{i}", "job-a", EARLY) for i in range(24)]
+    return inventory(*rows, budget=1024) | {"instance_cap": 64}
+
+
+def test_empty_ledger_leaves_only_visible_usage(runner, capsys, fleet_inventory):
+    document = fleet_inventory | reservations(0, 0, None) | {"reservations": []}
+    fleet = listed(runner, capsys, document)
+    assert fleet["reservation_status"] == "reported"
+    assert fleet["instance_headroom"] == 40
+    assert fleet["vcpu_headroom"] == 640
+    lines = text_lines(runner, capsys, document)
+    assert "Instance cap: 24 of 64 (40 remaining)" in lines
+    assert "Launch reservations: none" in lines
+
+
+def ledger_warning(reason):
+    return (
+        "WARNING: cannot read the launch reservations under "
+        f"{FAKE_BUCKET}/_admission/inflight/ ({reason}) — vcpus_reserved, "
+        "reservation_count, oldest_reservation_at, vcpus_waiting, "
+        "waiting_launch_count and reservations are null\n"
+    )
+
+
+@pytest.mark.parametrize("args", [LIST, TEXT], ids=["json", "text"])
+@pytest.mark.parametrize(
+    "held, warning, status, explanation",
+    [
+        ({}, "", "omitted", "not reported by the fleet provisioner"),
+        (UNREPORTED, "", "unavailable", "unavailable (provisioner returned null)"),
+        (
+            UNREPORTED,
+            ledger_warning("not all were checked within 60s"),
+            "timeout",
+            "reservation check timed out",
+        ),
+        (
+            UNREPORTED,
+            ledger_warning(f"access denied to {FAKE_BUCKET}"),
+            "read_failed",
+            "reservation ledger read failed",
+        ),
+    ],
+)
+def test_missing_ledger_keeps_jobs_and_only_reports_a_known_reason(
+    runner, capsys, fleet_inventory, args, held, warning, status, explanation
+):
+    noise = f"unrelated lookup of {FAKE_BUCKET} (not all were checked within 5s)\n"
+    runner.queue(
+        "status --json",
+        fake_completed(json.dumps(fleet_inventory | held), stderr=noise + warning),
+    )
+    assert main(args) == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert FAKE_BUCKET not in output.out and "unrelated" not in output.out
+    assert "access denied" not in output.out
+    status_call, identity_call = runner.calls
+    assert status_call[1:3] == ["status", "--json"]
+    assert "head-object" in identity_call
+
+    if args == LIST:
+        report = json.loads(output.out)
+        assert [job["job_id"] for job in report["jobs"]] == ["job-a"]
+        fleet = report["fleet"]
+        assert (fleet["instance_count"], fleet["instance_cap"]) == (24, 64)
+        assert fleet["instance_headroom"] is fleet["vcpu_headroom"] is None
+        assert fleet["reservation_status"] == status
+    else:
+        assert "job-a: 24 instance(s)" in output.out
+        assert "Instance cap: 24 of 64 (remaining unknown)" in output.out
+        assert "40 remaining" not in output.out
+        assert f"Launch reservations: {explanation}," in output.out
 
 
 def test_row_without_gate_stays_without_it(runner, capsys):
