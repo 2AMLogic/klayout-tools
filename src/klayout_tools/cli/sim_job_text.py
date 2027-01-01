@@ -19,6 +19,7 @@ def print_job_status_text(status: dict) -> None:
         "detail",
         "elapsed_seconds",
         "updated_at",
+        "runner_klt_version",
         "submit_token",
         "request_sha256",
         "unit_count",

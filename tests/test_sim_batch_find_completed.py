@@ -132,10 +132,11 @@ def test_an_absolute_netlist_path_does_not_tie_a_match_to_its_checkout(tmp_path,
     assert [m["job_id"] for m in matches] == [job_id]
 
 
-def test_an_absent_runner_version_is_reported_absent(tmp_path, store):
+@pytest.mark.parametrize("version", [None, "\ud800", "0.11.0\nextra line"])
+def test_an_unusable_runner_version_is_reported_absent(tmp_path, store, version):
     path = _request(tmp_path / "req")
     (job_id,) = _submit(path, tmp_path / "first")
-    store.finish(job_id, _points(), version=None)
+    store.finish(job_id, _points(), version=version)
 
     (match,) = finder.find_completed(path)["matches"]
 
