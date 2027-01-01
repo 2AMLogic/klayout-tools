@@ -462,7 +462,9 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
     deck_sha = _receipt(artifacts)["netlist_sha256"]
 
     def resumable(closure):
-        return sim_batch_receipt.resumable_job_id(
+        """``(job_id, closure_verified, reuse_blocker)`` of the job ``--resume``
+        selects, or ``None`` when it selects none."""
+        job = sim_batch_receipt.resumable_job(
             artifacts,
             request,
             1,
@@ -471,12 +473,15 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
             units_sha256=units,
             netlist_closure=closure,
         )
+        if job is None:
+            return None
+        return job.job_id, job.closure_verified, job.reuse_blocker
 
     assert _receipt(artifacts)["netlist_closure"] == []
     assert check_attach_receipt(
         artifacts, "job-1", request, deck_sha, []
     ).closure_verified
-    assert resumable([]) == "job-1"
+    assert resumable([]) == ("job-1", True, None)
     with pytest.raises(SimError) as error:
         check_attach_receipt(artifacts, "job-1", request, deck_sha, with_include)
     assert error.value.code == REFUSED
@@ -491,4 +496,4 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
         ).closure_verified
         is False
     )
-    assert resumable(with_include) == "job-1"
+    assert resumable(with_include) == ("job-1", False, None)
