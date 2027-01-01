@@ -3598,8 +3598,17 @@ Before building, `klt` checks which file Python would import. If a package
 such as `bench/test_counter/__init__.py` hides `bench/test_counter.py`, the
 run exits **1** and names both files. The same applies to a conflicting
 file in the simulator's working directory, which cocotb searches first.
-Offline `--check` ignores run directories and checks the request's own
-search path.
+
+Startup hooks and pytest's `pythonpath` setting can change that order
+inside the simulator. For each process, `klt` checks the imported entry
+module's path and SHA-256 against the file selected before the build.
+It refuses the verdict if it cannot verify the import or either value
+differs. For example, a run that writes a new copy into the working
+directory can cause the next run to exit **1**. Tests defined in helper
+files still use the entry module's pin.
+
+Offline `--check` reads the request's selected file. It ignores run
+directories, pytest configuration and startup hooks.
 
 ## Out of scope
 

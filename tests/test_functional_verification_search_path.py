@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import os
+import py_compile
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
 from klayout_tools import functional_verification as fv
+from klayout_tools import functional_verification_cocotb_import as imports
 from klayout_tools.functional_verification import (
     FunctionalVerificationError,
     run_functional_verification,
@@ -164,6 +168,151 @@ def test_simulator_imports_the_pinned_file_ahead_of_ambient_path(tmp_path, monke
     assert [test["name"] for test in report["tests"]] == ["selected"]
     pin = report["environment"]["testbench_module"]
     assert pin["sha256"] == hashlib.sha256(entry.read_bytes()).hexdigest()
+
+
+_PASSING_BENCH = "import cocotb\n@cocotb.test()\nasync def passed(dut):\n    pass\n"
+
+
+def test_observer_preserves_startup_hooks_and_requires_fresh_evidence(
+    tmp_path, monkeypatch
+):
+    entry = tmp_path / "bench.py"
+    entry.write_text("# an entry file\n")
+    results = tmp_path / "results.xml"
+    pin = imports.ModulePin(
+        "bench", str(entry), hashlib.sha256(entry.read_bytes()).hexdigest()
+    )
+    monkeypatch.setenv("COCOTB_TEST_MODULES", "bench")
+    monkeypatch.setenv("PYGPI_USERS", "startup:record")
+    monkeypatch.setenv("_KLT_COCOTB_IMPORT", "user value")
+
+    def load_entry():
+        assert os.environ["PYGPI_USERS"] == "startup:record"
+        assert os.environ["_KLT_COCOTB_IMPORT"] == "user value"
+        spec = importlib.util.spec_from_file_location("bench", entry)
+        monkeypatch.setitem(sys.modules, "bench", importlib.util.module_from_spec(spec))
+        results.write_text("results")
+
+    monkeypatch.setitem(
+        sys.modules, "pygpi.entry", SimpleNamespace(load_entry=load_entry)
+    )
+    env = {"PYGPI_USERS": "overridden:hook"}
+    with pin.verify_import(env, str(results)):
+        imports.observe_entry()
+    assert os.environ["PYGPI_USERS"] == "startup:record"
+    assert os.environ["_KLT_COCOTB_IMPORT"] == "user value"
+    with pytest.raises(FunctionalVerificationError, match="could not verify"):
+        with pin.verify_import(env, str(results)):
+            results.write_text("results without an observation")
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_pytest_pythonpath_cannot_substitute_a_passing_bench(tmp_path, monkeypatch):
+    monkeypatch.setenv("COCOTB_REWRITE_ASSERTION_FILES", "*.py")
+    _setup_inputs(tmp_path)
+    bench = {"module": "test_gcd", "search_path": ["bench"]}
+    request = _write_request(tmp_path / "request.json", _base_request(testbench=bench))
+    entry = tmp_path / "bench" / "test_gcd.py"
+    other = tmp_path / "other" / "test_gcd.py"
+    entry.parent.mkdir()
+    other.parent.mkdir()
+    entry.write_text(_PASSING_BENCH.replace("    pass", "    assert False"))
+    other.write_text(_PASSING_BENCH)
+    (tmp_path / "pytest.ini").write_text("[pytest]\npythonpath = other\n")
+
+    with pytest.raises(FunctionalVerificationError) as exc:
+        run_functional_verification(request)
+    assert str(entry) in str(exc.value)
+    assert str(other) in str(exc.value)
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_mutant_must_import_the_baseline_file_even_if_bytes_match(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("COCOTB_REWRITE_ASSERTION_FILES", "*.py")
+    request = _write_mutation_request(tmp_path)
+    proposals = _write_mutation_proposals(tmp_path, indices=(1,))
+    output = tmp_path / "out"
+    mutants = output / "mutants"
+    other = mutants / "other" / "test_dut.py"
+    other.parent.mkdir(parents=True)
+    (mutants / "pytest.ini").write_text("[pytest]\npythonpath = other\n")
+    entry = tmp_path / "test_dut.py"
+    entry.write_text(_PASSING_BENCH)
+    other.write_bytes(entry.read_bytes())
+
+    with pytest.raises(FunctionalVerificationError, match="import mismatch") as exc:
+        fv.run_functional_verification_with_mutations(request, proposals, str(output))
+    assert str(entry) in str(exc.value)
+    assert str(other) in str(exc.value)
+    assert not list(output.rglob(".klt-cocotb-import-*"))
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(
+    "destination", ["'test_gcd.py'", "__file__"], ids=["shadow", "edit"]
+)
+def test_each_process_must_run_the_same_entry_file(tmp_path, destination):
+    _setup_inputs(tmp_path)
+    bench = {"module": "test_gcd", "runs": [{}, {}]}
+    request = _write_request(tmp_path / "request.json", _base_request(testbench=bench))
+    entry = tmp_path / "test_gcd.py"
+    entry.write_text(
+        "from pathlib import Path\n"
+        "import cocotb\n"
+        "from cocotb.triggers import Timer\n"
+        "@cocotb.test()\n"
+        "async def replace_bench(dut):\n"
+        "    await Timer(1, unit='ns')\n"
+        f"    Path({destination}).write_text({_PASSING_BENCH!r})\n"
+    )
+    with pytest.raises(FunctionalVerificationError) as exc:
+        run_functional_verification(request)
+    assert str(entry) in str(exc.value)
+    assert "runs[1]" in str(exc.value)
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_imported_test_does_not_change_the_entry_pin(tmp_path):
+    _setup_inputs(tmp_path)
+    entry = tmp_path / "test_gcd.py"
+    entry.write_text("from helpers_for_gcd import passed\n")
+    (tmp_path / "helpers_for_gcd.py").write_text(_PASSING_BENCH)
+    request = _write_request(tmp_path / "request.json", _base_request())
+    report = run_functional_verification(request)
+    assert report["status"] == "pass"
+    assert [test["name"] for test in report["tests"]] == ["passed"]
+    assert (
+        report["environment"]["testbench_module"]["sha256"]
+        == hashlib.sha256(entry.read_bytes()).hexdigest()
+    )
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_same_size_edit_with_cached_bytecode_runs_the_pinned_source(tmp_path):
+    _setup_inputs(tmp_path)
+    entry = tmp_path / "test_gcd.py"
+    entry.write_text(_PASSING_BENCH)
+    stamp = entry.stat().st_mtime_ns
+    py_compile.compile(
+        str(entry),
+        doraise=True,
+        invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
+    )
+    entry.write_text(_PASSING_BENCH.replace("passed", "edited"))
+    os.utime(entry, ns=(stamp, stamp))
+    request = _write_request(
+        tmp_path / "request.json",
+        _base_request(env={"COCOTB_REWRITE_ASSERTION_FILES": ""}),
+    )
+    report = run_functional_verification(request)
+    assert [test["name"] for test in report["tests"]] == ["edited"]
 
 
 @pytest.mark.parametrize("shadow", ["test_gcd/__init__.py", "out/test_gcd.py"])

@@ -237,6 +237,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     _unbuffered_test_kwargs,
     model_path_delays_in_force,
 )
+from .functional_verification_cocotb_import import ModulePin
 from .functional_verification_command import resolve_command, run_command
 from .functional_verification_from_synthesize import (  # noqa: F401
     _resolve_sources,
@@ -690,20 +691,25 @@ def _parse_run_results(
         raise FunctionalVerificationError(f"{exc} -- {hint}") from exc
 
 
-def _run_spec_test(engine_runner, spec: dict[str, Any], **kwargs: Any) -> None:
-    """One :func:`_run_test` for a run spec, after clearing its stale results
-    file (a leftover must never be mistaken for this run's evidence)."""
-    try:
-        os.remove(spec["results_xml"])
-    except OSError:
-        pass
-    _run_test(
-        engine_runner,
-        results_xml=spec["results_xml"],
-        log_path=spec["test_log"],
-        plusargs=spec["plusargs"],
-        **kwargs,
-    )
+def _run_spec_test(
+    engine_runner,
+    spec: dict[str, Any],
+    *,
+    module_pin: ModulePin,
+    extra_env: dict[str, str],
+    **kwargs: Any,
+) -> None:
+    """Verify the entry import for each process, including failing regressions."""
+    with module_pin.verify_import(extra_env, spec["results_xml"], spec.get("index")):
+        _run_test(
+            engine_runner,
+            module=module_pin.name,
+            results_xml=spec["results_xml"],
+            log_path=spec["test_log"],
+            plusargs=spec["plusargs"],
+            extra_env=extra_env,
+            **kwargs,
+        )
 
 
 def _initial_state_echo(
@@ -1736,9 +1742,13 @@ def run_functional_verification(
             run_inputs,
         )
 
+    assert target.module_path is not None
+    module_pin = ModulePin(
+        target.module, os.path.realpath(target.module_path), target.module_sha256()
+    )
     testbench_module = {
         **_path_envelope(target.module_path, repo_root=repo_root),
-        "sha256": target.module_sha256(),
+        "sha256": module_pin.sha256,
     }
     runner_module = _import_runner()
     _check_cocotb_abi_compatibility()
@@ -1776,7 +1786,7 @@ def run_functional_verification(
             engine_runner,
             spec,
             engine=engine,
-            module=target.module,
+            module_pin=module_pin,
             module_dirs=target.module_dirs,
             hdl_toplevel=build_hdl_toplevel,
             testcase=spec.get("testcase", target.testcase),

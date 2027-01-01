@@ -46,6 +46,7 @@ import pytest
 
 from helpers.artifact_envelope import env as _envelope
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
+from helpers.cocotb_fakes import record_testbench_import
 from helpers.sdf_receipts import annotated_1ns as _receipt
 from helpers.subprocess_fakes import _stub_verilator_coverage
 from helpers.tool_probes import HAVE_ICARUS, SKIP_NO_COCOTB
@@ -1924,12 +1925,10 @@ def test_stubbed_trace_run_on_verilator_reports_vcd_format(tmp_path, monkeypatch
     )
     runner = _stub_runner(monkeypatch, _FakeRunner(_RESULTS_XML_WITH_SKIP))
 
+    original_test = runner.test
+
     def fake_test(**kwargs):
-        runner.test_kwargs = kwargs
-        with open(kwargs["log_file"], "w", encoding="utf-8") as handle:
-            handle.write("fake test log\n")
-        with open(kwargs["results_xml"], "w", encoding="utf-8") as handle:
-            handle.write(_RESULTS_XML_WITH_SKIP)
+        original_test(**kwargs)
         # Verilator's own `dump.vcd` convention: written into `test_dir`,
         # not `build_dir` (see `_find_trace_artifact`'s own docstring).
         with open(os.path.join(kwargs["test_dir"], "dump.vcd"), "wb") as handle:
@@ -5801,6 +5800,7 @@ class _ContentAwareFakeRunner:
             handle.write("fake build log\n")
 
     def test(self, **kwargs):
+        record_testbench_import(kwargs["test_module"])
         with open(kwargs["log_file"], "w", encoding="utf-8") as handle:
             handle.write("fake test log\n")
         xml = (
@@ -5827,6 +5827,7 @@ class _HangingMutantRunner:
             handle.write("fake build log\n")
 
     def test(self, **kwargs):
+        record_testbench_import(kwargs["test_module"])
         with open(kwargs["log_file"], "w", encoding="utf-8") as handle:
             handle.write("fake test log\n")
         if "mutants" in kwargs["test_dir"].replace(os.sep, "/"):
@@ -6098,6 +6099,7 @@ def test_mutations_timeout_is_classified_killed(tmp_path, monkeypatch):
     assert mutation_testing["results"][0]["first_killing_test"] is None
     assert mutation_testing["killed_count"] == 1
     assert mutation_testing["survived_count"] == 0
+    assert not list(tmp_path.rglob(".klt-cocotb-import-*"))
 
 
 def test_mutations_out_of_scope_file_is_rejected_not_a_whole_document_failure(

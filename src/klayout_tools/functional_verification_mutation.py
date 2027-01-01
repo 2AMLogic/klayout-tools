@@ -223,6 +223,8 @@ def run_functional_verification_with_mutations(
             "request.hdl_toplevel must be a non-empty string"
         )
     target = _fv._resolve_testbench(request_doc["testbench"], request_dir)
+    assert target.module_path is not None
+    module_path = os.path.realpath(target.module_path)
     parameters = _fv._resolve_parameters(request_doc.get("parameters"))
     env = _fv._resolve_env(request_doc.get("env"))
     _fv._resolve_requires_tools(request_doc.get("requires_tools"), env)
@@ -275,6 +277,11 @@ def run_functional_verification_with_mutations(
             )
         )
     baseline_tests = baseline["tests"]
+    module_pin = _fv.ModulePin(
+        target.module,
+        module_path,
+        baseline["environment"]["testbench_module"]["sha256"],
+    )
 
     plan, doc_rejections = _resolve_mutation_proposals(
         proposal_records, scope, request_dir
@@ -327,7 +334,8 @@ def run_functional_verification_with_mutations(
             sources, source_defines, mutant_dir
         )
 
-        with plan.applied(index):
+        # The parent owns the observation file even if it kills a hung variant.
+        with plan.applied(index), module_pin.verify_import(env, mutant_results_xml):
             timed_out, (status_kind, detail) = _fv._run_isolated_variant(
                 timeout_s=_fv.DEFAULT_MUTATION_TIMEOUT_S,
                 engine=engine,

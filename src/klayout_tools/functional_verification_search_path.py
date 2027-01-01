@@ -34,7 +34,8 @@ class _TestbenchTarget(NamedTuple):
 
         Cocotb prepends its working directory to the path passed by
         ``_run_test``. The declared directories come next and already contain
-        the entry file, so nothing later on the ambient path can win.
+        the entry file. Startup hooks can change this order, so a run
+        also verifies the actual import inside each simulator.
         Offline checks only consider the request's directories.
         """
         assert self.module_path is not None
