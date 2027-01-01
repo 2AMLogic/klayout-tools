@@ -49,10 +49,12 @@ def read_job_object(
 
 
 def recorded_runner_version(document: object) -> str | None:
-    """The runner's own version from its preflight, when recorded."""
+    """The runner's own version from its preflight, when recorded. One that is
+    not printable (a control character, a lone surrogate) is malformed: it is
+    printed as text, where it could break the line or fail to encode."""
     version = document.get("runner_klt_version") if isinstance(document, dict) else None
-    if isinstance(version, str):
-        return version.strip() or None
+    if isinstance(version, str) and (version := version.strip()).isprintable():
+        return version or None
     return None
 
 

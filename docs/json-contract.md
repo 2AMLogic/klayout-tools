@@ -555,12 +555,12 @@ and `schema_version` are unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Asynchronous submit, status and cancel".
 
 `klt sim --job-status` and `klt place-and-route --job-status` include
-`runner_klt_version` when a terminal job recorded a nonblank version string
-in `outputs/runner_identity.json` (issue #12412). The field is absent for
-non-terminal jobs, missing or malformed files, and missing, `null`, blank
-or non-string versions. A failed read also omits the field and prints a
-warning to stderr with the bucket name withheld. The status still exits
-`0`. Neither the client nor the published image supplies a fallback.
+`runner_klt_version` when a terminal job recorded a nonblank, printable
+version string in `outputs/runner_identity.json` (issue #12412). The field is
+absent for non-terminal jobs, missing or malformed files, and missing, `null`,
+blank, unprintable or non-string versions. A failed read also omits the field
+and prints a warning to stderr with the bucket name withheld. The status still
+exits `0`. Neither the client nor the published image supplies a fallback.
 The existing fields and `schema_version` are unchanged.
 
 `klt sim --job-status` returns an optional `submit_token` string (issue

@@ -6,8 +6,10 @@ the request-form tests stay there."""
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
+import sys
 
 import pytest
 
@@ -272,6 +274,8 @@ def test_status_text_shows_the_runner_version(status_runner, capsys):
         fake_completed('{"runner_klt_version": null}'),
         fake_completed('{"runner_klt_version": 10}'),
         fake_completed('{"runner_klt_version": "  "}'),
+        fake_completed(r'{"runner_klt_version": "\ud800"}'),
+        fake_completed(r'{"runner_klt_version": "0.10.9\nextra line"}'),
     ],
 )
 def test_status_omits_unrecorded_runner_version(status_runner, capsys, answer):
@@ -283,6 +287,31 @@ def test_status_omits_unrecorded_runner_version(status_runner, capsys, answer):
     assert status["state"] == "done"
     assert "runner_klt_version" not in status
     assert err == ""
+
+
+@pytest.mark.parametrize("version", [r"\ud800", r"\udc80", r"0.10.9\nextra line"])
+def test_status_text_survives_an_unprintable_runner_version(
+    status_runner, monkeypatch, version
+):
+    """``json.loads`` accepts an escaped lone surrogate that stdout cannot
+    encode. ``capsys`` would hide that, so print to a real UTF-8 stream."""
+    status_runner.queue("status.json", fake_completed(_status("done")))
+    status_runner.queue(
+        _IDENTITY, fake_completed(f'{{"runner_klt_version": "{version}"}}')
+    )
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(raw, encoding="utf-8", errors="surrogateescape")
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert main(["sim", "--job-status", _JOB_ID, "--format", "text"]) == 0
+
+    stdout.flush()
+    lines = raw.getvalue().decode("utf-8").splitlines()
+    assert lines[0] == f"job: {_JOB_ID}  state: done"
+    assert "submit_token: abc" in lines
+    assert lines[-1] == "instance: c7i.4xlarge (spot, us-east-1)"
+    assert not any("runner_klt_version" in line for line in lines)
+    assert "extra line" not in lines
 
 
 @pytest.mark.parametrize(
