@@ -70,6 +70,7 @@ from .sim_batch_unstarted import confirm_unstarted, with_unstarted_fields
 from .sim_batch_upload import staged_job
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_exit_reason
+from .sim_remote import _points_to_push
 from .sim_staging import StagedNetlist
 
 #: Schema version of the two payloads this module builds. They are new
@@ -218,6 +219,7 @@ def submit_only(
             want_waveforms=want_waveforms,
             request_dir=request_dir,
             captured_netlist=batch_netlist.require_staged(),
+            explicit_points=_points_to_push(request, corner_points, None),
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

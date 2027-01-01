@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 from . import remote_fleet, remote_transport, sim_derive, sim_staging, sim_steps
 from .remote_launcher import RemoteLaunchError
 from .sim_artifact_paths import report_entries
+from .sim_corner_axes import units_carry_params_key
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
 from .sim_mismatch_gate import worker_request
@@ -561,19 +562,18 @@ def _points_to_push(
     explicit_points: list[CornerPoint] | None,
 ) -> list[CornerPoint] | None:
     """The explicit point list to push to the job box, or ``None`` to forward
-    ``corners``/``monte_carlo`` for the box to re-expand.
+    ``corners``/``monte_carlo`` for the box to re-expand (the default).
 
-    A non-default ``monte_carlo.seed_scope`` (issue #2899) is resolved
-    client-side: a runner older than the field would silently drop it and
-    re-derive ``per_corner`` seeds, so the already-derived seeds are shipped
-    instead (the same wire a fleet shard uses). A declared
-    ``monte_carlo.mismatch_scale`` (issue #3942) is resolved the same way, so
-    an older runner cannot silently run an unscaled sweep. A non-default
-    ``monte_carlo.seed_mode`` (issue #4173) is shipped the same way. The default
-    forwards the request unchanged.
+    A non-default ``monte_carlo.seed_scope`` (issue #2899) or ``seed_mode``
+    (#4173), or a declared ``mismatch_scale`` (#3942), is resolved client-side:
+    an older runner would silently drop it, so the derived seeds are shipped (a
+    fleet shard's wire). So is a ``corners.units`` ``params`` key (#12441): a
+    runner before ``0.10.11`` refuses the raw key, but reads explicit points.
     """
     if explicit_points is not None:
         return explicit_points
+    if units_carry_params_key(request.get("corners")):
+        return corner_points
     mc_spec = request.get("monte_carlo")
     if isinstance(mc_spec, dict) and (
         mc_spec.get("seed_scope", "per_corner") != "per_corner"
