@@ -65,65 +65,73 @@ FAULTS = {
 }
 
 
-def _array_gds(path: Path, fault: str, at: tuple[int, int] = (0, 0)) -> None:
-    """A 2x2 GF180MCU array of the six-transistor cell of
-    ``scripts/lvs_array_bench.py``, with ``fault``'s shapes drawn in the
-    parent at column and row ``at``. ``BITCELL`` labels its five pins."""
-    layout = kdb.Layout()
-    leaf, top = layout.create_cell("BITCELL"), layout.create_cell("ARRAY")
+def _rect(layout, cell, layer, *box):
+    cell.shapes(layout.layer(*layer)).insert(kdb.Box(*box))
 
-    def rect(cell, layer, *box):
-        cell.shapes(layout.layer(*layer)).insert(kdb.Box(*box))
 
-    def label(cell, name, x, y):
-        cell.shapes(layout.layer(*LABEL)).insert(kdb.Text(name, kdb.Trans(x, y)))
+def _label(layout, cell, name, x, y):
+    cell.shapes(layout.layer(*LABEL)).insert(kdb.Text(name, kdb.Trans(x, y)))
 
+
+def _bitcell(layout: kdb.Layout) -> kdb.Cell:
+    """The six-transistor cell of ``scripts/lvs_array_bench.py``: one Metal2
+    rail per net, each device terminal strapped to its rail in Metal1, and a
+    label on the pad of each of the five pins."""
+    leaf = layout.create_cell("BITCELL")
     for net, (x, y) in PADS.items():
-        rect(leaf, M2, x - 150, y - 150, 25000, y + 150)
-        rect(leaf, VIA1, x - 100, y - 100, x + 100, y + 100)
-        rect(leaf, M1, x - 150, y - 150, x + 150, y + 150)
+        _rect(layout, leaf, M2, x - 150, y - 150, 25000, y + 150)
+        _rect(layout, leaf, VIA1, x - 100, y - 100, x + 100, y + 100)
+        _rect(layout, leaf, M1, x - 150, y - 150, x + 150, y + 150)
         if net in PINS:
-            label(leaf, net, x, y)
+            _label(layout, leaf, net, x, y)
 
     def terminal(x, y, net):
         rail = PADS[net][1]
-        rect(leaf, (33, 0), x - 60, y - 60, x + 60, y + 60)
-        rect(leaf, M1, x - 150, y - 150, x + 150, rail + 150)
-        rect(leaf, VIA1, x - 100, rail - 100, x + 100, rail + 100)
+        _rect(layout, leaf, (33, 0), x - 60, y - 60, x + 60, y + 60)
+        _rect(layout, leaf, M1, x - 150, y - 150, x + 150, rail + 150)
+        _rect(layout, leaf, VIA1, x - 100, rail - 100, x + 100, rail + 100)
 
-    rect(leaf, (21, 0), 15500, -500, 25000, 1800)
+    _rect(layout, leaf, (21, 0), 15500, -500, 25000, 1800)
     for i, (_, drain, gate, source, _, model) in enumerate(bench.CELL_DEVICES):
         x = i * 4000
-        rect(leaf, (22, 0), x, 0, x + 3000, 1000)
-        rect(leaf, (32 if model == "nfet" else 31, 0), x, 0, x + 3000, 1000)
-        rect(leaf, (30, 0), x + 1425, -300, x + 1575, 1800)
+        _rect(layout, leaf, (22, 0), x, 0, x + 3000, 1000)
+        _rect(layout, leaf, (32 if model == "nfet" else 31, 0), x, 0, x + 3000, 1000)
+        _rect(layout, leaf, (30, 0), x + 1425, -300, x + 1575, 1800)
         terminal(x + 500, 500, drain)
         terminal(x + 1500, 1500, gate)
         terminal(x + 2500, 500, source)
     for x, implant, net in ((11500, 31, "VSS"), (24500, 32, "VDD")):
         for mask in (22, implant):
-            rect(leaf, (mask, 0), x - 200, 300, x + 200, 700)
+            _rect(layout, leaf, (mask, 0), x - 200, 300, x + 200, 700)
         terminal(x, 500, net)
+    return leaf
 
+
+def _array_gds(path: Path, fault: str, at: tuple[int, int] = (0, 0)) -> None:
+    """A 2x2 GF180MCU array of :func:`_bitcell`: bit lines and supplies as
+    Metal1 columns, word lines and supplies as Metal2 rows, and ``fault``'s
+    shapes drawn in the parent at column and row ``at``."""
+    layout = kdb.Layout()
+    leaf, top = _bitcell(layout), layout.create_cell("ARRAY")
     top.insert(
         kdb.CellInstArray(
             leaf.cell_index(), kdb.Trans(), kdb.Vector(DX, 0), kdb.Vector(0, DY), 2, 2
         )
     )
-    for net in PINS:
+    for net in ("BL", "BLB", "VDD", "VSS"):
         x, y = PADS[net]
-        if net != "WL":
-            for col in range(2):
-                xx = x + col * DX
-                rect(top, M1, xx - 100, y - 100, xx + 100, y + DY + 100)
-                if net in ("BL", "BLB"):
-                    label(top, f"{net}{col}", xx, y)
-        if net not in ("BL", "BLB"):
-            for row in range(2):
-                yy = y + row * DY
-                rect(top, M2, x - 100, yy - 100, x + DX + 100, yy + 100)
-                if net == "WL" or row == 0:
-                    label(top, f"WL{row}" if net == "WL" else net, x, yy)
+        for col in range(2):
+            xx = x + col * DX
+            _rect(layout, top, M1, xx - 100, y - 100, xx + 100, y + DY + 100)
+            if net in ("BL", "BLB"):
+                _label(layout, top, f"{net}{col}", xx, y)
+    for net in ("WL", "VDD", "VSS"):
+        x, y = PADS[net]
+        for row in range(2):
+            yy = y + row * DY
+            _rect(layout, top, M2, x - 100, yy - 100, x + DX + 100, yy + 100)
+            if net == "WL" or row == 0:
+                _label(layout, top, f"WL{row}" if net == "WL" else net, x, yy)
     shift = kdb.Vector(at[0] * DX, at[1] * DY)
     for layer, box in FAULTS[fault]:
         top.shapes(layout.layer(*layer)).insert(kdb.Box(*box).moved(shift))
