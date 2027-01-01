@@ -252,7 +252,17 @@ def ambiguous_probe(
     import klayout.db as kdb
 
     joined = links(deck)
-    pair_of = {index: pair for pair, index in layers.items()}
+    cuts = {
+        metal: {b if a == metal else a for a, b in joined if metal in (a, b)}
+        for metal in deck.metals
+    }
+    # Only cut layers are read per point; a metal only where two of its meet.
+    pair_of = {
+        layers[pair]: pair
+        for found in cuts.values()
+        for pair in found
+        if pair in layers and not top_cell.bbox(layers[pair]).empty()
+    }
     points = top_cell.begin_shapes_rec(probes)
     while not points.at_end():
         box = points.shape().bbox().transformed(points.trans())
@@ -262,15 +272,24 @@ def ambiguous_probe(
         while not near.at_end():
             found.add(pair_of[near.layer()])
             near.next()
-        for metal in deck.metals:
-            cuts = {b if a == metal else a for a, b in joined if metal in (a, b)}
-            if len(cuts & found) < 2:
+        for metal, linked in cuts.items():
+            if len(found) < 2 or len(linked & found) < 2:
                 continue
-            here = kdb.Region()
-            if metal in layers:
-                at = kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box)
-                here = kdb.Region(at)
-            if here.interacting(kdb.Region(box)).is_empty():
+            if metal not in layers or not _reaches(
+                kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box), box
+            ):
                 return True
         points.next()
+    return False
+
+
+def _reaches(shapes: kdb.RecursiveShapeIterator, box: kdb.Box) -> bool:
+    """Whether some shape's geometry, not just its bounding box, meets ``box``."""
+    import klayout.db as kdb
+
+    shapes.shape_flags = kdb.Shapes.SRegions
+    while not shapes.at_end():
+        if shapes.shape().polygon.transformed(shapes.trans()).touches(box):
+            return True
+        shapes.next()
     return False
