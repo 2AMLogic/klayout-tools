@@ -36,15 +36,15 @@ def phase(name: str) -> None:
 
 
 def phase_counter(name: str, total: int, *, unit: str) -> Callable[[], None]:
-    """Open phase ``name`` over ``total`` ``unit``; each call of the returned
+    """Open phase ``name`` at 0 of ``total`` ``unit``; each call of the returned
     function records one more of them as done, and drops its :func:`detail`
     first: the count that includes an item never comes with that item's."""
-    phase(name)
     timer = current_timer()
     if timer is None or total <= 0:
+        phase(name)
         return lambda: None
     done = 0
-    timer.stage_count(done, total, unit=unit)
+    timer.stage_phase(name, (done, total, unit))
 
     def tick() -> None:
         nonlocal done

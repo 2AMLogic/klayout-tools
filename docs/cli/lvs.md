@@ -5694,7 +5694,7 @@ for tens of minutes with no output, which looks identical to a hang.
   the stage open at that moment writes
   `klt lvs: <stage> still running (…s in stage, …s total)`. A single KLayout
   call that holds the interpreter lock stops the thread that times it, so
-  with a descriptor stderr (every `klt` process) a forked process writes the
+  when stderr is an ordinary terminal, file or pipe a forked process writes the
   line: when the thread asks for it, or on its own once the thread has been
   silent for the stage for 90 s, and then
   every 30 s, until the thread reports again (issue #11647): the compare of

@@ -21,6 +21,7 @@ item with the count from before it (issue #12521).
 
 from __future__ import annotations
 
+import io
 import json
 import marshal
 import math
@@ -29,12 +30,13 @@ import multiprocessing
 import os
 import select
 import signal
+import stat
 import time
 import warnings
 from contextlib import suppress
 from typing import Any
 
-from ._broken_pipe import reader_of
+from ._broken_pipe import silence
 
 MIN_STALL_S = 1.0
 # Even a fork in the host that inherits the writer must not hide parent death.
@@ -53,11 +55,8 @@ def fork_stall(timer: Any, interval_s: float) -> Stall | None:
     if not hasattr(os, "fork"):
         return None
     try:
-        os.fstat(timer._stream.fileno())
-        if reader_of(timer._stream) is None:
-            # What a file still buffers must not be written by the child too.
-            # A pipe is not flushed: that could wait for its reader.
-            timer._stream.flush()
+        if not _shareable(timer._stream):
+            return None
         writing = multiprocessing.get_context("fork").Lock()
         state = _State()
         if not state.write(timer._current, timer._detail):
@@ -80,11 +79,42 @@ def fork_stall(timer: Any, interval_s: float) -> Stall | None:
     if pid == 0:
         try:
             os.close(writer)
+            # Text the parent still buffers is the parent's to write: drop
+            # this copy of it. Only the child's descriptor is redirected.
+            silence(timer._stream, restore=True)
             _run(timer, reader, writing, state, interval_s, parent)
         finally:
             os._exit(0)
     os.close(reader)
     return Stall(pid, writer, writing, state)
+
+
+def _shareable(stream: Any) -> bool:
+    """Whether two processes can each write whole lines through ``stream``.
+
+    Only when a line goes to the descriptor as it is: a compressor, a
+    byte-order mark or a wrapper keeps state that the two would not share. The
+    heartbeat thread writes alone to any other stream.
+
+    The parent must not hold back earlier lines either, which the child's would
+    overtake. stderr holds back an unfinished line at most. A file is flushed
+    here. A pipe or a terminal is not: that could wait for its reader.
+    """
+    kind = type(stream)
+    if not (
+        isinstance(stream, io.TextIOWrapper)
+        and kind.write is io.TextIOWrapper.write
+        and kind.flush is io.TextIOWrapper.flush
+    ):
+        return False
+    binary = stream.buffer
+    raw = binary.raw if type(binary) is io.BufferedWriter else binary
+    if type(raw) is not io.FileIO or "".encode(stream.encoding):
+        return False
+    if stat.S_ISREG(os.fstat(raw.fileno()).st_mode):
+        stream.flush()
+        return True
+    return stream.line_buffering or stream.write_through
 
 
 class _State:

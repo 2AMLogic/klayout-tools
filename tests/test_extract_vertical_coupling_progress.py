@@ -160,7 +160,8 @@ def test_no_state_of_the_pass_pairs_a_count_with_another_item(monkeypatch):
     class Recording(StageTimer):
         def _publish(self, *args, **kwargs):
             line = self._heartbeat_line() or ""
-            if _PHASE in line:
+            if "vertical_coupling" in line:
+                # The phase is never there without its count, not even at first.
                 states.append(line.split(_PHASE)[1])
             return super()._publish(*args, **kwargs)
 

@@ -21,7 +21,7 @@ A nested timer can return its stage timings with :meth:`StageTimer.credit`
 (issue #11432).
 
 The heartbeat thread needs the interpreter lock, which KLayout holds for the
-whole of some calls, so on a descriptor stream a forked child writes the
+whole of some calls, so on a stream like stderr a forked child writes the
 heartbeat: when the thread asks, or once it has been silent for a stage too
 long (issue #11647; :mod:`klayout_tools._stall_heartbeat`).
 """
@@ -97,7 +97,7 @@ class StageTimer:
         self._pauses = 0
         self._closed = False
         # Issue #11647: the forked heartbeat for a stage whose native call
-        # holds the interpreter lock, `None` without a descriptor stream.
+        # holds the interpreter lock, `None` if the stream cannot be shared.
         self._stall_lock = threading.Lock()
         self._stall: Stall | None = None
 
@@ -322,14 +322,14 @@ class StageTimer:
             self._current = (name, started, (done, total, unit), phase)
             self._publish()
 
-    def stage_phase(self, phase: str) -> None:
+    def stage_phase(self, phase: str, count: _Count | None = None) -> None:
         """Name the part of the open stage now running (issue #12168).
 
-        Drops the count, so one phase's fraction never reads as a later one's.
+        Replaces the count: no phase is ever seen with an earlier one's.
         """
         if self._current is not None:
             name, started = self._current[:2]
-            self._current = (name, started, None, phase)
+            self._current = (name, started, count, phase)
             self._publish()
 
     def stage_took(self, seconds: float) -> None:

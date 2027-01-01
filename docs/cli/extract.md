@@ -1868,9 +1868,9 @@ its own `extract_layout` stage).
 that writes the heartbeat needs the interpreter lock too, so for a native
 call that holds it the heartbeat used to stop with everything else — for
 50 minutes at a stretch inside `device_extraction` on the 1.6 M-instance
-block #11647 reports, where no stage note announced it. When stderr is a
-descriptor (a terminal, a file, a pipe — the case of every `klt` process),
-the timer also forks a small child process that writes the
+block #11647 reports, where no stage note announced it. When stderr is an
+ordinary terminal, file or pipe, as it is for a `klt` process, the timer also
+forks a small child process that writes the
 `<stage> still running (…s in stage, …s total)` lines. The thread asks it for
 one per interval. Once the thread has been silent for 90 s (three intervals)
 the child writes one on its own, and then once per interval until the thread
@@ -1879,8 +1879,11 @@ one process and says what is true as it is written, so a count never goes
 backwards from one line to the next. Stage changes proceed while the child is
 idle. If a heartbeat write is already in flight when a stage closes, that
 write ends before the stage's `finished` line.
-An in-memory stream (a library caller's own object) has no descriptor and
-keeps the thread alone.
+Two processes cannot share every stream. On these the thread writes alone, and
+a held lock silences it: a library caller's in-memory, compressed or wrapping
+stream, a file it opened for reading too, a pipe or terminal it opened with
+block buffering, and any stderr whose encoding starts with a byte-order mark
+(`PYTHONIOENCODING=utf-8-sig`).
 
 **Abstract-cell sub-stages and the wiring count** (issue #10075). A
 `--abstract-cells` run on a 470k-instance flat block spent 91 minutes inside

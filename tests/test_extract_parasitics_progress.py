@@ -273,6 +273,26 @@ def test_a_net_level_reports_its_candidates_before_it_finishes(
     } <= set(seen)
 
 
+def test_a_counted_phase_is_never_seen_without_its_count():
+    """Its name and its first count are one update, so no heartbeat can land
+    between the two."""
+    seen: list[str] = []
+
+    class Recording(StageTimer):
+        def _publish(self, *args, **kwargs):
+            seen.append((self._heartbeat_line() or "").partition("s total)")[2])
+            return super()._publish(*args, **kwargs)
+
+    with active_timer(Recording(progress=True, stream=io.StringIO())), stage("work"):
+        stage_count(7, 9, unit="cells")
+        seen.clear()
+        for _item in counted("pass", ["a", "b"], unit="nets"):
+            pass
+        assert list(dict.fromkeys(seen)) == [
+            f" -- phase pass -- {done}/2 nets" for done in range(3)
+        ]
+
+
 def test_a_phase_without_a_count_never_shows_an_earlier_fraction(
     monkeypatch, wires_gds, fast_heartbeat
 ):
