@@ -4368,12 +4368,11 @@ All eight share one contract:
   `--check`/`--rerun` — `klt drc <file> --check REPORT`, `klt
   extract <file> --check REPORT`, `klt lvs --check REPORT --layout PATH` —
   for use when the report cannot locate the input (`scope: "external"`) or
-  the grading clone is laid out differently. **Precedence is one rule for all
-  three: the explicit input always overrides the report's recorded value**
-  (not only when that value is unresolvable); it is hashed and compared to
-  the recorded `content_hash`/`layout_sha256`, so a file that disagrees
-  reports `drifted`. With no explicit input the behaviour is unchanged
-  (additive; no `schema_version` bump, no new response field).
+  the grading clone is laid out differently. `klt erc --check REPORT
+  --layout PATH` accepts a layout override in cheap mode only (#12520).
+  **The explicit input always overrides the report's recorded value** even
+  when that value resolves. The check compares its hash to the recorded
+  `content_hash`/`layout_sha256`, so a file that disagrees reports `drifted`.
 - **`klt extract --check` can suggest a positional layout (issue #11243).**
   When the report records an input hash, the caller omits `<file>` and the
   check cannot hash the layout using the report's `file` field, the
@@ -4411,15 +4410,14 @@ All eight share one contract:
   unchanged, and the key is absent on a genuine content mismatch, on an
   echo that names no path (`scope: "external"`/`"absent"`, or no field) and
   on a path that resolves to an existing file. An explicit input override
-  (`klt drc <file> --check`, `klt lvs --layout`/`--reference`) still wins and
+  (`klt drc <file> --check`, `klt lvs --layout`/`--reference`, or
+  `klt erc --check REPORT --layout PATH`) still wins and
   is the path diagnosed when *it* is missing. With the input beside the
   report, `hint` names the report's directory to run `--check` from, and
   adds an "or pass …" clause only where the verb has an override: `lvs`'s
-  layout and reference and `drc`'s input. `lvs`'s runset-deck line
-  (`--deck-file` is refused with `--check`) and both `erc --check` lines
-  (`--check` is mutually exclusive with ERC's positional inputs) have none,
-  so their remedies name only the report's directory. The remedy is followed
-  by both roots (#10218): the current working directory a plain path was
+  layout and reference, `drc`'s input and `erc`'s layout. The remedies for
+  the LVS runset deck and ERC spec name only the report's directory.
+  The remedy names both roots (#10218), the current directory a plain path was
   resolved against, and the report's checkout root that a repo-scoped echo
   uses (or an explanation naming the report directory if no checkout
   contains it). A plain relative path missing everywhere gets that

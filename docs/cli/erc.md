@@ -13,7 +13,7 @@ the antenna + ERC signoff epic
 klt erc <file> <spec> [--top <cell>] [--pdk <name>] [--deck <name>]
                       [--findings-only|--antenna-only] [--omit-antenna-tables]
                       [--progress|--no-progress] [--format text|json] [-o PATH]
-klt erc --check <report> [--rerun] [--format text|json]
+klt erc --check <report> [--layout PATH | --rerun] [--format text|json]
 klt erc --validate-spec <spec> [--format text|json]
 klt erc --pnr-response <run.json> [--format json]
 ```
@@ -101,6 +101,8 @@ klt erc --pnr-response <run.json> [--format json]
   previously committed `--format json` report still reproduces, instead of
   running a fresh check. Mutually exclusive with `<file>`/`<spec>`. See
   "`--check` / `--rerun`" below.
+- `--layout PATH` — supply the layout to hash in cheap `--check` mode, for
+  example when the saved report redacts a Git-ignored path.
 - `--format` — `text` (default, a human-readable summary) or `json`.
 - `-o PATH` / `--output PATH` also saves the full JSON report on a fresh layout
   run, including a completed `violations` or `not_checked` verdict. A `.gz`
@@ -5434,38 +5436,43 @@ Same contract as [`klt drc --check`](drc.md) / [`klt lvs --check`](lvs.md)
 without hand-rolling a hash comparison.
 
 ```
-klt erc --check erc-report.json            # cheap: re-hash the recorded inputs
-klt erc --check erc-report.json --rerun    # full: re-run ERC and diff
+klt erc --check erc-report.json
+klt erc --check erc-report.json --layout ignored/basic.gds
+klt erc --check erc-report.json --rerun
 ```
 
-`--check` is mutually exclusive with the positional `<file>`/`<spec>` (the
-inputs are read from the report's own `file`/`spec` echo; combining them is an
-argparse usage error, exit 2). `--rerun` without `--check`, a missing report,
-or one that is not valid JSON is a clean exit-1 error, never a traceback.
+`--check` is mutually exclusive with the positional `<file>`/`<spec>` (exit 2).
+`--layout` and `--rerun` each require `--check` and cannot be combined
+(exit 1). A missing or invalid report also exits 1.
 
-**Cheap mode (default)** re-hashes the report's echoed `file` and `spec` and
-compares them with `provenance.input.content_hash` and
-`provenance.spec.content_hash` (plus `provenance.deck.content_hash` when the
-run used `--deck`), with no ERC engine run. A report that recorded no hash is
-`drifted`, never a false pass. The two echoes resolve against different
-roots (issue #10218): the `spec` path as given on the command line, a
-relative one against the current working directory; the `file` envelope
-against the checkout containing the *report* -- a `scope: "repo"` path is
-joined to the git root found from the report's own directory. A report that
-printed `status: "match"` where it was produced therefore reads `drifted`
-once it is fetched into a scratch directory or checked from another cwd.
-An echoed path that names no file carries an `input_not_found` block on its
-`checks[]` entry, the shared diagnostic `klt drc --check` and `klt lvs
---check` attach: five keys (`path`, `resolved`, `found_relative_to_report`,
-`resolved_against`, `hint`), exactly `klt drc --check`'s set. (`klt lvs
---check`'s three entries add a sixth, `resolved_repo_root`, which ERC does
-not emit.) Because `--check` is mutually exclusive with the positional
-inputs, `klt erc` offers no input-override flag, so the `hint`'s remedy names
-only the report's directory to run `--check` from -- no "or pass …" clause,
-as for `klt lvs --check`'s runset deck and unlike its layout and reference
-or `klt drc --check`'s input. With the input beside the report the remedy is
-followed by both roots. The `hint` is `null` for an absolute path that is
-not beside the report, and for a repo-scoped `file` whose checkout exists
+**Cheap mode (default)** compares the layout and spec hashes with
+`provenance.input.content_hash` and `provenance.spec.content_hash`. When the
+run used `--deck`, it also checks `provenance.deck.content_hash`. This runs
+no ERC analysis and leaves the saved report untouched.
+
+**Use `--layout PATH` for a Git-ignored or external layout** (issue #12520).
+The saved report records `file` as `{"path": null, "scope": "external"}`.
+Without an override its layout check has `actual: null` and reports
+`drifted` (exit 3). With `--layout`, the check hashes the supplied bytes
+even if the recorded path still resolves. A relative override resolves
+from the current working directory. The result is `match` (exit 0) only if
+all hashes agree. Different bytes produce `drifted` (exit 3) with their
+digest in `actual`. An unavailable input or missing recorded hash also
+produces `drifted`. If reading a file fails, its JSON check includes
+`actual: null` and an `error` message. The other checks still run.
+
+By default, a repo-scoped `file` resolves against the Git root of the
+checkout containing the *report*. A relative `spec` always resolves from
+the current working directory (issue #10218).
+
+A missing file at a recorded or supplied path adds an `input_not_found`
+block to its `checks[]` entry. As in `klt drc --check`, the block contains
+`path`, `resolved`, `found_relative_to_report`, `resolved_against` and `hint`.
+Only `klt lvs --check` adds `resolved_repo_root`. When the file exists beside
+the report, the `hint` suggests running `--check` from that directory and
+names both roots. For a layout it also suggests `--layout PATH`. The `hint`
+is `null` for an absolute path that is missing from the report's directory
+and for a repo-scoped `file` whose checkout exists
 but does not hold the recorded file (`path` and `resolved` are then the
 absolute path looked for under it). A repo-scoped `file` whose report sits
 outside every checkout resolves to no path at all; that line is diagnosed
