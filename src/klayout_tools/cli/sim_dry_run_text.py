@@ -34,6 +34,9 @@ def print_dry_run_text(report: dict[str, Any]) -> None:
     for item in report.get("staged_includes", ()):
         print(_stage_row(item, "include"))
     print_dry_run_plan_line(report)
+    if report.get("request_sha256"):
+        # The line `--job-status` prints for a job of this request (#12423).
+        print(f"  request_sha256: {report['request_sha256']}")
     for warning in report["warnings"]:
         print(f"  warning: {escaped(warning)}")
     # Report-level findings, e.g. a request a real run would refuse (#11404).

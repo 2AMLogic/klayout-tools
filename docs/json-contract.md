@@ -590,6 +590,15 @@ exit `0` with `matches: []`; `searched: false` means no identity could be
 established and `content_identity.unavailable_reason` says why. Fields are
 listed in [`docs/cli/sim.md`](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097).
 
+A deck-list `klt sim --dry-run --backend batch` report carries an additive
+top-level `request_sha256` (issue #12423): the digest a job submitted from that
+request file is staged with, the value `--job-status` and `--list-jobs` report
+for it. It is a 64-character lowercase hex string and covers the request
+document only, not the files it names. A deck-list dry run on another backend
+and a corner dry run do not gain the key, no existing member changes type or
+meaning, and `schema_version` is unchanged. See
+[`docs/cli/sim.md`](cli/sim.md#checking-a-deck-list-request-against-a-known-job---dry-run-12423).
+
 `klt sim --job-status`'s optional `stale` / `stale_seconds` (issue #4616)
 account for the job's own budget (issue #9712). A `running` / `executing`
 record is stale only once its `updated_at` is older than the later of 900 s
