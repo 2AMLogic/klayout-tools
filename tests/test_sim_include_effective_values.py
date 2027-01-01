@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 
 from helpers import sim_include_layouts as table
+from helpers.mismatch_declarations import declared, declared_by_section
 from helpers.tool_probes import requires_ngspice
 from klayout_tools import (
     op_sanity,
@@ -20,7 +21,6 @@ from klayout_tools import (
     sim_mismatch_closure,
     sim_mismatch_sensitivity_model,
 )
-from klayout_tools import sim_mismatch_declarations as decl
 from klayout_tools.sim_errors import SimError
 from klayout_tools.sim_include_reader import closure_files
 
@@ -177,15 +177,14 @@ def test_nested_libraries_wait_for_the_enclosing_includes(tmp_path):
         },
     )
     # `p.inc` is only in `late/` and `other/`; `late/` is read first.
-    declared = decl.scan_library_declared_params(str(tmp_path / "top.lib"), "tt", {})
-    assert set(declared) == {"right"}
+    assert set(declared_by_section(tmp_path / "top.lib", "tt")) == {"right"}
 
 
 def test_declaration_walk_keeps_its_depth_bound(tmp_path):
     for index in range(21):
         _write(tmp_path, {f"{index}.inc": f".include {index + 1}.inc\n"})
     _write(tmp_path, {"21.inc": ".subckt deep a\n.ends\n"})
-    assert decl.scan_library_declared_params(str(tmp_path / "0.inc"), None, {}) == {}
+    assert declared(tmp_path / "0.inc") == {}
 
 
 def test_wrapper_consumer_reads_the_netlist_side_copy(tmp_path):

@@ -22,23 +22,17 @@ module and the gate's own instance-line rewriting read netlists with.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any
 
 from ._spice_logical import LogicalLine as LogicalLine
 from ._spice_logical import logical_lines as logical_lines
-from ._spice_logical import logical_lines_with_comments
+from ._spice_logical import logical_lines_with_comments as logical_lines_with_comments
 from ._spice_logical import split_eol_comment as split_eol_comment
 from ._spice_tokens import split_spice_tokens
 from .sim_errors import SimError
 from .sim_include_expand import MAX_FILES, Card, DeckExpansion
 from .sim_include_reader import ClosureReader
-
-#: What :func:`scan_library_declared_params` hands its ``visit`` callback for
-#: each logical line of a region the deck pulls in: ``(path, raw_lines, first,
-#: last, code)`` -- the file, its physical lines, the 0-based indexes of the
-#: logical line's first and last physical line, and its folded, comment-free code.
-Visit = Callable[[str, list[str], int, int, str], None]
 
 
 def merge_equals(tokens: list[str]) -> list[str]:
@@ -87,69 +81,14 @@ def _assigned_names(tokens: list[str]) -> set[str]:
     }
 
 
-def scan_declared_params(text: str, acc: dict[str, set[str]]) -> dict[str, set[str]]:
-    """Record ``subckt name (lower-cased) -> declared parameter names`` from
-    one SPICE file's ``text`` into ``acc``, and return it.
-
-    A subcircuit declares a parameter either on its ``.subckt`` line
-    (``.subckt sg13_lv_nmos d g s b`` + ``+ w=0.35u ... mm_ok=1 ...``) or with
-    a ``.param`` inside its body (``cap_cmim`` does the latter) -- both count,
-    because ngspice honours an instance-line override of either.
-
-    Content inside a ``.lib <section>`` … ``.endl`` *definition* block is
-    skipped: a plain ``.include`` of this file does not pull those in. Use
-    :func:`scan_library_declared_params` to read a named section.
-    """
-    lib_depth = 0
-    subckt_stack: list[str] = []
-    for _first, _last, joined, _comment, _folded in logical_lines_with_comments(text):
-        stripped = joined.strip()
-        low = stripped.lower()
-        if low.startswith(".endl"):
-            lib_depth = max(lib_depth - 1, 0)
-        elif low.startswith(".lib"):
-            lib_depth += len(split_spice_tokens(stripped)) < 3
-        elif not lib_depth:
-            _record_declaration(stripped, low, acc, subckt_stack)
-    return acc
-
-
-def scan_library_declared_params(
-    path: str,
-    section: str | None,
-    acc: dict[str, set[str]],
-    visit: Visit | None = None,
-    reader: ClosureReader | None = None,
-) -> dict[str, set[str]]:
-    """Like :func:`scan_declared_params`, for the model library ``path`` as
-    the deck's ``.lib <path> <section>`` card pulls it in: only the named
-    section's content (and the ``.include``/``.lib`` closure it reaches) is
-    scanned; with no ``section``, ``path`` as a plain include. Unreadable
-    files are skipped rather than raised on -- a missing declaration refuses
-    the instance downstream, which is the safe direction. Each card names the
-    file ngspice loads for it (issue #10657), searched from what ``reader``
-    read first.
-
-    ``visit`` (issue #9655), when given, also sees every scanned line as a
-    :data:`Visit` tuple, so another reader of the same closure -- one reading
-    ``gauss``/``agauss`` calls, not declarations -- walks exactly the regions
-    ngspice reads instead of keeping a second walk.
-    """
-    walk = DeckExpansion(reader or ClosureReader(expand_variables=True))
-    cards = walk.netlist(path) if section is None else walk.section(path, section)
-    _record_cards(cards, acc, visit)
-    return acc
-
-
-def _record_cards(
-    cards: Iterable[Card], acc: dict[str, set[str]], visit: Visit | None
-) -> None:
+def _record_cards(cards: Iterable[Card], acc: dict[str, set[str]]) -> None:
+    """Record one deck region's declarations (:func:`deck_regions`) into
+    ``acc``, as ``subckt name (lower-cased) -> declared parameter names``. A
+    card whose file was not read has none."""
     subckt_stack: list[str] = []
     for card in cards:
         if card.kind == "section" or not card.raw:
             continue
-        if visit is not None:
-            visit(card.path, card.raw, card.first, card.last, card.code)
         stripped = card.code.strip()
         _record_declaration(stripped, stripped.lower(), acc, subckt_stack)
 
@@ -252,7 +191,7 @@ def collect(
     for sections in corner_sections(corner_points, models_lib, resolve) or [[]]:
         decks.append({})
         for cards in deck_regions(netlist_path, param_file, sections):
-            _record_cards(cards, decks[-1], None)
+            _record_cards(cards, decks[-1])
     # One gated copy serves every deck, so a parameter counts only when each
     # deck's own definition declares it.
     return {

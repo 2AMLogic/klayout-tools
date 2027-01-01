@@ -147,8 +147,10 @@ def _physical_line(raw: list[str], first: int, last: int, ordinal: int) -> int:
 
 
 class _Collector:
-    """The :data:`~klayout_tools.sim_mismatch_declarations.Visit` callback
-    gathering one library's short calls."""
+    """Gathers one library's short calls. Called once per card of a deck
+    region with the card's file, that file's physical lines, the 0-based
+    indexes of the card's first and last physical line, and its folded,
+    comment-free code."""
 
     def __init__(self) -> None:
         self.calls: list[StatCall] = []
