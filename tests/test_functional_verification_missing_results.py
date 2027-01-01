@@ -59,6 +59,12 @@ LOADER_TRANSCRIPT = BANNER + BENIGN_BANNER + "".join(LOADER_LINES)
 # cocotb 2.0.1 names the embed function even on a healthy startup. On a
 # discovery failure it also logs a second traceback during cleanup.
 OLD_BANNER = BANNER.replace("in initialize", "in _embed_init_python")
+HANDLED = (
+    "Traceback (most recent call last):\n"
+    '  File "tb.py", line 4, in <module>\n'
+    "    import optional_renderer\n"
+    "ModuleNotFoundError: No module named 'optional_renderer'\n"
+)
 DISCOVERY = (
     "Traceback (most recent call last):\n"
     '  File "cocotb/regression.py", line 255, in discover_tests\n'
@@ -181,6 +187,32 @@ def test_traceback_cannot_continue_into_another_log(tmp_path):
     assert _missing_results_hint("icarus", build, test) is None
 
 
+def test_interrupted_traceback_does_not_claim_a_later_error(tmp_path):
+    log = _log(tmp_path, "test.log", DISCOVERY + "Simulation stopped\n" + IMPORT_ERROR)
+    assert _missing_results_hint("icarus", log) is None
+
+
+def test_discovery_outranks_a_traceback_in_the_build_log(tmp_path):
+    build = _log(tmp_path, "build.log", HANDLED)
+    stack = DISCOVERY.replace("cocotb/", "/venv/site-packages/cocotb/")
+    test = _log(tmp_path, "test.log", stack + IMPORT_ERROR)
+
+    hint = _missing_results_hint("icarus", build, test)
+    assert repr(IMPORT_ERROR) in hint
+    assert "optional_renderer" not in hint
+
+
+def test_first_traceback_is_the_fallback_without_discovery(tmp_path):
+    error = "RuntimeError: simulator failed"
+    log = _log(
+        tmp_path, "test.log", f"Traceback (most recent call last):\n{error}\n{CLEANUP}"
+    )
+
+    hint = _missing_results_hint("icarus", log)
+    assert repr(error) in hint
+    assert "_running_test" not in hint
+
+
 # -- the wording --------------------------------------------------------------
 
 
@@ -283,8 +315,21 @@ def test_the_benign_banner_is_not_the_lead_over_a_loader_error(tmp_path, monkeyp
         (BANNER, MISSING_MODULE, ""),
         (OLD_BANNER, IMPORT_ERROR, CLEANUP),
         (BANNER + BENIGN_BANNER, IMPORT_ERROR, ""),
+        (OLD_BANNER + HANDLED, IMPORT_ERROR, CLEANUP),
+        (BANNER + "Loading helper ... ", IMPORT_ERROR, ""),
+        (OLD_BANNER + "   ", IMPORT_ERROR, CLEANUP),
+        (BANNER + HANDLED + "Loading helper ... ", MISSING_MODULE, ""),
     ],
-    ids=["import", "missing-module", "cocotb-2.0.1", "interpreter-marker"],
+    ids=[
+        "import",
+        "missing-module",
+        "cocotb-2.0.1",
+        "interpreter-marker",
+        "handled-before-discovery",
+        "unfinished-stdout",
+        "whitespace-prefix",
+        "handled-and-unfinished-stdout",
+    ],
 )
 def test_missing_results_json_quotes_the_discovery_exception(
     tmp_path, monkeypatch, capsys, prefix, exception, suffix
@@ -302,6 +347,7 @@ def test_missing_results_json_quotes_the_discovery_exception(
     for noise in (
         "Traceback",
         "tb.py",
+        "optional_renderer",
         "_running_test",
         "interpreter",
         "sys.executable",

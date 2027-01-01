@@ -33,6 +33,7 @@ takes.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Iterator
 
 #: Case-insensitive fragments of library load errors (issue #11266).
 #: The third spelling comes from the issue's description.
@@ -95,26 +96,48 @@ def _library_load_failure_hint(engine: str, failures: list[str]) -> str:
     return hint
 
 
-def _scan_traceback_exception(*log_paths: str) -> str | None:
-    """Quote the first traceback's exception before any cleanup failure.
+_DISCOVERY_FRAME = re.compile(
+    r'  File "(?:.*[/\\])?cocotb[/\\]regression\.py", line \d+, in discover_tests'
+)
 
-    Python indents frames, source and carets between the traceback header
-    and the exception. cocotb 2.0.1 can then print a second traceback for
-    a missing ``_running_test`` during cleanup.
+
+def _traceback_exceptions(lines: Iterable[str]) -> Iterator[tuple[str, bool]]:
+    """Yield each exception summary and whether its stack includes cocotb discovery."""
+    in_traceback = False
+    discovery = False
+    for raw in lines:
+        line = raw.rstrip()
+        # Simulator stdout can leave a partial line before Python writes the header.
+        if line.endswith("Traceback (most recent call last):"):
+            in_traceback = True
+            discovery = False
+        elif not in_traceback or not line:
+            continue
+        elif line[0].isspace():
+            if _DISCOVERY_FRAME.fullmatch(line):
+                discovery = True
+        else:
+            in_traceback = False
+            if re.match(r"[\w.]*(?:Error|Exception): ", line):
+                yield line, discovery
+
+
+def _scan_traceback_exception(*log_paths: str) -> str | None:
+    """Prefer a discovery failure over earlier handled exceptions.
+
+    Otherwise keep the first summary, ahead of any cleanup failure.
     """
+    fallback = None
     for log_path in log_paths:
         try:
             with open(log_path, encoding="utf-8", errors="replace") as handle:
-                in_traceback = False
-                for line in handle:
-                    if line[0].isspace():
-                        continue
-                    if in_traceback and re.match(r"[\w.]*(?:Error|Exception): ", line):
-                        return line.rstrip()
-                    in_traceback = line.rstrip() == "Traceback (most recent call last):"
+                for summary, discovery in _traceback_exceptions(handle):
+                    if discovery:
+                        return summary
+                    fallback = fallback or summary
         except OSError:
             continue
-    return None
+    return fallback
 
 
 def _missing_results_hint(engine: str, *log_paths: str) -> str | None:
