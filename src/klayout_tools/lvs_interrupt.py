@@ -15,6 +15,10 @@ it waits for the worker. An engine that runs in the CLI process keeps the
 default disposition: a Python handler cannot run during a native call, so it
 would only delay the signal. ``SIGKILL`` cannot be caught, and nothing is
 recorded for it.
+
+Handling a signal is for the report alone. Once it is written the CLI sends
+itself the signal again (:func:`pass_on`), so the process still ends by it,
+as it did before the signal was handled.
 """
 
 from __future__ import annotations
@@ -59,8 +63,9 @@ class Interrupted(BaseException):
     take it for a failed run.
     """
 
-    def __init__(self, details: dict[str, Any]) -> None:
+    def __init__(self, signum: int, details: dict[str, Any]) -> None:
         super().__init__(details["signal"])
+        self.signum = signum
         #: The ``error.interrupted`` object of the run's envelope.
         self.details = details
 
@@ -82,6 +87,7 @@ class _Watch:
         stage, started = self.stage
         counts = self.counts
         return Interrupted(
+            signum,
             {
                 "signal": signal.Signals(signum).name,
                 "stage": stage,
@@ -111,9 +117,14 @@ def armed() -> Iterator[None]:
 def forwarding(send: Callable[[Any], None]) -> Iterator[None]:
     """Worker side: ``send`` every stage change and every step's counts.
 
-    A process forked inside the block shares the pipe behind ``send``; it
-    reports nothing, so two writers never interleave on it.
+    Only in the worker of an :func:`armed` run, which the fork that starts it
+    carries over: no other run has a reader for them. A process forked inside
+    the block shares the pipe behind ``send``; it reports nothing, so two
+    writers never interleave on it.
     """
+    if _watch.get() is None:
+        yield
+        return
     owner = os.getpid()
 
     def stage_changed(current: tuple[Any, ...] | None) -> None:
@@ -188,3 +199,14 @@ def receive(channel: Connection) -> Any:
             if watch.signalled is not None:
                 raise watch.interrupted()
     return channel.recv()
+
+
+def pass_on(signum: int) -> None:
+    """Send this thread ``signum`` again, now that the run has reported it.
+
+    The handlers that were in place before the wait are back by now, so the
+    signal does what it would have done unhandled: under the default action
+    the process ends here, by the signal, and a caller that checks for that
+    still sees it. A caller's own handler gets the signal after the report.
+    """
+    signal.raise_signal(signum)

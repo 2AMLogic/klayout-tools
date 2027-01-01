@@ -12,15 +12,16 @@
   `netlist_cleanup still running (120s in stage, 812s total) -- 664 devices,
   39076 nets, 66 circuits, 176421 subcircuits`. Extracted netlists, verdicts
   and the existing `timing` keys are unchanged, and `--no-progress` still
-  writes nothing. `SIGTERM` or `SIGINT` during a `klt lvs` run of the
-  `klayout` engine now ends it with exit `1` and an error envelope,
-  `error.code: "interrupted"`, whose `error.interrupted` object names the
-  open stage, its seconds, the run's seconds and the last counts; with
-  `-o PATH` the same envelope replaces the file, so an older report cannot be
-  read as this run's. It is an error, not a verdict: `klt lvs --check`
-  answers `drifted` for it and `klt signoff` grades it `kind: "error"`.
-  The worker and its children end with the run. `SIGKILL` cannot be handled
-  and writes nothing. `docs/cli/lvs.md` no longer says a FinFET layout is
+  writes nothing. On `SIGTERM` or `SIGINT`, a `klt lvs` run of the `klayout`
+  engine now writes an error envelope before it ends, `error.code:
+  "interrupted"`, whose `error.interrupted` object names the open stage, its
+  seconds, the run's seconds and the last counts; with `-o PATH` the same
+  envelope replaces the file, so an older report cannot be read as this
+  run's. It is an error, not a verdict: `klt lvs --check` answers `drifted`
+  for it and `klt signoff` grades it `kind: "error"`. The process then ends
+  by the signal, as before (a shell reports `143` or `130`), and the worker
+  and its children end with it. `SIGKILL` cannot be handled and writes
+  nothing. `docs/cli/lvs.md` no longer says a FinFET layout is
   extracted flat: the extraction keeps the layout's hierarchy and
   `flatten_layout` inlines the extracted netlist afterwards. It gains
   "Extraction steps on a large block", with per-step times at four block

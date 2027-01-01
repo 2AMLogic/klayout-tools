@@ -2705,7 +2705,7 @@ FinFET deck today:
 What does work is a smaller input or a longer limit, chosen from the log: the
 step a stopped run names, its counts and the seconds it had been open say
 whether the limit was short by minutes or by a multiple. A run ended by
-`SIGTERM` also leaves them as JSON at `-o PATH` (see
+`SIGTERM` also leaves them as JSON at `-o PATH` before it ends (see
 [Output file](#output-file--o-issue-4984)).
 
 ## Scope: schematic-equivalent, topological compare only
@@ -6365,8 +6365,8 @@ preserves the previous file. Rejected with `--check`, which emits no run
 report. Mirrors `klt drc -o` (#4393).
 
 **A run ended by a signal (issue #12536).** A `klt lvs` run of the `klayout`
-engine that receives `SIGTERM` (what `timeout` sends) or `SIGINT` ends with
-exit `1` and the error envelope on stderr, `error.code: "interrupted"`:
+engine that receives `SIGTERM` (what `timeout` sends) or `SIGINT` first
+writes the error envelope to stderr, `error.code: "interrupted"`:
 
 ```json
 {
@@ -6403,12 +6403,23 @@ error envelope, not a report: it has no `status` and no `mismatches`, `klt lvs
 --check` answers `drifted` (exit `3`) for it and `klt signoff` grades it
 `kind: "error"`, not passed. stdout stays empty.
 
+**The process still ends by the signal.** Handling it is for the report
+alone: once the envelope is written, `klt` sends itself the signal again, so
+the run ends as it did before: a shell reports status `143` for `SIGTERM` and
+`130` for `SIGINT`, `timeout` reports `124`, and a caller that checks for
+death by the signal still sees it. There is no exit code of `klt`'s own to
+read. For `SIGINT`, Python's `KeyboardInterrupt` traceback follows the
+envelope on stderr, as it has always followed a Ctrl-C; the file at `PATH` is
+the envelope alone. A program that calls the CLI in its own process with its
+own handler for the signal gets the signal after the report, and exit code
+`1` if it survives it.
+
 The KLayout worker can be inside a single native call for an hour and cannot
 react to a signal itself. The `klt` process that waits for it can: it notes
 the signal, reads what the worker had already reported, writes the envelope
-and ends, which ends the worker and every process it started. It looks for
-the signal five times a second. A report that was already complete when the
-signal arrived is still emitted with its own exit code.
+and ends the worker and every process it started. It looks for the signal
+five times a second. A report that was already complete when the signal
+arrived is still emitted with its own exit code.
 
 Not covered:
 
@@ -12557,10 +12568,14 @@ stored `report_status: "match"`.
 | Code | Meaning |
 | ---- | ------- |
 | `0` | LVS clean — layout matches reference (`status: "match"`). Under `--check`: the committed report still holds (`status: "match"`), whatever its own verdict was — read `report_status` for that (issue #11112). |
-| `1` | Failed to run — bad request, unresolvable layout/reference input, unknown `--deck`, unparseable reference netlist, unsupported engine, or an engine error (including a KLayout comparer-internal failure such as a `bt_count != failed_match` assertion — an application error with no verdict, never reported as `mismatch`), or a run of the `klayout` engine ended by `SIGTERM` or `SIGINT` (`error.code: "interrupted"`, issue #12536; see [Output file](#output-file--o-issue-4984)). Under `--check`: a missing/unparseable committed report. |
+| `1` | Failed to run — bad request, unresolvable layout/reference input, unknown `--deck`, unparseable reference netlist, unsupported engine, or an engine error (including a KLayout comparer-internal failure such as a `bt_count != failed_match` assertion — an application error with no verdict, never reported as `mismatch`). Under `--check`: a missing/unparseable committed report. |
 | `2` | Usage error (missing argument, bad `--format` value, or combining `<request>` with `--check`) — from argparse. |
 | `3` | Ran successfully; mismatches found (`status: "mismatch"`); the documented payload is on stdout. Under `--check`: drifted (`status: "drifted"`) — see "`--check` / `--rerun`" above. |
 | `4` | Ran, but the compare the request asked for could not be performed, so no verdict about the design was reached (`status: "inconclusive"`, issue #1370). Under cheap `--check`, recorded inputs are unavailable and every comparable hash matches (`status: "unverifiable"`). The documented payload is on stdout. |
+
+A run that `SIGTERM` or `SIGINT` ends has none of these codes: it writes the
+`error.code: "interrupted"` envelope and then ends by the signal (issue
+#12536; see [Output file](#output-file--o-issue-4984)).
 
 `0`/`1`/`2`/`3` are `klt lvs`'s direct analogue of `klt drc`'s split — LVS is
 a clean/dirty verdict like DRC, so a normal run has the same two success

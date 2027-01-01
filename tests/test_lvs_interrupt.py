@@ -6,6 +6,10 @@ stage it was in. The worker here is held in the netlist cleanup by a C call
 that keeps its interpreter lock, as KLayout's own call does, and sends the
 signal to the CLI process itself once it is there: everything it reported
 before the signal is then already in the pipe, so no test waits a guessed time.
+
+The run reports and then passes the signal on. In these in-process runs the
+caller's handler takes it and the run returns its exit code; the `klt`
+process itself ends by the signal, which the subprocess test checks.
 """
 
 from __future__ import annotations
@@ -17,7 +21,9 @@ import json
 import multiprocessing
 import os
 import signal
+import subprocess
 import sys
+import textwrap
 import threading
 import time
 
@@ -46,22 +52,29 @@ _OPTIONS = {
 }
 
 
-def _swallow(_signum, _frame):
-    """Stands in for the caller's own handler: a signal the run fails to
-    handle must fail the test, not end the test process."""
+#: Signals the caller's own handler received, in order.
+_delivered: list[int] = []
+
+
+def _swallow(signum, _frame):
+    """Stands in for the caller's own handler: it survives the signal, so one
+    the run fails to handle fails the test instead of ending the process."""
+    _delivered.append(signum)
 
 
 @pytest.fixture
 def handled():
-    """Run the test with `_swallow` as the disposition of both signals."""
+    """Run the test with `_swallow` as the disposition of both signals;
+    yields the signals it received."""
     if threading.current_thread() is not threading.main_thread():
         pytest.skip("signal handlers need the main thread")
+    _delivered.clear()
     previous = {
         signum: signal.signal(signum, _swallow)
         for signum in (signal.SIGTERM, signal.SIGINT)
     }
     try:
-        yield
+        yield _delivered
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
@@ -159,9 +172,11 @@ def test_sigterm_replaces_the_report_with_the_open_step_and_its_counts(
     assert counts["nets"] > 0
     # The worker was in a call it could not leave; nothing of the run is left.
     assert _gone(int(pid_file.read_text()))
-    # The caller's own handlers are back.
+    # The caller's own handlers are back, and got the signal once the report
+    # was written: handling it was for the report alone.
     assert signal.getsignal(signal.SIGTERM) is _swallow
     assert signal.getsignal(signal.SIGINT) is _swallow
+    assert handled == [signal.SIGTERM]
 
 
 def test_sigint_without_an_output_file_reports_on_stderr_alone(
@@ -179,6 +194,68 @@ def test_sigint_without_an_output_file_reports_on_stderr_alone(
     assert line.endswith("; no LVS verdict was reached")
     assert _gone(int(pid_file.read_text()))
     assert not (tmp_path / "report.json").exists()
+    assert handled == [signal.SIGINT]
+
+
+def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
+    request_path, tmp_path
+):
+    """The whole of it, as a caller's `timeout` sees it: no handler of the
+    caller's own, so `SIGTERM` keeps its default action."""
+    out = tmp_path / "report.json"
+    out.write_text('{"schema_version": 1, "status": "match", "mismatches": []}')
+    ready = tmp_path / "in-cleanup"
+    # As in the run above, but in the `klt` process's own worker.
+    (tmp_path / "sitecustomize.py").write_text(
+        textwrap.dedent(f"""
+        import ctypes
+        import os
+        from pathlib import Path
+
+        from klayout_tools import extract_finfet_steps
+
+        def held(*args, **kwargs):
+            ready = Path({str(ready)!r})
+            staging = ready.with_suffix(".tmp")
+            staging.write_text(str(os.getpid()))
+            staging.rename(ready)
+            ctypes.PyDLL(None).sleep({_HOLD_S})
+
+        extract_finfet_steps._purge_preserving_named_nets = held
+        """)
+    )
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(tmp_path), *sys.path]))
+    argv = ["lvs", str(request_path), "-o", str(out), "--format", "json"]
+    with subprocess.Popen(
+        [sys.executable, "-m", "klayout_tools.cli", *argv, "--no-progress"],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    ) as cli:
+        try:
+            deadline = time.monotonic() + 60
+            while not ready.exists():
+                assert cli.poll() is None, cli.communicate()
+                assert time.monotonic() < deadline, "the cleanup never started"
+                time.sleep(0.02)
+            worker = int(ready.read_text())
+            cli.send_signal(signal.SIGTERM)
+            stdout, stderr = cli.communicate(timeout=30)
+        finally:
+            if cli.poll() is None:
+                os.killpg(cli.pid, signal.SIGKILL)
+
+    assert cli.returncode == -signal.SIGTERM
+    assert stdout == b""
+    envelope = json.loads(stderr)
+    assert json.loads(out.read_text()) == envelope
+    state = envelope["error"]["interrupted"]
+    assert envelope["error"]["code"] == "interrupted"
+    assert (state["signal"], state["stage"]) == ("SIGTERM", "netlist_cleanup")
+    assert state["counts"]["stage"] == "netlist_cleanup"
+    assert state["counts"]["devices"] == 2
+    assert _gone(worker)
 
 
 def test_neither_check_nor_signoff_takes_the_partial_report_for_a_match(
@@ -205,7 +282,7 @@ def test_neither_check_nor_signoff_takes_the_partial_report_for_a_match(
     assert (entry["kind"], entry["passed"]) == ("error", False)
 
 
-def test_an_unwritable_output_path_is_named_in_the_error(tmp_path, capfd):
+def test_an_unwritable_output_path_is_named_in_the_error(handled, tmp_path, capfd):
     state = {
         "signal": "SIGTERM",
         "stage": None,
@@ -215,10 +292,11 @@ def test_an_unwritable_output_path_is_named_in_the_error(tmp_path, capfd):
     }
     args = argparse.Namespace(output=str(tmp_path / "absent" / "r.json"), format="json")
 
-    code = emit_interrupted(Interrupted(state), args)
+    code = emit_interrupted(Interrupted(signal.SIGTERM, state), args)
 
     error = json.loads(capfd.readouterr().err)["error"]
     assert code == 1
+    assert handled == [signal.SIGTERM]
     assert error["interrupted"] == state
     assert error["message"].startswith(
         "interrupted by SIGTERM after 2.0s; no LVS verdict was reached; the "
@@ -271,6 +349,12 @@ def test_a_run_that_is_not_armed_keeps_its_dispositions(handled):
         # Progress of a run nobody watches is still recognised, and dropped.
         assert lvs_interrupt.record(lvs_interrupt.receive(reader))
         assert not lvs_interrupt.record("LVS report assembly")
+    # Its worker sends none: the stage messages are the ones it always sent.
+    sent = []
+    with lvs_interrupt.forwarding(sent.append), active_timer(StageTimer()):
+        with stage("compare"):
+            pass
+    assert sent == []
 
 
 def test_an_armed_wait_off_the_main_thread_installs_nothing(handled):
@@ -290,7 +374,11 @@ def test_an_armed_wait_off_the_main_thread_installs_nothing(handled):
 def test_the_worker_forwards_stage_changes_and_a_forked_child_does_not(monkeypatch):
     sent = []
     timer = StageTimer()
-    with lvs_interrupt.forwarding(sent.append), active_timer(timer):
+    with (
+        lvs_interrupt.armed(),
+        lvs_interrupt.forwarding(sent.append),
+        active_timer(timer),
+    ):
         with stage("device_extraction"):
             with stage("netlist_cleanup"):
                 pass

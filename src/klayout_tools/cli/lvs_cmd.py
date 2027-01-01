@@ -11,8 +11,8 @@ Exit codes (see ``docs/cli/lvs.md`` for the full table):
         ``report_status``/``report_error_count`` (issue #11112)
     1 - failed to run (bad request, unresolvable layout/reference input,
         unknown deck, unsupported engine, engine error) -- returned by
-        ``emit_error`` as ``output.ERROR_EXIT_CODE`` -- or ended by SIGTERM or
-        SIGINT while waiting for the KLayout worker (issue #12536)
+        ``emit_error`` as ``output.ERROR_EXIT_CODE``. A run that SIGTERM or
+        SIGINT ends writes that envelope too, then ends by the signal (#12536)
     3 - ran successfully, mismatches found (``status: "mismatch"``), or
         under --check, drifted (``status: "drifted"``)
     4 - ran, but the compare the request asked for could not be performed, so
