@@ -1870,13 +1870,15 @@ call that holds it the heartbeat used to stop with everything else — for
 50 minutes at a stretch inside `device_extraction` on the 1.6 M-instance
 block #11647 reports, where no stage note announced it. When stderr is a
 descriptor (a terminal, a file, a pipe — the case of every `klt` process),
-the timer also forks a small child process that writes the same
-`<stage> still running (…s in stage, …s total)` line once nothing has been
-reported for the open stage for 90 s (three intervals), and then once per
-interval until something is, so the stage is named throughout. A stage the
-thread reports stays the thread's alone. Stage changes proceed while the
-child is idle. If a heartbeat write is already in flight when a stage
-closes, that write ends before the stage's `finished` line.
+the timer also forks a small child process that writes the
+`<stage> still running (…s in stage, …s total)` lines. The thread asks it for
+one per interval. Once the thread has been silent for 90 s (three intervals)
+the child writes one on its own, and then once per interval until the thread
+asks again, so the stage is named throughout. Every heartbeat comes from that
+one process and says what is true as it is written, so a count never goes
+backwards from one line to the next. Stage changes proceed while the child is
+idle. If a heartbeat write is already in flight when a stage closes, that
+write ends before the stage's `finished` line.
 An in-memory stream (a library caller's own object) has no descriptor and
 keeps the thread alone.
 
@@ -2006,8 +2008,9 @@ The units:
   whose bounding box touches the bounding box of one of `NAME`'s shapes on
   level `i`. `n` is known as soon as the index has answered, before the first
   check.
-- **Checked** means the candidate's exact overlap test has returned, whatever
-  it found. Bounding boxes can touch where the shapes do not overlap, so `n`
+- **Checked** means the pass is done with the candidate: its exact overlap test
+  has returned, whatever it found, and any overlap is in the results. Bounding
+  boxes can touch where the shapes do not overlap, so `n`
   is an upper bound on the coupling capacitors the item can add, not a count
   of them, and an item reaches `n/n` even when it adds none. An item with
   nothing near it reads `0/0`.
@@ -2015,16 +2018,20 @@ The units:
 And the limits:
 
 - **`k` counts finished checks only.** The check that is running is not in it,
-  and the `net-levels` count includes an item only once its last check has
-  returned. Neither ever goes down.
-- **A repeated value means that nothing further has finished.** While a single
-  index build, query or overlap test runs, the line can only repeat what was
-  true when it started: the same `indexing`, the same `finding candidates` or
-  the same `k/n`, with the seconds moving. A `k/n` that repeats means no check
-  after the `k`th has completed: check `k + 1` — one boolean between
-  `NAME`'s whole level and one candidate — has not returned yet. The line
-  cannot say why: a slow check and a stalled one read the same.
-  KLayout holds the interpreter lock for the whole of
+  and the `net-levels` count includes an item only once its last check is done.
+  The `net-levels` count never goes down, and `k` never does within an item.
+- **A line can end at the `net-levels` count.** Between two items, and as the
+  pass starts and ends, no item is running and the line names none.
+- **A repeated value means that no further candidate has completed.** While a
+  single index build, query or candidate runs, the line can only repeat what
+  was true when it started: the same `indexing`, the same `finding candidates`
+  or the same `k/n`, with the seconds moving. With `k` below `n`, candidate
+  `k + 1` is not done: its overlap test — one boolean between `NAME`'s whole
+  level and that candidate — may still be running, or may have returned with
+  the overlap still being masked, measured or added to the results. At `n/n`
+  every candidate is done and only the item itself is still to be counted. The
+  line cannot say why a value repeats: slow work and stalled work read the
+  same. KLayout holds the interpreter lock for the whole of
   that boolean (measured with KLayout 0.30.14), so while it runs the lines
   come from the forked heartbeat described under
   "A held lock no longer silences the heartbeat" above: nothing until 90 s

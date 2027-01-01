@@ -83,6 +83,7 @@ def _accumulate_level_pair(
     import klayout.db as kdb
 
     pair = f"level pair [{i}, {i + 1}]"
+    detail(f"{pair}: indexing {len(upper_nets)} upper nets")
     upper_items = [
         (net_b, net_ids[net_b], region_b) for net_b, region_b in upper_nets.items()
     ]
@@ -90,13 +91,13 @@ def _accumulate_level_pair(
     # it, so ask a box tree instead of walking every upper net (issue #12187).
     # Positions come back ascending: the accumulators are filled in the order
     # the full walk filled them, so every float sum is unchanged.
-    detail(f"{pair}: indexing {len(upper_items)} upper nets")
     near = neighbour_index([region_b for _net, _id, region_b in upper_items])
     for net_a, region_a in lower_nets.items():
-        bbox_a = region_a.bbox()
-        id_a = net_ids[net_a]
+        # Before the first look at its geometry, which may be slow already.
         item = f"{pair}, net {quoted(spice_safe_net_name(net_a.expanded_name()))}"
         detail(f"{item}: finding candidates")
+        bbox_a = region_a.bbox()
+        id_a = net_ids[net_a]
         # Never the net itself: its own via stack is no coupling (issue #760).
         # A *distinct* net sharing its label still is a candidate (issue #9516).
         found = (upper_items[position] for position in near(region_a, 0))

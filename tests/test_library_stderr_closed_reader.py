@@ -87,11 +87,13 @@ _LVS_HEARTBEAT = """
     sys.exit(4)
 """
 
+# A forked process writes this one, so it tells the main thread through memory
+# the two share.
 _EXTRACT_HEARTBEAT = """
-    import sys, threading
+    import mmap, sys, time
     from klayout_tools.extract_progress import StageTimer, active_timer, stage
 
-    written = threading.Event()
+    written = mmap.mmap(-1, 1)
     timer = StageTimer(progress="heartbeat", heartbeat_s=0.01)
     emit = timer._emit
 
@@ -99,11 +101,14 @@ _EXTRACT_HEARTBEAT = """
         try:
             emit(message)
         finally:
-            written.set()
+            written[0] = 1
 
     timer._emit = emit_and_tell
     with active_timer(timer), stage("devices"):
-        assert written.wait(60)
+        deadline = time.monotonic() + 60
+        while not written[0]:
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
     sys.exit(4)
 """
 

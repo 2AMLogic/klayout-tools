@@ -195,18 +195,6 @@ def test_an_in_memory_stream_keeps_the_thread_alone():
 
 
 @posix_only
-def test_a_stage_the_thread_reports_stays_the_thread_s_alone(capfd):
-    """Thread beats report to the child, which then never writes a line."""
-    timer = Counting(progress=True, heartbeat_s=_INTERVAL_S, label="klt lvs")
-    with active_timer(timer), stage("compare"):
-        time.sleep(1.5)
-    lines = capfd.readouterr().err.splitlines()
-
-    assert len(lines) >= 5
-    assert lines == timer.written
-
-
-@posix_only
 @pytest.mark.parametrize("deadline", [True, False])
 def test_a_block_that_reports_itself_keeps_the_forked_heartbeat_quiet(
     capfd, monkeypatch, deadline
@@ -227,7 +215,10 @@ def test_a_block_that_reports_itself_keeps_the_forked_heartbeat_quiet(
     own = [line for line in lines if line.startswith("klt lvs: comparing netlists")]
     assert len(own) >= 2
     first = lines.index(own[0])
-    assert lines == timer.written[:first] + own + timer.written[first:]
+    assert lines[first : first + len(own)] == own
+    others = lines[:first] + lines[first + len(own) :]
+    assert timer.written == [others[0], others[-1]]
+    assert all("compare still running (" in line for line in others[1:-1])
 
 
 @posix_only

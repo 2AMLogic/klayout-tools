@@ -22,8 +22,8 @@ A nested timer can return its stage timings with :meth:`StageTimer.credit`
 
 The heartbeat thread needs the interpreter lock, which KLayout holds for the
 whole of some calls, so on a descriptor stream a forked child writes the
-same line once the thread has been silent for a stage too long (issue
-#11647; :mod:`klayout_tools._stall_heartbeat`).
+heartbeat: when the thread asks, or once it has been silent for a stage too
+long (issue #11647; :mod:`klayout_tools._stall_heartbeat`).
 """
 
 from __future__ import annotations
@@ -142,6 +142,10 @@ class StageTimer:
     def _heartbeat(self, stop: threading.Event) -> None:
         while not stop.wait(self._heartbeat_s):
             with self._lock:
+                # While there is a child, it alone writes: a line sampled here
+                # could land after the child's later ones (issue #12521).
+                if self._publish({"beat": True}):
+                    continue
                 line = self._heartbeat_line()
                 if line is not None and self._narrate_stages:
                     # Narrated: the extraction thread writes this stage's
@@ -160,7 +164,6 @@ class StageTimer:
                 # cannot ask) stalls only this thread and never a stage
                 # transition in the extraction thread.
                 self._emit(line)
-            self.note_reported()
 
     @contextlib.contextmanager
     def heartbeat_paused(self) -> Iterator[None]:
@@ -224,19 +227,21 @@ class StageTimer:
 
     def _publish(
         self, message: dict[str, Any] | None = None, *, closing: bool = False
-    ) -> None:
+    ) -> bool:
         """Share the open stage, its count and its detail with the forked
-        heartbeat, after ``message`` if there is one to send."""
+        heartbeat, after ``message`` if any. False if there is none to tell."""
         # The compare reporter may be on a different thread. Serialize writes
         # with retirement without taking the stage/output lock.
         with self._stall_lock:
             stall = self._stall
             if stall is None:
-                return
+                return False
             sent = message is None or stall.send(message, closing=closing)
-            if not (sent and stall.set_state(self._current, self._detail)):
-                stall.stop()
-                self._stall = None
+            if sent and stall.set_state(self._current, self._detail):
+                return True
+            stall.stop()
+            self._stall = None
+            return False
 
     def note_reported(self) -> None:
         """Restart the fallback heartbeat's silence interval."""
@@ -248,10 +253,10 @@ class StageTimer:
             saved = (self._current, self._child_seconds)
             self._current = (name, time.monotonic(), count, None)
             self._child_seconds = 0.0
+            self._publish({"open": True}, closing=self._narrate_stages)
             if self._narrate_stages:
                 suffix = f" -- {note}" if note else ""
                 self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
-            self._publish({"open": True})
         return saved
 
     def _close(self, saved: _Saved) -> None:

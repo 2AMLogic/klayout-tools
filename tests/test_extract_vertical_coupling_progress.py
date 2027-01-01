@@ -13,7 +13,11 @@ from __future__ import annotations
 
 import ctypes
 import io
+import itertools
+import os
 import sys
+import threading
+import time
 
 import klayout.db as kdb
 import pytest
@@ -147,6 +151,52 @@ def test_every_step_of_every_item_is_on_the_heartbeat(monkeypatch):
     assert sorted(coupling_ff) == [(0, 2), (0, 4), (2, 4)]
 
 
+def test_no_state_of_the_pass_pairs_a_count_with_another_item(monkeypatch):
+    """Every state published, so every line a heartbeat could write, including
+    while a lower net's own geometry is first looked at."""
+    states: list[str] = []
+    looks: list[str] = []
+
+    class Recording(StageTimer):
+        def _publish(self, *args, **kwargs):
+            line = self._heartbeat_line() or ""
+            if _PHASE in line:
+                states.append(line.split(_PHASE)[1])
+            return super()._publish(*args, **kwargs)
+
+    class Watched(kdb.Region):
+        def bbox(self):
+            looks.append(timer._heartbeat_line().split(_PHASE)[1])
+            return super().bbox()
+
+    circuit = kdb.Circuit()
+    timer = Recording(progress=True, stream=io.StringIO())
+    levels, net_ids = _levels(circuit, "a")
+    levels[0] = {net: Watched(region.bbox()) for net, region in levels[0].items()}
+    with active_timer(timer), stage("parasitics_compute"):
+        coupling.compute_vertical_coupling(
+            levels, net_ids, sky130.PARASITICS, 0.001, circuit
+        )
+
+    assert looks == [
+        "0/5 net-levels -- level pair [0, 1], net 'a': finding candidates",
+        "1/5 net-levels -- level pair [0, 1], net 'b': finding candidates",
+    ]
+    items = [
+        "level pair [0, 1], net 'a'",
+        "level pair [0, 1], net 'b'",
+        "level pair [1, 2], net 'a'",
+        "level pair [1, 2], net 'u1'",
+        "level pair [1, 2], net 'u2'",
+    ]
+    named = [state for state in states if ", net '" in state]
+    assert {state.rpartition(": ")[0] for state in named} == {
+        f"{done}/5 net-levels -- {item}" for done, item in enumerate(items)
+    }
+    done = [int(state[0]) for state in states]
+    assert done == sorted(done)
+
+
 def test_an_error_inside_an_item_clears_its_detail(monkeypatch):
     circuit = kdb.Circuit()
     timer = StageTimer(progress=True, stream=io.StringIO())
@@ -230,6 +280,68 @@ def test_a_check_holding_the_interpreter_lock_repeats_the_count_before_it(
     lines = during.splitlines()
     assert len(lines) >= 2
     assert {line.split(_PHASE)[1] for line in lines} == {f"{stuck} candidates checked"}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs fork")
+@pytest.mark.parametrize("progress", [True, "heartbeat"])
+def test_a_delayed_thread_never_writes_behind_the_forked_heartbeat(
+    monkeypatch, tmp_path, progress
+):
+    """The thread loses the interpreter lock with a line in hand, the pass moves
+    on and the forked heartbeat reports the later item. The thread's line must
+    not follow it. The thread runs throughout, also into a check that holds the
+    lock, which the forked heartbeat still reports."""
+    parent = os.getpid()
+    sampled, overtaken = threading.Event(), threading.Event()
+    log = tmp_path / "stderr"
+
+    class Delayed(StageTimer):
+        def _emit(self, message):
+            if os.getpid() == parent and ": 1/2 candidates checked" in message:
+                sampled.set()
+                overtaken.wait(30)
+            super()._emit(message)
+
+    def until(ready):
+        deadline = time.monotonic() + 30
+        while not ready():
+            assert time.monotonic() < deadline, log.read_text()
+            time.sleep(0.005)
+
+    circuit = kdb.Circuit()
+    overlap = coupling._bbox_overlap
+    calls = 0
+
+    def paced(box_a, box_b):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            until(lambda: sampled.is_set() or ": 1/2 cand" in log.read_text())
+        elif calls == 3:
+            until(lambda: "2/5 net-levels -- level pair [1, 2]" in log.read_text())
+            overtaken.set()
+            size = log.stat().st_size
+            until(lambda: log.stat().st_size > size + 200)
+        elif calls == 4:
+            ctypes.PyDLL(None).sleep(2)  # returns with the lock still held
+        return overlap(box_a, box_b)
+
+    monkeypatch.setattr(coupling, "_bbox_overlap", paced)
+    with log.open("a", encoding="utf-8") as stream:
+        timer = Delayed(progress=progress, heartbeat_s=0.05, stream=stream)
+        with active_timer(timer), stage("parasitics_compute"):
+            _run(circuit)
+
+    lines = [line for line in log.read_text().splitlines() if _PHASE in line]
+    said = [line.split(_PHASE)[1] for line in lines]
+    done = [int(text[0]) for text in said]
+    assert done == sorted(done), said
+    checks = [text for text in said if text.endswith("candidates checked")]
+    # No item's count comes back once another one has been reported.
+    runs = [text for text, _lines in itertools.groupby(checks)]
+    assert len(runs) == len(set(runs)), said
+    held = "3/5 net-levels -- level pair [1, 2], net 'u1': 0/1 candidates checked"
+    assert said.count(held) >= 3
 
 
 def test_a_long_name_keeps_both_ends_and_says_how_long_it_is():

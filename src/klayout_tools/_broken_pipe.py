@@ -76,7 +76,7 @@ def print_best_effort(message: str, stream: TextIO | None = None) -> None:
     if stream is None:
         stream = sys.stderr
     try:
-        reader = _reader_of(stream)
+        reader = reader_of(stream)
         if reader is not None:
             _write_now(stream, *reader, message)
         elif stream is not None:
@@ -90,7 +90,7 @@ def print_best_effort(message: str, stream: TextIO | None = None) -> None:
         pass
 
 
-def _reader_of(stream: TextIO) -> tuple[int, os.stat_result] | None:
+def reader_of(stream: TextIO) -> tuple[int, os.stat_result] | None:
     """``stream``'s descriptor and its status when a write there can wait for
     whoever reads it: a pipe or a socket."""
     if sys.platform == "win32":

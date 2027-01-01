@@ -136,7 +136,8 @@ def _counts(
     return [(int(a), int(b)) for a, b in re.findall(pattern, err, flags=re.M)]
 
 
-#: What a ``vertical_coupling`` heartbeat says about the item it is on.
+#: What a ``vertical_coupling`` heartbeat says about the item it is on; nothing
+#: between two items, or as the pass starts and ends.
 _ITEM = r" -- level pair \[\d, \d\](?:: indexing \d+ upper nets|, net '\w+': .+)"
 _VERTICAL = r"-- phase vertical_coupling -- (\d+)/(\d+) net-levels"
 
@@ -158,12 +159,29 @@ def test_counts_advance_per_phase_before_extraction_returns(
 
     def before_pair(box_a, _box_b):
         if str(box_a) not in lower_nets:
+            # An item that is running is always named.
             stream.wait_for(
-                rf"-- phase vertical_coupling -- {len(lower_nets)}/\d+ net-levels -- "
+                rf"-- phase vertical_coupling -- {len(lower_nets)}/\d+ net-levels"
+                rf"{_ITEM}$"
             )
             lower_nets.append(str(box_a))
 
+    def before_level_pair(*_args, **_kwargs):
+        # The phase is named before its first item is, and between level pairs.
+        stream.wait_for(
+            rf"-- phase vertical_coupling -- {len(lower_nets)}/\d+ net-levels$"
+        )
+
+    def before_phase(name):
+        # It stays named after its last one, until the next phase opens.
+        if name == "shielded_landings":
+            stream.wait_for(
+                rf"-- phase vertical_coupling -- {_NET_LEVELS}/\d+ net-levels$"
+            )
+
     _hold(monkeypatch, coupling, "_bbox_overlap", before_pair)
+    _hold(monkeypatch, coupling, "_accumulate_level_pair", before_level_pair)
+    _hold(monkeypatch, coupling, "phase", before_phase)
 
     report = run_extract(wires_gds, "sg13g2", parasitics=True, progress=True)
     err = stream.getvalue()
@@ -172,9 +190,10 @@ def test_counts_advance_per_phase_before_extraction_returns(
     assert len(lower_nets) == _NET_LEVELS
     _assert_advances(_counts(err, "ground_rc", "nets"), _NETS)
     # One count over both level pairs: it does not restart at the second.
-    vertical = _counts(err, "vertical_coupling", "net-levels", detail=_ITEM)
+    vertical = _counts(err, "vertical_coupling", "net-levels", detail=f"(?:{_ITEM})?")
     _assert_advances(vertical, _NET_LEVELS)
-    # Every heartbeat of the pass says what it is on, and none after it does.
+    # No heartbeat of the pass says anything else, and none after it names an
+    # item of it.
     assert len(vertical) == err.count("phase vertical_coupling")
     assert (
         "level pair"

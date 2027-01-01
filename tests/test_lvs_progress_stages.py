@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import io
 import json
+import mmap
 import multiprocessing
 import threading
+import time
 
 import pytest
 
@@ -62,8 +64,8 @@ def _hold_until_named(monkeypatch, phase: str) -> None:
     the phase has been written, and every timer beats every 10 ms."""
     from klayout_tools import lvs_progress
 
-    held = threading.Event()
-    named = threading.Event()
+    # Shared with the forked process that writes the line.
+    named = mmap.mmap(-1, 1)
 
     class Recording(StageTimer):
         def __init__(self, **kwargs):
@@ -71,15 +73,17 @@ def _hold_until_named(monkeypatch, phase: str) -> None:
 
         def _emit(self, message):
             super()._emit(message)
-            if held.is_set() and message.startswith(f"{phase} still running"):
-                named.set()
+            if message.startswith(f"{phase} still running"):
+                named[0] = 1
 
     owner, name = _PHASES[phase]
     real = getattr(owner, name)
 
     def hold(*args, **kwargs):
-        held.set()
-        assert named.wait(_WATCHDOG_S), f"no heartbeat named {phase}"
+        deadline = time.monotonic() + _WATCHDOG_S
+        while not named[0]:
+            assert time.monotonic() < deadline, f"no heartbeat named {phase}"
+            time.sleep(0.005)
         return real(*args, **kwargs)
 
     monkeypatch.setattr(lvs_progress, "StageTimer", Recording)

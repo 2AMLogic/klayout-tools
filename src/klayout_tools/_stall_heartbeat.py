@@ -1,9 +1,15 @@
 """Report a stage whose native call holds the interpreter lock (issue #11647).
 
+The child writes every heartbeat while it runs: when the parent's heartbeat
+thread asks for one, or by itself once the parent has been silent too long.
+With two writers, a line the thread had sampled could wait for the interpreter
+lock while the child reported later items, then land after them with an older
+count (issue #12521).
+
 The parent announces stage changes on a nonblocking pipe. The child only
 takes the output lock when a heartbeat is due, then checks the pipe again
-before writing. A narrated close publishes the new stage and waits only for
-a write already in flight. A child asleep in poll, or descheduled between
+before writing. A narrated stage change publishes the new stage and waits only
+for a write already in flight. A child asleep in poll, or descheduled between
 beats, never has to run for a stage to finish.
 
 What a line says -- the stage, its count (issue #10075) and what it is working
@@ -28,6 +34,8 @@ import warnings
 from contextlib import suppress
 from typing import Any
 
+from ._broken_pipe import reader_of
+
 MIN_STALL_S = 1.0
 # Even a fork in the host that inherits the writer must not hide parent death.
 _PARENT_CHECK_S = 1.0
@@ -46,6 +54,10 @@ def fork_stall(timer: Any, interval_s: float) -> Stall | None:
         return None
     try:
         os.fstat(timer._stream.fileno())
+        if reader_of(timer._stream) is None:
+            # What a file still buffers must not be written by the child too.
+            # A pipe is not flushed: that could wait for its reader.
+            timer._stream.flush()
         writing = multiprocessing.get_context("fork").Lock()
         state = _State()
         if not state.write(timer._current, timer._detail):
@@ -130,19 +142,29 @@ class _Beat:
         self.interval_s = interval_s
         self.stall_s = max(3 * interval_s, MIN_STALL_S)
         self.open = timer._current is not None
+        self.asked = False
         self.due = math.inf
 
     def update(self, message: dict[str, Any]) -> None:
-        # A stage change or a heartbeat from the parent resets the silence.
+        # A narrated stage change writes lines of its own, so it replaces a
+        # heartbeat asked for just before it. Without them that one still goes
+        # out: stages changing quickly must not read as silence.
+        kept = self.asked and "open" in message and not self.timer._narrate_stages
         self.open = message.get("open", self.open)
-        self.due = time.monotonic() + self.stall_s if self.open else math.inf
+        self.asked = self.open and (kept or "beat" in message)
+        # Anything else from the parent restarts the silence.
+        wait = 0.0 if self.asked else self.stall_s
+        self.due = time.monotonic() + wait if self.open else math.inf
 
     def emit(self) -> None:
         self.timer._current, self.timer._detail = self.state.read()
         line = self.timer._heartbeat_line()
         if line is not None:
             self.timer._emit(line)
-        self.due = time.monotonic() + self.interval_s
+        # A thread that asked will ask again, unless it stalls.
+        wait = self.stall_s if self.asked else self.interval_s
+        self.asked = False
+        self.due = time.monotonic() + wait
 
 
 def _run(
@@ -183,6 +205,7 @@ class Stall:
         self._pid = pid
         self._writer = writer
         self._writing = writing
+        self._state = state
         self.set_state = state.write
 
     def send(self, message: dict[str, Any], *, closing: bool = False) -> bool:
