@@ -1493,6 +1493,7 @@
         "klayout_tools.place_and_route_gds_merge",
         "klayout_tools.place_and_route_gds_cells",
         "klayout_tools.place_and_route_gds_grid",
+        "klayout_tools.place_and_route_gds_views",
         "klayout_tools.place_and_route_extract_deck",
         "klayout_tools.place_and_route_fences",
         "klayout_tools.place_and_route_fence_audit",
