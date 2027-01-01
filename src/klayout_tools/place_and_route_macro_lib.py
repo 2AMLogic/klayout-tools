@@ -48,9 +48,12 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-from ._digest import content_hash, content_hash_bytes
 from ._jsongz import READ_ERRORS, open_text
-from ._liberty_includes import INCLUDE_STATEMENT, file_include_names
+from ._liberty_includes import (  # noqa: F401 -- re-exported names
+    INCLUDE_STATEMENT,
+    captured_identity,
+    liberty_identity,
+)
 from .liberty_parse import Group, LibertyParseError, parse_liberty_text
 from .place_and_route_base import PlaceAndRouteError
 
@@ -123,43 +126,6 @@ def _effective_text(path: str) -> str:
     with open_text(path, errors="replace") as handle:
         text = handle.read()
     return INCLUDE_STATEMENT.sub(expand, text)
-
-
-def _included_hash(name: str) -> str:
-    """An included file's content hash; ``-`` when the engine cannot open it."""
-    try:
-        return content_hash(name) or "-"
-    except OSError:
-        return "-"
-
-
-def liberty_identity(path: str) -> str | None:
-    """The ``sha256:`` digest of what the engine reads for the Liberty at
-    ``path``: the file's own content hash when it has no ``include_file``, else
-    one digest over it and every file it includes. ``None`` when ``path`` is
-    not a file.
-
-    Included names resolve as :func:`_effective_text` resolves them; they do not
-    enter the digest, so hosts with the same bytes agree."""
-    return captured_identity(path)[0]
-
-
-def captured_identity(path: str) -> tuple[str | None, list[str]]:
-    """:func:`liberty_identity` of ``path``, and the ``include_file`` names
-    that could not be opened while it was taken: one read per file, so an
-    include reported as opened is one whose bytes are in the digest."""
-    own = content_hash(path)
-    if own is None:
-        return None, []
-    try:
-        names = file_include_names(path)
-    except READ_ERRORS:
-        return own, []  # left to the engine; the bytes still identify it
-    if not names:
-        return own, []
-    included = [_included_hash(name) for name in names]
-    missing = [n for n, digest in zip(names, included, strict=True) if digest == "-"]
-    return content_hash_bytes("\0".join([own, *included]).encode()), missing
 
 
 def _checked_library(path: str, models: list[RequiredMacroCell]) -> Group | None:

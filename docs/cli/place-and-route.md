@@ -2218,7 +2218,8 @@ for a corner, the flow tries the exact filename `<name>__<corner>.lib`.
 For example, `{"name": "gf180mcu_fd_io"}` selects the installed aggregate
 Liberty at matching GF180 corners. Sky130 pad models can have an independent
 I/O supply voltage, so select their filenames explicitly. Each routed
-`stages[].corners[].io_library` record lists the Liberty files loaded and
+`stages[].corners[].io_library` record lists the Liberty files loaded, their
+`liberty_content_hashes`, and
 the instantiated I/O masters missing a Liberty cell at that corner. Use the
 same selector for standalone timing or gate-level simulation.
 [STA](sta.md#io-library-timing) · [Functional verification](functional-verification.md#gate-level-cell-models-requestpdk)

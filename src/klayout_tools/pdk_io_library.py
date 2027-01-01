@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeGuard
 
+from ._liberty_includes import liberty_identity
 from ._tcl import tcl_literal
 
 
@@ -169,6 +170,7 @@ def timing_report(corner: dict[str, Any], stdout: str) -> dict[str, Any]:
         "io_library": {
             "name": corner["io_name"],
             "liberties": [Path(p).name for p in corner["io_liberties"]],
+            "liberty_content_hashes": corner["io_liberty_hashes"],
             "missing_liberty_cells": gaps,
         }
     }
@@ -177,12 +179,25 @@ def timing_report(corner: dict[str, Any], stdout: str) -> dict[str, Any]:
 def with_io_corner(
     corner: dict[str, str], views: IoViews | None, error_cls: type[Exception]
 ) -> dict[str, Any]:
-    """Bind the I/O files once for a resolved core-corner session."""
+    """Bind the I/O files once for a resolved core-corner session.
+
+    ``io_liberty_hashes`` maps each Liberty filename to the digest of what the
+    engine reads for it, ``include_file`` fragments included, taken before the
+    session runs so that a later change shows up as drift.
+    """
     if views is None:
         return corner
+    liberties = views.liberties(corner["name"], error_cls)
+    hashes: dict[str, str | None] = {}
+    for path in liberties:
+        try:
+            hashes[Path(path).name] = liberty_identity(path)
+        except OSError as exc:
+            raise error_cls(f"could not hash I/O Liberty '{path}': {exc}") from exc
     return {
         **corner,
         "io_name": views.selection.name,
         "io_lefs": views.lefs,
-        "io_liberties": views.liberties(corner["name"], error_cls),
+        "io_liberties": liberties,
+        "io_liberty_hashes": hashes,
     }

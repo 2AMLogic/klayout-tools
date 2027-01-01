@@ -15,17 +15,22 @@ from test_functional_verification_pdk import (
 )
 from test_functional_verification_pdk import work as work
 from test_place_and_route import (
+    _make_pdk_install,
     _setup_success_env,
     _stub_merge_def_to_gds,
+    _stub_merge_with_pdk_layer_map,
+    _stub_openroad_success,
     _stub_openroad_success_with_post_route_spef,
     _stub_run_extract_for_post_route_spef,
 )
 from test_post_route_sta import _setup_success_env as sta_env
+from test_post_route_sta import _stub_openroad_success as stub_sta_openroad
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _CORE = "sky130_fd_sc_hd"
 _TT = "tt_025C_1v80"
+_SS = "ss_100C_1v60"
 
 
 @pytest.mark.parametrize(
@@ -196,3 +201,106 @@ def test_merge_from_def_reads_drawn_io_master(tmp_path, monkeypatch):
     pad = layout.cell("bond")
     assert pad.dbbox().width() == pytest.approx(0.54)
     assert pad.dbbox().height() == pytest.approx(2.7)
+
+
+def _pad_views(tmp_path, files):
+    pads = tmp_path / "install" / "sky130A" / "libs.ref" / "pads"
+    (pads / "lef").mkdir(parents=True)
+    (pads / "lef" / "pads.lef").write_text("MACRO p\n CLASS PAD ;\nEND p\n")
+    (pads / "lib").mkdir()
+    for name, text in files.items():
+        (pads / "lib" / name).write_text(text)
+    return pads / "lib"
+
+
+def test_resume_reruns_route_when_a_sweep_pad_deck_fragment_changes(
+    tmp_path, monkeypatch
+):
+    """Only the sweep reads this deck, and only its included file changes."""
+    (tmp_path / ".git").mkdir()
+    path = _setup_success_env(
+        tmp_path,
+        monkeypatch,
+        outputs={"dir": "artifacts"},
+        pdk={
+            "cell_library": _CORE,
+            "corner": _TT,
+            "sweep_corners": [_TT, _SS],
+            "io_library": {"name": "pads", "lib": {_SS: ["pads_ss.lib"]}},
+        },
+    )
+    _make_pdk_install(tmp_path / "install", "sky130A", corner=_SS)
+    _pad_views(tmp_path, {"pads_ss.lib": "library (pads) { include_file (c.lib); }"})
+    monkeypatch.chdir(tmp_path)
+    fragment = tmp_path / "c.lib"
+    fragment.write_text("cell (p) {}")
+    _stub_openroad_success(monkeypatch)
+    _stub_merge_with_pdk_layer_map(monkeypatch)
+    run_place_and_route(path)
+    same = run_place_and_route(path, resume=True)
+    assert same["resume"]["resumed_stages"] == ["floorplan", "place", "cts", "route"]
+    fragment.write_text("cell (q) {}")
+    changed = run_place_and_route(path, resume=True)
+    assert changed["resume"]["resumed_stages"] == ["floorplan", "place", "cts"]
+
+
+def _committed_sta_report(tmp_path, monkeypatch, capsys, *, corners, io_library):
+    pdk = {"cell_library": _CORE, "io_library": io_library}
+    pdk.update({"corners": corners} if len(corners) > 1 else {"corner": corners[0]})
+    path = sta_env(tmp_path, monkeypatch, pdk=pdk)
+    for corner in corners[1:]:
+        _make_pdk_install(tmp_path / "install", "sky130A", corner=corner)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "c.lib").write_text("cell (p) {}")
+    deck = "library (pads) { include_file (c.lib); }"
+    lib = _pad_views(tmp_path, {f"pads__{c}.lib": deck for c in corners})
+    stub_sta_openroad(monkeypatch)
+    assert main(["sta", path, "--format", "json"]) == 0
+    committed = tmp_path / "committed.json"
+    committed.write_text(capsys.readouterr().out)
+    argv = ["sta", path, "--check", str(committed), "--format", "json"]
+
+    def check():
+        code = main(argv)
+        out, err = capsys.readouterr()
+        result = json.loads(out or err)
+        drifted = [c["field"] for c in result.get("checks", []) if not c["match"]]
+        return code, result, drifted
+
+    return committed, lib, check
+
+
+@pytest.mark.parametrize("corners", [[_TT], [_TT, _SS]])
+@pytest.mark.parametrize("explicit", [True, False])
+def test_sta_check_covers_the_pad_liberty(
+    tmp_path, monkeypatch, capsys, corners, explicit
+):
+    selector: dict = {"name": "pads"}
+    if explicit:
+        selector["lib"] = {c: [f"pads__{c}.lib"] for c in corners}
+    committed, lib, check = _committed_sta_report(
+        tmp_path, monkeypatch, capsys, corners=corners, io_library=selector
+    )
+    report = json.loads(committed.read_text())
+    entry = report["corners"][-1] if len(corners) > 1 else report
+    name = f"pads__{corners[-1]}.lib"
+    assert list(entry["io_library"]["liberty_content_hashes"]) == [name]
+    prefix = f"corners[{corners[-1]}]." if len(corners) > 1 else ""
+    field = f"{prefix}io_library.liberty_content_hashes[{name}]"
+
+    code, result, _ = check()
+    assert (code, result["status"]) == (0, "match")
+    assert field in [c["field"] for c in result["checks"]]
+
+    (tmp_path / "c.lib").write_text("cell (q) {}")
+    code, result, drifted = check()
+    assert result["status"] == "drifted" and field in drifted
+    (tmp_path / "c.lib").write_text("cell (p) {}")
+
+    (lib / name).rename(lib / "moved.lib")
+    code, result, drifted = check()
+    assert code != 0
+    if explicit:
+        assert name in result["error"]["message"]
+    else:
+        assert result["status"] == "drifted" and drifted == [field]

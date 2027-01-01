@@ -972,20 +972,16 @@ def _run_single_corner(
 
         lines = compose(stage, clocks, checkpoint_path, None)
 
+        sweep_io = _stage_script.sweep_io_inputs(stage, corners)
         files = _resume.input_files(
-            [
-                netlist_path,
-                tech_lef,
-                cell_lef,
-                liberty_path,
-                *io_lefs,
-                *_stage_script.sweep_io_inputs(stage, corners),
-            ],
+            [netlist_path, tech_lef, cell_lef, liberty_path, *io_lefs, *sweep_io],
             macro_liberty_paths + repair_corners.input_paths(stage),
             macros,
             floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
         )
-        ids = repair_corners.stage_digests(stage, [liberty_path, *macro_liberty_paths])
+        ids = repair_corners.stage_digests(
+            stage, [liberty_path, *macro_liberty_paths, *sweep_io]
+        )
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,

@@ -765,6 +765,13 @@ which the timing engine has no Liberty cell in that session, including
 physical-only pads. Paths through a listed cell can lack timing coverage.
 Text output also names these cells.
 
+`liberty_content_hashes` maps each loaded filename to its `sha256:` digest,
+including any `include_file` fragments. [`--check`](#--check----rerun-issue-5841)
+reports a changed, added or removed model as
+`io_library.liberty_content_hashes[<filename>]`, prefixed with
+`corners[<corner>].` in a multi-corner report. If a filename listed in `lib`
+is missing, the check fails and names it, as a run does.
+
 ## Hard macros (`request.macros`)
 
 An ordinary macro requires `lef`. The synthesis-only `verilog_blackbox`
@@ -5475,7 +5482,8 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
 ```
 
 - **`--check REPORT` (cheap mode).** Re-resolves the request's geometry source
-  (`def` or `verilog`), standard-cell liberty and caller-supplied `spef`, and
+  (`def` or `verilog`), standard-cell liberty,
+  [`pdk.io_library` Liberties](#io-library-timing) and caller-supplied `spef`, and
   re-hashes them and the request itself, comparing against the digests the
   report recorded: `provenance.input.content_hash`,
   `provenance.deck.content_hash`, for a request with a `spef` the SPEF
