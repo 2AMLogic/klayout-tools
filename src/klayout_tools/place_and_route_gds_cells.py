@@ -40,8 +40,7 @@ def macro_gds_views(
     kdb: Any, macros: list[dict[str, Any]]
 ) -> list[tuple[str, frozenset[str], frozenset[str]]]:
     """The macro GDS views to merge, as ``(path, provides, reserved)``: the
-    masters the file is declared for, and the other declared masters, whose
-    names its own cells may not take.
+    masters the file is declared for, and the names its cells may not take.
 
     Every placement of a shared hard-macro master may declare the same GDS.
     KLayout merges same-named cells on read, so importing one file once per
@@ -66,21 +65,36 @@ def macro_gds_views(
         (paths[key], frozenset(provided), declared - provided)
         for key, provided in names.items()
     ]
-    if len(views) > 1 and declared:
-        views.sort(key=lambda view: _reserved_cells_drawn(kdb, view[0], view[2]))
-    return views
+    if len(views) < 2 or not declared:
+        return views
+    drawn_masters, suffixed_names = {}, {}
+    for path, _, reserved in views:
+        drawn_masters[path], suffixed_names[path] = _macro_view_names(
+            kdb, path, reserved
+        )
+    literal_names = frozenset().union(*suffixed_names.values())
+    views.sort(key=lambda view: drawn_masters[view[0]])
+    # A generated suffix must not capture a literal reference in a later view.
+    return [
+        (path, provides, reserved | (literal_names - suffixed_names[path]))
+        for path, provides, reserved in views
+    ]
 
 
-def _reserved_cells_drawn(kdb: Any, gds_path: str, reserved: frozenset[str]) -> int:
-    """How many other views' masters ``gds_path`` draws itself. In a hierarchy
-    an outer view draws strictly more of them than the view it wraps."""
+def _macro_view_names(
+    kdb: Any, gds_path: str, reserved: frozenset[str]
+) -> tuple[int, frozenset[str]]:
+    """Count other masters drawn here and collect literal names containing '$'."""
     layout = kdb.Layout()
     try:
         read_layout(layout, gds_path)
     except Exception:  # the merge reads it again and names the failure
-        return 0
+        return 0, frozenset()
     cells = (layout.cell(name) for name in reserved)
-    return sum(1 for cell in cells if cell is not None and not _is_empty(cell))
+    drawn = sum(1 for cell in cells if cell is not None and not _is_empty(cell))
+    return drawn, frozenset(
+        cell.name for cell in layout.each_cell() if "$" in cell.name
+    )
 
 
 def clear_lef_abstracts(layout: Any, top: Any) -> tuple[frozenset[str], frozenset[str]]:
@@ -149,16 +163,19 @@ class LibraryMergeInfo:
     master_gds: dict[str, str] = field(default_factory=dict)
     empty_macro_leaves: set[str] = field(default_factory=set)
 
-    def record_empty_macro_leaves(self, layout: Any, masters: frozenset[str]) -> None:
-        """Record explicit definitions before shared cells are cleared for reuse."""
-        for name in masters:
-            master = layout.cell(name)
-            if master is None:
-                continue
-            for index in master.called_cells():
-                child = layout.cell(index)
-                if child.is_empty() and not child.is_ghost_cell():
-                    self.empty_macro_leaves.add(child.name)
+
+def _defined_empty_leaves(layout: Any, masters: frozenset[str]) -> set[int]:
+    """Indices survive renaming. Identify the leaves on their source grid."""
+    leaves: set[int] = set()
+    for name in masters:
+        master = layout.cell(name)
+        if master is None:
+            continue
+        for index in master.called_cells():
+            child = layout.cell(index)
+            if child.is_empty() and not child.is_ghost_cell():
+                leaves.add(index)
+    return leaves
 
 
 def _merge_gds_view(
@@ -204,8 +221,7 @@ def _merge_gds_view(
     """
     scratch = kdb.Layout()
     read_layout(scratch, gds_path)
-    if provides and info is not None:
-        info.record_empty_macro_leaves(scratch, provides)
+    empty_leaves = _defined_empty_leaves(scratch, provides or frozenset())
     if external is not None:
         provides = external.record(kdb, scratch, gds_path)
         reserved = reserved | (external.masters - provides)
@@ -232,7 +248,10 @@ def _merge_gds_view(
             provides=provides,
             reserved=reserved,
             sources={} if sources is None else sources,
+            empty_leaves=empty_leaves,
         )
+        if info is not None:
+            info.empty_macro_leaves.update(scratch.cell(i).name for i in empty_leaves)
     if info is not None and off_grid:
         # Read the names now: a shared cell may just have been renamed.
         info.rounded.append(
@@ -357,24 +376,28 @@ def resolve_shared_cells(
     provides: frozenset[str],
     reserved: frozenset[str],
     sources: dict[str, str],
+    empty_leaves: set[int] | None = None,
 ) -> None:
     """Rewrite ``scratch`` (one macro view, already at ``main_layout``'s DBU)
     so that reading it into ``main_layout`` changes no cell already defined
     there and fills no other view's master. ``provides`` names the macro
-    masters ``gds_path`` is declared for, ``reserved`` the other declared
-    ones; ``sources`` maps a cell name to the macro view that defined it, and gains
-    this view's definitions.
+    masters ``gds_path`` is declared for. ``reserved`` protects other views'
+    names. ``sources`` maps each settled name to the view that defined it.
 
     Cells are settled children first, so a parent is compared by the names
-    its children ended up with. An empty cell is only a reference and is
-    left alone.
+    its children ended up with. Explicit empty macro leaves participate in
+    resolution alongside drawn definitions. Other empty cells can be filled.
     """
+    if empty_leaves is None:
+        empty_leaves = _defined_empty_leaves(scratch, provides)
     for index in list(scratch.each_cell_bottom_up()):
         cell = scratch.cell(index)
-        if _is_empty(cell):
+        if index not in empty_leaves and _is_empty(cell):
             continue
         name = cell.name
-        candidate, reuse = _settle_name(kdb, main_layout, scratch, cell, reserved)
+        candidate, reuse = _settle_name(
+            kdb, main_layout, scratch, cell, reserved, sources
+        )
         if candidate != name:
             if name in provides:
                 earlier = sources.get(name, "an earlier view")
@@ -391,20 +414,26 @@ def resolve_shared_cells(
 
 
 def _settle_name(
-    kdb: Any, main_layout: Any, scratch: Any, cell: Any, reserved: frozenset[str]
+    kdb: Any,
+    main_layout: Any,
+    scratch: Any,
+    cell: Any,
+    reserved: frozenset[str],
+    sources: dict[str, str],
 ) -> tuple[str, bool]:
     """``(name, reuse)``: the first of ``<name>``, ``<name>$1``, ... that
-    ``cell`` may carry, and whether the stream already draws it there."""
+    ``cell`` may carry, and whether the stream already defines it there."""
     name = cell.name
     candidate, number = name, 0
     while True:
         if candidate == name or scratch.cell(candidate) is None:
             taken = main_layout.cell(candidate)
-            if taken is None or _is_empty(taken):
-                if candidate not in reserved:
-                    return candidate, False
-            elif _same_definition(kdb, (main_layout, taken), (scratch, cell)):
-                return candidate, True
+            if taken is not None and (candidate in sources or not _is_empty(taken)):
+                if _same_definition(kdb, (main_layout, taken), (scratch, cell)):
+                    return candidate, True
+            elif candidate not in reserved and (taken is None or candidate == name):
+                # Fill an existing placeholder only under its original name.
+                return candidate, False
         number += 1
         candidate = f"{name}${number}"
 

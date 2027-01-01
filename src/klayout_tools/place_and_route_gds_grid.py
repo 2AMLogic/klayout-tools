@@ -89,8 +89,9 @@ def restore_exact_cells(
     for index in list(exact.each_cell_top_down()):
         source = exact.cell(index)
         target = layout.cell(source.name)
-        if target is None or source.name in def_cells or _is_empty(source):
+        if target is None or source.name in def_cells:
             continue
+        # The exact grid can assign an empty leaf a name the rounded grid drew.
         target.clear()
         target.copy_shapes(source)
         for inst in source.each_inst():
