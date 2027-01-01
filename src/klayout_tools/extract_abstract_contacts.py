@@ -205,7 +205,7 @@ def _placement_text(
     """One affected placement: its instance name, orientation and origin,
     then each contact as parent layer, internal layer and location."""
 
-    def um(point: kdb.Point) -> str:
+    def um(point: kdb.Point | kdb.Vector) -> str:
         return f"({point.x * dbu:.3f}, {point.y * dbu:.3f}) um"
 
     touched = [
