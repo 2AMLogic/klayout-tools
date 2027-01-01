@@ -20,13 +20,11 @@ rewrite is temporary: once connectivity is extracted,
 :meth:`PrunedInteriors.restoring` puts the layout back as drawn, and
 ``dead_metal[]`` reports the dropped shapes as before.
 
-The full routing is traced for a cell type placed once, and whenever that
-argument cannot be made: a cell type with no LEF ``MACRO``, a ``PIN`` with no
-readable ``PORT`` geometry, a rotation that is not a multiple of 90 degrees, a
-trace that does not settle, a probe point between two cuts with no metal, a run
-that reads geometry beyond connectivity (parasitics, probes, DEF net names,
-pin-source cells, reserved annotation regions), or a deck that can recognise a
-device from routing alone.
+The full routing is traced for a cell type placed once, without a complete LEF
+interface, with a non-orthogonal placement, or when the walk does not settle.
+Unmodelled geometry (e.g. a drawing layer preserved as a label purpose), an
+ambiguous probe, whole-geometry readers, annotations and decks that recognise
+devices from routing alone also require the full trace.
 """
 
 from __future__ import annotations
@@ -35,7 +33,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import extract_abstract_trace as walk
-from .extract_abstract import _resolve_abstract_cell_pins
+from .extract_abstract import _abstract_cell_mask_layers, _resolve_abstract_cell_pins
 from .extract_dead_metal import skipped
 
 if TYPE_CHECKING:
@@ -171,7 +169,9 @@ def prune_abstract_interiors(
         for cell_index, transforms in placed.items()
         if _worth_pruning(layout.cell(cell_index), transforms, lef_macros, layers)
     }
-    if not large:
+    if not large or walk.has_surviving_nonrouting_geometry(
+        layout, deck, placed, _abstract_cell_mask_layers(deck)
+    ):
         return UNPRUNED
 
     # Where pin binding will probe, drawn into each matched cell on a scratch

@@ -12,12 +12,13 @@ cannot stand in for the full routing live here too.
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ._annotation import is_reserved_annotation_layer
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Sequence
 
     import klayout.db as kdb
 
@@ -143,16 +144,15 @@ def labelled_conductors(
         (key if key == "poly" else ("metal", key)): region
         for key, region in texts.items()
     }
-    # A label off its own conductor but on a neighbouring layer is answered by
-    # whichever of those ``probe_net`` finds first: keep everything then.
-    stray = any(
-        not named[other].interacting(found.not_interacting(named[key])).is_empty()
-        for key, found in seeds.items()
-        for a, b in links
-        for other in ((b,) if a == key else (a,) if b == key else ())
-    )
+    # The seed boxes cover the probe's neighbourhood, not just its anchor.
+    # Merely touching a conductor is insufficient: a nearby, disconnected pad
+    # can touch the box while the probe actually resolves through a cut. Only
+    # prune when the entire neighbourhood of every label is on its own layer;
+    # at an edge or off-layer point, cluster order can affect probe_net.
+    if any(not seed.not_inside(named[key]).is_empty() for key, seed in seeds.items()):
+        return everything
     kept = trace({key: r.merged() for key, r in named.items()}, seeds, links)
-    if stray or kept is None:
+    if kept is None:
         return everything
     cut = {key: region.interacting(kept[key]) for key, region in named.items()}
     return (
@@ -194,6 +194,11 @@ def partners(deck: ExtractionDeck) -> dict[Pair, set[Pair]]:
         found[via] |= {via, *metals[i : i + 2]} | overlays
     for pair in subs:
         found[pair] |= routing | {deck.poly, deck.active}
+    # MoM port polygons connect to their corresponding metal even when they
+    # extend beyond the recognition marker. Both can make routing observable.
+    for mom_capacitor in deck.mom_capacitors:
+        for metal, pin in zip(metals, mom_capacitor.metal_pins, strict=False):
+            found[metal].add(pin)
     for layers in found.values():
         layers.discard(None)
     return found
@@ -231,6 +236,37 @@ def traceable_deck(deck: ExtractionDeck) -> bool:
     return not any(marker in routing for marker in markers) and not any(
         set(inductor.recognition_layers) <= routing for inductor in deck.inductors
     )
+
+
+def has_surviving_nonrouting_geometry(
+    layout: kdb.Layout,
+    deck: ExtractionDeck,
+    cell_indices: Collection[int],
+    erased: set[Pair],
+) -> bool:
+    """Whether abstraction preserved polygons on physical layers outside the walk.
+
+    Label purposes are exempt from erasure, even when they alias a layer read as
+    geometry (e.g. ``--label-layer poly=66/20``). Ask the deck for its physical
+    layers with the text roles removed, then subtract the actual erasure mask
+    and the routing model. Text alone on the remaining layers is harmless.
+    """
+    import klayout.db as kdb
+
+    physical = replace(deck, well_label=None, poly_label=None, metal_labels=())
+    survivors = (
+        physical.connectivity_layers - erased - {deck.contact, *deck.merge_layers}
+    )
+    for pair in survivors:
+        index = layout.find_layer(*pair)
+        if index is None:
+            continue
+        for cell_index in cell_indices:
+            shapes = layout.cell(cell_index).begin_shapes_rec(index)
+            shapes.shape_flags = kdb.Shapes.SRegions
+            if not shapes.at_end():
+                return True
+    return False
 
 
 def has_annotation_geometry(layout: kdb.Layout, top_cell: kdb.Cell) -> bool:

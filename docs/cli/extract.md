@@ -2424,8 +2424,10 @@ connectivity extraction (`klt extract` and `klt lvs`) now leaves out the
 conductor clusters nothing can observe. A cluster is traced when, on any
 instance of the cell, it carries a pin access point, meets parent or
 neighbouring-instance geometry or a label, or meets a restored well-tie,
-terminal-poly or capacitor-via bridge. That includes routing beyond the LEF
-`PORT` boxes: a parent wire landing on it keeps the whole connected cluster.
+terminal-poly or capacitor-via bridge. A capacitor's metal pin geometry can
+also reach routing beyond the device recognition marker. Routing beyond the
+LEF `PORT` boxes is included: a parent wire landing on it keeps the whole
+connected cluster.
 The dropped shapes are put back before dead-metal detection, so `dead_metal[]`
 reports them as before. Supply rails and any other routing joined to a pin are
 still traced in full, once per instance.
@@ -2439,7 +2441,14 @@ The whole routing is traced, with no message, when any of these holds:
 - the run asks for parasitics, probes, DEF net names or pin-source cells, or
   the layout draws reserved annotation layers;
 - a pin access point sits between two cuts with no metal joining them there;
-- the deck is FinFET, or can recognise a device from routing layers alone.
+- the deck is FinFET, can recognise a device from routing layers alone, or
+  preserves polygons on a non-routing physical layer used as a label purpose
+  (for example, `--label-layer poly=66/20` on sky130).
+
+For a large labelled macro, the pre-erasure label-candidate pass traces only
+clusters carrying labels seated on their own conductor. If a label is on or
+near a conductor edge or off its layer, the full candidate pass preserves the
+native point probe's choice of net.
 
 A cell that qualifies on the LEF side but whose walk from those seeds does not
 settle within a fixed number of layer steps also keeps all of its routing.

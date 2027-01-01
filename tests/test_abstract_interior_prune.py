@@ -27,7 +27,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import extract, extract_abstract_trace
+from klayout_tools import extract, extract_abstract, extract_abstract_trace
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_abstract_prune import UNPRUNED
 from klayout_tools.lvs import run_lvs
@@ -205,6 +205,11 @@ def _full_routing(monkeypatch) -> None:
     """Extract the way this code did before issue #12398."""
     monkeypatch.setattr(
         extract, "prune_abstract_interiors", lambda *_args, **_kwargs: UNPRUNED
+    )
+    monkeypatch.setattr(
+        extract_abstract,
+        "labelled_conductors",
+        lambda _layout, _cell, _deck, *regions: regions,
     )
 
 
