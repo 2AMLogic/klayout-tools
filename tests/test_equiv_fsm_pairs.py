@@ -13,8 +13,18 @@ _GOLD = [2, 2, "0", "0"]
 _GATE = [3, 3, "x", "x"]
 
 
+def _cell(kind: str, **ports: list) -> dict:
+    return {
+        "type": kind,
+        "port_directions": {
+            port: "output" if port in ("Q", "Y") else "input" for port in ports
+        },
+        "connections": {port: [*bits] for port, bits in ports.items()},
+    }
+
+
 def _eqx(gold: list, gate: list) -> dict:
-    return {"type": "$eqx", "connections": {"A": [*gold], "B": [*gate], "Y": [9]}}
+    return _cell("$eqx", A=gold, B=gate, Y=[9])
 
 
 def _module(cells: dict, **wires: list) -> dict:
@@ -221,6 +231,56 @@ def test_a_gate_that_sees_x_keeps_all_but_constants_compared_exactly(kind):
         (2, "0", False),
         (2, 4, True),
     ]
+
+
+@pytest.mark.parametrize(
+    "register",
+    [
+        _cell("$_DFF_PN0_", C=[20], D=[3], Q=[30], R=[31]),
+        _cell("$dff", CLK=[20], D=[3], Q=[30]),
+    ],
+    ids=["gate-level", "word-level"],
+)
+def test_a_gate_bit_that_reaches_a_clock_is_compared_exactly(register):
+    """Through a latch and a flip-flop, but not the data input of a register
+    or the ``C`` input of a logic cell."""
+
+    gold, gate = ["x", "x", "x", "x", "x", 2], [3, 4, 5, 6, "1", 20]
+    cells = {
+        "cmp": _eqx(gold, gate),
+        "register_gate": register,
+        "gating_gate": _cell("$_AND_", A=[21], B=[22], Y=[20]),
+        "latch_gate": _cell("$_DLATCH_N_", D=[4], E=[23], Q=[21]),
+        "divider_gate": _cell("$_DFF_P_", C=[23], D=[5], Q=[22]),
+        "logic_gate": _cell("$_AOI3_", A=[24], B=[25], C=[6], Y=[26]),
+        "register_gold": _cell("$_DFF_P_", C=[3], D=[6], Q=[27]),
+    }
+    module = _module(cells, pad_gold=gold, pad_gate=gate)
+
+    compare_as_assumed(module, _paired("pad"), [])
+
+    assert _compared(module) == [
+        ("x", 3, False),
+        ("x", 4, True),
+        ("x", 5, True),
+        ("x", 6, False),
+        ("x", "1", False),
+        (2, 20, True),
+    ]
+
+
+def test_a_loop_on_the_way_to_a_clock_ends():
+    gold, gate = ["x"], [3]
+    cells = {
+        "cmp": _eqx(gold, gate),
+        "divider_gate": _cell("$_DFF_P_", C=[4], D=[5], Q=[4]),
+        "invert_gate": _cell("$_NAND_", A=[4], B=[3], Y=[5]),
+    }
+    module = _module(cells, pad_gold=gold, pad_gate=gate)
+
+    compare_as_assumed(module, _paired("pad"), [])
+
+    assert _compared(module) == [("x", 3, True)]
 
 
 def test_both_pairings_take_the_same_options():

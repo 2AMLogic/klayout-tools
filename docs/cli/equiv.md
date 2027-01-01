@@ -1019,12 +1019,17 @@ and encoded again* in place of the register itself. So every map-based
    `x`, so the check accepts it too: it compares an internal bit only in the
    steps where the gold bit is defined. An RTL don't-care that applies in the
    reset state is such an `x`, and so are the argument wires of an inlined
-   Verilog function. A bit is compared even while the gold is `x` when the gate
-   does not hold it constant and contains a cell that can detect an `x` (`===`
-   or `!==`): stage 1 makes the gate read the gold's `x`, so its proof may not
-   hold for the real value. Every output bit and the whole mapped register are
-   always compared exactly. From the export the check reads the decoder and
-   encoder, every flip-flop's
+   Verilog function. Stage 1 makes the gate read the gold's `x`, so its proof
+   may not hold for the real value where the gate can tell an `x` from a
+   defined value. The check therefore compares a bit that the gate does not
+   hold constant even while the gold is `x` in two cases: the gate contains a
+   cell that detects an `x` (`===` or `!==`), or the bit reaches the clock of a
+   gate flip-flop, for example as the enable of a clock gate. Stage 1 sees no
+   clock edge where the clock is `x`. A correct clock gate can then report
+   `fsm_reset_mismatch` if its enable is a don't-care in the reset state of the
+   gold. Every output bit and the whole mapped register are always compared
+   exactly. From the export the check reads the decoder and encoder, every
+   flip-flop's
    **asynchronous** reset net with its active level, its clock, the primary
    inputs that reach the re-encoded registers' next-state logic, and whether
    any register declares an initial value.

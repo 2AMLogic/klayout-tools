@@ -74,6 +74,32 @@ def _gate_or_gold_x(
     return either
 
 
+def _clock_cone(cells: dict[str, Any]) -> set[Any]:
+    """The gate nets that reach the clock of a gate flip-flop, through other
+    flip-flops and latches too."""
+
+    sources: dict[Any, list[Any]] = {}
+    pending: list[Any] = []
+    for name, cell in cells.items():
+        if not name.endswith("_gate"):
+            continue
+        ports = cell["connections"]
+        ways = cell["port_directions"]
+        inputs = [bit for port in ports if ways[port] == "input" for bit in ports[port]]
+        for port in ports:
+            if ways[port] == "output":
+                sources.update(dict.fromkeys(ports[port], inputs))
+        if "Q" in ports:  # Elsewhere ``C`` is a data input, as on ``$_AOI3_``.
+            pending += ports.get("CLK", ports.get("C", []))
+    cone: set[Any] = set()
+    while pending:
+        bit = pending.pop()
+        if bit not in cone:
+            cone.add(bit)
+            pending += sources.get(bit, [])
+    return cone
+
+
 def _comparisons(
     cells: dict[str, Any],
 ) -> dict[tuple[tuple[Any, ...], ...], list[dict[str, Any]]]:
@@ -97,9 +123,12 @@ def compare_as_assumed(
     ``x``. An output port and a ``recoded`` register are compared exactly.
 
     Stage 1 makes the gate's readers of a paired net read the gold's ``x``. A
-    proof with that ``x`` holds for the real value, unless a gate cell sees the
-    ``x`` itself (``===``): then the bit is compared exactly. A constant gate
-    bit is safe either way, because its readers hold the constant, not the net.
+    proof with that ``x`` holds for the real value, unless the gate sees the
+    ``x`` itself: through a cell of its own (``===``), or at a clock, where
+    ``clk2fflogic`` detects the edge with an ``$eqx`` and an ``x`` is no edge.
+    So every bit is compared exactly in the first case, and every bit that
+    reaches a clock in the second. A constant gate bit is safe either way,
+    because its readers hold the constant, not the net.
     """
 
     netnames = module["netnames"]
@@ -107,6 +136,7 @@ def compare_as_assumed(
         cell["type"] in _SEES_X and name.endswith("_gate")
         for name, cell in module["cells"].items()
     )
+    clocks = _clock_cone(module["cells"])
     skipped: dict[str, set[int]] = {}
     for name, side, index in _SKIPPED_RE.findall(stdout):
         if netnames[f"{name}_{side}"]["bits"][int(index)] == "x":
@@ -134,7 +164,8 @@ def compare_as_assumed(
         loose = [
             index
             for index, bit in enumerate(left)
-            if bit not in ("0", "1") and (right[index] in ("0", "1") or not sees_x)
+            if bit not in ("0", "1")
+            and (right[index] in ("0", "1") or not (sees_x or right[index] in clocks))
         ]
         if loose:
             either = _gate_or_gold_x(

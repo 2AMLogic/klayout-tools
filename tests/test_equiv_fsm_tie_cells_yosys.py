@@ -252,6 +252,49 @@ endmodule""",
     assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_mismatch"]
 
 
+@pytest.mark.parametrize(
+    "gating",
+    [
+        "always @* if (!clk) lat = en; assign gclk = clk & lat;",
+        "assign gclk = clk | ~en;",
+    ],
+    ids=["latch", "or"],
+)
+@pytest.mark.parametrize(
+    ("enable", "correct"),
+    [("state[1]", True), ("state[1] | state[0]", False)],
+    ids=["right", "wrong"],
+)
+def test_a_gate_clock_gated_by_a_gold_dont_care(tmp_path, gating, enable, correct):
+    """The gold's ``en`` is x in the reset state, where q holds. Stage 1 clocks
+    the gate's q from that x, so it sees no edge there. The wrong gate loads q."""
+
+    def with_q(rtl: str, body: str) -> str:
+        return rtl.replace(
+            "output done", "output done, input [1:0] d, output reg [1:0] q"
+        ).replace("endmodule", f"  wire en;\n  {body}\nendmodule")
+
+    gold = with_q(
+        _COUNTER_RTL,
+        "assign en = state == 2'd0 ? 1'bx : state == 2'd1;"
+        " always @(posedge clk or posedge rst)"
+        " if (rst) q <= 2'd0; else if (state != 2'd0 && en) q <= d;",
+    )
+    gate = with_q(
+        _RING_RTL,
+        f"wire gclk; reg lat; assign en = {enable}; {gating}"
+        " always @(posedge gclk or posedge rst) if (rst) q <= 2'd0; else q <= d;",
+    )
+    report = _prove(tmp_path, gold, gate)
+
+    if correct:
+        assert report["status"] == "equivalent", report["diagnostics"]
+    else:
+        assert report["coverage"]["equiv_cells"]["unproven"] == 0
+        assert report["status"] == "inconclusive"
+        assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_mismatch"]
+
+
 def test_a_driven_bit_beside_an_undriven_one_is_still_compared_at_reset(tmp_path):
     """The induction assumes padded[1] equal, and only the start can refute it:
     the flag holds its initial value, which differs between the sides."""
