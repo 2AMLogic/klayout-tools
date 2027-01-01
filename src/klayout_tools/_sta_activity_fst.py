@@ -57,11 +57,11 @@ def read_fst(path: str, scope: tuple[str, ...], clock: str) -> FileActivity:
             raise ActivityFileError(
                 f"an FST file is read through the klt-wave binary: {exc}"
             ) from exc
+        assert process.stdout is not None
+        text = io.TextIOWrapper(process.stdout, encoding="utf-8", errors="replace")
         # Leaving the block closes the pipe, which stops a converter that
-        # still has text to write, and waits for it.
-        with process:
-            assert process.stdout is not None
-            lines = io.TextIOWrapper(process.stdout, encoding="utf-8", errors="replace")
+        # still has text to write, and then waits for it.
+        with process, text as lines:
             try:
                 activity = read_vcd(lines, scope, clock)
             except ActivityFileError as exc:
