@@ -226,9 +226,7 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch import (
-    _run_batch_fleet as _run_batch_fleet,
-)
+from .sim_batch import _run_batch_fleet as _run_batch_fleet
 from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_content_identity import narrow_to_job_units, note_submission
@@ -465,9 +463,7 @@ from .sim_measurement_grading import (
 from .sim_measurement_grading import (
     SAVE_MODE_NETLIST_NO_VALUE_HINT as SAVE_MODE_NETLIST_NO_VALUE_HINT,
 )
-from .sim_measurement_grading import (
-    _attach_not_reached_count,
-)
+from .sim_measurement_grading import _attach_not_reached_count
 from .sim_measurement_grading import (
     _cycle_mean_measurement_result as _cycle_mean_measurement_result,
 )
@@ -558,6 +554,7 @@ from .sim_request_overrides import (
 from .sim_request_overrides import _with_max_units_override as _with_max_units_override
 from .sim_request_overrides import _with_timeout_override as _with_timeout_override
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
+from .sim_run_context import run_context_environment
 from .sim_save_lines import save_control_lines as _save_control_lines
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
@@ -2614,6 +2611,7 @@ def _run_sim_corners(
     """
     # An attach submits nothing, so the flag reaches no job (issue #12097).
     launch_wait_s = capacity_wait_s if attach_job_id is None else None
+    run_context = run_context_environment()
     resolved = _prepare_sim_request(
         request_path,
         request=request,
@@ -3332,6 +3330,7 @@ def _run_sim_corners(
     sim_netlist_identity.stamp_netlist_identity(
         environment, netlist_identity, netlist_identity_error, request_identity
     )
+    environment.update(run_context)
     environment.update(sim_env_report.netlist_source_environment(netlist_source))
     environment.update(model_digests.environment(repo_root=repo_root))
     # Additive/optional (issue #3819): `.osdi` entries the executing host

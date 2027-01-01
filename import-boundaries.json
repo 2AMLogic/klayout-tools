@@ -2284,6 +2284,7 @@
         "klayout_tools.sim_coverage_block",
         "klayout_tools.sim_request_overrides",
         "klayout_tools.sim_resume_engine",
+        "klayout_tools.sim_run_context",
         "klayout_tools.sim_save_diagnostic",
         "klayout_tools.sim_save_lines",
         "klayout_tools.sim_scratch",

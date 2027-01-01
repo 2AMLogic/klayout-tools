@@ -467,6 +467,18 @@ its `process` name selected, and `corners[].process_section_lib_sha256`, the
 SHA-256 of the library each of those sections was read from, in the same order.
 No `schema_version` bump.
 
+`klt sim` corner reports also gain an additive `environment.run_context`
+(issue #12426), only when the caller set `$KLT_SIM_RUN_CONTEXT`: the caller's
+own label for the job enclosing the run, a flat JSON object (strings, finite
+numbers, booleans, `null`; at most 4096 characters once stripped) echoed
+verbatim -- `"002"` stays `"002"`. Unset or blank, no field is written; any
+other value is the usual error envelope (exit 1) before any corner is
+dispatched. The label is unauthenticated, never merged into `environment`
+(so its `job_id` cannot reach `corners[].job_id` or `environment.remote`) and
+never part of `request_identity`. Deck-list and command-list reports carry
+none. No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Which
+job ran it".
+
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on
 `local`; off-host, the worker's own report carries it). When the request sets
