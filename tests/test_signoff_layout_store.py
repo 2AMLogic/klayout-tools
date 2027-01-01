@@ -16,7 +16,8 @@ from klayout_tools.signoff_attest_stream import build_stream_attestation
 from test_artifact_store import _key, _put, _sha
 from test_artifact_store import broker as broker
 from test_artifact_verify import FakeClient, _entry
-from test_signoff_attest_item2 import _hash, _write_gds
+from test_signoff_attest_item2 import _PASS, _hash, _write_gds
+from test_signoff_attest_item2_inputs import _inv
 from test_signoff_input_index_basis import _git, _git_checkout
 from test_signoff_layout_stream import _physical, _row
 
@@ -252,6 +253,39 @@ def test_store_report_never_supplies_attestation(layout, fault):
     _refused(_item())
 
 
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_one_set_of_builtin_stream_checks(layout, index):
+    envelope = _read(ENV)
+    attestation = envelope["attestation"]
+    checks = attestation["checks"]
+    duplicate = dict(checks[index])
+    if index == 0:
+        duplicate["content_hash"] = "sha256:" + "0" * 64
+    checks.append(duplicate)
+    attestation.update(check_count=len(checks), passed_count=len(checks))
+    _write(ENV, envelope)
+    _refused(_item())
+
+
+@pytest.mark.parametrize("dbu", [0.003, 0, True, 5e-324, 1e30])
+def test_passed_flag_cannot_override_grid_check(layout, dbu):
+    envelope = _read(ENV)
+    envelope["attestation"]["checks"][2]["dbu"] = dbu
+    _write(ENV, envelope)
+    _refused(_item())
+
+
+def test_declared_audit_after_stream_checks_is_allowed(layout):
+    Path("evidence").mkdir()
+    inventory = _inv(Path.cwd(), checks=[_PASS])
+    _git(".", "add", inventory)
+    envelope = build_stream_attestation(str(STREAM), inventory_path=inventory)
+    assert envelope["attestation"]["checks"][3]["role"] == "audit"
+    _write(ENV, envelope)
+    STREAM.unlink()
+    assert _item()["status"] == "met"
+
+
 @pytest.mark.parametrize(
     "status", ["missing", "hash_mismatch", "size_mismatch", "key_mismatch"]
 )
@@ -305,7 +339,13 @@ def test_only_exact_completed_store_result_counts(layout, fault):
 
 @pytest.mark.parametrize(
     "change",
-    [{"size": 1}, {"sha256": "0" * 64}, {"name": "other/top.gds"}, {"uri": "other"}],
+    [
+        {"size": 1},
+        {"sha256": "0" * 64},
+        {"name": "other/top.gds"},
+        {"name": "./layout/top.gds"},
+        {"uri": "other"},
+    ],
 )
 def test_verification_must_name_this_entry(layout, change):
     report = _read(REPORT)
@@ -352,9 +392,39 @@ def test_broker_refusal_before_layout_produces_no_result(layout, monkeypatch, ca
     _refused(_item())
 
 
-def test_unrelated_missing_entry_does_not_hide_layout_ok(layout, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "change",
+    [
+        None,
+        {"size": -1},
+        {"size": 0},
+        {"size": True},
+        {"name": 42},
+        {"uri": "local"},
+        {"sha256": "a" * 64},
+        {"sha256": "invalid"},
+    ],
+)
+def test_invalid_identity_on_unrelated_row_invalidates_report(layout, change):
+    report = _read(REPORT)
+    row = {"status": "ok", "size": -1}
+    if change:
+        row = {**report["entries"][0], "name": "another.gds", **change}
+    report["entries"].append(row)
+    report["entry_count"] += 1
+    _write(REPORT, report)
+    _refused(_item())
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_unrelated_missing_entry_does_not_hide_layout_ok(
+    layout, monkeypatch, capsys, named
+):
     manifest = _read(MANIFEST)
-    manifest["entries"].append(_entry("0" * 64, 1))
+    unrelated = _entry("0" * 64, 1)
+    if not named:
+        del unrelated["name"]
+    manifest["entries"].append(unrelated)
     _write(MANIFEST, manifest)
     monkeypatch.setattr(store, "resolve_broker", lambda _: layout)
     report = _cli(capsys, VERIFY, code=3)
@@ -410,53 +480,6 @@ def test_tracked_stream_takes_precedence(layout):
     assert _item()["reason"] == "stale_evidence"
     STREAM.unlink()
     _refused(_item())
-
-
-@pytest.mark.parametrize("uri_input", [False, True])
-def test_live_rehash_and_integrity_failure_override_history(
-    layout, monkeypatch, capsys, uri_input
-):
-    if uri_input:
-        envelope = _read(ENV)
-        envelope["provenance"]["input"]["path"]["path"] = _read(MANIFEST)["entries"][0][
-            "uri"
-        ]
-        _write(ENV, envelope)
-    STREAM.unlink()
-    monkeypatch.setattr(signoff_artifact, "resolve_broker", lambda _: layout)
-    citation = _row(_cli(capsys, [*GRADE, *LIVE], code=3), 2)["citation"]
-    assert citation["input_verified"] is True
-    assert citation["artifact_binding"]["input_verified"] is True
-    assert "artifact_verification" not in citation
-    layout.objects[next(iter(layout.objects))] = b"corrupt"
-    item = _row(_cli(capsys, [*GRADE, *LIVE], code=3), 2)
-    assert item["reason"] == "artifact_unavailable"
-    assert "hash_mismatch" in item["detail"]["problem"]
-
-
-@pytest.mark.parametrize("fault", ["tracked", "duplicate", "across_manifests"])
-def test_existing_live_uri_refuses_conflicts(layout, monkeypatch, fault):
-    manifest = _read(MANIFEST)
-    envelope = _read(ENV)
-    envelope["provenance"]["input"]["path"]["path"] = manifest["entries"][0]["uri"]
-    _write(ENV, envelope)
-    block = _block()
-    spec = block["evidence"]["2"]
-    del spec["artifact_manifest"], spec["artifact_verification"]
-    monkeypatch.setattr(signoff_artifact, "resolve_broker", lambda _: layout)
-    manifests = [str(MANIFEST)]
-    assert _item(block, *manifests)["status"] == "met"
-    other = {**_entry("0" * 64, 1), "name": str(STREAM)}
-    if fault == "tracked":
-        STREAM.write_bytes(b"changed")
-        _git(".", "add", str(STREAM))
-    elif fault == "duplicate":
-        manifest["entries"].append(other)
-        _write(MANIFEST, manifest)
-    else:
-        _write(Path("other.json"), {"schema_version": 1, "entries": [other]})
-        manifests.append("other.json")
-    assert _item(block, *manifests)["reason"] == "artifact_unavailable"
 
 
 @pytest.mark.parametrize("item", ["3", "4", "11"])

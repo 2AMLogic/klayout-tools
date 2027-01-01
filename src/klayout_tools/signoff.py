@@ -3846,7 +3846,10 @@ def _verify_input_artifact(
     for candidate in _input_artifact_candidates(
         kind, envelope, spec, evidence_file, repo_root
     ):
-        digest = sha256_file(candidate)
+        try:
+            digest = sha256_file(candidate)
+        except OSError:
+            continue
         if digest is None:
             continue
         read_any = True

@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._c_stdout import read_layout
+from ._jsonnum import is_finite_number
 from ._provenance import sha256_file
 from .build_identity import build_version, klayout_version
 from .env_provenance import find_repo_root
@@ -61,6 +62,18 @@ REGENERATION_HASH_KINDS: tuple[str, ...] = (_HASH_KIND_BYTES, _HASH_KIND_GEOMETR
 _DBU_GRID_TOLERANCE = 1e-6
 
 
+def dbu_on_grid(dbu: Any) -> bool:
+    """Apply the same grid check to a stream and to its recorded DBU."""
+    if not is_finite_number(dbu) or dbu <= 0:
+        return False
+    per_micron = 1.0 / dbu
+    if not is_finite_number(per_micron):
+        return False
+    units = round(per_micron)
+    tolerance = _DBU_GRID_TOLERANCE * max(per_micron, 1.0)
+    return units > 0 and abs(per_micron - units) <= tolerance
+
+
 def _stream_checks(stream: str, digest: str) -> list[dict[str, Any]]:
     """The three item-2 checks, in fixed order: stream readable (loads in
     ``pya``), non-empty top cell(s), database unit on grid. A stream that
@@ -97,12 +110,7 @@ def _stream_checks(stream: str, digest: str) -> list[dict[str, Any]]:
             "top_cells": top_names,
         }
     )
-    on_grid = False
-    if dbu is not None and dbu > 0:
-        per_micron = 1.0 / dbu
-        on_grid = abs(per_micron - round(per_micron)) <= _DBU_GRID_TOLERANCE * max(
-            per_micron, 1.0
-        )
+    on_grid = dbu_on_grid(dbu)
     checks.append(
         {"check": "dbu_on_grid", "role": "layout", "passed": on_grid, "dbu": dbu}
     )

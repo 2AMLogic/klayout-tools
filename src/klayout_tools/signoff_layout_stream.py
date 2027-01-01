@@ -132,6 +132,13 @@ def layout_input_digest(kind: str, envelope: Mapping[str, Any]) -> str | None:
     return digest if isinstance(digest, str) and digest else None
 
 
+def stream_members(paths: list[Any]) -> list[Mapping[str, Any]]:
+    """Only a wholly untagged set uses the legacy stream-only binding."""
+    members = [member for member in paths if isinstance(member, Mapping)]
+    role = _STREAM_ROLE if any("role" in member for member in members) else None
+    return [member for member in members if member.get("role") == role]
+
+
 def attested_stream_digests(kind: str, envelope: Mapping[str, Any]) -> frozenset[str]:
     """The layout streams an item-2 citation attests: every stream member of
     its ``provenance.input.paths`` set, else its single layout-role
@@ -140,17 +147,10 @@ def attested_stream_digests(kind: str, envelope: Mapping[str, Any]) -> frozenset
     _provenance, block = provenance_input_block(kind, envelope, "item 2 citation")
     paths = block.get("paths")
     if isinstance(paths, list):
-        members = [member for member in paths if isinstance(member, Mapping)]
-        # Only a wholly untagged set uses the legacy stream-only binding.
-        stream_role = (
-            _STREAM_ROLE if any("role" in member for member in members) else None
-        )
         return frozenset(
             digest
-            for member in members
-            if member.get("role") == stream_role
-            and isinstance(digest := member.get("content_hash"), str)
-            and digest
+            for member in stream_members(paths)
+            if isinstance(digest := member.get("content_hash"), str) and digest
         )
     single = layout_input_digest(kind, envelope)
     return frozenset({single}) if single else frozenset()

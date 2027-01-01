@@ -2665,7 +2665,9 @@ the standalone verifier. The URI contains the full logical key. Each
 row identifies the object by `uri`, `name`, `size` and `sha256`. Only
 `status: "ok"` on the exact row records a successful store read. A
 completed report's counts and overall status must agree with its rows.
-An unrelated failure can leave the layout row `ok`. An error envelope,
+Each row needs a positive integer size, a URI whose key names its SHA-256
+and a `name` field (`null` for an unnamed object). An unrelated failure
+can leave the layout row `ok`. An error envelope,
 `mode: "local"`, a schema check, a manifest alone or an older report
 lacking the mode or URI cannot supply that observation.
 

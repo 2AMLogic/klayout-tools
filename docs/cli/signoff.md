@@ -2721,9 +2721,12 @@ the report before trusting it.
   `layout_read: false`. Both `citation.input_verified` and
   `citation.artifact_binding.input_verified` are `null`. Text names the
   prior verification and says grading did not read the layout.
-- A tracked stream is checked directly. A different digest at that path
-  or conflicting manifest entries refuse credit. Physical reports for
-  items 3, 4 and 11 must still agree within the partition.
+- A tracked stream must be readable and match the digest. The grader
+  checks for conflicts across the block's manifest and every supplied
+  `--artifact-manifest`, even when grading offline. It treats paths such
+  as `./layout/top.gds` and `layout/top.gds` as the same checkout path
+  for conflicts. Report matching still requires the exact entry name.
+  Physical reports for items 3, 4 and 11 must agree within the partition.
 - To check current availability, add `--artifact-manifest storage.json`
   to the grading command. This requests a live fetch of the named entry.
   A fresh successful re-hash reports `true` in both places. A failed fetch

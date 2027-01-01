@@ -12,32 +12,36 @@ from pathlib import Path
 from typing import Any
 
 from ._git_tracked import is_untracked_working_tree_file, tracked_files
-from ._jsonnum import is_finite_number, is_int
+from ._jsonnum import is_int
 from ._provenance import sha256_file
 from .artifact_verify import (
     ArtifactError,
     load_manifest,
+    object_identity_problems,
     target_for_entry,
     verification_identity,
 )
 from .signoff_artifact import (
     ArtifactUnavailable,
     citation_uri,
+    input_artifact_value,
     live_manifests,
     materialize_citation,
 )
 from .signoff_base import STREAM_ATTESTABLE_ITEM, SignoffError, _read_json_source
+from .signoff_layout_stream import stream_members
 from .signoff_records import _valid_local_path
 from .signoff_store_pin import _graded_checkout_root
 
 _VERDICTS = ("ok", "missing", "hash_mismatch", "size_mismatch", "key_mismatch")
-_LAYOUT_CHECKS = ("stream_readable", "top_cell_non_empty", "dbu_on_grid")
+_LAYOUT_CHECKS = ["stream_readable", "top_cell_non_empty", "dbu_on_grid"]
 
 
 def _passed_checks(attestation: Any, digest: str) -> bool:
     """Require the built-in stream checks, including the digest they read."""
     # The attester imports the grader for its envelope self-check.
     from .signoff_attest import HASH_ALGORITHM, PRODUCER
+    from .signoff_attest_stream import dbu_on_grid
 
     if not isinstance(attestation, dict):
         return False
@@ -46,13 +50,22 @@ def _passed_checks(attestation: Any, digest: str) -> bool:
         return False
     if not all(isinstance(c, dict) and c.get("passed") is True for c in checks):
         return False
+    builtin = checks[: len(_LAYOUT_CHECKS)]
+    if [c.get("check") for c in builtin] != _LAYOUT_CHECKS or any(
+        c.get("role") != "layout" or "path" in c for c in builtin
+    ):
+        return False
+    # Inventory commands may follow the single stream's three checks.
     if not all(
-        c.get("role") == "layout" and c.get("check") == kind
-        for c, kind in zip(checks, _LAYOUT_CHECKS, strict=False)
+        c.get("role") == "audit"
+        and c.get("check") == "command"
+        and is_int(c.get("exit_status"))
+        and c["exit_status"] == 0
+        and "error" not in c
+        for c in checks[len(_LAYOUT_CHECKS) :]
     ):
         return False
     tops = checks[1].get("top_cells")
-    dbu = checks[2].get("dbu")
     return (
         attestation.get("producer") == PRODUCER
         and attestation.get("hash_algorithm") == HASH_ALGORITHM
@@ -64,8 +77,7 @@ def _passed_checks(attestation: Any, digest: str) -> bool:
         and isinstance(tops, list)
         and bool(tops)
         and all(isinstance(top, str) for top in tops)
-        and is_finite_number(dbu)
-        and dbu > 0
+        and dbu_on_grid(checks[2].get("dbu"))
     )
 
 
@@ -92,7 +104,9 @@ def _recorded_ok(report: Any, manifest: str, entry: dict[str, Any]) -> bool:
     if not all(
         isinstance(row, dict)
         and row.get("status") in _VERDICTS
-        and is_int(row.get("size"))
+        and "name" in row
+        and (row["name"] is None or isinstance(row["name"], str))
+        and not object_identity_problems(row)
         and "path" not in row
         for row in rows
     ):
@@ -155,33 +169,51 @@ def _prior_verification(
     }
 
 
-def _check_conflicts(uri: str, entries: list[dict[str, Any]], root: str | None) -> None:
+def _checkout_name(entry: dict[str, Any]) -> str | None:
+    """Compare checkout aliases without changing the exact identity in a report."""
+    name = entry.get("name")
+    return os.path.normpath(name).replace(os.sep, "/") if name else None
+
+
+def _check_conflicts(
+    uri: str,
+    entries: list[dict[str, Any]],
+    root: str | None,
+    *,
+    verified_name: str | None = None,
+) -> None:
     """A key lookup alone would hide another digest for the same layout."""
     cited = [entry for entry in entries if entry["uri"] == uri]
     if not cited:
         raise ArtifactUnavailable(uri, "no exact URI in the live manifest")
-    names = {entry["name"] for entry in cited if entry.get("name")}
+    names = {name for entry in cited if (name := _checkout_name(entry))}
     digest = cited[0]["sha256"]
     if any(
-        entry.get("name") in names and entry["sha256"] != digest for entry in entries
+        _checkout_name(entry) in names and entry["sha256"] != digest
+        for entry in entries
     ) or any(entry["size"] != cited[0]["size"] for entry in cited):
         raise ArtifactUnavailable(
             uri, "conflicting layout entries in artifact manifest"
         )
-    if not root or not names:
-        return
-    index = tracked_files(root)
-    if index is None:
+    if not root or not names or (index := tracked_files(root)) is None:
         return
     for name in sorted(names & index):
         path = os.path.join(root, name)
-        if not _tracked(path, root, index) or sha256_file(path) != digest:
+        try:
+            # The normal repo-scoped resolver already hashed a verified path.
+            matches = _tracked(path, root, index) and (
+                name == verified_name or sha256_file(path) == digest
+            )
+        except OSError as exc:
+            raise ArtifactUnavailable(uri, f"cannot read layout at {name}") from exc
+        if not matches:
             raise ArtifactUnavailable(uri, f"conflicting tracked layout at {name}")
 
 
-def _bind_named_layout(
-    resolution: dict[str, Any], root: str | None, live: dict[str, list[dict[str, Any]]]
-) -> None:
+def _named_layout(
+    resolution: dict[str, Any], entries: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Select by exact attested name in the block's own manifest only."""
     spec = resolution["spec"]
     manifest = spec["artifact_manifest"]
     block = resolution["envelope"]["provenance"]["input"]
@@ -196,29 +228,61 @@ def _bind_named_layout(
         or spec.get("artifact_member") not in (None, name)
     ):
         raise ArtifactUnavailable(manifest, "expected a single repo-scoped layout")
-    path = os.path.realpath(manifest)
-    entries = live.get(path)
-    if entries is None:
-        entries = load_manifest(manifest)["entries"]
     matches = [entry for entry in entries if entry.get("name") == name]
     if len(matches) != 1:
         raise ArtifactUnavailable(manifest, f"expected one layout entry named {name}")
     entry = matches[0]
     target = target_for_entry(entry)
-    uri = entry["uri"]
     if block.get("content_hash") != f"sha256:{target.sha256}":
         raise ArtifactUnavailable(
-            uri, "manifest digest differs from the attested layout"
+            entry["uri"], "manifest digest differs from the attested layout"
         )
-    if path in live:
+    return entry
+
+
+def _bind_inputs(resolution: dict[str, Any], root: str | None, uris: list[str]) -> None:
+    """All manifests can contradict the layout. Only a live one requests a fetch."""
+    live = live_manifests()
+    entries = [entry for rows in live.values() for entry in rows]
+    manifest = resolution["spec"].get("artifact_manifest")
+    selected = live.get(os.path.realpath(manifest)) if manifest else None
+    fetch = selected is not None
+    if manifest and selected is None:
+        selected = load_manifest(manifest)["entries"]
+        entries.extend(selected)
+    if uris:
+        # The resolver already fetched and re-hashed the cited URI inputs.
+        for uri in uris:
+            _check_conflicts(uri, entries, root)
+        return
+
+    entry = _named_layout(resolution, selected or [])
+    uri = entry["uri"]
+    verified_name = entry["name"] if resolution["input_verified"] is True else None
+    _check_conflicts(uri, entries, root, verified_name=verified_name)
+    if fetch:
         # A requested live fetch always wins, including an integrity failure.
-        _check_conflicts(uri, [e for rows in live.values() for e in rows], root)
         materialize_citation(uri)
         resolution["input_verified"] = True
     elif resolution["input_verified"] is None:
         resolution["artifact_verification"] = _prior_verification(
             resolution, entry, root
         )
+
+
+def _layout_uris(resolution: dict[str, Any]) -> list[str]:
+    """Use the resolver's native input field or the stream members of a set."""
+    kind, envelope = resolution["kind"], resolution["envelope"]
+    if kind == "generic" and resolution.get("input_members"):
+        paths = envelope["provenance"]["input"].get("paths")
+        if isinstance(paths, list):
+            return [
+                uri
+                for member in stream_members(paths)
+                if (uri := citation_uri(member.get("path")))
+            ]
+    uri = citation_uri(input_artifact_value(kind, envelope))
+    return [uri] if uri else []
 
 
 def bind_layout_store(
@@ -230,27 +294,20 @@ def bind_layout_store(
     if item_id != STREAM_ATTESTABLE_ITEM:
         return
     spec = resolution["spec"]
-    if resolution["kind"] != "generic":
-        if spec.get("artifact_verification"):
-            raise ArtifactUnavailable(
-                spec["artifact_manifest"], "expected an item 2 stream attestation"
-            )
+    generic = resolution["kind"] == "generic"
+    if not generic and spec.get("artifact_verification"):
+        raise ArtifactUnavailable(
+            spec["artifact_manifest"], "expected an item 2 stream attestation"
+        )
+    uris = _layout_uris(resolution)
+    manifest = spec.get("artifact_manifest") if generic else None
+    source = uris[0] if uris else manifest
+    if not source or resolution["input_verified"] is False:
         return
-    block = resolution["envelope"]["provenance"]["input"]
-    uri = citation_uri(block.get("path"))
-    manifest = spec.get("artifact_manifest")
-    if not (uri or manifest) or resolution["input_verified"] is False:
-        return
-    root = _graded_checkout_root(spec, repo_root)
     try:
-        live = live_manifests()
-        if uri:
-            # URI inputs have already been fetched and re-hashed by the resolver.
-            _check_conflicts(uri, [e for rows in live.values() for e in rows], root)
-        else:
-            _bind_named_layout(resolution, root, live)
+        _bind_inputs(resolution, _graded_checkout_root(spec, repo_root), uris)
     except (ArtifactError, SignoffError, ValueError) as exc:
-        raise ArtifactUnavailable(uri or manifest, str(exc)) from exc
+        raise ArtifactUnavailable(source, str(exc)) from exc
 
 
 def disclosure(resolution: dict[str, Any]) -> dict[str, Any]:
