@@ -5,99 +5,99 @@
       "max_seconds": 600,
       "max_launch_attempts": null,
       "attempts_allowed": 2,
-      "kill_seconds": 900,
-      "per_attempt_usd_micros": 357000,
-      "hold_usd_micros": 714000
+      "kill_seconds": 1500,
+      "per_attempt_usd_micros": 595000,
+      "hold_usd_micros": 1190000
     },
     {
       "shape": "sim",
       "max_seconds": null,
       "max_launch_attempts": null,
       "attempts_allowed": 2,
-      "kill_seconds": 3900,
-      "per_attempt_usd_micros": 1547000,
-      "hold_usd_micros": 3094000
+      "kill_seconds": 4500,
+      "per_attempt_usd_micros": 1785000,
+      "hold_usd_micros": 3570000
     },
     {
       "shape": "sim",
       "max_seconds": 60,
       "max_launch_attempts": 1,
       "attempts_allowed": 1,
-      "kill_seconds": 360,
-      "per_attempt_usd_micros": 142800,
-      "hold_usd_micros": 142800
+      "kill_seconds": 960,
+      "per_attempt_usd_micros": 380800,
+      "hold_usd_micros": 380800
     },
     {
       "shape": "sim",
       "max_seconds": 600,
       "max_launch_attempts": 9,
       "attempts_allowed": 3,
-      "kill_seconds": 900,
-      "per_attempt_usd_micros": 357000,
-      "hold_usd_micros": 1071000
+      "kill_seconds": 1500,
+      "per_attempt_usd_micros": 595000,
+      "hold_usd_micros": 1785000
     },
     {
       "shape": "cmos5l",
       "max_seconds": 1800,
       "max_launch_attempts": null,
       "attempts_allowed": 2,
-      "kill_seconds": 2100,
-      "per_attempt_usd_micros": 833000,
-      "hold_usd_micros": 1666000
+      "kill_seconds": 2700,
+      "per_attempt_usd_micros": 1071000,
+      "hold_usd_micros": 2142000
     },
     {
       "shape": "fpga",
       "max_seconds": null,
       "max_launch_attempts": null,
       "attempts_allowed": 2,
-      "kill_seconds": 3900,
-      "per_attempt_usd_micros": 1547000,
-      "hold_usd_micros": 3094000
+      "kill_seconds": 4500,
+      "per_attempt_usd_micros": 1785000,
+      "hold_usd_micros": 3570000
     },
     {
       "shape": "kicad",
       "max_seconds": null,
       "max_launch_attempts": null,
       "attempts_allowed": 2,
-      "kill_seconds": 7500,
-      "per_attempt_usd_micros": 2975000,
-      "hold_usd_micros": 5950000
+      "kill_seconds": 8100,
+      "per_attempt_usd_micros": 3213000,
+      "hold_usd_micros": 6426000
     },
     {
       "shape": "heavy",
       "max_seconds": 7200,
       "max_launch_attempts": 1,
       "attempts_allowed": 1,
-      "kill_seconds": 7500,
-      "per_attempt_usd_micros": 2975000,
-      "hold_usd_micros": 2975000
+      "kill_seconds": 8100,
+      "per_attempt_usd_micros": 3213000,
+      "hold_usd_micros": 3213000
     },
     {
       "shape": "simxlong",
       "max_seconds": null,
       "max_launch_attempts": null,
       "attempts_allowed": 2,
-      "kill_seconds": 14700,
-      "per_attempt_usd_micros": 5831000,
-      "hold_usd_micros": 11662000
+      "kill_seconds": 15300,
+      "per_attempt_usd_micros": 6069000,
+      "hold_usd_micros": 12138000
     },
     {
       "shape": "heavylong",
       "max_seconds": null,
       "max_launch_attempts": null,
       "attempts_allowed": 2,
-      "kill_seconds": 29100,
-      "per_attempt_usd_micros": 17110800,
-      "hold_usd_micros": 34221600
+      "kill_seconds": 29700,
+      "per_attempt_usd_micros": 17463600,
+      "hold_usd_micros": 34927200
     },
     {
       "shape": "heavylong",
       "max_seconds": 28800,
       "max_launch_attempts": 3,
       "attempts_allowed": 3,
-      "kill_seconds": 29100,
-      "per_attempt_usd_micros": 17110800,
-      "hold_usd_micros": 51332400
+      "kill_seconds": 29700,
+      "per_attempt_usd_micros": 17463600,
+      "hold_usd_micros": 52390800
     }
   ]
 }

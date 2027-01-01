@@ -202,7 +202,7 @@ def capture_digests(
 ) -> tuple[NetlistDigests, NetlistDigests]:
     """``(dispatch snapshot, report digests)`` captured before any dispatch.
 
-    The ``batch`` backend ships, verifies and fingerprints the closure of
+    The batch backends ship, verify and fingerprint the closure of
     ``dispatch_netlist_path`` -- the request's own netlist, unless a rewrite
     produced a copy (the per-instance mismatch gate, issue #10175). The
     report's digests always pin the request's own files, so
@@ -212,7 +212,7 @@ def capture_digests(
     directories a gated copy is written to. Both returns are one object when
     nothing was rewritten or the backend stages nothing.
     """
-    if backend != "batch":
+    if backend not in ("batch", "batch-service"):
         report = NetlistDigests.capture(request, netlist_path, repo_root=repo_root)
         return report, report
     snapshot = BatchNetlist.capture(request, dispatch_netlist_path, repo_root=repo_root)

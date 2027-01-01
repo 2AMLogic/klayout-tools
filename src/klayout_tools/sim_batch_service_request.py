@@ -9,11 +9,10 @@ every submission. The repo is ``--repo``, else ``$LOOM_REPO``, else the git
 before anything is sent.
 
 **Replay.** The service treats the job id as an idempotency key: the same id
-with the same ``request_digest`` answers with the stored request and holds
-nothing twice. :class:`OpenRequests` keeps the job id of each submission this
-artifacts directory has not seen finish, keyed by what was asked, so running
-the same command again after a lost connection or a stopped client re-attaches
-to the request already made instead of paying for a second one.
+with the same body answers with the stored request and holds nothing twice.
+:func:`asked_key` names what a run asked for, and
+:mod:`klayout_tools.sim_batch_service_record` keeps the ids and bodies posted
+for it until the result is in.
 """
 
 from __future__ import annotations
@@ -25,12 +24,12 @@ import json
 import os
 import re
 import subprocess
-import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_transport
+from ._jsonnum import is_int
 from .sim_batch_contract import BatchError
 from .sim_batch_service_transfer import StagedInput
 from .sim_errors import SimError
@@ -45,9 +44,15 @@ REPO_REQUIRED_CODE = "batch_service_repo_required"
 ISSUE_REQUIRED_CODE = "batch_service_issue_required"
 INPUT_LIMIT_CODE = "batch_service_input_limit"
 
-#: Open submissions of one artifacts directory.
-OPEN_REQUESTS_FILENAME = "batch-service-requests.json"
-_OPEN_REQUESTS_SCHEMA = 1
+#: ``request.batch`` knobs that say how this client waits, not what is run:
+#: changing one between runs still re-attaches to the same requests.
+_CLIENT_KNOBS = (
+    "poll_interval_s",
+    "poll_timeout_s",
+    "interrupted_grace_s",
+    "capacity_wait_s",
+    "max_concurrent_jobs",
+)
 
 _REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 _REMOTE_RE = re.compile(r"[:/]([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]+?)/?$")
@@ -186,14 +191,29 @@ def stage_inputs(
         ("max_input_bytes", sum(item.size for item in staged), "input bytes"),
     ):
         ceiling = limits.get(key)
-        if isinstance(ceiling, int) and not isinstance(ceiling, bool):
-            if measured > ceiling:
-                raise SimError(
-                    f"backend 'batch-service': the job has {measured} {unit}, "
-                    f"over the launch service's limit of {ceiling}",
-                    code=INPUT_LIMIT_CODE,
-                )
+        if is_int(ceiling) and measured > ceiling:
+            raise SimError(
+                f"backend 'batch-service': the job has {measured} {unit}, "
+                f"over the launch service's limit of {ceiling}",
+                code=INPUT_LIMIT_CODE,
+            )
     return staged
+
+
+def asked_key(
+    repo: str, issue: int, request: dict[str, Any], hosts: int, corner_ids: list[str]
+) -> str:
+    """What a run asks for, as the key its open requests are recorded under.
+    Nothing the service publishes is part of it: a changed rate or limit
+    between two runs must not hide the first one's requests."""
+    batch_spec = {
+        key: value
+        for key, value in (request.get("batch") or {}).items()
+        if key not in _CLIENT_KNOBS
+    }
+    return canonical_sha256(
+        [repo, issue, hosts, corner_ids, {**request, "batch": batch_spec}]
+    )
 
 
 def create_body(
@@ -211,9 +231,9 @@ def create_body(
 ) -> dict[str, Any]:
     """The ``POST /v1/requests`` body for one job.
 
-    ``request_digest`` covers everything the job is: replaying the same job
-    id reproduces it, and a changed input under a reused id is refused by the
-    service as a conflict instead of being run in the earlier one's place."""
+    ``request_digest`` covers everything the job is, so comparing it with a
+    recorded body's says whether the job has changed since. The estimate and
+    the wait are outside it: neither changes what is run."""
     job: dict[str, Any] = {"kind": "sim", "tool": spec.tool or "ngspice"}
     job["cmd"] = spec.cmd
     for key in ("pdk_variant", "pdk_root", "cores_per_job", "max_launch_attempts"):
@@ -241,74 +261,7 @@ def create_body(
         ],
     }
     body["request_digest"] = f"sha256:{canonical_sha256(body)}"
-    # Outside the digest: neither changes what the job is.
     body["estimate_usd_micros"] = hold.hold_usd_micros
     if wait_seconds is not None:
         body["wait_seconds"] = wait_seconds
     return body
-
-
-class OpenRequests:
-    """Job ids of submissions not yet seen to finish, by what was asked.
-
-    Kept in ``<artifacts dir>/batch-service-requests.json``. An entry is
-    written before the request is posted and removed once its outcome is
-    collected or final, so a later run of the same request finds the id to
-    replay. Without an artifacts directory it lives in memory only.
-    """
-
-    def __init__(self, artifacts_dir: str | None) -> None:
-        self._path = (
-            os.path.join(artifacts_dir, OPEN_REQUESTS_FILENAME)
-            if artifacts_dir
-            else None
-        )
-        self._lock = threading.Lock()
-        self._memory: dict[str, str] = {}
-
-    def _load(self) -> dict[str, str]:
-        if self._path is None:
-            return dict(self._memory)
-        try:
-            with open(self._path, encoding="utf-8") as handle:
-                document = json.load(handle)
-        except (OSError, ValueError, RecursionError):
-            return {}
-        entries = document.get("open") if isinstance(document, dict) else None
-        if not isinstance(entries, dict):
-            return {}
-        return {
-            key: value
-            for key, value in entries.items()
-            if isinstance(key, str) and isinstance(value, str)
-        }
-
-    def _store(self, entries: dict[str, str]) -> None:
-        self._memory = dict(entries)
-        if self._path is None:
-            return
-        document = {"schema_version": _OPEN_REQUESTS_SCHEMA, "open": entries}
-        scratch = f"{self._path}.{os.getpid()}.tmp"
-        with contextlib.suppress(OSError):  # the record is a convenience
-            os.makedirs(os.path.dirname(self._path), exist_ok=True)
-            with open(scratch, "w", encoding="utf-8") as handle:
-                json.dump(document, handle, indent=2, sort_keys=True)
-            os.replace(scratch, self._path)
-
-    def job_id(self, asked: str, mint: Callable[[], str]) -> tuple[str, bool]:
-        """``(job id, replayed)`` for the submission keyed ``asked``: the open
-        one's id when there is one, else a newly minted id, recorded."""
-        with self._lock:
-            entries = self._load()
-            if asked in entries:
-                return entries[asked], True
-            entries[asked] = mint()
-            self._store(entries)
-            return entries[asked], False
-
-    def close(self, asked: str) -> None:
-        """Forget ``asked``: its request is finished, or must not be replayed."""
-        with self._lock:
-            entries = self._load()
-            if entries.pop(asked, None) is not None:
-                self._store(entries)

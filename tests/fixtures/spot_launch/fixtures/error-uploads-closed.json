@@ -1,0 +1,4 @@
+{
+  "error": "uploads_closed",
+  "message": "the request is past staging or ready was recorded; upload URLs are no longer minted for it"
+}

@@ -8,7 +8,7 @@
   "settled_usd_micros": 3100000,
   "request": {
     "id": "klt-sim-0123456789ab",
-    "hold_usd_micros": 714000,
+    "hold_usd_micros": 1190000,
     "issue": 412,
     "owner": "sim-example-1-codex"
   }

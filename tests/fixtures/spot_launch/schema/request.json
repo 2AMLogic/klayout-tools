@@ -13,6 +13,7 @@
     "shape",
     "hold_usd_micros",
     "attempts_allowed",
+    "estimate_usd_micros",
     "budget",
     "uploads",
     "outputs",
@@ -80,7 +81,7 @@
       "minimum": 1
     },
     "estimate_usd_micros": {
-      "$ref": "#/$defs/usd_micros_or_null"
+      "$ref": "#/$defs/usd_micros"
     },
     "budget": {
       "type": "object",
@@ -141,6 +142,60 @@
             "additionalProperties": false
           }
         }
+      ],
+      "description": "Signed URLs for the owning sim key only. Always null for ops and operator."
+    },
+    "uploads_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Present while uploads is not null. POST .../uploads echoes it to report a failure against that set of URLs"
+    },
+    "last_upload_failure": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "phase": {
+              "type": "string",
+              "enum": [
+                "mint",
+                "upload",
+                "verify"
+              ]
+            },
+            "reason": {
+              "type": "string",
+              "enum": [
+                "credentials",
+                "s3_error",
+                "internal",
+                "no_report",
+                "s3_refused",
+                "network",
+                "sha256_mismatch",
+                "size_mismatch",
+                "missing_input",
+                "job_exists"
+              ]
+            },
+            "aws_code": {
+              "$ref": "#/$defs/aws_code"
+            },
+            "at": {
+              "$ref": "#/$defs/timestamp"
+            }
+          },
+          "required": [
+            "phase",
+            "reason",
+            "aws_code",
+            "at"
+          ],
+          "additionalProperties": false
+        }
       ]
     },
     "outputs": {
@@ -176,7 +231,8 @@
             "additionalProperties": false
           }
         }
-      ]
+      ],
+      "description": "Signed URLs for the owning sim key only. Always null for ops and operator."
     },
     "attempts": {
       "type": "array",
@@ -249,7 +305,8 @@
                   "spot_reclaim",
                   "cancelled",
                   "lost",
-                  "not_sent"
+                  "not_sent",
+                  "not_launched"
                 ]
               },
               {
@@ -289,7 +346,7 @@
             "class",
             "at"
           ],
-          "additionalProperties": true,
+          "additionalProperties": false,
           "properties": {
             "class": {
               "type": "string",
@@ -304,6 +361,15 @@
             },
             "at": {
               "$ref": "#/$defs/timestamp"
+            },
+            "month": {
+              "$ref": "#/$defs/month"
+            },
+            "limit_usd_micros": {
+              "$ref": "#/$defs/usd_micros"
+            },
+            "month_to_date_usd_micros": {
+              "$ref": "#/$defs/usd_micros"
             }
           }
         }
@@ -320,7 +386,7 @@
             "state",
             "updated_at"
           ],
-          "additionalProperties": true,
+          "additionalProperties": false,
           "properties": {
             "state": {
               "type": "string"
@@ -375,6 +441,14 @@
     }
   },
   "$defs": {
+    "aws_code": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9.]+$"
+    },
     "id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$"
@@ -399,7 +473,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 512,
-      "pattern": "^[^/\\\\][^\\\\]*$"
+      "pattern": "^(?!(?:[^/]+/)*\\.{1,2}(?:/|$))[^/\\\\]+(?:/[^/\\\\]+)*$"
     },
     "refusal_class": {
       "type": "string",

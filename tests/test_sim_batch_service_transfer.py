@@ -108,25 +108,64 @@ def test_an_upload_url_that_is_already_expired_is_never_posted_to(worker, tmp_pa
     assert len(worker.transfer_headers) == 2
 
 
-def test_an_upload_the_store_refuses_is_retried_with_a_new_url(worker, tmp_path):
+def test_a_refused_upload_is_reported_and_waits_for_the_next_set(worker, tmp_path):
+    """The refused set is still live: the client reports it against its
+    generation and never posts to it again."""
     worker.upload_refusals = {"netlist.cir": 1}
-    original = worker.store_upload
-
-    def refuse_then_expire(job_id, generation, raw, boundary):
-        status, payload = original(job_id, generation, raw, boundary)
-        if status == 403:  # a refused URL stays refused
-            stored = worker.requests[job_id]
-            for entry in stored.document["uploads"]:
-                entry["expires_at"] = "2000-01-01T00:00:00Z"
-        return status, payload
-
-    worker.store_upload = refuse_then_expire
 
     report = sim.run_sim(str(write_request(tmp_path)))
 
     assert len(report["corners"]) == 1
     (stored,) = worker.requests.values()
     assert stored.generation == 2
+    assert worker.upload_failures == [
+        {
+            "uploads_generation": 1,
+            "failed": "s3_refused",
+            "http_status": 403,
+            "aws_code": "AccessDenied",
+        }
+    ]
+    (asked,) = worker.called("POST", "/uploads")
+    assert asked[2] == worker.upload_failures[0]
+
+
+def test_an_upload_lost_in_transit_is_reported_as_network(worker, tmp_path):
+    body, inputs = staged_request(worker, tmp_path)
+    sent = []
+
+    def drop_first(url, fields, source, size):
+        sent.append(fields["x-amz-signature"])
+        if len(sent) == 1:
+            raise ServiceError("lost", code="batch_service_upload_failed")
+        post_file(url, fields, source, size)
+
+    client = ServiceClient(load_settings())
+    transfers = Transfers(client, body["job_id"], interval_s=0, post=drop_first)
+    transfers.upload_inputs(inputs, transfers.read())
+
+    assert worker.upload_failures == [
+        {
+            "uploads_generation": 1,
+            "failed": "network",
+            "http_status": None,
+            "aws_code": None,
+        }
+    ]
+    assert sent[1] != sent[0]
+
+
+def test_upload_urls_without_a_generation_are_a_bad_response(worker, tmp_path):
+    body, inputs = staged_request(worker, tmp_path)
+    transfers = Transfers(ServiceClient(load_settings()), body["job_id"], interval_s=0)
+    document = transfers.read()
+    del document["uploads_generation"]
+
+    with pytest.raises(ServiceError) as caught:
+        transfers.upload_inputs(inputs, document)
+
+    assert caught.value.code == "batch_service_bad_response"
+    assert worker.transfer_headers == []
 
 
 def test_an_upload_that_keeps_failing_is_terminal_and_withdraws_the_request(
@@ -143,6 +182,10 @@ def test_an_upload_that_keeps_failing_is_terminal_and_withdraws_the_request(
     (body,) = worker.creates
     assert worker.called("DELETE", body["job_id"])
     assert not worker.called("POST", "/ready")
+    # Each of the four sets was tried once and reported once, the last included.
+    generations = [f["uploads_generation"] for f in worker.upload_failures]
+    assert generations == [1, 2, 3, 4]
+    assert "withdrawn and holds no budget" in str(caught.value)
     text = str(caught.value) + capsys.readouterr().err
     assert "/store/" not in text and KEY not in text
 

@@ -75,7 +75,7 @@ def with_forwarded_max_workers(
     request: dict[str, Any], backend: str, max_workers: int | None
 ) -> dict[str, Any]:
     """Write the resolved ``max_workers`` into a copy of ``request.options``
-    for the ``batch`` backend (issue #8348).
+    for the ``batch`` and ``batch-service`` backends (issue #8348).
 
     ``run_sim`` resolves ``--max-workers`` over ``options.max_workers``, but
     the batch job is staged from the *request* (`_prepare_batch_job_spec`),
@@ -87,7 +87,7 @@ def with_forwarded_max_workers(
     option already holds the value comes back unchanged.
     """
     options = request.get("options") or {}
-    if backend != "batch" or max_workers is None:
+    if backend not in ("batch", "batch-service") or max_workers is None:
         return request
     if options.get("max_workers") == max_workers:
         return request

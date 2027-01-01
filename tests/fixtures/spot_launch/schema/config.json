@@ -337,6 +337,10 @@
           "type": "integer",
           "minimum": 1
         },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
         "max_input_files": {
           "type": "integer",
           "minimum": 1
@@ -360,6 +364,7 @@
       },
       "required": [
         "max_units",
+        "max_body_bytes",
         "max_input_files",
         "max_input_bytes",
         "min_max_seconds",

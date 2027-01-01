@@ -85,7 +85,7 @@ def test_money_is_printed_rounded_up_to_the_cent():
     assert format_usd(34221600) == "$34.23"
     assert format_usd(None) == "unknown"
     text = describe(compute_hold(CONFIG, "sim", 60, 1))
-    assert "1 attempt x $0.15" in text and "killed at 360s" in text
+    assert "1 attempt x $0.39" in text and "killed at 960s" in text
 
 
 def test_the_separate_pdk_shape_is_the_one_priced():
@@ -213,6 +213,8 @@ _SCHEMA_OF = {
 def _schema_for(name: str) -> str:
     if name.startswith("error-"):
         return "error"
+    if name.startswith("upload-failure"):
+        return "upload-failure"
     return _SCHEMA_OF.get(name, "request")
 
 

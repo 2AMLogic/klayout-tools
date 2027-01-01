@@ -15,7 +15,7 @@
   "units": 12,
   "wait_seconds": 3600,
   "request_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
-  "estimate_usd_micros": 714000,
+  "estimate_usd_micros": 1190000,
   "job": {
     "kind": "sim",
     "tool": "ngspice",

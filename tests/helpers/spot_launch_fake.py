@@ -3,7 +3,9 @@
 It answers the client-facing routes with documents shaped like the vendored
 fixtures under ``tests/fixtures/spot_launch/``, and it also plays the object
 store behind the presigned URLs it hands out, so a test exercises the whole
-client: the JSON calls, the multipart uploads and the downloads.
+client: the JSON calls, the multipart uploads and the downloads. Every
+request document it serves is checked against the vendored schema, and a
+replayed submit is compared with the stored one whole, as the contract says.
 
 The request moves on as the client reads it, the way the real one moves as
 the fleet's launcher acts: ``staging`` (upload URLs after ``mint_after``
@@ -26,6 +28,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+import jsonschema
+
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "spot_launch"
 KEY = "test-key-0123456789abcdef"
 URL_LIFETIME_S = 900
@@ -40,27 +44,15 @@ def schema(name: str) -> dict[str, Any]:
 
 
 def job_status(state: str = "done", **overrides: Any) -> dict[str, Any]:
-    """A ``status.json`` as the fleet's job harness writes it."""
-    document: dict[str, Any] = {
-        "state": state,
-        "detail": "",
-        "instance_type": "c7i.4xlarge",
-        "lifecycle": "spot",
-        "spot": True,
-        "concurrency": "2",
-        "physical_cores": "8",
-        "vcpus": "16",
-        "tool": "ngspice",
-        "exit_code": "0",
-        "started_at": "2027-01-06T12:01:30Z",
-        "updated_at": "2027-01-06T12:13:55Z",
-        "elapsed_seconds": 300,
-    }
+    """The mirrored job status: the two fields the contract admits."""
+    document: dict[str, Any] = {"state": state, "updated_at": "2027-01-06T12:13:55Z"}
     document.update(overrides)
     return document
 
 
-def sim_report(corner_ids: tuple[str, ...] = ("tt_1.800_27",)) -> str:
+def sim_report(
+    corner_ids: tuple[str, ...] = ("tt_1.800_27",), status: str = "pass"
+) -> str:
     """A minimal ``klt sim --format json`` report, as the job leaves it in
     its ``report.json`` output."""
     corners = [
@@ -69,7 +61,7 @@ def sim_report(corner_ids: tuple[str, ...] = ("tt_1.800_27",)) -> str:
             "process": "tt",
             "supply_v": {"vdd": 1.8},
             "temperature_c": 27,
-            "status": "pass",
+            "status": status,
             "runtime_s": 1.0,
             "measurements": [],
             "diagnostics": [],
@@ -81,16 +73,20 @@ def sim_report(corner_ids: tuple[str, ...] = ("tt_1.800_27",)) -> str:
     return json.dumps(
         {
             "schema_version": 2,
-            "status": "pass",
+            "status": status,
             "corner_count": len(corners),
-            "passed": len(corners),
-            "failed": 0,
+            "passed": len(corners) if status == "pass" else 0,
+            "failed": len(corners) if status == "fail" else 0,
             "errored": 0,
             "environment": {"engine": "ngspice", "engine_version": "46"},
             "measurements": [],
             "corners": corners,
         }
     )
+
+
+_REQUEST_SCHEMA = schema("request")
+_UPLOAD_FAILURE_SCHEMA = schema("upload-failure")
 
 
 class _Request:
@@ -101,6 +97,8 @@ class _Request:
         self.document = document
         self.reads = 0
         self.generation = 0
+        #: Reads to go before the next set of upload URLs is minted.
+        self.mint_in: int | None = None
         self.uploaded: dict[str, bytes] = {}
         self.outputs_asked = 0
         self.outputs_generation = 0
@@ -120,7 +118,8 @@ class FakeWorker:
         self.transfer_headers: list[dict[str, str]] = []
         # -- the script ---------------------------------------------------- #
         #: Answers given, in order, before a call is served normally:
-        #: ``(status, body)`` per route key (``create``, ``read``, ``config``).
+        #: ``(status, body)`` per route key (``create``, ``read``, ``config``,
+        #: ``cancel``, ``uploads``, ``ready``).
         self.scripted: dict[str, list[tuple[int, dict[str, Any]]]] = {}
         self.mint_after = 1
         self.queue_reads = 1
@@ -135,6 +134,8 @@ class FakeWorker:
         self.outputs_by_units: dict[int, dict[str, bytes]] = {}
         #: Uploads of this path refused by the store, this many times.
         self.upload_refusals: dict[str, int] = {}
+        #: The upload failures the client reported, in order.
+        self.upload_failures: list[dict[str, Any]] = []
         #: Downloads of this path refused by the store, this many times.
         self.download_refusals: dict[str, int] = {}
         #: Seconds the first generation of upload URLs is valid for.
@@ -184,8 +185,12 @@ class FakeWorker:
             return answer
         stored = self.requests.get(body["idempotency_key"])
         if stored is not None:
-            if stored.body["request_digest"] != body["request_digest"]:
+            if stored.body != body:
                 return 409, fixture("error-idempotency-conflict")
+            if stored.document["state"] == "expired":
+                # Never launched, its hold released: evaluated anew.
+                stored.document.update(state="staging", uploads=None)
+                stored.reads, stored.mint_in = 0, self.mint_after
             return 200, self._view(stored)
         document = fixture("request-accepted")
         document.update(
@@ -205,6 +210,11 @@ class FakeWorker:
     def _view(self, stored: _Request) -> dict[str, Any]:
         document = copy.deepcopy(stored.document)
         document["observed_at"] = self._stamp(0)
+        if document.get("uploads"):
+            document["uploads_generation"] = stored.generation
+        # The one departure: these URLs are this loopback server's.
+        secured = json.dumps(document).replace(self.url, "https://store.example")
+        jsonschema.validate(json.loads(secured), _REQUEST_SCHEMA)
         return document
 
     def _upload_entries(self, stored: _Request) -> list[dict[str, Any]]:
@@ -216,7 +226,7 @@ class FakeWorker:
                 "path": item["path"],
                 "url": f"{self.url}/store/upload/{job_id}/{stored.generation}",
                 "fields": {
-                    "key": f"jobs/{job_id}/inputs/{item['path']}",
+                    "key": f"service-uploads/1/{job_id}/{item['path']}",
                     "policy": "cG9saWN5",
                     "x-amz-signature": f"{stored.generation:064x}",
                 },
@@ -229,12 +239,17 @@ class FakeWorker:
         document = stored.document
         state = document["state"]
         stored.reads += 1
-        if state == "staging" and stored.reads >= self.mint_after:
-            listed = document.get("uploads")
-            stale = listed and listed[0]["expires_at"] <= self._stamp(0)
-            if not listed or stale:
-                stored.generation += 1
-                document["uploads"] = self._upload_entries(stored)
+        if state == "staging":
+            # The launcher mints once per ask: an expired or refused set stays
+            # as it is until the client asks for another.
+            if stored.mint_in is None and stored.generation == 0:
+                stored.mint_in = self.mint_after
+            if stored.mint_in is not None:
+                stored.mint_in -= 1
+                if stored.mint_in <= 0:
+                    stored.mint_in = None
+                    stored.generation += 1
+                    document["uploads"] = self._upload_entries(stored)
         elif state == "queued":
             document["last_refusal"] = self.last_refusal
             if not self.stay_queued and stored.reads >= self.queue_reads:
@@ -278,7 +293,26 @@ class FakeWorker:
         self._advance(stored)
         return 200, self._view(stored)
 
+    def ask_uploads(self, job_id: str, body: Any) -> tuple[int, dict[str, Any]]:
+        if (answer := self._scripted("uploads")) is not None:
+            return answer
+        stored = self.requests[job_id]
+        document = stored.document
+        if document["state"] != "staging":
+            return 409, fixture("error-uploads-closed")
+        listed = document.get("uploads")
+        if body is not None:
+            jsonschema.validate(body, _UPLOAD_FAILURE_SCHEMA)
+            if listed and body["uploads_generation"] == stored.generation:
+                self.upload_failures.append(body)
+                document["uploads"], stored.mint_in = None, self.mint_after
+        elif listed and listed[0]["expires_at"] < self._stamp(300):
+            document["uploads"], stored.mint_in = None, self.mint_after
+        return 200, self._view(stored)
+
     def ready(self, job_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        if (answer := self._scripted("ready")) is not None:
+            return answer
         stored = self.requests[job_id]
         declared = {item["path"]: item["sha256"] for item in stored.body["inputs"]}
         sent = {item["path"]: item["sha256"] for item in body["inputs"]}
@@ -287,7 +321,7 @@ class FakeWorker:
             for path, content in stored.uploaded.items()
         }
         if not (declared == sent == held):
-            return 409, {"error": "inputs_mismatch"}
+            return 400, {"error": "invalid_request"}
         stored.document.update(state="queued", uploads=None)
         stored.reads = 0
         return 200, self._view(stored)
@@ -298,6 +332,8 @@ class FakeWorker:
         return 200, self._view(stored)
 
     def cancel(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        if (answer := self._scripted("cancel")) is not None:
+            return answer
         stored = self.requests.get(job_id)
         if stored is None:
             return 404, {"error": "not_found"}
@@ -312,7 +348,7 @@ class FakeWorker:
         stored = self.requests[job_id]
         fields = _multipart(raw, boundary)
         key = fields["key"].decode()
-        path = key.split("/inputs/", 1)[1]
+        path = key.split("/", 3)[3]
         declared = {item["path"]: item["bytes"] for item in stored.body["inputs"]}
         listed = {e["path"]: e for e in stored.document.get("uploads") or []}
         entry = listed.get(path)
@@ -352,7 +388,7 @@ def _multipart(raw: bytes, boundary: bytes) -> dict[str, bytes]:
     return fields
 
 
-_ROUTE = re.compile(r"/v1/requests/([A-Za-z0-9._-]+)(/ready|/outputs)?")
+_ROUTE = re.compile(r"/v1/requests/([A-Za-z0-9._-]+)(/ready|/outputs|/uploads)?")
 _STORE = re.compile(r"/store/(upload|download)/([A-Za-z0-9._-]+)/(-?\d+)/?(.*)")
 
 
@@ -397,7 +433,7 @@ class _Handler(BaseHTTPRequestHandler):
         with worker.lock:
             worker.calls.append((method, self.path, body))
             if self.headers.get("Authorization") != f"Bearer {KEY}":
-                status, payload = 401, {"error": "unauthorized"}
+                status, payload = 401, {"error": "unauthenticated"}
             else:
                 status, payload = self._route(method, body)
         self._send(status, json.dumps(payload).encode(), "application/json")
@@ -415,6 +451,7 @@ class _Handler(BaseHTTPRequestHandler):
         served: dict[tuple[str, str | None], Callable[[], tuple[int, Any]]] = {
             ("GET", None): lambda: worker.read(job_id),
             ("DELETE", None): lambda: worker.cancel(job_id),
+            ("POST", "/uploads"): lambda: worker.ask_uploads(job_id, body),
             ("POST", "/ready"): lambda: worker.ready(job_id, body),
             ("POST", "/outputs"): lambda: worker.ask_outputs(job_id),
         }

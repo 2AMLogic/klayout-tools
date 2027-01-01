@@ -1,4 +1,4 @@
 {
   "error": "idempotency_conflict",
-  "message": "the same key was used with a different request_digest"
+  "message": "the same key was used with a different owner or request"
 }

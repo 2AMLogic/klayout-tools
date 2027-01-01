@@ -47,21 +47,29 @@ from .sim_batch_contract_jobspec import _default_batch_poll_timeout_s
 from .sim_batch_job_timeout import resolve_poll_interval_s, resolve_poll_timeout_s
 from .sim_batch_knobs import _resolve_interrupted_grace_s, _resolve_runner_version_check
 from .sim_batch_models import _validate_batch_models_lib, _validate_batch_pdk_root
+from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_service_errors import (
     BACKEND,
 )
 from .sim_batch_service_http import ServiceClient, load_settings
-from .sim_batch_service_job import _JOB_ID_RE, _NO_BINARY, _NO_STORE, _Job, _Run
+from .sim_batch_service_job import _Run
 from .sim_batch_service_plan import Plan, plan_request
+from .sim_batch_service_record import OpenRequests
 from .sim_batch_service_request import (
-    OpenRequests,
-    canonical_sha256,
+    asked_key,
     current_options,
     resolve_issue,
     resolve_repo,
 )
+from .sim_batch_service_submit import (
+    _JOB_ID_RE,
+    _NO_BINARY,
+    _NO_STORE,
+    _Job,
+    record_cancel,
+)
 from .sim_errors import SimError
-from .sim_remote import ShardResult, _run_sharded, _shard_corner_points
+from .sim_remote import ShardResult, _run_sharded
 
 if TYPE_CHECKING:
     from .sim_corner_point import CornerPoint
@@ -110,13 +118,12 @@ def with_estimate(
 
 def cancel_request(job_id: str) -> dict[str, Any]:
     """``DELETE /v1/requests/{id}``. The service records the cancel; the
-    fleet's launcher acts on it, so this never reports a termination."""
+    fleet's launcher acts on it, so this never reports a termination. An
+    answer that does not acknowledge this job's cancel is an error."""
     if not _JOB_ID_RE.fullmatch(job_id):
         raise SimError(f"{job_id!r} is not a batch job id")
     try:
-        _open_client().call(
-            "DELETE", f"/v1/requests/{job_id}", what="cancel the request"
-        )
+        record_cancel(_open_client(), job_id)
     except BatchError as exc:
         raise as_sim_error(exc) from exc
     return {"job_id": job_id, "backend": BACKEND, "cancel": "recorded"}
@@ -168,6 +175,7 @@ def run_batch_service(
     request_dir: str | None = None,
     capacity_wait_flag: float | None = None,
     hosts: int = 1,
+    batch_netlist: BatchNetlist | None = None,
     **_local_only: Any,
 ) -> ShardResult:
     """Run the matrix on the batch fleet through the launch service.
@@ -183,6 +191,16 @@ def run_batch_service(
     issue = resolve_issue()
     repo = resolve_repo(request_dir)
     client = _open_client()
+    open_requests = OpenRequests(artifacts_dir)
+    asked = asked_key(
+        repo, issue, request, hosts, [point.corner_id for point in corner_points]
+    )
+    recorded = open_requests.recorded(asked, len(corner_points))
+    if others := open_requests.others(asked):
+        print_diagnostic(
+            "klt sim: notice: this output directory also records requests left open "
+            f"by a different run, which may still hold budget: {', '.join(others)}"
+        )
     try:
         config = read_config(client)
         plan = plan_request(
@@ -192,6 +210,10 @@ def run_batch_service(
             timeout_s=timeout_s,
             hosts=hosts,
             capacity_wait_flag=capacity_wait_flag,
+            recorded=[
+                (job.units, job.body["shape"]["max_seconds"] if job.body else None)
+                for job in recorded
+            ],
         )
         for line in plan.lines():
             print_diagnostic(line)
@@ -213,57 +235,40 @@ def run_batch_service(
             artifacts_dir=artifacts_dir,
             measurements_spec=measurements_spec,
             request_dir=request_dir,
-            open_requests=OpenRequests(artifacts_dir),
+            netlist=job_netlist(request, netlist_path, batch_netlist, None),
+            asked=asked,
+            open_requests=open_requests,
         )
-        shards = [s for s in _shard_corner_points(corner_points, len(plan.jobs)) if s]
-        jobs = [
-            _Job(
-                points=points,
-                plan=job_plan,
-                asked=canonical_sha256(
-                    [
-                        repo,
-                        issue,
-                        plan.shape,
-                        job_plan.max_seconds,
-                        [point.corner_id for point in points],
-                        request,
-                    ]
-                ),
+        start = 0
+        for index, job_plan in enumerate(plan.jobs):
+            body = recorded[index].body if recorded else None
+            points = corner_points[start : start + job_plan.units]
+            start += job_plan.units
+            run.jobs.append(
+                _Job(points, job_plan, body, body["job_id"] if body else "")
             )
-            for points, job_plan in zip(shards, plan.jobs, strict=True)
-        ]
-        return _run_jobs(run, jobs, measurements_spec)
+        return _run_jobs(run, measurements_spec)
     except BatchError as exc:
         raise as_sim_error(exc) from exc
 
 
-def _run_jobs(
-    run: _Run, jobs: list[_Job], measurements_spec: list[dict[str, Any]]
-) -> ShardResult:
-    """Submit every job before any is staged, so a refusal -- a spent
-    budget above all -- stops the run with nothing launched. Then run them:
-    one directly, several side by side and merged in unit order."""
-    submitted: list[_Job] = []
+def _run_jobs(run: _Run, measurements_spec: list[dict[str, Any]]) -> ShardResult:
+    """Record and submit the run's jobs, then run them: one directly, several
+    side by side (``batch.max_concurrent_jobs`` at once) and merged in unit
+    order."""
     try:
-        for job in jobs:
-            run.submit(job, explicit=len(jobs) > 1)
-            submitted.append(job)
-    except BaseException:
-        for job in jobs:
-            if job in submitted:
-                run.withdraw(job)
-                run.open_requests.close(job.asked)
-            if job.staging is not None:
-                job.staging.cleanup()
-        raise
-    if len(jobs) == 1:
-        return run.run(jobs[0])
-    by_points = {id(job.points): job for job in jobs}
-    return _run_sharded(
-        shard_runner=lambda points: run.run(by_points[id(points)]),
-        corner_points=[point for job in jobs for point in job.points],
-        hosts=len(jobs),
-        measurements_spec=measurements_spec,
-        shards=[job.points for job in jobs],
-    )
+        run.prepare()
+        run.submit_all()
+        if len(run.jobs) == 1:
+            return run.run(run.jobs[0])
+        by_points = {id(job.points): job for job in run.jobs}
+        return _run_sharded(
+            shard_runner=lambda points: run.run(by_points[id(points)]),
+            corner_points=[point for job in run.jobs for point in job.points],
+            hosts=len(run.jobs),
+            measurements_spec=measurements_spec,
+            max_concurrent=run.plan.max_concurrent,
+            shards=[job.points for job in run.jobs],
+        )
+    finally:
+        run.finish()

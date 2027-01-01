@@ -66,13 +66,14 @@
   "budget": {
     "limit_usd_micros": 9000000,
     "period": "utc_calendar_month",
-    "kill_margin_s": 300,
+    "kill_margin_s": 900,
     "default_attempts": 2,
     "max_attempts": 3
   },
   "limits": {
     "max_units": 64,
-    "max_input_files": 2000,
+    "max_body_bytes": 262144,
+    "max_input_files": 500,
     "max_input_bytes": 2147483648,
     "min_max_seconds": 60,
     "default_wait_s": 3600,

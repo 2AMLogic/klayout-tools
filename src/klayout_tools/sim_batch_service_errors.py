@@ -12,13 +12,17 @@ exactly why, because the caller can act on each differently:
   named issue, so the run cannot be charged to that repo;
 * ``batch_binding_issue_not_found`` -- the named issue is not in that repo.
 
-No message built here holds the key or a URL.
+No message built here holds the key or a URL. The service's own free-form
+``message`` is never repeated: only its error names and the figures below are,
+each checked against the form the contract gives it.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
+from ._jsonnum import is_int
 from .sim_batch_contract import BatchError
 
 BACKEND = "batch-service"
@@ -39,7 +43,12 @@ DOWNLOAD_FAILED_CODE = "batch_service_download_failed"
 #: The request asks for something this backend does not serve yet.
 UNSUPPORTED_CODE = "batch_service_unsupported"
 
-_TEXT_LIMIT = 300
+#: The form of every error name, state and reason in the contract.
+_WORD_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
+_MONTH_RE = re.compile(r"\d{4}-\d{2}")
+_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+_UNREADABLE = "unrecognized"
 
 
 class ServiceError(BatchError):
@@ -47,7 +56,9 @@ class ServiceError(BatchError):
 
     ``status`` and ``error`` are the HTTP status and the service's error name
     when it answered; ``details`` is what the ``klt sim`` error envelope
-    carries beside the code. The message never holds the key or a URL."""
+    carries beside the code. The message never holds the key or a URL.
+    ``unsettled`` says an earlier send of the same call may have taken effect
+    although this answer refuses it."""
 
     def __init__(
         self,
@@ -62,22 +73,25 @@ class ServiceError(BatchError):
         self.status = status
         self.error = error
         self.details = details
+        self.unsettled = False
 
 
 class TransferRejected(ServiceError):
     """The job store answered a presigned transfer with a refusal."""
 
 
-def _text(value: Any) -> str:
-    """A bounded, single-line rendering of a string the service sent."""
-    if not isinstance(value, str):
-        return ""
-    return " ".join(value.split())[:_TEXT_LIMIT]
+def _safe(value: Any, form: re.Pattern[str]) -> str | None:
+    return value if isinstance(value, str) and form.fullmatch(value) else None
 
 
-_BUDGET_FIELDS = (
-    "repo",
-    "month",
+def service_word(value: Any) -> str | None:
+    """A state, reason or error name the service sent, for a message. ``None``
+    stays ``None``; anything that is not a bare name is ``"unrecognized"``,
+    so free-form text -- a signed URL above all -- is never repeated."""
+    return None if value is None else _safe(value, _WORD_RE) or _UNREADABLE
+
+
+_BUDGET_FIGURES = (
     "limit_usd_micros",
     "month_to_date_usd_micros",
     "held_usd_micros",
@@ -91,20 +105,26 @@ def _budget_refusal(payload: dict[str, Any]) -> ServiceError:
     request = payload.get("request")
     request = request if isinstance(request, dict) else {}
 
-    def money(key: str, source: dict[str, Any] = payload) -> str:
-        value = source.get(key)
-        known = isinstance(value, int) and not isinstance(value, bool)
-        return format_usd(value if known else None)
+    def figure(value: Any) -> int | None:
+        return value if is_int(value) else None
 
-    issue = request.get("issue")
+    def money(key: str, source: dict[str, Any] = payload) -> str:
+        return format_usd(figure(source.get(key)))
+
+    repo = _safe(payload.get("repo"), _REPO_RE)
+    month = _safe(payload.get("month"), _MONTH_RE)
+    issue = figure(request.get("issue"))
     flagged = f" The refusal is recorded on issue #{issue}." if issue else ""
-    details = {key: payload.get(key) for key in _BUDGET_FIELDS}
+    details: dict[str, Any] = {"repo": repo, "month": month}
+    details.update({key: figure(payload.get(key)) for key in _BUDGET_FIGURES})
     details["request"] = {
-        key: request.get(key) for key in ("id", "hold_usd_micros", "issue")
+        "id": _safe(request.get("id"), _ID_RE),
+        "hold_usd_micros": figure(request.get("hold_usd_micros")),
+        "issue": issue,
     }
     return ServiceError(
-        f"the monthly compute budget of {_text(payload.get('repo'))} for "
-        f"{_text(payload.get('month'))} is used up: "
+        f"the monthly compute budget of {repo or 'the repo'} for "
+        f"{month or 'this month'} is used up: "
         f"{money('month_to_date_usd_micros')} "
         f"of {money('limit_usd_micros')} is spent or held "
         f"({money('settled_usd_micros')} settled, {money('held_usd_micros')} held), "
@@ -148,12 +168,11 @@ def refusal(status: int, payload: Any, what: str) -> ServiceError:
             error=error,
             details={"check": error},
         )
-    message = _text(body.get("message"))
-    tail = f": {message}" if message else ""
+    name = service_word(error)
     return ServiceError(
-        f"the launch service refused to {what} (HTTP {status}): {_text(error)}{tail}",
+        f"the launch service refused to {what} (HTTP {status}): {name}",
         code=SERVICE_REFUSED_CODE,
         status=status,
         error=error,
-        details={"service_status": status, "service_error": _text(error)},
+        details={"service_status": status, "service_error": name},
     )

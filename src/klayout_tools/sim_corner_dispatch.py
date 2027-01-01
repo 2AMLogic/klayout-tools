@@ -46,7 +46,11 @@ def dispatch_corners(
     service = backend == sim_batch_service.BACKEND
     if service:
         # One call plans its own jobs: `hosts` is the least it may use.
-        backend_kwargs.update(hosts=fleet_hosts, capacity_wait_flag=capacity_wait_s)
+        backend_kwargs.update(
+            hosts=fleet_hosts,
+            capacity_wait_flag=capacity_wait_s,
+            batch_netlist=netlist,
+        )
     if service or hosts == 1 or attach is not None:
         if backend == "batch":
             backend_kwargs.update(

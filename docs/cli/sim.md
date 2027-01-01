@@ -9096,12 +9096,13 @@ default, never above its maximum. `klt sim` reads the rates from the service,
 computes the same figure and prints it on stderr before it submits:
 
 ```text
-klt sim: batch-service: the job (12 unit(s)) holds up to $1.48 of the repo's monthly compute budget (2 attempts x $0.74; shape sim, killed at 1860s)
+klt sim: batch-service: the job (12 unit(s)) holds up to $1.96 of the repo's monthly compute budget (2 attempts x $0.98; shape sim, killed at 2460s)
 ```
 
 `--estimate-only` validates the request as `--dry-run` does, prints that
 figure and exits without submitting anything. It needs the two settings but
-no issue. In JSON the dry-run report gains `batch_service.estimate`, with
+no issue. It is a usage error (exit 2) with a mode it does not estimate, such
+as `--batch-set`, `--list-jobs` or `--op-lint`. In JSON the dry-run report gains `batch_service.estimate`, with
 `hold_usd_micros` (integer millionths of a dollar) and one entry per job.
 When the run ends, what was held beyond the actual cost is released.
 
@@ -9115,41 +9116,71 @@ waiting does not free budget.
 **Splitting.** One request carries a limited number of units and its bound
 must fit the shape's longest job. A run over either limit is sent as several
 balanced jobs, each with its own hold, and the results are merged in unit
-order. `remote.hosts` / `--hosts` sets the least number of jobs. A single unit
+order. `remote.hosts` / `--hosts` sets the least number of jobs,
+`batch.max_units_per_job` / `--max-units-per-job` the most units in one, and
+`batch.max_concurrent_jobs` / `--max-concurrent-jobs` how many are staged,
+queued or running at once. All of them simulate the netlist as it was read
+when the run started. `options.max_workers` / `--max-workers` reaches each
+job, as on `batch`. A single unit
 whose own bound exceeds the shape's longest job is bounded there, with a
 notice; `batch.image_profile: "simlong"` selects the longer shape.
 
 **Waiting for capacity.** Every request queues until the fleet has room, so
 there is always a wait: `--wait-for-capacity`, `batch.capacity_wait_s` or
 `$KLT_BATCH_CAPACITY_WAIT_S` sets it, and unset or `0` takes the service's
-default. A wait that runs out withdraws the request (its hold is released)
+default. A wait that runs out withdraws the request
 and fails with the codes `batch` uses: `batch_no_capacity` when the fleet
 found no Spot capacity, `batch_concurrency_cap` when its shared headroom
-stayed in use.
+stayed in use. The message says the request holds no budget only when the
+service confirmed that it ended; otherwise it says the request may still run,
+and the next run re-attaches to it.
 
 **Inputs and outputs** travel by short-lived presigned URLs the service
 relays: one upload per input, bound to that input's name and size, and one
 download per output. A URL that has expired or that the store refuses is
 replaced by asking the service again, so a run whose transfers take longer
-than one URL lives still completes. No URL is printed or logged.
+than one URL lives still completes. Each failed upload is reported to the
+service by its status and error code only, and is retried with the next set of
+URLs, up to four times. No URL is printed or logged.
 
-**Re-running the same command** re-attaches instead of submitting twice. The
-job ID of each request not yet seen to finish is kept in
-`<outdir>/batch-service-requests.json`; the same request run again from the
-same output directory sends the same ID and digest, and the service answers
-with the request it already holds. A run stopped with Ctrl-C while its job is
-staged or queued leaves the request with the service for that reason.
+**A failing measurement is a result.** The service reports a job whose
+`klt sim` found a failing or errored corner only as `failed`. `klt sim` then
+reads the job's own report: one that covers every unit and is not a pass is
+the result, and anything else leaves the units errored.
+
+**Re-running the same command** re-attaches instead of submitting twice. Each
+run not yet seen to finish is kept in `<outdir>/batch-service-requests.json`
+with its job IDs and the exact requests posted. The same request run again
+from the same output directory posts them again unchanged, whatever the
+service's rates are by then, and the service answers with the requests it
+already holds. A run stopped with Ctrl-C while its job is staged or queued
+leaves the request with the service for that reason.
+
+- A run split into several jobs keeps every ID until the whole result is in.
+  If one job is lost, the next run collects the finished ones again and does
+  not run them again.
+- If the inputs have changed since, the earlier request is withdrawn first and
+  the new one is submitted only once the service confirms the earlier one
+  ended. One that is already running fails the command with
+  `batch_service_request_open`: wait for it or cancel it.
+- The file must be readable, and writable, before anything is submitted:
+  otherwise the run fails with `batch_service_record_unusable`. Restore it, or
+  move it away once the requests it names are finished or cancelled.
+- A changed request is a different run. Requests the output directory still
+  records for another run are named in a notice.
 
 **Cancel.** `klt sim --cancel JOB_ID --backend batch-service` records a
 cancel with the service and prints `cancel recorded`. The fleet's launcher
 stops the job on its next pass; nothing is terminated from the submitting
-host.
+host. If the service does not acknowledge the cancel of that job, the command
+fails.
 
 **Retries.** Answers that mean "not now" (the service could not confirm the
 request was stored, could not verify the binding, or could not read the
 budget) and lost connections are retried with the same job ID, a bounded
 number of times. Every other refusal is final: `batch_service_refused`, with
-the service's own reason in the message.
+the service's error name in the message. Any other text the service sends is
+not repeated.
 
 **Not served yet.** These are refused by name on `batch-service`: deck-list
 and command-list requests, `--resume`, `--attach`, `--submit-only`,

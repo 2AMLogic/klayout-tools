@@ -118,7 +118,7 @@ def test_other_refusals_are_not_retried(worker, tmp_path):
     ("last_refusal", "code"),
     [
         (None, "batch_concurrency_cap"),
-        ({"class": "ceiling", "at": "2027-01-06T12:00:00Z"}, "batch_concurrency_cap"),
+        ({"class": "quota", "at": "2027-01-06T12:00:00Z"}, "batch_concurrency_cap"),
         ({"class": "capacity", "at": "2027-01-06T12:00:00Z"}, "batch_no_capacity"),
     ],
 )
@@ -175,7 +175,7 @@ def test_a_job_cancelled_while_queued_is_reported_cancelled(worker, tmp_path):
 
 def test_a_job_that_failed_on_the_fleet_reports_its_units_errored(worker, tmp_path):
     worker.end_state, worker.end_reason = "failed", "failed"
-    worker.job_status = job_status("failed", exit_code="1", detail="klt sim exited 1")
+    worker.job_status = job_status("failed")
     worker.outputs = {}
 
     report = sim.run_sim(str(write_request(tmp_path)))
@@ -188,7 +188,7 @@ def test_a_job_killed_at_its_bound_with_no_status_of_its_own(worker, tmp_path):
     """The service ended the request (`timeout`) while the mirrored status
     still says running: the run ends instead of polling on."""
     worker.end_state, worker.end_reason = "failed", "timeout"
-    worker.job_status = job_status("running", exit_code="")
+    worker.job_status = job_status("running")
     worker.outputs = {}
 
     report = sim.run_sim(str(write_request(tmp_path)))

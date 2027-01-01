@@ -9,13 +9,13 @@
     "capacity_class": "spot",
     "max_seconds": 600
   },
-  "hold_usd_micros": 714000,
+  "hold_usd_micros": 1190000,
   "attempts_allowed": 2,
-  "estimate_usd_micros": 714000,
+  "estimate_usd_micros": 1190000,
   "budget": {
     "month": "2027-01",
     "limit_usd_micros": 9000000,
-    "held_usd_micros": 4814000,
+    "held_usd_micros": 5290000,
     "settled_usd_micros": 1250000
   },
   "uploads": [
@@ -23,7 +23,7 @@
       "path": "deck/tb.sp",
       "url": "https://s3.example.invalid/upload",
       "fields": {
-        "key": "jobs/klt-sim-0123456789ab/inputs/deck/tb.sp",
+        "key": "service-uploads/1/klt-sim-0123456789ab/deck/tb.sp",
         "policy": "eyJ...",
         "x-amz-signature": "0000000000000000000000000000000000000000000000000000000000000000"
       },
@@ -33,13 +33,14 @@
       "path": "manifest.json",
       "url": "https://s3.example.invalid/upload",
       "fields": {
-        "key": "jobs/klt-sim-0123456789ab/inputs/manifest.json",
+        "key": "service-uploads/1/klt-sim-0123456789ab/manifest.json",
         "policy": "eyJ...",
         "x-amz-signature": "1111111111111111111111111111111111111111111111111111111111111111"
       },
       "expires_at": "2027-01-06T12:15:05Z"
     }
   ],
+  "uploads_generation": 1,
   "outputs": null,
   "attempts": [],
   "cancel_requested": false,

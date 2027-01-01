@@ -5,9 +5,10 @@ hour of it costs, and a ceiling on the units of one request. From those and
 the request this module decides, before anything is sent:
 
 * **how many jobs.** One, unless the request has more units than one request
-  may carry, or its fully-serial bound (``options.timeout_s`` x units + klt
-  startup) does not fit the shape's longest job. Then it is split into balanced
-  jobs that do fit, as ``remote.hosts`` splits a ``batch`` run;
+  may carry or ``batch.max_units_per_job`` allows, or its fully-serial bound
+  (``options.timeout_s`` x units + klt startup) does not fit the shape's
+  longest job. Then it is split into balanced jobs that do fit, as
+  ``remote.hosts`` splits a ``batch`` run;
 * **each job's bound,** which the service enforces by killing the job at it;
 * **each job's hold** (:mod:`klayout_tools.sim_batch_estimate`), which is what
   ``klt sim`` prints before submitting and what ``--estimate-only`` stops at;
@@ -20,6 +21,7 @@ the request this module decides, before anything is sent:
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,10 +39,14 @@ from .sim_batch_estimate import (
     shape_entry,
     shape_max_seconds,
 )
-from .sim_batch_job_timeout import resolve_job_timeout_s
+from .sim_batch_job_timeout import (
+    _resolve_max_units_per_job,
+    resolve_job_timeout_s,
+)
 from .sim_batch_knobs import (
     _resolve_capacity,
     _resolve_image_profile,
+    _resolve_max_concurrent_jobs,
     _resolve_max_launch_attempts,
     resolve_capacity_wait_s,
 )
@@ -76,6 +82,8 @@ class Plan:
     wait_seconds: int | None
     #: How long this client lets a job sit queued before withdrawing it.
     queue_budget_s: float
+    #: The most jobs staged, queued or running at once; ``None`` for no bound.
+    max_concurrent: int | None = None
     notices: tuple[str, ...] = ()
 
     @property
@@ -151,8 +159,11 @@ def plan_request(
     timeout_s: float,
     hosts: int = 1,
     capacity_wait_flag: float | None = None,
+    recorded: Sequence[tuple[int, int | None]] = (),
 ) -> Plan:
     """Plan ``units`` units of ``request`` against the service's ``config``.
+    ``recorded`` is the split an earlier run of the same request left open, as
+    ``(units, max_seconds)``: it is kept whatever the service publishes now.
     Raises :class:`~klayout_tools.sim.SimError` for a request the service
     would refuse outright, so the refusal costs no submission."""
     batch_spec = request.get("batch") or {}
@@ -165,6 +176,8 @@ def plan_request(
         )
     attempts = _resolve_max_launch_attempts(batch_spec)
     job_timeout_s = resolve_job_timeout_s(batch_spec)
+    asked_per_job = _resolve_max_units_per_job(batch_spec, "warn")
+    max_concurrent = _resolve_max_concurrent_jobs(batch_spec)
     priced = resolved_shape(shape, (request.get("models") or {}).get("pdk"))
     limits = config.get("limits")
     try:
@@ -177,13 +190,16 @@ def plan_request(
         ceiling = shape_max_seconds(config, priced)
         floor = _limit(limits, "min_max_seconds") or 1
         per_job = _limit(limits, "max_units") or max(1, units)
+        if asked_per_job is not None:
+            per_job = min(per_job, asked_per_job)
         if job_timeout_s is None and timeout_s > 0:
             fit = int((ceiling - _BATCH_JOB_OVERHEAD_S) // timeout_s)
             per_job = max(1, min(per_job, fit))
         count = min(max(1, units), max(hosts, math.ceil(units / per_job)))
         notices: list[str] = []
         jobs = []
-        for size in balanced_sizes(max(1, units), count):
+        split = recorded or [(n, None) for n in balanced_sizes(max(1, units), count)]
+        for size, posted_bound in split:
             bound = job_timeout_seconds(job_timeout_s, size, timeout_s)
             if bound > ceiling and not notices:
                 notices.append(
@@ -193,7 +209,7 @@ def plan_request(
                     "(lower options.timeout_s or batch.job_timeout_s, or use "
                     "request.batch.image_profile 'simlong')"
                 )
-            max_seconds = min(max(bound, floor), ceiling)
+            max_seconds = posted_bound or min(max(bound, floor), ceiling)
             jobs.append(
                 JobPlan(
                     size,
@@ -205,10 +221,16 @@ def plan_request(
         raise SimError(
             f"backend 'batch-service': {exc}", code=BAD_RESPONSE_CODE
         ) from None
-    if count > 1:
+    if recorded:
+        notices.append(
+            f"re-attaching to the {len(jobs)} job(s) an earlier run of this request "
+            "left open, split and bounded as that run posted them"
+        )
+    elif count > 1:
         notices.append(
             f"{units} units are sent as {count} jobs of at most {jobs[0].units} "
-            "units each, to fit the launch service's per-request limits"
+            "units each (the launch service's per-request limits, --hosts or "
+            "--max-units-per-job)"
         )
     wait, wait_seconds, queue_budget_s, wait_notices = _capacity_wait(
         batch_spec, capacity_wait_flag, limits
@@ -222,5 +244,6 @@ def plan_request(
         capacity_wait=wait,
         wait_seconds=wait_seconds,
         queue_budget_s=queue_budget_s,
+        max_concurrent=max_concurrent,
         notices=(*notices, *wait_notices),
     )

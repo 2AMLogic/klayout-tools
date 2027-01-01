@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
+from ._jsonnum import is_finite_number
 from .sim_batch_service_errors import (
     BAD_RESPONSE_CODE,
     DOWNLOAD_FAILED_CODE,
@@ -67,7 +68,10 @@ _RETRY_BASE_S = 1.0
 
 CALL_TIMEOUT_S = 60.0
 TRANSFER_TIMEOUT_S = 600.0
-_MAX_BODY = 1 << 20
+#: A request document lists one signed URL per input or output. The contract
+#: stores at most 8 KiB for each and admits 500 inputs, 4 MiB in all; a job's
+#: outputs have no stated count, so the ceiling leaves room for 2000 of them.
+_MAX_BODY = 16 << 20
 _MAX_ERROR_BODY = 64 << 10
 _CHUNK = 1 << 20
 
@@ -156,7 +160,7 @@ def _connection(parts: SplitResult, timeout: float) -> http.client.HTTPConnectio
 
 def _retry_after(payload: Any, header: str | None) -> float | None:
     seconds = payload.get("retry_after_s") if isinstance(payload, dict) else None
-    if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+    if is_finite_number(seconds):
         return max(0.0, float(seconds))
     if header is not None and header.strip().isdigit():
         return float(int(header.strip()))
@@ -198,11 +202,18 @@ class ServiceClient:
                 method, self._parts.path.rstrip("/") + path, body=data, headers=headers
             )
             response = conn.getresponse()
-            raw = response.read(_MAX_BODY)
+            raw = response.read(_MAX_BODY + 1)
             header = response.getheader("Retry-After")
             status = response.status
         finally:
             conn.close()
+        if len(raw) > _MAX_BODY:
+            raise ServiceError(
+                f"the launch service's answer is over {_MAX_BODY >> 20} MiB, the "
+                "most this client reads",
+                code=BAD_RESPONSE_CODE,
+                status=status,
+            )
         try:
             payload = json.loads(raw) if raw else None
         except ValueError:
@@ -216,6 +227,7 @@ class ServiceClient:
         :class:`ServiceError`. ``what`` names the call in messages."""
         waited = 0.0
         attempt = 0
+        unsettled = False
         while True:
             attempt += 1
             failure: ServiceError
@@ -238,9 +250,11 @@ class ServiceClient:
                         )
                     return status, payload
                 failure = refusal(status, payload, what)
+                failure.unsettled = unsettled
                 if not _retryable(status, failure.error):
                     raise failure
                 hint = _retry_after(payload, header)
+            unsettled = True
             delay = min(
                 _backoff_s(attempt) if hint is None else hint, RETRY_MAX_SLEEP_S
             )
@@ -265,13 +279,15 @@ def _gave_up(failure: ServiceError, attempts: int) -> ServiceError:
     code = failure.code
     if code is None or code == SERVICE_REFUSED_CODE:
         code = SERVICE_UNAVAILABLE_CODE
-    return ServiceError(
+    gave_up = ServiceError(
         f"{failure.detail} (gave up after {attempts} attempts)",
         code=code,
         status=failure.status,
         error=failure.error,
         details={**(failure.details or {}), "attempts": attempts},
     )
+    gave_up.unsettled = True
+    return gave_up
 
 
 # --- presigned transfers: no key, and the URL stays out of every message ---

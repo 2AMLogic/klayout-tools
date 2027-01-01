@@ -81,6 +81,8 @@
             "no_live_dispatch",
             "not_found",
             "idempotency_conflict",
+            "uploads_closed",
+            "payload_too_large",
             "unknown_shape",
             "shape_unavailable",
             "capacity_class_unavailable",

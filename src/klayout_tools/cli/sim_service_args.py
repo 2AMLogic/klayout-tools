@@ -17,13 +17,18 @@ from ..sim_batch_estimate import format_usd
 from ..sim_batch_service_request import service_options
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
-#: Modes that submit nothing, so there is nothing to estimate.
+#: Modes that estimate nothing: each submits nothing, or (``--batch-set``)
+#: submits members of its own without going through an estimate.
 _NO_ESTIMATE_MODES = (
     ("--submit-only", "submit_only"),
     ("--attach", "attach_job_id"),
     ("--cancel", "cancel"),
     ("--job-status", "job_status"),
     ("--batch-set", "batch_set"),
+    ("--check-models", "check_models"),
+    ("--find-completed", "find_completed"),
+    ("--list-jobs", "list_jobs"),
+    ("--op-lint", "op_lint"),
 )
 
 
@@ -76,6 +81,15 @@ def estimate_only_misuse(args: argparse.Namespace) -> str | None:
     return None
 
 
+def reject_estimate_only(args: argparse.Namespace) -> int | None:
+    """Refuse ``--estimate-only`` with a mode it does not cover, before any
+    mode is dispatched: one that ignored the flag could submit real jobs."""
+    misuse = estimate_only_misuse(args)
+    if misuse is None:
+        return None
+    return emit_error("sim", misuse, args.format, exit_code=EXIT_USAGE_ERROR)
+
+
 def with_service_options(
     run: Callable[..., int],
 ) -> Callable[..., int]:
@@ -85,9 +99,6 @@ def with_service_options(
 
     @functools.wraps(run)
     def wrapper(args: argparse.Namespace, *rest: Any, **kwargs: Any) -> int:
-        misuse = estimate_only_misuse(args)
-        if misuse is not None:
-            return emit_error("sim", misuse, args.format, exit_code=EXIT_USAGE_ERROR)
         estimate_only = getattr(args, "estimate_only", False)
         if estimate_only:
             args.dry_run = True

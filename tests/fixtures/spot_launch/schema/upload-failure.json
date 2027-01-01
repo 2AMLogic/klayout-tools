@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://2amlogic.com/schema/spot-launch/stage1/upload-failure.json",
+  "title": "Optional POST /v1/requests/{id}/uploads body: the caller's upload failed (contract 15.3)",
+  "type": "object",
+  "properties": {
+    "uploads_generation": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "failed": {
+      "type": "string",
+      "enum": [
+        "s3_refused",
+        "network"
+      ]
+    },
+    "http_status": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 100,
+      "maximum": 599
+    },
+    "aws_code": {
+      "$ref": "#/$defs/aws_code"
+    }
+  },
+  "required": [
+    "uploads_generation",
+    "failed",
+    "http_status",
+    "aws_code"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "aws_code": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9.]+$"
+    }
+  }
+}

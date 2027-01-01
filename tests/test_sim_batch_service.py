@@ -16,7 +16,7 @@ from helpers.spot_launch_client import REPO, write_request
 from helpers.spot_launch_fake import KEY, fixture, schema, sim_report
 from klayout_tools import sim
 from klayout_tools.cli import main
-from klayout_tools.sim_batch_service_request import OPEN_REQUESTS_FILENAME
+from klayout_tools.sim_batch_service_record import OPEN_REQUESTS_FILENAME
 
 # The fake launch service, and the guard that no subprocess is run.
 worker = spot_launch_client.worker
@@ -52,8 +52,8 @@ def test_happy_path_submits_stages_waits_and_collects(worker, tmp_path, capsys):
     assert (service["state"], service["replayed"]) == ("done", False)
     # The hold is shown before anything is submitted.
     err = capsys.readouterr().err
-    assert err.index("holds up to $0.43") < err.index("accepted by the launch")
-    assert body["estimate_usd_micros"] == 428400
+    assert err.index("holds up to $0.91") < err.index("accepted by the launch")
+    assert body["estimate_usd_micros"] == 904400
     # The key goes to the service and nowhere else.
     assert worker.transfer_headers
     assert all("Authorization" not in h for h in worker.transfer_headers)
@@ -88,7 +88,12 @@ def test_replay_sends_the_same_key_and_digest(worker, tmp_path):
         sim.run_sim(str(path), artifacts_dir=str(outdir))
     assert refused.value.code == "batch_service_refused"
     open_requests = json.loads((outdir / OPEN_REQUESTS_FILENAME).read_text())["open"]
-    assert list(open_requests.values()) == [worker.creates[0]["job_id"]]
+    ((job,),) = open_requests.values()
+    assert job == {
+        "units": 1,
+        "job_id": worker.creates[0]["job_id"],
+        "body": worker.creates[0],
+    }
 
     report = sim.run_sim(str(path), artifacts_dir=str(outdir))
 
@@ -114,11 +119,16 @@ def test_a_changed_job_under_an_open_id_is_resubmitted_under_a_new_one(
 
     sim.run_sim(str(path), artifacts_dir=str(outdir))
 
-    first, conflicting, fresh = worker.creates
-    assert conflicting["job_id"] == first["job_id"]
-    assert conflicting["request_digest"] != first["request_digest"]
+    first, fresh = worker.creates
     assert fresh["job_id"] != first["job_id"]
-    assert fresh["request_digest"] != conflicting["request_digest"]
+    assert fresh["request_digest"] != first["request_digest"]
+    # The first one was withdrawn, and read back as over, before the second
+    # was sent: the two never held budget together.
+    assert worker.requests[first["job_id"]].document["state"] == "cancelled"
+    calls = [(method, path.rsplit("/", 1)[-1]) for method, path, _ in worker.calls]
+    cancelled = calls.index(("DELETE", first["job_id"]))
+    assert calls[cancelled + 1] == ("GET", first["job_id"])
+    assert calls[cancelled + 2] == ("POST", "requests")
 
 
 def test_request_unknown_is_retried_with_the_same_key(worker, tmp_path):
@@ -173,19 +183,19 @@ def test_estimate_only_prints_the_hold_and_submits_nothing(
     report = json.loads(captured.out)
     assert report["dry_run"] is True
     estimate = report["batch_service"]["estimate"]
-    assert estimate["hold_usd_micros"] == 428400
+    assert estimate["hold_usd_micros"] == 904400
     assert estimate["jobs"] == [
         {
             "units": 1,
             "shape": "sim",
             "max_seconds": 240,
-            "kill_seconds": 540,
+            "kill_seconds": 1140,
             "attempts_allowed": 2,
-            "per_attempt_usd_micros": 214200,
-            "hold_usd_micros": 428400,
+            "per_attempt_usd_micros": 452200,
+            "hold_usd_micros": 904400,
         }
     ]
-    assert "holds up to $0.43" in captured.err
+    assert "holds up to $0.91" in captured.err
     assert [(method, path) for method, path, _ in worker.calls] == [
         ("GET", "/v1/config")
     ]
@@ -195,7 +205,7 @@ def test_estimate_only_text_and_a_plain_dry_run_reads_nothing(worker, tmp_path, 
     path = write_request(tmp_path)
 
     assert main(["sim", str(path), "--estimate-only"]) == 0
-    assert "batch-service hold: up to $0.43 (1 job(s), shape sim)" in (
+    assert "batch-service hold: up to $0.91 (1 job(s), shape sim)" in (
         capsys.readouterr().out
     )
     worker.calls.clear()
@@ -203,6 +213,30 @@ def test_estimate_only_text_and_a_plain_dry_run_reads_nothing(worker, tmp_path, 
     assert "batch_service" not in json.loads(capsys.readouterr().out)
     assert worker.calls == []
     assert main(["sim", str(path), "--estimate-only", "--cancel", "klt-sim-x"]) == 2
+
+
+@pytest.mark.parametrize(
+    "mode", [["--batch-set"], ["--find-completed"], ["--list-jobs"], ["--op-lint"]]
+)
+def test_estimate_only_is_refused_before_a_mode_that_ignores_it(
+    worker, tmp_path, monkeypatch, capsys, mode
+):
+    """``--batch-set`` submits members of its own: reaching it with
+    ``--estimate-only`` would launch what the flag promises not to."""
+    from klayout_tools.cli import sim_cmd
+
+    def entered(*args, **kwargs):
+        raise AssertionError("the mode was dispatched")
+
+    for name in ("run_sim_set", "run_find_completed", "run_job_list", "run_op_sanity"):
+        monkeypatch.setattr(sim_cmd, name, entered)
+    monkeypatch.setenv("KLT_SIM_BACKEND", "batch-service")
+
+    code = main(["sim", *mode, str(write_request(tmp_path)), "--estimate-only"])
+
+    assert code == 2
+    assert f"cannot be combined with {mode[0]}" in capsys.readouterr().err
+    assert worker.calls == []
 
 
 def test_cancel_records_the_cancel_and_claims_no_termination(

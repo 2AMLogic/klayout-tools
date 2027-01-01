@@ -9,9 +9,9 @@
     "capacity_class": "spot",
     "max_seconds": 600
   },
-  "hold_usd_micros": 714000,
+  "hold_usd_micros": 1190000,
   "attempts_allowed": 2,
-  "estimate_usd_micros": 714000,
+  "estimate_usd_micros": 1190000,
   "budget": {
     "month": "2027-01",
     "limit_usd_micros": 9000000,
