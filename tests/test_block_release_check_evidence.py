@@ -177,7 +177,7 @@ def test_a_met_item_with_no_report_file_is_unverifiable(package):
 
     report = check_package(str(package))
 
-    assert _codes(report) == ["binding_unverifiable"]
+    assert _codes(report) == ["binding_unverifiable", "signoff_citation_mismatch"]
     assert (
         "T1 item 3 is met but cites no drc report file"
         in (report["failures"][0]["message"])
@@ -186,6 +186,10 @@ def test_a_met_item_with_no_report_file_is_unverifiable(package):
 
 def test_a_citation_pointer_selects_the_envelope_inside_a_composite(package):
     edit_json(package / "drc.json", lambda report: report.update(nested=dict(report)))
+    edit_json(
+        package / "signoff-manifest.json",
+        lambda manifest: manifest["evidence"]["3"].update(pointer="/nested"),
+    )
     edit_json(
         package / "signoff-report.json",
         lambda report: report["items"][2]["citation"].update(pointer="/nested"),
@@ -199,7 +203,7 @@ def test_a_citation_pointer_selects_the_envelope_inside_a_composite(package):
     )
     rewrite_checksums(package)
     report = check_package(str(package))
-    assert _codes(report) == ["binding_unverifiable"]
+    assert _codes(report) == ["binding_unverifiable", "signoff_citation_mismatch"]
     assert "no envelope at the cited place" in report["failures"][0]["message"]
 
 

@@ -17,6 +17,7 @@ from helpers.block_release_fixture import (
     pack,
     rewrite_checksums,
 )
+from klayout_tools import release_remote
 from klayout_tools.release_package import CHECKSUMS, NOTES, ReleaseError
 from klayout_tools.release_remote import (
     check_release,
@@ -210,6 +211,78 @@ def test_replacing_an_existing_release_is_explicit_and_complete(package, forge):
     assert check_release(REPO, TAG)["status"] == "pass"
 
 
+def test_two_writers_cannot_promote_each_others_drafts(
+    repo, tmp_path, monkeypatch, forge
+):
+    """Pause A after its draft download, then attempt B on the very same tag."""
+    grade_at_t1(monkeypatch, repo)
+    first, second = tmp_path / "pass", tmp_path / "pre"
+    commit = pack(repo, first, monkeypatch)["source"]["commit"]
+    # Same commit and filenames, different bytes and a lower supported status.
+    (repo / "examples/signoff/README.md").write_text("local edit")
+    assert pack(repo, second, monkeypatch)["release_status"] == "prerelease"
+    assert _files(first).keys() == _files(second).keys()
+    forge.seed_release(TAG, commit, {})
+    real = release_remote._require_contents
+    attempts = []
+
+    def compete(*args):
+        real(*args)
+        if not attempts:
+            attempts.append(True)
+            assert forge.release["isDraft"]
+            with pytest.raises(ReleaseError, match="already exists"):
+                publish_package(str(second), REPO, TAG, replace_existing=True)
+            assert forge.assets == _files(first)
+
+    monkeypatch.setattr(release_remote, "_require_contents", compete)
+    report = publish_package(str(first), REPO, TAG, replace_existing=True)
+    assert attempts and report["prerelease"] is False
+    assert forge.assets == _files(first)
+    assert check_release(REPO, TAG)["status"] == "pass"
+    assert not list(forge.root.glob("lock-*"))
+
+
+@pytest.mark.parametrize("change", ["asset", "body"])
+def test_the_public_bytes_are_read_again_after_draft_promotion(
+    package, forge, monkeypatch, change
+):
+    forge.seed_release(TAG, OTHER_COMMIT, {}, draft=True)
+    real = release_remote._gh
+
+    def alter_published(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if "--draft=false" in args:
+            if change == "asset":
+                (forge.root / "assets" / NOTES).write_text("different public bytes")
+            else:
+                forge.update_release(notes="another release's notes")
+        return result
+
+    monkeypatch.setattr(release_remote, "_gh", alter_published)
+    with pytest.raises(ReleaseError, match=NOTES):
+        publish_package(str(package), REPO, TAG, replace_existing=True)
+    assert not list(forge.root.glob("lock-*"))
+
+
+def test_a_release_created_during_lock_acquisition_is_left_alone(
+    package, forge, monkeypatch
+):
+    real = release_remote._gh
+
+    def competing_create(*args, **kwargs):
+        if "POST" in args:
+            forge.seed_release(TAG, OTHER_COMMIT, {"other": b"earlier upload"})
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(release_remote, "_gh", competing_create)
+    with pytest.raises(ReleaseError, match="changed before publication"):
+        publish_package(str(package), REPO, TAG)
+    assert _mutations(forge) == []
+    assert not list(forge.root.glob("lock-*"))
+    assert forge.assets == {"other": b"earlier upload"}
+
+
 @pytest.mark.parametrize(
     "step",
     [
@@ -291,7 +364,7 @@ def test_publish_checks_the_final_tag_even_after_a_successful_upload(
 ):
     if replace:
         forge.seed_release(TAG, OTHER_COMMIT, {}, draft=True)
-    found = iter([(False, None), (observed is not None, observed)])
+    found = iter([(False, None), (False, None), (observed is not None, observed)])
     monkeypatch.setattr(
         "klayout_tools.release_remote.look_up_tag", lambda repo, tag: next(found)
     )

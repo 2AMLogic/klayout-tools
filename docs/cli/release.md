@@ -58,8 +58,9 @@ jobs:
 - `permissions: contents: write` is what lets the job create the release. The
   workflow runs only where a caller asks for it.
 - **An existing release is never replaced by default.** A tag that already
-  has a release fails the publish step and leaves the release untouched; set
-  `replace-existing: true` to replace its assets and notes.
+  has a release fails the publish step and leaves the release untouched.
+  Set `replace-existing: true` to replace its assets and notes. The workflow
+  runs one job at a time for each repository and release tag.
 - A block that does not pass T1 is published with GitHub's **pre-release**
   flag, and its notes open by saying so.
 - The workflow uses the caller's tag by default. For a branch run,
@@ -88,7 +89,7 @@ A tagged release is a fixed, versioned package.
 | `render-full.png` | The full physical stream, every cell and datatype, in KLayout's default styles. |
 | `render-no-fill.png` | The full view with any cells and datatypes selected by `--fill-cells` and `--fill-datatypes` excluded. |
 | `signoff-manifest.json` | The block's signoff manifest, byte for byte. |
-| `signoff-report.json` | The `klt signoff --manifest --reproducible` report graded from it, with a portable name for any alternate checklist. |
+| `signoff-report.json` | The `klt signoff --manifest --reproducible` grade with portable diagnostic paths, a portable name for any alternate checklist and the resolved DRC and LVS parts of unmet item 11 groups. |
 | `drc.json`, `lvs.json` | Every DRC and LVS report T1 items 3, 4 and 11 were graded from, byte for byte: each member of a list, and a report whose check failed (`drc-2.json`, … after the first; `.json.gz` kept). A report two items share is packaged once. |
 | `layout-attestation.json` | The evidence T1 item 2 cites, when it cites a file. |
 | `extract.json` | A `klt extract` report given with `--extract-report`. |
@@ -165,12 +166,15 @@ is a `"release"` only when all three hold:
    checklist can earn a tier from `klt signoff` but supports only a
    pre-release. A missing or unknown build count also limits the package
    to a pre-release.
-2. The checkout has no uncommitted changes to tracked files. Git tracks
-   the manifest, layout, extract reports, netlist (including the default
-   named by LVS), any alternate checklist and every file the grader opened.
-   This includes evidence used only for grading, such as the item 8
-   characterization report, and files no citation names, such as the spec
-   an ERC report points to. Files under `PDK_ROOT` are not counted.
+2. The checkout has no uncommitted changes to tracked files. The named
+   commit supplies the manifest, layout, extract reports, netlist, alternate
+   checklist and every file the grader opened for the block. This includes
+   the characterization report for item 8 and the spec an ERC report names.
+   An external PDK installation under `PDK_ROOT` is excluded.
+   `pack` compares each path and its raw bytes with the commit tree even
+   when the index marks it `skip-worktree` or `assume-unchanged`. A path
+   through a symbolic link or bytes transformed by a checkout filter
+   (including an expanded LFS pointer) support only a pre-release.
 3. No T1 row rests on a command (`{"command": [...]}` evidence). Nothing
    shows which files a command read, so its result cannot be tied to the
    commit. Commit the report the command writes and cite that file.
@@ -195,7 +199,9 @@ Packing the same commit with identical inputs, options and tool versions
 gives the same bytes in every file, including the notes and `SHA256SUMS`.
 The gzip headers `pack` writes carry no file name or timestamp. Converted
 streams omit timestamps, and the `--reproducible` signoff report omits
-comparisons against the packing host's decks. Use repo-relative paths in
+comparisons against the packing host's decks. For an unreadable file,
+`pack` records the diagnostic path relative to the grading directory
+and writes `.` for the diagnostic working directory. Use repo-relative paths in
 the manifest and evidence reports. The package preserves those files
 byte for byte, including any paths they already contain.
 
@@ -260,7 +266,7 @@ by checksum. Each failure has a `code`.
 | `layout_conversion_mismatch` | The streams differ in top cell names or in geometry under any top cell or the selected cell. Each cell is compared separately with [`klt diff --flattened`](diff.md#flattened-mode---flattened). |
 | `layout_evidence_mismatch` | A packaged DRC or LVS report, either engine of a two-engine DRC report, an extract report, or the item 2 attestation describes another stream. |
 | `netlist_evidence_mismatch` | The packaged netlist is not the reference an LVS report compared (`environment.reference_sha256`), or not the one the provenance records. |
-| `signoff_citation_mismatch` | A packaged report is not the one the signoff report graded: its input digest, status or LVS reference digest differs from the citation's, or is missing. Also an LVS report behind a `met` row that does not pass `klt signoff`'s LVS rule (a `power_connectivity` mismatch, for example), and an LVS report whose `environment.layout_sha256` and `provenance.input.content_hash` differ. |
+| `signoff_citation_mismatch` | A met row's manifest pin disagrees with its citation, or the packaged report contradicts the graded input digest, status, deck, coverage disclosure or LVS reference. Also covers a met row whose LVS report fails the signoff rule, or an LVS report whose `environment.layout_sha256` and `provenance.input.content_hash` differ. |
 | `evidence_missing` | A file required by the bindings below is missing or unreadable. |
 | `evidence_private` | The manifest or the signoff report redacts coverage names. See [Private coverage names](#private-coverage-names). |
 | `binding_unverifiable` | A link cannot be verified. See below. |
@@ -280,6 +286,17 @@ outside this stream comparison. A report can record a failing verdict.
 Evidence for another stream fails `check` even on a pre-release.
 Evidence the signoff could not read as a report of the item's kind
 (`unreadable_evidence`, `wrong_kind`, …) is not packaged or checked.
+
+The checker compares each met row's manifest `content_hash` with the
+graded citation at the same file or command and JSON pointer. It reads
+the recorded deck digests and DRC coverage directly from the packaged
+reports, including both sides of a cross-check. It runs no manifest
+commands and needs no installed copy of the cited deck.
+
+For an unmet item 11, `detail.cited_evidence.parts` preserves the resolved
+physical reports even if a single group failed or another part could
+not be read. Each distinct LVS comparison needs its own link to the
+packaged stream.
 
 - **DRC reports** and **LVS reports that hashed the layout**: the report's
   layout-role `provenance.input.content_hash` must be the stream's digest.
@@ -372,15 +389,23 @@ Nothing on the forge is changed, and `status` is `"refused"`, when:
 | `tag_commit_mismatch` | The tag already resolves to a commit other than the package's. |
 | `tag_unresolved` | The tag already exists but does not lead to a commit, so it cannot be compared with the package's. |
 
-With `--replace-existing`, an existing release's assets are made exactly the
-package's (stale ones deleted) and its notes, title and flags rewritten. The
-release is **withdrawn while that happens**: it becomes a draft pre-release
-before the first asset changes, and is published again once the uploaded
-assets are confirmed. If a step fails in between, the release stays a draft
-and the command exits `1`; running it again finishes the replacement.
+After those checks, `publish` creates a temporary Git ref at
+`refs/klt-release-locks/<SHA-256 of the tag name>` pointing at the source
+commit. Only one publisher can create the ref. A second writer exits `1`
+before modifying the release. This also protects CLI runs outside the
+workflow. The publisher deletes its ref on success or failure. If the
+process is killed or cleanup fails, the next attempt reports the lock
+path. Confirm that the writer has stopped before removing a leftover ref.
+
+With `--replace-existing`, the release becomes a draft pre-release before
+the first asset changes. The publisher removes stale assets, uploads the
+new ones and verifies the draft bytes before publishing again with the new
+notes, title and flags. If a step fails in between, the release stays a draft
+and the command exits `1`. Running it again finishes the replacement.
 Publishing a draft without a tag uses the package's source commit as the
-target. After creation or replacement, `publish` resolves the tag again
-and reports an error if it fails to resolve to that commit.
+target. After creation or replacement, `publish` checks the public notes,
+flags and tag commit, then downloads the public assets and compares every
+file with the checked copy before releasing the lock.
 
 ```json
 {

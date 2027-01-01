@@ -45,9 +45,11 @@ from .release_check_context import Context, Findings, read_context
 from .release_citations import (
     REQUIRED_ROLES,
     cited_document,
+    disclosure_mismatches,
     drc_engines,
     pdk_identity,
     shipped_citations,
+    unmatched_pins,
 )
 from .release_package import (
     LAYOUT_ITEM,
@@ -55,6 +57,7 @@ from .release_package import (
     ROLE_DRC_REPORT,
     ROLE_LAYOUT_ATTESTATION,
     ROLE_LVS_REPORT,
+    SIGNOFF_MANIFEST,
     ReleaseError,
     bare_hex,
     file_sha256,
@@ -398,6 +401,12 @@ def _check_reports(row: Mapping[str, Any], context: Context) -> None:
         else:
             _check_lvs_grade(row, entry, name, envelope, context)
             _check_lvs(name, envelope, context)
+        for field in disclosure_mismatches(row, context.manifest, entry, envelope):
+            context.findings.add(
+                "signoff_citation_mismatch",
+                f"T1 item {row['id']} quotes {field} inconsistent with {name}",
+                name,
+            )
 
 
 def _check_attestation(row: Mapping[str, Any], context: Context) -> None:
@@ -450,6 +459,13 @@ def check_evidence(
             _check_attestation(row, context)
         elif isinstance(item, int) and item in REQUIRED_ROLES:
             _check_reports(row, context)
+        for label in unmatched_pins(row, manifest):
+            findings.add(
+                "signoff_citation_mismatch",
+                f"T1 item {item} is met but its manifest content_hash for "
+                f"'{label}' does not match the graded citation",
+                SIGNOFF_MANIFEST,
+            )
     for name, document in context.extracts:
         envelope = document if isinstance(document, Mapping) else {}
         _bind_layout("extract", name, envelope, context)

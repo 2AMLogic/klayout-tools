@@ -60,6 +60,11 @@ def test_the_workflow_is_callable_only_and_needs_no_more_than_it_says():
     assert list(workflow[True]) == ["workflow_call"]
     assert workflow["permissions"] == {"contents": "read"}
     assert job["permissions"] == {"contents": "write"}
+    assert job["concurrency"] == {
+        "group": "klt-release-${{ github.repository }}-"
+        "${{ inputs.tag || github.ref_name }}",
+        "cancel-in-progress": False,
+    }
     inputs = workflow[True]["workflow_call"]["inputs"]
     assert inputs["replace-existing"]["default"] is False
     assert inputs["publish"]["default"] is True

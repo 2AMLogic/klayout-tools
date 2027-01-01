@@ -353,8 +353,10 @@ def test_a_prerelease_relabelled_as_a_release_is_caught(package):
     assert _codes(report) == ["release_status_mismatch"]
 
 
-def test_both_engines_of_a_drc_crosscheck_must_agree_on_the_pdk(package):
-    path = package / "drc.json"
+def test_both_engines_of_a_drc_crosscheck_must_agree_on_the_pdk(
+    repo, tmp_path, monkeypatch
+):
+    path = repo / EXAMPLE / "drc.json"
     drc = json.loads(path.read_text())
     drc["provenance"]["pdk"] = {"name": "sky130A", "version": "r1"}
     crosscheck = {
@@ -363,13 +365,12 @@ def test_both_engines_of_a_drc_crosscheck_must_agree_on_the_pdk(package):
         "reports": {"curated": drc, "native": drc},
     }
     path.write_text(json.dumps(crosscheck))
-    pdk = {"name": "sky130A", "revision": "r1", "source": "drc_report"}
-    edit_json(package / "provenance.json", lambda p: p.update(pdk=pdk))
-    rewrite_checksums(package)
-    assert check_package(str(package))["status"] == "pass"
+    commit(repo, "grade both engines")
+    package = tmp_path / "pkg"
+    assert pack(repo, package, monkeypatch)["check"]["status"] == "pass"
 
     edit_json(
-        path,
+        package / "drc.json",
         lambda r: r["reports"]["native"]["provenance"]["pdk"].update(version="r2"),
     )
     rewrite_checksums(package)

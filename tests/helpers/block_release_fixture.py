@@ -306,6 +306,16 @@ if broken == command and (not flag or "--" + flag in args):
 release = load(state, None)
 if args[0] == "api":
     rest = args[1].split("/git/", 1)[1]
+    if rest == "refs" and option("--method") == "POST":
+        ref = option("-f").removeprefix("ref=refs/klt-release-locks/")
+        try:
+            (root / ("lock-" + ref)).touch(exist_ok=False)
+        except FileExistsError:
+            fail("Reference already exists (HTTP 422)")
+        sys.exit(0)
+    if rest.startswith("refs/klt-release-locks/") and option("--method") == "DELETE":
+        (root / ("lock-" + rest.split("/")[-1])).unlink()
+        sys.exit(0)
     kind = "refs" if rest.startswith("ref/") else "tags"
     name = rest.split("tags/", 1)[1]
     table = load(tags, {}).get(kind, {})
@@ -320,6 +330,7 @@ if release is None or release["tagName"] != tag:
 elif command == "release create":
     fail("a release with the same tag name already exists")
 if command == "release view":
+    release["body"] = release["notes"]
     print(os.environ.get("GH_FAKE_VIEW_OUTPUT") or json.dumps(release))
 elif command == "release download":
     for path in assets.iterdir():

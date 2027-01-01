@@ -2,12 +2,8 @@
 package (``klt release check --repo/--tag`` and ``klt release publish``,
 issue #12407).
 
-Both go through the ``gh`` CLI -- the one external tool this verb wraps --
-so authentication, hosts and rate limits are ``gh``'s. Every call is one
-:func:`_gh` invocation; a failed one raises
-:class:`~.release_package.ReleaseError` carrying the command and its stderr,
-and the ``gh`` version reported is the one ``gh --version`` printed, ``null``
-when that cannot be parsed.
+Both use the ``gh`` CLI for authentication and forge operations. A failed
+call raises :class:`~.release_package.ReleaseError` with its command and stderr.
 
 **Checking** downloads the release's assets into a scratch directory, runs
 the local package check on them, and adds what only the forge can answer:
@@ -15,14 +11,9 @@ the tag resolves -- through an annotated tag to its commit -- to the commit
 the provenance names, the release is not a draft, and a package that is not
 a passing release is flagged as a GitHub pre-release.
 
-**Publishing** refuses by default to touch a tag that already has a release,
-and refuses a tag that resolves to another commit or to none, before it
-changes anything. A release it replaces is first made a draft pre-release,
-and published again only once its assets are the package's, so a failure part
-way never leaves mixed assets on a public release. The package is copied once
-and that copy is both checked and uploaded, so a file edited meanwhile cannot
-reach the release. What it then creates is read back, asset bytes included,
-and compared with what was asked for.
+**Publishing** checks and uploads a private copy under a per-tag writer
+lock. During replacement the release stays a draft pre-release until its
+assets match the copy. The public assets are checked before unlocking.
 """
 
 from __future__ import annotations
@@ -33,21 +24,22 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import quote
 
 from .release_check import check_package
 from .release_package import (
-    CHECKSUMS,
     NOTES,
     STATUS_RELEASE,
     ReleaseError,
     file_sha256,
-    parse_checksums,
     read_bytes,
+    sha256_hex,
 )
 
-_VIEW_FIELDS = "tagName,isDraft,isPrerelease,assets,url"
+_VIEW_FIELDS = "tagName,isDraft,isPrerelease,assets,url,body"
 #: Annotated tags can point at annotated tags; follow this many at most.
 _MAX_TAG_HOPS = 5
 
@@ -297,6 +289,35 @@ def _require_contents(repo: str, tag: str, directory: str, names: list[str]) -> 
         )
 
 
+@contextmanager
+def _publication_lock(repo: str, tag: str, commit: str) -> Iterator[None]:
+    """Exclude other publishers on this tag through the final readback.
+
+    A Git ref can only be created once. Use a dedicated namespace outside
+    branches and tags, separate from the release and its assets. Never
+    delete a competing writer's ref or take over a possibly live lock.
+    """
+    ref = f"klt-release-locks/{sha256_hex(tag.encode('utf-8'))}"
+    endpoint = f"repos/{repo}/git/refs"
+    try:
+        _gh(
+            "api",
+            endpoint,
+            "--method",
+            "POST",
+            "-f",
+            f"ref=refs/{ref}",
+            "-f",
+            f"sha={commit}",
+        )
+    except ReleaseError as exc:
+        raise ReleaseError(f"cannot lock {repo}@{tag} (refs/{ref}): {exc}") from exc
+    try:
+        yield
+    finally:
+        _gh("api", f"{endpoint}/{ref}", "--method", "DELETE")
+
+
 def _upload(
     directory: str,
     repo: str,
@@ -324,7 +345,6 @@ def _upload(
     if existing is None:
         flags = ["--prerelease"] if prerelease else []
         _gh("release", "create", tag, *fields, *flags, *paths)
-        _require_contents(repo, tag, directory, names)
         return
     _gh("release", "edit", tag, "--repo", repo, "--draft=true", "--prerelease=true")
     _require_state(repo, tag, "the release withdrawn for", draft=True, prerelease=True)
@@ -394,14 +414,8 @@ def publish_package(
     """Publish the package in ``directory`` as the release for ``tag`` in
     ``repo`` and return the ``klt release publish`` payload.
 
-    ``status`` is ``"refused"`` -- and nothing on the forge is changed --
-    when the package fails its own check, when a release for the tag exists
-    and ``replace_existing`` is not set, or when the tag already exists and
-    does not resolve to the package's commit. Otherwise the release is created (or
-    replaced) targeting the package's source commit, flagged as a pre-release
-    unless the package is a passing release, and read back: a published
-    release whose tag, assets or flags are not what was asked for raises
-    :class:`ReleaseError`."""
+    A refusal leaves the forge unchanged. Failure to acquire the writer
+    lock or verify the published release raises :class:`ReleaseError`."""
     with tempfile.TemporaryDirectory(prefix="klt-release-") as scratch:
         _snapshot(directory, scratch)
         return _publish(scratch, repo, tag, replace_existing)
@@ -412,18 +426,6 @@ def _publish(
 ) -> dict[str, Any]:
     """:func:`publish_package` on a private copy of the package."""
     check = check_package(directory)
-    names = (
-        sorted(
-            [
-                *parse_checksums(
-                    read_bytes(os.path.join(directory, CHECKSUMS), CHECKSUMS)
-                ),
-                CHECKSUMS,
-            ]
-        )
-        if check["status"] == "pass"
-        else []
-    )
     existing = view_release(repo, tag)
     found_tag = look_up_tag(repo, tag)
     base = {
@@ -438,6 +440,24 @@ def _publish(
     refusal = _refused(check, existing, found_tag, tag, replace_existing)
     if refusal is not None:
         return {**base, **refusal}
+    with _publication_lock(repo, tag, check["source_commit"]):
+        # A writer may have finished between the read-only refusal checks
+        # and acquisition. Revalidate before touching the release.
+        if view_release(repo, tag) != existing or look_up_tag(repo, tag) != found_tag:
+            raise ReleaseError(f"release or tag {tag} changed before publication")
+        return _publish_locked(directory, repo, tag, check, existing, base)
+
+
+def _publish_locked(
+    directory: str,
+    repo: str,
+    tag: str,
+    check: dict[str, Any],
+    existing: dict[str, Any] | None,
+    base: dict[str, Any],
+) -> dict[str, Any]:
+    # The checked snapshot contains exactly SHA256SUMS and its listed files.
+    names = sorted(os.listdir(directory))
     _upload(directory, repo, tag, names, check, existing)
     published_commit = resolve_tag(repo, tag)
     if published_commit != check["source_commit"]:
@@ -454,6 +474,11 @@ def _publish(
         prerelease=prerelease,
         names=names,
     )
+    _require_contents(repo, tag, directory, names)
+    notes = read_bytes(os.path.join(directory, NOTES), NOTES)
+    body = published.get("body")
+    if not isinstance(body, str) or body.encode().splitlines() != notes.splitlines():
+        raise ReleaseError(f"published notes for {tag} differ from {NOTES}")
     return {
         **base,
         "status": "published",

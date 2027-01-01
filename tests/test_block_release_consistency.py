@@ -22,7 +22,6 @@ from helpers.block_release_fixture import (
     sha256,
 )
 from klayout_tools import release_remote
-from klayout_tools.lvs import run_lvs
 from klayout_tools.release_check import check_package
 from klayout_tools.release_package import NOTES, SIGNOFF_REPORT, ReleaseError
 from klayout_tools.release_remote import publish_package
@@ -121,50 +120,53 @@ def test_both_engines_are_bound_to_the_stream_and_disclosed(
         failure = check_package(str(out))["failures"][0]
         assert failure["file"] == "drc.json"
         assert "(native engine)" in failure["message"]
-    assert _codes(out) == ["binding_unverifiable"]
+    assert _codes(out) == ["binding_unverifiable", "signoff_citation_mismatch"]
 
 
-def _second_lvs(repo, monkeypatch) -> None:
-    """Compare a second extracted netlist, with one device renamed."""
-    example = repo / EXAMPLE
-    text = (example / "layout.spice").read_text().replace("\nMA ", "\nMC ")
-    (example / "second.spice").write_text(text)
-    request = json.loads((example / "lvs.request.json").read_text())
-    request["layout"]["netlist"] = "second.spice"
-    (example / "second.request.json").write_text(json.dumps(request))
-    monkeypatch.chdir(repo)
-    result = run_lvs(str(EXAMPLE / "second.request.json"))
-    assert result["status"] == "match"
-    (example / "second-lvs.json").write_text(json.dumps(result))
+@pytest.mark.parametrize("engine", [None, "curated", "native"])
+@pytest.mark.parametrize("change", ["deck", "coverage"])
+def test_each_drc_disclosure_is_bound_even_if_the_layout_and_status_match(
+    repo, tmp_path, monkeypatch, engine, change
+):
+    if engine:
+        _crosscheck(repo)
+    out = tmp_path / "pkg"
+    assert pack(repo, out, monkeypatch)["check"]["status"] == "pass"
+
+    def change_report(document):
+        report = document["reports"][engine] if engine else document
+        if change == "deck":
+            report["provenance"]["deck"]["content_hash"] = OTHER
+        else:
+            report["coverage"]["rules_skipped"] = ["another.rule"]
+
+    edit_json(out / "drc.json", change_report)
+    rewrite_checksums(out)
+    assert _codes(out) == ["signoff_citation_mismatch"]
 
 
-def test_an_lvs_report_cited_only_for_item_11_is_packaged_and_bound(
+def test_a_met_coverage_declaration_must_still_describe_the_report(
     repo, tmp_path, monkeypatch
 ):
-    _second_lvs(repo, monkeypatch)
-    path = str(EXAMPLE / "second-lvs.json")
-    edit_json(
-        repo / EXAMPLE / "manifest.json", lambda m: m["evidence"].update({"11": [path]})
-    )
-    commit(repo, "cite a second LVS report")
-    from klayout_tools import release_pack_evidence
+    coverage = json.loads((repo / EXAMPLE / "drc.json").read_text())["coverage"]
+    fields = ("rules_skipped", "layers_in_stream_without_rules", "deck_scope")
 
-    real = release_pack_evidence.build_tier_report
+    def require_disclosure(manifest):
+        manifest["require_coverage_disclosure"] = True
+        manifest["evidence"]["3"]["coverage_disclosed"] = {
+            f: coverage[f] for f in fields
+        }
 
-    def with_parts(manifest, **kwargs):
-        report = real(manifest, **kwargs)
-        part = {"file": path, "kind": "lvs", "check_status": "match"}
-        report["items"][10]["citation"] = {"parts": [part]}
-        return report
-
-    monkeypatch.setattr(release_pack_evidence, "build_tier_report", with_parts)
+    edit_json(repo / EXAMPLE / "manifest.json", require_disclosure)
+    commit(repo, "require disclosure of coverage gaps")
     out = tmp_path / "pkg"
-    report = pack(repo, out, monkeypatch)
-    assert (out / "lvs-2.json").read_bytes() == (repo / path).read_bytes()
-    failures = report["check"]["failures"]
-    assert [(f["code"], f["file"]) for f in failures] == [
-        ("binding_unverifiable", "lvs-2.json")
-    ]
+    assert pack(repo, out, monkeypatch)["check"]["status"] == "pass"
+    edit_json(
+        out / "signoff-manifest.json",
+        lambda m: m["evidence"]["3"]["coverage_disclosed"].update(rules_skipped=[]),
+    )
+    rewrite_checksums(out)
+    assert _codes(out) == ["signoff_citation_mismatch"]
 
 
 def test_a_met_item_11_must_cite_an_lvs_report(package):

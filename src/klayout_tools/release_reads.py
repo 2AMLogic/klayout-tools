@@ -15,6 +15,7 @@ A command runs in a process of its own and is not seen here.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 import sysconfig
 from collections.abc import Iterable, Iterator
@@ -34,6 +35,8 @@ def _signature(path: str) -> _Signature | None:
         found = os.stat(path)
     except (OSError, ValueError):
         return None
+    if not stat.S_ISREG(found.st_mode):
+        return None
     return (
         found.st_dev,
         found.st_ino,
@@ -50,9 +53,11 @@ def _tool_directories(root: str) -> tuple[str, ...]:
     the checkout at ``root`` is left out, or it would hide the block's files."""
     names = ("stdlib", "platstdlib", "purelib", "platlib")
     paths = [os.path.dirname(__file__), *map(sysconfig.get_path, names)]
-    paths.append(os.environ.get("PDK_ROOT", ""))
-    found = [os.path.join(os.path.realpath(path), "") for path in paths if path]
     checkout = os.path.join(os.path.realpath(root), "")
+    pdk = os.environ.get("PDK_ROOT")
+    if pdk and not os.path.realpath(pdk).startswith(checkout):
+        paths.append(pdk)
+    found = [os.path.join(os.path.realpath(path), "") for path in paths if path]
     return tuple(path for path in found if not checkout.startswith(path))
 
 
@@ -80,11 +85,11 @@ class Reads:
         directories, own = _tool_directories(root), _tool_files()
         return [
             path
-            for path in self._first
-            if os.path.isfile(path)
-            and (real := os.path.realpath(path)) not in own
-            and not real.startswith(directories)
-            and ".git" not in real.split(os.sep)
+            for path, signature in self._first.items()
+            if signature is not None
+            and path not in own
+            and not path.startswith(directories)
+            and ".git" not in path.split(os.sep)
         ]
 
     def require_unchanged(self, paths: Iterable[str]) -> None:

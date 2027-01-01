@@ -82,11 +82,26 @@ def grade(
     try:
         with reproducible_rendering(True):
             report = build_tier_report(
-                manifest, tiers_doc=tiers_doc, repo_root=repo_root
+                manifest,
+                tiers_doc=tiers_doc,
+                repo_root=repo_root,
+                include_power_parts=True,
             )
     except (SignoffError, DesignEvidenceTiersError) as exc:
         raise ReleaseError(f"could not grade '{manifest_path}': {exc}") from exc
+    _portable_diagnostics(report)
     return data, manifest, report
+
+
+def _portable_diagnostics(report: dict[str, Any]) -> None:
+    """Express signoff's absolute unreadable-file diagnostics from the
+    grading directory. Preserve the manifest and evidence bytes verbatim."""
+    for row in t1_rows(report):
+        detail = row.get("detail")
+        if row.get("reason") == "unreadable_evidence" and isinstance(detail, dict):
+            if "path" in detail and "cwd" in detail:
+                detail["path"] = os.path.relpath(detail["path"], detail["cwd"])
+                detail["cwd"] = "."
 
 
 def _package_name(stem: str, index: int, data: bytes) -> str:
@@ -222,11 +237,13 @@ def _git(root: str, *args: str) -> str | None:
     or the command fails."""
     try:
         result = subprocess.run(
-            ["git", "-C", root, *args], capture_output=True, text=True, check=False
+            ["git", "--no-replace-objects", "-C", root, *args],
+            capture_output=True,
+            check=False,
         )
     except OSError:
         return None
-    return result.stdout if result.returncode == 0 else None
+    return os.fsdecode(result.stdout) if result.returncode == 0 else None
 
 
 def checkout_head(root: str) -> str | None:
@@ -248,7 +265,7 @@ def repository_root(explicit: str | None, manifest_path: str) -> str:
 
 
 def _relative_input(root: str, path: str) -> str | None:
-    relative = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
+    relative = os.path.relpath(path, root)
     if relative == os.pardir or relative.startswith(os.pardir + os.sep):
         return None
     return relative.replace(os.sep, "/")
@@ -260,23 +277,34 @@ def checklist_label(root: str, path: str) -> str:
     return f"./{relative}" if relative else os.path.basename(path)
 
 
-def _untracked(root: str, inputs: list[str]) -> list[str]:
-    """Report repo-relative names, or just the basename for external inputs.
-    External files are untracked even if their basename exists in the repo."""
-    relative = set()
-    untracked = []
-    # The grader opens by absolute path what a citation names relatively.
-    for path in {os.path.realpath(path): path for path in inputs}.values():
+def _input_state(root: str, head: str, inputs: list[str]) -> tuple[list[str], bool]:
+    """Names absent from the commit and whether any tracked bytes differ.
+
+    Look up the opened path itself, before following any links. Only regular
+    blobs reached without links can be verified this way. Compare raw bytes
+    with those blobs independently of Git's index flags and clean filters.
+    A failed tree or hash read cannot establish a clean source.
+    """
+    relative: set[str] = set()
+    untracked: set[str] = set()
+    for path in inputs:
         inside = _relative_input(root, path)
         if inside is None:
-            untracked.append(os.path.basename(path))
+            untracked.add(os.path.basename(path))
+        elif os.path.realpath(path) != os.path.join(os.path.realpath(root), inside):
+            untracked.add(inside)
         else:
             relative.add(inside)
-    if relative:
-        listed = _git(root, "--literal-pathspecs", "ls-files", "-z", "--", *relative)
-        tracked = set((listed or "").split("\0"))
-        untracked.extend(path for path in relative if path not in tracked)
-    return sorted(untracked)
+    tree = _git(root, "ls-tree", "-rz", head)
+    blobs = {}
+    for record in (tree or "").split("\0"):
+        metadata, _, path = record.partition("\t")
+        if path in relative and metadata.startswith(("100644 ", "100755 ")):
+            blobs[path] = metadata.split()[2]
+    untracked.update(relative - blobs.keys())
+    expected = list(blobs.values())
+    hashed = _git(root, "hash-object", "--no-filters", "--", *blobs) if blobs else ""
+    return sorted(untracked), hashed is None or hashed.splitlines() != expected
 
 
 def source_identity(
@@ -286,7 +314,7 @@ def source_identity(
     and whether the package and grading inputs are that commit's files.
 
     Read from git at ``root``: ``HEAD``, whether a tracked file is modified
-    (``dirty``) and which ``inputs`` are not tracked files
+    (``dirty``) and which ``inputs`` cannot be verified as committed files
     (``untracked_inputs``). Without a git checkout ``declared``
     (``--source-commit``) is recorded as given, with both unknown
     (``null``) -- which :func:`~.release_package.release_status` reads as a
@@ -321,12 +349,13 @@ def source_identity(
         raise ReleaseError(
             f"--source-commit {declared} is not the checkout's HEAD ({head})"
         )
+    untracked, changed = _input_state(root, head, inputs)
     status = _git(root, "status", "--porcelain", "--untracked-files=no")
     return {
         "commit": head,
         "origin": "git",
-        "dirty": None if status is None else bool(status.strip()),
-        "untracked_inputs": _untracked(root, inputs),
+        "dirty": None if status is None else changed or bool(status.strip()),
+        "untracked_inputs": untracked,
     }
 
 

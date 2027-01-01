@@ -39,8 +39,12 @@ from .release_package import (
     report_pdk,
     t1_rows,
 )
-from .signoff_coverage_ratchet import read_coverage_ratchet
+from .signoff_coverage_disclosure import drc_coverage_disclosure, item3_coverage_verdict
+from .signoff_coverage_ratchet import COVERAGE_FIELDS, read_coverage_ratchet
+from .signoff_deck_drift import deck_drift_disclosure
 from .signoff_disclosed_evidence import lookup_evidence
+from .signoff_drc_crosscheck import crosscheck_disclosure
+from .signoff_runset import reproducible_rendering
 
 #: ``T1 item: (envelope kind to keep or None for any, packaged role)`` for
 #: the items whose whole evidence is one kind of report.
@@ -128,7 +132,10 @@ def _declared(
         graded = [row] * len(members)
     return [
         ({"file": member} if isinstance(member, str) else member, verdict)
-        for member, verdict in zip(members, graded, strict=True)
+        for part, verdict in zip(members, graded, strict=True)
+        for member in (
+            part if item == POWER_ITEM and isinstance(part, list) else [part]
+        )
         if isinstance(member, (str, Mapping)) and isinstance(verdict, Mapping)
     ]
 
@@ -140,6 +147,81 @@ def _key(entry: Mapping[str, Any]) -> tuple[str | None, str | None, str | None]:
     if isinstance(command, list):
         file, command = None, shlex.join(str(part) for part in command)
     return file, None if file else _text(command), _text(entry.get("pointer"))
+
+
+def unmatched_pins(
+    row: Mapping[str, Any], manifest: Mapping[str, Any]
+) -> Iterator[str]:
+    """Check every manifest pin before deduplication. A stale pin is a
+    legitimate reason for an unmet item, never for a met one."""
+    if row.get("status") != "met":
+        return
+    quoted = _quoted(row)
+    for member, _ in _declared(row, manifest):
+        pin = member.get("content_hash")
+        if pin is None:
+            continue
+        key = _key(member)
+        matches = [entry for entry in quoted if _key(entry) == key]
+        if not matches or any(entry.get("content_hash") != pin for entry in matches):
+            yield key[0] or key[1] or "unnamed evidence"
+
+
+def _coverage_matches(
+    row: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    envelope: Mapping[str, Any],
+) -> bool:
+    """Reproduce the grader's disclosure, including the optional five-field
+    ratchet and any required declaration on a met item 3."""
+    ratchet = read_coverage_ratchet(dict(manifest))
+    item3 = row["id"] == DRC_ITEM
+    met = row.get("status") == "met"
+    widened = item3 and (met or row.get("reason") == "coverage_undisclosed")
+    fields = ratchet.fields if widened else COVERAGE_FIELDS
+    coverage = drc_coverage_disclosure("drc", envelope, fields)
+    if entry.get("coverage") != coverage:
+        return False
+    if item3 and met and ratchet.on:
+        for spec, _ in _declared(row, manifest):
+            if _key(spec) == _key(entry):
+                verdict = item3_coverage_verdict(
+                    DRC_ITEM,
+                    ratchet,
+                    dict(spec),
+                    ("met", None, dict(entry), {}),
+                    envelope,
+                )
+                if verdict[0] != "met":
+                    return False
+    return True
+
+
+def disclosure_mismatches(
+    row: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    envelope: Mapping[str, Any],
+) -> list[str]:
+    """Compare what signoff actually quotes, without consulting local decks
+    or running commands from a downloaded manifest."""
+    kind = entry.get("kind")
+    if kind not in ("drc", "lvs") or (
+        "graded_reason" in entry and row.get("status") != "met"
+    ):
+        return []  # The manifest fallback carries no disclosures.
+    with reproducible_rendering():
+        expected = deck_drift_disclosure(kind, dict(envelope))
+    if kind == "drc":
+        expected["drc_crosscheck"] = (crosscheck_disclosure(envelope) or {}).get(
+            "drc_crosscheck"
+        )
+    mismatches = [key for key, value in expected.items() if entry.get(key) != value]
+    if kind == "drc" and not withholds_names(manifest, entry):
+        if not _coverage_matches(row, manifest, entry, envelope):
+            mismatches.append("coverage")
+    return mismatches
 
 
 def row_citations(
