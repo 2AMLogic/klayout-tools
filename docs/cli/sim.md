@@ -292,8 +292,9 @@ this document (and the code) win.
   and planned job count. A top-level `diagnostics[]` carries the report-level
   pre-flight warnings the real run would report (`model_bin_range_preflight`,
   `save_all_supersedes`, `supply_v_near_miss`, `model_option_excluded`,
-  `res_mismatch_offset`), each printed as a `diagnostic:` line by the text
-  rendering; it is absent when there is none (issue #10314).
+  `res_mismatch_offset`, and `par_call_cap` for ngspice batch sweeps). The
+  text format prints a `diagnostic:` line for each entry. The field is absent
+  when there are no findings (issue #10314).
 - `--fail-on-diagnostic` — grade any corner that emitted this diagnostic
   `code` as `status: "inconclusive"` rather than `pass`/`fail` ("the solve
   did not convincingly converge", reported as a distinct claim from "the
@@ -20706,7 +20707,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `engine_aborted`   | The engine exited with a non-zero code (`corners[].engine_exit_code`) without a classifiable cause in its log. (A clean exit that wrote no log, or a non-zero exit with no log file at all, is reported as `unknown` with the exit status and output tail, issue #3016.) Always `error`; accepted by `options.fail_on_diagnostic`. The message carries the exit code and the last ~20 lines of engine stderr/stdout/log, also with `keep_artifacts: false` and on the batch backend. When a corner carries `engine_aborted` or `engine_killed`, its per-measurement `measurement ... produced no value` diagnostics are omitted (the measurement results stay `error`), so `diagnostics[0]` names the cause (issue #3067). |
 | `measurement`      | A declared `.meas` produced no value (missing, not a `"fail"` — see below). |
 | `measurement_absent` | Issue #2925. An `optional: true` measurement produced no value (`severity: "info"`; the measurement is `status: "absent"` and the corner is not graded `error` for it -- by default it may still grade `pass`). Two ways to make absence fail the grade: select the code in `options.fail_on_diagnostic` (request-wide, distrusts the whole corner) or declare `on_absent: "inconclusive"` on the measurement (issue #11903, per measurement, adds the `measurement_unevaluated` marker). See "Optional measurements". |
-| `par_call_cap`     | Issue #4084. ngspice aborts a file at its 99-calls-per-file `par()` limit (`ERROR: More than 99 function calls to par()`); every measurement then reports only `produced no value`. Emitted as an `error` classified from the log, and as a `warning` before ngspice runs when the emitted deck holds more than 99 `par(` calls. Workaround: expose the current as a node voltage through a 1 ohm CCVS and `FIND v(node)`, or capture the sweep with `options.waveforms`. |
+| `par_call_cap`     | Issues #4084 and #12419. KLT warns when an ngspice deck contains more than 99 `par()` calls. A `batch` client counts calls in `measurements[].spice` once per sweep and warns on stderr before the first upload, including with `--submit-only` or `--format json`. Splitting jobs leaves the same cards in each deck. A dry run includes the warning in top-level `diagnostics[]`. The worker still checks each emitted deck and reports an `error` if the log says `More than 99 function calls to par()`. To reduce the count, expose the current as a node voltage through a 1 ohm CCVS and use `FIND v(node)`, or capture the sweep with `options.waveforms`. |
 | `no_such_vector`   | ngspice's own `Error: no such vector as ...` — emitted *alongside* `measurement` when the missing signal's name never resolved to a vector at all (issue #2521). See "Saved signal set (`save all`)" above for what this can and cannot tell you. |
 | `step_failed`      | An `analysis_steps[]` step's analysis produced no plot of its own (it failed, or the run ended before it) — read from `klt`'s own step markers in the log, never inferred from measurements. The step's own measurements are reported `value: null`/`status: "error"` under this one diagnostic (issue #2482). See "Several solves per corner" above. |
 | `derived_input_unavailable` | A measurement computed from other results (a derived measurement, or a step `expr` reading an earlier step) was **not graded** because at least one of its inputs produced no value in this corner (issue #2482). Distinguishes "an input was missing" from a derived expression that itself failed, which is an ordinary `measurement` diagnostic. |
@@ -21232,8 +21233,10 @@ rawfiles (`Flags: real`) are unaffected and continue to report bare floats.
 
 A DC family or AC response is one `options.waveforms: true` run (with
 `options.capture_only: true` when there are no scalar measurements), not one
-`.meas ... AT=` card per point. Per-point `par()` measurements also hit
-ngspice's 99-call cap (`par_call_cap`, above). Two failures that used to
+`.meas ... AT=` card per point. Per-point `par()` measurements can
+exceed KLT's warning threshold of 99 calls per file (`par_call_cap`, above).
+The warning allows the run to proceed. For example, ngspice 47 can handle
+100 calls in a deck. Two failures that used to
 surface only as `produced no value` now name their cause: a `.meas ac ... AT=`
 on a sweep with fewer than 2 data rows (e.g. `ac lin 2 ...`) says the sweep is
 too sparse and suggests a denser `dec` sweep, and a deck over the `par()` cap
