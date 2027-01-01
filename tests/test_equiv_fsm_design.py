@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from klayout_tools.equiv_fsm_design import MODULE, _analysis_coverage, plan_proof
+from klayout_tools.equiv_fsm_design import plan_proof
 
 
 def _paired(cells: dict, netnames: dict | None = None, ports=()) -> dict:
@@ -109,31 +109,3 @@ def test_the_plan_aliases_the_nets_the_proof_constrains():
     isolated = document["modules"]["klt_fsm_map"]
     assert list(isolated["cells"]) == ["d"]
     assert isolated["ports"]["klt_state"]["bits"] == [5]
-
-
-def test_reset_coverage_counts_only_paired_inputs_and_actual_assertions():
-    # The synthetic export compares state with $eqx but has no $assert.
-    # The second input has no pairing and cannot reduce the non-input count.
-    module = _paired({}, ports=[7, 8])["modules"][MODULE]
-    log = (
-        "2. Executing EQUIV_MAKE pass.\n"
-        "Presumably equivalent wires: state_gold (a), state_decoded (b) -> state\n"
-        "Presumably equivalent wires: in7_gold (c), in7_gate (d) -> in7\n"
-    )
-    assert _analysis_coverage(module, log) == {
-        "paired_signals": 2,
-        "non_input_pairs": 1,
-        "asserted": 0,
-    }
-    for unreadable in ("", log + "Presumably equivalent wires: truncated"):
-        assert _analysis_coverage(module, unreadable) == {
-            "paired_signals": None,
-            "non_input_pairs": None,
-            "asserted": 0,
-        }
-    module["ports"]["in7"] = {}
-    assert _analysis_coverage(module, log) == {
-        "paired_signals": 2,
-        "non_input_pairs": None,
-        "asserted": 0,
-    }

@@ -30,9 +30,9 @@ from typing import TYPE_CHECKING, Any
 from . import equiv_fsm_sync
 from ._yosys_error_messages import yosys_error_message
 from ._yosys_script import read_json_lines, write_json_lines
-from .equiv_coverage import imported_asserts
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
+from .equiv_fsm_coverage import imported_conditions
 from .equiv_fsm_design import MAP_MODULE, MODULE, STATES, ProofPlan, plan_from_analysis
 from .equiv_fsm_encoding import _equiv_make_options
 from .equiv_paths import engine_run_kwargs
@@ -207,7 +207,7 @@ def _outcome(
     *,
     reason: str | None,
     plan: ProofPlan | None,
-    imports: int | None,
+    imports: set[str] | None,
 ) -> ResetOutcome:
     """The outcome for ``status``; ``unfaithful`` is a failed check under its
     own diagnostic code."""
@@ -227,7 +227,6 @@ def _outcome(
             "code": code,
             "message": f"FSM encoding {subject} {status.replace('_', ' ')}: {reason}",
         }
-    coverage = {**plan.coverage, "imported_asserts": imports} if plan else None
     return ResetOutcome(
         status,
         elapsed_s,
@@ -235,7 +234,7 @@ def _outcome(
             "status": status,
             "signals": plan.signals if plan else [],
             "resets": plan.resets if plan else None,
-            "coverage": coverage,
+            "coverage": plan.coverage.block(imports) if plan else None,
             "reason": reason,
             "elapsed_s": elapsed_s,
         },
@@ -383,7 +382,7 @@ def _queried(section: str, wanted: bool, short: str) -> str | None:
 
 def _classify(
     stdout: str, base: str, implied: bool = False
-) -> tuple[str, str | None, int | None]:
+) -> tuple[str, str | None, set[str] | None]:
     """``(status, reason, imports)`` of the proof script's ``sat`` invocations: the
     faithfulness proof, the reset implication when ``implied``, the queries
     for a defined ``base`` start and for one defined for every initial
@@ -393,7 +392,7 @@ def _classify(
     if len(sections) != 4 + implied:
         return "inconclusive", "the solver reported no verdict", None
     status, reason = _verdict(sections, base, implied)
-    return status, reason, imported_asserts(sections[-1])
+    return status, reason, imported_conditions(sections[-1])
 
 
 def _verdict(sections: list[str], base: str, implied: bool) -> tuple[str, str | None]:
@@ -427,7 +426,7 @@ def _prove(
     paths: dict[str, str | None],
     plan: ProofPlan,
     budget: Budget,
-) -> tuple[str, str | None, int | None]:
+) -> tuple[str, str | None, set[str] | None]:
     """Run SAT with the budget left after analysis and proof setup."""
 
     stdout, failure = _run(

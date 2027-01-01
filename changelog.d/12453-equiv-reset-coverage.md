@@ -1,4 +1,5 @@
 - **`klt equiv` reports reset proof coverage for mapped sequential runs**
-  (#12453). `reset_check.coverage` counts paired signals, non-input pairs,
-  generated assertions and distinct assertions imported by the final SAT
-  proof, including when the base case fails.
+  (#12453). `reset_check.coverage` counts the paired signals, the pairs that
+  are not inputs, and how many of those pairs the check asserts and the final
+  SAT proof imports, including when the base case fails. Assertions in the
+  design's own source are not counted.
