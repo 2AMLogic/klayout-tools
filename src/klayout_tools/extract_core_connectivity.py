@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
+from ._annotation import is_reserved_annotation_layer
 from ._layout import complement_well_tie
 from ._layout import region as _region
 
@@ -16,6 +17,18 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
+
+
+def black_box_mask(layout: kdb.Layout, cell: kdb.Cell) -> kdb.Region:
+    """All reserved regions below ``cell``, applied before device cuts (#293)."""
+    import klayout.db as kdb
+
+    marker = kdb.Region()
+    for index in layout.layer_indexes():
+        info = layout.get_info(index)
+        if is_reserved_annotation_layer(info.layer, info.datatype):
+            marker += kdb.Region(cell.begin_shapes_rec(index))
+    return marker.merged()
 
 
 def _pfet_only_islands(

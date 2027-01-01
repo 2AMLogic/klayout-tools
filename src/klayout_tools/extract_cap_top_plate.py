@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from ._layout import region as _region
 from .decks import CapacitorDevice, ExtractionDeck
+from .extract_base import ExtractError
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -77,6 +78,72 @@ def capacitor_plate_regions(
         bottom_region = bottom_conductor
 
     return top_region, bottom_region
+
+
+def _validate_top_via(deck: ExtractionDeck, capacitor: CapacitorDevice) -> None:
+    """Check the deck even when no capacitor is drawn (#314)."""
+    metal = capacitor.top_plate_via_metal
+    if (capacitor.top_plate_via is None) != (metal is None):
+        raise ExtractError(
+            f"capacitor '{capacitor.name}': top_plate_via and "
+            "top_plate_via_metal must both be set or both be left unset"
+        )
+    if metal is not None and metal not in deck.metals:
+        raise ExtractError(
+            f"capacitor '{capacitor.name}': top_plate_via_metal "
+            f"{metal[0]}/{metal[1]} is not one of the deck's metals[] layers"
+        )
+
+
+def register_capacitors(
+    l2n: kdb.LayoutToNetlist,
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    metals: list[kdb.Region],
+    dummy: kdb.Region,
+    *,
+    extract_devices: bool,
+) -> int:
+    """Connect MiM plates for both flat extraction and abstract pin tracing.
+
+    Return the count of top plates fully suppressed by dummy geometry.
+    Only flat extraction needs devices on the resulting nets.
+    """
+    import klayout.db as kdb
+
+    dropped = 0
+    for cap in deck.capacitors:
+        _validate_top_via(deck, cap)
+        top, bottom = capacitor_plate_regions(layout, cell, cap)
+        # A dummy strip can split the top plate. The bottom plate may be
+        # shared with neighbouring devices and stays intact (#295).
+        if not dummy.is_empty():
+            dropped += sum(
+                (kdb.Region(p) - dummy).is_empty() for p in top.merged().each()
+            )
+            top = top - dummy
+        if top.is_empty() or bottom.is_empty():
+            continue
+        l2n.register(bottom, f"{cap.name}_bottom")
+        l2n.register(top, f"{cap.name}_top")
+        l2n.connect(bottom)
+        l2n.connect(top)
+        if cap.bottom_plate in deck.metals:
+            l2n.connect(bottom, metals[deck.metals.index(cap.bottom_plate)])
+        # SG13G2 has a dedicated top via outside the routing stack.
+        if cap.top_plate_via_metal is not None:
+            via = _region(layout, cell, cap.top_plate_via)
+            l2n.register(via, f"{cap.name}_top_via")
+            l2n.connect(via)
+            l2n.connect(top, via)
+            l2n.connect(via, metals[deck.metals.index(cap.top_plate_via_metal)])
+        if extract_devices:
+            l2n.extract_devices(
+                kdb.DeviceExtractorCapacitor(cap.name, cap.area_cap_f_um2),
+                {"P1": bottom, "P2": top},
+            )
+    return dropped
 
 
 def _recognised_capacitor_top_regions(

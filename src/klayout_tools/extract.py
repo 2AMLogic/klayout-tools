@@ -147,7 +147,6 @@ from . import extract_label_scope, extract_rerun_replay, extract_runset
 from . import extract_resistor_bends as _bends
 from . import extract_split_terminal as _split_terminal
 from . import parasitics_temperature as _rc_temperature
-from ._annotation import is_reserved_annotation_layer
 from ._layout import region as _region
 from ._layout import texts as _texts
 
@@ -234,8 +233,13 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
-from .extract_cap_top_plate import _recognised_capacitor_top_regions
+from .extract_cap_top_plate import (
+    _recognised_capacitor_top_regions,
+    register_capacitors,
+)
+from .extract_cap_top_plate import capacitor_plate_regions as capacitor_plate_regions
 from .extract_core_connectivity import (
+    black_box_mask,
     connect_metal_stack,
     connect_tap_ties,
     derived_taps,
@@ -385,7 +389,6 @@ from .extract_passive_regions import (
     _exclude_capacitor_top_via_overlap,
     _resolve_resistors,
     _unselected_capacitor_variant_warnings,
-    capacitor_plate_regions,
     connect_diode_terminals,
     diode_junction_regions,
 )
@@ -4467,13 +4470,7 @@ def _resolve_black_box_regions(
     """
     import klayout.db as kdb
 
-    marker = kdb.Region()
-    for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        if is_reserved_annotation_layer(info.layer, info.datatype):
-            marker += kdb.Region(top_cell.begin_shapes_rec(layer_index))
-    marker = marker.merged()
-
+    marker = black_box_mask(layout, top_cell)
     if marker.is_empty():
         return (
             [],
@@ -5832,104 +5829,10 @@ def _extract_netlist(
         layout, top_cell, deck, diode_terminals, poly, tap, dummy, resistors
     )
 
-    # MiM capacitor device recognition (issue #225): each of the deck's
-    # optional `capacitors` entries (see `CapacitorDevice` in
-    # `decks/__init__.py`) derives its own top-plate/bottom-plate geometry --
-    # narrowed by device-specific `requires`/`excludes` layers, and (for a
-    # PDK whose bottom plate is an ordinary routing metal rather than a
-    # purpose-drawn cap layer) the PDK's own "virtual bottom plate" oversize
-    # derivation -- then hands the two plate regions straight to KLayout's
-    # native `DeviceExtractorCapacitor`. Unlike the bipolar block above,
-    # neither plate layer is one of this deck's own MOS-recognition layers,
-    # so there is nothing to intersect against other than the device's own
-    # declared layers.
-    for capacitor in deck.capacitors:
-        # Deck-authoring validation (issue #314): checked unconditionally,
-        # like `_resolve_resistors`'s own `_conductor` helper, so a mistake
-        # in a deck module is caught even on a cap-free layout rather than
-        # only surfacing once someone draws a MiM cap.
-        if (capacitor.top_plate_via is None) != (capacitor.top_plate_via_metal is None):
-            raise ExtractError(
-                f"capacitor '{capacitor.name}': top_plate_via and "
-                "top_plate_via_metal must both be set or both be left unset"
-            )
-        if (
-            capacitor.top_plate_via_metal is not None
-            and capacitor.top_plate_via_metal not in deck.metals
-        ):
-            layer, datatype = capacitor.top_plate_via_metal
-            raise ExtractError(
-                f"capacitor '{capacitor.name}': top_plate_via_metal "
-                f"{layer}/{datatype} is not one of the deck's metals[] layers"
-            )
-
-        # Plate geometry derivation shared with the top-plate-via/bottom-
-        # plate overlap exclusion above (#364) -- see
-        # `capacitor_plate_regions`'s docstring for why the two must never
-        # drift apart on what counts as "this capacitor's bottom plate".
-        top_region, bottom_region = capacitor_plate_regions(layout, top_cell, capacitor)
-
-        # Dummy-device suppression (issue #295, extended to resistors and
-        # bipolars in #462, to diodes in #542, to capacitors here): count and
-        # cut whole recognised top-plate components covered by the deck's
-        # `dummy` marker. Counting (and cutting) is scoped to `top_region`
-        # alone -- the device-defining plate, mirroring the diode block's
-        # single-region precedent above -- rather than `bottom_region`, which
-        # a matched cap array typically shares across multiple devices (a
-        # dummy-covered bottom plate would still be a live node for its
-        # non-dummy neighbours). A top-plate component only partially covered
-        # survives as a clean geometric cut, matching the MOS/bipolar/diode
-        # behaviour.
-        if not dummy.is_empty():
-            for component in top_region.merged().each():
-                if (kdb.Region(component) - dummy).is_empty():
-                    dummy_devices_dropped += 1
-            top_region = top_region - dummy
-
-        if top_region.is_empty() or bottom_region.is_empty():
-            # No PDK cap marker drawn anywhere on this layout -- the common
-            # case. Registering/extracting an empty device would be a no-op
-            # anyway, but skipping it entirely keeps a cap-free layout's
-            # extraction bit-for-bit what it was before this feature existed.
-            continue
-
-        # Each plate is its own new, self-connected node: `connect()` merges
-        # polygons of the *same* plate that touch (e.g. a shared bottom
-        # plate across several caps).
-        l2n.register(bottom_region, f"{capacitor.name}_bottom")
-        l2n.register(top_region, f"{capacitor.name}_top")
-        l2n.connect(bottom_region)
-        l2n.connect(top_region)
-
-        # Bottom-plate connectivity (issue #314): when the declared
-        # `bottom_plate` conductor is one of this deck's own tracked
-        # `metals[]` layers, tie the recognised (possibly virtual-plate-
-        # clipped) bottom region into that metal's connectivity node, so
-        # ordinary contact/via/metal routing to that metal reaches this
-        # terminal instead of leaving it an isolated, anonymous net -- see
-        # `CapacitorDevice`'s docstring.
-        if capacitor.bottom_plate in deck.metals:
-            bottom_metal_index = deck.metals.index(capacitor.bottom_plate)
-            l2n.connect(bottom_region, metals[bottom_metal_index])
-
-        # Top-plate connectivity (issue #314): when the deck declares the
-        # via layer that lands on the top plate and the metal it lands on
-        # (`top_plate_via`/`top_plate_via_metal`), wire the top plate
-        # through that via into the corresponding `metals[]` node -- the
-        # top-plate analogue of the bottom-plate wiring above. Left unwired
-        # (isolated node, documented) when the deck declares neither field.
-        if capacitor.top_plate_via is not None:
-            top_via_region = _region(layout, top_cell, capacitor.top_plate_via)
-            l2n.register(top_via_region, f"{capacitor.name}_top_via")
-            l2n.connect(top_via_region)
-            l2n.connect(top_region, top_via_region)
-            top_via_metal_index = deck.metals.index(capacitor.top_plate_via_metal)
-            l2n.connect(top_via_region, metals[top_via_metal_index])
-
-        l2n.extract_devices(
-            kdb.DeviceExtractorCapacitor(capacitor.name, capacitor.area_cap_f_um2),
-            {"P1": bottom_region, "P2": top_region},
-        )
+    # MiM devices (#225) share their plate connectivity with the pin trace.
+    dummy_devices_dropped += register_capacitors(
+        l2n, layout, top_cell, deck, metals, dummy, extract_devices=True
+    )
 
     # Issue #2920: a capacitor of an unselected deck option drawn on the layout.
     capacitor_variant_warnings = _unselected_capacitor_variant_warnings(

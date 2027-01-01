@@ -163,6 +163,39 @@ def test_a_changed_layout_is_extracted_again_and_says_so(pads, capsys):
     )
 
 
+def test_replaced_layout_cannot_inherit_the_clean_contact_warnings(
+    tmp_path, monkeypatch
+):
+    from klayout_tools import extract
+    from test_lvs_abstract_contact_check import _array_gds, _lvs
+
+    assert _lvs(tmp_path, "clean", abstract=True)["warnings"] == []
+    path = tmp_path / "request.json"
+    request = json.loads(path.read_text())
+    request["options"]["keep_extracted"] = True
+    path.write_text(json.dumps(request))
+    check = extract.parent_contact_warnings
+
+    def replace_after_read(*args):
+        _array_gds(tmp_path, "q_qb")
+        return check(*args)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(extract, "parent_contact_warnings", replace_after_read)
+        with pytest.raises(LvsError, match="layout changed during extraction"):
+            run_lvs(str(path))
+
+    request["options"]["resume_extract"] = True
+    path.write_text(json.dumps(request))
+    fresh = run_lvs(str(path))
+    assert fresh["layout_checkpoint"]["resumed"] is False
+    (warning,) = fresh["warnings"]
+    assert "BITCELL_0 " in warning
+    resumed = run_lvs(str(path))
+    assert resumed["layout_checkpoint"]["resumed"] is True
+    assert resumed["warnings"] == fresh["warnings"]
+
+
 @pytest.mark.parametrize("change", ["truncated", "edited", "legacy"])
 def test_resume_requires_the_retained_netlists_exact_bytes(pads, change):
     _run(keep_extracted=True)

@@ -2334,9 +2334,11 @@ def _resolve_layout(
             raise LvsError("request.layout.deck is required when layout.file is given")
 
         pin_options = parse_layout_pin_options(layout_spec, engine=engine)
-        # Issue #11647: what a checkpoint must match to stand for the
-        # extraction -- built only when one is written or read.
-        from .lvs_checkpoint import extraction_identity, resume_layout_checkpoint
+        from .lvs_checkpoint import (
+            extraction_identity,
+            layout_revision,
+            resume_layout_checkpoint,
+        )
 
         identity = (
             extraction_identity(
@@ -2395,8 +2397,7 @@ def _resolve_layout(
         contacts = contact_warnings_out(abstraction)  # issue #12497, opt-in
         lefs_read: list[list[str]] = []  # a checkpoint binds the bytes parsed
         try:
-            # Borrow the extracted netlist for the duration of the LVS comparison
-            # when the caller supplies its extractor lifetime.
+            revision = layout_revision(layout_file) if keep_extracted else None
             (
                 netlist,
                 top_cell_name,
@@ -2435,11 +2436,7 @@ def _resolve_layout(
                 apply_resistor_fixed_offset=(
                     not combine_devices and apply_resistor_fixed_offset
                 ),
-                # Issue #600: `request.layout.deck_options` -- selects a
-                # caller-visible flavour of a shared-geometry device family
-                # (e.g. gf180mcu's `poly_res`), mirroring `klt extract
-                # --deck-option`. `None` when the field was never given,
-                # unchanged from every request that predates it.
+                # Issue #600: select device flavours as in `klt extract --deck-option`.
                 deck_options=deck_options,
                 # Issue #2686: as `klt extract --label-layer`; `None` if not given.
                 label_layers=label_layers,
@@ -2470,7 +2467,7 @@ def _resolve_layout(
                 ignored_device_cells_out=ignored_device_cells_out,
                 hierarchical=hierarchical,
             )
-        except ExtractError as exc:
+        except (ExtractError, OSError) as exc:
             raise LvsError(str(exc)) from exc
         finally:
             progress_scope.close()
@@ -2504,6 +2501,7 @@ def _resolve_layout(
                 extracted_netlist_path,
                 top=top_cell_name,
                 layout_path=layout_file,
+                expected_revision=revision,
                 deck=deck_name,
                 extraction={**identity, "abstract_cell_lef": lefs_read},
                 state={

@@ -146,12 +146,19 @@ def extraction_identity(
     }
 
 
+def layout_revision(path: str) -> tuple[int, ...]:
+    """Detect replacement or rewriting between KLayout's read and hashing."""
+    stat = os.stat(path)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def publish_checkpoint(
     netlist: Any,
     path: str,
     *,
     top: str,
     layout_path: str,
+    expected_revision: tuple[int, ...] | None,
     deck: str,
     extraction: dict[str, Any],
     state: dict[str, Any],
@@ -176,11 +183,19 @@ def publish_checkpoint(
             raise LvsError(
                 f"could not write extracted netlist '{path}': {exc}"
             ) from exc
+        # The native reader and the digest open the path independently.
+        # Check after hashing, before publishing either half of the pair.
+        layout_sha256 = sha256_file_required(layout_path)
+        if layout_revision(layout_path) != expected_revision:
+            raise LvsError(
+                f"layout changed during extraction: '{layout_path}'. "
+                "No checkpoint was published. Retry with a stable layout."
+            )
         write_checkpoint(
             staged,
             top=top,
             layout_path=layout_path,
-            layout_sha256=sha256_file_required(layout_path),
+            layout_sha256=layout_sha256,
             deck=deck,
             deck_hash=deck_content_hash(deck),
             extraction=extraction,

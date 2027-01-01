@@ -81,6 +81,20 @@ def test_pin_reached_through_local_wiring_is_legal_access():
     assert _warnings(*_leaf_layout()) == []
 
 
+def test_parent_reservation_cuts_poly_only_in_the_mirrored_placement():
+    # The other two copies still reach A. Any reserved datatype cuts.
+    layout, top = _leaf_layout([((999, 12), 0, (900, 0, 1100, 400))])
+    (warning,) = _warnings(layout, top)
+    assert "1 of 3 placement(s)" in warning and "LEAF_0 " in warning
+    assert "parent 34/0 on internal 34/0 at (2.300, -5.200) um" in warning
+
+
+def test_reserved_parent_contact_does_not_reach_internal_metal():
+    stub = (CONTACT, 1, N2_PAD)
+    assert _warnings(*_leaf_layout([stub]))
+    assert _warnings(*_leaf_layout([stub, ((990, 0), 1, N2_PAD)])) == []
+
+
 def test_mirrored_placement_is_told_apart_from_clean_copies():
     # Parent Metal1 abutting N's left edge, in the mirrored placement only.
     (warning,) = _warnings(*_leaf_layout([(M1, 0, (-500, 1100, 0, 1300))]))

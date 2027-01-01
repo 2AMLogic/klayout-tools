@@ -10,6 +10,7 @@ well or the substrate. Each case here compares the warning against what
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 
 import klayout.db as kdb
 import pytest
@@ -277,21 +278,71 @@ def test_a_lef_edited_only_while_it_is_parsed_does_not_resume(tmp_path, monkeypa
     assert run(resume_extract=True)["layout_checkpoint"]["resumed"] is True
 
 
-def test_a_mim_top_plate_joins_the_metal_over_it():
-    # Two met4 pieces meet only on one capm plate. The first is the pin.
+def _mim_pads(spec, cap, cut):
+    # Only the left pad carries pin T. The right pad reaches it through
+    # the plate unless a gap or a dummy strip divides the plate in two.
+    plate, upper = cap.top_plate, cap.top_plate_via_metal
+    top_label = spec.metal_labels[spec.metals.index(upper)]
     layout = kdb.Layout()
     leaf, top = layout.create_cell("LEAF"), layout.create_cell("TOP")
     top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
-    _rect(layout, leaf, (70, 20), 0, 0, 6000, 2000)
-    _rect(layout, leaf, (89, 44), 500, 500, 5500, 1500)
+    _rect(layout, leaf, cap.bottom_plate, 0, 0, 6000, 2000)
+    if cut == "gap":
+        _rect(layout, leaf, plate, 500, 500, 2500, 1500)
+        _rect(layout, leaf, plate, 3500, 500, 5500, 1500)
+    else:
+        _rect(layout, leaf, plate, 500, 500, 5500, 1500)
+    if cut == "dummy":
+        _rect(layout, leaf, spec.dummy, 2500, 0, 3500, 2000)
     for x in (1000, 4000):
-        _rect(layout, leaf, (70, 44), x, 800, x + 400, 1200)
-        _rect(layout, leaf, (71, 20), x - 100, 700, x + 500, 1300)
-    _label(layout, leaf, (71, 5), "T", 1200, 1000)
-    _rect(layout, top, (71, 20), 4200, 900, 8000, 1100)
-    assert _warnings(layout, top, "sky130") == []
-    leaf.shapes(layout.layer(89, 44)).clear()
-    _rect(layout, leaf, (89, 44), 500, 500, 2500, 1500)
-    _rect(layout, leaf, (89, 44), 3500, 500, 5500, 1500)
-    (warning,) = _warnings(layout, top, "sky130")
-    assert "parent 71/20 on internal 71/20 at (4.350, 1.000) um" in warning
+        _rect(layout, leaf, cap.top_plate_via, x, 800, x + 400, 1200)
+        _rect(layout, leaf, upper, x - 100, 700, x + 500, 3500)
+    _label(layout, leaf, top_label, "T", 1200, 1000)
+    _rect(layout, top, upper, 1000, 2700, 1400, 3600)
+    _label(layout, top, top_label, "T", 1200, 3400)
+    return layout, leaf, top
+
+
+@pytest.mark.parametrize("deck", ["sky130", "sg13g2"])
+@pytest.mark.parametrize("cut", ["none", "gap", "dummy"])
+def test_a_mim_top_plate_joins_the_metal_over_it(tmp_path, deck, cut):
+    spec = get_extraction_deck(deck)
+    cap = spec.capacitors[0]
+    layout, leaf, top = _mim_pads(spec, cap, cut)
+    bottom_label = spec.metal_labels[spec.metals.index(cap.bottom_plate)]
+    _label(layout, leaf, bottom_label, "B", 150, 1000)
+    _rect(layout, top, cap.bottom_plate, -2500, 800, 200, 1200)
+    _label(layout, top, bottom_label, "B", -2000, 1000)
+    compare = _Compare(tmp_path, layout, deck, "LEAF")
+    assert compare(abstract=True) == ("match", (2, 2), [])
+
+    # Both ends of the bridge land on ordinary metal outside the plate.
+    _rect(layout, top, cap.top_plate_via_metal, 1200, 2800, 4200, 3200)
+    flat = compare(abstract=False)
+    status, nets, warnings = compare(abstract=True)
+    assert (status, nets) == ("match", (2, 2))
+    if cut == "none":
+        assert flat[:2] == ("match", (2, 2))
+        assert warnings == []
+    else:
+        assert flat[:2] == ("mismatch", (2, 3))
+        (warning,) = warnings
+        assert "at (4.050, 3.000) um" in warning
+
+
+def test_only_a_declared_top_via_connects_pads_above_an_isolated_plate():
+    # A custom deck can put the bottom plate outside its routing stack and
+    # leave the top unwired. Neither plate alone connects the upper pads.
+    spec = get_extraction_deck("sg13g2")
+    cap = replace(spec.capacitors[0], bottom_plate=(400, 0))
+    layout, _, top = _mim_pads(spec, cap, "none")
+    _rect(layout, top, cap.top_plate_via_metal, 1200, 2800, 4200, 3200)
+    instances = collect_abstract_instances(layout, top, ("LEAF",))
+
+    def check(device):
+        deck = replace(spec, capacitors=(device,))
+        return parent_contact_warnings(layout, top, deck, instances, ("LEAF",))
+
+    assert check(cap) == []
+    (warning,) = check(replace(cap, top_plate_via=None, top_plate_via_metal=None))
+    assert "parent 126/0 on internal 126/0 at (4.050, 3.000) um" in warning

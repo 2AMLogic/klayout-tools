@@ -31,9 +31,11 @@ a deliberate connection to an undeclared node.
 
 from __future__ import annotations
 
+from functools import lru_cache
 from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple
 
+from ._layout import ActiveIndex
 from ._layout import region as _region
 from .erc_islands import partition_region_by_islands, sorted_islands
 from .extract_abstract import (
@@ -41,8 +43,9 @@ from .extract_abstract import (
     _resolve_abstract_cell_pins,
     _sanitize_instance_name,
 )
-from .extract_cap_top_plate import capacitor_plate_regions
+from .extract_cap_top_plate import register_capacitors
 from .extract_core_connectivity import (
+    black_box_mask,
     connect_metal_stack,
     connect_tap_ties,
     derived_taps,
@@ -94,12 +97,18 @@ class _Conductors(NamedTuple):
     ports: list[tuple[kdb.Region, list[int]]]
 
 
+def _unmasked(region: kdb.Region, mask: kdb.Region) -> kdb.Region:
+    """Keep the original object for the indexed lookup in ``_parent_shapes``."""
+    return region if mask.is_empty() else region - mask
+
+
 def _conductors(
     layout: kdb.Layout,
     cell: kdb.Cell,
     deck: ExtractionDeck,
     metals: list[kdb.Region],
     vias: list[kdb.Region],
+    mask: kdb.Region,
 ) -> _Conductors:
     """``metals`` and ``vias`` of ``cell``, and its poly and diffusion, after
     the cuts the flat extractor makes before it builds its nets: resistor
@@ -110,10 +119,10 @@ def _conductors(
         layout,
         cell,
         deck,
-        _region(layout, cell, deck.poly),
-        _region(layout, cell, deck.active),
-        metals,
-        vias,
+        _unmasked(_region(layout, cell, deck.poly), mask),
+        _unmasked(_region(layout, cell, deck.active), mask),
+        [_unmasked(metal, mask) for metal in metals],
+        [_unmasked(via, mask) for via in vias],
     )
     metals, vias, inductors = cut_inductor_windings(layout, cell, deck, metals, vias)
     metals = list(metals)
@@ -156,33 +165,12 @@ def _connect_taps(
         l2n.connect_global(ties, f"{deck.substrate_net}_{index}")
 
 
-def _connect_capacitor_top_plates(
-    l2n: kdb.LayoutToNetlist,
-    layout: kdb.Layout,
-    cell: kdb.Cell,
-    deck: ExtractionDeck,
-    metals: list[kdb.Region],
-) -> None:
-    """Join the metal over each MiM top plate through the plate and its vias,
-    which :func:`_conductors` cut from the routing vias."""
-    for capacitor in deck.capacitors:
-        if capacitor.top_plate_via is None or capacitor.top_plate_via not in deck.vias:
-            continue
-        plate, bottom = capacitor_plate_regions(layout, cell, capacitor)
-        if plate.is_empty() or bottom.is_empty():
-            continue
-        vias = _region(layout, cell, capacitor.top_plate_via) & plate
-        l2n.connect(plate)
-        l2n.connect(vias)
-        l2n.connect(plate, vias)
-        l2n.connect(vias, metals[deck.vias.index(capacitor.top_plate_via) + 1])
-
-
 def internal_conductors(
     layout: kdb.Layout,
     cell: kdb.Cell,
     deck: ExtractionDeck,
     lef_macros: LefMacros,
+    mask: kdb.Region,
     lef_layer_roles: dict[str, str] | None = None,
 ) -> dict[Layer, kdb.Region]:
     """The contact, metal and via shapes of ``cell`` that its own wiring
@@ -203,16 +191,17 @@ def internal_conductors(
         deck,
         [_region(layout, cell, layer) for layer in deck.metals],
         [_region(layout, cell, layer) for layer in deck.vias],
+        mask,
     )
-    contact = _region(layout, cell, deck.contact)
-    nwell = _region(layout, cell, deck.nwell)
+    contact = _unmasked(_region(layout, cell, deck.contact), mask)
+    nwell = _unmasked(_region(layout, cell, deck.nwell), mask)
+    dummy = _region(layout, cell, deck.dummy)
     gate = active & poly
     source_drain = active - poly
     if deck.tap is not None:
-        tap = _region(layout, cell, deck.tap)
+        tap = _unmasked(_region(layout, cell, deck.tap), mask)
     else:
         # As in flat extraction, a MOS capacitor's diffusion is never a tie.
-        dummy = _region(layout, cell, deck.dummy)
         uncapped = _resolve_mos_capacitors(
             layout, cell, deck, active, poly, nwell, dummy
         )[1]
@@ -227,7 +216,7 @@ def internal_conductors(
     l2n.connect(poly, contact)
     _connect_taps(l2n, layout, cell, deck, nwell, tap, contact)
     connect_metal_stack(l2n, contact, metals, vias, [])
-    _connect_capacitor_top_plates(l2n, layout, cell, deck, metals)
+    register_capacitors(l2n, layout, cell, deck, metals, dummy, extract_devices=False)
     for port, levels in ports:
         l2n.connect(port)
         for level in levels:
@@ -260,6 +249,36 @@ def internal_conductors(
     return {
         layer: shapes for layer, shapes in internal.items() if not shapes.is_empty()
     }
+
+
+def _placement_trace(
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    lef_macros: LefMacros,
+    lef_layer_roles: dict[str, str] | None,
+    masks: ActiveIndex | None,
+) -> Callable[[kdb.ICplxTrans], dict[Layer, kdb.Region]]:
+    """Reuse a cell trace for all placements with the same reserved regions.
+
+    An ancestor can cut just one copy. Clip the layout mask to that copy
+    and transform it back to the cell before tracing its pin nets.
+    """
+    import klayout.db as kdb
+
+    @lru_cache(maxsize=16)
+    def trace(polygons: tuple[kdb.Polygon, ...]) -> dict[Layer, kdb.Region]:
+        return internal_conductors(
+            layout, cell, deck, lef_macros, kdb.Region(list(polygons)), lef_layer_roles
+        )
+
+    def lookup(trans: kdb.ICplxTrans) -> dict[Layer, kdb.Region]:
+        if masks is None:
+            return trace(())
+        local = masks.intersect(kdb.Region(trans * cell.bbox()))
+        return trace(tuple(local.transformed(trans.inverted()).each()))
+
+    return lookup
 
 
 def _placement_contacts(
@@ -319,7 +338,11 @@ def _placement_contacts(
 
 
 def _parent_shapes(
-    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck, abstracted: list[int]
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck,
+    abstracted: list[int],
+    mask: kdb.Region,
 ) -> dict[Layer, Callable[[kdb.Box], kdb.Region]]:
     """For each checked layer with a shape outside every abstracted cell, a
     lookup of those shapes near a box. Where a recognised device anywhere in
@@ -346,16 +369,19 @@ def _parent_shapes(
     layers = (*deck.metals, *deck.vias)
     raw = [_region(layout, top_cell, layer) for layer in layers]
     levels = len(deck.metals)
-    cut = _conductors(layout, top_cell, deck, raw[:levels], raw[levels:])
+    cut = _conductors(layout, top_cell, deck, raw[:levels], raw[levels:], mask)
     after_cuts = dict(zip(layers, (*cut.metals, *cut.vias), strict=True))
     before_cuts = dict(zip(layers, raw, strict=True))
+    contact = _region(layout, top_cell, deck.contact)
+    before_cuts[deck.contact] = contact
+    after_cuts[deck.contact] = _unmasked(contact, mask)
     found: dict[Layer, Callable[[kdb.Box], kdb.Region]] = {}
     for layer in (deck.contact, *layers):
         index = layout.find_layer(*layer)
         if index is None or outside(index).at_end():
             continue
-        after = after_cuts.get(layer)
-        if after is None or after is before_cuts[layer]:
+        after = after_cuts[layer]
+        if after is before_cuts[layer]:
             found[layer] = drawn(index)
             continue
         remaining = kdb.Shapes()
@@ -413,10 +439,12 @@ def parent_contact_warnings(
         for index in top_cell.called_cells()
         if _matches_abstract_pattern(layout.cell(index).name, patterns)
     ]
-    parent_shapes = _parent_shapes(layout, top_cell, deck, abstracted)
+    mask = black_box_mask(layout, top_cell)
+    parent_shapes = _parent_shapes(layout, top_cell, deck, abstracted, mask)
     if not parent_shapes:
         return []
     joined = connected_layers(deck)
+    masks = None if mask.is_empty() else ActiveIndex(mask)
 
     grouped: dict[int, list[kdb.ICplxTrans]] = {}
     for cell_index, trans in instances:
@@ -425,14 +453,12 @@ def parent_contact_warnings(
     warnings: list[str] = []
     for cell_index, transforms in grouped.items():
         cell = layout.cell(cell_index)
-        internal = internal_conductors(
-            layout, cell, deck, lef_macros or {}, lef_layer_roles
+        trace = _placement_trace(
+            layout, cell, deck, lef_macros or {}, lef_layer_roles, masks
         )
-        if not internal:
-            continue
         affected: list[str] = []
         for index, trans in enumerate(transforms):
-            contacts = _placement_contacts(parent_shapes, joined, internal, trans)
+            contacts = _placement_contacts(parent_shapes, joined, trace(trans), trans)
             if contacts:
                 name = _sanitize_instance_name(f"{cell.name}_{index}")
                 affected.append(_placement_text(name, trans, contacts, layout.dbu))

@@ -5757,7 +5757,9 @@ for tens of minutes with no output, which looks identical to a hang.
   order. A directory contributes its `.lef` and `.tlef` files in filename
   order. The first definition of each macro wins. Changing a pin point, LEF
   content or file order causes fresh extraction and recomputes any requested
-  contact warnings. Re-run the same request with
+  contact warnings. If the layout file changes during extraction,
+  `keep_extracted` fails and leaves any previous checkpoint intact. Retry
+  once the layout is stable. Re-run the same request with
   `options.resume_extract: true` and the netlist is read
   back instead of extracting: `klt lvs: extract_layout resumed from <path>`
   on stderr (any progress mode but `--no-progress`), and the report's
@@ -6039,6 +6041,10 @@ check traces the cell's own wiring from each pin extraction resolves for it
 diffusion (split at each gate), poly, taps, contacts, metals and routing
 vias. It follows the same rules as flat extraction:
 
+- A [reserved region](extract.md#black-box--abstract-regions-issue-293)
+  on layers 990–999, any datatype, cuts both cell and parent conductors
+  before device recognition. A region drawn over one placement affects
+  only the wiring it covers.
 - A tap, drawn (SKY130) or derived from implants (GF180MCU, SG13G2,
   SG13CMOS5L), joins its contacts to the other taps in the same well or in
   the same substrate. Two pads joined only that way can both reach a metal
@@ -6047,7 +6053,9 @@ vias. It follows the same rules as flat extraction:
   diffusion or metal) and the winding of a recognised inductor do not
   conduct, so the far end is internal unless it has a pin of its own.
 - A MiM capacitor's top-plate via does not connect to the bottom plate under
-  it, whether the cell or the parent draws the via.
+  it, whether the cell or the parent draws the via. The trace follows the
+  deck's declared via to the upper metal, including a dedicated via such
+  as SG13G2's 129/0. A dummy strip across the top plate splits that path.
 
 The contact, metal and routing via shapes that the trace does not reach are
 internal. A parent wire that reaches a pin through the cell's own wiring,
@@ -6068,8 +6076,8 @@ via between them is not reported.
   abstracted placements whose own shapes overlap or abut are not examined.
 - A parent stub that touches internal metal and leads nowhere is reported
   like any other contact.
-- A MiM capacitor's top plate and the vias on it are not examined. A parent
-  via or metal that lands only on those is not reported.
+- A MiM capacitor's top plate and its plate vias participate in pin tracing.
+  A parent shape that lands only on those is outside the contact check.
 - The trace reads each cell on its own. Pads joined only through a well, a
   wire or a device marker that is drawn outside the cell count as separate.
 - A pin labelled on a well, or bound to the substrate, marks no metal. Metal
@@ -6081,7 +6089,8 @@ via between them is not reported.
   an application error on `layout.netlist` and without `abstract_cells`, and
   the `klayout-runset` engine does not support it.
 
-**Cost.** One cell-sized connectivity pass per abstracted cell type, then
+**Cost.** Placements of the same cell share one connectivity pass unless
+reserved regions cut their wiring in different places. The check then makes
 one spatial query per placement for each pair of connected layers that
 carries both internal and parent shapes. On the 256×32 array below (8,192
 placements, internal shapes on four layers) the check took about 2 s of a

@@ -58,6 +58,10 @@ FAULTS = {
         (VIA1, (6420, 2020, 6580, 2180)),
     ],
     "bl_blb": [(M1, (-2100, 2900, -900, 4100))],
+    "masked_stub": [
+        (M1, (-6500, 7950, -6110, 8050)),
+        ((994, 0), (-6600, 7900, -6100, 8100)),
+    ],
 }
 
 
@@ -103,12 +107,16 @@ def _bitcell(layout: kdb.Layout) -> kdb.Cell:
     return leaf
 
 
-def _array_gds(path: Path, fault: str, at: tuple[int, int] = (0, 0)) -> None:
+def _array_gds(
+    path: Path, fault: str, at: tuple[int, int] = (0, 0), *, leaf_shapes=()
+) -> None:
     """A 2x2 GF180MCU array of :func:`_bitcell`: bit lines and supplies as
     Metal1 columns, word lines and supplies as Metal2 rows, and ``fault``'s
     shapes drawn in the parent at column and row ``at``."""
     layout = kdb.Layout()
     leaf, top = _bitcell(layout), layout.create_cell("ARRAY")
+    for layer, box in leaf_shapes:
+        _rect(layout, leaf, layer, *box)
     top.insert(
         kdb.CellInstArray(
             leaf.cell_index(), kdb.Trans(), kdb.Vector(DX, 0), kdb.Vector(0, DY), 2, 2
@@ -134,10 +142,12 @@ def _array_gds(path: Path, fault: str, at: tuple[int, int] = (0, 0)) -> None:
     layout.write(str(path / "array.gds"))
 
 
-def _lvs(tmp_path, fault, *, abstract, check=True, at=(0, 0), **layout_keys) -> dict:
+def _lvs(
+    tmp_path, fault, *, abstract, check=True, at=(0, 0), leaf_shapes=(), **layout_keys
+) -> dict:
     """``klt lvs`` on the array: flat against the full reference, or with
     ``BITCELL`` abstracted against a pin-only stub of it."""
-    _array_gds(tmp_path, fault, at)
+    _array_gds(tmp_path, fault, at, leaf_shapes=leaf_shapes)
     reference = bench.build(2, 2, hier=True, broken=None)
     layout = {"file": "array.gds", "deck": "gf180mcu", "top": "ARRAY"}
     layout.update(top_cell_pins=True, **layout_keys)
@@ -166,6 +176,7 @@ def _nets(report: dict) -> tuple[int, int]:
     ("fault", "flat", "abstract", "warned"),
     [
         ("clean", ("match", (16, 16)), ("match", (8, 8)), False),
+        ("masked_stub", ("match", (16, 16)), ("match", (8, 8)), False),
         ("q_qb", ("mismatch", (15, 16)), ("match", (8, 8)), True),
         ("q_vss", ("mismatch", (15, 16)), ("match", (8, 8)), True),
         ("via", ("mismatch", (15, 16)), ("match", (8, 8)), True),
@@ -196,6 +207,27 @@ def test_warning_leaves_flat_and_abstract_verdicts_alone(
         assert "pin comparison cannot verify" in warning
         # The warning is informational: it adds no finding and no error.
         assert report["error_count"] == 0
+
+
+@pytest.mark.parametrize("mask", [True, False])
+def test_reserved_region_cuts_the_link_from_vss_to_q(tmp_path, mask):
+    # The marker removes the same segment as an explicit gap in the wire.
+    link = [(M1, (-6100, 6900, -4900, 7100))]
+    if mask:
+        link += [
+            (M1, (-6100, 6900, -5900, 8100)),
+            ((994, 0), (-6200, 7300, -5800, 7700)),
+        ]
+    else:
+        link += [(M1, (-6100, 6900, -5900, 7300)), (M1, (-6100, 7700, -5900, 8100))]
+    clean = _lvs(tmp_path, "clean", abstract=False, leaf_shapes=link)
+    assert (clean["status"], _nets(clean)) == ("match", (16, 16))
+    flat = _lvs(tmp_path, "q_vss", abstract=False, leaf_shapes=link)
+    assert (flat["status"], _nets(flat)) == ("mismatch", (15, 16))
+    report = _lvs(tmp_path, "q_vss", abstract=True, leaf_shapes=link)
+    assert (report["status"], _nets(report)) == ("match", (8, 8))
+    (warning,) = report["warnings"]
+    assert "BITCELL_0 " in warning and "at (-5.975, 7.900) um" in warning
 
 
 def test_contact_names_its_layers_and_location(tmp_path):

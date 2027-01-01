@@ -2351,8 +2351,10 @@ location). It is a warning, not a verdict: the check cannot tell a short
 from an intended connection to an undeclared node. It examines the contact,
 metal and via layers only, and only shapes outside every abstracted cell, so
 parent poly or diffusion and contact between two abstracted placements are
-out of its scope. It costs one cell-sized connectivity pass per cell type
-plus a spatial query per placement, about 2 s for 8,192 placements.
+out of its scope. It normally costs one cell-sized connectivity pass per cell
+type plus a spatial query per placement, about 2 s for 8,192 placements.
+Reserved regions cut both parent and cell wiring, so placements with
+different cuts can require separate passes.
 [`klt lvs`, "Parent routing on a cell's internal metal"](lvs.md#abstract-cell-contact-check)
 gives the measured cases, how to read the warning and the full list of
 limits.

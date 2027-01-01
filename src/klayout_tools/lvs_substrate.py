@@ -38,7 +38,6 @@ the cause: indeterminate is never reported as a match.
 
 from __future__ import annotations
 
-import os
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final
@@ -50,6 +49,7 @@ from .lvs_base import (
     POWER_STATUS_MISMATCH,
     RULE_POWER_UNEXPECTED_PIN_NET,
 )
+from .lvs_checkpoint import layout_revision
 from .lvs_power_pins import (
     _EXCLUDED_SUBSTRATE_EXTRACTION_FAILED_REASON,
     _EXCLUDED_SUBSTRATE_NO_GDS_REASON,
@@ -332,12 +332,6 @@ def apply_substrate_pins(
     return block
 
 
-def _layout_revision(path: str) -> tuple[int, ...]:
-    """Detect a rewrite or replacement between fingerprinting and the native read."""
-    stat = os.stat(path)
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
 def layout_substrate_bulk(
     layout_spec: Mapping[str, Any], request_dir: str, opts: Any
 ) -> FlatNmosBulk:
@@ -382,7 +376,7 @@ def layout_substrate_bulk(
     }
     extractors: list[kdb.LayoutToNetlist] = []
     try:
-        revision = _layout_revision(layout_file) if opts.keep_extracted else None
+        revision = layout_revision(layout_file) if opts.keep_extracted else None
         path = (
             census_path(request_dir, layout_file, deck_name, extract_options)
             if opts.keep_extracted or opts.resume_extract
@@ -398,7 +392,7 @@ def layout_substrate_bulk(
             layout_file, deck_name, extractor_out=extractors, **extract_options
         )
         deck = get_extraction_deck(deck_name, opts.deck_options, opts.label_layers)
-        if revision is not None and revision != _layout_revision(layout_file):
+        if revision is not None and revision != layout_revision(layout_file):
             raise ExtractError("layout changed during the flat substrate extraction")
     except (ExtractError, OSError) as exc:
         return FlatNmosBulk(
