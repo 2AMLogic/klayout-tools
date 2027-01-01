@@ -12,7 +12,11 @@ DC_HOMOTOPY_RECOVERY_CODE = "dc_homotopy_recovery"
 TRANSIENT_OP_RECOVERY_CODE = "transient_op_recovery"
 
 _TRANSIENT_OP = r"(?:Note:[ \t]*)?Transient op finished successfully"
-_TRANSIENT_OP_RE = re.compile(rf"^[ \t]*{_TRANSIENT_OP}[ \t]*\r?$", re.M | re.I)
+_TRANSIENT_OP_LINE = rf"^[ \t]*{_TRANSIENT_OP}[ \t]*\r?$"
+_TRANSIENT_OP_RE = re.compile(_TRANSIENT_OP_LINE, re.M | re.I)
+# The same line in a deck unit's raw stream, and the title ngspice announces.
+_TRANSIENT_OP_BYTES_RE = re.compile(_TRANSIENT_OP_LINE.encode(), re.M | re.I)
+_CIRCUIT_TITLE_RE = re.compile(rb"^Circuit:(.*)$", re.M)
 _METHOD = r"(dynamic gmin|true gmin|spice3 gmin|source) stepping"
 _EVENTS = re.compile(
     rf"^[ \t]*(?:Note: Starting {_METHOD}|Warning: {_METHOD} failed|"
@@ -61,6 +65,35 @@ def transient_op_diagnostic(log_text: str) -> dict[str, str] | None:
         "code": TRANSIENT_OP_RECOVERY_CODE,
         "recovered_via": "transient_op",
         "message": "ngspice reported a successful transient operating-point fallback",
+    }
+
+
+def deck_transient_op_diagnostic(*streams: bytes) -> dict[str, Any] | None:
+    """Count the successful fallbacks in a caller-owned deck's raw streams.
+
+    ``occurrences`` is the number of success lines over all ``streams``, read
+    as bytes so a large or non-UTF-8 transcript is never copied to decode it.
+    The caller names the deck's title, and ngspice announces it as ``Circuit:
+    <title>`` and repeats it bare above each ``print`` table: a line reading
+    exactly as an announced title is that echo and is not counted.
+    """
+    titles = {
+        title.strip() for raw in streams for title in _CIRCUIT_TITLE_RE.findall(raw)
+    }
+    count = sum(
+        match[0].strip() not in titles
+        for raw in streams
+        for match in _TRANSIENT_OP_BYTES_RE.finditer(raw)
+    )
+    if not count:
+        return None
+    return {
+        "severity": "info",
+        "code": TRANSIENT_OP_RECOVERY_CODE,
+        "recovered_via": "transient_op",
+        "occurrences": count,
+        "message": f"ngspice reported {count} successful transient operating-point "
+        f"fallback{'s' if count > 1 else ''}",
     }
 
 
