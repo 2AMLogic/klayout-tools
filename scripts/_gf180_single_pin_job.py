@@ -2,10 +2,11 @@
 
 Companion of ``scripts/gf180_single_pin_live_verify.py``: what the driver
 needs to run a pinned ``klt`` against a real gf180mcuD install on a Spot
-``repo-script`` job -- the ``klt`` runner, the shipped wheel's venv, the
-ciel-provisioned PDK and the command line -- kept apart from the pure
-checks (``_gf180_single_pin_checks.py``) so each file stays under the
-per-file size ratchet.
+``repo-script`` job -- the ``klt`` runner, the ciel-provisioned PDK and the
+command line -- kept apart from the pure checks
+(``_gf180_single_pin_checks.py``) so each file stays under the per-file size
+ratchet. The shipped wheel's venv is ``_klt_wheel_venv.py``, shared with the
+sky130 SRAM SPEF benchmark.
 """
 
 from __future__ import annotations
@@ -16,7 +17,6 @@ import os
 import shutil
 import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,6 @@ from _gf180_single_pin_checks import (
     PDK_LIBRARIES,
     _json,
     sha256_file,
-    wheel_expected_klayout,
 )
 
 #: ``(file, name under evidence/)`` pairs the run produced, for
@@ -126,28 +125,6 @@ def run_klt(
         "stderr_tail": err[-2000:],
         "wall_s": round(time.monotonic() - started, 1),
     }
-
-
-def ensure_klt_venv(wheel: Path, venv: Path, log: list[str]) -> Path:
-    """A throwaway venv with the shipped wheel installed (its dependencies
-    from PyPI, KLayout pinned to the wheel's expected engine). Returns the
-    venv's interpreter. Nothing under the image's own tool paths is touched."""
-    if (venv / "bin" / "python").is_file():
-        shutil.rmtree(venv)
-    venv.parent.mkdir(parents=True, exist_ok=True)
-    pins = [str(wheel)]
-    expected = wheel_expected_klayout(wheel)
-    if expected:
-        pins.append(f"klayout=={expected}")
-    for command in (
-        [sys.executable, "-m", "venv", str(venv)],
-        [str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", *pins],
-    ):
-        proc = subprocess.run(command, capture_output=True, text=True)
-        log.append(f"$ {' '.join(command)}\n{proc.stdout[-1500:]}{proc.stderr[-1500:]}")
-        if proc.returncode != 0:
-            raise RuntimeError("cannot install the shipped klt wheel: see venv_log")
-    return venv / "bin" / "python"
 
 
 def ensure_pdk(venv_python: Path, log: list[str]) -> Path:
