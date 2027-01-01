@@ -48,9 +48,10 @@ _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,8}")
 
 
 class Evidence(NamedTuple):
-    """One evidence file to package: its bytes as read, and its provenance
-    entry (``role``, ``file``, and for a cited file ``item`` and ``cited_as``)."""
+    """A packaged input. Keep the local path for git alongside the bytes
+    and separate from the entry written to provenance."""
 
+    path: str
     entry: dict[str, Any]
     data: bytes
 
@@ -105,7 +106,7 @@ def cited_evidence(report: Mapping[str, Any]) -> list[Evidence]:
                 "item": item,
                 "cited_as": path,
             }
-            found.append(Evidence(entry, data))
+            found.append(Evidence(path, entry, data))
     return found
 
 
@@ -120,7 +121,7 @@ def extract_evidence(paths: tuple[str, ...]) -> list[Evidence]:
             "role": ROLE_EXTRACT_REPORT,
             "file": _package_name("extract", index, data),
         }
-        found.append(Evidence(entry, data))
+        found.append(Evidence(path, entry, data))
     return found
 
 
@@ -151,7 +152,7 @@ def _reference_path(report: Any, repo_root: str) -> str | None:
 
 def netlist(
     explicit: str | None, evidence: list[Evidence], repo_root: str
-) -> tuple[dict[str, Any], bytes] | None:
+) -> Evidence | None:
     """The LVS reference netlist to package and its provenance entry:
     ``--netlist`` when given, else the reference the first packaged LVS
     report names. ``None`` when the block cites no LVS report and none was
@@ -171,7 +172,7 @@ def netlist(
     data = read_bytes(path, "LVS reference netlist")
     extension = os.path.splitext(os.path.basename(path))[1]
     name = "netlist" + (extension if _EXTENSION.fullmatch(extension) else "")
-    return {"file": name, "content_hash": content_hash(data)}, data
+    return Evidence(path, {"file": name, "content_hash": content_hash(data)}, data)
 
 
 def pdk_identity(
@@ -218,19 +219,22 @@ def repository_root(explicit: str | None, manifest_path: str) -> str:
 
 
 def _untracked(root: str, inputs: list[str]) -> list[str]:
-    """The ``inputs`` that are not tracked files of the checkout at ``root``,
-    as given and sorted. A path outside ``root`` is never tracked."""
+    """Report repo-relative names, or just the basename for external inputs.
+    External files are untracked even if their basename exists in the repo."""
     real_root = os.path.realpath(root)
-    relative = {}
+    relative = []
+    untracked = []
     for path in inputs:
         inside = os.path.relpath(os.path.realpath(path), real_root)
-        if inside != os.pardir and not inside.startswith(os.pardir + os.sep):
-            relative[path] = inside.replace(os.sep, "/")
-    listed = None
+        if inside == os.pardir or inside.startswith(os.pardir + os.sep):
+            untracked.append(os.path.basename(path))
+        else:
+            relative.append(inside.replace(os.sep, "/"))
     if relative:
-        listed = _git(root, "ls-files", "-z", "--", *sorted(set(relative.values())))
-    tracked = set((listed or "").split("\0"))
-    return sorted(path for path in inputs if relative.get(path) not in tracked)
+        listed = _git(root, "--literal-pathspecs", "ls-files", "-z", "--", *relative)
+        tracked = set((listed or "").split("\0"))
+        untracked.extend(path for path in relative if path not in tracked)
+    return sorted(untracked)
 
 
 def source_identity(

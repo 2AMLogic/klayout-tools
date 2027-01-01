@@ -82,9 +82,9 @@ A tagged release is a fixed, versioned package.
 | `layout.gds.gz` | The layout as gzip-compressed GDSII. |
 | `layout.oas` | The layout as OASIS. |
 | `netlist<.ext>` | The netlist the LVS reports compared the layout against. Present when the block cites an LVS report or `--netlist` is given. |
-| `render-overview.png` | Overview: dummy fill removed, in the `showcase` palette when `--render-pdk` is given. The image the notes show. |
+| `render-overview.png` | The overview in the notes, with any selected fill excluded. Uses the `showcase` palette when given `--render-pdk`. |
 | `render-full.png` | The full physical stream, every cell and datatype, in KLayout's default styles. |
-| `render-no-fill.png` | The same with the dummy fill (`--fill-cells`, `--fill-datatypes`) removed. |
+| `render-no-fill.png` | The full view with any cells and datatypes selected by `--fill-cells` and `--fill-datatypes` excluded. |
 | `signoff-manifest.json` | The block's signoff manifest, byte for byte. |
 | `signoff-report.json` | The `klt signoff --manifest --reproducible` report graded from it. |
 | `drc.json`, `lvs.json` | The DRC and LVS reports T1 items 3 and 4 cite, byte for byte (`drc-2.json`, … for a second one; `.json.gz` kept). |
@@ -104,8 +104,9 @@ which is which, so a converted file's digest is never read as the checked
 stream's.
 
 **The renders** are `klt render`'s, with labels hidden and the frame fitted
-to the geometry. A block with no dummy fill gives the same image for the full
-and no-fill views.
+to the geometry. The notes say when no fill selectors were supplied or when
+the filtered and full images are identical. A selector can match nothing or
+have no visible effect at the chosen resolution.
 
 ## `klt release pack`
 
@@ -149,19 +150,26 @@ pre-release: `release_status` is `"prerelease"` in the report and in
 notice saying so and list every T1 item not met with its reason. A package
 is a `"release"` only when both hold:
 
-1. the signoff report grades the block at a tier (`tier` is not `null`), and
-2. it was built from the commit it names: a git checkout with no uncommitted
-   change to a tracked file, and every packaged input a tracked file.
+1. The signoff report grades the block at a tier and its T1 checklist
+   supports that grade.
+2. The checkout has no uncommitted changes to tracked files. Git tracks
+   every packaged input, including the netlist named by LVS when
+   `--netlist` is omitted.
+
+Every T1 row must be `met` or, for item 6, `not_applicable`. The notes
+list the latter separately. These rows count toward T1 completion and are
+excluded from both `t1_met_count` and `unmet_items`. A `met_by_composition`
+row remains in `unmet_items`.
 
 ### Same commit, same bytes
 
-Packing the same commit twice — in different directories, on different
-hosts — with the same options and tool versions gives the same bytes in
-every file, the notes and `SHA256SUMS` included. No file records a path
-outside the package, a time or a host: gzip headers carry no name or
-timestamp, converted streams are written without timestamps, and the signoff
-report is the `--reproducible` rendering, which records no comparison against
-the packing host's decks.
+Packing the same commit with identical inputs, options and tool versions
+gives the same bytes in every file, including the notes and `SHA256SUMS`.
+The gzip headers `pack` writes carry no file name or timestamp. Converted
+streams omit timestamps, and the `--reproducible` signoff report omits
+comparisons against the packing host's decks. Use repo-relative paths in
+the manifest and evidence reports. The package preserves those files
+byte for byte, including any paths they already contain.
 
 ### Pack report
 
@@ -189,8 +197,9 @@ the packing host's decks.
 `schema_version` is `1`. `check` is [`klt release check`](#klt-release-check)
 run on the directory just written, so a package that would not verify is
 known before it is published. `source.origin` is `"git"` or `"declared"`
-(`--source-commit`); with `"declared"`, `dirty` and `untracked_inputs` are
-`null`.
+(`--source-commit`). With `"declared"`, `dirty` and `untracked_inputs` are
+`null`. For a checkout, `untracked_inputs` uses repo-relative paths for
+files inside the checkout and only the file name for external inputs.
 
 ## `klt release check`
 
@@ -200,9 +209,9 @@ Give a package directory, or `--repo` with `--tag` for a published release.
 name `provenance.json` records, and a package for another block or PDK
 fails. Both apply to a directory and to a published release.
 
-A check reads what the files say about each other, not only `SHA256SUMS` —
-a file replaced and its checksum recomputed is still caught. Each failure
-has a `code`:
+The checks below compare the streams, evidence and release status even
+when someone recomputes `SHA256SUMS`. The notes and renders are checked
+by checksum. Each failure has a `code`.
 
 | `code` | The check fails when |
 | --- | --- |
@@ -210,7 +219,7 @@ has a `code`:
 | `hash_mismatch` | A file does not hash to its `SHA256SUMS` entry. |
 | `checksum_entry_missing` | A file in the package has no `SHA256SUMS` entry. |
 | `checksums_invalid` | `SHA256SUMS` is not `<sha256>  <name>` lines. |
-| `document_invalid`, `provenance_invalid` | A packaged JSON document cannot be read, or `provenance.json` is not a `klt.release.provenance/1` document. |
+| `document_invalid`, `provenance_invalid` | A packaged JSON document cannot be read, the signoff tier contradicts the T1 rows or counts, or the provenance lacks the expected schema or full source commit. |
 | `block_mismatch` | The block differs from `--expect-block`, or the provenance, signoff report and manifest name different blocks. |
 | `pdk_mismatch` | The PDK differs from `--expect-pdk`, or is said to come from a DRC report that records another. |
 | `layout_hash_mismatch` | The packaged source stream does not hash to the checked-stream digest the provenance records. A stream packaged gzip-compressed is decompressed first. |
@@ -246,7 +255,8 @@ the one written in the provenance — is compared with the evidence:
 graded met on a command-backed citation (no file to package), a report that
 records no layout digest, an extracted-netlist LVS report with no extract
 report, an LVS report with no `environment.reference_sha256` or no packaged
-netlist, and a met item 2 whose attestation names no stream.
+netlist, and a met item 2 whose attestation names no stream. A report
+claiming a tier must include items 2, 3 and 4 for each partition.
 
 A release holds **one stream and one netlist**. A block whose items 3 and 4
 cite a list of per-cell reports on other streams fails `check`, although
@@ -310,6 +320,9 @@ Nothing on the forge is changed, and `status` is `"refused"`, when:
 
 With `--replace-existing`, an existing release's assets are made exactly the
 package's (stale ones deleted) and its notes, title and flags rewritten.
+Publishing a draft without a tag uses the package's source commit as the
+target. After creation or replacement, `publish` resolves the tag again
+and reports an error if it fails to resolve to that commit.
 
 ```json
 {

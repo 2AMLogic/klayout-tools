@@ -27,6 +27,7 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+from ._jsongz import READ_ERRORS
 from .layout_diff import LayoutDiffError
 from .layout_diff_flat import flattened_report
 from .release_check_evidence import Findings, check_evidence, recorded_pdk_names
@@ -42,10 +43,12 @@ from .release_package import (
     SIGNOFF_REPORT,
     ReleaseError,
     file_sha256,
+    is_commit,
     load_json_bytes,
     parse_checksums,
     read_bytes,
     release_status,
+    signoff_passed,
 )
 
 
@@ -126,6 +129,8 @@ def _provenance(directory: str, findings: Findings) -> dict[str, Any] | None:
     wrong = [
         key for key, kind in shape.items() if not isinstance(document.get(key), kind)
     ]
+    if "source" not in wrong and not is_commit(document["source"].get("commit")):
+        wrong.append("source.commit")
     if document.get("schema") != PROVENANCE_SCHEMA or wrong:
         findings.add(
             "provenance_invalid",
@@ -209,7 +214,7 @@ def _source_digest(
     inflate = source.get("packaged_encoding") == ENCODING_GZIP
     try:
         digest = "sha256:" + file_sha256(path, inflate=inflate)
-    except (OSError, EOFError) as exc:
+    except READ_ERRORS as exc:
         findings.add(
             "layout_hash_mismatch", f"could not read the source stream: {exc}", name
         )
@@ -263,6 +268,13 @@ def _check_status(
     the source block support -- a package never reads as a passing release
     on its own say-so."""
     supported = release_status(signoff, provenance["source"])
+    if signoff and signoff.get("tier") is not None and not signoff_passed(signoff):
+        findings.add(
+            "document_invalid",
+            f"{SIGNOFF_REPORT} claims a tier without a complete, satisfied "
+            "T1 checklist consistent with its counts",
+            SIGNOFF_REPORT,
+        )
     if provenance.get("release_status") != supported:
         findings.add(
             "release_status_mismatch",

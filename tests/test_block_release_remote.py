@@ -210,6 +210,35 @@ def test_replacing_an_existing_release_is_explicit_and_complete(package, forge):
     assert check_release(REPO, TAG)["status"] == "pass"
 
 
+def test_replacing_an_untagged_draft_overrides_its_old_target(package, forge):
+    forge.seed_release(TAG, OTHER_COMMIT, {}, draft=True)
+    assert resolve_tag(REPO, TAG) is None
+
+    report = publish_package(str(package), REPO, TAG, replace_existing=True)
+
+    assert report["status"] == "published" and report["replaced"] is True
+    assert resolve_tag(REPO, TAG) == report["source_commit"] != OTHER_COMMIT
+    assert check_release(REPO, TAG)["status"] == "pass"
+
+
+@pytest.mark.parametrize("observed", [None, OTHER_COMMIT])
+@pytest.mark.parametrize("replace", [False, True])
+def test_publish_checks_the_final_tag_even_after_a_successful_upload(
+    package, forge, monkeypatch, observed, replace
+):
+    if replace:
+        forge.seed_release(TAG, OTHER_COMMIT, {}, draft=True)
+    resolutions = iter([None, observed])
+    monkeypatch.setattr(
+        "klayout_tools.release_remote.resolve_tag", lambda repo, tag: next(resolutions)
+    )
+
+    with pytest.raises(ReleaseError, match="tag.*commit"):
+        publish_package(str(package), REPO, TAG, replace_existing=replace)
+
+    assert forge.assets == _files(package)
+
+
 def test_a_non_passing_package_publishes_flagged_as_a_prerelease(package, forge):
     report = publish_package(str(package), REPO, TAG)
 

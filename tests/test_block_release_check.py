@@ -24,6 +24,7 @@ from helpers.block_release_fixture import (
     build_block_repo,
     commit,
     edit_json,
+    grade_at_t1,
     pack,
     rewrite_checksums,
     sha256,
@@ -229,6 +230,80 @@ def test_a_prerelease_relabelled_as_a_release_is_caught(package):
     assert _codes(report) == ["release_status_mismatch"]
 
 
+@pytest.mark.parametrize("items", ["unmet", "empty", "missing"])
+def test_a_claimed_tier_must_be_supported_by_the_checklist(package, items):
+    def claim_tier(report):
+        report["tier"] = "T1"
+        if items == "empty":
+            report["items"] = []
+        elif items == "missing":
+            del report["items"]
+
+    edit_json(package / "signoff-report.json", claim_tier)
+    edit_json(package / "provenance.json", lambda p: p.update(release_status="release"))
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+
+    assert report["status"] == "fail"
+    assert "release_status_mismatch" in _codes(report)
+
+
+@pytest.mark.parametrize("missing", [2, 3, 4])
+def test_a_tier_requires_the_layout_drc_and_lvs_rows(
+    repo, tmp_path, monkeypatch, missing
+):
+    grade_at_t1(monkeypatch, repo)
+    out = tmp_path / "pkg"
+    assert pack(repo, out, monkeypatch)["check"]["status"] == "pass"
+
+    def drop_row(report):
+        report["items"] = [
+            row
+            for row in report["items"]
+            if not (row["tier"] == "T1" and row["id"] == missing)
+        ]
+        report["t1_item_count"] -= 1
+        report["t1_met_count"] -= 1
+
+    edit_json(out / "signoff-report.json", drop_row)
+    rewrite_checksums(out)
+    report = check_package(str(out))
+    assert report["status"] == "fail"
+    assert f"T1 item {missing}" in _failure(report, "binding_unverifiable")["message"]
+
+
+def test_a_missing_binding_in_one_partition_fails_even_on_a_prerelease(
+    repo, tmp_path, monkeypatch
+):
+    grade_at_t1(monkeypatch, repo)
+    with open(repo / EXAMPLE / "README.md", "a") as handle:
+        handle.write("local changes\n")
+    out = tmp_path / "pkg"
+    assert pack(repo, out, monkeypatch)["release_status"] == "prerelease"
+
+    def drop_digital_lvs(report):
+        items = [
+            {**row, "partition": partition}
+            for row in report["items"]
+            if row["tier"] == "T1"
+            for partition in ("analog", "digital")
+            if (row["id"], partition) != (4, "digital")
+        ]
+        report.update(
+            kind="mixed-signal",
+            items=items,
+            t1_item_count=len(items),
+            t1_met_count=len(items),
+        )
+
+    edit_json(out / "signoff-report.json", drop_digital_lvs)
+    rewrite_checksums(out)
+    report = check_package(str(out))
+    assert _codes(report) == ["binding_unverifiable"]
+    assert "T1 item 4 (digital)" in report["failures"][0]["message"]
+
+
 @pytest.mark.parametrize(
     ("name", "content", "code"),
     [
@@ -244,6 +319,14 @@ def test_an_unreadable_document_is_caught(package, name, content, code):
     report = check_package(str(package))
 
     assert report["status"] == "fail" and code in _codes(report)
+
+
+def test_a_provenance_without_a_source_commit_is_caught(package):
+    edit_json(package / "provenance.json", lambda p: p["source"].pop("commit"))
+    rewrite_checksums(package)
+
+    report = check_package(str(package))
+    assert "source.commit" in _failure(report, "provenance_invalid")["message"]
 
 
 def test_a_provenance_without_a_source_stream_is_caught(package):

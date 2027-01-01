@@ -140,9 +140,8 @@ def edit_json(path: Path, change) -> None:
     path.write_text(json.dumps(document, indent=2) + "\n")
 
 
-def grade_at_t1(monkeypatch, root: Path) -> None:
-    """Make ``klt release pack`` grade the example block at T1, with item 2
-    citing a committed layout attestation for ``block.gds``."""
+def grade_at_t1(monkeypatch, root: Path, *, item6_not_applicable: bool = False) -> None:
+    """Grade at T1 with a layout attestation and optionally a digital item 6."""
     attestation = EXAMPLE / "item-2.json"
     digest = "sha256:" + sha256(root / EXAMPLE / "block.gds")
     envelope = {
@@ -163,6 +162,10 @@ def grade_at_t1(monkeypatch, root: Path) -> None:
             if row["tier"] != "T1":
                 continue
             row["status"], row["reason"] = "met", None
+            if row["id"] == 6 and item6_not_applicable:
+                row.update(status="not_applicable", partition="digital")
+                report["t1_met_count"] -= 1
+                report["t1_not_applicable_count"] = 1
             if row["id"] == 2:
                 row["citation"] = {
                     "file": str(attestation),
@@ -255,6 +258,11 @@ def save(release):
     release["assets"] = [{"name": p.name} for p in sorted(assets.iterdir())]
     state.write_text(json.dumps(release))
 
+def ensure_tag(target):
+    table = load(tags, {"refs": {}, "tags": {}})
+    table["refs"].setdefault(tag, {"type": "commit", "sha": target})
+    tags.write_text(json.dumps(table))
+
 if args == ["--version"]:
     print(os.environ.get("GH_FAKE_VERSION", "gh version 2.99.0 (2026-12-01)"))
     sys.exit(0)
@@ -286,9 +294,7 @@ elif command == "release create":
     assets.mkdir(exist_ok=True)
     for path in files():
         shutil.copy(path, assets / path.name)
-    table = load(tags, {"refs": {}, "tags": {}})
-    table["refs"].setdefault(tag, {"type": "commit", "sha": option("--target")})
-    tags.write_text(json.dumps(table))
+    ensure_tag(option("--target"))
     save({
         "tagName": tag,
         "isDraft": os.environ.get("GH_FAKE_DRAFT") == "1",
@@ -306,6 +312,7 @@ elif command == "release delete-asset":
     (assets / args[3]).unlink()
     save(release)
 elif command == "release edit":
+    ensure_tag(option("--target", release.get("targetCommitish")))
     release["title"] = option("--title")
     release["notes"] = Path(option("--notes-file")).read_text()
     release["isDraft"] = option("--draft") == "true"
@@ -357,15 +364,19 @@ class FakeForge:
             table["refs"][tag] = {"type": "commit", "sha": commit}
         path.write_text(json.dumps(table))
 
-    def seed_release(self, tag: str, commit: str, files: dict[str, bytes]) -> None:
-        """A release that already exists for ``tag``, with ``files``."""
+    def seed_release(
+        self, tag: str, commit: str, files: dict[str, bytes], *, draft: bool = False
+    ) -> None:
+        """A release for ``tag``, or a draft whose tag has yet to be created."""
         (self.root / "assets").mkdir(exist_ok=True)
         for name, data in files.items():
             (self.root / "assets" / name).write_bytes(data)
-        self.set_tag(tag, commit)
+        if not draft:
+            self.set_tag(tag, commit)
         release = {
             "tagName": tag,
-            "isDraft": False,
+            "isDraft": draft,
+            "targetCommitish": commit,
             "isPrerelease": False,
             "url": "https://github.example/existing",
             "title": "existing",

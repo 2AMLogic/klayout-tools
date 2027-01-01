@@ -26,6 +26,8 @@ import re
 from collections.abc import Mapping
 from typing import Any, TypeGuard
 
+from ._jsongz import GZIP_MAGIC, READ_ERRORS
+
 #: ``provenance.json``'s ``schema`` value.
 PROVENANCE_SCHEMA = "klt.release.provenance/1"
 
@@ -81,7 +83,6 @@ ROLE_DRC_REPORT = "drc_report"
 ROLE_LVS_REPORT = "lvs_report"
 ROLE_EXTRACT_REPORT = "extract_report"
 
-_GZIP_MAGIC = b"\x1f\x8b"
 _GDS_MAGIC = b"\x00\x06\x00\x02"
 _OASIS_MAGIC = b"%SEMI-OASIS\r\n"
 _SUMS_LINE = re.compile(r"([0-9a-f]{64})  (\S.*)")
@@ -129,14 +130,14 @@ def read_bytes(path: str, what: str) -> bytes:
 
 
 def is_gzip(data: bytes) -> bool:
-    return data.startswith(_GZIP_MAGIC)
+    return data.startswith(GZIP_MAGIC)
 
 
 def gunzip(data: bytes, what: str) -> bytes:
     """``data`` decompressed; :class:`ReleaseError` when it is not gzip."""
     try:
         return gzip.decompress(data)
-    except (OSError, EOFError) as exc:
+    except READ_ERRORS as exc:
         raise ReleaseError(f"{what} is not a readable gzip stream: {exc}") from exc
 
 
@@ -229,10 +230,29 @@ def t1_rows(report: Any) -> list[dict[str, Any]]:
     return [row for row in items if isinstance(row, dict) and row.get("tier") == "T1"]
 
 
+def t1_satisfied(row: Mapping[str, Any]) -> bool:
+    """Apply signoff's T1 rule. Only item 6 allows a recorded exemption.
+    Composition alone leaves an item unsatisfied."""
+    return row.get("status") == "met" or (
+        row.get("id") == 6 and row.get("status") == "not_applicable"
+    )
+
+
 def signoff_passed(report: Any) -> bool:
-    """Whether a ``klt signoff --manifest`` report grades the block at a
-    tier -- the same reading the command's own exit status makes."""
-    return isinstance(report, Mapping) and isinstance(report.get("tier"), str)
+    """A claimed tier must agree with the T1 checklist and its counts."""
+    rows = t1_rows(report)
+    if not rows or not all(t1_satisfied(row) for row in rows):
+        return False
+    tier = report.get("tier")
+    met = sum(row["status"] == "met" for row in rows)
+    exempt = len(rows) - met
+    return (
+        isinstance(tier, str)
+        and bool(tier.strip())
+        and report.get("t1_item_count", len(rows)) == len(rows)
+        and report.get("t1_met_count", met) == met
+        and report.get("t1_not_applicable_count", exempt) == exempt
+    )
 
 
 def source_is_committed(source: Any) -> bool:
@@ -299,8 +319,8 @@ def cited_files(citation: Any, kind: str | None) -> list[str]:
 
 def file_sha256(path: str, *, inflate: bool = False) -> str:
     """The bare hex SHA-256 of the file at ``path``, read in chunks; with
-    ``inflate``, of its gzip-decompressed content. Raises ``OSError`` or
-    ``EOFError`` when the file cannot be read or is not gzip."""
+    ``inflate``, of its gzip-decompressed content. Reading a damaged file
+    can raise ``OSError``, ``EOFError`` or ``zlib.error``."""
     digest = hashlib.sha256()
     opener = gzip.open if inflate else open
     with opener(path, "rb") as handle:

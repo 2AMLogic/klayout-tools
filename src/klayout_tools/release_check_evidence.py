@@ -42,6 +42,7 @@ from .release_package import (
     LVS_ITEM,
     ROLE_DRC_REPORT,
     ROLE_EXTRACT_REPORT,
+    SIGNOFF_REPORT,
     ReleaseError,
     bare_hex,
     cited_entries,
@@ -317,6 +318,27 @@ def _check_attestation(row: Mapping[str, Any], context: _Context) -> None:
         )
 
 
+def _check_required_rows(
+    signoff: Mapping[str, Any], rows: list[dict[str, Any]], findings: Findings
+) -> None:
+    """A tier cannot bypass a binding by omitting the row that carries it."""
+    if signoff.get("tier") is None:
+        return
+    partitions = (
+        ("analog", "digital") if signoff.get("kind") == "mixed-signal" else (None,)
+    )
+    for partition in partitions:
+        present = [row.get("id") for row in rows if row.get("partition") == partition]
+        for item in (LAYOUT_ITEM, DRC_ITEM, LVS_ITEM):
+            if item not in present:
+                suffix = f" ({partition})" if partition else ""
+                findings.add(
+                    "binding_unverifiable",
+                    f"the claimed tier lacks T1 item {item}{suffix}",
+                    SIGNOFF_REPORT,
+                )
+
+
 def check_evidence(
     directory: str,
     provenance: Mapping[str, Any],
@@ -330,7 +352,9 @@ def check_evidence(
     recomputed ``sha256:<hex>`` of the packaged source stream, or ``None``
     when it could not be read (already a finding)."""
     context = _context(directory, provenance, stream, findings)
-    for row in t1_rows(signoff):
+    rows = t1_rows(signoff)
+    _check_required_rows(signoff, rows, findings)
+    for row in rows:
         item = row.get("id")
         if item == DRC_ITEM:
             _check_physical(row, "drc", context)

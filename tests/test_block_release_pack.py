@@ -26,6 +26,7 @@ from helpers.block_release_fixture import (
     build_fill_layout,
     commit,
     edit_json,
+    git,
     grade_at_t1,
     ink,
     pack,
@@ -155,6 +156,7 @@ def test_views_show_fill_only_where_it_was_not_removed(
     pack(repo, out, monkeypatch, layout="fill.gds", extract_reports=(), **fill)
 
     full, no_fill = out / "render-full.png", out / "render-no-fill.png"
+    assert "dummy fill removed" in (out / NOTES).read_text()
     # The full physical stream draws the functional geometry and both fills.
     assert ink(full, WINDOW_EMPTY) == 0
     for window in (WINDOW_FUNCTIONAL, WINDOW_FILL_CELL, WINDOW_FILL_DATATYPE):
@@ -169,6 +171,24 @@ def test_views_show_fill_only_where_it_was_not_removed(
     assert views["full"]["exclude_cells"] == views["full"]["exclude_datatypes"] == []
     assert views["no_fill"]["exclude_cells"] == list(fill.get("fill_cells", ()))
     assert views["no_fill"]["exclude_datatypes"] == list(fill.get("fill_datatypes", ()))
+
+
+@pytest.mark.parametrize(
+    ("selectors", "description"),
+    [
+        ({}, "no fill selectors given"),
+        ({"fill_cells": ("NO_SUCH_*",)}, "identical to full view"),
+        ({"fill_datatypes": (65534,)}, "identical to full view"),
+    ],
+)
+def test_identical_views_do_not_claim_fill_was_removed(
+    repo, tmp_path, monkeypatch, selectors, description
+):
+    out = tmp_path / "pkg"
+    pack(repo, out, monkeypatch, **selectors)
+    assert sha256(out / "render-full.png") == sha256(out / "render-no-fill.png")
+    notes = (out / NOTES).read_text()
+    assert description in notes and "dummy fill removed" not in notes
 
 
 def test_overview_uses_the_showcase_palette_when_a_deck_is_named(
@@ -292,6 +312,23 @@ def test_a_block_graded_at_t1_from_a_clean_commit_is_a_release(
     assert PRERELEASE_NOTICE not in notes and "### Not met\n\n- none" in notes
 
 
+def test_a_not_applicable_row_satisfies_t1_without_counting_as_met(
+    repo, tmp_path, monkeypatch
+):
+    grade_at_t1(monkeypatch, repo, item6_not_applicable=True)
+    out = tmp_path / "pkg"
+
+    report = pack(repo, out, monkeypatch)
+
+    assert report["check"]["status"] == "pass"
+    assert report["release_status"] == "release" and report["unmet_items"] == []
+    assert report["t1_met_count"] == 10 and report["t1_item_count"] == 11
+    notes = (out / NOTES).read_text()
+    assert "10 of 11 T1 items met, 1 not applicable" in notes
+    assert "### Not applicable\n\n- #6 " in notes and "(digital)" in notes
+    assert "### Not met\n\n- none" in notes
+
+
 def test_a_t1_block_with_uncommitted_changes_is_still_a_prerelease(
     repo, tmp_path, monkeypatch
 ):
@@ -321,6 +358,38 @@ def test_an_input_that_is_not_a_tracked_file_makes_a_prerelease(
     report = pack(repo, out, monkeypatch, netlist=str(stray))
 
     assert report["source"]["dirty"] is False
-    assert report["source"]["untracked_inputs"] == [str(stray)]
+    assert report["source"]["untracked_inputs"] == [stray.name]
     assert report["release_status"] == "prerelease"
-    assert f"not tracked at this commit: `{stray}`" in (out / NOTES).read_text()
+    assert f"not tracked at this commit: `{stray.name}`" in (out / NOTES).read_text()
+
+
+def test_an_ignored_lvs_reference_makes_a_prerelease(repo, tmp_path, monkeypatch):
+    grade_at_t1(monkeypatch, repo)
+    reference = EXAMPLE / "schematic.spice"
+    git(repo, "rm", "--cached", str(reference))
+    (repo / ".gitignore").write_text("schematic.spice\n")
+    commit(repo, "ignore the reference netlist")
+
+    report = pack(repo, tmp_path / "pkg", monkeypatch)
+
+    assert report["source"]["dirty"] is False
+    assert report["source"]["untracked_inputs"] == [reference.as_posix()]
+    assert report["release_status"] == "prerelease"
+    assert report["check"]["status"] == "pass"
+
+
+def test_external_extract_inputs_leave_no_host_paths_in_the_package(
+    repo, tmp_path, monkeypatch
+):
+    packages = []
+    for name in ("host-a", "host-b"):
+        extract = tmp_path / name / "extract.json"
+        extract.parent.mkdir()
+        extract.write_bytes((repo / EXAMPLE / "extract.json").read_bytes())
+        out = tmp_path / name / "pkg"
+        report = pack(repo, out, monkeypatch, extract_reports=(str(extract),))
+        assert report["source"]["untracked_inputs"] == ["extract.json"]
+        assert report["check"]["status"] == "pass"
+        packages.append({path.name: path.read_bytes() for path in out.iterdir()})
+    assert packages[0] == packages[1]
+    assert all(str(tmp_path).encode() not in data for data in packages[0].values())

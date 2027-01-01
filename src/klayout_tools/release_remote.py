@@ -239,25 +239,17 @@ def _upload(
     one the caller asked to replace -- make its assets exactly the package's."""
     paths = [os.path.join(directory, name) for name in names]
     prerelease = check["release_status"] != STATUS_RELEASE
-    title = f"{check['block']} {tag}"
-    notes = os.path.join(directory, NOTES)
+    # Publishing a draft can create the tag just as creating a release can.
+    # Always supply the package commit, overriding any stored draft target.
+    fields = [
+        "--repo", repo,
+        "--target", check["source_commit"],
+        "--title", f"{check['block']} {tag}",
+        "--notes-file", os.path.join(directory, NOTES),
+    ]  # fmt: skip
     if existing is None:
         flags = ["--prerelease"] if prerelease else []
-        _gh(
-            "release",
-            "create",
-            tag,
-            "--repo",
-            repo,
-            "--target",
-            check["source_commit"],
-            "--title",
-            title,
-            "--notes-file",
-            notes,
-            *flags,
-            *paths,
-        )
+        _gh("release", "create", tag, *fields, *flags, *paths)
         return
     for stale in sorted(set(_asset_names(existing)) - set(names)):
         _gh("release", "delete-asset", tag, stale, "--repo", repo, "--yes")
@@ -266,12 +258,7 @@ def _upload(
         "release",
         "edit",
         tag,
-        "--repo",
-        repo,
-        "--title",
-        title,
-        "--notes-file",
-        notes,
+        *fields,
         "--draft=false",
         f"--prerelease={'true' if prerelease else 'false'}",
     )
@@ -323,7 +310,7 @@ def publish_package(
     a commit other than the package's. Otherwise the release is created (or
     replaced) targeting the package's source commit, flagged as a pre-release
     unless the package is a passing release, and read back: a published
-    release whose assets or flags are not what was asked for raises
+    release whose tag, assets or flags are not what was asked for raises
     :class:`ReleaseError`."""
     check = check_package(directory)
     names = (
@@ -354,6 +341,12 @@ def publish_package(
         return {**base, **refusal}
     _upload(directory, repo, tag, names, check, existing)
     published = view_release(repo, tag) or {}
+    published_commit = resolve_tag(repo, tag)
+    if published_commit != check["source_commit"]:
+        raise ReleaseError(
+            f"published tag {tag} does not resolve to the package's source "
+            f"commit {check['source_commit']} (got {published_commit!r})"
+        )
     prerelease = check["release_status"] != STATUS_RELEASE
     achieved = (published.get("isPrerelease"), published.get("isDraft"))
     if _asset_names(published) != names or achieved != (prerelease, False):

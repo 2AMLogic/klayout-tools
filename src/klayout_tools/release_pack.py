@@ -61,6 +61,7 @@ from .release_package import (
     sha256_hex,
     stream_format,
     t1_rows,
+    t1_satisfied,
 )
 from .render import RenderError, render_report
 from .render_fit import FIT_GEOMETRY
@@ -270,7 +271,7 @@ def _unmet(report: Mapping[str, Any]) -> list[dict[str, Any]]:
             "reason": row.get("reason"),
         }
         for row in t1_rows(report)
-        if row.get("status") != "met"
+        if not t1_satisfied(row)
     ]
 
 
@@ -322,18 +323,17 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
         options.manifest, options.tiers_doc, options.repo_root
     )
     root = evidence_source.repository_root(options.repo_root, options.manifest)
-    cited = evidence_source.cited_evidence(signoff)
-    evidence = cited + evidence_source.extract_evidence(options.extract_reports)
+    evidence = evidence_source.cited_evidence(signoff)
+    evidence.extend(evidence_source.extract_evidence(options.extract_reports))
     netlist = evidence_source.netlist(options.netlist, evidence, root)
     layout_files, layout = _layout_files(options)
     render_files, renders = _renders(options, layout["top_cell"])
-    inputs = [options.manifest, options.layout, *options.extract_reports]
-    inputs += [item.entry["cited_as"] for item in cited]
-    if options.netlist is not None:
-        inputs.append(options.netlist)
+    inputs = [options.manifest, options.layout, *(item.path for item in evidence)]
+    if netlist is not None:
+        inputs.append(netlist.path)
     source = evidence_source.source_identity(root, options.source_commit, inputs)
     commit, _spec = klt_build_handle()
-    netlist_entry = None if netlist is None else netlist[0]
+    netlist_entry = None if netlist is None else netlist.entry
     provenance = {
         "schema": PROVENANCE_SCHEMA,
         "block": manifest.get("block"),
@@ -362,7 +362,7 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
     files = {**layout_files, **render_files}
     files.update({item.entry["file"]: item.data for item in evidence})
     if netlist is not None:
-        files[netlist[0]["file"]] = netlist[1]
+        files[netlist.entry["file"]] = netlist.data
     files[SIGNOFF_MANIFEST] = manifest_bytes
     files[SIGNOFF_REPORT] = evidence_source.report_bytes(signoff)
     files[PROVENANCE] = dump_json(provenance)

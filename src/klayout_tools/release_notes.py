@@ -18,9 +18,12 @@ from .release_package import (
     CHECKSUMS,
     DRC_ITEM,
     NOTES,
+    RENDER_FULL,
+    RENDER_NO_FILL,
     RENDER_OVERVIEW,
     STATUS_RELEASE,
     t1_rows,
+    t1_satisfied,
 )
 
 #: The words every pre-release's notice opens with.
@@ -32,7 +35,6 @@ _ROLE_TEXT = {
     "netlist": "netlist the LVS reports compare against",
     "render_overview": "render: overview",
     "render_full": "render: full physical stream",
-    "render_no_fill": "render: dummy fill removed",
     "signoff_manifest": "signoff manifest",
     "signoff_report": "`klt signoff` report",
     "provenance": "provenance",
@@ -110,21 +112,36 @@ def _notice(report: Mapping[str, Any]) -> list[str]:
 
 
 def _signoff(report: Mapping[str, Any]) -> list[str]:
-    rows = t1_rows(report)
-    met = [row for row in rows if row.get("status") == "met"]
-    unmet = [row for row in rows if row.get("status") != "met"]
+    met, exempt, unmet = [], [], []
+    for row in t1_rows(report):
+        if row.get("status") == "met":
+            met.append(row)
+        elif t1_satisfied(row):
+            exempt.append(row)
+        else:
+            unmet.append(row)
     tier = report.get("tier")
+    extra = f", {len(exempt)} not applicable" if exempt else ""
     lines = [
         "## T1 signoff",
         "",
         f"Tier: {_code(tier) if tier else '**none**'} -- "
         f"{report.get('t1_met_count')} of {report.get('t1_item_count')} T1 "
-        "items met.",
+        f"items met{extra}.",
         "",
         "### Met",
         "",
         *([f"- {_row_label(row)}" for row in met] or ["- none"]),
         "",
+    ]
+    if exempt:
+        lines += [
+            "### Not applicable",
+            "",
+            *[f"- {_row_label(row)}" for row in exempt],
+            "",
+        ]
+    lines += [
         "### Not met",
         "",
         *(
@@ -192,6 +209,20 @@ def _coverage(report: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _no_fill_description(
+    provenance: Mapping[str, Any], digests: Mapping[str, str]
+) -> str:
+    view: Mapping[str, Any] = next(
+        (r for r in provenance.get("renders", []) if r.get("view") == "no_fill"), {}
+    )
+    if not (view.get("exclude_cells") or view.get("exclude_datatypes")):
+        return "render: no fill selectors given"
+    # Exclusions can match nothing or have no visible effect at this scale.
+    if digests.get(RENDER_NO_FILL) == digests.get(RENDER_FULL):
+        return "render: fill selectors applied, identical to full view"
+    return "render: dummy fill removed"
+
+
 def _files(provenance: Mapping[str, Any], digests: Mapping[str, str]) -> list[str]:
     roles = {
         entry.get("file"): entry.get("role")
@@ -201,7 +232,10 @@ def _files(provenance: Mapping[str, Any], digests: Mapping[str, str]) -> list[st
     lines = ["## Files", "", "| File | What it is | SHA-256 |", "| --- | --- | --- |"]
     for name in sorted(digests):
         role = str(roles.get(name))
-        lines.append(f"| `{name}` | {_ROLE_TEXT.get(role, role)} | `{digests[name]}` |")
+        description = _ROLE_TEXT.get(role, role)
+        if name == RENDER_NO_FILL:
+            description = _no_fill_description(provenance, digests)
+        lines.append(f"| `{name}` | {description} | `{digests[name]}` |")
     lines += [
         "",
         f"`{CHECKSUMS}` lists these digests and that of `{NOTES}`. Verify a "

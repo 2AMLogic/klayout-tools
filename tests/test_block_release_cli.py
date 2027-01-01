@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import gzip
 import json
+import zlib
 
 import pytest
 
@@ -115,6 +117,32 @@ def test_check_reports_pass_and_fail(repo, tmp_path, capsys):
     assert main(failing) == 3
     text = capsys.readouterr().out
     assert "status: fail" in text and "block_mismatch [provenance.json]" in text
+
+
+@pytest.mark.parametrize(
+    ("name", "code"),
+    [("layout.gds.gz", "layout_hash_mismatch"), ("drc.json", "evidence_missing")],
+)
+def test_corrupt_deflate_data_returns_a_failed_check(
+    repo, tmp_path, capsys, name, code
+):
+    out = _packed(tmp_path, capsys)
+    asset = out / name
+    data = asset.read_bytes()
+    if name == "drc.json":
+        data = gzip.compress(data)
+    damaged = bytearray(data)
+    # Keep the gzip header intact and set the first DEFLATE block type to
+    # the reserved value 3, independently of the compressor's chosen encoding.
+    damaged[10] |= 0b110
+    with pytest.raises(zlib.error):
+        gzip.decompress(damaged)
+    asset.write_bytes(damaged)
+
+    assert main(["release", "check", str(out), "--format", "json"]) == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == "fail"
+    assert {"hash_mismatch", code} <= {f["code"] for f in report["failures"]}
 
 
 @pytest.mark.parametrize(
