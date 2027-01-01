@@ -12,7 +12,7 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools.extract_abstract_walk import split_touching, trace
+from klayout_tools.extract_abstract_walk import cover, split_kept, trace
 from klayout_tools.lvs import run_lvs
 from test_abstract_interior_prune import (
     _LI1,
@@ -158,21 +158,28 @@ def test_strap_reached_through_one_contact_is_not_dead_metal(
 def test_contacts_the_overlap_test_misses(first, second):
     first, second = _polygon(first), _polygon(second)
     assert _nets(first, second, same_layer=False) == 1
-    for region, probe in ((first, second), (second, first)):
-        hit, rest = split_touching(kdb.Region(region), kdb.Region(probe), True)
+    for start, other in ((first, second), (second, first)):
+        drawn = {"a": kdb.Region(start), "b": kdb.Region(other)}
+        kept = trace(drawn, {"a": kdb.Region(start)}, [("a", "b")])
+        hit, rest = split_kept(drawn["b"], kept["b"])
         assert (hit.count(), rest.count()) == (1, 0)
-    kept = trace(
-        {"a": kdb.Region(first), "b": kdb.Region(second)},
-        {"a": kdb.Region(first)},
-        [("a", "b")],
-    )
-    assert kept["b"].count() == 1
 
 
 def test_walk_follows_a_contact_within_one_layer():
     shapes = [_polygon(points) for points in _APART]
     assert _nets(*shapes, same_layer=True) == 1
-    merged = kdb.Region(shapes).merged()
-    assert merged.count() == 2
+    drawn = kdb.Region(shapes)
+    assert drawn.merged().count() == 2
     seed = kdb.Region(kdb.Box(100, 1000, 200, 1100))
-    assert trace({"a": merged}, {"a": seed}, [])["a"].count() == 2
+    kept = trace({"a": drawn}, {"a": seed}, [])["a"]
+    assert split_kept(drawn, kept)[0].count() == 2
+
+
+def test_cover_keeps_a_tip_that_merging_loses():
+    tip = _polygon(((0, -100), (10000, 0), (0, 100)))
+    body = kdb.Region(kdb.Box(0, -2000, 9960, 2000))
+    drawn = body + kdb.Region(tip)
+    assert drawn.merged().bbox().right == 9960
+    assert cover(drawn).bbox().right == 10000
+    hit, rest = split_kept(drawn, cover(kdb.Region(tip)))
+    assert (hit.count(), rest.count()) == (2, 0)

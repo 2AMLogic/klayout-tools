@@ -2429,8 +2429,11 @@ including bipolar diffusions and capacitor ports beyond a recognition marker.
 When a MiM top plate is present, even a distant bottom-plate polygon can
 enable the top plate's via connections. Extraction keeps one such polygon.
 A parent wire landing beyond the LEF `PORT` boxes keeps the whole connected
-cluster. Contact follows net extraction's own rule, so a corner that only
-touches a diagonal edge at one point counts.
+cluster. To decide what is in contact, every shape with a slanted or curved
+edge counts as its bounding box, so a tip narrower than a database unit or a
+corner touching a diagonal edge is never missed. Extraction itself still sees
+the drawn shapes. A macro with long diagonal or ring-shaped octagonal routing
+therefore keeps more than strictly needed.
 
 The dropped shapes are put back before dead-metal detection, so `dead_metal[]`
 reports them as before. Supply rails and any other routing joined to a pin are
@@ -2446,7 +2449,8 @@ Extraction silently retains all routing in the following cases.
 - The run asks for parasitics, probes, DEF net names or pin-source cells, or
   the layout draws reserved annotation layers.
 - Multiple connections can answer a pin probe without a conductor joining
-  them at the point. This includes a via that doubles as a capacitor terminal.
+  them at the point. This includes a via that doubles as a capacitor terminal,
+  and two cuts drawn on the same layer.
   A nearby marker that can remove metal during device recognition also
   triggers the full trace.
 - The deck is FinFET, uses a routing layer for an unmodelled device role, or

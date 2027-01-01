@@ -11,10 +11,13 @@ cannot stand in for the full routing live here too.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ._annotation import is_reserved_annotation_layer
+from .extract_abstract_walk import cover as cover
+from .extract_abstract_walk import split_kept as split_kept
 from .extract_abstract_walk import trace as trace
 
 if TYPE_CHECKING:
@@ -114,10 +117,10 @@ def labelled_conductors(
     # at an edge or off-layer point, cluster order can affect probe_net.
     if any(not seed.not_inside(named[key]).is_empty() for key, seed in seeds.items()):
         return everything
-    kept = trace({key: r.merged() for key, r in named.items()}, seeds, links)
+    kept = trace(named, seeds, links)
     if kept is None:
         return everything
-    cut = {key: region.interacting(kept[key]) for key, region in named.items()}
+    cut = {key: split_kept(region, kept[key])[0] for key, region in named.items()}
     return (
         cut["sd"],
         cut["gate"],
@@ -404,6 +407,8 @@ def ambiguous_probe(
 
     # Count registered connections, even on the same drawn layer. A MiM
     # top via and an ordinary via can be independent nodes on one GDS pair.
+    # Count shapes too: a sub-metal cut layer is not connected to itself, so
+    # two cuts that overlap at the point can be on different nets.
     neighbors = {
         metal: [b if a == metal else a for a, b in joined if metal in (a, b)]
         for metal in deck.metals
@@ -423,11 +428,11 @@ def ambiguous_probe(
         box = shape.bbox()
         near = kdb.RecursiveShapeIterator(layout, top_cell, list(pair_of), box)
         near.shape_flags = kdb.Shapes.SRegions
-        found = {pair_of[it.layer()] for it in near.each()}
-        if found & markers:
+        found = Counter(pair_of[it.layer()] for it in near.each())
+        if not markers.isdisjoint(found):
             return True
         for metal, linked in neighbors.items():
-            if sum(pair in found for pair in linked) < 2:
+            if sum(found[pair] for pair in linked) < 2:
                 continue
             at = kdb.Box(box.center(), box.center())
             if metal not in layers or not _reaches(

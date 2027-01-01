@@ -53,7 +53,6 @@ class _Interior(NamedTuple):
 
     transforms: list[kdb.ICplxTrans]
     drawn: dict[Pair, kdb.Region]
-    merged: dict[Pair, kdb.Region]
     hull: kdb.Box
 
 
@@ -207,14 +206,18 @@ def prune_abstract_interiors(
     )
     layout.delete_layer(probes)
     covers = [
-        (pair, cover) for cover, pairs in bridges if cover is not None for pair in pairs
+        (pair, region)
+        for region, pairs in bridges
+        if region is not None
+        for pair in pairs
     ]
     covers += [(deck.vias[i], region) for i, region in (via_bridges or {}).items()]
     covers.extend(walk.bottom_plate_seeds(layout, top_cell, deck))
+    covers = [(pair, walk.cover(region)) for pair, region in covers]
     retained: dict[int, dict[Pair, kdb.Region]] = {}
     for cell_index, interior in interiors.items():
         seeds = _seeds(deck, interior, outside[cell_index], covers, partners)
-        kept = walk.trace(interior.merged, seeds, links)
+        kept = walk.trace(interior.drawn, seeds, links)
         if kept is not None:
             retained[cell_index] = kept
     return _set_aside(layout, layers, interiors, retained)
@@ -245,13 +248,11 @@ def _read_interior(
     import klayout.db as kdb
 
     drawn: dict[Pair, kdb.Region] = {}
-    merged: dict[Pair, kdb.Region] = {}
     hull = kdb.Box()
     for pair, index in layers.items():
         drawn[pair] = walk.flat(kdb.Region(cell.begin_shapes_rec(index)))
-        merged[pair] = drawn[pair].merged()
         hull += drawn[pair].bbox()
-    return _Interior(transforms, drawn, merged, hull.enlarged(2, 2))
+    return _Interior(transforms, drawn, hull.enlarged(2, 2))
 
 
 def _surroundings(
@@ -391,7 +392,7 @@ def _seeds(
     import klayout.db as kdb
 
     seeds: dict[Pair, kdb.Region] = {}
-    for pair in interior.merged:
+    for pair in interior.drawn:
         seed = outside["probe"].dup()
         for other in partners[pair]:
             if other in outside:
@@ -419,38 +420,38 @@ def _set_aside(
     is just the kept shapes, drawn flat in the cell itself. The originals move
     to ghost layers of the same cells, which keeps every bounding box and name
     as it was until they move back."""
-    dropped = _dropped(interiors, retained)
-    if not dropped:
+    split = _split(interiors, retained)
+    if not split:
         return UNPRUNED
     sides = {pair: layout.layer() for pair in layers}
     ghosts = [(index, layout.layer()) for index in layers.values()]
-    private = _private_descendants(layout, set(dropped))
+    private = _private_descendants(layout, set(split))
     copies: dict[int, int] = {}
-    for cell_index in [*dropped, *private]:
+    for cell_index in [*split, *private]:
         _lift(layout.cell(cell_index), ghosts)
         for instance in list(layout.cell(cell_index).each_inst()):
             if instance.cell_index not in private:
                 child = instance.cell_index
                 instance.cell_index = _copy_of(layout, child, copies, ghosts)
-    for cell_index, regions in dropped.items():
+    for cell_index, regions in split.items():
         cell = layout.cell(cell_index)
-        for pair, index in layers.items():
-            drawn = interiors[cell_index].drawn[pair]
-            cell.shapes(index).insert(drawn.interacting(retained[cell_index][pair]))
-            cell.shapes(sides[pair]).insert(regions[pair])
-    hidden = [*dropped, *private, *copies.values()]
+        for pair, (kept, dropped) in regions.items():
+            cell.shapes(layers[pair]).insert(kept)
+            cell.shapes(sides[pair]).insert(dropped)
+    hidden = [*split, *private, *copies.values()]
     return PrunedInteriors(sides, ghosts, hidden, copies)
 
 
-def _dropped(
+def _split(
     interiors: dict[int, _Interior], retained: dict[int, dict[Pair, kdb.Region]]
-) -> dict[int, dict[Pair, kdb.Region]]:
-    """The shapes outside the kept clusters, for each cell type that has any."""
-    found: dict[int, dict[Pair, kdb.Region]] = {}
+) -> dict[int, dict[Pair, tuple[kdb.Region, kdb.Region]]]:
+    """The drawn shapes on the kept clusters and the others, for each cell type
+    that has any of the latter."""
+    found: dict[int, dict[Pair, tuple[kdb.Region, kdb.Region]]] = {}
     for cell_index, kept in retained.items():
         drawn = interiors[cell_index].drawn
-        regions = {p: region.not_interacting(kept[p]) for p, region in drawn.items()}
-        if not all(region.is_empty() for region in regions.values()):
+        regions = {p: walk.split_kept(region, kept[p]) for p, region in drawn.items()}
+        if not all(dropped.is_empty() for _, dropped in regions.values()):
             found[cell_index] = regions
     return found
 
