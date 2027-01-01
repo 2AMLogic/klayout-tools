@@ -1359,6 +1359,7 @@
         "klayout_tools.pdk_em",
         "klayout_tools.pdk_equivalent_rectangle",
         "klayout_tools.pdk_families",
+        "klayout_tools.pdk_io_library",
         "klayout_tools.pdk_model_aliases",
         "klayout_tools.pdk_models",
         "klayout_tools.pdk_native_drc",

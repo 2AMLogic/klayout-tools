@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._tcl import tcl_literal
+from .pdk_io_library import IoLibrary, io_library, physical_views, with_io_corner
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route import (
     _TECH_LEF_CORNERS,
@@ -24,6 +25,7 @@ from .place_and_route import (
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_cell_libraries import _ROW_RAIL_STRAP
 from .place_and_route_clock import ClockConstraints
+from .place_and_route_corner_decks import extra_corner_liberties
 from .place_and_route_detailed_route import DetailedRouteSettings
 from .place_and_route_eco_edits import EcoRequest
 from .place_and_route_eco_script import EcoSession
@@ -53,7 +55,6 @@ from .place_and_route_script import (
     _row_rail_lines,
     _wire_rc_lines,
 )
-from .place_and_route_sta import _sweep_macro_libs
 from .place_and_route_threads import resolve_threads
 
 #: Request fields that ask for flow work ``--eco`` never does.
@@ -72,6 +73,7 @@ class EcoRequestFields:
 
     hdl_toplevel: str
     cell_library: str
+    io_library: IoLibrary | None
     corner: str | None
     interconnect_corner: str
     library: dict[str, Any] | None
@@ -246,6 +248,7 @@ def resolve_fields(
     return EcoRequestFields(
         hdl_toplevel=hdl_toplevel,
         cell_library=cell_library,
+        io_library=io_library(pdk_spec, PlaceAndRouteError),
         corner=corner,
         interconnect_corner=interconnect_corner,
         library=library,
@@ -281,7 +284,11 @@ def resolve_liberty(
 
 
 def _load_lines(
-    eco: EcoRequest, fields: EcoRequestFields, tech_lef: str, cell_lef: str
+    eco: EcoRequest,
+    fields: EcoRequestFields,
+    tech_lef: str,
+    cell_lef: str,
+    io_lefs: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     if eco.odb_path is not None:
         return (f"read_db {_tcl(eco.odb_path)}",)
@@ -289,7 +296,7 @@ def _load_lines(
     return (
         f"read_lef {_tcl(tech_lef)}",
         f"read_lef {_tcl(cell_lef)}",
-        *(f"read_lef {_tcl(path)}" for path in macro_lefs),
+        *(f"read_lef {_tcl(path)}" for path in (*io_lefs, *macro_lefs)),
         f"read_def {_tcl(eco.def_path)}",
         f"read_guides {_tcl(eco.guides_path)}",
     )
@@ -312,16 +319,18 @@ def build_session(
     output_dir: str,
 ) -> EcoSession:
     """Assemble the validated values into the record both scripts read."""
+    views = physical_views(fields.io_library, pdk_info, PlaceAndRouteError)
+    io = with_io_corner({"name": corner}, views, PlaceAndRouteError)
     return EcoSession(
         eco=eco,
         hdl_toplevel=fields.hdl_toplevel,
         output_dir=output_dir,
-        load_lines=_load_lines(eco, fields, tech_lef, cell_lef),
+        load_lines=_load_lines(eco, fields, tech_lef, cell_lef, io.get("io_lefs", ())),
         liberty_lines=(
             f"read_liberty {_tcl(liberty_path)}",
             *(
                 f"read_liberty {_tcl(path)}"
-                for path in _sweep_macro_libs(fields.macros, corner)
+                for path in extra_corner_liberties(io, fields.macros)
             ),
         ),
         dont_use_lines=tuple(_dont_use_lines(fields.cell_library, fields.library)),

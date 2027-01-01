@@ -26,6 +26,7 @@ from . import macros as macro_spec
 from ._liberty_includes import engine_unopened_includes
 from ._openroad_engine import checked_output
 from ._tcl import tcl_literal
+from .pdk_io_library import IoViews, with_io_corner
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
 from .place_and_route_macro_lib import (
@@ -69,6 +70,12 @@ def _sweep_macro_libs(
         if lib is not None:
             paths.append(lib)
     return paths
+
+
+def extra_corner_liberties(
+    corner: dict[str, Any], macros: list[dict[str, Any]] | None
+) -> list[str]:
+    return [*corner.get("io_liberties", ()), *_sweep_macro_libs(macros, corner["name"])]
 
 
 def sweep_load_lines(decks: Sequence[tuple[str, Sequence[str]]]) -> list[str]:
@@ -380,7 +387,7 @@ def _sweep_deck_paths(
     return [
         path
         for corner in corners
-        for path in (corner["path"], *_sweep_macro_libs(macros, corner["name"]))
+        for path in (corner["path"], *extra_corner_liberties(corner, macros))
     ]
 
 
@@ -424,6 +431,7 @@ def resolve_repair_corners(
     liberty_path: str,
     macros: list[dict[str, Any]],
     required_cells: dict[str, list[RequiredMacroCell]],
+    io_views: IoViews | None = None,
 ) -> RepairCorners:
     """The decks for ``names`` plus the run's own ``corner``. A name the cell
     library does not ship, a missing signal macro model or an ``include_file``
@@ -438,6 +446,7 @@ def resolve_repair_corners(
             name,
             (
                 decks[name],
+                *(io_views.liberties(name, PlaceAndRouteError) if io_views else []),
                 *_sweep_macro_libs(macros, name, required_cells=required_cells),
             ),
         )
@@ -451,19 +460,22 @@ def resolve_run_decks(
     pdk_info: dict[str, Any],
     corner: str,
     liberty_path: str,
-) -> tuple[list[str], list[dict[str, str]], RepairCorners]:
+    io_views: IoViews | None = None,
+) -> tuple[list[str], list[dict[str, Any]], RepairCorners]:
     """``(macro_liberty_paths, sweep_corners, repair_corners)`` for a run at
     ``corner``, resolved before any stage: an unknown corner name, a macro
     ``lib`` with no entry for a corner, or a macro deck the engine cannot use
     is a request error here rather than after the route."""
-    macro_libs = _sweep_macro_libs(checks.macros, corner)
+    nominal = with_io_corner({"name": corner}, io_views, PlaceAndRouteError)
+    macro_libs = extra_corner_liberties(nominal, checks.macros)
     swept = list_sweep_corners(
         checks.cell_library, pdk_info, PlaceAndRouteError, checks.sweep_corners
     )
+    corners = [with_io_corner(c, io_views, PlaceAndRouteError) for c in swept]
     swept_libs = [
         path
-        for entry in swept
-        for path in _sweep_macro_libs(checks.macros, entry["name"])
+        for entry in corners
+        for path in extra_corner_liberties(entry, checks.macros)
     ]
     required_cells: dict[str, list[RequiredMacroCell]] = {}
     repair = resolve_repair_corners(
@@ -474,8 +486,9 @@ def resolve_run_decks(
         liberty_path=liberty_path,
         macros=checks.macros,
         required_cells=required_cells,
+        io_views=io_views,
     )
     check_output_transition_tables(
         macro_libs + swept_libs + repair.macro_paths, required_cells
     )
-    return macro_libs, swept, repair
+    return macro_libs, corners, repair

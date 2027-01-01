@@ -37,7 +37,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _sta_spef_inputs
+from . import _sta_spef_inputs, pdk_io_library
 from ._digest import canonical_json_sha256, content_hash
 from ._report_verify import (
     VOLATILE_FLOW_PATHS,
@@ -122,11 +122,13 @@ def _sta_provenance_hashes(
     dict[tuple[str, str | None], str | None],
     dict[str | None, str],
     bool,
+    dict[str, dict[str, str | None]],
 ]:
     """Re-derive ``(input_content_hash, {(liberty, interconnect): deck_content_hash},
-    {interconnect: spef_content_hash}, multi_corner)`` for the loaded request
-    without invoking OpenROAD, mirroring
-    :func:`post_route_sta.run_sta`'s own resolution.
+    {interconnect: spef_content_hash}, multi_corner, {liberty: {io_filename:
+    content_hash}})`` for the loaded request without invoking OpenROAD,
+    mirroring :func:`post_route_sta.run_sta`'s own resolution. The last map is
+    empty without ``pdk.io_library``.
 
     The SPEF digests are keyed as :func:`_sta_spef_inputs.attach_hashes` records
     them: ``None`` for a scalar ``spef``, the interconnect corner for a map-form
@@ -155,15 +157,23 @@ def _sta_provenance_hashes(
     axes: list[str | None] = list(spef) if isinstance(spef, dict) and spef else [None]
     names = requested_corners if requested_corners is not None else [requested_corner]
 
+    selection = pdk_io_library.io_library(request["pdk"], PostRouteStaError)
     deck_hashes: dict[tuple[str, str | None], str | None] = {}
+    io_hashes: dict[str, dict[str, str | None]] = {}
     for name in names:
-        liberty_path, corner, _info = _resolve_liberty(
+        liberty_path, corner, info = _resolve_liberty(
             cell_library, name, variant=pdk_variant, root=pdk_root
         )
         digest = content_hash(liberty_path)
         for axis in axes:
             deck_hashes[corner, axis] = digest
-    return content_hash(input_path), deck_hashes, spef_hashes, multi_corner
+        views = pdk_io_library.physical_views(selection, info, PostRouteStaError)
+        io_corner = pdk_io_library.with_io_corner(
+            {"name": corner}, views, PostRouteStaError
+        )
+        io_hashes[corner] = io_corner.get("io_liberty_hashes", {})
+    input_hash = content_hash(input_path)
+    return input_hash, deck_hashes, spef_hashes, multi_corner, io_hashes
 
 
 def _spef_checks(
@@ -201,6 +211,25 @@ def _spef_checks(
     ]
 
 
+def _io_liberty_checks(
+    entry: dict[str, Any], current: dict[str, str | None], prefix: str = ""
+) -> list[dict[str, Any]]:
+    """One check per pad Liberty that ``entry`` (the report or one of its
+    ``corners[]``) recorded or the installation now selects, so a missing,
+    added or changed model each reads as drift. Nothing without either."""
+    recorded = get_path(entry, ("io_library", "liberty_content_hashes"))
+    if not isinstance(recorded, dict):
+        recorded = {}
+    return [
+        hash_check(
+            f"{prefix}io_library.liberty_content_hashes[{name}]",
+            recorded.get(name),
+            current.get(name),
+        )
+        for name in sorted(recorded.keys() | current.keys())
+    ]
+
+
 def check_sta_report(
     report_path: str,
     request_path: str,
@@ -214,7 +243,8 @@ def check_sta_report(
 
     Returns the shared ``--check`` payload
     (:func:`~._report_verify.build_check_result`): ``status: "match"`` when the
-    geometry, every liberty hash, every SPEF hash and the request digest agree
+    geometry, every liberty hash (``pdk.io_library``'s pad models included),
+    every SPEF hash and the request digest agree
     with the recorded digests, ``"drifted"`` naming which moved otherwise. A
     recorded hash that is itself ``None`` (or a corner absent from the report)
     never counts as a match -- so a report written before
@@ -230,8 +260,14 @@ def check_sta_report(
     # Issue #10185: a stored input is fetched to a temporary directory that is
     # gone again once it has been hashed -- `--check` alone keeps nothing.
     with StoredInputs() as stored:
-        input_hash, deck_hashes, spef_hashes, multi_corner = _sta_provenance_hashes(
-            request, request_dir, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
+        input_hash, deck_hashes, spef_hashes, multi_corner, io_hashes = (
+            _sta_provenance_hashes(
+                request,
+                request_dir,
+                stored,
+                pdk_variant=pdk_variant,
+                pdk_root=pdk_root,
+            )
         )
     # Issue #12032: the activity file is an input the request digest does not
     # cover; empty unless the request names one.
@@ -260,6 +296,8 @@ def check_sta_report(
             )
         )
         if not isinstance(entries, list):
+            (pad_hashes,) = io_hashes.values()
+            checks.extend(_io_liberty_checks(committed, pad_hashes))
             checks.extend(_spef_checks(committed, {}, deck_hashes, spef_hashes))
             checks.extend(activity_checks)
             checks.append(request_check)
@@ -281,6 +319,13 @@ def check_sta_report(
                 f"corners[{label}].deck.content_hash",
                 get_path(by_corner.get(cell, {}), ("deck", "content_hash")),
                 deck_hashes.get(cell),
+            )
+        )
+        checks.extend(
+            _io_liberty_checks(
+                by_corner.get(cell, {}),
+                io_hashes.get(corner, {}),
+                prefix=f"corners[{label}].",
             )
         )
     checks.extend(_spef_checks(committed, by_corner, deck_hashes, spef_hashes))

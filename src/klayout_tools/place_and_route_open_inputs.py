@@ -47,6 +47,7 @@ def reject_open_inputs(
     hdl_toplevel: str,
     cell_lef: str,
     macros: Sequence[dict] = (),
+    io_lefs: Sequence[str] = (),
 ) -> None:
     """Raise :class:`PlaceAndRouteError` naming every open input pin and
     undriven net under ``hdl_toplevel`` in ``netlist_path``, by module,
@@ -66,6 +67,8 @@ def reject_open_inputs(
     except OSError:
         return
     pin_directions = lef_pin_directions(cell_lef)
+    for lef in io_lefs:
+        pin_directions.update(lef_pin_directions(lef))
     for macro in macros:
         directions = lef_pin_directions(macro["lef"]).get(macro["lef_master"])
         if directions is not None:

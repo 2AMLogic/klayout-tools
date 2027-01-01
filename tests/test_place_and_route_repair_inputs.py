@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import patch_openroad_run
-from klayout_tools import place_and_route
+from klayout_tools import _liberty_includes, place_and_route
 from klayout_tools import place_and_route_macro_lib as macro_lib
 from klayout_tools import place_and_route_resume as resume_module
 from klayout_tools._provenance import content_hash
@@ -423,7 +423,7 @@ def test_a_fragment_removed_while_its_identity_is_taken_fails_before_any_stage(
 ):
     request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[SS]))
     fragment = _include_fragment(tmp_path, SS)
-    inner = macro_lib.file_include_names
+    inner = _liberty_includes.file_include_names
 
     def removing(path):
         names = inner(path)  # the deck is read; its fragment is not hashed yet
@@ -431,7 +431,7 @@ def test_a_fragment_removed_while_its_identity_is_taken_fails_before_any_stage(
             fragment.unlink()
         return names
 
-    monkeypatch.setattr(macro_lib, "file_include_names", removing)
+    monkeypatch.setattr(_liberty_includes, "file_include_names", removing)
     ran = _record_stage_runs(monkeypatch)
     with pytest.raises(PlaceAndRouteError, match=f"cannot be.*corner '{SS}'"):
         run_place_and_route(request_path)

@@ -1,0 +1,1 @@
+- `place-and-route`, `sta` and `functional-verification` accept an installed I/O library alongside the standard cells. Routed pads keep their DEF placement and geometry, and timing reports identify missing pad models per corner. (#12387)

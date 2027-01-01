@@ -139,6 +139,7 @@ def abstract_cell_kwargs(
     pdk_info: Mapping[str, Any] | None = None,
     *,
     cell_lef: str | None = None,
+    io_lefs: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Build the abstraction keyword arguments for ``run_extract``.
 
@@ -150,8 +151,8 @@ def abstract_cell_kwargs(
     failing on the refusal. Neither LEF is read on that path.
 
     Otherwise start with the hard macros from :func:`abstract_cell_args` and
-    append every ``MACRO`` and the LEF path from the platform's ``cell_lef``
-    (#9324). The extractor fails by name if it cannot resolve an instantiated
+    append the masters and pin geometry from the core and I/O library LEFs
+    (#9324, #12387). The extractor fails by name if it cannot resolve an instantiated
     standard cell's pins. A library LEF with no ``MACRO`` adds neither
     patterns nor a path.
 
@@ -159,7 +160,7 @@ def abstract_cell_kwargs(
     resolved the liberty and the LEFs against -- never the raw ``--pdk``
     flags, whose ``None`` resolves nothing here and whose default search can
     land on another PDK family. It reaches ``run_extract`` as
-    ``pdk_variant``/``pdk_root`` only when a macro's LEF is a pin source.
+    ``pdk_variant``/``pdk_root`` when macro or I/O LEFs supply pins.
     Given the PDK, ``run_extract`` builds its LEF layer-role lookup and
     probes each ``PORT`` on its own declared ``LAYER``
     (``lef_layer_probe_roles``, issue #2658) rather than bottom-up, which on
@@ -181,18 +182,19 @@ def abstract_cell_kwargs(
 
     patterns, macro_lef_paths = abstract_cell_args(macros or (), gds_path, deck_name)
     lef_paths = macro_lef_paths
-    if cell_lef is not None:
+    libraries = (cell_lef, *io_lefs) if cell_lef is not None else io_lefs
+    for path in libraries:
         library_patterns = tuple(
-            glob.escape(name) for name in read_lef_macro_pin_ports(cell_lef)
+            glob.escape(name) for name in read_lef_macro_pin_ports(path)
         )
         if library_patterns:
             patterns += library_patterns
-            lef_paths += (cell_lef,)
+            lef_paths += (path,)
     kwargs: dict[str, Any] = {
         "abstract_cell_patterns": patterns,
         "abstract_cell_lef_paths": lef_paths,
     }
-    if macro_lef_paths and pdk_info is not None:
+    if (macro_lef_paths or io_lefs) and pdk_info is not None:
         kwargs["pdk_variant"] = pdk_info["variant"]
         kwargs["pdk_root"] = pdk_info["root"]
     return kwargs

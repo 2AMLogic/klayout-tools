@@ -40,6 +40,7 @@ from typing import Any
 
 from . import place_and_route_search_gates as gates
 from . import place_and_route_search_outputs as outputs
+from .pdk_io_library import physical_views
 from .place_and_route_base import PlaceAndRouteError, RequestRejectedError
 from .place_and_route_corner_decks import resolve_run_decks
 from .place_and_route_multicycle import MulticycleConstraintError
@@ -344,7 +345,8 @@ def _preflight_request(
         liberty_path,
         error_cls=PlaceAndRouteError,
     )
-    resolve_run_decks(checks, pdk_info, corner, liberty_path)
+    io_views = physical_views(checks.io_library, pdk_info, PlaceAndRouteError)
+    resolve_run_decks(checks, pdk_info, corner, liberty_path, io_views)
     validate_tech_lef_track_offsets(checks.floorplan, tech_lef)
 
 

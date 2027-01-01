@@ -67,6 +67,7 @@ from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
 from .openroad_verilog import engine_netlist
+from .pdk_io_library import physical_views, with_io_corner
 from .place_and_route_artifacts import _validate_outputs as _validate_outputs
 from .place_and_route_artifacts import routed_odb_fields, unrouted_def_path
 from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN as _ANTENNA_VIOLATIONS_BEGIN
@@ -127,8 +128,6 @@ from .place_and_route_cell_libraries import (
 from .place_and_route_cell_libraries import (
     _audit_tapcell_masters as _audit_tapcell_masters,
 )
-
-# Deck-known gf180mcu `request.power` warnings (issues #7311, #9239), kept out for size.
 from .place_and_route_corner_decks import resolve_run_decks
 from .place_and_route_deck_warnings import deck_warnings
 from .place_and_route_detour import run_stage
@@ -844,61 +843,43 @@ def _run_single_corner(
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
     )
-    (
-        threads,
-        engine,
-        netlist_path,
-        hdl_toplevel,
-        cell_library,
-        requested_corner,
-        interconnect_corner,
-        sweep_corners,
-        floorplan,
-        library,
-        io_spec,
-        macros,
-        groups,
-        power,
-        clocks,
-        max_transition_ns,
-        max_capacitance_pf,
-        max_fanout,
-        input_delay_ns,
-        output_delay_ns,
-        power_activity,
-        seed,
-        target_stage,
-        route_critical_nets_percentage,
-        placement_density,
-        route_congestion_iterations,
-        route_allow_congestion,
-        route_layers,
-        max_antenna_repair_iterations,
-        antenna_repair_ratio_margin,
-        strict_lef,
-        post_route_spef,
-        portable_paths,
-        merge_options,
-        post_route_sdf,
-        multicycle,
-        post_route_sdf_options,
-        timing_margins,
-        route_pin_access,
-        route_detailed,
-        macro_views,
-        dont_touch,
-    ) = checks
+    threads = checks.threads
+    netlist_path = checks.netlist_path
+    hdl_toplevel = checks.hdl_toplevel
+    cell_library = checks.cell_library
+    interconnect_corner = checks.interconnect_corner
+    floorplan = checks.floorplan
+    library = checks.library
+    io_spec = checks.io_spec
+    macros = checks.macros
+    groups = checks.instance_groups
+    power = checks.power
+    clocks = checks.clocks
+    max_transition_ns = checks.max_transition_ns
+    max_capacitance_pf = checks.max_capacitance_pf
+    max_fanout = checks.max_fanout
+    input_delay_ns = checks.input_delay_ns
+    output_delay_ns = checks.output_delay_ns
+    target_stage = checks.target_stage
+    strict_lef = checks.fail_on_skipped_lef_rule
+    post_route_spef = checks.post_route_spef
+    multicycle = checks.multicycle
+    timing_margins = checks.timing_margins
 
     liberty_path, corner, pdk_info = _resolve_liberty(
-        cell_library, requested_corner, variant=pdk_variant, root=pdk_root
+        cell_library, checks.requested_corner, variant=pdk_variant, root=pdk_root
     )
     tech_lef, cell_lef = _resolve_lef(cell_library, pdk_info, interconnect_corner)
-    _open_inputs.reject_open_inputs(netlist_path, hdl_toplevel, cell_lef, macros)
+    io_views = physical_views(checks.io_library, pdk_info, PlaceAndRouteError)
+    io_lefs = io_views.lefs if io_views else ()
+    _open_inputs.reject_open_inputs(
+        netlist_path, hdl_toplevel, cell_lef, macros, io_lefs
+    )
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
     macro_liberty_paths, corners, repair_corners = resolve_run_decks(
-        checks, pdk_info, corner, liberty_path
+        checks, pdk_info, corner, liberty_path, io_views
     )
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
@@ -906,7 +887,7 @@ def _run_single_corner(
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
     views = _macro_views.MacroViews(
-        macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks
+        checks.macro_views, output_dir, hdl_toplevel, post_route_spef, corners, clocks
     )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
@@ -918,7 +899,7 @@ def _run_single_corner(
         )
 
         netlist = engine_netlist(netlist_path, output_dir, error_cls=PlaceAndRouteError)
-        cell_lefs = [cell_lef, *(macro["lef"] for macro in macros)]
+        cell_lefs = [cell_lef, *io_lefs, *(macro["lef"] for macro in macros)]
         _validate_pdn_core_fit(
             floorplan=floorplan,
             power=power,
@@ -979,6 +960,7 @@ def _run_single_corner(
         macro_liberty_paths,
         views,
         repair_corners,
+        io_lefs,
     )
     route_stage = _checkpoints.RouteStage(output_dir, hdl_toplevel, route_checkpoint)
 
@@ -990,13 +972,16 @@ def _run_single_corner(
 
         lines = compose(stage, clocks, checkpoint_path, None)
 
+        sweep_io = _stage_script.sweep_io_inputs(stage, corners)
         files = _resume.input_files(
-            [netlist_path, tech_lef, cell_lef, liberty_path],
+            [netlist_path, tech_lef, cell_lef, liberty_path, *io_lefs, *sweep_io],
             macro_liberty_paths + repair_corners.input_paths(stage),
             macros,
             floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
         )
-        ids = repair_corners.stage_digests(stage, [liberty_path, *macro_liberty_paths])
+        ids = repair_corners.stage_digests(
+            stage, [liberty_path, *macro_liberty_paths, *sweep_io]
+        )
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
@@ -1220,7 +1205,7 @@ def _run_single_corner(
             checkpoint=next_checkpoint,
             liberty_paths=[liberty_path, *macro_liberty_paths],
             macros=macros,
-            route_layers=route_layers,
+            route_layers=checks.route_layers,
             cell_library=cell_library,
             library=library,
             threads=threads,
@@ -1265,6 +1250,7 @@ def _run_single_corner(
         audit_verilog_port_bindings(def_path, verilog_path, hdl_toplevel, cell_lefs)
         merge_info = _merge_def_to_gds(
             def_path=def_path,
+            io_views=io_views,
             tech_lef=tech_lef,
             cell_lef=cell_lef,
             pdk_info=pdk_info,
@@ -1272,7 +1258,7 @@ def _run_single_corner(
             hdl_toplevel=hdl_toplevel,
             macros=macros,
             out_path=gds_path,
-            **merge_options,
+            **checks.merge_options,
         )
         check = audit_pin_connectivity(
             def_path,
@@ -1281,6 +1267,7 @@ def _run_single_corner(
             _extract_deck_for(cell_library, library),
             cell_lef,
             request.get("pin_audit_timeout_s"),
+            io_lefs,
         )
         route_open = apply_pin_connectivity(stages[-1], check)
         # Issue #10203: advisory -- the physical-only cells' N-well against each
@@ -1320,9 +1307,10 @@ def _run_single_corner(
                         macros=macros,
                         pdk_info=pdk_info,
                         cell_lef=cell_lef,
+                        io_lefs=io_lefs,
                         # Issues #1002/#8332/#12089: that session's `write_sdf`.
-                        write_sdf=post_route_sdf,
-                        **post_route_sdf_options._asdict(),
+                        write_sdf=checks.post_route_sdf,
+                        **checks.post_route_sdf_options._asdict(),
                         trailing_lines=views.spef_lines(),
                         repo_root=out_root,
                     )
@@ -1337,7 +1325,9 @@ def _run_single_corner(
                 clocks=clocks,
                 io_spec=io_spec,
                 library=library,
-                run_corner={"name": corner, "path": liberty_path},
+                run_corner=with_io_corner(
+                    {"name": corner, "path": liberty_path}, io_views, PlaceAndRouteError
+                ),
                 threads=threads,
                 engine_logs=engine_logs,
                 repo_root=out_root,
@@ -1444,7 +1434,7 @@ def _run_single_corner(
         **exclusions,
         **_multicycle.response_fields(multicycle),
         "schema_version": SCHEMA_VERSION,
-        "engine": engine,
+        "engine": checks.engine,
         "engine_version": engine_version,
         "engine_logs": engine_logs,
         "hdl_toplevel": hdl_toplevel,
@@ -1453,10 +1443,10 @@ def _run_single_corner(
         "status": _lef_warnings.lef_rule_status(lef_rule_coverage, failed=route_open),
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
-        "seed": seed,
+        "seed": checks.seed,
         # Additive field (issue #4914): what `estimated_power_mw` was
         # computed under, as in `klt sta`.
-        "power_basis": power_basis_block(power_activity, False),
+        "power_basis": power_basis_block(checks.power_activity, False),
         # Additive field (issue #8464): `repair_timing` margins + parasitic basis.
         "timing_repair": timing_margins.response_block(target_stage, repair_corners),
         "applied": checks.applied_fields(liberty_path, last_stage.get("corners")),
@@ -1573,7 +1563,7 @@ def _run_single_corner(
     _resume.annotate_response(response, resume, resumed_stages, route_checkpoint)
     return _finish_response(
         response,
-        portable=portable_paths,
+        portable=checks.portable_paths,
         request_dir=os.path.dirname(os.path.abspath(request_path)),
         pdk_root=pdk_info["root"],
         output_dir=output_dir,

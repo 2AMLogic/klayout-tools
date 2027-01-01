@@ -7,24 +7,9 @@ standard-cell views. With ``external_cells`` it supplies the technology LEF
 and layer map while the request supplies the cell LEF and drawn GDS views.
 The merge writes its own ``<hdl_toplevel>_from_def.gds`` and pass record.
 
-Request shape: the same request document the full flow takes, with only the
-fields the merge actually consumes required (``hdl_toplevel`` and ``pdk``
-with its ``cell_library``); ``netlist``/``floorplan``/``seed`` may be
-omitted, and every key :func:`klayout_tools.place_and_route.load_request`
-allows is accepted here too, so a consumer can point ``--from-def`` at the
-request file of the original run unchanged.
-
-**T1 item-11 evidence for the committed stream** (issue #11569): the
-response is a ``place-and-route`` envelope whose ``power`` block is
-*measured* from the supplied DEF (:mod:`klayout_tools.place_and_route_def_
-evidence`), so ``klt signoff`` can grade a PDN that a standalone OpenROAD
-script routed -- no reroute. ``stage_reached`` is ``"merge"``: no flow stage
-ran. With ``--gds <committed.gds>`` the response additionally records that
-the DEF describes that GDS (``from_def.gds``, an instance-by-instance
-correspondence read through the same LEF/DEF reader the merge uses), which
-is what lets an existing GDS -- the one a cited ``klt erc``/``klt lvs`` ran
-on -- carry the claim; without it the PDN facts describe no GDS in
-particular and item 11 refuses them.
+A full flow request is accepted unchanged. A merge-only request needs the top
+and PDK, and may add external cell views. The response reports the measured
+PDN and, when given a committed GDS, checks DEF/GDS correspondence (#11569).
 """
 
 from __future__ import annotations
@@ -50,6 +35,7 @@ from .env_provenance_repo import output_root
 from .macro_lef_binding import bind_macro_lefs
 from .pdk import PdkNotFoundError, find_pdk, lef_files
 from .pdk_cells import default_variant_shipping
+from .pdk_io_library import io_library, physical_views
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route import (
     _ALLOWED_REQUEST_KEYS,
@@ -363,6 +349,9 @@ def run_merge_from_def(
         )
     except PdkNotFoundError as exc:
         raise PlaceAndRouteError(str(exc)) from exc
+    io_views = physical_views(
+        io_library(request["pdk"], PlaceAndRouteError), pdk_info, PlaceAndRouteError
+    )
     gds = _resolve_committed_gds(gds, out_path)
     try:
         os.makedirs(stage_root, exist_ok=True)
@@ -397,6 +386,7 @@ def run_merge_from_def(
                 tech_lef=tech_lef,
                 cell_lef=cell_lef,
                 cell_gds=cell_gds,
+                io_views=io_views,
                 pdk_info=pdk_info,
                 cell_library=cell_library,
                 hdl_toplevel=hdl_toplevel,
@@ -425,7 +415,11 @@ def run_merge_from_def(
                     special=read_special_routing(
                         routed,
                         tech_lef,
-                        [cell_lef, *(macro["lef"] for macro in macros)],
+                        [
+                            cell_lef,
+                            *(io_views.lefs if io_views else ()),
+                            *(macro["lef"] for macro in macros),
+                        ],
                         pdk_info,
                     ),
                     special_nets=power["placed"]["special_nets"] or [],
@@ -461,6 +455,14 @@ def run_merge_from_def(
             ),
             "macro_lefs": [macro["lef"] for macro in macros],
             "macro_gds": [macro["gds"] for macro in macros if macro["gds"] is not None],
+            **(
+                {
+                    "io_lefs": list(io_views.lefs),
+                    "io_gds": io_views.gds(PlaceAndRouteError),
+                }
+                if io_views
+                else {}
+            ),
             **correspondence,
         },
         "def_path": from_def,
