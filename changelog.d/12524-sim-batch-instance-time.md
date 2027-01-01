@@ -10,12 +10,16 @@
   (`fleet_completion_record`) and `basis`
   (`launch_request_to_last_worker_status`), one `attempts[]` entry per launch
   -- a Spot relaunch is a second attempt -- and an `estimated_cost` in USD
-  when the fleet priced it. A split corner run (`fleet[]`), a split deck list
-  (`shards[].remote`) and a `--resume` job list (`run.jobs[]`) get a sum
-  beside the list, with a positional `jobs[]` that keeps a lost shard's index.
+  when the fleet priced it. A split corner run (`fleet[]`) and a split deck
+  list (`shards[].remote`) get a sum beside the list, with a positional
+  `jobs[]` that keeps a lost shard's index.
   Jobs that ran side by side add up, the gap between two attempts is nobody's,
   and a job named twice counts once. Nothing is accumulated on the client, so
-  `--attach` and `--resume` never count an attempt twice. An attempt without a
+  `--attach` and `--resume` never count an attempt twice. An invocation reads
+  the ledger only for the jobs it followed: a `--resume` does not touch a job
+  an earlier invocation finished (it counts as unknown in the sum), and a
+  `--resume` that replays a finished run makes no fleet call and re-emits the
+  reading the run recorded. An attempt without a
   valid completion record of its own -- not written yet, unreadable,
   malformed, or naming another job -- is unknown, never `0`: the total is then
   `null`, `status` says `partial` or `unknown`, and `known_instance_seconds`

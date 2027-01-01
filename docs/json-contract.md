@@ -2109,13 +2109,14 @@ or `null` for phases this client did not observe. A deck-list attach leaves
 submit and launch null. Best-effort recovery after a terminal failure leaves
 collection null.
 
-**Batch instance time and estimated cost (issue #12524).** Every job block of
-a `klt sim --backend batch` report gains `instance_time`: the single job's
-`environment.remote`, each `fleet[]` member of a split corner run, each
-`shards[i].remote` of a split deck list and each `run.jobs[]` entry of a
-`--resume` report. It is read from the fleet's launch and completion records,
-not from `elapsed_seconds` (the runner's clock) or the `client_*_at` times
-(the client's), both of which are unchanged.
+**Batch instance time and estimated cost (issue #12524).** The block of
+every job a `klt sim --backend batch` invocation followed gains
+`instance_time`: the single job's `environment.remote`, each `fleet[]` member
+of a split corner run and each `shards[i].remote` of a split deck list. A
+`run.jobs[]` entry of a `--resume` report carries the reading of the
+invocation that followed that job. It is read from the fleet's launch and
+completion records, not from `elapsed_seconds` (the runner's clock) or the
+`client_*_at` times (the client's), both of which are unchanged.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -2129,13 +2130,16 @@ not from `elapsed_seconds` (the runner's clock) or the `client_*_at` times
 | `attempts` | array \| `null` | `{launch_requested_at, status, reason, estimated_instance_seconds, instances, outcome, estimated_cost_usd}` per launch, oldest first; `status` is `recorded`, `no_instance` or `unknown` |
 | `estimated_cost` | object | `{status, amount, known_amount, currency}`; `amount` is `null` unless every counted launch is priced, `currency` is `"USD"` |
 
-Beside each list of jobs -- `environment.remote` of a split run, and
-`environment.remote.run` when it lists `jobs[]` -- an `instance_time` object
-sums them: `status`, `estimated_instance_seconds`, `known_instance_seconds`,
-`source`, `basis`, `estimated_cost`, plus `job_count`, `incomplete_jobs` and a
-positional `jobs[]` of `{job_id, status, estimated_instance_seconds,
+Beside the list of jobs of a split run (`fleet[]` or `shards[]`),
+`environment.remote.instance_time` sums them: `status`,
+`estimated_instance_seconds`, `known_instance_seconds`, `source`, `basis`,
+`estimated_cost`, plus `job_count`, `incomplete_jobs` and a positional
+`jobs[]` of `{job_id, status, estimated_instance_seconds,
 known_instance_seconds, estimated_cost}` whose member is `null` where the list
-has no job (a lost shard keeps its index). A job id counts once per sum.
+has no job (a lost shard keeps its index). A job id counts once. A job the
+invocation did not follow -- one an earlier invocation finished, on
+`--resume` -- keeps its block as it was and counts as `unknown` in the sum.
+`environment.remote.run` gets no sum.
 
 Every number is an estimate and is named as one; no field states an instance
 launch time, a termination time or billed seconds. An unknown time is `null`,
@@ -2143,10 +2147,12 @@ never `0`, and a sum missing one is `null` with `status: "partial"` or
 `"unknown"`: read `status` first. The read is one bounded, best-effort call
 per job, changes no verdict or exit code, and copies no instance, image,
 region or bucket identifier. The report written at collection often predates
-the fleet's record; a later `--attach` reports it. Additive fields only; no
-`schema_version` bump. Callers must treat the field as optional: a report
-written by an older client, by `--submit-only` or by another backend has
-none. See [`docs/cli/sim.md`](cli/sim.md#batch-instance-time).
+the fleet's record; a later `--attach` follows the job again and reports it.
+A `--resume` that replays a finished run reads nothing: it re-emits the
+reading the run recorded. Additive fields only; no `schema_version` bump.
+Callers must treat the field as optional: a report written by an older
+client, by `--submit-only` or by another backend has none. See
+[`docs/cli/sim.md`](cli/sim.md#batch-instance-time).
 
 **Deck-list unit content hashes (issue #10397).** Each unit result in a
 `klt sim` deck report carries five additive fields in `schema_version: 4`.

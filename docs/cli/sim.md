@@ -7565,7 +7565,6 @@ Amounts are estimates at the fleet's recorded rate, not invoice lines.
 | one job: a corner grid, a deck list or a command list | `environment.remote.instance_time` | the same block |
 | split corners | `environment.remote.fleet[i].instance_time` | `environment.remote.instance_time` |
 | split deck list | `environment.remote.shards[i].remote.instance_time` | `environment.remote.instance_time` |
-| the jobs of a resumed run | `environment.remote.run.jobs[i].instance_time` | `environment.remote.run.instance_time` |
 
 `environment.remote.instance_time.estimated_instance_seconds` is therefore
 the time of the jobs this invocation followed, whichever shape the report
@@ -7575,7 +7574,7 @@ takes. The sum over several jobs carries `status`,
 
 | Field | Meaning |
 |---|---|
-| `job_count` | positions in the list it sums: `fleet[]`, `shards[]` or `run.jobs[]` |
+| `job_count` | positions in the list it sums: `fleet[]` or `shards[]` |
 | `incomplete_jobs` | positions whose time is not `complete`, lost shards included |
 | `jobs[]` | one entry per position, in the list's own order: `{job_id, status, estimated_instance_seconds, known_instance_seconds, estimated_cost}`, or `null` where the list has no job (a lost shard keeps its index) |
 
@@ -7584,22 +7583,32 @@ A lost shard names no job, so its time is unknown and the sum is at best
 
 #### Retries, `--attach` and `--resume`
 
-Nothing is accumulated on the client. Every report is computed from the
-ledger as it stands when the report is written, and each attempt is one
+Nothing is accumulated on the client. A reading is computed from the ledger
+as it stands when an invocation follows the job, and each attempt is one
 record there. So:
 
 - A job the fleet relaunched reports every launch, including those this
   client never saw.
-- Reading a job again counts nothing twice. `--attach`, a `--resume` that
-  follows the job again, and a second report of a finished run all give the
-  same attempts.
-- A job named in more than one place counts once. On a `--resume` report
-  `fleet[]` is this invocation's jobs and `run.jobs[]` every job the run
-  launched, so a current job appears in both: it is one entry of each sum,
-  and `run.instance_time` counts each job of the run once.
-- `environment.remote.instance_time` covers the jobs this invocation
-  followed. For a resumed run, the whole run is `run.instance_time`, which
-  includes an earlier round's failed or replaced jobs.
+- Following a job again counts nothing twice. `--attach` reads the ledger
+  afresh and replaces the reading; it never adds to one.
+- A job named twice in a list counts once in the sum.
+
+**An invocation reads the ledger only for the jobs it followed**: the ones
+it dispatched, or attached to with `--attach`.
+
+- **`--attach <job-id>` or `--attach <shard map>`** follows every job it
+  names, so it is the way to read a job's ledger again.
+- **`--resume` that dispatches the outstanding units** reads the jobs it
+  dispatches. A job an earlier invocation finished is not touched again: its
+  `fleet[]` block stays as it was restored, and it counts as `unknown` in
+  `environment.remote.instance_time` (which is then `partial`). In
+  `run.jobs[]`, each job keeps the `instance_time` of the invocation that
+  followed it. `environment.remote.run` gets no sum of its own.
+- **`--resume` of a run that is already complete** is a replay. It makes no
+  fleet call and does not resolve the fleet configuration: the report
+  carries the `instance_time` the run recorded, unchanged.
+- **An interrupted client** (Ctrl-C, `SIGTERM`) starts no read: the jobs it
+  reports have `reason: "ledger_read_skipped"`.
 
 #### When the time is unknown
 
@@ -7620,16 +7629,19 @@ records written since.
 | `job_not_terminal` | every listed launch is recorded, but the job's last observed `state` is not terminal, so the fleet may launch it again |
 | `no_launch_record` | the ledger lists no launch of the job (never launched, or the records have expired) |
 | `ledger_unreadable` | the read failed, timed out, or returned more than a job's ledger holds |
-| `ledger_read_skipped` | an earlier read timed out, or the report's read budget was spent |
+| `ledger_read_skipped` | an earlier read timed out, the report's read budget was spent, or the client was interrupted |
 | `ledger_not_located` | no fleet configuration names the ledger, or the job id is not one |
+
+In a sum, a job the invocation did not follow is an `unknown` entry of
+`jobs[]` (`job_not_followed` is its reason); no block is written for it.
 
 An unknown attempt is never counted as `0`, and a sum that lacks one is
 never reported as a total: read `status` before
 `estimated_instance_seconds`, and treat `known_instance_seconds` as a floor.
 
-The read is best effort and bounded: one `aws s3 cp` per job of that job's
-own records, 30 s each, no retry, a few at a time, within 120 s for the whole
-report. A read that times out or cannot start ends the rest. None of this
+The read is best effort and bounded: one `aws s3 sync` per followed job of
+that job's own records into a temporary directory, 30 s each, no retry, a few
+at a time, within 120 s for the whole report. A read that times out or cannot start ends the rest. None of this
 changes a corner's verdict, the report's `status` or the exit code, and no
 job is launched for it. The records live under `BATCH_RECORDS_PREFIX`
 (default `_records`) of the job bucket, read from the `batch-fleet.env`
