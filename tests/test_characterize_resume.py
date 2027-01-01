@@ -99,50 +99,59 @@ def _receipt(tmp_path, **fields):
     (tmp_path / sim_batch.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
 
 
-def test_resumable_job_id_matches_receipt(tmp_path):
-    _receipt(tmp_path)
-    assert (
-        sim_batch_receipt.resumable_job_id(str(tmp_path), REQUEST, 1, True) == "job-7"
+def _resumable(tmp_path, unit_count=1, *, resume=True, **criteria):
+    """What dispatch gets for a ``--resume`` of ``REQUEST`` against the receipt
+    in ``tmp_path``: ``None`` when it selects no job, else ``(job_id,
+    reuse_blocker)``. A job that must not be reused still comes back, with its
+    blocker set, so the two outcomes never read alike (issue #12307)."""
+    job = sim_batch_receipt.resumable_job(
+        str(tmp_path), REQUEST, unit_count, resume, **criteria
     )
+    return None if job is None else (job.job_id, job.reuse_blocker)
+
+
+def test_resumable_job_matches_receipt(tmp_path):
+    _receipt(tmp_path)
+    assert _resumable(tmp_path) == ("job-7", None)
 
 
 @pytest.mark.parametrize(
     "fields",
     [{"request_sha256": "0" * 64}, {"unit_count": 3}, {"unit_count": None}],
 )
-def test_resumable_job_id_refuses_mismatch(tmp_path, fields):
+def test_no_resumable_job_for_mismatch(tmp_path, fields):
     _receipt(tmp_path, **fields)
-    assert sim_batch_receipt.resumable_job_id(str(tmp_path), REQUEST, 1, True) is None
+    assert _resumable(tmp_path) is None
 
 
-def test_resumable_job_id_without_receipt(tmp_path):
-    assert sim_batch_receipt.resumable_job_id(str(tmp_path), REQUEST, 1, True) is None
+def test_no_resumable_job_without_receipt(tmp_path):
+    assert _resumable(tmp_path) is None
 
 
-def test_resumable_job_id_not_resuming(tmp_path):
+def test_no_resumable_job_when_not_resuming(tmp_path):
     _receipt(tmp_path)
-    assert sim_batch_receipt.resumable_job_id(str(tmp_path), REQUEST, 1, False) is None
+    assert _resumable(tmp_path, resume=False) is None
 
 
 @pytest.mark.parametrize("raw", ["{not json", "[1, 2]", '"job-7"'])
-def test_resumable_job_id_refuses_unreadable_receipt(tmp_path, raw):
+def test_no_resumable_job_for_unreadable_receipt(tmp_path, raw):
     (tmp_path / sim_batch.BATCH_RECEIPT_FILENAME).write_text(raw)
-    assert sim_batch_receipt.resumable_job_id(str(tmp_path), REQUEST, 1, True) is None
+    assert _resumable(tmp_path) is None
 
 
 @pytest.mark.parametrize("job_id", [None, 7, ""])
-def test_resumable_job_id_refuses_bad_job_id(tmp_path, job_id):
+def test_no_resumable_job_for_bad_job_id(tmp_path, job_id):
     _receipt(tmp_path, job_id=job_id)
-    assert sim_batch_receipt.resumable_job_id(str(tmp_path), REQUEST, 1, True) is None
+    assert _resumable(tmp_path) is None
 
 
-def test_resumable_job_id_refuses_missing_job_id(tmp_path):
+def test_no_resumable_job_for_missing_job_id(tmp_path):
     receipt = {
         "request_sha256": sim_batch_receipt.receipt_request_sha256(REQUEST),
         "unit_count": 1,
     }
     (tmp_path / sim_batch.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
-    assert sim_batch_receipt.resumable_job_id(str(tmp_path), REQUEST, 1, True) is None
+    assert _resumable(tmp_path) is None
 
 
 def test_cli_accepts_resume():
@@ -222,22 +231,20 @@ def test_equal_size_resume_slices_require_the_same_ordered_draws(tmp_path):
     receipt_path.write_text(json.dumps(receipt))
 
     def resume(points, *, partial=True):
-        return sim_batch_receipt.resumable_job_id(
-            str(tmp_path),
-            REQUEST,
+        return _resumable(
+            tmp_path,
             len(points),
-            True,
             units_sha256=sim_batch_receipt.units_digest(points),
             require_units_digest=partial,
         )
 
-    assert resume(tail) == "tail-job"
+    assert resume(tail) == ("tail-job", None)
     assert resume(units(0)) is None
     assert resume(list(reversed(tail))) is None
     del receipt["units_sha256"]
     receipt_path.write_text(json.dumps(receipt))
     assert resume(tail) is None
-    assert resume(tail, partial=False) == "tail-job"
+    assert resume(tail, partial=False) == ("tail-job", None)
     assert "units_sha256" not in sim_batch_receipt.new_receipt(
         _config(), "stub", REQUEST, [object()]
     )

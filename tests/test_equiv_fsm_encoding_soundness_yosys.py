@@ -50,6 +50,15 @@ _WILDCARD_MUTANT_RTL = _RING_RTL.replace(
     _RING_NEXT, "state <= {state[2:0], state[3]} | {2'b00, state[3], 1'b0};"
 )
 
+# clk and rst are shared inputs. The multi-bit state and the output done
+# each contribute one assertion, repeated at every step of the final proof.
+_COUNTER_COVERAGE = {
+    "paired_signals": 4,
+    "non_input_pairs": 2,
+    "asserted": 2,
+    "imported_asserts": 2,
+}
+
 
 def _report(
     tmp_path: Path,
@@ -234,6 +243,7 @@ def test_a_map_that_recodes_nothing_is_never_equivalent(tmp_path):
 
     _assert_refused(report, "fsm_reset_inconclusive")
     assert report["reset_check"]["status"] == "inconclusive"
+    assert report["reset_check"]["coverage"] is None
 
 
 # --------------------------------------------------------------------------- #
@@ -265,6 +275,8 @@ def test_initial_values_that_disagree_are_never_equivalent(tmp_path):
     )
 
     _assert_refused(report, "fsm_reset_mismatch")
+    assert report["reset_check"]["status"] == "failed"
+    assert report["reset_check"]["coverage"] == _COUNTER_COVERAGE
     assert "declared initial values" in report["reset_check"]["reason"]
 
 
@@ -357,6 +369,7 @@ def test_one_bit_of_a_bus_can_be_the_reset(tmp_path, declared, used):
 
     assert report["status"] == "equivalent", report["diagnostics"]
     assert report["reset_check"]["resets"] == {used: "1"}
+    assert report["reset_check"]["coverage"] == _COUNTER_COVERAGE
 
 
 def test_a_map_path_with_a_space_proves(tmp_path):
@@ -388,6 +401,7 @@ def test_an_escaped_or_generated_register_name_proves(
 
     assert report["status"] == "equivalent", report["diagnostics"]
     assert report["reset_check"]["signals"] == [canonical]
+    assert report["reset_check"]["coverage"] == _COUNTER_COVERAGE
 
 
 # --------------------------------------------------------------------------- #
@@ -422,6 +436,10 @@ def test_a_wire_stage_one_stopped_pairing_is_not_compared_at_the_start(
 
     assert report["status"] == "equivalent", report["diagnostics"]
     assert report["reset_check"]["status"] == "proven"
+    # Only the additional inputs en and enable2 join the counter's pairs.
+    assert report["reset_check"]["coverage"] == dict(
+        _COUNTER_COVERAGE, paired_signals=6
+    )
     blacklist = Path(report["artifacts"]["stage1_blacklist_path"])
     assert blacklist.read_text(encoding="utf-8") == "flag\n"
 

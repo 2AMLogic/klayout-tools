@@ -229,6 +229,37 @@ def resolve_backend_value(
     return value
 
 
+def resolve_capacity_wait_s(
+    flag: float | None, batch_spec: Any, verb: str, err_cls: type[_E]
+) -> float:
+    """``--wait-for-capacity`` > the request's ``batch.capacity_wait_s`` >
+    ``0``, validated by ``klt sim``'s own knob parser. ``batch_spec`` is the
+    request's ``batch`` value as parsed (not mutated); anything but an object
+    holding at most ``capacity_wait_s``, or a refused wait, raises ``err_cls``
+    naming ``klt <verb>`` or the flag and field the value came from."""
+    from . import sim_batch
+
+    if batch_spec is not None and not isinstance(batch_spec, dict):
+        raise _ctor(err_cls)(
+            f"`klt {verb}` request field 'batch' must be a JSON object"
+        )
+    spec = dict(batch_spec or {})
+    unknown = sorted(set(spec) - {"capacity_wait_s"})
+    if unknown:
+        raise _ctor(err_cls)(
+            f"`klt {verb}` request field 'batch' has unknown key(s) "
+            f"{', '.join(unknown)} (only capacity_wait_s is supported)"
+        )
+    if flag is not None:
+        spec["capacity_wait_s"] = flag
+    try:
+        return sim_batch.resolve_capacity_wait_s(spec)
+    except SimError as exc:
+        raise _ctor(err_cls)(
+            str(exc).replace("request.batch", "--wait-for-capacity / batch")
+        ) from exc
+
+
 def resolve_batch_config(
     pdk: str, timeout_s: float, err_cls: type[_E], no_fallback: str
 ) -> Any:

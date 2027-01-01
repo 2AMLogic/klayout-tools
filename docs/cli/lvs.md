@@ -4675,27 +4675,27 @@ The same per-bit expansion covers the other `assign` shapes Yosys emits
 base (`assign flags = 8'h00;`, `assign unused = 1'h0;` — each bit tied to
 `__CONST0__`/`__CONST1__`, `x`/`z` digits rejected), and a left-hand-side
 concatenation of plain nets/bit-selects (`assign { w[7], w[4] } = 2'h0;`).
-Both sides must be the same width. The bits are then bound to the cell's
-real `<PORT>[<index>]` pins from the library's `.subckt` header, **ordered
-by bit index, highest first**: the highest index is the MSB, matching the
-`[N-1:0]` port declarations of the real vector-ported macros checked
-(sky130's OpenRAM `sky130_sram_*`, whose pins are named `din0[31]` …
-`din0[0]`, and gf180mcu's `gf180mcu_fd_ip_sram__*`, named `D[7]` … `D[0]`).
-The bit index decides the binding, not the pin's position in the header.
-For a parsed sub-module the bus port's own declared range decides it. Some
-cases are application errors (exit 1): a bit count that differs from the
-port's pin count (named with the instance, port and both widths, never a
-silent truncate or pad), a range slice of an undeclared bus or against its
-declared direction, an undeclared plain concatenation operand, and an
-unsized, `x`/`z`, or overflowing constant. Replication (`{N{x}}`) and a
-nested concatenation are application errors too. A library whose bus pins
-are not named `<PORT>[<index>]` (e.g. `D<7>`) has no per-bit pins to bind
-to, so it fails the same way rather than guessing. One limit of the compare
-itself also applies here: KLayout pairs nets by topology, so swapping two
-bits that are each a bare top-level pin (or the two constant tie nets) would
-not change the compare result. The conversion's bit order is
-therefore fixed by the rule above and tested directly, not left to the
-compare.
+Both sides must be the same width.
+
+In a library's `.subckt` header, a bus pin can have a single numeric index
+in square or angle brackets, such as `D[7]` or `D<7>` (issue #12464). Bits bind
+**by numeric index, highest first**, following the `[N-1:0]` convention.
+For example, given `input [1:0] a;` and `.A(a)`, a header listing `A<0> A<1>`
+connects `a[1]` to `A<1>` and `a[0]` to `A<0>`. The converted SPICE keeps
+the library's pin names and header order. For a parsed Verilog sub-module,
+the bus port's own declared range determines bit order.
+
+If a connected port has two pins for the same bit, such as `A[0]` and
+`A<0>`, the error names both pins. A width mismatch names the instance,
+port and both widths. These are application errors (exit 1), as are a
+range slice of an undeclared bus or against its declared direction, an
+undeclared plain concatenation operand, an unsized, `x`/`z`, or overflowing
+constant, replication (`{N{x}}`), and nested concatenation.
+
+By default, [top-level pin anchoring](#top-level-pin-anchoring-issue-2692)
+makes a swap of two shared top-level address pins a `mismatch`. With
+anchoring disabled, KLayout can pair topologically identical nets even
+when swapped. Interior nets such as constant ties remain unanchored.
 
 Anything else — positional (non-named) instance connections, a general
 expression, `always`/`case`/other behavioral statements, an ANSI-style
@@ -9435,13 +9435,35 @@ one warning per folded layout device.
 | `absorbed_offset_ohm` | `(N-1) * (fixed_offset_ohm + end_term_ohm)`: additional head resistance for N separately contacted primitives at the folded width, relative to charging one head. This quantity counts head terms only. The width factor applies separately to the folded resistance. |
 | `fraction_of_r` | `absorbed_offset_ohm` divided by the folded device's final `R`. |
 
-N is derived from the pre-combine topology: the survivor's two end nets are
-walked back through the nets the fold emptied. Only a **pure series chain** is
-reported. When a parallel primitive or a second chain joins the same two end
-nets, N cannot be attributed to the survivor and no entry is emitted rather
-than a guessed one. No entry is emitted when `combine_devices` is off or
-excludes the resistor class, no `layout.deck` is given, the class has
-neither `fixed_offset_ohm` nor `end_term_ohm_um`, or N is 1. Covers `options.combine_devices` only, not
+N comes from the fold lineage that also fills `details.constituents` (issue
+#9208): the primitives KLayout folded into the survivor, reported only for a
+fold the lineage verified (issue #12456). The lineage tells nets apart by
+position, not by name, so a labelled cell placed several times is reported
+once per chain. Only a **pure series chain** is reported: every fold in the
+survivor's group joined two primitives end to end. One entry is emitted per
+chain, so two chains in one circuit give two entries. That includes a chain
+whose two end nets are also joined by another resistor or chain of the class
+on a different bulk net: KLayout folds only resistors that share a bulk net,
+so each chain keeps its own N. No entry is emitted, rather than a guessed
+one, when:
+
+- nothing folded in series: a single primitive, `combine_devices` off or
+  given as a list that leaves the class out, or a combine that was rolled
+  back (`device.combine_incomplete`);
+- no head term was charged: no `layout.deck`, a deck row with neither
+  `fixed_offset_ohm` nor `end_term_ohm_um`, or
+  `options.apply_resistor_fixed_offset: false`;
+- the survivor is not a pure series chain: KLayout also folded a parallel
+  primitive into it, or a second chain between the same two end nets on the
+  same bulk net. The survivor then stands for a series-parallel group, and no
+  single N describes its head terms;
+- the lineage could not verify the circuit's folds (see "How the membership is
+  established" under `details.constituents`). This one is not a statement that
+  nothing folded: every series fold in that circuit goes unreported. The one
+  known cause is two devices of one class and one name in the same circuit.
+  Nets that share a name do not cause it.
+
+Covers `options.combine_devices` only, not
 `options.combine_devices_per_circuit`.
 
 #### `device.parallel_fold_offset_absorbed`: a parallel fold applied `width_offset_um` once at the combined width
