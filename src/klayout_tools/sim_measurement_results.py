@@ -26,6 +26,7 @@ from . import (
     sim_eye,
     sim_noise_contributors,
     sim_noise_mechanism,
+    sim_par_call_cap,
     sim_search,
     sim_settled,
     sim_slope_band_meas,
@@ -150,9 +151,8 @@ def _corner_measurement_results(
     An ``analysis_steps[]`` corner (issue #2482) is graded by
     :func:`klayout_tools.sim_steps.grade_step_measurements`, which adds the
     per-step outcome list and the step/derived failure propagation. Every
-    other corner takes the original single-analysis path below, unchanged:
-    one result per spec in declared order, a ``measurement`` diagnostic for
-    each one that produced no value, and ``extra_corner_fields`` empty.
+    other corner gets one result per spec in order, a ``measurement`` diagnostic
+    for each missing value, and empty ``extra_corner_fields``.
 
     ``engine_diagnostics`` (issue #3108) are the corner's diagnostics so far
     (solver/timeout classification); a ``spice`` measurement declaring
@@ -177,6 +177,7 @@ def _corner_measurement_results(
     measurement_results: list[dict[str, Any]] = []
     diagnostics: list[dict[str, Any]] = []
     meas_errors = {} if is_xyce else _sim._parse_meas_errors(log_text)
+    missing_helpers = sim_par_call_cap.missing_helpers(log_text, save_mode)
     ac_too_few_points = (
         not is_xyce
         and analysis.get("kind") == "ac"
@@ -270,6 +271,7 @@ def _corner_measurement_results(
                 spec,
                 meas_errors,
                 save_mode=save_mode,
+                missing_helper=missing_helpers.get(str(name).lower()),
                 too_few_points=ac_too_few_points,
             )
             measurement_results.append(result)
