@@ -1694,7 +1694,8 @@
       "description": "`klt tap_distance` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.tap_distance_cmd",
-        "klayout_tools.tap_distance"
+        "klayout_tools.tap_distance",
+        "klayout_tools.tap_distance_nets"
       ]
     },
     "shared-core": {

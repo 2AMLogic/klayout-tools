@@ -1198,6 +1198,17 @@ restriction. This configured scope also appears on `unsupported` runs.
 These additions keep the current `schema_version`. See `docs/cli/drc.md` and
 `docs/cli/tap-distance.md`.
 
+Issue #12510 likewise adds, with no `schema_version` bump, four fields to
+`klt tap-distance`. Top-level `tap_connect_to` is the `stackup` role the net
+filter connects the taps to and `tap_connect_to_source` is `"option"`,
+`"net_spec"` or `"default"`; both are `null` without `--net-spec`. Each
+`islands[]` entry gains the integer `unfiltered_tap_count` (taps before the
+net filter) and `role_touching_tap_count` (of those, the ones touching that
+role; `null` without a net filter). A `no_tap` violation for an island whose
+drawn taps the filter all removed keeps `island <n> has no qualifying tap` as
+the start of its description and appends the reason. `status`, `reason`, rule
+ids and exit codes are unchanged. See `docs/cli/tap-distance.md`.
+
 Issue #8218 likewise adds, with no `schema_version` bump, an optional `top`
 key to `klt drc`'s `negative_control` block (both engines): present only
 when a `--negative-control` fixture without the recorded `--top` cell but

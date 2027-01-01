@@ -7,7 +7,8 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/tap-distance.md`` for the full table):
     0 - pass
-    1 - failed to run (bad file, malformed expression/spec, unknown --top)
+    1 - failed to run (bad file, malformed expression/spec, a
+        --tap-connect-to with no --net-spec or no such stackup name, unknown --top)
         -- returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``
     3 - ran successfully, a subject point is too far from every tap
     4 - ran successfully but the rule could not be evaluated (``unsupported``)
@@ -39,6 +40,7 @@ def run(args: argparse.Namespace) -> int:
             net_spec=args.net_spec,
             region_um=load_region(args.region, TapDistanceError),
             top=args.top,
+            tap_connect_to=args.tap_connect_to,
         )
     except TapDistanceError as exc:
         return emit_error("tap-distance", str(exc), args.format)
@@ -57,6 +59,14 @@ def _print_text(report: dict) -> None:
         print(f"region_um: {report['region_um']}")
     if report["island"] is not None:
         print(f"island: {report['island']}")
+    if report["tap_nets"]:
+        line = f"tap_nets: {', '.join(report['tap_nets'])}"
+        if report["tap_connect_to"] is not None:
+            line += (
+                f"  tap_connect_to: {report['tap_connect_to']} "
+                f"({report['tap_connect_to_source']})"
+            )
+        print(line)
     print(
         f"max_distance_um: {report['max_distance_um']} "
         "(one limit for the subject remaining after any region and island filters, "

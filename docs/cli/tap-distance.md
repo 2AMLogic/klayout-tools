@@ -21,6 +21,7 @@ connectivity-extraction helpers.
 ```
 klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
                  [--island <expr>] [--tap-net <net>]... [--net-spec <json>]
+                 [--tap-connect-to <role>]
                  [--region <json>] [--top <cell>] [--format text|json]
 ```
 
@@ -42,12 +43,15 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
   subject is reported `no_subject` and ignored. Subject outside every island
   is not checked.
 - `--tap-net` (repeatable) / `--net-spec` -- count only taps electrically
-  wired to a named net. `--net-spec` is a JSON file with the same shape as
-  `klt erc`'s connectivity spec minus ties:
+  wired to a named net. `--net-spec` is a JSON file:
   `{"stackup": [{"name", "layer", "label_layer"}], "vias": [{"name", "layer",
-  "between": [a, b]}], "tap_connect_to": "<stackup name>"}`; the tap layer is
-  connected to that stackup role (default: `stackup[0]`) and nets are matched
-  by label like `klt erc` does.
+  "between": [a, b]}], "tap_connect_to": "<stackup name>"}`. Nets are matched
+  by label like `klt erc` does. A `klt erc` spec is accepted as it stands, but
+  only its `stackup` and `vias` are read.
+- `--tap-connect-to` -- the `stackup` name of the conductor that contacts the
+  taps. It overrides the spec's `tap_connect_to` and needs `--net-spec`.
+  Without either, the taps are connected to `stackup[0]`. See
+  [Which conductor the taps connect to](#which-conductor-the-taps-connect-to).
 - `--region` -- optional micrometre clip window `[left, bottom, right, top]`
   applied to the subject.
 - `--top` -- top cell when the stream has several.
@@ -57,7 +61,7 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
 | Code | Meaning |
 | ---- | ------- |
 | `0` | `status: "pass"` -- every subject point in scope meets the distance limit. |
-| `1` | Failed to run (bad file, malformed expression/spec, unknown `--top`, or an imported `klayout` module below the supported floor when `--tap-net` and `--net-spec` select taps by net, issue #10842 -- a geometry-only run is unaffected). Error envelope on stderr. See [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility). |
+| `1` | Failed to run (bad file, malformed expression/spec, `--tap-connect-to` without `--net-spec` or naming no `stackup` entry, unknown `--top`, or an imported `klayout` module below the supported floor when `--tap-net` and `--net-spec` select taps by net, issue #10842 -- a geometry-only run is unaffected). Error envelope on stderr. See [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility). |
 | `3` | `status: "fail"` -- some subject area is too far from every tap (or an island has no tap). |
 | `4` | `status: "unsupported"` -- the rule could not be evaluated; **never a pass**. |
 
@@ -70,6 +74,8 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
   "schema_version": 1,
   "file", "input_hash": "sha256:...", "cell",
   "subject", "taps", "island", "tap_nets", "net_spec",
+  "tap_connect_to": null | str,   // stackup role the net filter connects taps to
+  "tap_connect_to_source": null | "option" | "net_spec" | "default",
   "max_distance_um", "region_um", "dbu_um",
   "max_distance_scope": "all_subject_geometry",   // the configured scope; see below
   "status": "pass" | "fail" | "unsupported",
@@ -88,7 +94,11 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
                    "check": "tap_distance", "kind": "too_far" | "no_tap",
                    "description", "cell", "island", "bbox": {...},
                    "definite": bool }],
-  "islands": [{ "index", "bbox", "subject_area_um2", "tap_count",
+  "islands": [{ "index", "bbox", "subject_area_um2",
+                "tap_count",                 // taps that count, after any net filter
+                "unfiltered_tap_count",      // taps --taps selects here, before it
+                "role_touching_tap_count",   // of those, touching tap_connect_to;
+                                             // null without a net filter
                 "status": "pass" | "fail" | "no_subject",
                 "measured_max_distance_um", "lower_bound_um",
                 "worst_locations": [bbox, ...] }]
@@ -115,6 +125,78 @@ example, a run with `--island 81/14` includes the following lines.
 island: 81/14
 max_distance_um: 6.0 (one limit for the subject remaining after any region and island filters, with no automatic marker override)
 ```
+
+## Which conductor the taps connect to
+
+The net filter connects the `--taps` geometry to **one** `stackup` role and
+keeps the taps whose net carries a requested label. A tap that does not touch
+or overlap that role is on no labelled net, so it never qualifies. The role is
+the first of:
+
+1. `--tap-connect-to <role>` (`tap_connect_to_source: "option"`)
+2. `tap_connect_to` in the `--net-spec` file (`"net_spec"`)
+3. `stackup[0]` (`"default"`)
+
+Nothing else selects it. A `klt erc` spec's `nets`, `ties` (including
+`ties[].connect_to`) and `stackup[].role` are not read, so a tie that
+`klt erc` checks clean says nothing about which role this verb uses. The
+report names the role in `tap_connect_to`, with `tap_connect_to_source`;
+both are `null` without `--net-spec`.
+
+[`klt erc`](erc.md) requires `stackup[0]` to be the gate role, and no tap
+touches the gate. A `klt erc` spec passed as `--net-spec` therefore loses
+every tap under the default. With a tap contacted through `li1` up to a
+`met1` labelled `VSS`, and this `spec.json` (valid for `klt erc`, which
+checks its `VSS` tie and reports no finding):
+
+```json
+{
+  "stackup": [{"name": "poly", "layer": "66/20", "role": "gate"},
+              {"name": "li1", "layer": "67/20"},
+              {"name": "met1", "layer": "68/20", "label_layer": "68/5"}],
+  "vias": [{"name": "mcon", "layer": "67/44", "between": ["li1", "met1"]}],
+  "nets": [{"name": "VSS", "kind": "supply"}],
+  "ties": [{"name": "bias", "well_layer": "64/20", "tap_layer": "65/44",
+            "tap_is_dedicated": true, "connect_to": "li1", "net": "VSS"}]
+}
+```
+
+```
+klt tap-distance layout.gds --subject 65/20 --taps '65/44 & 66/44' \
+    --tap-net VSS --net-spec spec.json --max-distance-um 15
+```
+
+| | Command as above | With `--tap-connect-to li1` added |
+| --- | --- | --- |
+| Exit code, `status` | `3`, `"fail"` | `0`, `"pass"` |
+| `tap_connect_to` | `"poly"` | `"li1"` |
+| `tap_connect_to_source` | `"default"` | `"option"` |
+| `islands[0].tap_count` | `0` | `1` |
+| `islands[0].unfiltered_tap_count` | `1` | `1` |
+| `islands[0].role_touching_tap_count` | `0` | `1` |
+| `violations[]` | one `no_tap` | none |
+
+The failing run's `no_tap` description says what happened:
+
+```
+island 0 has no qualifying tap: the net filter connects taps through stackup role 'poly' (the default, stackup[0]), which none of the 1 tap shape(s) drawn here touches, so none reaches net VSS; name the conductor that contacts the tap with --tap-connect-to or the spec's tap_connect_to
+```
+
+`--tap-connect-to` lets one file serve both commands. Adding
+`"tap_connect_to": "li1"` to the file works for this verb too, but `klt erc`
+rejects that key (`unknown field`), so that route needs a second copy.
+
+The three `islands[]` counts tell a spec problem from a layout problem when
+an island fails with `no_tap` under a net filter:
+
+| `unfiltered_tap_count` | `role_touching_tap_count` | Meaning |
+| --- | --- | --- |
+| `0` | `0` | No tap is drawn in the island. The description has no suffix. Fix the layout. |
+| `> 0` | `0` | Taps are drawn but none touches the role. Usually the role is wrong: name the conductor that contacts the tap. |
+| `> 0` | `> 0` | Taps touch the role but none is on a requested net (`... but none is wired to net VSS`). Check the wiring and the labels. |
+
+The status stays `fail` (exit `3`) in all three cases, and a requested label
+that no net carries is still `unsupported` (`net_not_found`, exit `4`).
 
 ## One bound, whatever the stream marks
 
