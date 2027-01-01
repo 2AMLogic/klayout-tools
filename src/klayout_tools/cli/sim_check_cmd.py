@@ -35,11 +35,9 @@ EXIT_DRIFTED = 3
 _NETLIST_AT_ONLY_WITH_CHECK = "--netlist-at only applies with --check"
 _INDEX = re.compile(r"[0-9]+")
 
-#: ``(flag, argparse dest)`` of the ``klt sim`` modes that write no report
-#: with an ``environment.netlist_closure`` of this invocation's own capture.
-#: A set (``--batch-set``) is here too: its members run on worker threads the
-#: opt-in's binding does not reach, so it is refused rather than dropped.
-_NO_CLOSURE_MODES = (
+#: Modes that neither select units nor capture a closure for a single sweep.
+#: A batch set runs separate requests on worker threads outside the binding.
+_NO_SINGLE_SWEEP_MODES = (
     ("--batch-set", "batch_set"),
     ("--op-lint", "op_lint"),
     ("--job-status", "job_status"),
@@ -50,13 +48,22 @@ _NO_CLOSURE_MODES = (
 )
 
 
+def _non_sweep_mode(args: argparse.Namespace) -> str | None:
+    """Return the supplied mode flag, even for an empty path or job id."""
+    for mode, dest in _NO_SINGLE_SWEEP_MODES:
+        value = getattr(args, dest, None)
+        if value is not None and value is not False:
+            return mode
+    return None
+
+
 def closure_ignored_paths_misuse(args: argparse.Namespace) -> str | None:
     """The usage error for ``--closure-ignored-paths`` (issue #10246) given
     where nothing would honour it, or ``None`` when it is absent or usable.
 
     The opt-in changes what a *run* records about its own closure, so it is
     refused with the two modes that only read a finished report (``--check``,
-    ``--regrade``) and with every mode in :data:`_NO_CLOSURE_MODES` -- a named
+    ``--regrade``) and with every mode in :data:`_NO_SINGLE_SWEEP_MODES` -- a named
     refusal, never an opt-in silently left off."""
     if not getattr(args, "closure_ignored_paths", False):
         return None
@@ -67,10 +74,8 @@ def closure_ignored_paths_misuse(args: argparse.Namespace) -> str | None:
                 f"{flag} applies to a run that writes a report; --{reader} "
                 "reads what a finished report already recorded"
             )
-    for mode, dest in _NO_CLOSURE_MODES:
-        value = getattr(args, dest, None)
-        if value is not None and value is not False:
-            return f"{flag} cannot be combined with {mode}"
+    if (mode := _non_sweep_mode(args)) is not None:
+        return f"{flag} cannot be combined with {mode}"
     return None
 
 
@@ -223,45 +228,12 @@ def _regrade_misuse(
 
 
 def _no_check_misuse(args: argparse.Namespace) -> int | None:
-    if (misuse := _corner_misuse(args)) is not None:
-        return misuse
+    if getattr(args, "corners", None) and (mode := _non_sweep_mode(args)) is not None:
+        return _emit_usage(f"--corner cannot be combined with {mode}", args)
     if args.root is not None:
         return _emit_usage("--root only applies with --check", args)
     if getattr(args, "netlist_at", None) is not None:
         return _emit_usage(_NETLIST_AT_ONLY_WITH_CHECK, args)
-    return None
-
-
-#: ``(flag, dest)`` of the ``klt sim`` modes that never read a ``--corner``
-#: selection. The plain sweep, ``--regrade`` and ``--compare-decks`` are the
-#: only modes that do (issue #12548); in any other the flag used to be
-#: silently dropped.
-_CORNERLESS_MODES = (
-    ("--shard/--units", "slice"),
-    ("--check-models", "check_models"),
-    ("--op-lint", "op_lint"),
-    ("--job-status", "job_status"),
-    ("--cancel", "cancel"),
-    ("--list-jobs", "list_jobs"),
-    ("--find-completed", "find_completed"),
-)
-
-
-def _corner_misuse(args: argparse.Namespace) -> int | None:
-    """The usage error for a ``--corner`` given to a mode that cannot select
-    units (``None`` when the flag is absent or the mode reads it)."""
-    if not getattr(args, "corners", None):
-        return None
-    # A slice is taken of the whole expansion (#12425); it cannot narrow a
-    # selection too, and `run_sim` refuses the same pair for API callers.
-    args.slice = getattr(args, "shard", None) or getattr(args, "units", None)
-    for mode, dest in _CORNERLESS_MODES:
-        value = getattr(args, dest, None)
-        if value is not None and value is not False and value != "":
-            return _emit_usage(
-                f"--corner selects sweep units and cannot be combined with {mode}",
-                args,
-            )
     return None
 
 

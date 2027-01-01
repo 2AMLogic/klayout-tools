@@ -35,16 +35,15 @@ alone -- and is never mistaken for the grid's own verdict.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .sim_commands import COMMANDS_FIELD
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
-from .sim_regrade import (
-    REGRADE_REQUEST_FIELD,
-    is_unit_selection,
-    validate_regrade_field,
-)
+from .sim_regrade import REGRADE_REQUEST_FIELD, is_unit_selection
+
+if TYPE_CHECKING:
+    from .sim_slice import UnitSlice
 
 #: The report key of a plain selection's record: under ``environment`` in a
 #: sweep report, top level in a dry-run report.
@@ -85,7 +84,7 @@ def apply(
     request: dict[str, Any],
     corner_ids: Sequence[str] | None,
     *,
-    unit_slice: Any | None = None,
+    unit_slice: UnitSlice | None = None,
 ) -> dict[str, Any]:
     """``request`` carrying the ``--corner`` selection, or ``request`` itself
     when ``corner_ids`` is ``None`` (no selection: today's sweep unchanged).
@@ -108,15 +107,18 @@ def apply(
     request document: the selection is a flag's effect on the run, not an
     edit of the file.
     """
-    if corner_ids is None:
-        return request
-    ids = validate_corner_ids(corner_ids)
-    if unit_slice is not None:
+    # Staged requests carry the selection on the wire, without a CLI flag.
+    if unit_slice is not None and (
+        corner_ids is not None or is_unit_selection(request.get(REGRADE_REQUEST_FIELD))
+    ):
         raise SimError(
             "--corner cannot be combined with --shard/--units: a slice is taken "
             "of the whole expansion and merged with `klt sim-merge --slices`; "
             "select named units without a slice, or slice the grid without --corner"
         )
+    if corner_ids is None:
+        return request
+    ids = validate_corner_ids(corner_ids)
     if COMMANDS_FIELD in request or DECKS_FIELD in request:
         raise SimError(
             "--corner selects corner-sweep units by corner id; a deck-list or "
@@ -130,19 +132,19 @@ def apply(
     return {**request, REGRADE_REQUEST_FIELD: {"select_corner_ids": ids}}
 
 
-def selection_environment(
-    request: dict[str, Any], expanded_unit_count: int
+def report_entry(
+    request: dict[str, Any], rows: Sequence[dict[str, Any]], expanded_unit_count: int
 ) -> dict[str, Any]:
-    """``{UNIT_SELECTION_KEY: {...}}`` for a plain selection -- the selected
-    ids in dispatch order and the unrestricted expansion's unit count -- and
-    ``{}`` for every other request, so a caller merges it unconditionally."""
-    spec = request.get(REGRADE_REQUEST_FIELD)
-    if not is_unit_selection(spec):
+    """Describe the selected rows in this report against the original grid.
+
+    A job-id attach can cover only one shard of the submitted selection.
+    Use the dry-run units or collected corners after that narrowing.
+    """
+    if not is_unit_selection(request.get(REGRADE_REQUEST_FIELD)):
         return {}
-    ids = validate_regrade_field(spec)["select_corner_ids"]
     return {
         UNIT_SELECTION_KEY: {
-            "selected_corner_ids": ids,
+            "selected_corner_ids": [row["corner_id"] for row in rows],
             "expanded_unit_count": expanded_unit_count,
         }
     }

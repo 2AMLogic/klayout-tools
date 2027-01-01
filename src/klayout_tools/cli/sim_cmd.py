@@ -287,8 +287,6 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             ("--pdk-root", getattr(args, "pdk_root", None)),
             ("--pdk", getattr(args, "pdk", None)),
             ("--timeout-s", getattr(args, "timeout_s", None)),
-            # Members are different requests; one id list cannot select in all.
-            ("--corner", getattr(args, "corners", None)),
         )
         if value is not None and value is not False and value != ""
     ]

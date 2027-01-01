@@ -9,8 +9,7 @@ an undecodable one -- beside the reads that succeed.
 
 from __future__ import annotations
 
-import os
-import stat
+from unittest.mock import patch
 
 import pytest
 
@@ -27,27 +26,22 @@ def test_log_read_returns_the_whole_file(tmp_path):
     assert sim._read_log_file is sim_text_read.read_log_file
 
 
-def test_log_read_never_raises_for_an_unreadable_path(tmp_path):
+def test_log_read_handles_missing_paths_and_invalid_bytes(tmp_path):
     assert sim_text_read.read_log_file(str(tmp_path / "missing.log")) == ""
     assert sim_text_read.read_log_file(str(tmp_path)) == ""  # a directory
     log = tmp_path / "corner.log"
-    log.write_text("x")
-    log.chmod(0)
-    try:
-        assert sim_text_read.read_log_file(str(log)) == ""
-    finally:
-        log.chmod(stat.S_IRUSR | stat.S_IWUSR)
     # Undecodable bytes are replaced, never raised: the log still classifies.
     log.write_bytes(b"timestep too small \xff\n")
     assert "timestep too small" in sim_text_read.read_log_file(str(log))
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-0 file")
-def test_unreadable_log_is_empty_text(tmp_path):
-    log = tmp_path / "corner.log"
-    log.write_text("x")
-    log.chmod(0)
-    assert sim_text_read.read_log_file(str(log)) == ""
+def test_unreadable_files_yield_no_text_or_noise_source(tmp_path):
+    path = tmp_path / "noise.spice"
+    path.write_text("I1 out 0 TRNOISE(1n 2n 0 0)\n")
+    # A mode-000 file can still be readable under a privileged test runner.
+    with patch("builtins.open", side_effect=PermissionError):
+        assert sim_text_read.read_log_file(str(path)) == ""
+        assert sim_text_read.netlist_mentions_trnoise(str(path)) is False
 
 
 def test_trnoise_scan_is_case_insensitive_and_never_raises(tmp_path):
@@ -62,8 +56,3 @@ def test_trnoise_scan_is_case_insensitive_and_never_raises(tmp_path):
     assert sim_text_read.netlist_mentions_trnoise(str(netlist)) is False
     netlist.write_text("* noise source\nI1 out 0 TRNOISE(1n 2n 0 0)\n")
     assert sim_text_read.netlist_mentions_trnoise(str(netlist)) is True
-    netlist.chmod(0)
-    try:
-        assert sim_text_read.netlist_mentions_trnoise(str(netlist)) is False
-    finally:
-        netlist.chmod(stat.S_IRUSR | stat.S_IWUSR)

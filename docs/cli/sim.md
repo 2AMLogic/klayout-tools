@@ -20218,17 +20218,15 @@ selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
   the expansion's size, even when a valid id is given beside it. A repeated
   id and an empty selection are refused the same way. A `decks` or
   `commands` request has no corner ids and refuses the flag (exit `1`). The
-  flag is a usage error (exit `2`) with `--shard`/`--units` -- a slice is
-  taken of the whole expansion and merged with `klt sim-merge --slices`, so
-  it cannot narrow a selection too (`run_sim` refuses the same pair for API
-  callers) -- `--batch-set` (its members are different requests), `--op-lint`
-  (that is `--op-lint-corner`), `--check`, `--check-models`, `--job-status`,
-  `--cancel`, `--list-jobs` and `--find-completed`. A plain `--corner`
-  therefore always either selects the named units or is rejected before
-  launch. A cross-corner `derive` measurement needs every corner of its
-  group in one run, so a selection covering only part of a group reports
-  `status: "error"` (`missing_axis_points`, exit `4`): it fails safe, but
-  such a request has no passing partial probe.
+  flag is a usage error (exit `2`) with `--shard`, `--units`, `--batch-set`,
+  `--op-lint` (use `--op-lint-corner`), `--check`, `--check-models`,
+  `--job-status`, `--cancel`, `--list-jobs` and `--find-completed`.
+  `klt sim-merge --slices` expects slices of the full expansion. For that
+  reason, `run_sim` also rejects a slice when the caller supplies
+  `select_corner_ids` or the staged request already carries a selection.
+- **Cross-corner measurements.** A `derive` measurement needs every corner
+  of its group in one run. Selecting only part of a group reports
+  `status: "error"` (`missing_axis_points`, exit `4`).
 - **What the report says.** A sweep report carries
   `environment.unit_selection`:
 
@@ -20245,21 +20243,20 @@ selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
   and the verdict cover those two units alone, and the text output prints
   `selected: 2 of 8 unit(s) by --corner: ...` so a probe is never read as the
   grid's own verdict. An unrestricted sweep carries no `unit_selection`.
-  The selection is not part of the request's definition: a selected run
-  records the same `environment.request_identity` as the unrestricted sweep
-  of the same file (a `--regrade`, which tightens settings, does not).
-- **Backends.** The selection rides the request an off-host worker receives,
-  and the worker applies the identical deterministic filter, so `batch` and
-  `remote` run just the named units; a fleet runner too old to apply a
-  selection is refused by the same `--regrade` runner gate (its `klt sim
-  --help` must include `--regrade`) before the job starts, and a worker that
-  returned other units is refused after collection. A `--submit-only` of a
-  selection submits only those units (its receipt's `unit_count` is the
-  selected count; re-attach with the same `--corner` flags). Like any
-  single-unit run, a one-unit selection under the `$KLT_SIM_BACKEND=batch`
-  host default with no explicit `--backend` resolves to `local` — one unit
-  does not repay a Spot boot — while an explicit `--backend batch` is
-  honoured.
+  A selected run records the same `environment.request_identity` as the
+  unrestricted sweep of the same file. A `--regrade` changes that identity
+  because it tightens settings.
+- **Backends.** A single selected unit under the `KLT_SIM_BACKEND=batch`
+  host default runs locally. An explicit `--backend batch` still runs on
+  the fleet. Both `batch` and `remote` workers receive the selection in
+  the request and apply the same filter. The `--regrade` compatibility
+  check rejects older runners before the job starts. The client also
+  rejects results that return different units.
+- **Submitting and collecting.** `--submit-only` submits just the selected
+  units. Re-attach with the same `--corner` flags. For a split submission,
+  `--attach <job-id>` lists only that job's IDs in `selected_corner_ids`.
+  Use `--attach <dir>/batch-shards.json` to collect the whole selection.
+  Both retain the original `expanded_unit_count`.
 - **Resume and artifacts.** A selected run is its own run: its checkpoint is
   keyed by the selected units, so `--resume` of an interrupted selection
   finishes just its unfinished units, while the unrestricted sweep — or

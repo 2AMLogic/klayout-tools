@@ -27,6 +27,7 @@ from test_sim_batch import (
     _batch_request,
     _FakeRunner,
     _install_fake_batch_transport,
+    _split_runner,
     _status,
     _write_body,
     _write_request,
@@ -361,3 +362,33 @@ def test_submit_only_then_attach_of_the_same_selection(tmp_path, monkeypatch):
         "expanded_unit_count": 3,
     }
     assert report["environment"]["remote"]["job_id"] == receipt["job_id"]
+
+
+def test_attach_one_shard_reports_only_its_selected_units(tmp_path, monkeypatch):
+    """Attaching by job id collects one shard. Its siblings still belong to
+    the selection submitted through the shard map."""
+    runner, sizes = _split_runner(monkeypatch)
+    _write_body(tmp_path)
+    path = _write_request(
+        tmp_path,
+        _batch_request(tmp_path, corners={"supply_v": {"vdd": [1.8, 1.62, 1.98]}}),
+    )
+    selected = ["default/1.980V/27C", "default/1.620V/27C"]
+    args = {"artifacts_dir": str(tmp_path / "out"), "select_corner_ids": selected}
+    receipt = sim.run_sim(str(path), hosts=2, submit_only=True, **args)
+    assert sizes == [1, 1]
+    manifest = receipt["manifest_path"]
+    jobs = json.loads(Path(manifest).read_text())["shards"]
+    for job, cid in zip(jobs, selected, strict=True):
+        runner.outputs_by_job[job["job_id"]]["report.json"] = _worker_report(
+            [{"corner_id": cid}]
+        )
+
+    for target, expected in [(jobs[1]["job_id"], selected[1:]), (manifest, selected)]:
+        report = sim.run_sim(str(path), attach_job_id=target, **args)
+        assert [c["corner_id"] for c in report["corners"]] == expected
+        assert report["environment"]["unit_selection"] == {
+            "selected_corner_ids": expected,
+            "expanded_unit_count": 3,
+        }
+    assert len(runner.argvs_matching("launch", "--apply")) == 2

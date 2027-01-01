@@ -3438,7 +3438,7 @@ def _run_sim_corners(
         sim_regrade.regrade_environment_entries(request, analysis, engine)
     )
     environment.update(
-        sim_unit_select.selection_environment(request, resolved.expanded_unit_count)
+        sim_unit_select.report_entry(request, corners, resolved.expanded_unit_count)
     )
     environment.update(
         sim_env_report.budget_environment(
@@ -3647,7 +3647,7 @@ def _build_dry_run_report(
     }
     if batch_fields:
         report["batch"] = batch_fields
-    report.update(sim_unit_select.selection_environment(request, expanded_unit_count))
+    report.update(sim_unit_select.report_entry(request, units, expanded_unit_count))
     if job_ceiling is not None:
         report["job_ceiling"] = job_ceiling
     if published_runner is not None:

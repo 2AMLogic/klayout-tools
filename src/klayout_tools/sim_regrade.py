@@ -271,6 +271,7 @@ def is_unit_selection(spec: Any) -> bool:
     document that tightens nothing is a selection by construction."""
     return (
         isinstance(spec, dict)
+        and "select_corner_ids" in spec
         and spec.get("tmax") is None
         and not spec.get("ngspice_options")
     )
