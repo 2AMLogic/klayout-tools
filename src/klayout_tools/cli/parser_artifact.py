@@ -54,7 +54,8 @@ def add_artifact_parser(
             "Hash each file, ask the broker for a presigned PUT, upload with "
             "exactly the headers it returned, and emit one manifest entry per "
             "file. An object already stored is not re-sent and still succeeds. "
-            "An upload that fails in transit is retried on a fresh connection."
+            "An upload that fails in transit, or that the store answers with "
+            "a 500 or a 503, is retried on a fresh connection."
         ),
     )
     put_parser.add_argument("files", nargs="+", metavar="FILE", help="file(s) to store")
