@@ -10861,8 +10861,11 @@ The request is expanded exactly as a run expands it, so the unit list each
 slice is checked against, the measurement declarations and the Monte Carlo
 statistics settings are the run's own. That means the merge has to run where
 the request resolves as it did for the jobs: the same checkout, netlist, model
-library and PDK (pass `--pdk-root` if the jobs did). A set is merged only when
-it is that expansion, exactly once:
+library and PDK (pass `--pdk-root` if the jobs did). Resolving a request is
+what `--dry-run` does, so the engine binary has to be found on the merging
+host as well (`options.ngspice_binary`, `$KLT_NGSPICE_BINARY` or `PATH`), and
+an `engine_version` pin is checked against it; no deck is run. A set is merged
+only when it is that expansion, exactly once:
 
 - every report is a slice (`environment.slice`) with this request's
   `request_identity`, and its `total` and `units_sha256` are this expansion's;

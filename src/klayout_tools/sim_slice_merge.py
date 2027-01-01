@@ -90,7 +90,11 @@ class _Slice:
 
 
 def _resolve(request_path: str, pdk_root: str | None) -> Any:
-    """The request as a run resolves it, with nothing written or dispatched."""
+    """The request as a run resolves it, with nothing written or dispatched.
+
+    It is the resolution of a local ``--dry-run``, so the engine binary has to
+    be found on this host and an ``engine_version`` pin is checked against it;
+    no deck is run."""
     from . import sim
 
     try:
