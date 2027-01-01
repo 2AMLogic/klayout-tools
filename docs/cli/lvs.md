@@ -2638,10 +2638,13 @@ steps `device_recognition`, `l2n_extract_netlist`, `device_combination`,
 `timing.extract_layout.stages`
 ([`extract.md`](extract.md#progress-and-timing-issue-3181) says what runs in
 each). The three after the connectivity call carry the size of the netlist
-they started with on their heartbeat, in the default heartbeat-only mode too:
+they started with on their heartbeat, in the default heartbeat-only mode too.
+Two consecutive lines of `klt extract --deck asap7 --no-netlist` at its
+default settings, on a 64,000-cell block of the recipe below:
 
 ```text
-klt extract: netlist_cleanup still running (120s in stage, 812s total) -- 664 devices, 39076 nets, 66 circuits, 176421 subcircuits
+klt extract: l2n_extract_netlist still running (383s in stage, 424s total)
+klt extract: netlist_cleanup still running (90s in stage, 515s total) -- 664 devices, 76859 nets, 66 circuits, 353717 subcircuits
 ```
 
 Device recognition runs **before** `l2n_extract_netlist`, so it was not in
@@ -2670,6 +2673,12 @@ Every size has 66 circuits and 664 devices after the combine (949 before):
 the masters are extracted once each. Peak resident memory of the process that
 built and extracted the block was 149 MiB at 4,000 cells and 391 MiB at
 32,000.
+
+The 64,000-cell block whose heartbeat is quoted above was run once, through
+the `klt extract` CLI, while the host's load average was about 40. It spent
+383 s in `l2n_extract_netlist` and 332 s in `netlist_cleanup` of 763 s in
+all, with 353,717 top-level subcircuits. The load makes those seconds no
+fifth row of the table.
 
 **`netlist_cleanup` grows fastest.** Each doubling of the block multiplied it
 by 5.3, 8.3 and 5.5, against 3.0, 3.5 and 4.8 for `l2n_extract_netlist` and
@@ -6373,13 +6382,13 @@ writes the error envelope to stderr, `error.code: "interrupted"`:
   "schema_version": 1,
   "error": {
     "command": "lvs",
-    "message": "interrupted by SIGTERM during netlist_cleanup (2881.3s in that stage) after 3565.2s; no LVS verdict was reached",
+    "message": "interrupted by SIGTERM during netlist_cleanup (5.9s in that stage) after 82.0s; no LVS verdict was reached",
     "code": "interrupted",
     "interrupted": {
       "signal": "SIGTERM",
       "stage": "netlist_cleanup",
-      "stage_seconds": 2881.3,
-      "elapsed_seconds": 3565.2,
+      "stage_seconds": 5.91,
+      "elapsed_seconds": 82.001,
       "counts": {
         "stage": "netlist_cleanup",
         "devices": 664,
@@ -6391,6 +6400,10 @@ writes the error envelope to stderr, `error.code: "interrupted"`:
   }
 }
 ```
+
+That envelope is a recorded one: `SIGTERM` sent 5.9 s into `netlist_cleanup`
+of the 32,000-cell block of
+[Extraction steps on a large block](#extraction-steps-on-a-large-block-issue-12536).
 
 With `-o PATH` the same envelope is written to `PATH`, **replacing** whatever
 an earlier run left there, so a stale `match` cannot be read as this run's

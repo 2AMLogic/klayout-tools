@@ -5327,13 +5327,13 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
     "schema_version": 1,
     "error": {
       "command": "lvs",
-      "message": "interrupted by SIGTERM during netlist_cleanup (2881.3s in that stage) after 3565.2s; no LVS verdict was reached",
+      "message": "interrupted by SIGTERM during netlist_cleanup (5.9s in that stage) after 82.0s; no LVS verdict was reached",
       "code": "interrupted",
       "interrupted": {
         "signal": "SIGTERM",
         "stage": "netlist_cleanup",
-        "stage_seconds": 2881.3,
-        "elapsed_seconds": 3565.2,
+        "stage_seconds": 5.91,
+        "elapsed_seconds": 82.001,
         "counts": {
           "stage": "netlist_cleanup",
           "devices": 664,
@@ -5345,6 +5345,9 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
     }
   }
   ```
+
+  The example is a recorded run: `SIGTERM` sent 5.9 s into `netlist_cleanup`
+  of a 32,000-cell ASAP7 block.
 
   `signal` is `"SIGTERM"` or `"SIGINT"`. `stage` is the innermost stage open
   when the signal arrived, by its `timing.stages` name (an extraction stage

@@ -9,8 +9,8 @@
   `klt lvs`). The three steps after the connectivity call count the extracted
   netlist before they start, and their heartbeat carries the counts through
   the native call, in the default heartbeat-only mode too:
-  `netlist_cleanup still running (120s in stage, 812s total) -- 664 devices,
-  39076 nets, 66 circuits, 176421 subcircuits`. Extracted netlists, verdicts
+  `netlist_cleanup still running (90s in stage, 515s total) -- 664 devices,
+  76859 nets, 66 circuits, 353717 subcircuits`. Extracted netlists, verdicts
   and the existing `timing` keys are unchanged, and `--no-progress` still
   writes nothing. On `SIGTERM` or `SIGINT`, a `klt lvs` run of the `klayout`
   engine now writes an error envelope before it ends, `error.code:

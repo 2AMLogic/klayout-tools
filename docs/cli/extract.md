@@ -1966,10 +1966,11 @@ below, `--probe`, and the `--parasitics` compute.
 Most of a step after the connectivity call is one native call that holds the
 interpreter lock, so nothing can count while it runs. Each of those three
 steps therefore takes the size of the netlist before it starts, and its
-heartbeat carries it:
+heartbeat carries it (recorded on a 64,000-cell ASAP7 block at the default
+settings):
 
 ```
-klt extract: netlist_cleanup still running (120s in stage, 812s total) -- 664 devices, 39076 nets, 66 circuits, 176421 subcircuits
+klt extract: netlist_cleanup still running (90s in stage, 515s total) -- 664 devices, 76859 nets, 66 circuits, 353717 subcircuits
 ```
 
 `devices`, `nets` and `subcircuits` (subcircuit instances) are summed over
