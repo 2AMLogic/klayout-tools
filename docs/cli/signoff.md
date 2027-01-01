@@ -6618,13 +6618,28 @@ were really re-hashed). The fetch verifies sha256, key and size against the
 manifest entry before anything is written; gzip bytes are read directly.
 The citation's `file` stays the URI.
 
-Anything that stops the bytes being obtained — no `--artifact-manifest`, no
-entry for the key, no broker configured or reachable, a hash/size mismatch —
-grades `unmet` with reason `artifact_unavailable` and
-`detail: {"artifact": "<uri>", "problem": "<code>: <message>"}`; it never
-falls back to a literal path and is never `met`. There is no broker-free
-mode: a manifest's pinned hash is not the bytes. Without the flag, and with no
-`artifact:` path cited, behaviour is unchanged.
+If the manifest or entry is missing, the broker is unavailable, or the
+bytes fail verification, the item grades `unmet` with reason
+`artifact_unavailable` and `citation: null`. The grader never treats the URI
+as a literal path. `detail.artifact` names the URI and `detail.problem`
+gives the failure code and message.
+
+When the unavailable URI is the **evidence file** and the block manifest
+pins its `content_hash`, `detail.expected_content_hash` repeats that pin
+verbatim and `detail.content_hash_pin` is `"unverifiable"` (#12460). The
+store entry's SHA-256 identifies the stored envelope and can differ from
+the input hash the block claims. The claim earns no credit and says
+nothing about freshness. Both fields are absent for an unpinned file
+or when only an input named inside the envelope is unavailable.
+
+Each `citations_graded[]` member or group retains its own failure detail
+for a pinned unavailable file, even when several citations share a URI.
+A compound citation reports the first failing part in manifest order.
+
+An unchanged offline `--check` against a report recording the claim returns
+`match` (exit 0). Changing only the pin gives `drifted` (exit 3), with the
+old and new values in `drift[]` and the new claim in `fresh`. If the saved
+report predates this disclosure, the new fields themselves count as drift.
 
 The fetch is this run's own read of the store. `klt signoff` neither reads
 nor writes a `klt artifact verify` result, which is the evidence the
@@ -10937,7 +10952,7 @@ actually ran and failed):
 | `"evidence_not_klt_native"` | yes | **(issue #6953)** The item has no `evidence` entry, but the manifest's `disclosed_evidence` map named a local artifact for it that this grader cannot read — evidence produced outside `klt` (an OpenROAD STA report, a netlist synthesized from foreign RTL) which no T1 item accepts as a citation. The grader's only claim is that the disclosed path names a readable file (`detail.disclosed_evidence`); its contents are never parsed or interpreted as a grading envelope, and the item still grades `unmet` with no `citation` and no credit — a disclosure is identification, never a verdict. Distinct from `"no_evidence"` (whose meaning, "the manifest has no entry for the item", would otherwise read as "the work was never done"); an unreadable disclosed path renders `"unreadable_evidence"` instead. See the `disclosed_evidence` manifest field above. |
 | `"invalid_evidence"`      | yes | The manifest's entry for this item is present but malformed (neither a string, nor an object with a string `"file"`, nor an object with a non-empty list-of-strings `"command"`; or, issue #2342, one carrying a `"pointer"` that is not a string). **Item 11 only** (issue #5597): also rendered when a compound cited set names two parts of the same kind (previously resolved last-wins — an order-dependent reduction that could grade a partition `met` on its clean stream alone), or when a grouped citation's nesting is not all-or-nothing (an outer list mixing a group with a bare entry, or carrying an empty inner list). **Item 7 only** (issue #10301): also rendered, with `detail.problem`, when an entry sets `require_digital_in_place: true` on a block whose `kind` is not `mixed-signal` (there is no digital partition to be in place), and when an entry's `digital_in_place_cell` is not a non-blank string or has no `require_digital_in_place: true` beside it. |
 | `"unreadable_evidence"`   | yes | A file-backed entry's named file does not exist, is not readable, or is not valid JSON; or a command-backed entry's subprocess exited zero but its stdout was not valid JSON. A gzip-compressed file is read directly (issue #5452) — only a *truncated* or *damaged* gzip stream lands here on that account. A `not_applicable` object (item 6) also lands here under a grader older than 0.8.0, which predates that form. |
-| `"artifact_unavailable"`  | yes | **(issue #5882)** A cited `artifact:<key>` URI — the evidence file, or the input path of a cited envelope — could not be turned into verified bytes: no `--artifact-manifest`, no entry for the key, no broker configured or reachable, or the fetched bytes failed the manifest's sha256/size. `detail` carries `artifact` and `problem`. See "Citing stored evidence: `--artifact-manifest`" above. |
+| `"artifact_unavailable"`  | yes | **(issues #5882, #12460)** The grader could not obtain verified bytes for an evidence file or a cited envelope's input. `detail.artifact` names the URI and `detail.problem` explains the failure. For a pinned unavailable evidence file, `detail.expected_content_hash` records the block's claim for `--check` and `detail.content_hash_pin` is `"unverifiable"`. The item remains `unmet` with `citation: null`. See [Citing stored evidence](#citing-stored-evidence---artifact-manifest). |
 | `"unrecognized_envelope"` | yes | The resolved evidence parsed as JSON but is not a JSON object, does not match any recognised `klt` envelope shape, or matches one but is malformed for it — missing a required field, carrying one of the wrong type, or carrying a `provenance` block (or a `provenance.input` inside one) that is present but not an object (issue #9553; see "Envelope validation" above). |
 | `"envelope_version_skew"` | yes | **(issue #2198)** The resolved evidence *is* a `klt` envelope, carrying a kind's **primary** marker but none of the shape discriminators that marker is paired with — the shape a response written before those (additive) fields existed has. Today this applies to one kind: **`sta`**, whose `geometry_source` marker shipped with the verb but whose `timing_status`/`corners` discriminators are additive (issues #1865/#1915), so any `klt sta` response committed before them lands here. Refused exactly like `"unrecognized_envelope"` — it is never graded as that kind's evidence — but reported distinguishably, because the remedy differs: re-run the check under the current `klt`, rather than fix a citation pointing at the wrong artifact. A kind whose markers are *both* original (`place-and-route`'s `stage_reached`+`power`) has no version-skew shape and is unaffected. See "Digital-flow evidence" above. |
 | `"invalid_pointer"`       | yes | **(issue #2342)** The evidence entry carried a `"pointer"` (an RFC 6901 JSON Pointer naming where inside the cited document the envelope lives) that did not resolve to a JSON object: malformed syntax (no leading `/`, a `~` followed by neither `0` nor `1`), a path the document does not contain, or a value that is not an object (a string, number, array, or `null` — none of which can ever be a `klt` envelope). Deliberately distinct from `"unrecognized_envelope"`: nothing was ever classified, so this says nothing about the cited bytes, and the remedy is to fix the pointer rather than the citation. See "Citing an envelope nested inside a composite report" above. |

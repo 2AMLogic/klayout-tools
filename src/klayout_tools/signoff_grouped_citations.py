@@ -26,7 +26,11 @@ from pathlib import Path
 from typing import Any
 
 from .signoff_base import _citation_label
-from .signoff_multi_member import graded_input_provenance, with_member_coverage
+from .signoff_multi_member import (
+    graded_artifact_claim,
+    graded_input_provenance,
+    with_member_coverage,
+)
 from .signoff_text_line import print_report_line
 from .signoff_unmet_reasons import _REASON_INVALID_EVIDENCE
 
@@ -182,6 +186,7 @@ def grade_power_delivery_groups(
                 "citation": _citation_label(group[0]),
                 "status": grade[0],
                 "reason": grade[1],
+                **graded_artifact_claim(grade[1], grade[3]),
                 **provenance,
             }
         )

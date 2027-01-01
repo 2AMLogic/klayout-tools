@@ -68,8 +68,8 @@ from .design_evidence_tiers import (
 from .env_provenance import find_repo_root
 from .metrics import get_metric, is_registered
 from .signoff_artifact import _INPUT_ARTIFACT_FIELDS as _INPUT_ARTIFACT_FIELDS
-from .signoff_artifact import artifact_resolution as artifact_resolution
 from .signoff_artifact import (
+    ArtifactUnavailable,
     citation_uri,
     evidence_dir_of,
     evidence_file_of,
@@ -79,6 +79,7 @@ from .signoff_artifact import (
     unavailable_is_unresolved,
     unverifiable_input_refusal,
 )
+from .signoff_artifact import artifact_resolution as artifact_resolution
 from .signoff_artifact import (
     resolve_input_artifact_value as _resolve_input_artifact_value,
 )
@@ -272,6 +273,7 @@ from .signoff_member_requires import (
 from .signoff_multi_member import (
     _entry_problem,
     failed_members,
+    graded_artifact_claim,
     graded_input_provenance,
     with_member_coverage,
 )
@@ -4629,6 +4631,18 @@ def _fold_kind_inputs(resolution: dict[str, Any], repo_root: str | Path | None) 
         )
 
 
+def _materialize_evidence_file(file: str, pin: str | None) -> str:
+    """Keep the claim on this file's failure, outside the URI cache (#12460)."""
+    try:
+        return materialize_citation(file) or file
+    except ArtifactUnavailable as exc:
+        if pin is not None:
+            exc.detail.update(
+                expected_content_hash=pin, content_hash_pin=PIN_UNVERIFIABLE
+            )
+        raise
+
+
 def _resolve_evidence(
     spec: dict[str, Any],
     repo_root: str | Path | None = None,
@@ -4641,12 +4655,8 @@ def _resolve_evidence(
     to a recognised ``klt`` envelope at all. An unavailable artifact URI
     raises ArtifactUnavailable so the grader can include its URI and cause.
 
-    Split out of :func:`_grade_evidence` (issue #2025) so the compound
-    item-11 path (:func:`_grade_power_delivery`) resolves its several cited
-    parts through *exactly* the same read/run/classify/hash logic every other
-    item's single citation goes through -- rather than a parallel
-    reimplementation that could drift from it -- while still applying its
-    own, item-specific pass rules to the resolved envelopes.
+    Single citations and each part of item 11's compound citation (#2025)
+    share this resolver. Their callers apply the item-specific grading rules.
 
     ``repo_root`` (``klt signoff --repo-root``, issue #2878) is forwarded to
     the input-artifact resolution: an explicitly named repo root replaces
@@ -4667,25 +4677,12 @@ def _resolve_evidence(
     samples-document fallback named a document it could not find anywhere it
     looked -- issue #2197; see :func:`_yield_samples_content_hash`).
 
-    **Nested envelopes** (issue #2342): when the spec carries a ``pointer``,
-    the parsed document is descended per RFC 6901
-    (:func:`_resolve_json_pointer`) *before* anything grades it, and the
-    value found there is the envelope for every subsequent step. This is the
-    only place nesting exists: ``envelope`` in the returned resolution is a
-    plain envelope dict either way, so :func:`_classify`,
-    :func:`_check_passed`, the caller's ``content_hash`` staleness gate and
-    :func:`_citation` are all unchanged by it -- a composition step's report
-    that wraps a `klt drc` envelope under ``"drc"`` alongside its own
-    findings grades exactly as the same envelope would in a file of its own.
-    A pointer that does not resolve to a JSON object renders
-    :data:`_REASON_INVALID_POINTER`, never
-    :data:`_REASON_UNRECOGNIZED_ENVELOPE`: nothing was classified, so the
-    reason must not read as a verdict on the cited bytes. Consistently for
-    both bindings -- a command's stdout can be a composite document too.
-    With a pointer, the *top-level* document need not be a JSON object at
-    all (an array is a legal thing to point into); without one, the
-    long-standing "not an object" -> :data:`_REASON_UNRECOGNIZED_ENVELOPE`
-    refusal is untouched.
+    **Nested envelopes** (issue #2342). For files and command stdout alike,
+    :func:`_cited_envelope` applies the RFC 6901 ``pointer`` before grading.
+    The selected object grades exactly as a standalone envelope. The root
+    may be an array, but a pointer that fails to select an object gives
+    :data:`_REASON_INVALID_POINTER`. Without a pointer a non-object root
+    gives :data:`_REASON_UNRECOGNIZED_ENVELOPE`.
 
     **Malformed provenance** (issue #9553): an envelope whose optional
     ``provenance`` block -- or whose ``provenance.input`` -- is present but is
@@ -4727,7 +4724,7 @@ def _resolve_evidence(
         source_label = command_label
     else:
         file = spec["file"]
-        local_file = materialize_citation(file) or file
+        local_file = _materialize_evidence_file(file, spec.get("content_hash"))
         try:
             envelope = _read_envelope(local_file)
         except SignoffError:
@@ -5325,6 +5322,7 @@ def _grade_multi_citation(
                 **({"rows": rows} if rows else {}),
                 "status": g[0],
                 "reason": g[1],
+                **graded_artifact_claim(g[1], g[3]),
                 **graded_input_provenance(g[2] or g[3].get("cited_evidence")),
                 **graded_entry_campaign(g[2]),
                 **graded_command_scorer(g[2] or g[3].get("cited_evidence")),

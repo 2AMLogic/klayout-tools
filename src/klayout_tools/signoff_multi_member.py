@@ -31,6 +31,13 @@ def graded_input_provenance(citation: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def graded_artifact_claim(reason: str | None, detail: dict[str, Any]) -> dict[str, Any]:
+    """Keep each unavailable member's pin when the item shows only the first failure."""
+    if reason == "artifact_unavailable" and "expected_content_hash" in detail:
+        return {"detail": detail}
+    return {}
+
+
 def member_coverage(raw_entry: Any, extra: dict[str, Any]) -> dict[str, int]:
     """``{"members_covered": n, "members_total": m}`` for a list-form entry.
 
