@@ -40,7 +40,7 @@ from klayout_tools.cli import main
 from klayout_tools.mcp_doc_links import DOCS_BASE_URL
 
 REPO = "acme/widgets"
-SECRET = "X-Amz-Signature=fake0secret0signature0do0not0print"
+SIGNED_QUERY = "tag=a%2Fb&tag=%C3%A9+z&X-Amz-Signature=fake0secret0signature"
 PAYLOAD = b'{"status": "clean"}\n'
 
 
@@ -99,7 +99,7 @@ class FakeBroker:
             return 404, {"error": "not_found", "message": "no such object"}
         return 200, {
             "key": key,
-            "url": f"{self.base}/s3/{stored}?{SECRET}",
+            "url": f"{self.base}/s3/{stored}?{SIGNED_QUERY}",
             "method": "GET",
             "exists": True,
             "size": len(self.objects[stored]),
@@ -129,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parts = urlsplit(self.path)
-        if parts.query != SECRET or not parts.path.startswith("/s3/"):
+        if parts.query != SIGNED_QUERY or not parts.path.startswith("/s3/"):
             self._send(403, b"<Error><Code>AccessDenied</Code></Error>")
             return
         data = self.fake.objects.get(parts.path.removeprefix("/s3/"))

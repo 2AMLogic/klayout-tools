@@ -15,16 +15,19 @@
     },
     "artifact": {
       "kind": "verb",
-      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it; `artifact_put` is the upload step of put (one object sent to a presigned URL, presigned again once on a 403, issue #10001), used by `artifact_objects.put_file`; `artifact_fetch` is the download step of get (one object streamed to a temporary file, verified and moved into place; a local write that fails mid-download is `write_failed`, issue #10465), re-exported as `artifact_objects.fetch_to`; `artifact_manifest_write` is the atomic manifest write of `put --manifest`, used by `artifact_objects.add_entries` (issue #10432); `artifact_restore` is the whole-manifest `get --all` loop built on `artifact_objects.fetch_to` (issue #9017).",
+      "description": "`klt artifact` implementation: fleet artifact-store client (issues #4063, #5958) plus CLI adapter. `artifact_verify` is the stdlib-only, standalone-vendorable verify closure; `artifact_objects` is the put/get/delete side importing it; `artifact_put` is the upload step of put (one object sent to a presigned URL, presigned again once on a 403, issue #10001), used by `artifact_objects.put_file`; `artifact_fetch` is the download step of get (one object streamed to a temporary file, verified and moved into place; a local write that fails mid-download is `write_failed`, issue #10465), re-exported as `artifact_objects.fetch_to`; `artifact_manifest_write` is the atomic manifest write of `put --manifest`, used by `artifact_objects.add_entries` (issue #10432); `artifact_restore` is the whole-manifest `get --all` loop built on `artifact_objects.fetch_to` (issue #9017); `artifact_test_store` is the loopback stand-in for the store that `klt artifact test-store` (`cli.artifact_test_store_cmd`) serves, so a consumer can test its put/get/verify scripts against the real client (issue #12467) -- it builds no report, and a client that reaches it marks every report it makes. `artifact_test_store_files` handles access to the store directory.",
       "modules": [
         "klayout_tools.artifact_fetch",
         "klayout_tools.artifact_manifest_write",
         "klayout_tools.artifact_objects",
         "klayout_tools.artifact_put",
         "klayout_tools.artifact_restore",
+        "klayout_tools.artifact_test_store",
+        "klayout_tools.artifact_test_store_files",
         "klayout_tools.artifact_verify",
         "klayout_tools.artifact_verify_local",
         "klayout_tools.cli.artifact_cmd",
+        "klayout_tools.cli.artifact_test_store_cmd",
         "klayout_tools.cli.parser_artifact"
       ]
     },
@@ -1698,7 +1701,8 @@
       "description": "`klt tap_distance` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.tap_distance_cmd",
-        "klayout_tools.tap_distance"
+        "klayout_tools.tap_distance",
+        "klayout_tools.tap_distance_nets"
       ]
     },
     "shared-core": {
@@ -1763,6 +1767,7 @@
         "klayout_tools._report_verify_diff",
         "klayout_tools._report_verify_exclude",
         "klayout_tools._report_verify_hints",
+        "klayout_tools._report_verify_rerun",
         "klayout_tools.sdf_date",
         "klayout_tools.sdf_export",
         "klayout_tools.sdf_syntax",
@@ -2004,6 +2009,7 @@
         "klayout_tools.cli.sim_service_args",
         "klayout_tools.cli.sim_measurement_text",
         "klayout_tools.cli.sim_merge_cmd",
+        "klayout_tools.cli.sim_slice_args",
         "klayout_tools.cli.sim_op_lint_text",
         "klayout_tools.cli.sim_pdk_text",
         "klayout_tools.cli.sim_regrade_cmd",
@@ -2236,6 +2242,11 @@
         "klayout_tools.sim_local_closure",
         "klayout_tools.sim_mc_frozen_stat",
         "klayout_tools.sim_merge",
+        "klayout_tools.sim_slice",
+        "klayout_tools.sim_slice_inputs",
+        "klayout_tools.sim_slice_launch",
+        "klayout_tools.sim_slice_merge",
+        "klayout_tools.sim_slice_report",
         "klayout_tools.sim_reassess",
         "klayout_tools.sim_reassess_corner",
         "klayout_tools.sim_reassess_evidence",

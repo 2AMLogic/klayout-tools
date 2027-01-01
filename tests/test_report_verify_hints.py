@@ -264,9 +264,8 @@ def _check(result, field):
 
 def test_erc_check_input_not_found_pins_the_five_key_shape(tmp_path, monkeypatch):
     """A relative `file` echo that misses at the cwd but sits beside the
-    report gets the five-key block, with no "or pass ..." clause (`klt erc
-    --check` has no input-override flag); the untouched `spec` line gets
-    none."""
+    report gets the five-key block with the layout override. The untouched
+    `spec` line gets none."""
     pair = tmp_path / "pair"
     pair.mkdir()
     (pair / "basic.gds").write_bytes(b"gds-bytes")
@@ -291,7 +290,7 @@ def test_erc_check_input_not_found_pins_the_five_key_shape(tmp_path, monkeypatch
         "found_relative_to_report": str(pair / "basic.gds"),
         "resolved_against": str(elsewhere),
         "hint": (
-            "run --check from the report's directory; "
+            "run --check from the report's directory, or pass --layout PATH; "
             f"request-file-relative paths resolve against {pair}; "
             + _outside_checkout_hint(elsewhere, pair)
         ),

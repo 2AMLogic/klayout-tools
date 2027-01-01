@@ -292,7 +292,7 @@ def test_tap_distance_net_spec_non_utf8_raises_tapdistanceerror(tmp_path):
     path = tmp_path / "bad.json"
     path.write_bytes(_NON_UTF8)
     with pytest.raises(tap_distance.TapDistanceError, match="could not read"):
-        tap_distance._load_net_spec(str(path))
+        tap_distance.load_net_spec(str(path))
 
 
 def test_arith_gen_cell_map_non_utf8_raises_arithgenerror(tmp_path):

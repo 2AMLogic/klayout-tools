@@ -1,10 +1,10 @@
 """The leads a transcript holds for a cocotb run that left no ``results.xml``
-(issues #1103 and #11266).
+(issues #1103, #11266 and #12482).
 
 ``_fv._parse_run_results`` raises ``parse_results_xml``'s own "produced no
 results file" error for that case with the first lead found here appended --
 and nothing appended when the transcripts hold none, so a plain crash keeps
-its plain message. Two leads, in this order:
+its plain message. Four leads, in this order:
 
 1. **A library the simulator could not load** (issue #11266). cocotb's GPI
    logs ``utils_dyn_open`` failing and then ``gpi_load_users`` giving up
@@ -14,8 +14,14 @@ its plain message. Two leads, in this order:
    when ``vvp`` cannot start Python (finding 4 in
    ``functional_verification_python_runtime``). Each quoted line can name
    the library and the unresolved symbol, when the loader reports one.
-2. **An interpreter-mismatch marker** (issue #1103): ``_fv``'s own scan and
-   wording, unchanged.
+2. **A cocotb discovery exception** (issue #12482). When cocotb fails to
+   import a testbench, the exception names the missing module or symbol.
+3. **An interpreter-mismatch marker** (issue #1103). A libpython from another
+   minor release also breaks Python's own startup, and that traceback blames
+   the standard library (finding 5 in ``functional_verification_python_runtime``).
+   Any traceback from outside discovery is therefore quoted after this hint,
+   not instead of it.
+4. **Any other Python traceback**, when there is no marker.
 
 The loader error goes first because a bundled ``vvp`` (OSS CAD Suite's, for
 one) prints the benign ``Unexpected sys.executable`` banner on its way to
@@ -30,6 +36,9 @@ takes.
 """
 
 from __future__ import annotations
+
+import re
+from collections.abc import Iterator
 
 #: Case-insensitive fragments of library load errors (issue #11266).
 #: The third spelling comes from the issue's description.
@@ -92,17 +101,78 @@ def _library_load_failure_hint(engine: str, failures: list[str]) -> str:
     return hint
 
 
+_DISCOVERY_FRAME = re.compile(
+    r'  File "(?:.*[/\\])?cocotb[/\\]regression\.py", line \d+, in discover_tests'
+)
+
+#: The line that ends a traceback: an exception type, alone or before ": " and
+#: its message. The message group is empty when the text starts on the next line.
+_EXCEPTION_SUMMARY = re.compile(r"([\w.<>]+)(?::(?: (.*))?)?")
+
+
+def _traceback_exceptions(lines: Iterator[str]) -> Iterator[tuple[str, bool]]:
+    """Yield each exception summary and whether its stack includes cocotb discovery.
+
+    Any exception type can end a discovery stack. Elsewhere the type must end in
+    ``Error`` or ``Exception``, so stray output is not mistaken for one.
+    """
+    in_traceback = False
+    discovery = False
+    for raw in lines:
+        line = raw.rstrip()
+        # Simulator stdout can leave a partial line before Python writes the header.
+        if line.endswith("Traceback (most recent call last):"):
+            in_traceback = True
+            discovery = False
+        elif not in_traceback or not line:
+            continue
+        elif line[0].isspace():
+            if _DISCOVERY_FRAME.fullmatch(line):
+                discovery = True
+        else:
+            in_traceback = False
+            summary = _EXCEPTION_SUMMARY.fullmatch(raw.rstrip("\n"))
+            if summary and (discovery or summary[1].endswith(("Error", "Exception"))):
+                if summary[2] == "":
+                    line = f"{line} {next(lines, '').strip()}".rstrip()
+                yield line, discovery
+
+
+def _scan_traceback_exception(*log_paths: str) -> tuple[str | None, bool]:
+    """The exception to quote, and whether it ended cocotb discovery.
+
+    A discovery failure beats earlier handled exceptions. Otherwise keep the
+    first summary, ahead of any cleanup failure.
+    """
+    fallback = None
+    for log_path in log_paths:
+        try:
+            with open(log_path, encoding="utf-8", errors="replace") as handle:
+                for summary, discovery in _traceback_exceptions(handle):
+                    if discovery:
+                        return summary, True
+                    fallback = fallback or summary
+        except OSError:
+            continue
+    return fallback, False
+
+
 def _missing_results_hint(engine: str, *log_paths: str) -> str | None:
-    """The lead for a run whose ``results.xml`` is missing: the loader errors
-    a transcript in ``log_paths`` reports (issue #11266), else the
-    interpreter-mismatch augmentation (issue #1103), else ``None``."""
+    """The first lead in the module docstring's order, or ``None``."""
     failures = _scan_library_load_failures(*log_paths)
     if failures:
         return _library_load_failure_hint(engine, failures)
-    diagnostic = _fv._scan_interpreter_mismatch_diagnostics(*log_paths)
-    if diagnostic is None:
-        return None
-    return _interpreter_mismatch_hint(engine, diagnostic)
+    exception, discovery = _scan_traceback_exception(*log_paths)
+    if not discovery:
+        diagnostic = _fv._scan_interpreter_mismatch_diagnostics(*log_paths)
+        if diagnostic is not None:
+            hint = _interpreter_mismatch_hint(engine, diagnostic)
+            if exception:
+                hint += f" The transcript also contains {exception!r}."
+            return hint
+    if exception:
+        return f"probable cause: the {engine} transcript contains {exception!r}"
+    return None
 
 
 # Both imports can load functional_verification, which imports _missing_results_hint.

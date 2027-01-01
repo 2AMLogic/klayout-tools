@@ -136,6 +136,7 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
+from ._report_verify_rerun import rerun_input_paths
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result, recorded_deck_pin
 from .decks import (
@@ -2059,23 +2060,20 @@ def rerun_lvs_report(
 
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested
-    post-override, issue #6461, so either flag rescues a missing echo), one
+    post-override, issue #6461, so either flag rescues a missing echo; the
+    first side left with a repo-scoped path whose report sits outside every
+    checkout is named as unresolvable instead, issue #12427), one
     that reconciled a class before the ``device_bulk`` echo existed (#9362),
     or any error the rerun itself raises -- never a traceback.
     """
     committed = _load_committed_report(report_path, LvsError)
     _require_echoed_device_bulk(committed)
-    layout = resolve_committed_path(
-        committed.get("layout"), report_path=report_path, override=layout_path
+    layout, reference = rerun_input_paths(
+        committed,
+        report_path,
+        LvsError,
+        {"layout": layout_path, "reference": reference_path},
     )
-    reference = resolve_committed_path(
-        committed.get("reference"), report_path=report_path, override=reference_path
-    )
-    if layout is None or reference is None:
-        raise LvsError(
-            f"committed report has no 'layout'/'reference' field to rerun: "
-            f"{report_path}"
-        )
     request = (
         _reconstruct_runset_request(committed, layout, reference_path)
         if committed.get("engine") == RUNSET_ENGINE

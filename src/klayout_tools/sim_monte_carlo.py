@@ -10,6 +10,8 @@ statistics fields (``quantiles``/``k_sigma``), the SHA-256 seed derivation
 reproducibly-seeded :class:`~.sim_corner_point.CornerPoint` samples per
 corner point. The statistics half that reduces those samples to a verdict
 (phase 2, #349) is ``sim_monte_carlo_rollup``.
+:func:`_mc_seed_optional_echo`, the per-sample report echo of the optional
+seed fields, moved here the same way (issue #12425).
 
 A strict leaf: nothing here imports ``sim.py``, which re-exports every name
 its own code or an outside caller still reaches so
@@ -300,6 +302,17 @@ def _mc_sample_seed(
         # writer); echoed only when declared (issue #3942/#5486).
         mc_seed.update(mismatch_scale.seed_fields())
     return mc_seed
+
+
+def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
+    """The per-sample ``monte_carlo`` fields that are echoed only when the
+    request declared them: ``seed_scope`` (issue #2899), ``seed_mode``
+    (issue #4173) and ``mismatch_scale`` (issue #3942)."""
+    return {
+        key: mc_seed[key]
+        for key in ("seed_scope", "seed_mode", "mismatch_scale")
+        if key in mc_seed
+    }
 
 
 def _expand_monte_carlo(

@@ -67,7 +67,10 @@ does not name, or a label shared by disconnected layout nets
 - Written to **stdout only**, as indented JSON with a trailing newline.
   (`klt sim --report-out PATH` additionally writes the same bytes to a file,
   gzip-compressed for a `.gz` path; stdout is unchanged. `klt drc -o/--output
-  PATH` does the same.)
+  PATH` does the same.) One report is written on a single line instead: that
+  of `klt artifact test-store`, which goes on running after it, so its reader
+  takes one line and cannot wait for the end of the file (see
+  [the test store marker](#klt-artifact-test-store-marker-issue-12467)).
 
 ### Pre-1.0 caveat: value sets within an unchanged shape can grow
 
@@ -1221,6 +1224,18 @@ the subject remaining after the optional `region_um` clip and `island`
 restriction. This configured scope also appears on `unsupported` runs.
 These additions keep the current `schema_version`. See `docs/cli/drc.md` and
 `docs/cli/tap-distance.md`.
+
+Issue #12510 likewise adds, with no `schema_version` bump, four fields to
+`klt tap-distance`. Top-level `tap_connect_to` is the `stackup` role the net
+filter connects the taps to and `tap_connect_to_source` is `"option"`,
+`"net_spec"` or `"default"`. Both are `null` when the filter does not run,
+including when `--net-spec` is supplied without `--tap-net`. Each `islands[]`
+entry gains the integer `unfiltered_tap_count` (taps before the net filter)
+and `role_touching_tap_count` (how many touch that role, or `null` without
+a net filter). When the filter removes every tap drawn in an island, the
+`no_tap` description keeps `island <n> has no qualifying tap` and appends
+the reason. `status`, `reason`, rule ids and exit codes are unchanged.
+See `docs/cli/tap-distance.md`.
 
 Issue #8218 likewise adds, with no `schema_version` bump, an optional `top`
 key to `klt drc`'s `negative_control` block (both engines): present only
@@ -4349,6 +4364,11 @@ All eight share one contract:
   entry names no path by construction: `--check` reports it as the same
   unverifiable `actual: null` an absent field gets, and `--rerun` as the
   same clean "no `file`/`layout` field to rerun" error, never a traceback.
+  A `scope: "repo"` entry whose report sits outside every checkout is a
+  different failure -- it records a path, and it is the checkout that is
+  missing -- so `--rerun` exits `1` naming the recorded path and the report's
+  directory instead of a missing field (`drc`, issue #11361; `erc`,
+  `extract` and `lvs`, issue #12427).
   A report predating #2659, whose field is a bare string, keeps the old
   anchoring described in the next bullet exactly as before.
 - **An explicit input restores the non-repo workflow (issue #2699).** For
@@ -4356,12 +4376,11 @@ All eight share one contract:
   `--check`/`--rerun` — `klt drc <file> --check REPORT`, `klt
   extract <file> --check REPORT`, `klt lvs --check REPORT --layout PATH` —
   for use when the report cannot locate the input (`scope: "external"`) or
-  the grading clone is laid out differently. **Precedence is one rule for all
-  three: the explicit input always overrides the report's recorded value**
-  (not only when that value is unresolvable); it is hashed and compared to
-  the recorded `content_hash`/`layout_sha256`, so a file that disagrees
-  reports `drifted`. With no explicit input the behaviour is unchanged
-  (additive; no `schema_version` bump, no new response field).
+  the grading clone is laid out differently. `klt erc --check REPORT
+  --layout PATH` accepts a layout override in cheap mode only (#12520).
+  **The explicit input always overrides the report's recorded value** even
+  when that value resolves. The check compares its hash to the recorded
+  `content_hash`/`layout_sha256`, so a file that disagrees reports `drifted`.
 - **`klt extract --check` can suggest a positional layout (issue #11243).**
   When the report records an input hash, the caller omits `<file>` and the
   check cannot hash the layout using the report's `file` field, the
@@ -4399,15 +4418,14 @@ All eight share one contract:
   unchanged, and the key is absent on a genuine content mismatch, on an
   echo that names no path (`scope: "external"`/`"absent"`, or no field) and
   on a path that resolves to an existing file. An explicit input override
-  (`klt drc <file> --check`, `klt lvs --layout`/`--reference`) still wins and
+  (`klt drc <file> --check`, `klt lvs --layout`/`--reference`, or
+  `klt erc --check REPORT --layout PATH`) still wins and
   is the path diagnosed when *it* is missing. With the input beside the
   report, `hint` names the report's directory to run `--check` from, and
   adds an "or pass …" clause only where the verb has an override: `lvs`'s
-  layout and reference and `drc`'s input. `lvs`'s runset-deck line
-  (`--deck-file` is refused with `--check`) and both `erc --check` lines
-  (`--check` is mutually exclusive with ERC's positional inputs) have none,
-  so their remedies name only the report's directory. The remedy is followed
-  by both roots (#10218): the current working directory a plain path was
+  layout and reference, `drc`'s input and `erc`'s layout. The remedies for
+  the LVS runset deck and ERC spec name only the report's directory.
+  The remedy names both roots (#10218), the current directory a plain path was
   resolved against, and the report's checkout root that a repo-scoped echo
   uses (or an explanation naming the report directory if no checkout
   contains it). A plain relative path missing everywhere gets that
@@ -5561,6 +5579,20 @@ refusal exit codes `5`-`10` (a set that is not exactly the planned one; stdout c
 `3`/`4` verdicts. See [`docs/cli/sim.md`](cli/sim.md) "Merging per-request
 reports" and `docs/schemas/sim-merge-report.schema.json`.
 
+`klt sim --shard`/`--units` (issue #12425) runs one contiguous slice of a
+request's expanded units on a local backend and records it as the additive
+`environment.slice` (`offset`, `count`, `total`, `expansion_sha256`,
+`netlist_closure_sha256`, `grading`, `shard_index`/`shard_count` for `--shard`, and
+`replacement_identities` with `netlist_overrides`); a `--dry-run` plan carries the
+same block as top-level `slice`. The local include digest covers nested
+netlist includes resolved under the run's PDK pin. `klt sim-merge --slices`
+requires original slice reports and rejects `reassess` reports, malformed
+rows, checks the request does not declare and unreadable include trees with
+exit `1`. It recombines the saved
+slices into the unsliced report, with `merge.kind: "unit_slices"`, and adds
+the refusal exit code `11` (`overlapping_slices`). See
+[`docs/cli/sim.md`](cli/sim.md) "Running one slice per job".
+
 `klt sim-replay` (issue #11154) reads two saved `klt sim` Monte Carlo
 reports and grades whether they agree sample by sample. It exits `0`
 (`status: "pass"`), `3` (`"fail"`: a difference above tolerance), `4`
@@ -6563,6 +6595,47 @@ existing command's JSON changes — and follows the rules above:
   (issue #9530), so stdout is one JSON document whatever the stream.
 
 See [`cli/rescale.md`](cli/rescale.md).
+
+### `klt artifact` test store marker (issue #12467)
+
+`klt artifact test-store` serves a stand-in for the artifact store that a
+repo tests its `put`/`get`/`verify` scripts against
+([`docs/cli/artifact.md`](cli/artifact.md#testing-against-a-test-store-test-store)).
+A report made against it is not evidence that the fleet store holds anything,
+so every such report says what it is. The client knows from the broker URL
+alone, whose path ends in `/klt-test-store`, so the marker does not depend on
+the store answering.
+
+- **Success reports.** `klt artifact put`, `get`, `get --all`, `verify` and
+  `delete` add `test_store: true` at the top level.
+- **`verify`.** The report also carries `mode: "test_store"`. It never
+  carries `mode: "store"`, the value that records a verification against the
+  fleet store, so a consumer that requires `mode: "store"` rejects it without
+  knowing about test stores. The standalone `artifact_verify.py` emits the
+  same report.
+- **Error envelope.** `error.test_store: true`, beside `error.code`. It is
+  set whenever the run names a test store's URL, including
+  `broker_unreachable`, where nothing answered, and the `output_exists` of a
+  `get` that stops before it sends anything. A usage error (exit `2`) is not
+  marked.
+- **Text.** A report, or an error, ends with the line `test store: not
+  evidence storage`. `get -o -` keeps stdout for the object's bytes alone and
+  writes `klt artifact get: test store: not evidence storage` to stderr.
+- **Absent otherwise.** A report from any other broker has no `test_store`
+  field, its `verify` report is unchanged, and every `schema_version` stays
+  `1`: the fields are additive and appear only against a test store.
+
+A consumer that accepts `klt artifact` reports as evidence must reject one
+with `test_store: true`. For [offline item 2](cli/signoff.md#grading-a-store-held-layout-offline),
+`klt signoff` requires both `mode: "store"` and the absence of the
+`test_store` field.
+
+`klt artifact test-store` itself prints one report, `{schema_version: 1,
+status: "serving", test_store: true, broker, dir, port, pid}`, then serves
+until interrupted. Under `--format json` that report is on **one line**, the
+exception noted under [Success shape](#success-shape). `broker` is the URL
+the commands under test are given. A store that cannot start exits `1` with
+the shared error envelope and `error.code: "test_store_failed"`.
 
 ## Static typing of the envelope
 

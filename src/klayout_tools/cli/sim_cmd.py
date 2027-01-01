@@ -45,7 +45,7 @@ from ..sim import SimError, run_sim
 from ..sim_batch_matching import ReuseUsageError
 from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
-from . import _sim_portable
+from . import _sim_portable, sim_slice_args
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_check_models_cmd import reject_stray_pdk
 from .sim_check_models_cmd import run as _run_check_models
@@ -188,6 +188,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             adopt_legacy_fingerprint=getattr(args, "adopt_legacy", False),
             timeout_s=getattr(args, "timeout_s", None),
             report_out=getattr(args, "report_out", None),
+            unit_slice=sim_slice_args.selection(args),
             _ownership=ownership,
         )
     except ReuseUsageError as exc:
@@ -433,6 +434,7 @@ def _print_text(report: dict) -> None:
     print_batch_reuse(report)
     env = report["environment"]
     print_engine(env)
+    sim_slice_args.print_slice(env)
     # Issue #1274: `models_lib` is the same `{path, scope}` shape as
     # `netlist` above -- rendered through the shared helper so a PDK outside
     # the repo prints `<outside repo>`, never an absolute home path.

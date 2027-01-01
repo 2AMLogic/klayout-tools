@@ -305,6 +305,24 @@ def test_modes_not_served_yet_are_refused_by_name(
     assert worker.creates == []
 
 
+@pytest.mark.parametrize("extra", [[], ["--estimate-only"]])
+@pytest.mark.parametrize("selection", [["--shard", "0/2"], ["--units", "0:1"]])
+def test_a_unit_slice_is_refused_before_any_network_call(
+    worker, tmp_path, capsys, selection, extra
+):
+    """A slice runs on this host only. Submitting the whole request, or
+    estimating it, would answer for units the caller did not select."""
+    path = write_request(tmp_path, corners={"temperature_c": [27, 85]})
+
+    code = main(["sim", str(path), *selection, *extra, "--format", "json"])
+
+    captured = capsys.readouterr()
+    message = json.loads(captured.err[captured.err.index("{") :])["error"]["message"]
+    assert code == 1
+    assert " ".join(selection) in message and "`batch-service`" in message
+    assert worker.calls == []
+
+
 def test_deck_list_requests_are_refused_by_name(worker, tmp_path):
     (tmp_path / "a.cir").write_text("* deck\n.end\n")
     path = tmp_path / "decks.json"
