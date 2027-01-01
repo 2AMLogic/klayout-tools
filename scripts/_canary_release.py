@@ -5,12 +5,13 @@ calls. It decides which stream a refresh measures and what the card records
 (issue #12446):
 
 * A layout the checkout holds (`locate`, the tree search) is copied into
-  ``blocks/<slug>/output/`` only while it is at most ``MAX_STAGED_LAYOUT_BYTES``.
-  A larger one is measured and rendered where it lies in the checkout. A copy
+  ``blocks/<slug>/output/`` only while it is at most ``MAX_STAGED_LAYOUT_BYTES``,
+  counted before gzip. A larger one is measured and rendered where it lies in
+  the checkout. A copy
   of it already under ``output/`` stays referenced while it is byte-identical
   and is never replaced, so no new oversized layout bytes enter ``blocks/``.
-* A layout a committed ``*.manifest.json`` (a ``klt artifact`` manifest)
-  stores, with no file at its ``name``, is the canary's published release
+* A layout a ``*.manifest.json`` of the pinned commit (a ``klt artifact``
+  manifest) stores, with no file at its ``name``, is the canary's published release
   asset named the entry's basename, or that plus ``.gz``, whose
   **uncompressed** bytes hash to the entry's ``sha256``. Another stream in the
   checkout does not stand in for it (`_may_displace`). The asset downloads
@@ -26,20 +27,18 @@ network calls; tests monkeypatch them.
 from __future__ import annotations
 
 import filecmp
-import gzip
-import hashlib
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
-import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from _canary_errors import IngestError
+from _canary_gzip import DAMAGED_GZIP, exceeds, served_and_inflated_digests
 from _canary_layout_streams import (
     build_top,
     find_via_layout_evidence,
@@ -61,9 +60,6 @@ MAX_STAGED_LAYOUT_BYTES = 5_000_000
 #: copies already committed above the staging limit are still measured
 #: against it.
 MAX_PAGES_ASSET_BYTES = 25 * 1024 * 1024
-
-_GZIP_MAGIC = b"\x1f\x8b"
-_CHUNK = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -189,30 +185,6 @@ def download_asset(repo: str, asset: ReleaseAsset, dest_dir: Path) -> Path:
 
 
 # --------------------------------------------------------------------------- #
-# Digests
-# --------------------------------------------------------------------------- #
-
-
-def served_and_inflated_digests(path: Path) -> tuple[str, str]:
-    """sha256 of the bytes served and of what they inflate to when they are
-    gzip; the same digest for a plain stream."""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        head = handle.read(_CHUNK)
-        digest.update(head)
-        for chunk in iter(lambda: handle.read(_CHUNK), b""):
-            digest.update(chunk)
-    served = digest.hexdigest()
-    if not head.startswith(_GZIP_MAGIC):
-        return served, served
-    inflated = hashlib.sha256()
-    with gzip.open(path, "rb") as handle:
-        for chunk in iter(lambda: handle.read(_CHUNK), b""):
-            inflated.update(chunk)
-    return served, inflated.hexdigest()
-
-
-# --------------------------------------------------------------------------- #
 # Resolution
 # --------------------------------------------------------------------------- #
 
@@ -253,7 +225,7 @@ def _fetch_verified(
             ) from exc
         try:
             served, inflated = served_and_inflated_digests(path)
-        except (EOFError, OSError, zlib.error) as exc:
+        except (*DAMAGED_GZIP, OSError) as exc:
             tried.append(f"{label} does not inflate ({type(exc).__name__}: {exc})")
             continue
         if inflated == sha256:
@@ -272,16 +244,48 @@ def _fetch_verified(
     )
 
 
+def _sole_best(repo: str, released: list[str]) -> str | None:
+    """The one released stream that can be the block: the routed one, else
+    the only one, unless that is a pre-pad-ring `_inner` export. The tree
+    search settles a tie by sorted path; a release must not."""
+    routed = [name for name in released if is_routed(Path(name))]
+    best = routed or released
+    if len(best) > 1:
+        raise IngestError(
+            f"ambiguous stored layouts of {repo}: release assets match {len(best)} "
+            f"streams and {'each' if routed else 'none'} is routed: {', '.join(best)}"
+        )
+    return best[0] if select_best_gds([Path(n) for n in best], strict=True) else None
+
+
+def _sole_digest(repo: str, name: str, digests: set[str]) -> str:
+    """The one digest the manifests pin `name` to, or `IngestError`."""
+    if not digests:
+        raise IngestError(
+            f"stored layout {name} of {repo} has a release asset, but no manifest "
+            "entry for it records a valid sha256 to verify the asset against"
+        )
+    if len(digests) > 1:
+        shown = ", ".join(sorted(d[:12] + "…" for d in digests))
+        raise IngestError(
+            f"ambiguous stored layout {name} of {repo}: its manifests record "
+            f"{len(digests)} digests ({shown}); which revision is current "
+            "cannot be told"
+        )
+    return next(iter(digests))
+
+
 def _pick_declared(
     stored: dict[str, set[str]],
     repo: str,
-    recorded: str | None,
+    named: tuple[str, str] | None,
     previous_url: str | None,
 ) -> tuple[str, str, list[ReleaseAsset]] | None:
     """Pick a stored stream, its digest and the assets that could supply it.
 
-    Check the card against all stored streams before narrowing the choice to
-    released ones. A sub-block's release cannot stand in for a missing top.
+    `named` is the stored stream an explicit record names as the layout, and
+    that record. Check it before narrowing the choice to released streams: a
+    sub-block's release cannot stand in for a missing top.
     """
     assets = release_assets(repo)
     matches = {
@@ -290,33 +294,19 @@ def _pick_declared(
     released = sorted(name for name, candidates in matches.items() if candidates)
     if not released and not previous_url:
         return None
-    if recorded is not None and recorded in stored:
-        name = recorded
+    if named is not None:
+        name, record = named
         if not matches[name]:
             origin = f" from {previous_url}" if previous_url else ""
             raise IngestError(
-                f"the card of {repo} names {name}{origin}, which a manifest still "
+                f"{record} of {repo} names {name}{origin}, which a manifest still "
                 "stores, but no published release asset carries it"
             )
+    elif (best := _sole_best(repo, released)) is not None:
+        name = best
     else:
-        pick = select_best_gds([Path(n) for n in released], strict=True)
-        if pick is None:
-            if len(released) > 1:
-                raise IngestError(
-                    f"ambiguous stored layouts of {repo}: release assets match "
-                    f"{len(released)} streams and none is routed: {', '.join(released)}"
-                )
-            return None
-        name = pick.as_posix()
-    digests = stored[name]
-    if len(digests) > 1:
-        shown = ", ".join(sorted(d[:12] + "…" for d in digests))
-        raise IngestError(
-            f"ambiguous stored layout {name} of {repo}: its manifests record "
-            f"{len(digests)} digests ({shown}); which revision is current "
-            "cannot be told"
-        )
-    return name, next(iter(digests)), matches[name]
+        return None
+    return name, _sole_digest(repo, name, stored[name]), matches[name]
 
 
 def _may_displace(name: str, tree: str, recorded: str | None, final: bool) -> bool:
@@ -332,21 +322,29 @@ def _may_displace(name: str, tree: str, recorded: str | None, final: bool) -> bo
 
 
 def _release_candidates(
-    repo_dir: Path, run_dir: Path | None, tree: Path | None, recorded: str | None
-) -> dict[str, set[str]]:
-    """The stored streams a release asset may supply instead of `tree`."""
-    stored = stored_layouts(repo_dir, run_dir)
-    # When the manifest stores the recorded stream, check for its release
-    # alongside all other declarations, regardless of the checkout's layout.
-    if tree is None or not stored or recorded in stored:
-        return stored
-    final = (
-        is_routed(tree)
-        or (run_dir is not None and build_top(run_dir) == tree)
-        or find_via_layout_evidence(repo_dir) == tree
-    )
+    stored: dict[str, set[str]],
+    repo_dir: Path,
+    run_dir: Path | None,
+    tree: Path | None,
+    recorded: str | None,
+) -> tuple[dict[str, set[str]], tuple[str, str] | None]:
+    """The stored streams a release may supply instead of `tree`, and the one
+    an explicit record names, with that record: the card, then the current
+    run's `build.json` (which yields to a routed stream in the checkout)."""
+    if recorded in stored:
+        return stored, (recorded, "the card")
+    top = build_top(run_dir) if run_dir is not None else None
+    if top is not None and not (tree is not None and is_routed(tree)):
+        name = top.relative_to(repo_dir).as_posix()
+        if name in stored:
+            return stored, (name, "the current run's build.json")
+    if tree is None or not stored:
+        return stored, None
+    final = is_routed(tree) or tree in (top, find_via_layout_evidence(repo_dir))
     name = tree.relative_to(repo_dir).as_posix()
-    return {n: d for n, d in stored.items() if _may_displace(n, name, recorded, final)}
+    return {
+        n: d for n, d in stored.items() if _may_displace(n, name, recorded, final)
+    }, None
 
 
 def _release_stream(
@@ -361,11 +359,13 @@ def _release_stream(
     layout and the checkout's own answer (`tree`, or no layout) stands."""
     run_dir = current_run(component, repo_dir) if component is not None else None
     recorded = recorded_stream_name(block_dir, repo)
-    stored = _release_candidates(repo_dir, run_dir, tree, recorded)
+    stored, named = _release_candidates(
+        stored_layouts(repo_dir, ref, run_dir), repo_dir, run_dir, tree, recorded
+    )
     if not stored:
         return None
     url = recorded_release_url(block_dir, repo)
-    picked = _pick_declared(stored, repo, recorded, url)
+    picked = _pick_declared(stored, repo, named, url)
     kept = tree.relative_to(repo_dir).as_posix() if tree else "in design"
     if picked is None:
         if url and tree is None:
@@ -417,19 +417,26 @@ def _checkout_stream(
 ) -> LayoutStream:
     """Stage `gds_path` when it fits the limit; otherwise measure it in place.
 
-    A copy already committed above the limit is never written over, not even
-    by an upstream revision that fits: it is named while it is byte-identical
-    and left unnamed once upstream differs.
+    A gzipped stream must fit both as it is and as produced, so one that does
+    not inflate is not staged. A copy already committed above the limit is
+    never written over, not even by an upstream revision that fits: it is
+    named while it is byte-identical and left unnamed once upstream differs.
     """
+    limit = MAX_STAGED_LAYOUT_BYTES
     source = layout_source(repo, ref, repo_dir, gds_path, component)
     size = gds_path.stat().st_size
     existing = block_dir / "output" / gds_path.name
     held = existing.stat().st_size if existing.is_file() else 0
-    if size > MAX_STAGED_LAYOUT_BYTES:
-        reason = f"is {size:,} bytes, over the {MAX_STAGED_LAYOUT_BYTES:,}-byte"
+    over = exceeds(gds_path, limit)
+    if size > limit:
+        reason = f"is {size:,} bytes, over the {limit:,}-byte"
+    elif over:
+        reason = f"is {size:,} bytes of gzip, inflating to over the {limit:,}-byte"
+    elif over is None:
+        reason = f"does not inflate, so nothing shows it is within the {limit:,}-byte"
     else:
         reason = f"differs from the {held:,}-byte committed copy, kept over the"
-    if max(size, held) <= MAX_STAGED_LAYOUT_BYTES:
+    if over is False and not (held and exceeds(existing, limit)):
         if not dry_run:
             existing.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(gds_path, existing)

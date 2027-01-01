@@ -10,14 +10,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import subprocess
 from pathlib import Path
 
 import klayout.db as kdb
 
-from ingest_canary_helpers import cr, ic
+from ingest_canary_helpers import _write_manifest, cr, ic
 
 REPO = "2AMLogic/sky130-stored"
-REF = "c" * 40
 RUN = "20260811-221633-a0ee5e7"
 MANIFEST = "manifests/artifacts/layout-top.manifest.json"
 PUBLISHED = "2026-12-02T00:00:00Z"
@@ -59,6 +60,27 @@ def manifest(repo_dir: Path, relative: str, entries: list[dict]) -> None:
     path = repo_dir / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"schema_version": 1, "entries": entries}))
+
+
+def git(repo_dir: Path, *args: str) -> str:
+    identity = ("-c", "user.name=t", "-c", "user.email=t@example.com")
+    result = subprocess.run(
+        ["git", "-C", str(repo_dir), *identity, "-c", "commit.gpgsign=false", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def commit(repo_dir: Path) -> str:
+    """Commit everything in `repo_dir` and return the sha a refresh pins."""
+    repo_dir.mkdir(parents=True, exist_ok=True)
+    if not (repo_dir / ".git").exists():
+        git(repo_dir, "init", "--quiet")
+    git(repo_dir, "add", "--all", "--force")
+    git(repo_dir, "commit", "--quiet", "--allow-empty", "-m", "fixture")
+    return git(repo_dir, "rev-parse", "HEAD")
 
 
 def asset(tag: str, name: str, data: bytes | None, *, id: int, published=PUBLISHED):
@@ -108,9 +130,13 @@ class Forge:
 
 
 def build(repo_dir: Path, block: Path, **kwargs) -> dict:
-    return ic.build_layout_json(
-        repo_dir, repo=REPO, ref=REF, slug="sky130-stored", block_dir=block, **kwargs
+    """The card of a refresh at a commit of `repo_dir` as it is now."""
+    ref = commit(repo_dir)
+    record = ic.build_layout_json(
+        repo_dir, repo=REPO, ref=ref, slug="sky130-stored", block_dir=block, **kwargs
     )
+    assert record["source"]["ref"] == ref
+    return record
 
 
 def snapshot(block: Path) -> dict[str, bytes]:
@@ -119,6 +145,37 @@ def snapshot(block: Path) -> dict[str, bytes]:
         for p in sorted(block.rglob("*"))
         if p.is_file()
     }
+
+
+def put(repo_dir: Path, name: str, data: bytes) -> None:
+    (repo_dir / name).parent.mkdir(parents=True, exist_ok=True)
+    (repo_dir / name).write_bytes(data)
+
+
+def card(block: Path, path: str, **source: str) -> dict[str, bytes]:
+    """A card an earlier refresh left, naming `path`."""
+    (block / "output").mkdir(parents=True, exist_ok=True)
+    (block / "output" / "layout.json").write_text(
+        json.dumps({"source": {"repo": REPO, "ref": "old", "path": path, **source}})
+    )
+    return snapshot(block)
+
+
+def run_manifest(tmp_path: Path, monkeypatch, repos: dict[str, Path]) -> int:
+    """A `--manifest` run over `repos` (slug to checkout), each pinned at a
+    commit of what it holds now; returns the exit status."""
+    heads = {slug: (repo_dir, commit(repo_dir)) for slug, repo_dir in repos.items()}
+    monkeypatch.setattr(ic, "assert_public_repo", lambda repo: None)
+    monkeypatch.setattr(
+        ic, "clone_repo", lambda repo, cache, ref: heads[repo.split("/")[1]]
+    )
+    entries = [
+        {"repo": f"2AMLogic/{slug}", "slug": slug, "pdk": None, "ref": None}
+        for slug in repos
+    ]
+    dirs = ["--blocks-dir", str(tmp_path / "blocks")]
+    dirs += ["--cache-dir", str(tmp_path / "cache")]
+    return ic.main(["--manifest", str(_write_manifest(tmp_path, entries)), *dirs])
 
 
 def previous_output(block: Path) -> dict[str, bytes]:
@@ -144,9 +201,9 @@ def assert_card_from_release(
     assert record["instance_count"] == 0
     assert "layout_file" not in record
     assert record["downloadable"] is False
-    assert record["source"] == {
+    assert re.fullmatch(r"[0-9a-f]{40}", record["source"]["ref"])
+    assert {k: v for k, v in record["source"].items() if k != "ref"} == {
         "repo": REPO,
-        "ref": REF,
         "path": path,
         "url": url,
         "sha256": sha256(data),

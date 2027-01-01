@@ -18,15 +18,16 @@ import pytest
 from ingest_canary_helpers import _write_manifest, cr, ic
 from ingest_canary_release_helpers import (
     MANIFEST,
-    REF,
     REPO,
     RUN,
     Forge,
     assert_card_from_release,
     asset,
     build,
+    commit,
     entry,
     gds_bytes,
+    git,
     manifest,
     previous_output,
     sha256,
@@ -55,6 +56,9 @@ def test_stored_layout_is_taken_from_the_release_asset(
     from those bytes, the card records the URL and digest, and the copy of
     the same filename already under `output/` is neither replaced nor named."""
     repo_dir, data = stored
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
     release = asset("layout-v2", "top.gds", data, id=2)
     forge = Forge(monkeypatch, release, served={2: data})
     block = tmp_path / "blocks" / "sky130-stored"
@@ -69,7 +73,7 @@ def test_stored_layout_is_taken_from_the_release_asset(
     ] == b"\x89PNG"
     assert (block / "output" / "top.gds").read_bytes() == before["output/top.gds"]
     assert [p.name for p in block.glob("output/**/*.gds*")] == ["top.gds"]
-    assert not list(Path(tempfile.gettempdir()).glob("klt-canary-release-*"))
+    assert not list(scratch.iterdir())
     assert forge.downloads == [release]
     assert forge.listed_calls == [REPO]
 
@@ -226,7 +230,8 @@ def test_no_release_asset_keeps_the_card_in_design(
 
     assert record["status"] == ic.IN_DESIGN_STATUS
     assert "layout_file" not in record
-    assert record["source"] == {"repo": REPO, "ref": REF, "path": "."}
+    head = git(repo_dir, "rev-parse", "HEAD")
+    assert record["source"] == {"repo": REPO, "ref": head, "path": "."}
     assert "no release asset declares a block layout: layout/top.gds" in (
         capsys.readouterr().err
     )
@@ -259,7 +264,7 @@ def test_pointer_to_a_gds_less_run_stays_authoritative(tmp_path, quiet, monkeypa
     assert record["status"] == ic.IN_DESIGN_STATUS
     assert record["source"] == {
         "repo": REPO,
-        "ref": REF,
+        "ref": git(repo_dir, "rev-parse", "HEAD"),
         "path": ".",
         "component": "layout/bandgap-core",
     }
@@ -282,8 +287,8 @@ def test_pointer_to_a_gds_less_run_stays_authoritative(tmp_path, quiet, monkeypa
 
 def test_stored_layouts_reads_only_klt_layout_entries(tmp_path, stored):
     """Other tools' `*.manifest.json` files, `klt` test fixtures, control
-    streams, escaping paths, names the checkout still holds and entries
-    without a digest are not stored layouts."""
+    streams, escaping paths and names the checkout still holds are not
+    stored layouts. An entry without a digest adds none to its stream."""
     repo_dir, data = stored
     (repo_dir / "layout").mkdir()
     (repo_dir / "layout" / "held.gds").write_bytes(gds_bytes(tmp_path, "HELD"))
@@ -319,7 +324,9 @@ def test_stored_layouts_reads_only_klt_layout_entries(tmp_path, stored):
         ],
     )
 
-    assert cr.stored_layouts(repo_dir, None) == {"layout/top.gds": {sha256(data)}}
+    assert cr.stored_layouts(repo_dir, commit(repo_dir), None) == {
+        "layout/top.gds": {sha256(data)}
+    }
 
 
 @pytest.mark.parametrize(
@@ -336,7 +343,9 @@ def test_invalid_stored_paths_are_ignored(stored, name):
     repo_dir, data = stored
     manifest(repo_dir, "invalid.manifest.json", [entry(name, data)])
 
-    assert cr.stored_layouts(repo_dir, None) == {"layout/top.gds": {sha256(data)}}
+    assert cr.stored_layouts(repo_dir, commit(repo_dir), None) == {
+        "layout/top.gds": {sha256(data)}
+    }
 
 
 def test_equivalent_manifest_paths_share_one_set_of_digests(
@@ -401,8 +410,9 @@ def test_repo_and_manifest_runs_use_the_release_asset(
     ]
     Forge(monkeypatch, *releases, served={1: good, 2: other})
     monkeypatch.setattr(ic, "assert_public_repo", lambda repo: None)
+    heads = {repo.name: (repo, commit(repo)) for repo in repos.values()}
     monkeypatch.setattr(
-        ic, "clone_repo", lambda repo, cache, ref: (repos[repo.split("/")[1]], REF)
+        ic, "clone_repo", lambda repo, cache, ref: heads[repo.split("/")[1]]
     )
     blocks = tmp_path / "blocks"
     flags = ["--blocks-dir", str(blocks), "--cache-dir", str(tmp_path / "cache")]

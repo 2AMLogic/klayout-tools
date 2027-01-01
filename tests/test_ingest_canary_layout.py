@@ -157,8 +157,8 @@ def test_inventory_excludes_control_by_recorded_source_name(tmp_path, name):
 
 
 def test_layout_counts_control_path_is_without_and_pointer_run_is_with(tmp_path):
-    """The counts rule: `layout_file` set AND `source.path` not reached
-    through an excluded directory -- so a block staged from a check-control
+    """The counts rule: the card names a stream (`source.path`, or
+    `layout_file` in older metadata) not reached through an excluded directory -- so a block staged from a check-control
     tree before the selector fix counts as without, not with. The one
     directory allowed in a staged source is `reports/` because pointed
     layouts such as sky130-bandgap are staged from those runs. Unreadable

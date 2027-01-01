@@ -14,20 +14,23 @@ from pathlib import Path
 
 import pytest
 
-from ingest_canary_helpers import _write_manifest, ic
+from ingest_canary_helpers import ic
 from ingest_canary_release_helpers import (
     MANIFEST,
-    REF,
     REPO,
     RUN,
     Forge,
     assert_card_from_release,
     asset,
     build,
+    card,
     entry,
     gds_bytes,
+    git,
     manifest,
     previous_output,
+    put,
+    run_manifest,
     snapshot,
 )
 
@@ -45,20 +48,6 @@ def repo_dir(tmp_path: Path) -> Path:
 @pytest.fixture
 def block(tmp_path: Path) -> Path:
     return tmp_path / "blocks" / "sky130-stored"
-
-
-def put(repo_dir: Path, name: str, data: bytes) -> None:
-    (repo_dir / name).parent.mkdir(parents=True, exist_ok=True)
-    (repo_dir / name).write_bytes(data)
-
-
-def card(block: Path, path: str, **source: str) -> dict[str, bytes]:
-    """A card an earlier refresh left, naming `path`."""
-    (block / "output").mkdir(parents=True, exist_ok=True)
-    (block / "output" / "layout.json").write_text(
-        json.dumps({"source": {"repo": REPO, "ref": "old", "path": path, **source}})
-    )
-    return snapshot(block)
 
 
 def test_unrelated_tree_layout_does_not_hide_a_digest_mismatch(
@@ -108,7 +97,11 @@ def test_tree_selection_stands_when_no_release_declares_the_stored_stream(
     record = build(repo_dir, block)
 
     assert record["layout_file"] == "amp.gds"
-    assert record["source"] == {"repo": REPO, "ref": REF, "path": "layout/amp.gds"}
+    assert record["source"] == {
+        "repo": REPO,
+        "ref": git(repo_dir, "rev-parse", "HEAD"),
+        "path": "layout/amp.gds",
+    }
     assert (block / "output" / "amp.gds").read_bytes() == tree
     assert forge.listed_calls == [REPO]
     assert "kept layout/amp.gds, no release asset" in capsys.readouterr().err
@@ -141,7 +134,11 @@ def test_the_checkouts_own_top_keeps_its_place(
 
     record = build(repo_dir, block)
 
-    assert record["source"] == {"repo": REPO, "ref": REF, "path": name}
+    assert record["source"] == {
+        "repo": REPO,
+        "ref": git(repo_dir, "rev-parse", "HEAD"),
+        "path": name,
+    }
     assert forge.listed_calls == []
 
 
@@ -282,24 +279,6 @@ def _damaged(data: bytes) -> dict[str, bytes]:
     }
 
 
-def _run_manifest(tmp_path, monkeypatch, repos):
-    monkeypatch.setattr(ic, "assert_public_repo", lambda repo: None)
-    monkeypatch.setattr(
-        ic, "clone_repo", lambda repo, cache, ref: (repos[repo.split("/")[1]], REF)
-    )
-    entries = [
-        {"repo": f"2AMLogic/{slug}", "slug": slug, "pdk": None, "ref": None}
-        for slug in repos
-    ]
-    flags = [
-        "--blocks-dir",
-        str(tmp_path / "blocks"),
-        "--cache-dir",
-        str(tmp_path / "cache"),
-    ]
-    return ic.main(["--manifest", str(_write_manifest(tmp_path, entries)), *flags])
-
-
 @pytest.mark.parametrize("name", ["./layout/top.gds", "layout//top.gds"])
 def test_manifest_refreshes_both_blocks_with_a_noncanonical_entry(
     tmp_path, monkeypatch, name
@@ -312,7 +291,7 @@ def test_manifest_refreshes_both_blocks_with_a_noncanonical_entry(
     release = asset("v1", "top.gds", data, id=1)
     Forge(monkeypatch, release, served={1: data})
 
-    assert _run_manifest(tmp_path, monkeypatch, repos) == 0
+    assert run_manifest(tmp_path, monkeypatch, repos) == 0
 
     blocks = tmp_path / "blocks"
     card_path = blocks / "sky130-stored" / "output" / "layout.json"
@@ -334,7 +313,7 @@ def test_manifest_continues_when_the_download_path_is_too_long(
     blocks = tmp_path / "blocks"
     before = previous_output(blocks / "sky130-stored")
 
-    assert _run_manifest(tmp_path, monkeypatch, repos) == 1
+    assert run_manifest(tmp_path, monkeypatch, repos) == 1
 
     assert f"v1/{name}.gz" in capsys.readouterr().err
     assert snapshot(blocks / "sky130-stored") == before
@@ -361,7 +340,7 @@ def test_damaged_asset_fails_its_block_and_the_rest_still_refresh(
     blocks = tmp_path / "blocks"
     before = previous_output(blocks / "sky130-bad")
 
-    assert _run_manifest(tmp_path, monkeypatch, repos) == 1
+    assert run_manifest(tmp_path, monkeypatch, repos) == 1
 
     out, err = capsys.readouterr()
     assert "sky130-good: ok (status='ok')" in out
