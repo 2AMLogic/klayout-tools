@@ -1699,7 +1699,7 @@ three artifact paths and `coverage.equiv_cells` and `coverage.registers` are
 | `transition_check` | object \| null | **Issue #8185.** The register-transition check's record (shape below). Present whenever the check ran, including a transition-first attempt or a check after a stage-1 timeout. Otherwise `null`. |
 | `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run; or stopped at the analysis, at an unsupported map or at a comparison circuit that asserts nothing; or its budget ran out before that artifact, issue #10996). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`; so does every duplicate proof's circuit, script and log, as `equiv_seq_transition_duplicate_<side>_<n>.*`, `<n>` counting that side's duplicate proofs from 1 (issue #11227), and every group query's as `equiv_seq_transition_group_<n>.*` (issue #12078). |
 | `fsm_encoding` | string | **Issue #10176, present only for a map-based run** (see the main response table). |
-| `reset_check` | object \| null | **Issue #10176, present only for a map-based run:** the reset base case's record (shape below). `null` when it did not run — every run that did not reach a `"proven"` base case, i.e. anything but an `"equivalent"` verdict or one the base case itself turned `"inconclusive"`/kept with a warning. |
+| `reset_check` | object \| null | **Issue #10176.** The reset base case's record (shape below). Absent without `fsm_encoding` and `null` when a mapped run skips the check. A check that runs records its result even when it fails. |
 | `artifacts.reset_design_path` / `artifacts.reset_script_path` / `artifacts.reset_log_path` | string \| null | **Issue #10176.** The base case's Yosys JSON export of the paired module, its `read_json` + `clk2fflogic` + `sat` runs' `.ys` script and the raw Yosys log — each `null` when the check stopped before writing it. The analysis script and log sit beside them as `equiv_seq_reset_analysis.*`, and for a synchronous reset (issue #10270) the search's as `equiv_seq_reset_search.*`. |
 
 #### Stage 1 cut-point refinement (issue #1353)
@@ -1831,13 +1831,22 @@ than gold.
 
 #### Reset base case (issue #10176)
 
-Present on every map-based run (see "FSM encoding map", "Reset base case"):
+In this mapped example, `equiv_make` pairs four names. The inputs `clk` and
+`rst_n` are shared. The multi-bit register `state` and the output `done` each
+contribute one assertion. SAT imports both at each of five steps, so the
+ten log entries represent two distinct assertions.
 
 ```json
 "reset_check": {
   "status": "proven",
   "signals": ["state"],
   "resets": {"rst_n": "0"},
+  "coverage": {
+    "paired_signals": 4,
+    "non_input_pairs": 2,
+    "asserted": 2,
+    "imported_asserts": 2
+  },
   "reason": null,
   "elapsed_s": 0.214
 }
@@ -1847,9 +1856,19 @@ Present on every map-based run (see "FSM encoding map", "Reset base case"):
 | --- | --- | --- |
 | `status` | string | `"proven"` (the re-encoding is faithful and every comparison holds from the start), `"failed"` (the map is unfaithful, or the start does not correspond — the run is `"inconclusive"`), or `"inconclusive"` (the map re-encoded no register, no start can be established — a synchronous reset none of the primary inputs provides included — a process or solver timeout, an unreadable analysis, a Yosys error — the run is `"inconclusive"`). |
 | `signals` | array\<string\> | The state registers the pairing re-encodes; `[]` when the check stopped before planning its proof. |
+| `coverage` | object \| null | **Issue #12453.** Counts for the reset base case, separate from the top-level `coverage`. This object is `null` when the check stops before planning a final proof. Within it, `null` means the evidence for that count was unavailable or unreadable. A measured zero is `0`. |
+| `coverage.paired_signals` | integer \| null | Distinct signal names paired by the reset analysis's `equiv_make` after applying the proof's blacklist. Includes input ports. A bus counts once. |
+| `coverage.non_input_pairs` | integer \| null | Paired names excluding input ports of the paired reset module. Includes outputs and internal signals. |
+| `coverage.asserted` | integer \| null | How many of the `non_input_pairs` the check asserts. Each pair has one assertion comparing its two sides, regardless of width. Assertions in the design's own source are excluded. |
+| `coverage.imported_asserts` | integer \| null | How many of the `non_input_pairs` have their assertion imported by the final `sat -prove-asserts` pass. Each assertion counts once across all time steps. Earlier queries contribute nothing. Assertions in the design's own source are excluded, although the same pass imports and proves them. |
 | `resets` | object \| null | `{reset input: active level}` of every external reset input of the gold design the proof held active — asynchronously, or as the synchronous reset the search found (see "Reset base case") — (every other reset net is proven implied, never held) — `{"rst_n": "0"}` for an active-low reset, `{"rst[1]": "1"}` for one bit of a bus; `{}` when the start is the declared initial values alone; `null` when the check stopped before proving. |
 | `reason` | string \| null | Every status but `proven`: what differs, the timeout, the error, or why no start could be established. `null` when proven. |
 | `elapsed_s` | number | Wall-clock seconds the check itself took, all of its Yosys runs included (the analysis and the proof; a search between them for a synchronous reset). The envelope's `elapsed_s` includes it; run-scoped bookkeeping, excluded from the `--rerun` diff like every `elapsed_s`. |
+
+To check coverage on either a proven or a failed base case, require all
+four counts to be available, compare `paired_signals` with the expected
+pair count, and check `non_input_pairs == asserted == imported_asserts`.
+These counts describe the scope of the check and leave its verdict unchanged.
 
 The check contributes at most one `diagnostics` entry: none when it
 proved; else `error` `fsm_map_unfaithful`, `fsm_reset_mismatch` or

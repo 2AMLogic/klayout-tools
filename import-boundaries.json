@@ -371,6 +371,7 @@
         "klayout_tools.equiv_elaboration",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_flatten",
+        "klayout_tools.equiv_fsm_coverage",
         "klayout_tools.equiv_fsm_design",
         "klayout_tools.equiv_fsm_encoding",
         "klayout_tools.equiv_fsm_reset",

@@ -37,7 +37,7 @@ from test_equiv_fsm_encoding import (
     _SWAPPED_MAP,
     _ZERO_HOT_RING_RTL,
 )
-from test_equiv_fsm_encoding_soundness_yosys import _no_reset
+from test_equiv_fsm_encoding_soundness_yosys import _COUNTER_COVERAGE, _no_reset
 
 #: The asynchronous reset of both counters, made synchronous: the clock
 #: edge alone triggers them and the reset is a term of the next-state logic.
@@ -91,6 +91,7 @@ def test_map_proves_the_recoded_pair_and_its_reset_base_case(tmp_path, gate):
         "status": "proven",
         "signals": ["state"],
         "resets": {"rst": "1"},
+        "coverage": _COUNTER_COVERAGE,
         "reason": None,
         "elapsed_s": report["reset_check"]["elapsed_s"],
     }
@@ -101,6 +102,37 @@ def test_map_proves_the_recoded_pair_and_its_reset_base_case(tmp_path, gate):
     assert "-prove-x klt_encoded_0 klt_gate_0" in script
     assert "-set klt_reset_0 1'b1" in script
     assert "-enable_undef" in script and "-prove-asserts" in script
+
+
+def test_only_distinct_imports_of_the_final_reset_proof_count(gate, monkeypatch):
+    """Move one of the two imports to an earlier query in the captured log.
+    The design still has both assertions and the other import repeats."""
+    run = equiv_fsm_reset._run
+
+    def partial_imports(ctx, directory, stem, *args, **kwargs):
+        stdout, failure = run(ctx, directory, stem, *args, **kwargs)
+        if stem == equiv_fsm_reset.PROOF:
+            first, second = sorted(
+                {
+                    line
+                    for line in stdout.splitlines()
+                    if line.startswith("Import proof for assert:")
+                }
+            )
+            assert stdout.count(first) > 1
+            stdout = stdout.replace(second, "").replace(
+                "SAT solving finished", f"{second}\nSAT solving finished", 1
+            )
+            assert stdout.count(second) == 1
+        return stdout, failure
+
+    monkeypatch.setattr(equiv_fsm_reset, "_run", partial_imports)
+    report = run_equiv(gate(_RING_RTL))
+    assert report["status"] == "equivalent"
+    assert report["diagnostics"] == []
+    assert report["reset_check"]["coverage"] == dict(
+        _COUNTER_COVERAGE, imported_asserts=1
+    )
 
 
 @pytest.mark.parametrize("rtl", [_ZERO_HOT_RING_RTL, _MULTI_HOT_RING_RTL])
@@ -384,6 +416,7 @@ def test_a_synchronous_reset_establishes_the_start(tmp_path, directory):
         "status": "proven",
         "signals": ["state"],
         "resets": {"rst": "1"},
+        "coverage": _COUNTER_COVERAGE,
         "reason": None,
         "elapsed_s": report["reset_check"]["elapsed_s"],
     }
