@@ -34,6 +34,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .equiv_fsm_pairs import drop_unpaired_bits
+
 #: The paired module of the analysis.
 MODULE = "equiv_reset"
 #: The paired module's mapped gold registers, one net for the whole start.
@@ -444,7 +446,8 @@ def plan_proof(
 def plan_from_analysis(
     document: dict[str, Any], signals: tuple[str, ...], stdout: str
 ) -> ProofPlan | NoPlan:
-    """Plan from the paired design and the encoder names and counter Yosys logged."""
+    """Plan from the paired design and the encoder names, unpaired bits and
+    counter Yosys logged."""
     encoders = re.findall(r"^Creating encoder/decoder for signal (.+)\.$", stdout, re.M)
     plan = plan_proof(document, signals, encoders)
     if not isinstance(plan, ProofPlan):
@@ -452,4 +455,5 @@ def plan_from_analysis(
     counter = proof_autoidx(stdout, document)
     if isinstance(counter, str):
         return "inconclusive", counter
+    drop_unpaired_bits(document["modules"][MODULE], stdout, plan.signals)
     return replace(plan, autoidx=counter)

@@ -1,4 +1,5 @@
-"""Unread constant bits must survive preparation for the FSM reset proof (#12421)."""
+"""The FSM reset proof and named wires with bits nothing reads (#12421): constants
+survive preparation, and a bit driven on one side only is not compared."""
 
 from __future__ import annotations
 
@@ -80,6 +81,71 @@ def test_unread_tie_bits_prove_at_reset(tmp_path, gold):
     # Two state bits, done, and all four bits of padded, including the ties.
     assert report["coverage"]["equiv_cells"] == {"total": 7, "proven": 7, "unproven": 0}
     assert report["reset_check"]["status"] == "proven"
+
+
+# Synthesis removed the tie cells, so nothing drives padded[3:2] in the gate.
+_GATE_NO_TIES = _RING_RTL.replace(
+    "endmodule",
+    "  wire [3:0] padded;\n  assign padded[1:0] = {done, done};\nendmodule",
+)
+# Cleanup removes the logic that nothing reads, here on the gold side.
+_GOLD_UNREAD_LOGIC = _COUNTER_RTL.replace(
+    "endmodule",
+    """\
+  wire [3:0] padded;
+  assign padded = {^state, &state, done, done};
+endmodule""",
+)
+
+
+@pytest.mark.parametrize(
+    ("gold", "gate"),
+    [
+        (_GOLD, _GATE_NO_TIES),
+        (_GOLD_CHILD, _GATE_NO_TIES),
+        (_GOLD_UNREAD_LOGIC, _GATE),
+    ],
+    ids=["literal", "submodule", "undriven-gold"],
+)
+def test_bits_driven_on_one_side_only_are_not_compared_at_reset(tmp_path, gold, gate):
+    report = _prove(tmp_path, gold, gate)
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    # Two state bits, done, and the two bits of padded driven on both sides.
+    assert report["coverage"]["equiv_cells"] == {"total": 5, "proven": 5, "unproven": 0}
+    assert report["reset_check"]["status"] == "proven"
+
+
+def test_a_driven_bit_beside_an_undriven_one_is_still_compared_at_reset(tmp_path):
+    """The induction assumes padded[1] equal, and only the start can refute it:
+    the flag holds its initial value, which differs between the sides."""
+
+    def with_flag(rtl: str, flag: str, value: int, ties: str) -> str:
+        return rtl.replace("output done", "output done, output late").replace(
+            "endmodule",
+            f"""\
+  reg {flag} = 1'b{value};
+  reg [3:0] count;
+  wire [3:0] padded;
+  always @(posedge clk) {flag} <= {flag};
+  always @(posedge clk or posedge rst)
+    if (rst) count <= 4'd0; else count <= count + 4'd1;
+  assign padded[1:0] = {{{flag}, done}};
+  {ties}
+  assign late = padded[1] & (&count);
+endmodule""",
+        )
+
+    ties = "assign padded[3:2] = 2'b00;"
+    gold = with_flag(_COUNTER_RTL, "flag_a", 0, ties)
+
+    wrong = _prove(tmp_path, gold, with_flag(_RING_RTL, "flag_b", 1, ""))
+    assert wrong["coverage"]["equiv_cells"]["unproven"] == 0
+    assert wrong["status"] == "inconclusive"
+    assert [d["code"] for d in wrong["diagnostics"]] == ["fsm_reset_mismatch"]
+
+    right = _prove(tmp_path, gold, with_flag(_RING_RTL, "flag_b", 0, ""))
+    assert right["status"] == "equivalent", right["diagnostics"]
 
 
 def test_wrong_tie_driving_an_output_is_never_equivalent(tmp_path):

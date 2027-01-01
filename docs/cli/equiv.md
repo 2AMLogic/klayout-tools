@@ -274,8 +274,10 @@ engine already made for `miter`/`sat`. Two stages:
 **Unread wires.** On both `gold` and `gate`, the sequential engine runs
 `flatten` before `opt_clean` removes unused logic. This lets Yosys inline
 tie cells and constant submodules even when nothing reads their outputs.
-The bits they drive on a named wire keep their constant values when the
-`fsm_encoding` reset check compares the whole wire (#12421).
+The bits they drive on a named wire keep their constant values, so both
+stage 1 and the `fsm_encoding` reset check compare them. Neither compares an
+internal bit that only one side drives, for example because synthesis already
+removed an unread tie cell (#12421).
 
 **Trying the transition proof first.** Set `"transition_first": true` in
 a sequential request when you expect the registers to correspond, for
@@ -1010,7 +1012,10 @@ and encoded again* in place of the register itself. So every map-based
    `equiv_make -make_assert -encfile` — and with the stage-1 proof's own
    `-blacklist` when cut-point refinement wrote one, on a resumed run too,
    so the start compares exactly the pairs the induction assumed — and
-   exported as Yosys JSON. From it
+   exported as Yosys JSON. Stage 1 pairs an internal wire bit by bit and
+   skips a bit that nothing drives on one side, so the check leaves out the
+   same bits. It still compares the rest of that wire, every output bit and
+   the whole mapped register. From the export
    the check reads the decoder and encoder, every flip-flop's
    **asynchronous** reset net with its active level, its clock, the primary
    inputs that reach the re-encoded registers' next-state logic, and whether
