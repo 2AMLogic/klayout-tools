@@ -1,9 +1,11 @@
 - **Pack, check and publish a block's tagged release with `klt release`** (#12407).
   `klt release pack` builds a reproducible package with compressed GDSII,
   OASIS, the LVS reference netlist, three renders, the signoff manifest
-  and report, the DRC and LVS reports cited for T1 items 3 and 4, provenance,
+  and report, the DRC and LVS reports cited for T1 items 3, 4 and 11, provenance,
   release notes and checksums. A full release requires the build's complete
-  T1 checklist and committed inputs, including evidence used only for grading.
+  T1 checklist and committed inputs, including every file the grader opens.
+  Evidence produced by a command supports only a pre-release, and a manifest
+  that sets `redact_coverage_names` is refused.
   Other packages carry a pre-release notice and flag.
   `klt release check` verifies local or published assets, including geometry
   under each top cell, the evidence tying the layout and netlist to their

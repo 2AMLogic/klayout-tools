@@ -16,11 +16,15 @@ from collections.abc import Mapping
 from typing import Any, NamedTuple
 
 from .design_evidence_tiers import DOC_PATH_ENV_VAR, DesignEvidenceTiersError
-from .release_citations import row_citations
+from .release_citations import (
+    REQUIRED_ROLES,
+    cited_document,
+    role_citations,
+    row_citations,
+    shipped_citations,
+    withholds_names,
+)
 from .release_package import (
-    DRC_ITEM,
-    LAYOUT_ITEM,
-    LVS_ITEM,
     ROLE_DRC_REPORT,
     ROLE_EXTRACT_REPORT,
     ROLE_LAYOUT_ATTESTATION,
@@ -36,12 +40,12 @@ from .release_package import (
 from .signoff import SignoffError, build_tier_report
 from .signoff_runset import reproducible_rendering
 
-#: ``(T1 item, envelope kind to keep or None for any, role, package stem)``.
-_CITED = (
-    (LAYOUT_ITEM, None, ROLE_LAYOUT_ATTESTATION, "layout-attestation"),
-    (DRC_ITEM, "drc", ROLE_DRC_REPORT, "drc"),
-    (LVS_ITEM, "lvs", ROLE_LVS_REPORT, "lvs"),
-)
+#: Package file stem by role.
+_STEMS = {
+    ROLE_LAYOUT_ATTESTATION: "layout-attestation",
+    ROLE_DRC_REPORT: "drc",
+    ROLE_LVS_REPORT: "lvs",
+}
 
 _EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,8}")
 
@@ -61,11 +65,20 @@ def grade(
     """``(manifest bytes, manifest, tier report)`` for the block manifest at
     ``manifest_path``, graded as ``klt signoff --manifest --reproducible``
     grades it -- evidence paths resolve against the working directory, and
-    the report records no comparison against this host's decks."""
+    the report records no comparison against this host's decks.
+
+    A block that redacts its coverage names is refused here, before any file
+    is written: the DRC report a package must hold lists them."""
     data = read_bytes(manifest_path, "signoff manifest")
     manifest = load_json_bytes(data, f"signoff manifest '{manifest_path}'")
     if not isinstance(manifest, dict):
         raise ReleaseError(f"signoff manifest '{manifest_path}' must be a JSON object")
+    if withholds_names(manifest):
+        raise ReleaseError(
+            f"signoff manifest '{manifest_path}' keeps coverage names private "
+            "(redact_coverage_names), and a package would publish the DRC "
+            "report that lists them"
+        )
     try:
         with reproducible_rendering(True):
             report = build_tier_report(
@@ -103,30 +116,32 @@ def grading_inputs(report: Mapping[str, Any], manifest: Mapping[str, Any]) -> li
 def cited_evidence(
     report: Mapping[str, Any], manifest: Mapping[str, Any]
 ) -> list[Evidence]:
-    """The files the tier report's item 2, 3 and 4 rows rest on, read from
+    """The files the tier report's item 2, 3, 4 and 11 rows rest on, read from
     the working directory they were graded from: every member of a list, and
-    the report behind a failed check. A command-backed citation names no file
-    and contributes nothing."""
-    found: list[Evidence] = []
-    for item, kind, role, stem in _CITED:
-        # A dict keeps the order and drops a file two partitions share.
-        paths = {
-            citation["file"]: None
-            for row in t1_rows(report)
-            if row.get("id") == item
-            for citation in row_citations(row, manifest, kind)
-            if citation["file"] is not None
+    the report behind a failed check. A file two rows share is packaged once,
+    under the first. A command-backed citation names no file and contributes
+    nothing."""
+    found: dict[tuple[str, str], Evidence] = {}
+    cited = (
+        (item, role, citation["file"])
+        for item in REQUIRED_ROLES
+        for row in t1_rows(report)
+        if row.get("id") == item
+        for role, citation in shipped_citations(row, manifest)
+    )
+    for item, role, path in cited:
+        if path is None or (role, path) in found:
+            continue
+        data = read_bytes(path, f"T1 item {item} evidence")
+        index = sum(known == role for known, _path in found)
+        entry = {
+            "role": role,
+            "file": _package_name(_STEMS[role], index, data),
+            "item": item,
+            "cited_as": path,
         }
-        for index, path in enumerate(paths):
-            data = read_bytes(path, f"T1 item {item} evidence")
-            entry = {
-                "role": role,
-                "file": _package_name(stem, index, data),
-                "item": item,
-                "cited_as": path,
-            }
-            found.append(Evidence(path, entry, data))
-    return found
+        found[role, path] = Evidence(path, entry, data)
+    return list(found.values())
 
 
 def extract_evidence(paths: tuple[str, ...]) -> list[Evidence]:
@@ -136,6 +151,7 @@ def extract_evidence(paths: tuple[str, ...]) -> list[Evidence]:
     found = []
     for index, path in enumerate(paths):
         data = read_bytes(path, "extract report")
+        load_json_bytes(data, f"extract report '{path}'")
         entry = {
             "role": ROLE_EXTRACT_REPORT,
             "file": _package_name("extract", index, data),
@@ -170,17 +186,24 @@ def _reference_path(report: Any, repo_root: str) -> str | None:
 
 
 def netlist(
-    explicit: str | None, evidence: list[Evidence], repo_root: str
+    explicit: str | None,
+    report: Mapping[str, Any],
+    manifest: Mapping[str, Any],
+    evidence: list[Evidence],
+    repo_root: str,
 ) -> Evidence | None:
     """The LVS reference netlist to package and its provenance entry:
-    ``--netlist`` when given, else the reference the first packaged LVS
-    report names. ``None`` when the block cites no LVS report and none was
-    given; an LVS report whose reference cannot be found is an error, since
-    the package could not then show what the layout was compared against."""
+    ``--netlist`` when given, else the reference the first cited LVS report
+    names, read at the citation's pointer as the check reads it. ``None`` when
+    the block cites no LVS report and none was given; an LVS report whose
+    reference cannot be found is an error, since the package could not then
+    show what the layout was compared against."""
     path = explicit
-    lvs_reports = documents(evidence, ROLE_LVS_REPORT)
-    if path is None and lvs_reports:
-        path = _reference_path(next(iter(lvs_reports.values())), repo_root)
+    files = documents(evidence, ROLE_LVS_REPORT)
+    if path is None and files:
+        cited = role_citations(report, manifest, ROLE_LVS_REPORT)
+        first = next(entry for _row, entry in cited if entry["file"] in files)
+        path = _reference_path(cited_document(files[first["file"]], first), repo_root)
         if path is None:
             raise ReleaseError(
                 "the cited LVS report does not name a reference netlist this "
@@ -204,6 +227,12 @@ def _git(root: str, *args: str) -> str | None:
     except OSError:
         return None
     return result.stdout if result.returncode == 0 else None
+
+
+def checkout_head(root: str) -> str | None:
+    """The commit checked out at ``root``, or ``None`` without one."""
+    head = (_git(root, "rev-parse", "--verify", "HEAD^{commit}") or "").strip()
+    return head if is_commit(head) else None
 
 
 def repository_root(explicit: str | None, manifest_path: str) -> str:
@@ -236,7 +265,8 @@ def _untracked(root: str, inputs: list[str]) -> list[str]:
     External files are untracked even if their basename exists in the repo."""
     relative = set()
     untracked = []
-    for path in set(inputs):
+    # The grader opens by absolute path what a citation names relatively.
+    for path in {os.path.realpath(path): path for path in inputs}.values():
         inside = _relative_input(root, path)
         if inside is None:
             untracked.append(os.path.basename(path))
@@ -250,7 +280,7 @@ def _untracked(root: str, inputs: list[str]) -> list[str]:
 
 
 def source_identity(
-    root: str, declared: str | None, inputs: list[str]
+    root: str, declared: str | None, inputs: list[str], started_at: str | None
 ) -> dict[str, Any]:
     """The provenance ``source`` block: the commit the package was built from
     and whether the package and grading inputs are that commit's files.
@@ -260,13 +290,22 @@ def source_identity(
     (``untracked_inputs``). Without a git checkout ``declared``
     (``--source-commit``) is recorded as given, with both unknown
     (``null``) -- which :func:`~.release_package.release_status` reads as a
-    pre-release, since nothing ties the files to the commit."""
+    pre-release, since nothing ties the files to the commit.
+
+    ``started_at`` is the ``HEAD`` seen before the first file was read. A
+    checkout that has moved since is an error: the files would be one commit's
+    and the name another's."""
     if declared is not None and not is_commit(declared):
         raise ReleaseError(
             f"--source-commit must be a full commit id, got {declared!r}"
         )
-    head = (_git(root, "rev-parse", "--verify", "HEAD^{commit}") or "").strip()
-    if not is_commit(head):
+    head = checkout_head(root)
+    if head != started_at:
+        raise ReleaseError(
+            f"the checkout moved from {started_at} to {head} while the package "
+            "was being built"
+        )
+    if head is None:
         if declared is None:
             raise ReleaseError(
                 f"'{root}' is not a git checkout with a commit; pass "

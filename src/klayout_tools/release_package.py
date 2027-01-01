@@ -76,8 +76,9 @@ FORMAT_GDS = "gds"
 FORMAT_OASIS = "oasis"
 
 #: The T1 checklist items whose citations a package carries: the layout
-#: attestation, the DRC reports and the LVS reports.
-LAYOUT_ITEM, DRC_ITEM, LVS_ITEM = 2, 3, 4
+#: attestation, the DRC reports, the LVS reports, and the DRC and LVS parts
+#: of the power-delivery evidence.
+LAYOUT_ITEM, DRC_ITEM, LVS_ITEM, POWER_ITEM = 2, 3, 4, 11
 ROLE_LAYOUT_ATTESTATION = "layout_attestation"
 ROLE_DRC_REPORT = "drc_report"
 ROLE_LVS_REPORT = "lvs_report"

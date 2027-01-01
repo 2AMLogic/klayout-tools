@@ -1,21 +1,24 @@
 """The evidence bindings ``klt release check`` verifies (issue #12407).
 
-The packaged ``klt signoff`` report drives the check. For each T1 item 3
-(DRC) and item 4 (LVS) citation it names, the cited report must be in the
+The packaged ``klt signoff`` report drives the check. For each DRC and LVS
+report it cites for T1 items 3, 4 and 11, the cited report must be in the
 package, must be the report the signoff graded (same input digest, same
 status), and must describe the packaged stream. That holds for every member
 of a list and for the report behind a failed check
 (:func:`~.release_citations.row_citations`), on a pre-release too:
 
 * a report that hashed the layout itself carries the stream's digest as its
-  layout-role ``provenance.input.content_hash``;
+  layout-role ``provenance.input.content_hash``, as does each engine's report
+  in a two-engine DRC run;
 * an LVS report that compared a pre-extracted netlist hashes that netlist
   instead, so the link runs through a packaged ``klt extract`` report whose
   ``netlist_sha256`` is the netlist the signoff graded and whose own layout
   digest is the stream;
 * the packaged netlist is the reference each LVS report compared
   (``environment.reference_sha256``), and is all of it: a netlist that pulls
-  in other files is not represented by the one file a package holds.
+  in other files is not represented by the one file a package holds. It is
+  also the reference the signoff report graded, and an LVS report behind a met
+  item passes signoff's own rule.
 
 A met item 2 (Layout) must attest the packaged stream: one of the digests
 ``klt signoff`` itself reads from the attestation
@@ -33,94 +36,44 @@ fails here even where ``klt signoff`` accepts a per-cell list.
 
 from __future__ import annotations
 
-import contextlib
 import os
-import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from ._provenance import INPUT_ROLE_NETLIST
-from .release_citations import cited_document, pdk_identity, row_citations
+from .release_check_context import Context, Findings, read_context
+from .release_citations import (
+    REQUIRED_ROLES,
+    cited_document,
+    drc_engines,
+    pdk_identity,
+    shipped_citations,
+)
 from .release_package import (
-    DRC_ITEM,
     LAYOUT_ITEM,
-    LVS_ITEM,
     PROVENANCE,
     ROLE_DRC_REPORT,
-    ROLE_EXTRACT_REPORT,
     ROLE_LAYOUT_ATTESTATION,
     ROLE_LVS_REPORT,
     ReleaseError,
     bare_hex,
     file_sha256,
-    is_plain_name,
-    load_json_bytes,
-    read_bytes,
-    sha256_hex,
     t1_rows,
 )
-from .signoff import SignoffError
+from .signoff import SignoffError, _check_passed
 from .signoff_drc_crosscheck import crosscheck_project
 from .signoff_evidence_pin import common_input_hash
 from .signoff_layout_stream import attested_stream_digests, layout_input_digest
 
-#: ``T1 item: (envelope kind to keep or None for any, packaged role)``.
-_CITED = {
-    LAYOUT_ITEM: (None, ROLE_LAYOUT_ATTESTATION),
-    DRC_ITEM: ("drc", ROLE_DRC_REPORT),
-    LVS_ITEM: ("lvs", ROLE_LVS_REPORT),
+_ROLE_TEXT = {
+    ROLE_LAYOUT_ATTESTATION: "attestation",
+    ROLE_DRC_REPORT: "drc report",
+    ROLE_LVS_REPORT: "lvs report",
 }
-
-#: A SPICE ``.include``/``.inc`` or a Verilog `` `include`` line.
-_INCLUDE = re.compile(r"^\ufeff?\s*[.`]inc(?:lude)?\b", re.IGNORECASE | re.MULTILINE)
-
-
-class Findings:
-    """The failures a check has found, in the order it found them."""
-
-    def __init__(self) -> None:
-        self.failures: list[dict[str, Any]] = []
-
-    def add(self, code: str, message: str, file: str | None = None) -> None:
-        self.failures.append({"code": code, "message": message, "file": file})
-
-
-@dataclass
-class _Context:
-    """What one evidence check reads: the recomputed stream digest, the
-    packaged manifest, the packaged reports by role and the path the signoff
-    report cites them under (``cited``, and ``used`` for those a row turned
-    out to cite), the packaged extract reports and the packaged netlist."""
-
-    directory: str
-    manifest: Mapping[str, Any]
-    stream: str | None
-    findings: Findings
-    cited: dict[tuple[str, str], tuple[str, Any]] = field(default_factory=dict)
-    used: set[tuple[str, str]] = field(default_factory=set)
-    extracts: list[tuple[str, Any]] = field(default_factory=list)
-    netlist_hex: str | None = None
-    netlist_includes: bool = False
-
-
-def _packaged(directory: str, entry: Any) -> tuple[str, Any] | None:
-    """``(file name, JSON document)`` of one provenance evidence entry, or
-    ``None`` when it names no readable JSON file of the package."""
-    name = entry.get("file") if isinstance(entry, Mapping) else None
-    if not is_plain_name(name):
-        return None
-    path = os.path.join(directory, name)
-    if not os.path.isfile(path):
-        return None
-    try:
-        return name, load_json_bytes(read_bytes(path, name), name)
-    except ReleaseError:
-        return None
 
 
 def _check_pdk(
-    pdk: Mapping[str, Any], signoff: Mapping[str, Any], context: _Context
+    pdk: Mapping[str, Any], signoff: Mapping[str, Any], context: Context
 ) -> None:
     """Reconstruct the identity from the packaged reports before accepting it."""
     files = {
@@ -150,44 +103,8 @@ def _check_pdk(
             )
 
 
-def _context(
-    directory: str,
-    provenance: Mapping[str, Any],
-    manifest: Mapping[str, Any],
-    stream: str | None,
-    findings: Findings,
-) -> _Context:
-    context = _Context(directory, manifest, stream, findings)
-    for entry in provenance["evidence"]:
-        loaded = _packaged(directory, entry)
-        if loaded is None:
-            continue
-        role, cited_as = entry.get("role"), entry.get("cited_as")
-        if role == ROLE_EXTRACT_REPORT:
-            context.extracts.append(loaded)
-        elif isinstance(role, str) and isinstance(cited_as, str):
-            first = context.cited.setdefault((role, cited_as), loaded)
-            if first is not loaded:
-                findings.add(
-                    "inventory_mismatch",
-                    f"{PROVENANCE} packages both {first[0]} and {loaded[0]} as the "
-                    f"{role} cited as '{cited_as}'",
-                    loaded[0],
-                )
-    netlist = provenance.get("netlist")
-    name = netlist.get("file") if isinstance(netlist, Mapping) else None
-    if is_plain_name(name) and os.path.isfile(os.path.join(directory, name)):
-        with contextlib.suppress(ReleaseError):
-            path = os.path.join(directory, name)
-            data = read_bytes(path, name)
-            context.netlist_hex = sha256_hex(data)
-            text = data.decode("utf-8", errors="replace")
-            context.netlist_includes = _INCLUDE.search(text) is not None
-    return context
-
-
 def _envelope(
-    entry: Mapping[str, Any], role: str, context: _Context
+    entry: Mapping[str, Any], role: str, context: Context
 ) -> tuple[str, Mapping[str, Any]] | None:
     """``(package file, envelope)`` for one signoff citation: the packaged
     copy of the file it names, at its ``pointer`` when it carries one, read
@@ -221,7 +138,7 @@ def _input_block(envelope: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _check_graded(
-    entry: Mapping[str, Any], name: str, envelope: Mapping[str, Any], context: _Context
+    entry: Mapping[str, Any], name: str, envelope: Mapping[str, Any], context: Context
 ) -> bool:
     """The packaged report is the one the signoff report graded: the digest
     and the status its citation quotes are the report's own. ``False`` when
@@ -261,34 +178,40 @@ def _check_graded(
 
 
 def _reports(
-    row: Mapping[str, Any], context: _Context
-) -> list[tuple[dict[str, Any], str, Mapping[str, Any]]]:
-    """``(citation, package file, envelope)`` for every report ``row`` rests
-    on that is packaged and ties to what was graded; a finding for each of
-    the others, and for a met row that names none."""
+    row: Mapping[str, Any], context: Context
+) -> list[tuple[str, dict[str, Any], str, Mapping[str, Any]]]:
+    """``(role, citation, package file, envelope)`` for every report ``row``
+    rests on that is packaged and ties to what was graded; a finding for each
+    of the others, and for a met row that names none of the kind it needs."""
     item, met = row["id"], row.get("status") == "met"
-    kind, role = _CITED[item]
-    what = "attestation" if kind is None else f"{kind} report"
+    cited, required = shipped_citations(row, context.manifest), REQUIRED_ROLES[item]
+    if met and all(role != required for role, _entry in cited):
+        cited.append((required, {"file": None}))
     found = []
-    entries = row_citations(row, context.manifest, kind)
-    for entry in entries or ([{"file": None}] if met else []):
+    for role, entry in cited:
         if entry["file"] is None:
             context.findings.add(
                 "binding_unverifiable",
-                f"T1 item {item} is {row.get('status')} but cites no {what} file "
-                "the package could carry",
+                f"T1 item {item} is {row.get('status')} but cites no "
+                f"{_ROLE_TEXT[role]} file the package could carry",
             )
             continue
         resolved = _envelope(entry, role, context)
         if resolved is not None and _check_graded(entry, *resolved, context):
-            found.append((entry, *resolved))
+            found.append((role, entry, *resolved))
     return found
 
 
 def _bind_layout(
-    kind: str, name: str, envelope: Mapping[str, Any], context: _Context
+    kind: str,
+    name: str,
+    envelope: Mapping[str, Any],
+    context: Context,
+    engine: str | None = None,
 ) -> None:
-    """``envelope`` ran on the packaged stream."""
+    """``envelope`` -- one ``engine``'s, when the file holds two -- ran on the
+    packaged stream."""
+    label = name if engine is None else f"{name} ({engine} engine)"
     try:
         digest = layout_input_digest(kind, envelope)
     except SignoffError:
@@ -296,19 +219,19 @@ def _bind_layout(
     if digest is None:
         context.findings.add(
             "binding_unverifiable",
-            f"{name} records no layout digest, so it cannot be tied to the "
+            f"{label} records no layout digest, so it cannot be tied to the "
             "packaged stream",
             name,
         )
     elif context.stream is not None and bare_hex(digest) != bare_hex(context.stream):
         context.findings.add(
             "layout_evidence_mismatch",
-            f"{name} ran on {digest}, not the packaged stream {context.stream}",
+            f"{label} ran on {digest}, not the packaged stream {context.stream}",
             name,
         )
 
 
-def _bind_extracted(name: str, envelope: Mapping[str, Any], context: _Context) -> None:
+def _bind_extracted(name: str, envelope: Mapping[str, Any], context: Context) -> None:
     """An LVS report that compared a pre-extracted netlist reaches the
     stream through the extract report that wrote that netlist.
     :func:`check_evidence` binds every packaged extract report to the stream."""
@@ -327,7 +250,7 @@ def _bind_extracted(name: str, envelope: Mapping[str, Any], context: _Context) -
         )
 
 
-def _bind_reference(name: str, envelope: Mapping[str, Any], context: _Context) -> None:
+def _bind_reference(name: str, envelope: Mapping[str, Any], context: Context) -> None:
     """The packaged netlist is the reference this LVS report compared."""
     reference = bare_hex(_block(envelope, "environment").get("reference_sha256"))
     if context.netlist_hex is None or reference is None:
@@ -379,7 +302,7 @@ def _unpackaged(environment: Mapping[str, Any], side: str) -> str | None:
 
 
 def _check_single_file(
-    name: str, envelope: Mapping[str, Any], side: str, context: _Context
+    name: str, envelope: Mapping[str, Any], side: str, context: Context
 ) -> None:
     """One file is the whole ``side`` netlist. Its digest covers only the
     top-level file, so with includes neither the packaged reference nor an
@@ -396,41 +319,93 @@ def _check_single_file(
         )
 
 
-def _check_drc(row: Mapping[str, Any], context: _Context) -> None:
-    for _entry, name, envelope in _reports(row, context):
+def _check_drc(
+    entry: Mapping[str, Any], name: str, envelope: Mapping[str, Any], context: Context
+) -> None:
+    """The grader reads a two-engine report as its curated side, so the sides
+    are taken from the file: each one has to have run on this stream."""
+    raw = cited_document(context.cited[ROLE_DRC_REPORT, entry["file"]][1], entry)
+    engines = drc_engines(raw or {})
+    if not engines:
         _bind_layout("drc", name, envelope, context)
+    for engine, side in engines.items():
+        report = side if isinstance(side, Mapping) else {}
+        _bind_layout("drc", name, report, context, engine)
 
 
-def _check_lvs(row: Mapping[str, Any], context: _Context) -> None:
-    for _entry, name, envelope in _reports(row, context):
-        block = _input_block(envelope)
-        recorded = block.get("content_hash")
-        compared = _block(envelope, "environment").get("layout_sha256")
-        # klt lvs hashes one file into both fields.
-        if None not in (recorded, compared) and bare_hex(recorded) != bare_hex(
-            compared
-        ):
-            context.findings.add(
-                "signoff_citation_mismatch",
-                f"{name} records two layout inputs: environment.layout_sha256 is "
-                f"{compared}, provenance.input.content_hash is {recorded}",
-                name,
-            )
-        _bind_reference(name, envelope, context)
-        _check_single_file(name, envelope, "reference", context)
-        if block.get("role") == INPUT_ROLE_NETLIST:
-            _check_single_file(name, envelope, "layout", context)
-            _bind_extracted(name, envelope, context)
+def _lvs_passes(envelope: Mapping[str, Any]) -> bool:
+    """Signoff's own pass rule for an LVS report. The grader validated the
+    report's shape first; an edited one that no longer has it does not pass."""
+    try:
+        return _check_passed("lvs", cast(Any, envelope))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+
+
+def _check_lvs_grade(
+    row: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    name: str,
+    envelope: Mapping[str, Any],
+    context: Context,
+) -> None:
+    """The report supports the grade beyond its status: it passes when the
+    row is met, and it compared the reference the signoff report quotes."""
+    if row.get("status") == "met" and not _lvs_passes(envelope):
+        context.findings.add(
+            "signoff_citation_mismatch",
+            f"T1 item {row['id']} is met, but the packaged {name} does not pass "
+            "klt signoff's LVS rule",
+            name,
+        )
+    drift = _block(entry, "reference_drift")
+    graded = bare_hex(drift.get("cited_reference_sha256"))
+    compared = bare_hex(_block(envelope, "environment").get("reference_sha256"))
+    if None not in (graded, compared) and graded != compared:
+        context.findings.add(
+            "signoff_citation_mismatch",
+            f"the signoff report graded '{entry['file']}' against reference "
+            f"sha256:{graded}, but the packaged {name} compared sha256:{compared}",
+            name,
+        )
+
+
+def _check_lvs(name: str, envelope: Mapping[str, Any], context: Context) -> None:
+    block = _input_block(envelope)
+    recorded = block.get("content_hash")
+    compared = _block(envelope, "environment").get("layout_sha256")
+    # klt lvs hashes one file into both fields.
+    if None not in (recorded, compared) and bare_hex(recorded) != bare_hex(compared):
+        context.findings.add(
+            "signoff_citation_mismatch",
+            f"{name} records two layout inputs: environment.layout_sha256 is "
+            f"{compared}, provenance.input.content_hash is {recorded}",
+            name,
+        )
+    _bind_reference(name, envelope, context)
+    _check_single_file(name, envelope, "reference", context)
+    if block.get("role") == INPUT_ROLE_NETLIST:
+        _check_single_file(name, envelope, "layout", context)
+        _bind_extracted(name, envelope, context)
+    else:
+        _bind_layout("lvs", name, envelope, context)
+
+
+def _check_reports(row: Mapping[str, Any], context: Context) -> None:
+    for role, entry, name, envelope in _reports(row, context):
+        if role == ROLE_DRC_REPORT:
+            _check_drc(entry, name, envelope, context)
         else:
-            _bind_layout("lvs", name, envelope, context)
+            _check_lvs_grade(row, entry, name, envelope, context)
+            _check_lvs(name, envelope, context)
 
 
-def _check_attestation(row: Mapping[str, Any], context: _Context) -> None:
+def _check_attestation(row: Mapping[str, Any], context: Context) -> None:
     """A met item 2 attests the packaged stream. Its members may each attest
     other streams too, as a set does: one of them has to be this one."""
     attested: set[str] = set()
     names = []
-    for entry, name, envelope in _reports(row, context):
+    for _role, entry, name, envelope in _reports(row, context):
         try:
             digests = attested_stream_digests(str(entry.get("kind")), envelope)
         except SignoffError:
@@ -453,13 +428,6 @@ def _check_attestation(row: Mapping[str, Any], context: _Context) -> None:
         )
 
 
-_CHECKS = {
-    LAYOUT_ITEM: _check_attestation,
-    DRC_ITEM: _check_drc,
-    LVS_ITEM: _check_lvs,
-}
-
-
 def check_evidence(
     directory: str,
     provenance: Mapping[str, Any],
@@ -474,12 +442,14 @@ def check_evidence(
     packaged signoff manifest. ``stream`` is the recomputed ``sha256:<hex>``
     of the packaged source stream, or ``None`` when it could not be read
     (already a finding)."""
-    context = _context(directory, provenance, manifest, stream, findings)
+    context = read_context(directory, provenance, manifest, stream, findings)
     _check_pdk(provenance["pdk"], signoff, context)
     for row in t1_rows(signoff):
         item = row.get("id")
-        if isinstance(item, int) and item in _CHECKS:
-            _CHECKS[item](row, context)
+        if item == LAYOUT_ITEM:
+            _check_attestation(row, context)
+        elif isinstance(item, int) and item in REQUIRED_ROLES:
+            _check_reports(row, context)
     for name, document in context.extracts:
         envelope = document if isinstance(document, Mapping) else {}
         _bind_layout("extract", name, envelope, context)

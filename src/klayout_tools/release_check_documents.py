@@ -7,6 +7,8 @@ on what the package holds.
 * :func:`check_signoff` requires the signoff report to carry a T1 checklist
   that matches its own counts and the ones the provenance records, with items
   2, 3 and 4 in every partition -- at any tier, a pre-release included;
+* :func:`check_disclosure` refuses a block that keeps its coverage names
+  private, since the package holds the report that lists them;
 * :func:`check_inventory` requires the provenance's file list, evidence list
   and netlist to be the files that are there.
 """
@@ -17,7 +19,8 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
-from .release_check_evidence import Findings
+from .release_check_context import Findings
+from .release_citations import withholds_names
 from .release_package import (
     CHECKSUMS,
     DRC_ITEM,
@@ -26,6 +29,7 @@ from .release_package import (
     NOTES,
     PROVENANCE,
     PROVENANCE_SCHEMA,
+    SIGNOFF_MANIFEST,
     SIGNOFF_REPORT,
     ReleaseError,
     bare_hex,
@@ -136,6 +140,28 @@ def read_provenance(directory: str, findings: Findings) -> dict[str, Any] | None
     return document
 
 
+def check_disclosure(
+    signoff: Mapping[str, Any] | None,
+    manifest: Mapping[str, Any] | None,
+    findings: Findings,
+) -> None:
+    """The block does not withhold what the packaged DRC reports disclose."""
+    if withholds_names(manifest or {}, signoff):
+        findings.add(
+            "evidence_private",
+            f"{SIGNOFF_MANIFEST} or {SIGNOFF_REPORT} redacts coverage names, "
+            "which the packaged DRC reports would disclose",
+            SIGNOFF_MANIFEST,
+        )
+
+
+def _reasons(row: Mapping[str, Any]) -> list[Any]:
+    """Every reason a row gives: its own and each graded member's."""
+    graded = row.get("citations_graded")
+    members = graded if isinstance(graded, list) else []
+    return [e.get("reason") for e in (row, *members) if isinstance(e, Mapping)]
+
+
 def check_signoff(
     signoff: Mapping[str, Any], provenance: Mapping[str, Any], findings: Findings
 ) -> None:
@@ -154,6 +180,14 @@ def check_signoff(
             f"{signoff.get('t1_met_count')!r} of {signoff.get('t1_item_count')!r}",
             SIGNOFF_REPORT,
         )
+    for row in rows:
+        if not all(isinstance(reason, _OPTIONAL_TEXT) for reason in _reasons(row)):
+            findings.add(
+                "document_invalid",
+                f"{SIGNOFF_REPORT} gives T1 item {row.get('id')!r} a reason that "
+                "is not text",
+                SIGNOFF_REPORT,
+            )
     summary = {key: signoff.get(key) for key in ("tier", *counts)}
     if {key: provenance["signoff"].get(key) for key in summary} != summary:
         findings.add(

@@ -1663,6 +1663,7 @@
         "klayout_tools.cli.release_cmd",
         "klayout_tools.cli.parsers.release",
         "klayout_tools.release_check",
+        "klayout_tools.release_check_context",
         "klayout_tools.release_check_documents",
         "klayout_tools.release_check_evidence",
         "klayout_tools.release_citations",
@@ -1670,6 +1671,7 @@
         "klayout_tools.release_pack",
         "klayout_tools.release_pack_evidence",
         "klayout_tools.release_package",
+        "klayout_tools.release_reads",
         "klayout_tools.release_remote"
       ]
     },
@@ -3275,7 +3277,7 @@
     {
       "consumer": "release",
       "exporter": "signoff",
-      "reason": "Issue #12407: `klt release pack` packages the report `klt signoff --manifest --reproducible` grades (`build_tier_report`), and `klt release check` reads citations, layout digests and two-engine DRC envelopes the way signoff does (`signoff_disclosed_evidence`, `signoff_evidence_pin`, `signoff_layout_stream`, `signoff_drc_crosscheck`), so the two cannot disagree about which stream a report describes."
+      "reason": "Issue #12407: `klt release pack` packages the report `klt signoff --manifest --reproducible` grades (`build_tier_report`), and `klt release check` reads citations, layout digests and two-engine DRC envelopes the way signoff does (`signoff_disclosed_evidence`, `signoff_evidence_pin`, `signoff_layout_stream`, `signoff_drc_crosscheck`), applies its LVS pass rule (`signoff._check_passed`) and its redaction decision (`signoff_coverage_ratchet`), so the two cannot disagree about what a report shows."
     },
     {
       "consumer": "rescale",
@@ -3584,6 +3586,12 @@
     }
   ],
   "shared_private_permissions": [
+    {
+      "consumer": "klayout_tools.release_check_evidence",
+      "exporter": "klayout_tools.signoff",
+      "symbol": "_check_passed",
+      "reason": "Issue #12407: `klt release check` holds the LVS report behind a met row to the pass rule the grader applied, power connectivity included; a second copy of the rule would drift from it. Retire this entry if the rule is promoted to a public or shared name."
+    },
     {
       "consumer": "klayout_tools.synthesize_preplacement",
       "exporter": "klayout_tools.place_and_route_request",

@@ -49,7 +49,7 @@ def _add_pack(commands: Any, add_format_arg: Callable[..., Any]) -> None:
             "--reproducible` does and write the layout (compressed GDSII "
             "and OASIS), the LVS reference netlist, three renders, the "
             "manifest, the signoff report, the DRC and LVS reports cited "
-            "for T1 items 3 and 4, provenance, release notes and SHA256SUMS into "
+            "for T1 items 3, 4 and 11, provenance, release notes and SHA256SUMS into "
             "--output. Run it from the directory `klt signoff --manifest` "
             "is run from: evidence paths resolve against the working "
             "directory. A block that does not pass T1 is packed as a "

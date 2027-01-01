@@ -13,9 +13,10 @@ trust where the files can answer instead:
 * each packaged stream is in the format its name promises;
 * the signoff report, the provenance and the files agree on what the package
   holds (:mod:`.release_check_documents`);
-* the DRC and LVS reports cited for items 3 and 4 are in the package and are
+* the DRC and LVS reports cited for items 3, 4 and 11 are in the package and are
   the reports it graded (:mod:`.release_check_evidence`), each bound to that
   stream, and the packaged netlist is the reference the LVS reports compared;
+* the block does not withhold names the packaged reports disclose;
 * the block and PDK are the ones the caller expects, when it names them;
 * the release status is the one the packaged signoff report supports.
 
@@ -35,13 +36,16 @@ from ._jsongz import READ_ERRORS
 from ._layout import load_layout
 from .layout_diff import LayoutDiffError
 from .layout_diff_flat import compare_flattened
+from .release_check_context import Findings
 from .release_check_documents import (
+    check_disclosure,
     check_inventory,
     check_signoff,
     read_document,
     read_provenance,
 )
-from .release_check_evidence import Findings, check_evidence
+from .release_check_evidence import check_evidence
+from .release_citations import supported_status
 from .release_package import (
     CHECKSUMS,
     ENCODING_GZIP,
@@ -57,7 +61,6 @@ from .release_package import (
     file_sha256,
     parse_checksums,
     read_bytes,
-    release_status,
     stream_format,
     tier_is_supported,
 )
@@ -259,12 +262,13 @@ def _check_streams(
 def _check_status(
     provenance: Mapping[str, Any],
     signoff: Mapping[str, Any] | None,
+    manifest: Mapping[str, Any],
     findings: Findings,
 ) -> None:
     """The recorded release status is the one the packaged signoff report and
     the source block support -- a package never reads as a passing release
     on its own say-so."""
-    supported = release_status(signoff, provenance["source"])
+    supported = supported_status(signoff, provenance["source"], manifest)
     # The grader can legitimately award a tier for a shorter checklist.
     # That supports a pre-release only, even if the rows add up.
     if signoff and signoff.get("tier") is not None and not tier_is_supported(signoff):
@@ -304,6 +308,7 @@ def check_package(
     provenance = read_provenance(directory, findings)
     signoff = read_document(directory, SIGNOFF_REPORT, findings)
     manifest = read_document(directory, SIGNOFF_MANIFEST, findings)
+    check_disclosure(signoff, manifest, findings)
     _check_formats(directory, findings)
     if provenance is not None:
         check_inventory(directory, provenance, listed, verified, findings)
@@ -321,7 +326,7 @@ def check_package(
             check_evidence(
                 directory, provenance, signoff, manifest or {}, digest, findings
             )
-        _check_status(provenance, signoff, findings)
+        _check_status(provenance, signoff, manifest or {}, findings)
     known = provenance or {"source": {}, "layout": {"source": {}}}
     return {
         "schema_version": 1,

@@ -15,14 +15,14 @@ from collections.abc import Mapping
 from typing import Any
 
 from .design_evidence_tiers import CANONICAL_DOC_LABEL
-from .release_citations import row_citations
+from .release_citations import command_items, role_citations
 from .release_package import (
     CHECKSUMS,
-    DRC_ITEM,
     NOTES,
     RENDER_FULL,
     RENDER_NO_FILL,
     RENDER_OVERVIEW,
+    ROLE_DRC_REPORT,
     STATUS_RELEASE,
     full_checklist,
     t1_rows,
@@ -95,9 +95,10 @@ def _identity(provenance: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _notice(report: Mapping[str, Any]) -> list[str]:
+def _notice(report: Mapping[str, Any], manifest: Mapping[str, Any]) -> list[str]:
     """The notice a pre-release opens with: T1 not met, or met by a package
-    that was not built from the commit it names."""
+    or by evidence that the commit it names does not account for."""
+    commands = command_items(report, manifest)
     if not full_checklist(report):
         count = report.get("build_t1_item_count")
         scope = (
@@ -108,6 +109,13 @@ def _notice(report: Mapping[str, Any]) -> list[str]:
         reason = (
             f"{PRERELEASE_NOTICE}** The {report.get('t1_item_count')}-item "
             f"checklist does not establish a full T1 pass. {scope}"
+        )
+    elif report.get("tier") and commands:
+        items = ", ".join(f"#{item}" for item in commands)
+        reason = (
+            f"{PRERELEASE_NOTICE}:** the block is graded "
+            f"{_code(report.get('tier'))}, but the evidence for {items} comes "
+            "from a command, and nothing shows which files that command read."
         )
     elif report.get("tier"):
         reason = (
@@ -208,14 +216,32 @@ def _graded_as(citation: Mapping[str, Any]) -> str:
     return f"not credited ({_code(reason)})" if reason else "status not quoted"
 
 
+def _coverage_fields(coverage: Any) -> list[str]:
+    if not (isinstance(coverage, Mapping) and coverage):
+        return ["- the signoff report quotes no coverage for this citation"]
+    return [line for name in coverage for line in _coverage_value(name, coverage[name])]
+
+
+def _citation_coverage(citation: Mapping[str, Any]) -> list[str]:
+    """The gaps of the report cited, or of each engine in a two-engine one:
+    the citation's own ``coverage`` is then the curated engine's alone."""
+    crosscheck = citation.get("drc_crosscheck")
+    engines = crosscheck.get("engines") if isinstance(crosscheck, Mapping) else None
+    if not (isinstance(engines, Mapping) and engines):
+        return [*_coverage_fields(citation.get("coverage")), ""]
+    lines = []
+    for engine, side in engines.items():
+        if isinstance(side, Mapping):
+            lines += [f"The {engine} engine, status {_code(side.get('status'))}:", ""]
+            lines += [*_coverage_fields(side.get("coverage")), ""]
+        else:
+            lines += [f"The {engine} engine gave no report.", ""]
+    return lines
+
+
 def _coverage(report: Mapping[str, Any], manifest: Mapping[str, Any]) -> list[str]:
     lines = ["## Known DRC coverage gaps", ""]
-    cited = [
-        (row, citation)
-        for row in t1_rows(report)
-        if row.get("id") == DRC_ITEM
-        for citation in row_citations(row, manifest, "drc")
-    ]
+    cited = role_citations(report, manifest, ROLE_DRC_REPORT)
     if not cited:
         return lines + [
             "No DRC report is cited, so nothing is known about DRC coverage.",
@@ -223,18 +249,12 @@ def _coverage(report: Mapping[str, Any], manifest: Mapping[str, Any]) -> list[st
         ]
     for row, citation in cited:
         source = citation["file"] or citation.get("command")
-        lines.append(
+        lines += [
             f"{_row_label(row)}: {_code(source)}, {_graded_as(citation)}. "
-            "Quoted from the cited report's `coverage` block:"
-        )
-        lines.append("")
-        coverage = citation.get("coverage")
-        if isinstance(coverage, Mapping) and coverage:
-            for name in coverage:
-                lines += _coverage_value(name, coverage[name])
-        else:
-            lines.append("- the signoff report quotes no coverage for this citation")
-        lines.append("")
+            "Quoted from the cited report's `coverage` block:",
+            "",
+            *_citation_coverage(citation),
+        ]
     return lines
 
 
@@ -298,7 +318,7 @@ def render_notes(
         "",
     ]
     if not released:
-        lines += _notice(report)
+        lines += _notice(report, manifest)
     lines += [f"![layout overview]({base}{RENDER_OVERVIEW})", ""]
     lines += _identity(provenance)
     lines += _signoff(report)

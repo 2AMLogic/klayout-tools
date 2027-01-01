@@ -167,10 +167,12 @@ The `release` verb packs, checks and publishes a block's tagged release package 
 - **release_package** (`release_package.py`): the on-disk contract both sides share — file names, `SHA256SUMS` format, the provenance schema id, deterministic gzip and stream-format detection. Stdlib only
 - **release_citations** (`release_citations.py`) resolves a signoff row's citations for `pack`, `check` and the notes, and reconciles PDK identity across DRC reports
 - **release_pack** (`release_pack.py`): `run_pack` — the layout in both encodings, the three renders, the provenance document and the write
+- **release_reads** (`release_reads.py`) records which files the process opens while packing, so Git tracking covers every grading input and a changed input is caught
 - **release_pack_evidence** (`release_pack_evidence.py`) reads the signoff grade, cited evidence files, LVS reference netlist and source commit, and checks which inputs Git tracks
 - **release_notes** (`release_notes.py`): `RELEASE_NOTES.md`, rendered from the package's own documents
 - **release_check** (`release_check.py`): `check_package` — files against `SHA256SUMS`, identity, the source stream's digest, the stream formats, the conversion, the release status
 - **release_check_documents** (`release_check_documents.py`): the shape of the packaged JSON documents and their agreement on what the package holds
+- **release_check_context** (`release_check_context.py`): the packaged reports and netlist those bindings are read from, and the list of findings
 - **release_check_evidence** (`release_check_evidence.py`): the bindings between the packaged stream, the netlist and the DRC, LVS, extract and item 2 evidence the packaged signoff report cites
 - **release_remote** (`release_remote.py`): the `gh`-backed half — checking a published release (tag, draft, pre-release flag) and publishing a package
 

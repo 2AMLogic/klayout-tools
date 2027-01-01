@@ -89,7 +89,7 @@ A tagged release is a fixed, versioned package.
 | `render-no-fill.png` | The full view with any cells and datatypes selected by `--fill-cells` and `--fill-datatypes` excluded. |
 | `signoff-manifest.json` | The block's signoff manifest, byte for byte. |
 | `signoff-report.json` | The `klt signoff --manifest --reproducible` report graded from it, with a portable name for any alternate checklist. |
-| `drc.json`, `lvs.json` | Every DRC and LVS report T1 items 3 and 4 were graded from, byte for byte: each member of a list, and a report whose check failed (`drc-2.json`, … after the first; `.json.gz` kept). |
+| `drc.json`, `lvs.json` | Every DRC and LVS report T1 items 3, 4 and 11 were graded from, byte for byte: each member of a list, and a report whose check failed (`drc-2.json`, … after the first; `.json.gz` kept). A report two items share is packaged once. |
 | `layout-attestation.json` | The evidence T1 item 2 cites, when it cites a file. |
 | `extract.json` | A `klt extract` report given with `--extract-report`. |
 | `provenance.json` | Block, PDK and revision, source commit, tool versions, the layout hash, and what each file is. See [Provenance](#provenance). |
@@ -122,14 +122,15 @@ directory.
 - `-o`/`--output <dir>` — **required.** The package directory. It must be new
   or empty, so a package never mixes two runs.
 - `--netlist <file>` — the LVS reference netlist. Default: the `reference`
-  the cited LVS report names, resolved in the checkout.
+  the first cited LVS report names (at the citation's `pointer`, if it has
+  one), resolved in the checkout.
 - `--extract-report <file>` — a `klt extract` report that wrote the netlist a
   cited LVS report compared. Needed when LVS ran on a pre-extracted
   `layout.netlist`, so the package can show that netlist came from this
   stream. Repeatable.
 - `--top <cell>` — the top cell. Default: the stream's only top cell.
 - `--pdk <name>`, `--pdk-revision <rev>` — supply any PDK fields missing
-  from the item 3 DRC reports. Each report's `provenance.pdk.name` and
+  from the packaged DRC reports. Each report's `provenance.pdk.name` and
   `provenance.pdk.version` must agree with the other reports and any
   supplied values. A conflict stops packing before any files are written.
 - `--render-pdk sky130|gf180mcu|ihp-sg13g2` — style the overview with
@@ -156,7 +157,7 @@ A block that does not pass T1 **can still be packed**. The package is then a
 pre-release: `release_status` is `"prerelease"` in the report and in
 `provenance.json`, and the notes are titled *pre-release*, open with a
 notice saying so and list every T1 item not met with its reason. A package
-is a `"release"` only when both hold:
+is a `"release"` only when all three hold:
 
 1. The signoff report grades the block at a tier on the build's full T1
    checklist. The number of distinct T1 rows (one per item and partition)
@@ -166,14 +167,27 @@ is a `"release"` only when both hold:
    to a pre-release.
 2. The checkout has no uncommitted changes to tracked files. Git tracks
    the manifest, layout, extract reports, netlist (including the default
-   named by LVS), any alternate checklist and all files cited by T1 rows.
+   named by LVS), any alternate checklist and every file the grader opened.
    This includes evidence used only for grading, such as the item 8
-   characterization report.
+   characterization report, and files no citation names, such as the spec
+   an ERC report points to. Files under `PDK_ROOT` are not counted.
+3. No T1 row rests on a command (`{"command": [...]}` evidence). Nothing
+   shows which files a command read, so its result cannot be tied to the
+   commit. Commit the report the command writes and cite that file.
 
 Every T1 row must be `met` or, for item 6, `not_applicable`. The notes
 list the latter separately. These rows count toward T1 completion and are
 excluded from both `t1_met_count` and `unmet_items`. A `met_by_composition`
 row remains in `unmet_items`.
+
+### Private coverage names
+
+`pack` refuses a manifest that sets
+[`redact_coverage_names`](signoff.md), including a malformed value, which
+`klt signoff` also treats as set. The signoff report would hide the names,
+but the DRC report the package must carry lists them. Nothing is written.
+`check` fails such a package with `evidence_private`, so `publish` refuses
+it too.
 
 ### Same commit, same bytes
 
@@ -184,6 +198,10 @@ streams omit timestamps, and the `--reproducible` signoff report omits
 comparisons against the packing host's decks. Use repo-relative paths in
 the manifest and evidence reports. The package preserves those files
 byte for byte, including any paths they already contain.
+
+Everything is read before anything is written. If `HEAD` moves, or a file
+`pack` used changes before it has finished reading, it exits `1` and writes
+nothing. Run it again.
 
 ### Pack report
 
@@ -233,19 +251,20 @@ by checksum. Each failure has a `code`.
 | `hash_mismatch` | A file does not hash to its `SHA256SUMS` entry. |
 | `checksum_entry_missing` | A file in the package has no `SHA256SUMS` entry. |
 | `checksums_invalid` | `SHA256SUMS` is not `<sha256>  <name>` lines. |
-| `document_invalid`, `provenance_invalid` | A packaged JSON document cannot be read; the signoff report has no T1 checklist, or its rows contradict its tier, its counts or the provenance's summary of it; or the provenance lacks the expected schema or a full source commit, or has a missing or mistyped field. |
+| `document_invalid`, `provenance_invalid` | A packaged JSON document cannot be read; the signoff report has no T1 checklist, a row's `reason` is not text, or its rows contradict its tier, its counts or the provenance's summary of it; or the provenance lacks the expected schema or a full source commit, or has a missing or mistyped field. |
 | `inventory_mismatch` | The provenance's `files[]`, `evidence[]` and `netlist` do not account for what is in the package, or it packages a report the signoff report does not cite. |
 | `block_mismatch` | The block differs from `--expect-block`, or the provenance, signoff report and manifest name different blocks. |
-| `pdk_mismatch` | The PDK differs from `--expect-pdk`, or its name, revision or source conflicts with any packaged item 3 DRC report. |
+| `pdk_mismatch` | The PDK differs from `--expect-pdk`, or its name, revision or source conflicts with any packaged DRC report. |
 | `layout_hash_mismatch` | The packaged source stream does not hash to the checked-stream digest the provenance records. A stream packaged gzip-compressed is decompressed first. |
 | `layout_format_mismatch` | `layout.gds.gz` is not gzip-compressed GDSII, or `layout.oas` is not OASIS. |
 | `layout_conversion_mismatch` | The streams differ in top cell names or in geometry under any top cell or the selected cell. Each cell is compared separately with [`klt diff --flattened`](diff.md#flattened-mode---flattened). |
-| `layout_evidence_mismatch` | An item 3 DRC or item 4 LVS report, an extract report, or the item 2 attestation describes another stream. |
+| `layout_evidence_mismatch` | A packaged DRC or LVS report, either engine of a two-engine DRC report, an extract report, or the item 2 attestation describes another stream. |
 | `netlist_evidence_mismatch` | The packaged netlist is not the reference an LVS report compared (`environment.reference_sha256`), or not the one the provenance records. |
-| `signoff_citation_mismatch` | A packaged report is not the one the signoff report graded: its input digest or status differs from the citation's, or is missing. Also an LVS report whose `environment.layout_sha256` and `provenance.input.content_hash` differ. |
-| `evidence_missing` | A file required by the item 2, 3 or 4 bindings below is missing or unreadable. |
+| `signoff_citation_mismatch` | A packaged report is not the one the signoff report graded: its input digest, status or LVS reference digest differs from the citation's, or is missing. Also an LVS report behind a `met` row that does not pass `klt signoff`'s LVS rule (a `power_connectivity` mismatch, for example), and an LVS report whose `environment.layout_sha256` and `provenance.input.content_hash` differ. |
+| `evidence_missing` | A file required by the bindings below is missing or unreadable. |
+| `evidence_private` | The manifest or the signoff report redacts coverage names. See [Private coverage names](#private-coverage-names). |
 | `binding_unverifiable` | A link cannot be verified. See below. |
-| `release_status_mismatch` | The provenance says `release` where the packaged signoff report and source support only `prerelease`, or the reverse. |
+| `release_status_mismatch` | The provenance says `release` where the packaged signoff report, its evidence and the source support only `prerelease`, or the reverse. |
 | `release_draft` | *(published)* The release is a draft. |
 | `tag_unresolved`, `tag_commit_mismatch` | *(published)* The tag does not resolve to a commit, or resolves — through an annotated tag, if it is one — to a commit other than the provenance's. |
 | `prerelease_flag_missing` | *(published)* The package is not a passing release but the GitHub release is not flagged as a pre-release. |
@@ -253,17 +272,19 @@ by checksum. Each failure has a `code`.
 ### How the stream is bound to the evidence
 
 The checker hashes the packaged source stream again and compares that digest
-with every DRC report cited for T1 item 3 and every LVS report cited for
-item 4. This includes each member of a list in any order, failed checks and
-reports with stale manifest pins. Reports cited only for other items, such
-as item 11 (power delivery), count as grading inputs for Git tracking and
-are outside this stream comparison. A report can record a failing verdict.
+with every DRC and LVS report cited for T1 items 3, 4 and 11 (power
+delivery). This includes each member of a list in any order, failed checks
+and reports with stale manifest pins. Other kinds of report, such as the
+ERC report of item 11, count as grading inputs for Git tracking and are
+outside this stream comparison. A report can record a failing verdict.
 Evidence for another stream fails `check` even on a pre-release.
 Evidence the signoff could not read as a report of the item's kind
 (`unreadable_evidence`, `wrong_kind`, …) is not packaged or checked.
 
 - **DRC reports** and **LVS reports that hashed the layout**: the report's
   layout-role `provenance.input.content_hash` must be the stream's digest.
+  In a two-engine DRC report (`klt drc --engine both`) that holds for each
+  engine's own report.
 - **LVS reports that compared a pre-extracted netlist** hash that netlist
   instead (`provenance.input.role: "netlist"`). The link then runs through a
   packaged `klt extract` report whose `netlist_sha256` is the digest the
@@ -285,7 +306,7 @@ graded on a command-backed citation (no file to package), a report that
 records no layout digest, an extracted-netlist LVS report with no extract
 report, an LVS report with no `environment.reference_sha256`, no packaged
 netlist or a netlist with includes, and a met item 2 whose attestation names
-no stream. The signoff report must include items 2, 3 and 4 for each
+no stream, and a met item 11 that cites no LVS report. The signoff report must include items 2, 3 and 4 for each
 partition, whatever its tier.
 
 A release holds **one stream and one netlist**. A block whose items 3 and 4
@@ -337,8 +358,10 @@ the package file a failure is about, or `null`. `remote.gh_version` is what
 Creates the GitHub release for `--tag` in `--repo` with `gh`: every packaged
 file as an asset, `RELEASE_NOTES.md` as the body, the tag created at the
 provenance commit if it does not exist, and the pre-release flag set unless
-the package is a passing release. What was created is read back and compared
-with what was asked for; a difference is an error.
+the package is a passing release. `publish` copies the package once, then
+checks and uploads that copy, so editing the directory meanwhile has no
+effect. What was created is read back and compared with what was asked for,
+including the bytes of every asset; a difference is an error.
 
 Nothing on the forge is changed, and `status` is `"refused"`, when:
 
@@ -385,7 +408,7 @@ place of `prerelease`, `replaced`, `url` and `assets`.
 | Code | `pack` | `check` | `publish` |
 | --- | --- | --- | --- |
 | `0` | The package was written and passes its own check — release or pre-release. | The package passes. | The release was published. |
-| `1` | No package was written: an unreadable input, a manifest that cannot be graded, a layout that is not one GDSII or OASIS stream with the top cell asked for, an LVS reference that cannot be found, no source commit, a non-empty output directory. | The directory is not one, there is no release for the tag, or `gh` failed. | `gh` failed, or the published release is not what was asked for. |
+| `1` | No package was written: an unreadable input, a manifest that cannot be graded, a layout that is not one GDSII or OASIS stream with the top cell asked for, an LVS reference that cannot be found, no source commit, a manifest that redacts coverage names, a checkout or input that changed meanwhile, a non-empty output directory. | The directory is not one, there is no release for the tag, or `gh` failed. | `gh` failed, or the published release is not what was asked for. |
 | `2` | Usage error. | Usage error, including a directory together with `--repo`/`--tag`, or neither. | Usage error. |
 | `3` | The package was written but fails its own check (`check.status: "fail"`). | The package fails (`status: "fail"`). | Refused (`status: "refused"`). |
 
@@ -418,5 +441,6 @@ else: what the block is (block, PDK and revision, top cell, source commit,
 layout digest, tool versions), the overview image, the T1 items met and not
 met with each unmet item's reason, the DRC coverage gaps exactly as the
 signoff report quotes them from each cited report's `coverage` block (with
-each report's status, a failed one included), and the file table with each
+each report's status, a failed one included, and separately for each engine
+of a two-engine report), and the file table with each
 file's SHA-256.

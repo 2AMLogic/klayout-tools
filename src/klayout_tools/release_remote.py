@@ -19,8 +19,10 @@ a passing release is flagged as a GitHub pre-release.
 and refuses a tag that resolves to another commit or to none, before it
 changes anything. A release it replaces is first made a draft pre-release,
 and published again only once its assets are the package's, so a failure part
-way never leaves mixed assets on a public release. What it then creates is
-read back and compared with what was asked for.
+way never leaves mixed assets on a public release. The package is copied once
+and that copy is both checked and uploaded, so a file edited meanwhile cannot
+reach the release. What it then creates is read back, asset bytes included,
+and compared with what was asked for.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from typing import Any
@@ -39,6 +42,7 @@ from .release_package import (
     NOTES,
     STATUS_RELEASE,
     ReleaseError,
+    file_sha256,
     parse_checksums,
     read_bytes,
 )
@@ -260,6 +264,39 @@ def _require_state(
     return release
 
 
+def _snapshot(directory: str, target: str) -> None:
+    """Copy the package into ``target``. A subdirectory becomes an empty one,
+    which is enough for the check to report it."""
+    if not os.path.isdir(directory):
+        raise ReleaseError(f"package directory '{directory}' is not a directory")
+    try:
+        for name in os.listdir(directory):
+            source, copy = os.path.join(directory, name), os.path.join(target, name)
+            if os.path.isdir(source):
+                os.mkdir(copy)
+            else:
+                shutil.copyfile(source, copy)
+    except OSError as exc:
+        raise ReleaseError(f"could not read package '{directory}': {exc}") from exc
+
+
+def _require_contents(repo: str, tag: str, directory: str, names: list[str]) -> None:
+    """Download the assets and raise unless they are the files uploaded."""
+    with tempfile.TemporaryDirectory(prefix="klt-release-") as scratch:
+        _gh("release", "download", tag, "--repo", repo, "--dir", scratch)
+        different = [
+            name
+            for name in names
+            if not os.path.isfile(copy := os.path.join(scratch, name))
+            or file_sha256(copy) != file_sha256(os.path.join(directory, name))
+        ]
+    if different:
+        raise ReleaseError(
+            f"the assets uploaded for {tag} are not the package's: "
+            + ", ".join(different)
+        )
+
+
 def _upload(
     directory: str,
     repo: str,
@@ -287,6 +324,7 @@ def _upload(
     if existing is None:
         flags = ["--prerelease"] if prerelease else []
         _gh("release", "create", tag, *fields, *flags, *paths)
+        _require_contents(repo, tag, directory, names)
         return
     _gh("release", "edit", tag, "--repo", repo, "--draft=true", "--prerelease=true")
     _require_state(repo, tag, "the release withdrawn for", draft=True, prerelease=True)
@@ -296,6 +334,7 @@ def _upload(
     _require_state(
         repo, tag, "the draft uploaded for", draft=True, prerelease=True, names=names
     )
+    _require_contents(repo, tag, directory, names)
     _gh(
         "release",
         "edit",
@@ -363,6 +402,15 @@ def publish_package(
     unless the package is a passing release, and read back: a published
     release whose tag, assets or flags are not what was asked for raises
     :class:`ReleaseError`."""
+    with tempfile.TemporaryDirectory(prefix="klt-release-") as scratch:
+        _snapshot(directory, scratch)
+        return _publish(scratch, repo, tag, replace_existing)
+
+
+def _publish(
+    directory: str, repo: str, tag: str, replace_existing: bool
+) -> dict[str, Any]:
+    """:func:`publish_package` on a private copy of the package."""
     check = check_package(directory)
     names = (
         sorted(

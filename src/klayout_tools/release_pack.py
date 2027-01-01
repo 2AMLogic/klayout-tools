@@ -4,7 +4,7 @@
 flat directory: the layout as compressed GDSII and as OASIS, the netlist the
 LVS reports compare against, three renders, the manifest with the
 ``klt signoff`` report graded from it and the DRC and LVS reports cited for
-items 3 and 4, a provenance document, release notes and ``SHA256SUMS``. File names
+items 3, 4 and 11, a provenance document, release notes and ``SHA256SUMS``. File names
 and formats are :mod:`.release_package`'s.
 
 Nothing written depends on the clock, the host or the directory: gzip headers
@@ -16,6 +16,10 @@ A block that is not graded at a tier is still packed. Its provenance says
 ``"release_status": "prerelease"`` and its notes open with that; only a block
 graded at a tier on the full checklist from a clean, committed tree is a
 ``"release"``.
+
+Everything is read before anything is written. A checkout that moves, or an
+input that changes, in between is an error, so a package never mixes two
+versions of a file.
 
 The finished directory is read back by :func:`.release_check.check_package`
 and the verdict is part of the report, so a package that would not verify is
@@ -34,7 +38,7 @@ from . import release_pack_evidence as evidence_source
 from ._layout import load_layout, resolve_top_cell, write_layout
 from ._provenance import klayout_version, klt_build_handle, klt_version
 from .release_check import check_package
-from .release_citations import pdk_identity
+from .release_citations import pdk_identity, supported_status
 from .release_notes import render_notes
 from .release_package import (
     CHECKSUMS,
@@ -59,12 +63,12 @@ from .release_package import (
     gzip_bytes,
     is_gzip,
     read_bytes,
-    release_status,
     sha256_hex,
     stream_format,
     t1_rows,
     t1_satisfied,
 )
+from .release_reads import Reads, record_reads
 from .render import RenderError, render_report
 from .render_fit import FIT_GEOMETRY
 
@@ -318,14 +322,28 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
     written: an input that cannot be read, a manifest that cannot be graded,
     a layout that is not one GDSII or OASIS stream with a single top cell (or
     the ``--top`` named), a cited LVS report whose reference netlist cannot
-    be found, a source commit that cannot be established, or an output
-    directory that is not empty."""
+    be found, a source commit that cannot be established, a checkout or an
+    input that changed meanwhile, a block that keeps its coverage names
+    private, or an output directory that is not empty."""
     _require_free_output(options.output_dir)
+    with record_reads() as reads:
+        files, provenance, signoff, digests = _build(options, reads)
+    _write(options.output_dir, files)
+    return _report(options, provenance, signoff, digests)
+
+
+def _build(
+    options: PackOptions, reads: Reads
+) -> tuple[dict[str, bytes], dict[str, Any], dict[str, Any], dict[str, str]]:
+    """``(package files, provenance, signoff report, digests)``, all in
+    memory and all from one state of the checkout."""
+    root = evidence_source.repository_root(options.repo_root, options.manifest)
+    started_at = evidence_source.checkout_head(root)
     override = evidence_source.checklist_override(options.tiers_doc)
     manifest_bytes, manifest, signoff = evidence_source.grade(
         options.manifest, override, options.repo_root
     )
-    root = evidence_source.repository_root(options.repo_root, options.manifest)
+    graded_from = reads.files(root)
     evidence = evidence_source.cited_evidence(signoff, manifest)
     pdk = pdk_identity(
         signoff,
@@ -335,17 +353,23 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
         revision=options.pdk_revision,
     )
     evidence.extend(evidence_source.extract_evidence(options.extract_reports))
-    netlist = evidence_source.netlist(options.netlist, evidence, root)
+    netlist = evidence_source.netlist(
+        options.netlist, signoff, manifest, evidence, root
+    )
     layout_files, layout = _layout_files(options)
     render_files, renders = _renders(options, layout["top_cell"])
     inputs = [options.manifest, options.layout, *(item.path for item in evidence)]
     inputs.extend(evidence_source.grading_inputs(signoff, manifest))
+    inputs.extend(graded_from)
     if override is not None:
         inputs.append(override)
         signoff["source_doc"] = evidence_source.checklist_label(root, override)
     if netlist is not None:
         inputs.append(netlist.path)
-    source = evidence_source.source_identity(root, options.source_commit, inputs)
+    source = evidence_source.source_identity(
+        root, options.source_commit, inputs, started_at
+    )
+    reads.require_unchanged(inputs)
     commit, _spec = klt_build_handle()
     netlist_entry = None if netlist is None else netlist.entry
     provenance = {
@@ -359,7 +383,7 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
             "klt_git_commit": commit,
             "klayout_version": klayout_version(),
         },
-        "release_status": release_status(signoff, source),
+        "release_status": supported_status(signoff, source, manifest),
         "signoff": {
             "tier": signoff.get("tier"),
             "t1_met_count": signoff.get("t1_met_count"),
@@ -384,5 +408,4 @@ def run_pack(options: PackOptions) -> dict[str, Any]:
     )
     digests[NOTES] = sha256_hex(files[NOTES])
     files[CHECKSUMS] = format_checksums(digests)
-    _write(options.output_dir, files)
-    return _report(options, provenance, signoff, digests)
+    return files, provenance, signoff, digests

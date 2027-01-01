@@ -25,8 +25,40 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from ._json_pointer import resolve_json_pointer
-from .release_package import DRC_ITEM, LAYOUT_ITEM, ReleaseError, report_pdk, t1_rows
+from .release_package import (
+    DRC_ITEM,
+    LAYOUT_ITEM,
+    LVS_ITEM,
+    POWER_ITEM,
+    ROLE_DRC_REPORT,
+    ROLE_LAYOUT_ATTESTATION,
+    ROLE_LVS_REPORT,
+    STATUS_PRERELEASE,
+    ReleaseError,
+    release_status,
+    report_pdk,
+    t1_rows,
+)
+from .signoff_coverage_ratchet import read_coverage_ratchet
 from .signoff_disclosed_evidence import lookup_evidence
+
+#: ``T1 item: (envelope kind to keep or None for any, packaged role)`` for
+#: the items whose whole evidence is one kind of report.
+_SINGLE_KIND = {
+    LAYOUT_ITEM: (None, ROLE_LAYOUT_ATTESTATION),
+    DRC_ITEM: ("drc", ROLE_DRC_REPORT),
+    LVS_ITEM: ("lvs", ROLE_LVS_REPORT),
+}
+
+#: The packaged role of each kind item 11 cites beside kinds that stay out.
+_PART_ROLES = {"drc": ROLE_DRC_REPORT, "lvs": ROLE_LVS_REPORT}
+
+#: The items :func:`shipped_citations` reads, in packaging order, with the
+#: role a met row cannot do without.
+REQUIRED_ROLES = {
+    **{item: role for item, (_kind, role) in _SINGLE_KIND.items()},
+    POWER_ITEM: ROLE_LVS_REPORT,
+}
 
 #: Verdicts reached without reading a report of the item's own kind: there is
 #: no DRC, LVS or attestation result behind them to package or to bind.
@@ -130,7 +162,8 @@ def row_citations(
         seen.add(key)
     for member, verdict in _declared(row, manifest):
         key = file, command, pointer = _key(member)
-        if key in seen or not (file or command) or verdict.get("reason") in _NO_REPORT:
+        unread = _text(verdict.get("reason")) in _NO_REPORT
+        if key in seen or not (file or command) or unread:
             continue
         seen.add(key)
         found.append(
@@ -156,24 +189,103 @@ def cited_document(document: Any, entry: Mapping[str, Any]) -> Mapping[str, Any]
     return document if isinstance(document, Mapping) else None
 
 
+def shipped_citations(
+    row: Mapping[str, Any], manifest: Mapping[str, Any]
+) -> list[tuple[str, dict[str, Any]]]:
+    """``(packaged role, citation)`` for the evidence of ``row`` a package
+    carries and binds: everything items 2, 3 and 4 rest on, and the DRC and
+    LVS parts of item 11's compound citations."""
+    item = row.get("id")
+    if item == POWER_ITEM:
+        return [
+            (_PART_ROLES[kind], citation)
+            for citation in row_citations(row, manifest, None)
+            if (kind := _text(citation.get("kind"))) in _PART_ROLES
+        ]
+    if not isinstance(item, int) or item not in _SINGLE_KIND:
+        return []
+    kind, role = _SINGLE_KIND[item]
+    return [(role, citation) for citation in row_citations(row, manifest, kind)]
+
+
+def role_citations(
+    signoff: Mapping[str, Any], manifest: Mapping[str, Any], role: str
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """``(row, citation)`` for each distinct report packaged as ``role``,
+    under the first row that cites it."""
+    found: dict[Any, tuple[dict[str, Any], dict[str, Any]]] = {}
+    for row in t1_rows(signoff):
+        for cited_role, citation in shipped_citations(row, manifest):
+            if cited_role == role:
+                found.setdefault(_key(citation), (row, citation))
+    return list(found.values())
+
+
+def command_items(signoff: Any, manifest: Mapping[str, Any]) -> list[int]:
+    """The T1 items resting on a command's output. Nothing says which files
+    the command read, so nothing ties its result to the named commit."""
+    return sorted(
+        {
+            row["id"]
+            for row in t1_rows(signoff)
+            if isinstance(row.get("id"), int)
+            and any(
+                citation["file"] is None
+                for citation in row_citations(row, manifest, None)
+            )
+        }
+    )
+
+
+def supported_status(signoff: Any, source: Any, manifest: Mapping[str, Any]) -> str:
+    """:func:`~.release_package.release_status`, limited to a pre-release
+    when a T1 row rests on a command."""
+    if command_items(signoff, manifest):
+        return STATUS_PRERELEASE
+    return release_status(signoff, source)
+
+
+def _has_redaction(value: Any) -> bool:
+    if isinstance(value, Mapping):
+        return value.get("redacted") is True or any(map(_has_redaction, value.values()))
+    return isinstance(value, list) and any(map(_has_redaction, value))
+
+
+def withholds_names(
+    manifest: Mapping[str, Any], signoff: Mapping[str, Any] | None = None
+) -> bool:
+    """Whether the block keeps its coverage names private, by signoff's own
+    reading of ``redact_coverage_names`` (a malformed value counts) or by a
+    redacted entry in the report. The cited DRC report holds those names, so
+    there is no package of such a block that could be shared."""
+    return read_coverage_ratchet(dict(manifest)).redact or _has_redaction(signoff)
+
+
+def drc_engines(report: Mapping[str, Any]) -> dict[str, Any]:
+    """The report of each engine that ran in a two-engine DRC report, by
+    engine name; empty for a single-engine report."""
+    engines = report.get("reports")
+    if report.get("mode") != "crosscheck" or not isinstance(engines, Mapping):
+        return {}
+    return {
+        engine: engines[engine]
+        for engine in ("curated", "native")
+        if engines.get(engine) is not None
+    }
+
+
 def _drc_reports(
     signoff: Mapping[str, Any], manifest: Mapping[str, Any], files: Mapping[str, Any]
 ) -> Iterator[Mapping[str, Any]]:
     """Read the same DRC envelopes as the grader, including both engines."""
-    for row in t1_rows(signoff):
-        if row.get("id") != DRC_ITEM:
-            continue
-        for entry in row_citations(row, manifest, "drc"):
-            report = cited_document(files.get(entry["file"]), entry)
-            if report is None:
-                continue  # The binding check reports any missing envelope.
-            yield report
-            engines = report.get("reports")
-            if report.get("mode") == "crosscheck" and isinstance(engines, Mapping):
-                for engine in ("curated", "native"):
-                    side = engines.get(engine)
-                    if isinstance(side, Mapping):
-                        yield side
+    for _row, entry in role_citations(signoff, manifest, ROLE_DRC_REPORT):
+        report = cited_document(files.get(entry["file"]), entry)
+        if report is None:
+            continue  # The binding check reports any missing envelope.
+        yield report
+        for side in drc_engines(report).values():
+            if isinstance(side, Mapping):
+                yield side
 
 
 def pdk_identity(

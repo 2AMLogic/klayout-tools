@@ -9,9 +9,9 @@ commits it with a fixed identity and date, so two copies get one commit id.
 
 The manifest grades 2 of 11 T1 items, so a package built from it is a
 pre-release. ``grade_at_t1`` patches the grader ``klt release pack`` calls to
-return the same report with every T1 row met and item 2 citing a layout
-attestation for ``block.gds``: the release-status plumbing is under test
-here, not ``klt signoff``'s grading.
+return the same report with every T1 row met, item 2 citing a layout
+attestation for ``block.gds`` and item 11 citing the LVS report: the
+release-status plumbing is under test here, not ``klt signoff``'s grading.
 
 ``build_fill_layout(path)`` draws functional geometry in the four corners of
 a 100 um square and dummy fill at its centre, once as a ``FILL_tile`` cell
@@ -202,6 +202,9 @@ def grade_at_t1(monkeypatch, root: Path, *, item6_not_applicable: bool = False) 
                     "check_status": "pass",
                     "content_hash": digest,
                 }
+            if row["id"] == 11:
+                lvs = report["items"][3]["citation"]
+                row["citation"] = {"parts": [lvs] if lvs else []}
         return report
 
     monkeypatch.setattr(release_pack_evidence, "build_tier_report", graded)

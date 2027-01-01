@@ -270,7 +270,7 @@ def test_evidence_that_cannot_be_read_is_not_taken_as_verified(package):
     (package / "drc.json").write_text("{not json")
     rewrite_checksums(package)
     report = check_package(str(package))
-    assert _codes(report) == ["evidence_missing"]
+    assert _codes(report) == ["document_invalid", "evidence_missing"]
 
     edit_json(
         package / "provenance.json",
