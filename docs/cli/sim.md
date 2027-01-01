@@ -10825,16 +10825,17 @@ units, in unit order, plus `environment.slice`:
 
 A slice's own `status`, counters, rollups and exit code describe **only its
 units** (a Monte Carlo statistic over three samples is a statistic over three
-samples). The merged report is the verdict on the request: treat a slice's
-exit `3` or `4` as "this job finished and saved a report", not as a job to
-re-queue. The `--format text` rendering says so with a `slice: units 4-6 of
-10 (shard 1/3)` line.
+samples). The merged report is the verdict on the request: a slice that exits
+`3` or `4` has still saved its report, and the merge carries its failed and
+errored rows as they ran. The `--format text` rendering marks a slice with a
+`slice: units 4-6 of 10 (shard 1/3)` line.
 
-Inside a slice everything else works as usual: `--max-workers`, `--hosts`
-(which sub-shards the slice in process), `--budget-s`, `--resume`, `--plot`.
-Give each job its own `-o` (one run owns an output directory at a time); with
-`-o` the report is also saved to `<dir>/report.json`, which is what the merge
-reads.
+Inside a slice, `--max-workers` and `--hosts` (which sub-shards the slice in
+process) work as in any local run, and `--resume` lets a job that was cut
+short finish its own units: the checkpoint is matched on the slice's units, so
+another slice never reuses it. Give each job its own `-o` (one run owns an
+output directory at a time); with `-o` the report is also saved to
+`<dir>/report.json`, which is what the merge reads.
 
 **Refused before anything is simulated:**
 

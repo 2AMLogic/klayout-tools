@@ -23,27 +23,34 @@ MIDDLE = ["tt/novdd/27C/mc4", "tt/novdd/85C/mc0", "tt/novdd/85C/mc1"]
 SHARDS = [UnitSlice(shard=(index, 3)) for index in range(3)]
 
 
+def _card(deck: str, pattern: str) -> int:
+    """The integer a deck card carries, ``-1`` for a deck without the card (a
+    plain corner grid has no seed or sample index)."""
+    found = re.search(pattern, deck, re.M)
+    return int(found.group(1)) if found else -1
+
+
 class Engine:
     """The stub ``ngspice``: records every deck it is handed."""
 
     def __init__(self) -> None:
         self.decks: list[str] = []
         self.forbidden = False
+        #: The 27 C sample index whose run yields no measurement (an errored unit).
+        self.mute: int | None = None
 
     def run(self, cmd, *args, **kwargs):
         assert not self.forbidden, f"an engine ran: {cmd}"
         deck = Path(cmd[cmd.index("-b") + 1]).read_text(encoding="utf-8")
         self.decks.append(deck)
-        seed = int(re.search(r"^\.options seed=(\d+)", deck, re.M).group(1))
-        sample = int(re.search(r"^\.param mc_sample_index=(\d+)", deck, re.M).group(1))
+        seed = _card(deck, r"^\.options seed=(\d+)")
+        sample = _card(deck, r"^\.param mc_sample_index=(\d+)")
         hot = re.search(r"^\.temp 85\b", deck, re.M) is not None
         # One hot sample misses `limits.min`; the rest spread with the seed.
         value = 0.5 if hot and sample == 3 else 0.9 + (seed % 1000) * 1e-5
+        line = "" if not hot and sample == self.mute else f"vout  =  {value:.6e}\n"
         with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as handle:
-            handle.write(
-                "  Measurements for Transient Analysis\n\n"
-                f"vout                =  {value:.6e}\n"
-            )
+            handle.write("  Measurements for Transient Analysis\n\n" + line)
         return fake_completed("** ngspice-99\n")
 
 

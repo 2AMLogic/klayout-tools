@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,7 +27,8 @@ from helpers.sim_slices import (
     stable,
     write_request,
 )
-from klayout_tools import sim_merge, sim_slice_merge
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim, sim_merge, sim_slice_merge
 from klayout_tools.cli import main
 from klayout_tools.sim_slice import UnitSlice
 
@@ -109,6 +113,148 @@ def test_range_slices_of_other_sizes_merge_too(tmp_path, engine):
     merged = sim_slice_merge.merge_slices(str(request), paths[::-1])
     assert merged["measurements"] == full["measurements"]
     assert ids(merged) == UNITS
+
+
+def test_pdk_root_reaches_the_expansion(tmp_path, slices):
+    """The request is expanded under the given root: one that is no PDK
+    install is refused there, as `klt sim --pdk-root` refuses it."""
+    request, paths = slices
+    with pytest.raises(
+        sim_merge.MergeError, match="cannot be expanded.*--pdk-root"
+    ) as excinfo:
+        sim_slice_merge.merge_slices(str(request), paths, pdk_root=str(tmp_path))
+    assert excinfo.value.exit_code == 1
+
+
+def test_grid_statistic_is_refit_over_all_rows(tmp_path, monkeypatch):
+    """A probit sigma needs each corner's whole population: the first shard
+    holds four of a corner's five samples, which saturate on their own."""
+
+    def decide(cmd, *args, **kwargs):
+        deck = Path(cmd[cmd.index("-b") + 1]).read_text(encoding="utf-8")
+        sample = int(re.search(r"^\.param mc_sample_index=(\d+)", deck, re.M).group(1))
+        with open(cmd[cmd.index("-o") + 1], "w", encoding="utf-8") as handle:
+            handle.write(
+                "  Measurements for Transient Analysis\n\n"
+                f"lo                  =  {float(sample < 1):.6e}\n"
+                f"hi                  =  {float(sample < 4):.6e}\n"
+            )
+        return fake_completed("** ngspice-99\n")
+
+    monkeypatch.setattr(sim.subprocess, "run", decide)
+    request = write_request(
+        tmp_path,
+        measurements=[
+            {"name": name, "spice": f".meas tran {name} FIND v(out) AT=1u"}
+            for name in ("lo", "hi")
+        ],
+        monte_carlo={
+            "n": 5,
+            "seed": 37,
+            "vary": "mismatch",
+            "probit_sigma": {
+                "name": "noise_sigma",
+                "sources": [
+                    {"measurement": "lo", "stimulus": -1},
+                    {"measurement": "hi", "stimulus": 1},
+                ],
+                "unit": "mV",
+                "limits": {"max": 2.5},
+                "grid": "worst",
+                "spec_row": "noise",
+            },
+        },
+    )
+    full = run(request, "full")
+    reports = [run(request, f"slice{i}", shard) for i, shard in enumerate(SHARDS)]
+    paths = [save(tmp_path, f"slice{i}.json", r) for i, r in enumerate(reports)]
+
+    merged = sim_slice_merge.merge_slices(str(request), paths[::-1])
+
+    sigma = full["measurements"][-1]
+    assert (sigma["statistic"], sigma["status"]) == ("probit_sigma", "pass")
+    assert sigma["value"] == pytest.approx(1.188, abs=1e-3)
+    assert reports[0]["measurements"][-1]["status"] == "inconclusive"
+    for key in ("status", "measurements", "coverage", "metrics"):
+        assert merged[key] == full[key], key
+
+
+def test_slice_merger_imports_without_runners():
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys; import klayout_tools.sim_slice_merge; "
+            "assert not {'klayout_tools.sim', 'klayout_tools.sim_batch', "
+            "'klayout_tools.sim_remote'}.intersection(sys.modules)",
+        ],
+        check=True,
+        timeout=30,
+    )
+
+
+def test_a_unit_that_errored_is_merged_as_it_ran(tmp_path, engine):
+    """A slice that exits 3 or 4 still saved its rows; the merge carries them
+    and grades the set as the unsliced run does."""
+    engine.mute = 1  # tt/novdd/27C/mc1 reports no measurement
+    request = write_request(tmp_path)
+    full = run(request, "full")
+    reports = [run(request, f"e{index}", shard) for index, shard in enumerate(SHARDS)]
+    paths = [save(tmp_path, f"e{i}.json", report) for i, report in enumerate(reports)]
+    merged = sim_slice_merge.merge_slices(str(request), paths[::-1])
+    assert [r["status"] for r in reports] == ["error", "pass", "fail"]
+    assert (full["status"], full["errored"], full["failed"]) == ("error", 1, 1)
+    counters = ("passed", "failed", "errored", "inconclusive", "diagnostic_counts")
+    for key in ("status", *counters, "measurements", "coverage", "metrics"):
+        assert merged[key] == full[key], key
+    assert [stable(c) for c in merged["corners"]] == [
+        stable(c) for c in full["corners"]
+    ]
+
+
+def test_plain_corner_grid_slices_merge_too(tmp_path, engine):
+    """Units are corners when the request draws no samples."""
+    grid = {"process": ["tt"], "temperature_c": [-40, 27, 85, 125]}
+    request = write_request(tmp_path, monte_carlo=None, corners=grid)
+    full = run(request, "full")
+    paths = [
+        save(tmp_path, f"c{start}.json", run(request, f"c{start}", selection))
+        for start, selection in (
+            (0, UnitSlice(units=(0, 1))),
+            (1, UnitSlice(units=(1, 3))),
+        )
+    ]
+    merged = sim_slice_merge.merge_slices(str(request), paths[::-1])
+    assert ids(merged) == ids(full) == [f"tt/novdd/{t}C" for t in (-40, 27, 85, 125)]
+    for key in ("status", "measurements", "coverage", "metrics"):
+        assert merged[key] == full[key], key
+    other = write_request(tmp_path, "shorter.json", monte_carlo=None)
+    with pytest.raises(sim_merge.MergeError, match="another expansion"):
+        sim_slice_merge.merge_slices(str(other), paths)
+
+
+def test_report_level_fields_are_joined_once(tmp_path, slices):
+    request, paths = slices
+    advisory = {"severity": "warning", "code": "bin_range", "message": "m"}
+    stale = {"severity": "warning", "code": "mc_no_spread", "message": "one slice"}
+    edited = []
+    for index, path in enumerate(paths):
+        report = json.loads(Path(path).read_text())
+        report["diagnostics"] = [advisory, *([stale] if index == 0 else [])]
+        report["plots"] = [{"corner_id": ids(report)[0], "signal": "out", "path": "p"}]
+        report.pop("provenance", None)
+        edited.append(save(tmp_path, f"edited{index}.json", report))
+
+    merged = sim_slice_merge.merge_slices(str(request), edited[::-1])
+
+    # Each slice's advisory once; the grid-judged one is judged again, not kept.
+    assert merged["diagnostics"] == [advisory]
+    assert [plot["corner_id"] for plot in merged["plots"]] == [
+        UNITS[0],
+        UNITS[4],
+        UNITS[7],
+    ]
+    assert "provenance" not in merged
 
 
 def test_merged_report_matches_the_published_schema(slices):
@@ -214,6 +360,10 @@ def test_slices_that_simulated_different_netlists_are_refused(tmp_path, slices):
         10,
         "netlist digest",
     )
+    report = json.loads(Path(paths[2]).read_text())
+    report["coverage"]["capture_only"] = True
+    other = save(tmp_path, "capture-only.json", report)
+    _refused(request, [*paths[:2], other], "inconsistent_shards", 10, "capture_only")
 
 
 def test_independent_monte_carlo_reports_stay_ineligible(tmp_path, engine, slices):
@@ -264,9 +414,10 @@ def test_inputs_that_are_not_sliceable_reports_cannot_be_merged(tmp_path, slices
     ):
         with pytest.raises(sim_merge.MergeError, match=message):
             sim_slice_merge.merge_slices(str(request), [save(tmp_path, name, payload)])
-    decks = save(tmp_path, "decks-request.json", {"decks": []})
-    with pytest.raises(sim_merge.MergeError, match="cannot be expanded"):
-        sim_slice_merge.merge_slices(decks, paths)
+    (tmp_path / "a.cir").write_text("* deck\n.end\n")
+    decks = {"decks": [{"id": "a", "deck": "a.cir"}]}
+    with pytest.raises(sim_merge.MergeError, match="cut from a corner request"):
+        sim_slice_merge.merge_slices(save(tmp_path, "decks-request.json", decks), paths)
     with pytest.raises(sim_merge.MergeError, match="cannot be expanded"):
         sim_slice_merge.merge_slices(str(tmp_path / "absent.json"), paths)
 
