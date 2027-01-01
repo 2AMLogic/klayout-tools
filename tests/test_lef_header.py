@@ -89,8 +89,7 @@ def test_parses_routing_layer_two_value_pitch_offset():
 LAYER li1
   TYPE ROUTING ;
   DIRECTION VERTICAL ;
-  PITCH 0.46 0.34 ;
-  OFFSET 0.23 0.17 ;
+  PITCH 0.46 0.34 ; OFFSET 0.23 0.17 ;
   WIDTH 0.17 ;
   SPACING 0.23 ;
 END li1
@@ -107,6 +106,7 @@ END li1
             "offset_x_um": 0.23,
             "offset_y_um": 0.17,
             "thickness_um": None,
+            "has_antenna_side_area_ratio": False,
             "dc_current_density": None,
             "ac_current_density": None,
             "resistance_rpersq": None,
