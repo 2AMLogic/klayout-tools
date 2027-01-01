@@ -20250,18 +20250,10 @@ a bad value is refused with an application error before any unit runs.
 
 ## Running named units (`--corner`, issue #12548)
 
-A plain `klt sim` used to accept `--corner` and then run the whole grid: the
-flag reached only `--regrade` and `--compare-decks`. Probing one or two units
-of a large grid meant a derived request — tightened axes, `corners.units` or
-a top-level `exclude` — which is a *different* request. Monte Carlo seeds are
-derived from the expansion, so narrowing the axes re-seeds the samples that
-survive (`tt/novdd/85C/params:vdd=1.98/mc1` drew `rndseed=1372284221` in one
-eight-unit grid and `1872489437` once the axes were narrowed to that one
-point), relative netlist and model paths can break once the copy moves, and a
-`--resume` fingerprint stops matching.
-
-`--corner` now selects units of the **original** expansion, by the ids the
-original dry run lists:
+Run `--dry-run` on the original request to list the available IDs. Repeat
+`--corner ID` to probe several units in one run. You can leave the request
+and its relative netlist and model paths in place. This also preserves the
+Monte Carlo seeds, which can change if you edit the grid to isolate a sample.
 
 ```console
 $ klt sim examples/sim/request.json --dry-run
@@ -20287,14 +20279,12 @@ selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
 ...
 ```
 
-- **Selection.** Each `--corner` is one exact `units[].corner_id` from
-  `--dry-run` on the same request file — no prior report and no request edit.
-  Repeatable; the units dispatch once each, in selection order. The filter is
-  applied after the request's own corner/Monte Carlo expansion and before any
-  dispatch, so every selected row is the row the unrestricted sweep would
-  have produced: same `corner_id`, `params`, sample index and every seed,
-  same measurements on the same engine (only timing and artifact paths may
-  differ). `--dry-run` with a selection lists just those units.
+- **Selection.** Use exact `units[].corner_id` values. Each unit runs once,
+  in selection order. The filter runs after corner and Monte Carlo expansion,
+  so each unit keeps its `corner_id`, `params`, sample index and seeds.
+  Deterministic measurements match the full sweep on the same engine.
+  Runtime, artifact paths and the optional `peak_rss_bytes` reading can
+  differ. A selected `--dry-run` lists just the requested units.
 - **Refusals, before any unit runs.** An id the expansion does not have — a
   typo, or a unit `exclude` removed — exits `1` naming the offending id and
   the expansion's size, even when a valid id is given beside it. A repeated
@@ -20309,11 +20299,12 @@ selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
 - **Cross-corner measurements.** A `derive` measurement needs every corner
   of its group in one run. Selecting only part of a group reports
   `status: "error"` (`missing_axis_points`, exit `4`).
-- **What the report says.** A sweep report carries
-  `environment.unit_selection`:
+- **Coverage.** The sweep report records the selection in
+  `environment.unit_selection`. For the example above, the object contains
+  the two IDs and the size of the full grid.
 
   ```json
-  "unit_selection": {
+  {
     "selected_corner_ids": ["tt/1.620V/-40C", "ss/1.980V/125C"],
     "expanded_unit_count": 8
   }
@@ -20339,21 +20330,17 @@ selected: 2 of 8 unit(s) by --corner: tt/1.620V/-40C, ss/1.980V/125C
   `--attach <job-id>` lists only that job's IDs in `selected_corner_ids`.
   Use `--attach <dir>/batch-shards.json` to collect the whole selection.
   Both retain the original `expanded_unit_count`.
-- **Resume and artifacts.** A selected run is its own run: its checkpoint is
-  keyed by the selected units, so `--resume` of an interrupted selection
-  finishes just its unfinished units, while the unrestricted sweep — or
-  another selection — resumed against that same `-o` finds nothing to reuse
-  and re-runs, as for any edited request; on `batch` a retained shard map
-  written for another unit list is refused as `resume_fingerprint_mismatch`.
-  Give a probe its own `-o` when you want the full sweep's artifacts kept
-  apart. Sharding (`--hosts`) and `--max-units-per-job` split the selected
-  units, not the grid.
-- **Not a regrade.** Nothing is tightened and no companion record is
-  written; `environment.regrade` is absent. Re-running check-failing points
-  with the manifest's tightened settings is
-  [`--regrade`](#tightened-re-run-of-check-failing-points---regrade-issue-6778),
-  which keeps its own reading of `--corner` (ids from a source report).
-  `mismatch_sensitivity` cannot be combined with a selection, like a regrade.
+- **Resume and artifacts.** Repeat the same selection with `--resume` to
+  finish just the outstanding units. Changing the unit list invalidates
+  the local checkpoint. On `batch`, a retained shard map for a different
+  unit list gives `resume_fingerprint_mismatch`. Give a probe its own `-o`
+  to keep its artifacts separate. Both `--hosts` and `--max-units-per-job`
+  split the selected units.
+- **Regrading.** A plain selection keeps the original solver settings,
+  writes no companion record and omits `environment.regrade`. To tighten
+  settings, use
+  [`--regrade`](#tightened-re-run-of-check-failing-points---regrade-issue-6778)
+  with IDs from a source report. Neither mode supports `mismatch_sensitivity`.
 
 ## Tightened re-run of check-failing points (`--regrade`, issue #6778)
 
