@@ -5873,10 +5873,12 @@ changes:
   `{"corner_ids": [string], "uncovered_corner_ids": [string]}`, present only
   when the stamp is worker-observed and some corner of the report never ran.
   `corner_ids` ran in a job whose own capture holds a stamp; the other list is
-  every other corner. On such a report a `fleet[]` slot whose shard supplied no
-  result (`null` for one that never returned) does not have to carry a stamp,
-  provided at least one corner ran and every corner that ran names a recorded
-  job in `corners[].job_id`.
+  every other corner that has a `corner_id`. On such a report a `fleet[]` slot
+  whose shard supplied no result (`null` for one that never returned) does not
+  have to carry a stamp, provided at least one corner ran and every
+  `corners[]` row has its own `corner_id`, says whether it ran and, if it did,
+  names in `job_id` a recorded job that produced it (see
+  [`klt sim`](cli/sim.md)).
 - `checks[]` row for `environment.netlist_identity` — unchanged
   `{"field", "expected", "actual", "match"}` with `expected` and `actual`
   both `null` and `match: false`, plus `status: "not_recorded"` when neither

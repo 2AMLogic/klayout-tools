@@ -245,11 +245,10 @@ def _record_stamp(
         "recorded no netlist identity"
     )
     if covers is not None:
-        covered = len(covers["corner_ids"])
-        total = covered + len(covers["uncovered_corner_ids"])
         result["note"] += (
-            f"; the report is partial: that stamp covers {covered} of {total} "
-            "corners (pdk_stamp.covers)"
+            "; the report is partial: that stamp covers "
+            f"{len(covers['corner_ids'])} of {len(report['corners'])} corners "
+            "(pdk_stamp.covers)"
         )
 
 

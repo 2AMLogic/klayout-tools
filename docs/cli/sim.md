@@ -559,18 +559,24 @@ this document (and the code) win.
   ```
 
   A shard that supplied no result does not have to carry a stamp. This holds
-  only when every corner that ran names, by `corners[].job_id`, a job the
-  report records, and at least one corner ran. Every shard that did supply a
-  result still needs `capture: "ok"` and a stamp. If one lacks them, the slots
-  count again and no worker stamp is taken: a `pdk_root` entry falls back to
-  the submitter's `provenance.pdk`, and a literal `$PDK_ROOT/` entry stays
-  `indeterminate`. Recorded stamps that differ are never accepted.
+  only when at least one corner ran, at least one never ran, and every
+  `corners[]` row establishes all of the following: a non-blank `corner_id` no
+  other row has; `diagnostics` that say whether it ran (a list of objects, each
+  with a string `code`); and, if it ran, a `job_id` naming a job the report
+  records, whose `corner_ids`, when listed, include it. One row that does not
+  leaves every slot counting. So does a complete report, including one that
+  keeps the record of a job a retry superseded. Every shard that did supply a
+  result still needs `capture: "ok"` and a stamp. If one lacks them, no worker
+  stamp is taken: a `pdk_root` entry falls back to the submitter's
+  `provenance.pdk`, and a literal `$PDK_ROOT/` entry stays `indeterminate`.
+  Recorded stamps that differ are never accepted.
 
   When a worker stamp is accepted and some corner never ran, `pdk_stamp` also
   carries `covers`: `{"corner_ids": [...], "uncovered_corner_ids": [...]}`.
   `corner_ids` are the corners that ran in a job whose own capture holds a
-  stamp; `uncovered_corner_ids` is every other corner, and `note` gives the
-  count. `status: "match"` is a verdict on the netlist evidence, not on the
+  stamp, as established above; `uncovered_corner_ids` is every other corner
+  with a `corner_id`, and `note` gives the count out of all rows. `status:
+  "match"` is a verdict on the netlist evidence, not on the
   run: the uncovered corners stay incomplete, and the simulation report keeps
   its `status: "error"` and exit code `4`.
 

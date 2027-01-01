@@ -272,3 +272,129 @@ def test_a_complete_split_report_names_no_coverage(split_report):
     assert (result["status"], result["diagnosis"]) == ("match", "intact")
     assert sorted(result["pdk_stamp"]) == ["field", "value"]
     assert "partial" not in result["note"]
+
+
+# --- rows that do not establish who ran what --------------------------------
+
+
+def _partial(split_report):
+    """A report the partial-run exception accepts: ``a`` never ran, ``b`` ran
+    in the stamped ``job-1``, the other shard never returned."""
+    return split_report(
+        None, _worker_stamped(), corners=[_unrun("a"), _ran("b", "job-1")]
+    )
+
+
+def _mutate(report, mutate):
+    with open(report) as handle:
+        data = json.load(handle)
+    mutate(data)
+    with open(report, "w") as handle:
+        json.dump(data, handle)
+    return report
+
+
+def _empty_job_id(data):
+    data["corners"][1]["job_id"] = ""
+    data["environment"]["remote"]["fleet"][1]["job_id"] = ""
+
+
+def _second_claim(data):
+    """An absent-capture job claims ``c``; ``c``'s row names the stamped job,
+    whose record does not list it."""
+    fleet = data["environment"]["remote"]["fleet"]
+    fleet[0] = {"job_id": "job-0", "corner_ids": ["c"], "worker_environment": _ABSENT}
+    fleet[1]["corner_ids"] = ["b"]
+    data["corners"].append(_ran("c", "job-1"))
+
+
+def _diagnostics(value):
+    return lambda data: data["corners"][0].update(diagnostics=value)
+
+
+_AMBIGUOUS = {
+    "null row": lambda data: data["corners"].__setitem__(0, None),
+    "string row": lambda data: data["corners"].__setitem__(0, "a"),
+    "unrun row unnamed": lambda data: data["corners"][0].pop("corner_id"),
+    "ran row unnamed": lambda data: data["corners"][1].pop("corner_id"),
+    "ran row blank name": lambda data: data["corners"][1].update(corner_id=" "),
+    "ran row list name": lambda data: data["corners"][1].update(corner_id=["b"]),
+    "shared name": lambda data: data["corners"][0].update(corner_id="b"),
+    "empty job_id": _empty_job_id,
+    "list job_id": lambda data: data["corners"][1].update(job_id=["job-1"]),
+    "conflicting attribution": _second_claim,
+    "corner_ids not a list": lambda data: data["environment"]["remote"]["fleet"][
+        1
+    ].update(corner_ids="b"),
+    "no diagnostics": lambda data: data["corners"][0].pop("diagnostics"),
+    "diagnostic not an object": _diagnostics(["lost_shard"]),
+    "list code": _diagnostics([{"code": []}]),
+    "object code": _diagnostics([{"code": {}}]),
+    "one bad code of two": _diagnostics([{"code": "lost_shard"}, {"code": []}]),
+}
+
+
+@pytest.mark.parametrize("mutate", _AMBIGUOUS.values(), ids=_AMBIGUOUS)
+def test_a_row_that_does_not_establish_who_ran_it_is_not_worker_verified(
+    split_report, mutate
+):
+    report = _partial(split_report)
+    assert check_sim_report(report)["status"] == "match"  # before the damage
+    _assert_not_worker_verified(check_sim_report(_mutate(report, mutate)))
+
+
+def test_a_malformed_diagnostic_code_stays_a_structured_result(split_report, capsys):
+    report = _mutate(_partial(split_report), _diagnostics([{"code": []}]))
+    code, result = _check(capsys, report)
+    assert code != 0
+    assert (result["status"], result["diagnosis"]) == ("drifted", "indeterminate")
+
+
+def test_covers_names_only_the_attributed_corners(split_report):
+    # Every slot is stamped, so the stamp stands without the partial-run
+    # exception; the rows that attribute no job are still not covered.
+    unnamed = _ran("", "job-0")
+    report = split_report(
+        _worker_stamped(),
+        _worker_stamped(),
+        corners=[
+            _unrun("a"),
+            _ran("b", "job-1"),
+            _ran("c", "job-elsewhere"),
+            unnamed,
+            None,
+        ],
+    )
+    result = check_sim_report(report)
+    assert (result["status"], result["diagnosis"]) == ("match", "intact")
+    assert result["pdk_stamp"]["covers"] == {
+        "corner_ids": ["b"],
+        "uncovered_corner_ids": ["a", "c"],
+    }
+    assert "covers 1 of 5 corners" in result["note"]
+
+
+def test_a_complete_report_still_needs_a_superseded_jobs_stamp(split_report):
+    # A retry replaced job-0's results, but no corner is one that never ran.
+    report = split_report(
+        _ABSENT,
+        _worker_stamped(),
+        corners=[_ran("a", "job-1"), _ran("b", "job-1")],
+    )
+    _assert_not_worker_verified(check_sim_report(report))
+
+
+def test_a_superseded_jobs_claim_on_a_retried_corner_is_no_conflict(split_report):
+    report = split_report(
+        _ABSENT,
+        _worker_stamped(),
+        corners=[_unrun("a"), _ran("b", "job-1")],
+    )
+
+    def claim_both_times(data):
+        for member in data["environment"]["remote"]["fleet"]:
+            member["corner_ids"] = ["b"]
+
+    result = check_sim_report(_mutate(report, claim_both_times))
+    assert (result["status"], result["diagnosis"]) == ("match", "intact")
+    assert result["pdk_stamp"]["covers"]["corner_ids"] == ["b"]

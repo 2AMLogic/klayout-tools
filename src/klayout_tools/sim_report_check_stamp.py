@@ -6,10 +6,16 @@ A split batch run keeps one ``environment.remote.fleet[]`` slot per shard,
 including a ``null`` one for a shard that never returned (a refused launch, an
 unfinished job under ``--collect-partial``). Such a slot supplied no result, so
 it does not have to carry a stamp for the corners that did run to be verified.
+
+That exception rests on the report's ``corners[]`` rows, so it applies only
+when some corner never ran and every row establishes which named corner it is,
+whether it ran and, if so, which recorded job produced it
+(:func:`_attributions`). Any other report needs a stamp from every slot.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any
 
@@ -50,7 +56,12 @@ def _worker_records(report: dict[str, Any]) -> list[tuple[str, Any]]:
     ]
 
 
-def _worker_stamps(report: dict[str, Any]) -> list[tuple[Any, dict[str, str] | None]]:
+def _name(value: Any) -> str | None:
+    """``value`` when it is a usable identifier (a non-blank string)."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _worker_stamps(report: dict[str, Any]) -> list[tuple[str | None, dict | None]]:
     """Per worker, its ``job_id`` and the PDK stamp it observed: a ``None``
     stamp for a capture that is not ``ok`` or carries none."""
     stamps = []
@@ -62,38 +73,84 @@ def _worker_stamps(report: dict[str, Any]) -> list[tuple[Any, dict[str, str] | N
             if isinstance(worker, dict) and worker.get("capture") == "ok"
             else None
         )
-        stamps.append((record.get("job_id"), stamp))
+        stamps.append((_name(record.get("job_id")), stamp))
     return stamps
 
 
-def _corners(report: dict[str, Any]) -> list[dict[str, Any]]:
+def _corners(report: dict[str, Any]) -> list[Any]:
+    """Every ``corners[]`` row, including one that is not an object: a garbled
+    row is an unknown corner, not an absent one."""
     corners = report.get("corners")
-    if not isinstance(corners, list):
-        return []
-    return [corner for corner in corners if isinstance(corner, dict)]
+    return corners if isinstance(corners, list) else []
 
 
-def _never_ran(corner: dict[str, Any]) -> bool:
-    """Whether this row stands in for a unit that never ran."""
+def _never_ran(corner: Any) -> bool | None:
+    """Whether this row stands in for a unit that never ran; ``None`` when its
+    diagnostics do not say."""
     from .sim_batch_resume import NEVER_RAN_CODES  # deferred: it imports sim_batch
 
-    diagnostics = corner.get("diagnostics")
-    return isinstance(diagnostics, list) and any(
-        isinstance(item, dict) and item.get("code") in NEVER_RAN_CODES
-        for item in diagnostics
+    diagnostics = corner.get("diagnostics") if isinstance(corner, dict) else None
+    if not isinstance(diagnostics, list):
+        return None
+    codes = [item.get("code") for item in diagnostics if isinstance(item, dict)]
+    if len(codes) != len(diagnostics) or not all(isinstance(c, str) for c in codes):
+        return None
+    return not NEVER_RAN_CODES.isdisjoint(codes)
+
+
+def _produced(report: dict[str, Any], job_id: str, corner_id: str) -> bool:
+    """Whether the report records the job ``job_id`` and nothing on that job's
+    record says it did not return ``corner_id``. A record that predates
+    ``corner_ids`` says nothing. Another job listing the corner too is no
+    conflict: a retry leaves the superseded job's record in ``fleet[]``."""
+    claims = [
+        member.get("corner_ids")
+        for _, member in _worker_records(report)
+        if isinstance(member, dict) and member.get("job_id") == job_id
+    ]
+    return bool(claims) and all(
+        ids is None or (isinstance(ids, list) and corner_id in ids) for ids in claims
     )
+
+
+def _attributions(report: dict[str, Any]) -> list[tuple[str, str | None] | None]:
+    """Per ``corners[]`` row, ``(corner_id, job_id)`` -- the job ``None`` for a
+    corner that never ran -- or ``None`` for a row that does not establish
+    both: one that is not an object, has no ``corner_id`` of its own (missing,
+    blank or shared with another row), does not say whether it ran, or ran
+    without naming a recorded job that produced it (:func:`_produced`)."""
+    corners = _corners(report)
+    names = [
+        _name(c.get("corner_id")) if isinstance(c, dict) else None for c in corners
+    ]
+    seen = Counter(names)
+    rows: list[tuple[str, str | None] | None] = []
+    for corner, corner_id in zip(corners, names, strict=True):
+        never_ran = _never_ran(corner)
+        if corner_id is None or seen[corner_id] > 1 or never_ran is None:
+            rows.append(None)
+        elif never_ran:
+            rows.append((corner_id, None))
+        else:
+            job_id = _name(corner.get("job_id"))
+            known = job_id is not None and _produced(report, job_id, corner_id)
+            rows.append((corner_id, job_id) if known else None)
+    return rows
 
 
 def _required_stamps(report: dict[str, Any]) -> list[dict[str, str] | None]:
     """The stamps that must all be present for the workers to vouch for the
-    report: one per worker, less the shards that supplied no result (issue
-    #12399). A shard is left out only when every corner that ran names, by
-    ``job_id``, a job the report records: an unattributed result could be any
-    shard's. With no result at all nothing is left out."""
+    report: one per worker, less, on a partial run, the shards that supplied no
+    result (issue #12399). A shard is left out only when some corner is
+    positively one that never ran, some corner ran, and every row is
+    attributed (:func:`_attributions`): a row that is not could be any
+    shard's."""
     workers = _worker_stamps(report)
-    recorded = [job for job, _ in workers if isinstance(job, str)]
-    ran = [c.get("job_id") for c in _corners(report) if not _never_ran(c)]
-    if not ran or any(job not in recorded for job in ran):
+    rows = _attributions(report)
+    established = [row for row in rows if row is not None]
+    ran = {job for _, job in established if job is not None}
+    partial = any(job is None for _, job in established)
+    if len(established) != len(rows) or not (ran and partial):
         return [stamp for _, stamp in workers]
     return [stamp for job, stamp in workers if job in ran]
 
@@ -126,17 +183,19 @@ def pdk_stamp(report: dict[str, Any]) -> dict[str, str] | None:
     return _stamp("provenance.pdk", get_path(report, ("provenance", "pdk")))
 
 
-def stamp_coverage(report: dict[str, Any]) -> dict[str, list[Any]] | None:
+def stamp_coverage(report: dict[str, Any]) -> dict[str, list[str]] | None:
     """Which corners the workers' stamp covers, for a report some of whose
-    corners never ran (issue #12399); ``None`` for a complete one. A covered
-    corner ran in a job whose own capture carries a stamp."""
+    corners never ran (issue #12399); ``None`` otherwise. Call it only when the
+    accepted stamp is a worker's: every job a corner is attributed to then
+    carries one. A row that attributes no job is not covered, and one without a
+    ``corner_id`` can be named in neither list."""
     corners = _corners(report)
     if not any(_never_ran(corner) for corner in corners):
         return None
-    stamped = [job for job, stamp in _worker_stamps(report) if job and stamp]
-    covers: dict[str, list[Any]] = {"corner_ids": [], "uncovered_corner_ids": []}
-    for corner in corners:
-        covered = not _never_ran(corner) and corner.get("job_id") in stamped
-        key = "corner_ids" if covered else "uncovered_corner_ids"
-        covers[key].append(corner.get("corner_id"))
+    covers: dict[str, list[str]] = {"corner_ids": [], "uncovered_corner_ids": []}
+    for corner, row in zip(corners, _attributions(report), strict=True):
+        if row is not None and row[1] is not None:
+            covers["corner_ids"].append(row[0])
+        elif isinstance(corner, dict) and _name(corner.get("corner_id")):
+            covers["uncovered_corner_ids"].append(corner["corner_id"])
     return covers
