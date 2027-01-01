@@ -1,57 +1,32 @@
-"""Terminal-equivalent reduced resistor networks from a solved resistance
-graph (issue #6899; Stage 3 netlist step of
-``docs/design/extract-fidelity-roadmap.md`` section 3.D3).
+"""Plan the resistor network between extracted card terminals and pins.
 
-:func:`reduce_terminal_network` turns a net's terminal-pair effective
-resistance matrix (:class:`~klayout_tools.extract_resistance_graph.
-TerminalResistanceMatrix.pair_resistance_ohm`) into the list of
-terminal-to-terminal resistors whose nodal network reproduces every pair
-value: the Kron reduction of the geometry-derived graph onto its device
-terminals. Mathematically, with ``R`` the ``T x T`` pair matrix and
-``J = I - 11^T / T`` the centering matrix, the reduced Laplacian is
-``L_red = pinv(-0.5 J R J)`` (the Klein-Randic identity ``pinv(L) = -0.5 J
-R J`` inverted; ``pinv`` is involutive on symmetric PSD matrices), and one
-resistor of ``1 / g_ij`` ohm between terminals ``i`` and ``j`` for every
-off-diagonal conductance ``g_ij = -L_red[i][j]``. Because ``L_red`` is a
-Schur complement of a Laplacian it is itself a Laplacian, so every
-``g_ij >= 0`` and no negative resistor is emitted; the property test proves
-it. A full reduction is dense -- ``T`` terminals give at most
-``T (T-1) / 2`` resistors (2016 at the graph build's ``MAX_GRAPH_TERMINALS``
-= 64 cap) -- and only numerically-zero conductances (``g < 1e-9 * max g``)
-are dropped. The emitted resistors must reproduce the input pair matrix to
-1e-6 relative tolerance in a grounded DC solve. A disconnected network keeps
-its legacy model, as does an inaccurate reduction of an ill-conditioned matrix.
-Two cases are resolved before the reduction (issue #10576): card terminals
-0 ohm apart become one node, and a device face alone on its conductor is left
-out when its card terminal has another, connected face.
+Small graphs use the Kron reduction of the pair resistance matrix R. For
+J = I - 11ᵀ/T the reduced Laplacian is pinv(-0.5 J R J). Each negative
+off-diagonal entry supplies a branch conductance. Verify the written values
+against the input pairs after tying card faces and dropping open landings.
 
-:func:`map_device_terminals` reserves graph ports with known extracted
-owners before matching the remaining terminals by device placement.
-Ambiguous matches keep the legacy network with ``terminal_mismatch``.
-
-:func:`network_written_report` classifies, per net, which network the
-emitted netlist actually carried (``reduced`` / ``scalar`` / ``legacy``) and
-why any fallback happened, reusing the ``resistance_source_reason``
-vocabulary of issues #5747/#2983 and adding only ``terminal_mismatch``,
-``mom_rlc_override`` and ``parasitic_variant``, which it cannot express.
-
+Large nets can instead keep the mesh with its internal nodes and parallel
+paths. Both writers use the same ownership, pin, budget and override checks.
 """
 
 from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from itertools import combinations
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._time_budget import checked
 from .extract_base import _MIN_PARASITIC_R_OHM
 from .extract_graph_budget import bounded_network_plan
+from .extract_graph_result import _legacy_fallback_reason as _legacy_fallback_reason
+from .extract_graph_result import map_report_terminals, record_refusal
+from .extract_graph_result import network_written_report as network_written_report
+from .extract_mesh_network import NetworkResistor, mesh_network
+from .extract_mesh_network import ResistorNetwork as ReducedNetwork
 from .extract_network_mapping import (
     PAIR_RESISTANCE_REL_TOL,
     TerminalMapping,
-    _map_extracted_terminals,
     distinct_ports,
     electrical_nodes,
     leave_out_isolated_faces,
@@ -62,6 +37,9 @@ from .extract_network_mapping import (
 from .extract_network_mapping import (
     parse_graph_terminal_position as parse_graph_terminal_position,
 )
+
+if TYPE_CHECKING:
+    from .extract_resistance_graph import ResistanceGraph
 
 #: Conductances below this fraction of the largest are numerically zero
 #: (terminal pairs the reduction left essentially disconnected) and are
@@ -80,39 +58,18 @@ _NEGATIVE_CONDUCTANCE_REL = 1e-6
 #: can tell a graph-derived network extraction from a series-sum one.
 RESISTANCE_NETWORK_MODEL_NOTE = (
     "opt-in (klt pex --resistance-network): every net whose resistance "
-    "graph solved ok with 3+ terminals and whose graph ports map to "
-    "its emitted terminals carries the Kron-reduced terminal "
-    "network in place of the star (per net: resistance_graph.network); all "
+    "graph ports map to its emitted terminals can carry the Kron-reduced "
+    "terminal network or, for large nets, the retained resistor mesh "
+    "(per net: resistance_graph.network); all "
     "other nets keep the model this block describes"
 )
-
-
-@dataclass(frozen=True)
-class NetworkResistor:
-    """One emitted terminal-to-terminal resistor (graph-terminal indices)."""
-
-    terminal_a: int
-    terminal_b: int
-    resistance_ohm: float
-
-
-@dataclass(frozen=True)
-class ReducedNetwork:
-    """The reduced terminal network of one solved pair matrix.
-
-    Each ``coincident`` group lists the graph terminals (card representatives
-    and the pin) that are one electrical node; ``resistors`` name its first."""
-
-    resistors: tuple[NetworkResistor, ...]
-    dropped_conductances: int
-    coincident: tuple[tuple[int, ...], ...] = ()
 
 
 def _invert_spd(matrix: list[list[float]]) -> list[list[float]] | None:
     """The inverse of a small symmetric positive-definite matrix by
     Gauss-Jordan with partial pivoting, or ``None`` when a pivot vanishes
     (numerically singular input -- a disconnected or degenerate terminal
-    set). Pure Python: the terminal cap (64) keeps this tiny."""
+    set). Used by the terminal-matrix reduction and its DC verification."""
     n = len(matrix)
     scale = max(abs(v) for row in matrix for v in row)
     work = [
@@ -191,7 +148,10 @@ def _reduced_laplacian(
 
 
 def reduce_terminal_network(
-    pair_resistance_ohm: Sequence[Sequence[float | None]], *, minimum_ohm: float = 0.0
+    pair_resistance_ohm: Sequence[Sequence[float | None]],
+    *,
+    minimum_ohm: float = 0.0,
+    detail: dict[str, Any] | None = None,
 ) -> tuple[ReducedNetwork | None, str | None]:
     """The Kron-reduced terminal network of one solved pair matrix.
 
@@ -212,17 +172,22 @@ def reduce_terminal_network(
         for row in pair_resistance_ohm
     ]
     gamma = _reduced_laplacian(finite)
+    evidence = {} if detail is None else detail
     if gamma is None:
+        evidence.update(check="invert_centered_matrix")
         return None, "singular_system"
     conductances = [(i, j, -gamma[i][j]) for i in range(n) for j in range(i + 1, n)]
     largest = max(g for _i, _j, g in conductances)
     if largest <= 0.0:
+        evidence.update(check="positive_conductance", largest_siemens=largest)
         return None, "singular_system"
-    return _resistors_from_conductances(conductances, largest, finite, minimum_ohm)
+    return _resistors_from_conductances(
+        conductances, largest, finite, minimum_ohm, evidence
+    )
 
 
 def _short_device_ports(
-    matrix: list[list[float]], groups: Sequence[Sequence[int]]
+    matrix: list[list[float]], groups: Sequence[Sequence[int]], detail: dict[str, Any]
 ) -> bool:
     """Update the effective resistances for the ideal shorts within each group."""
     for group in groups:
@@ -232,6 +197,11 @@ def _short_device_ports(
             if r_ab == 0:
                 continue
             if r_ab < 0:
+                detail.update(
+                    check="shorted_pair_resistance",
+                    graph_port_indices=[a, b],
+                    resistance_ohm=r_ab,
+                )
                 return False
             # Store the columns before updating any entry in-place.
             delta = [row[a] - row[b] for row in matrix]
@@ -244,7 +214,9 @@ def _short_device_ports(
 
 
 def _reduce_mapped_network(
-    pairs: Sequence[Sequence[float | None]], mapping: TerminalMapping
+    pairs: Sequence[Sequence[float | None]],
+    mapping: TerminalMapping,
+    detail: dict[str, Any] | None = None,
 ) -> tuple[ReducedNetwork | None, str | None]:
     """Short each node's ports and eliminate open landings before Kron reduction.
 
@@ -258,6 +230,7 @@ def _reduce_mapped_network(
     An open port draws zero current, so removing its row/column from an
     effective-resistance matrix already eliminates it electrically.
     """
+    evidence = {} if detail is None else detail
     connected = [i for i in range(len(pairs)) if i not in mapping.isolated_faces]
     if _pair_matrix_unavailable([[pairs[i][j] for j in connected] for i in connected]):
         return None, "pair_resistance_unavailable"
@@ -265,14 +238,17 @@ def _reduce_mapped_network(
     pins = {(pin,) for pin in mapping.pin_indices}
     terminals.extend((pin,) for pin in mapping.pin_indices)
     if len(terminals) < 2:
+        evidence.update(check="distinct_endpoints", endpoint_count=len(terminals))
         return None, "terminal_mismatch"
-    nodes = electrical_nodes(pairs, terminals)
+    nodes = electrical_nodes(pairs, terminals, evidence)
     if nodes is None:
         return None, "singular_system"
     if any(len(pins.intersection(node)) > 1 for node in nodes):
         return None, "coincident_labels"  # two pins cannot be one node
     matrix = [[float(v or 0.0) for v in row] for row in pairs]
-    if not _short_device_ports(matrix, [distinct_ports(pairs, n) for n in nodes]):
+    if not _short_device_ports(
+        matrix, [distinct_ports(pairs, n) for n in nodes], evidence
+    ):
         return None, "singular_system"
     coincident = tuple(
         tuple(terminal[0] for terminal in node) for node in nodes if len(node) > 1
@@ -282,9 +258,11 @@ def _reduce_mapped_network(
         return ReducedNetwork((), 0, coincident), None
     projected = [[matrix[i][j] for j in keep] for i in keep]
     reduced, reason = reduce_terminal_network(
-        projected, minimum_ohm=_MIN_PARASITIC_R_OHM
+        projected, minimum_ohm=_MIN_PARASITIC_R_OHM, detail=evidence
     )
     if reduced is None:
+        if "pair" in evidence:
+            evidence["graph_port_indices"] = [keep[i] for i in evidence.pop("pair")]
         return None, reason
     return ReducedNetwork(
         tuple(
@@ -298,7 +276,7 @@ def _reduce_mapped_network(
 
 def _verify_pair_resistances(
     resistors: Sequence[NetworkResistor], expected: Sequence[Sequence[float]]
-) -> str | None:
+) -> tuple[str, dict[str, Any]] | None:
     """Check the as-written network against each input pair by a grounded DC solve."""
     n = len(expected)
     laplacian = [[0.0] * n for _ in range(n)]
@@ -311,7 +289,7 @@ def _verify_pair_resistances(
         laplacian[b][a] -= g
     grounded = _invert_spd([row[1:] for row in laplacian[1:]])
     if grounded is None:
-        return "pair_resistance_unavailable"
+        return "pair_resistance_unavailable", {"check": "invert_written_network"}
     impedance = [[0.0] * n, *[[0.0, *row] for row in grounded]]
     for i in checked(range(n)):
         for j in range(i):
@@ -321,7 +299,13 @@ def _verify_pair_resistances(
             if not math.isclose(
                 resistance, expected[i][j], rel_tol=PAIR_RESISTANCE_REL_TOL
             ):
-                return "singular_system"
+                return "singular_system", {
+                    "check": "dc_pair_resistance",
+                    "pair": [i, j],
+                    "expected_ohm": expected[i][j],
+                    "written_ohm": resistance,
+                    "rel_tol": PAIR_RESISTANCE_REL_TOL,
+                }
     return None
 
 
@@ -330,68 +314,30 @@ def _resistors_from_conductances(
     largest: float,
     expected: Sequence[Sequence[float]],
     minimum_ohm: float,
+    detail: dict[str, Any],
 ) -> tuple[ReducedNetwork | None, str | None]:
     """Drop numerically zero conductances, then verify the surviving network."""
     resistors: list[NetworkResistor] = []
     dropped = 0
     for i, j, g in conductances:
         if g < -_NEGATIVE_CONDUCTANCE_REL * largest:
+            detail.update(
+                check="negative_conductance", pair=[i, j], conductance_siemens=g
+            )
             return None, "singular_system"
         if g < _ZERO_CONDUCTANCE_REL * largest:
             dropped += 1
             continue
         resistors.append(NetworkResistor(i, j, max(minimum_ohm, 1.0 / g)))
     if not resistors:
+        detail.update(check="surviving_conductances")
         return None, "singular_system"
     refusal = _verify_pair_resistances(resistors, expected)
     if refusal:
-        return None, refusal
+        reason, evidence = refusal
+        detail.update(evidence)
+        return None, reason
     return ReducedNetwork(tuple(resistors), dropped), None
-
-
-def network_written_report(
-    graph: Mapping[str, Any],
-    *,
-    emit_selected_resistance: bool,
-    reduced: bool,
-    resistor_count: int | None,
-    fallback_reason: str | None,
-) -> dict[str, Any]:
-    """The additive ``resistance_graph.network`` block for one net (present
-    only when the emission mode is on): which network the written netlist
-    carried and, for anything but ``reduced``, why not.
-
-    ``scalar`` is the two-terminal graph net whose
-    ``selected_resistance_ohm`` issue #4037's ``emit_selected_resistance``
-    writes; ``reduced`` is this issue's terminal network; every other net is
-    ``legacy`` with a reason -- the emission-time token
-    (``terminal_mismatch`` / ``singular_system`` / ``mom_rlc_override`` /
-    ``parasitic_variant``) when the mode itself caused the fallback, else
-    the net's established fallback vocabulary (first ``unsupported``
-    diagnostic code, else ``resistance_source_reason``)."""
-    written = "reduced" if reduced else "legacy"
-    if not reduced and graph.get("resistance_source") == "graph":
-        written = "scalar" if emit_selected_resistance else "legacy"
-    if fallback_reason is None and written == "legacy":
-        fallback_reason = _legacy_fallback_reason(graph)
-    return {
-        "written": written,
-        "resistor_count": resistor_count if reduced else None,
-        "fallback_reason": fallback_reason,
-    }
-
-
-def _legacy_fallback_reason(graph: Mapping[str, Any]) -> str | None:
-    """Why a non-reduced net kept the legacy network, in the established
-    vocabulary: the first diagnostic ``code`` for an ``unsupported`` graph
-    (``klt extract`` sorts them by code, so this is deterministic), else the
-    graph's own ``resistance_source_reason``."""
-    if graph.get("status") == "unsupported":
-        for diagnostic in graph.get("diagnostics") or []:
-            code = diagnostic.get("code") if isinstance(diagnostic, dict) else None
-            if code:
-                return str(code)
-    return graph.get("resistance_source_reason")
 
 
 def _legacy_star_comparison(graph: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -426,7 +372,40 @@ def reduced_network_report(
         resistor_count=len(network.resistors) if network else None,
         fallback_reason=reason if network is None else None,
     )
+    if network is not None:
+        graph_report["network"]["written"] = network.model
     graph_report["legacy_star_comparison"] = _legacy_star_comparison(graph_report)
+
+
+def mapped_network(
+    report: dict[str, Any], mesh: ResistanceGraph | None, mapping: TerminalMapping
+) -> tuple[ReducedNetwork | None, TerminalMapping, str | None]:
+    detail: dict[str, Any] = {}
+    if mesh is None:
+        pairs = report["pair_resistance_ohm"]
+        mapping = leave_out_isolated_faces(mapping, report["terminals"], pairs)
+        network, reason = _reduce_mapped_network(pairs, mapping, detail)
+        stage = "terminal_reduction"
+    else:
+        network, mapping, reason = mesh_network(mesh, mapping, detail)
+        stage = "mesh_emission"
+        if mapping.isolated_faces:
+            report["diagnostics"].append(
+                {
+                    "code": "terminals_disconnected",
+                    "message": "isolated device faces omitted from the mesh",
+                    "detail": {
+                        "graph_ports": [
+                            report["terminals"][i] for i in mapping.isolated_faces
+                        ]
+                    },
+                }
+            )
+    if reason is not None and (
+        detail or reason in ("terminal_mismatch", "singular_system")
+    ):
+        record_refusal(report, reason, stage, detail)
+    return network, mapping, reason
 
 
 @bounded_network_plan
@@ -472,18 +451,17 @@ def reduced_network_plan(
         and graph_report.get("resistance_source_reason") == "terminal_count_not_two"
         and terminal_refs
     ):
-        mapping, reason = _map_extracted_terminals(
-            graph_report["terminals"],
+        mapping, reason = map_report_terminals(
+            graph_report,
             terminal_refs,
             entry.get("_device_port_owners", ()),
             entry.get("_network_external_pins", 0),
+            unverified=entry.get("_unverified_terminals", ()),
         )
         if mapping is not None:
-            pairs = graph_report["pair_resistance_ohm"]
-            mapping = leave_out_isolated_faces(
-                mapping, graph_report["terminals"], pairs
+            network, mapping, reason = mapped_network(
+                graph_report, entry.get("_network_mesh"), mapping
             )
-            network, reason = _reduce_mapped_network(pairs, mapping)
     if isinstance(graph_report, dict):
         reduced_network_report(
             graph_report,

@@ -68,6 +68,7 @@ from .extract_abstract import (
     _def_net_name_probes,
 )
 from .extract_detect_diode_near_miss import _extraction_deck_name
+from .extract_finfet_owners import merge_terminal_points, record_terminal_points
 from .extract_net_locations import extracted_netlist
 from .extract_probes import _extend_finfet_probes, _finfet_probes
 from .extract_spef import ExtractError
@@ -158,6 +159,7 @@ def _make_combiner() -> Any:
                 return False
             for name in (NFIN_PARAM, FINGERS_PARAM, "W"):
                 a.set_parameter(name, a.parameter(name) + b.parameter(name))
+            merge_terminal_points(a, b, swapped=(sa, da) != (sb, db))
             for terminal in (s, g, d, bulk):
                 b.disconnect_terminal(terminal)
             return True
@@ -221,18 +223,14 @@ class _Channel:
 
 
 def _ordered_source_drain(neighbours: Iterable[Any]) -> tuple[Any, Any]:
-    """The channel's two S/D neighbours as ``(source, drain)``, ordered by
-    geometry rather than by region iteration order.
+    """The channel's two S/D neighbours as ``(source, drain)``: the one whose
+    bbox sorts first by ``(left, bottom, right, top)`` is the source.
 
-    A merged :class:`klayout.db.Region` iterates in an order that is an
-    implementation detail of its storage -- it differs between the macOS and
-    Linux ``klayout`` wheels -- so taking the neighbours "as iterated" made
-    the S/D assignment (and with it the emitted ``M… D G S B`` card and the
-    JSON ``nets``) depend on the host platform (issue #3154). The rule here
-    is fixed: the neighbour whose bbox sorts first by ``(left, bottom,
-    right, top)`` is the source. S/D interchange stays electrically legal
-    (LVS and the parallel-finger combiner both accept it); this only makes
-    the choice reproducible.
+    A merged :class:`klayout.db.Region` iterates in storage order, which
+    differs between the macOS and Linux ``klayout`` wheels, so taking the
+    neighbours "as iterated" made the S/D assignment (and the emitted card and
+    JSON ``nets``) host-dependent (issue #3154). Interchange stays legal to
+    LVS and the parallel-finger combiner; this only makes it reproducible.
     """
 
     def key(polygon: Any) -> tuple[int, int, int, int]:
@@ -321,6 +319,7 @@ def _make_extractor(
     class_name: str,
     deck: FinFETExtractionDeck,
     findings: list[dict[str, Any]],
+    record_fingers: bool,
 ) -> Any:
     import klayout.db as kdb
 
@@ -369,6 +368,8 @@ def _make_extractor(
             device.set_parameter(NFIN_PARAM, float(ch.fins.count()))
             device.set_parameter(FINGERS_PARAM, 1.0)
             source, drain = _ordered_source_drain(ch.neighbours.each())
+            if record_fingers:
+                record_terminal_points(device, ch.dbu, source, drain, ch.polygon)
             self.define_terminal(device, cls.terminal_id("S"), 0, source)
             self.define_terminal(device, cls.terminal_id("D"), 0, drain)
             self.define_terminal(device, cls.terminal_id("G"), 2, ch.polygon)
@@ -625,6 +626,7 @@ def _extract_devices(
     layers: _Layers,
     deck: FinFETExtractionDeck,
     findings: list[dict[str, Any]],
+    record_fingers: bool,
 ) -> None:
     sides = (
         (0, layers.nchannel, layers.nsd, layers.nbody),
@@ -636,7 +638,7 @@ def _extract_devices(
                 continue
             layers.register(part, f"channel_{polarity}_{tag}")
             l2n.extract_devices(
-                _make_extractor(classes[polarity], deck, findings),
+                _make_extractor(classes[polarity], deck, findings, record_fingers),
                 {"SD": sd, "G": part, "P": layers.gate, "W": body, "FIN": layers.fin},
             )
 
@@ -741,7 +743,7 @@ def _connect_beol(
         l2n.connect(metals[index], via)
         l2n.connect(via, metals[index + 1])
     labels = [
-        (metals[index], label_ld, f"metal{index + 1}_label")
+        (metals[index], label_ld, f"metal{index}_label")  # graph role numbering
         for index, label_ld in enumerate(deck.metal_labels[: len(metals)])
     ]
     labels.append((layers.well, deck.well_label, "well_label"))
@@ -865,7 +867,8 @@ def _extract_with_parasitics(
 
     findings = _layer_findings(layers, layout.dbu)
     _raise_findings(findings, deck_name)
-    _extract_devices(l2n, layers, deck, findings)
+    fingers = bool(parasitics_options.get("emit_resistance_network"))  # rewires cards
+    _extract_devices(l2n, layers, deck, findings, fingers)
     _raise_findings(findings, deck_name)
     _extract_passives(l2n, layers)
 
@@ -970,11 +973,8 @@ def extract_netlist_tuple(
     **options: Any,
 ) -> tuple[Any, ...]:
     """Return ``extract._extract_netlist``'s 14-tuple; planar-only slots stay empty."""
-    parasitics_options = {
-        key: value
-        for key, value in options.items()
-        if key == "parasitics_top_cell_only" or key.startswith("resistance_")
-    }
+    prefixes = ("parasitics_top_", "resistance_", "emit_resistance_")
+    parasitics_options = {k: v for k, v in options.items() if k.startswith(prefixes)}
     netlist, warnings, parasitic_nets = _extract_with_parasitics(
         layout,
         top_cell,

@@ -28,10 +28,15 @@ extract_parasitic_body -> extract_parasitics_emit -> extract_parasitics``.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
-from typing import Any
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
 
 from .extract_base import _MIN_PARASITIC_R_OHM, spice_safe_net_name
+
+if TYPE_CHECKING:
+    from .extract_mesh_network import ResistorNetwork
+    from .extract_network_mapping import TerminalMapping
+    from .extract_parasitics_emit import EmitContext, NetSite
 
 #: ``kdb.Net`` property key tagging every node ``_inject_parasitics``
 #: creates (and the original net it descends from) with the *identity of that
@@ -99,7 +104,9 @@ def _emitted_capacitance_ff(cap_device: Any) -> float:
     return cap_device.parameter("C") * 1e15
 
 
-def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> str:
+def _unique_net_name(
+    base: str, existing: set[str], suffix: str = "__par", *, casefolded: bool = False
+) -> str:
     """A SPICE-safe internal parasitic-node name derived from ``base`` that
     does not collide with any already-present net name (an underscore suffix,
     not a dot, so ngspice never mistakes it for a hierarchy separator).
@@ -107,14 +114,16 @@ def _unique_net_name(base: str, existing: set[str], suffix: str = "__par") -> st
     ``suffix`` defaults to the original ``__par`` shunt-node suffix (issue
     #216/#283); the star topology (issue #592) also derives per-terminal
     "leg" net names from this same collision-avoidance logic with a
-    ``__t<i>``-style suffix."""
+    ``__t<i>``-style suffix. For a case-folded reservation set, compare the
+    folded candidate but keep its original spelling in the deck."""
     candidate = f"{base}{suffix}"
-    if candidate not in existing:
+    key = candidate.casefold() if casefolded else candidate
+    if key not in existing:
         return candidate
     counter = 2
-    while f"{base}{suffix}{counter}" in existing:
+    while f"{key}{counter}" in existing:
         counter += 1
-    return f"{base}{suffix}{counter}"
+    return f"{candidate}{counter}"
 
 
 def _deck_net_names(named: Iterable[tuple[int, str]]) -> dict[int, str]:
@@ -332,10 +341,11 @@ def _node_holders(
     """The graph node of every leg (device legs, then pins), and the leg that
     holds each node: the hub, else a pin, else the node's first device leg. A
     pin comes before a device leg, so 0 ohm never leaves a pin unconnected."""
-    graph_of_leg = [*mapping.graph_indices, *mapping.pin_indices]
-    for group in coincident:
-        graph_of_leg = [group[0] if g in group else g for g in graph_of_leg]
-    first_pin = len(mapping.graph_indices)
+    representative = {port: group[0] for group in coincident for port in group}
+    graph_of_leg = [
+        representative.get(i, i) for i in (*mapping.graph_indices, *mapping.pin_indices)
+    ]
+    first_pin = len(mapping.device_groups)
     leg_of_graph = {graph_of_leg[hub_index]: hub_index}
     for i in (*range(first_pin, len(graph_of_leg)), *range(first_pin)):
         leg_of_graph.setdefault(graph_of_leg[i], i)
@@ -343,48 +353,15 @@ def _node_holders(
 
 
 def emit_reduced_network(
-    circuit: Any,
-    res_class: Any,
-    cap_class: Any,
-    ground: Any,
-    ground_uid: int,
-    integ: Any,
-    entry: dict[str, Any],
-    net: Any,
-    net_uid: int,
-    terminal_refs: list[Any],
-    graph_report: dict[str, Any],
-    network: Any,
-    mapping: Any,
-    existing_names: set[str],
-    instance_name: str,
-    origin_id: int,
-    record_slice_topology: bool,
-    *,
-    read_capacitance_ff: Callable[[Any], float],
-    leg_base: str,
+    ctx: EmitContext, site: NetSite, network: ResistorNetwork, mapping: TerminalMapping
 ) -> tuple[Any, str, list[int], list[dict[str, Any]], int, float]:
-    """Emit one net's Kron-reduced terminal network (issue #6899; the Stage
-    3 netlist step of ``docs/design/extract-fidelity-roadmap.md`` 3.D3):
-    one resistor per surviving terminal pair between per-terminal leg nets
-    -- no hub, no star legs, no series-summed stub resistance in the
-    current path.
-
-    An explicitly mapped pin keeps the original net and its own node. A net
-    with several pins gets one more pin net for each of the others (issue
-    #10720). Otherwise the middle device terminal keeps the original net, which
-    also serves as the coupling attachment point. Terminals the network
-    calls coincident (0 ohm apart, issue #10576) share one leg net, a pin's
-    net when a pin is among them. The net's ground capacitance splits equally
-    across the N emitted nodes (the
-    documented first-increment rule; per-node capacitance from the graph
-    itself is the roadmap's open question). Returns ``(hub, hub_name,
-    leg_uids, terminal_reports, device_count, emitted_r_ohm)``.
-    ``read_capacitance_ff`` reads each node capacitor's value back for the
-    integrity record (see :func:`_emitted_capacitance_ff`). Each fresh leg
-    is named after ``leg_base``, the node the written deck gives the net
-    (issue #9557).
-    """
+    """Attach cards and pins, distribute ground C among their distinct nodes,
+    then write the plan's resistors, including any retained mesh nodes."""
+    entry, net, net_uid = site.entry, site.net, site.net_uid
+    terminal_refs, origin_id = site.terminal_refs, site.origin_id
+    leg_base = ctx.leg_base(origin_id, entry["net"])
+    terminals = entry["resistance_graph"]["terminals"]
+    graph_indices = mapping.graph_indices
     first_pin = len(terminal_refs)
     terminal_count = first_pin + len(mapping.pin_indices)
     hub_index = first_pin if mapping.pin_indices else terminal_count // 2
@@ -393,11 +370,13 @@ def emit_reduced_network(
     leg_uids = [net_uid] * terminal_count
     graph_of_leg, leg_of_graph = _node_holders(mapping, network.coincident, hub_index)
     if mapping.pin_names:
-        legs[first_pin:] = _separate_pin_nets(circuit, net, mapping.pin_names)
+        legs[first_pin:] = _separate_pin_nets(ctx.circuit, net, mapping.pin_names)
         leg_names[first_pin:] = mapping.pin_names
         for i in range(first_pin + 1, terminal_count):
-            _tag_slice_origin(legs[i], origin_id, record_slice_topology)
-            leg_uids[i] = integ.add_node(spice_safe_net_name(leg_names[i]), origin_id)
+            _tag_slice_origin(legs[i], origin_id, ctx.record_slice_topology)
+            leg_uids[i] = ctx.integ.add_node(
+                spice_safe_net_name(leg_names[i]), origin_id
+            )
     node_c_farad = entry["capacitance_ff"] * 1e-15 / len(leg_of_graph)
     device_count = 0
     terminal_reports: list[dict[str, Any]] = []
@@ -407,12 +386,9 @@ def emit_reduced_network(
         holder = leg_of_graph[graph_of_leg[i]]
         if holder != hub_index:
             if holder == i:
-                leg_name = _unique_net_name(leg_base, existing_names, suffix=f"__t{i}")
-                existing_names.add(leg_name)
-                legs[i] = circuit.create_net(leg_name)
-                leg_names[i] = leg_name
-                _tag_slice_origin(legs[i], origin_id, record_slice_topology)
-                leg_uids[i] = integ.add_node(spice_safe_net_name(leg_name), origin_id)
+                leg_names[i], legs[i], leg_uids[i] = ctx.mint_node(
+                    leg_base, origin_id, suffix=f"__t{i}"
+                )
             legs[i], leg_names[i] = legs[holder], leg_names[holder]
             leg_uids[i] = leg_uids[holder]
             device.disconnect_terminal(terminal_def.id())
@@ -423,45 +399,35 @@ def emit_reduced_network(
                 "terminal": terminal_def.name,
                 # Report-boundary escape (issue #1162), same rationale as
                 # the star/ladder paths' own entries.
-                "leg_net": spice_safe_net_name(leg_names[i]),
+                "leg_net": spice_safe_net_name(leg_names[holder]),
                 # The geometry-derived graph terminal this leg was matched
                 # to (issue #6899's terminal mapping).
-                "graph_terminal": graph_report["terminals"][mapping.graph_indices[i]],
+                "graph_terminal": terminals[graph_indices[i]],
             }
         )
         if len(mapping.device_groups[i]) > 1:
             terminal_reports[-1]["graph_terminals"] = [
-                graph_report["terminals"][j] for j in mapping.device_groups[i]
+                terminals[j] for j in mapping.device_groups[i]
             ]
     for i in sorted(leg_of_graph.values()):
-        node_cap = circuit.create_device(cap_class, f"{instance_name}_n{i}")
-        node_cap.connect_terminal("A", legs[i])
-        node_cap.connect_terminal("B", ground)
-        node_cap.set_parameter("C", node_c_farad)
-        device_count += 1
-        integ.add_ground_capacitor(
-            f"{instance_name}_n{i}",
-            leg_uids[i],
-            ground_uid,
-            read_capacitance_ff(node_cap),
-            origin_id,
+        ctx.add_ground_capacitor(
+            f"{site.instance_name}_n{i}", legs[i], leg_uids[i], node_c_farad, origin_id
         )
+        device_count += 1
+    nodes = {port: (legs[i], leg_uids[i]) for port, i in leg_of_graph.items()}
+    for index in range(network.internal_node_count):
+        _, mesh_net, uid = ctx.mint_node(leg_base, origin_id, suffix=f"__m{index}")
+        nodes[len(terminals) + index] = (mesh_net, uid)
     emitted = 0.0
     for k, resistor in enumerate(network.resistors):
-        resistor_ohm = max(resistor.resistance_ohm, _MIN_PARASITIC_R_OHM)
-        r_dev = circuit.create_device(res_class, f"{instance_name}_g{k}")
-        r_dev.connect_terminal("A", legs[leg_of_graph[resistor.terminal_a]])
-        r_dev.connect_terminal("B", legs[leg_of_graph[resistor.terminal_b]])
-        r_dev.set_parameter("R", resistor_ohm)
-        device_count += 1
-        emitted += resistor_ohm
-        integ.add_resistor(
-            f"{instance_name}_g{k}",
-            leg_uids[leg_of_graph[resistor.terminal_a]],
-            leg_uids[leg_of_graph[resistor.terminal_b]],
-            resistor_ohm,
-            origin_id,
+        a, uid_a = nodes[resistor.terminal_a]
+        b, uid_b = nodes[resistor.terminal_b]
+        ohms = max(resistor.resistance_ohm, _MIN_PARASITIC_R_OHM)
+        ctx.add_resistor(
+            f"{site.instance_name}_g{k}", a, b, ohms, (uid_a, uid_b), origin_id
         )
+        device_count += 1
+        emitted += ohms
     return (
         legs[hub_index],
         leg_names[hub_index],

@@ -37,7 +37,7 @@ in ``extract_base``.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -534,6 +534,7 @@ def _measure_ground_roles(
     resistance_ports: Sequence[ResistancePort],
     resistor_bodies: Mapping[str, kdb.Region] | None,
     excluded_metal: Mapping[tuple[int, int], kdb.Region],
+    emit_resistance_network: bool,
 ) -> tuple[_GroundMeasurements, DeclaredPortCollector, dict[str, kdb.Region]]:
     """Pass 1 over ``nets``, in order: each net's non-metal ground R/C
     (unaffected by coupling) plus, per net, each metal level's raw region/
@@ -570,6 +571,7 @@ def _measure_ground_roles(
         resistor_bodies=resistor_bodies,
         drawn=drawn,
         pin_labels=pin_labels,
+        network=emit_resistance_network,
     )
     # Always on (issue #10571): counts and prices the cuts, no graph mesh or solve.
     landing_inventory = CutLandingInventory(l2n, deck, parasitics_deck)
@@ -654,6 +656,7 @@ def _compute_parasitics(
     resistance_ports: Sequence[ResistancePort] = (),
     resistor_bodies: Mapping[str, kdb.Region] | None = None,
     mom_caps: MomCapMetal | None = None,
+    emit_resistance_network: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
     """Compute one first-order lumped ``(R, C)`` per net, plus net-to-net
     vertical-overlap coupling capacitance, from the extracted per-net/
@@ -921,6 +924,7 @@ def _compute_parasitics(
         pin_labels=pin_labels,
         parasitics_top_cell_only=parasitics_top_cell_only,
         excluded_metal=excluded_metal,
+        emit_resistance_network=emit_resistance_network,
     )
     deduction_um2, coupled_pairs = compute_coupling_with_poly(
         circuit,
@@ -1277,6 +1281,7 @@ def _inject_parasitics(
     emit_selected_resistance: bool = False,
     emit_resistance_network: bool = False,
     safe_spice_names: bool = False,
+    tied_ports: Collection[str] = (),
 ) -> dict[str, Any]:
     """Inject a star-topology parasitic RC per net (or a distributed
     multi-segment ladder for a caller-declared subset, see below), plus one
@@ -1293,18 +1298,12 @@ def _inject_parasitics(
     ``resistance_ohm``. ``False`` (the default, and what ``klt extract``
     always passes) is the legacy-scalar netlist.
 
-    ``emit_resistance_network`` (issue #6899, internal -- only ``klt pex
-    --resistance-network`` sets it, which also sets
-    ``emit_selected_resistance``) writes the Kron-reduced terminal network
-    of :func:`klayout_tools.extract_resistance_network` in place of the star
-    for every net whose graph solved ``ok`` with three or more terminals
-    and whose graph ports can be reduced onto its emitted terminals. Two-
-    terminal graph nets keep the ``emit_selected_resistance`` scalar, and
-    every other net keeps the star/Gamma-shunt model, reported per net in
-    the additive ``resistance_graph.network`` block. Requires
-    ``resistance_graph=True`` and refuses ``--spef`` (the SPEF writer
-    models the star/ladder only). ``False`` (the default) is byte-identical
-    to before.
+    ``klt pex --resistance-network`` enables ``emit_resistance_network``
+    and ``emit_selected_resistance``. A mapped multi-terminal net writes a
+    Kron-reduced network or a retained mesh. Two-terminal graph nets keep
+    the selected scalar. Other nets keep the star/Gamma-shunt model.
+    ``resistance_graph.network`` reports the model for each net. This mode
+    requires ``resistance_graph=True`` and refuses ``--spef``.
 
     ``mom_rlc_inductor`` (``(net_name, inductance_nh)``, issue #988, Epic
     #709 Phase 3a) -- ``None`` unless ``--mom-rlc-net`` was given together
@@ -1468,8 +1467,8 @@ def _inject_parasitics(
         # every capacitor emitter (issue #8384).
         _emitted_capacitance_ff,
         safe_spice_names,
+        split_pin_names(parasitic_nets).union(tied_ports),
     )
-    ctx.existing_names |= split_pin_names(parasitic_nets)
     nets_by_id = {net.cluster_id: net for net in circuit.each_net()}
     options = _NetOptions(
         distributed_rc_nets,
@@ -1739,8 +1738,8 @@ def _record_injected_net(
             # series inductor, `0.0` unless `--mom-rlc-net` named this net.
             "inductance_nh": emission.inductance_nh,
             "hub_net": spice_safe_net_name(emission.hub_name),
-            # Additive field (issue #977): `"lumped"`, `"distributed"`, or
-            # (issue #6899) `"reduced"`.
+            # Written RC model: lumped star, distributed ladder, Kron-reduced
+            # network, or retained conductor mesh.
             "rc_model": emission.rc_model,
             "terminals": emission.terminal_reports,
             # Additive field (issue #977): the ladder's per-segment

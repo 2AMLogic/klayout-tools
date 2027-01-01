@@ -16,13 +16,14 @@ from typing import TYPE_CHECKING, Any
 from .extract_base import SPICE_HIERARCHY_SEPARATOR, spice_safe_net_name
 from .extract_graph_mesh import reference_mesh_cuts
 from .extract_graph_ports import PinSite, add_promoted_pin_port, pin_label_sites
+from .extract_graph_result import _legacy_fallback_reason, map_report_terminals
+from .extract_mesh_network import MeshCandidate
 from .extract_network_mapping import (
     PortOwner,
     TerminalMapping,
-    _map_extracted_terminals,
     distinct_ports,
-    leave_out_isolated_faces,
 )
+from .extract_pin_ties import retie_split_pins as retie_split_pins
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -104,17 +105,16 @@ class PinLabelScope:
 
         def add_pins(ports: list[PortInput], roles: list[RoleInput]) -> None:
             split.pins, split.pointed = _place_pins(ports, roles, usable, dbu, tied)
+            split.mesh.enabled = not split.pointed  # point probes verify every pair
 
         try:
             usable = _usable_sites(net, sites, self, tied)
-            candidate = build(add_pins=add_pins)
-            if split.pointed and (
-                reason := _point_reason(build, candidate, usable, dbu, tied)
-            ):
-                raise _StaysJoined(reason)
+            candidate = build(add_pins=add_pins, mesh=split.mesh)
+            if split.pointed:
+                _check_point_pins(build, candidate, usable, dbu, tied)
             split.graph, split.owners = candidate
         except _StaysJoined as refusal:
-            split.reason = refusal.args[0]
+            split.reason, split.diagnostics = refusal.args[0], refusal.diagnostics
             split.graph, split.pins = None, ()
 
 
@@ -210,12 +210,15 @@ class SplitPins:
     owners: Sequence[PortOwner] = field(default_factory=tuple)
     pointed: bool = False
     written: bool = False
+    mesh: MeshCandidate = field(default_factory=MeshCandidate)
+    #: Diagnostics of a refusal whose graph was discarded.
+    diagnostics: Sequence[Mapping[str, Any]] = ()
 
     def report(self, override: str | None) -> dict[str, Any]:
         """The additive ``resistance_graph.network.pin_labels`` block.
         ``override`` is the fallback that kept the net off this path."""
         pins = self.pins if self.written else ()
-        return {
+        report = {
             "labels": [spice_safe_net_name(label) for label in self.labels],
             "separate_pins": self.written,
             "reason": None if self.written else self.reason or override,
@@ -228,10 +231,22 @@ class SplitPins:
                 for pin in pins
             ],
         }
+        if self.reason and not self.written:
+            found = (self.graph or {}).get("diagnostics", self.diagnostics)
+            if notes := [n for n in found if n["code"] == self.reason]:
+                report["diagnostics"] = notes
+        return report
 
 
 class _StaysJoined(Exception):
-    """The labels cannot be separate pins; ``args[0]`` is the reason."""
+    """The labels cannot be separate pins; ``args[0]`` is the reason.
+    ``diagnostics`` are those of the graph that refused, if one did."""
+
+    def __init__(
+        self, reason: str, diagnostics: Sequence[Mapping[str, Any]] = ()
+    ) -> None:
+        super().__init__(reason)
+        self.diagnostics = diagnostics
 
 
 def _usable_sites(
@@ -317,8 +332,6 @@ def _place_pins(
 
 
 def _point_graph_refusal(graph: Mapping[str, Any]) -> str | None:
-    from .extract_resistance_network import _legacy_fallback_reason
-
     if (
         graph["status"] != "ok"
         or graph.get("resistance_source_reason") == "terminal_mismatch"
@@ -350,6 +363,27 @@ def _place_probe(
             max(1, side // 4),
         )
         roles[index] = replace(role, extra_cut_x=x, extra_cut_y=y)
+
+
+def _check_point_pins(
+    build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
+    candidate: tuple[dict[str, Any], list[PortOwner]],
+    sites: Sequence[PinSite],
+    dbu: float,
+    tied: bool,
+) -> None:
+    """Refuse the split unless its point contacts pass the probe check. The
+    refusal keeps the diagnostics of the last graph checked, which is the one
+    that refused."""
+    checked_graphs = [candidate[0]]
+
+    def recording_build(**options: Any) -> tuple[dict[str, Any], list[PortOwner]]:
+        result = build(**options)
+        checked_graphs.append(result[0])
+        return result
+
+    if reason := _point_reason(recording_build, candidate, sites, dbu, tied):
+        raise _StaysJoined(reason, checked_graphs[-1].get("diagnostics", ()))
 
 
 def _point_reason(
@@ -385,8 +419,7 @@ def _point_reason(
 
 
 def split_pin_names(entries: Iterable[Mapping[str, Any]]) -> set[str]:
-    """Every pin name a split may write, so no internal node is minted under
-    one of them first."""
+    """Every pin name a split may write, to reserve before minting internal nodes."""
     return {
         pin.name
         for entry in entries
@@ -400,10 +433,7 @@ def split_pin_plan(
 ) -> tuple[ReducedNetwork | None, TerminalMapping | None]:
     """Reduce the split graph and install it on success. An isolated device
     face can be omitted (#10576). A disconnected pin refuses the split."""
-    from .extract_resistance_network import (
-        _legacy_fallback_reason,
-        _reduce_mapped_network,
-    )
+    from .extract_resistance_network import mapped_network
 
     split: SplitPins | None = entry.get("_split_pins")
     if split is None or split.graph is None:
@@ -416,29 +446,26 @@ def split_pin_plan(
         split.reason = _legacy_fallback_reason(graph)
         return None, None
     terminals = graph["terminals"]
-    mapping, split.reason = _map_extracted_terminals(
-        terminals,
-        terminal_refs,
-        split.owners,
-        len(split.pins),
-        max_pins=len(split.pins),
+    pin_count = len(split.pins)
+    mapping, split.reason = map_report_terminals(
+        graph, terminal_refs, split.owners, pin_count, max_pins=pin_count
     )
     if mapping is None:
         return None, None
-    pairs = graph["pair_resistance_ohm"]
-    mapping = leave_out_isolated_faces(mapping, terminals, pairs)
-    hub, *others = (terminals.index(pin.terminal) for pin in split.pins)
+    port_index = {name: i for i, name in enumerate(terminals)}
+    hub, *others = (port_index[pin.terminal] for pin in split.pins)
     mapping = replace(
         mapping,
         pin_index=hub,
         other_pins=tuple(others),
         pin_names=tuple(pin.name for pin in split.pins),
     )
-    network, split.reason = _reduce_mapped_network(pairs, mapping)
+    network, mapping, split.reason = mapped_network(graph, split.mesh.graph, mapping)
     if network is None:
         return None, None
     if split.pointed and any(
-        len(distinct_ports(pairs, (group,))) > 1 for group in mapping.connected_groups
+        len(distinct_ports(graph["pair_resistance_ohm"], (group,))) > 1
+        for group in mapping.connected_groups
     ):
         # Reduction shorts each card's ports together. The verified pair
         # resistances only apply if it adds no new conducting paths.
@@ -447,53 +474,3 @@ def split_pin_plan(
     entry["resistance_graph"] = graph
     split.written = True
     return network, mapping
-
-
-def _split_tie(tie: Mapping[str, Any], split: SplitPins) -> list[dict[str, Any]]:
-    """What is left of ``tie``: labels at one position stay tied to that pin,
-    and names without a position stay tied to the first pin."""
-    placed = {label for pin in split.pins for label in pin.labels}
-    unplaced = [n for n in (tie["pin"], *tie["tied_pins"]) if n not in placed]
-    left = []
-    for pin in split.pins:
-        names = [*pin.labels[1:], *(unplaced if pin is split.pins[0] else ())]
-        if names:
-            left.append({"net": tie["net"], "pin": pin.name, "tied_pins": names})
-    return left
-
-
-def retie_split_pins(
-    parasitic_nets: tuple[list[dict[str, Any]], Any, Any] | None,
-    pin_renames: Mapping[str, Any] | None,
-    warnings: list[str],
-) -> None:
-    """Replace the ties of every net written with separate pins, in place, and
-    correct the finding that announced them. A no-op for every other run."""
-    ties = (pin_renames or {}).get("ties")
-    if not ties or parasitic_nets is None or pin_renames is None:
-        return
-    split_at = {
-        label: entry["_split_pins"]
-        for entry in parasitic_nets[0]
-        if "_split_pins" in entry and entry["_split_pins"].written
-        for label in entry["_split_pins"].labels
-    }
-    kept: list[dict[str, Any]] = []
-    for tie in ties:
-        split = split_at.get(tie["pin"])
-        if split is None:
-            kept.append(tie)
-            continue
-        kept.extend(_split_tie(tie, split))
-        message = (
-            f"promoted pin net '{tie['net']}' carries 2+ declared pin names "
-            f"({', '.join(split.labels)}) -- written as separate `.SUBCKT` ports "
-            f"({', '.join(pin.name for pin in split.pins)}) with the extracted "
-            "route resistance between them instead of a zero-ohm tie -- issue "
-            "#10720"
-        )
-        for finding in pin_renames["findings"]:
-            if finding["net"] == tie["net"] and finding["message"] in warnings:
-                warnings[warnings.index(finding["message"])] = message
-                finding["message"] = message
-    ties[:] = kept

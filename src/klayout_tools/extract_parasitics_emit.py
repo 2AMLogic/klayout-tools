@@ -5,8 +5,8 @@ the distributed ladder split and capacitor read-back.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Collection, Mapping
+from dataclasses import InitVar, dataclass, field
 from typing import Any
 
 from .extract_abstract import _sanitize_instance_name
@@ -28,8 +28,8 @@ class EmitContext:
     ``identity_name`` gives a net's unescaped identity spelling (it is
     ``_net_identity_name``, which lives one import level up). Both minting
     namespaces are derived from it once, over the circuit's nets in order,
-    before anything is minted: ``existing_names``, the collision-avoidance
-    namespace that fresh leg/hub nodes are minted into (mutated as nodes are
+    before anything is minted: ``existing_names``, the case-folded SPICE
+    namespace that fresh internal nodes are minted into (mutated as nodes are
     created), and ``deck_names``, each net's name in the written deck, write-time
     aliases included (issue #9557; ``safe_spice_names`` is ``--safe-spice-names``,
     which aliases every duplicate). ``integ`` is the run's
@@ -47,20 +47,23 @@ class EmitContext:
     record_slice_topology: bool
     read_capacitance_ff: Callable[[Any], float]
     safe_spice_names: bool = False
+    reserved_ports: InitVar[Collection[str]] = ()
     existing_names: set[str] = field(init=False)
     deck_names: dict[int, str] = field(init=False)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self, reserved_ports: Collection[str]) -> None:
         named = [
             (net.cluster_id, self.identity_name(net)) for net in self.circuit.each_net()
         ]
-        self.existing_names = {name for _, name in named}
         aliases = circuit_spice_aliases(
             self.circuit, all_duplicates=self.safe_spice_names
         )
         self.deck_names = _deck_net_names(
             [(net_id, aliases.get(net_id, name)) for net_id, name in named]
         )
+        self.existing_names = {name.casefold() for _, name in named}
+        self.existing_names.update(name.casefold() for name in self.deck_names.values())
+        self.existing_names.update(name.casefold() for name in reserved_ports)
 
     def leg_base(self, net_id: int, label: str) -> str:
         """What a leg net of the net ``net_id`` is named after: ``label``, its
@@ -79,8 +82,10 @@ class EmitContext:
         ``existing_names`` and the integrity record, and tagged with its
         origin when slice topology is recorded.
         """
-        name = _unique_net_name(base, self.existing_names, suffix=suffix)
-        self.existing_names.add(name)
+        name = _unique_net_name(
+            base, self.existing_names, suffix=suffix, casefolded=True
+        )
+        self.existing_names.add(name.casefold())
         node = self.circuit.create_net(name)
         _tag_slice_origin(node, origin_id, self.record_slice_topology)
         return name, node, self.integ.add_node(spice_safe_net_name(name), origin_id)
@@ -253,34 +258,14 @@ def emit_reduced_branch(
     a :class:`NetEmission`. ``mapping`` and the graph report are non-None
     whenever ``reduced_network_plan`` returned a plan."""
     hub, hub_name, leg_uids, terminal_reports, device_count, emitted_r_ohm = (
-        emit_reduced_network(
-            ctx.circuit,
-            ctx.res_class,
-            ctx.cap_class,
-            ctx.ground,
-            ctx.ground_uid,
-            ctx.integ,
-            site.entry,
-            site.net,
-            site.net_uid,
-            site.terminal_refs,
-            site.entry["resistance_graph"],
-            network,
-            mapping,
-            ctx.existing_names,
-            site.instance_name,
-            site.origin_id,
-            ctx.record_slice_topology,
-            read_capacitance_ff=ctx.read_capacitance_ff,
-            leg_base=ctx.leg_base(site.origin_id, site.entry["net"]),
-        )
+        emit_reduced_network(ctx, site, network, mapping)
     )
     return NetEmission(
         hub,
         hub_name,
         site.net_uid,
         emitted_r_ohm,
-        rc_model="reduced",
+        rc_model=network.model,
         leg_uids=leg_uids,
         terminal_reports=terminal_reports,
         r_count=len(network.resistors),

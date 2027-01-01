@@ -699,22 +699,6 @@ def _unconverged(result: dict[str, Any]) -> bool:
     return any(c["reason"] == "not_converged" for c in result["components"])
 
 
-def _singular(terminals: tuple[str, ...], solves: int) -> TerminalResistanceMatrix:
-    return _no_result(
-        "unsupported",
-        terminals,
-        (
-            GraphDiagnostic(
-                "singular_system",
-                "the resistor network has no finite solution for a "
-                "terminal-bearing component",
-                {},
-            ),
-        ),
-        solves,
-    )
-
-
 def terminal_resistance_matrix(
     graph: ResistanceGraph,
     *,
@@ -780,7 +764,18 @@ def terminal_resistance_matrix(
         )
         solves += used
         if not ok:
-            return _singular(names, solves)
+            refusal = GraphDiagnostic(
+                "singular_system",
+                "the resistor network has no finite solution for a "
+                "terminal-bearing component",
+                {
+                    "stage": "graph_solve",
+                    "check": "unit_current_transfer",
+                    "source": group[used],
+                    "reference": group[0],
+                },
+            )
+            return _no_result("unsupported", names, (refusal,), solves)
 
     diagnostics: list[GraphDiagnostic] = []
     if len(members) > 1:

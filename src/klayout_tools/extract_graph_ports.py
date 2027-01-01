@@ -18,7 +18,9 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from . import extract_graph_budget as budget
 from ._time_budget import checked
+from .decks.finfet import FinFETExtractionDeck
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
+from .extract_finfet_owners import contact_owner_rule
 from .extract_graph_admission import build_admitted_graph
 from .extract_graph_mesh import boundary_lookup
 from .extract_graph_mos import (
@@ -26,7 +28,6 @@ from .extract_graph_mos import (
     capacitor_plate_ports,
     device_ports_for_role,
     graph_port_name,
-    mos_contact_owners,
     mos_graph_inputs,
     mos_sd_layers,
     plate_attachments,
@@ -39,6 +40,7 @@ from .extract_graph_pin_sites import (  # noqa: F401  (moved here, #11573)
     pin_label_sites,
     promoted_pin_site,
 )
+from .extract_graph_result import graph_port_result
 from .extract_graph_terminals import (
     GraphCut,
     ResistorEnds,
@@ -47,16 +49,12 @@ from .extract_graph_terminals import (
     index_resistor_bodies,
     resistor_ends,
     resistor_heads,
-    terminal_details,
 )
-from .extract_network_mapping import (
-    _grouped_terminal_mismatch,
-    _pair_ownership_mismatch,
-)
+from .extract_mesh_network import MeshCandidate, large_terminal_set
+from .extract_network_mapping import _pair_ownership_mismatch
 from .extract_network_mapping import (
     _with_selected_resistance as _with_selected_resistance,
 )
-from .extract_resistance_split import split_report
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -188,9 +186,18 @@ class ResistanceGraphCollector:
         resistor_bodies: Mapping[str, kdb.Region] | None = None,
         caps: ResistanceGraphCaps | None = None,
         pin_labels: PinLabelScope | None = None,
+        network: bool = False,
     ) -> None:
         self._l2n = l2n
         self._pin_labels = pin_labels
+        # ``--resistance-network``: large terminal sets keep their mesh.
+        self._network = network
+        # A network rewires FinFET cards, so their V0s need owners.
+        self._finfet = (
+            extraction_deck
+            if network and isinstance(extraction_deck, FinFETExtractionDeck)
+            else None
+        )
         self._label_layers = pin_label_layers(l2n) if enabled else {}
         self._enabled = enabled
         self._r_cut_ohm = r_cut_ohm
@@ -289,6 +296,10 @@ class ResistanceGraphCollector:
                 self._l2n, net, self._plates, dbu
             )
             external_pins = net.pin_count() + net.subcircuit_pin_count()
+            unverified: set[tuple[int, int]] = set()
+            contact_owners = contact_owner_rule(
+                self._l2n, net, self._finfet, dbu, unverified
+            )
             build = partial(
                 _resistance_graph_and_owners,
                 mos_roles + self._roles[net],
@@ -303,18 +314,23 @@ class ResistanceGraphCollector:
                 mos_ports=[*mos_ports, *plate_ports],
                 device_count=net.terminal_count(),
                 external_pins=external_pins,
-                contact_owners=partial(mos_contact_owners, self._l2n, net, dbu=dbu),
+                contact_owners=contact_owners,
                 caps=self._caps,
                 unattached_plates=unattached,
                 heads=resistor_heads(
                     self._l2n, net, dbu, self._resistor_bodies, self._end_classes
                 ),
             )
-            graph, port_owners = build(pin_site=promoted_pin_site(*labels))
+            mesh = MeshCandidate() if self._network else None
+            graph, port_owners = build(pin_site=promoted_pin_site(*labels), mesh=mesh)
+            if mesh is not None and mesh.graph is not None:
+                entry["_network_mesh"] = mesh.graph
             entry["resistance_graph"] = graph
             entry["_network_external_pins"] = external_pins
             if port_owners:
                 entry["_device_port_owners"] = port_owners
+            if unverified:
+                entry["_unverified_terminals"] = sorted(unverified)
             if scope is not None and plan is not None:
                 scope.solve(*plan, net, dbu, build)
 
@@ -406,12 +422,13 @@ def _resistance_graph_and_owners(
     caps: ResistanceGraphCaps | None = None,
     add_pins: Callable[[list[PortInput], list[RoleInput]], None] | None = None,
     unattached_plates: int = 0,
+    mesh: MeshCandidate | None = None,
     probe_bound: Literal["upper", "lower"] | None = None,
     heads: Sequence[ResistorHead] = (),
     sub_metals: Sequence[SubMetalLanding] = (),
 ) -> tuple[dict[str, Any], list[PortOwner]]:
     """Build the graph at physical terminals and keep their card ownership."""
-    from .extract_resistance_graph import RoleInput, terminal_resistance_matrix
+    from .extract_resistance_graph import RoleInput
 
     resolver = cut_resistance_resolver(r_cut_ohm, deck)
     joins = _graph_landings_and_ports(roles, contacts, vias, dbu, resolver, sub_metals)
@@ -433,6 +450,13 @@ def _resistance_graph_and_owners(
     device_to_pin = (
         bool(sub_metals and mos_ports) and device_count == external_pins == 1
     )
+    # At the crossover the pin must be a port: a card is not the pin.
+    pin_required = (
+        add_pins is None
+        and mesh is not None
+        and external_pins > 0
+        and large_terminal_set(len(ports) + 1)
+    )
     # A grouped reduction must keep the external pin independent of every card.
     if add_pins is not None:
         add_pins(ports, role_inputs)
@@ -441,6 +465,7 @@ def _resistance_graph_and_owners(
         device_to_pin
         or lone_face
         or ambiguous_pair
+        or pin_required
         or len(ports) > max(2, device_count)
     ):
         add_promoted_pin_port(ports, role_inputs, pin_site, dbu)
@@ -453,48 +478,18 @@ def _resistance_graph_and_owners(
 
         graph = probe_mesh(graph, role_inputs, size_caps(caps), probe_bound)
         budget.note_graph_size(len(graph.terminals), len(graph.nodes))
-    matrix = terminal_resistance_matrix(graph, dbu=dbu)
-    grouped_mismatch = False
-    if grouping is not None and grouping.owners is not None:
-        port_owners = list(grouping.owners)
-        if len(grouping.ports) < len(ports):
-            grouped_mismatch = _grouped_terminal_mismatch(
-                matrix.terminals, port_owners, device_count, external_pins
-            )
-    terminal_mismatch = (
-        grouped_mismatch
-        or (unattached_plates > 0 and matrix.status == "ok")
-        or (len(matrix.terminals) == 2 and _pair_ownership_mismatch(port_owners))
-        or (
-            device_to_pin
-            and len(matrix.terminals) == 2
-            and _grouped_terminal_mismatch(
-                matrix.terminals, port_owners, device_count, external_pins
-            )
-        )
+    return graph_port_result(
+        graph,
+        grouping,
+        ports,
+        port_owners,
+        ends,
+        mesh=mesh,
+        dbu=dbu,
+        legacy_ohm=legacy_resistance_ohm,
+        device_count=device_count,
+        external_pins=external_pins,
+        unattached_plates=unattached_plates,
+        device_to_pin=device_to_pin,
+        pin_required=pin_required,
     )
-    reported = (
-        graph.diagnostics
-        if graph.status != "ok"
-        else (*graph.diagnostics, *matrix.diagnostics)
-    )
-    diagnostics = [
-        {"code": d.code, "message": d.message, "detail": d.detail} for d in reported
-    ]
-    diagnostics.sort(key=lambda d: (d["code"], d["message"]))
-    report = {
-        "status": matrix.status,
-        "terminals": list(matrix.terminals),
-        "pair_resistance_ohm": [list(row) for row in matrix.pair_resistance_ohm],
-        **split_report(matrix),
-        "terminal_details": terminal_details(
-            matrix.terminals, ports if grouping is None else grouping.ports, ends
-        ),
-        "legacy_resistance_ohm": legacy_resistance_ohm,
-        "nodes": len(graph.nodes),
-        "edges": len(graph.edges),
-        "diagnostics": diagnostics,
-    }
-    return _with_selected_resistance(
-        report, terminal_mismatch=terminal_mismatch
-    ), port_owners

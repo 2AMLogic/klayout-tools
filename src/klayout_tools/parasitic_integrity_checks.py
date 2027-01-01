@@ -69,7 +69,7 @@ def _check_open(
     Zero required terminals cannot support the check either (nothing to
     connect); one required terminal is vacuously connected (``pass``).
     """
-    if net.rc_model not in ("distributed", "reduced"):
+    if net.rc_model not in ("distributed", "reduced", "mesh"):
         return {
             "status": "not_applicable",
             "reason": "lumped model: terminal legs attach to the hub by "
@@ -338,7 +338,9 @@ def _check_poly_dominance(
         "details_truncated": truncated,
         "reason": None,
     }
-    if net.rc_model == "reduced":
+    if net.rc_model == "mesh":
+        block["reason"] = "mesh resistors come directly from the conductor graph"
+    elif net.rc_model == "reduced":
         block["reason"] = (
             "reduced network: the legs come from the solved resistance "
             "graph, not the lumped role sum"

@@ -148,10 +148,14 @@ def test_probe_lower_bound_must_fit_the_graph_cap(tmp_path, cross_check):
         tmp_path, _pad_and_wire(60000), resistance_graph_caps={"max_nodes": 2250}
     )
     assert run.ports == ["AIN|PAD"]
-    assert run.labels("AIN|PAD")["reason"] == "graph_too_large"
+    pin_labels = run.labels("AIN|PAD")
+    assert pin_labels["reason"] == "graph_too_large"
     candidate, upper, lower = cross_check
     assert candidate["status"] == upper["status"] == "ok"
-    (diagnostic,) = lower["diagnostics"]
+    # The refused probe graph is discarded; the public block keeps its limit.
+    (diagnostic,) = pin_labels["diagnostics"]
+    assert diagnostic == lower["diagnostics"][0]
+    assert diagnostic["code"] == "graph_too_large"
     assert diagnostic["detail"]["nodes"] > diagnostic["detail"]["max_nodes"] == 2250
 
 
@@ -298,7 +302,10 @@ def test_a_square_pad_on_a_cut_back_mesh_stays_joined(
     monkeypatch.setattr(extract_graph_mesh, "SPREAD_CELLS", 0)
     run = _Run(tmp_path, _pad_and_wire(60000))
     assert run.ports == ["AIN|PAD"]
-    assert run.labels("AIN|PAD") == {
+    pin_labels = run.labels("AIN|PAD")
+    (diagnostic,) = pin_labels.pop("diagnostics")
+    assert diagnostic["code"] == "spreading_mesh_reduced"
+    assert pin_labels == {
         "labels": ["AIN", "PAD"],
         "separate_pins": False,
         "reason": "spreading_mesh_reduced",
@@ -444,7 +451,7 @@ def test_point_split_stays_joined_if_emission_would_short_verified_paths(monkeyp
     # Emission would short them and invalidate the comparison of raw pairs.
     monkeypatch.setattr(
         extract_pin_split,
-        "_map_extracted_terminals",
+        "map_report_terminals",
         lambda *_, **__: (TerminalMapping(((0, 1),), None), None),
     )
     pins = (SplitPin("AIN", ("AIN",), "pin:AIN"), SplitPin("PAD", ("PAD",), "pin:PAD"))
