@@ -310,6 +310,17 @@ def declares_params(corners_spec: dict[str, Any]) -> bool:
     )
 
 
+def units_carry_params_key(corners_spec: Any) -> bool:
+    """Whether any ``corners.units`` record has a ``params`` key, an empty map
+    included (issue #12441). A runner before ``0.10.11`` refuses the key as
+    unknown, so a worker is sent such a list's expanded points instead of the
+    list. Tolerates a malformed ``corners`` or ``units`` value."""
+    units = corners_spec.get("units") if isinstance(corners_spec, dict) else None
+    return isinstance(units, list) and any(
+        isinstance(unit, dict) and "params" in unit for unit in units
+    )
+
+
 def _expand_corner_units(
     corners_spec: dict[str, Any], exclude_spec: list[dict[str, Any]]
 ) -> list[CornerPoint]:

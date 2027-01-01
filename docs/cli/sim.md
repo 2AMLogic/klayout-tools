@@ -7293,7 +7293,6 @@ gets this signal.
 | `corners.process[].sections[]` (object form) | 0.7.0 |
 | `corners.params` | 0.8.0 |
 | `corners.units` | 0.8.0 |
-| `corners.units[].params` | unreleased |
 | `corners.temperature_param` | 0.8.0 |
 | `corners.options` | 0.8.0 |
 | `options.ngspice_init` | 0.7.0 |
@@ -7316,6 +7315,25 @@ gets this signal.
 | `lossless supply_v corner_id spelling` | unreleased |
 | `options.mem_per_worker_mb` | unreleased |
 | `options.waveform_vectors` | unreleased |
+
+**`corners.units[].params` has no row**
+([#12441](https://github.com/2AMLogic/klayout-tools/issues/12441)). A runner
+parses the `params` key of a raw `corners.units` record only from `0.10.11`
+(#10667; `git tag --contains 781d7e606` starts at `v0.10.11`). An older one
+refuses the record for an unknown key, and only once the job has launched. No
+`remote`/`batch` worker is sent that key: when any record of the list has one,
+an empty `{}` included, the client expands the list itself and ships the
+points, which is what each shard of a `--hosts N` run already carried. The
+request therefore needs only the `corners.units` row, and the `corners.params`
+row (mandatory) when a map is non-empty. It runs on a `0.10.10` runner as one
+job or sharded, whether submitted blocking, with `--submit-only` or as a
+`--batch-set` member. The pre-launch gates of those two rows are unchanged: a
+published image older than `0.8.0` is still refused before anything is
+uploaded or launched, under `runner_version_check: "warn"` too
+(`batch_runner_feature_unsupported`), and a configured `--dry-run` reports the
+same code as the submit. (A list whose maps are all empty uses only the
+`corners.units` row, which `"warn"` relaxes to a warning.) A list in which no
+record has a `params` key is forwarded unchanged.
 
 `options.mem_per_worker_mb` ([#8348](https://github.com/2AMLogic/klayout-tools/issues/8348),
 `d04612718`) landed on `main` on 2026-12-01, after v0.9.2, and no tag contains
@@ -18315,11 +18333,21 @@ records, each executed exactly as given with no crossing
   PWL/PULSE source is rescaled to (no `alter` is emitted). A unit missing the
   rail is a `SimError` naming the unit index. Per-unit waveform lists are not
   supported.
-- Works on every backend, including `remote`/batch (the worker re-expands the
-  same list). Units with `params` go through the `corners.params` runner
-  checks, including `params_unsupported_worker`. An image that has
-  `corners.units` but was built before #10667 refuses the record's `params`
-  key before any simulation.
+- Works on every backend, including `remote`/batch. A list in which no record
+  has a `params` key is forwarded, and the worker re-expands it. When any
+  record has one, an empty map included, the client expands the list and sends
+  the worker its points instead
+  ([#12441](https://github.com/2AMLogic/klayout-tools/issues/12441)). That
+  holds for one job and for a `--hosts N` split, and for a blocking run,
+  `--submit-only` and each `--batch-set` member. A runner built before #10667
+  (before `0.10.11`) refuses the raw key but reads the points, so the request
+  runs there as well; before #12441 its unsharded form launched and then failed
+  on the runner with `corners.units[0] has unknown key(s) params`. Units with
+  `params` still go through the `corners.params` runner checks. A published
+  image older than `0.8.0` is refused before any upload or launch, under
+  `runner_version_check: "warn"` too (`batch_runner_feature_unsupported`), and
+  a configured `--dry-run` reports the same code. A worker that does not echo
+  a unit's values fails the run with `params_unsupported_worker`.
 
 ### Per-section corner libraries
 
