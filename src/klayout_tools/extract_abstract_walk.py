@@ -32,7 +32,7 @@ def split_touching(
     """``region`` split into the polygons in contact with ``probe`` and the rest.
 
     Between rectilinear shapes the overlap test is exact. With ``slanted``
-    geometry on either side, also test against the probe grown by 1 DBU (slack
+    geometry on either side, also test against the probe grown by 2 DBU (slack
     for the rounding of merged diagonals) and against its edges, an exact
     geometric test that finds the shallow tips the scanner collapses. Both can
     only keep more.
@@ -40,7 +40,7 @@ def split_touching(
     if not slanted:
         hit, rest = region.split_interacting(probe)
         return hit, rest
-    hit, rest = region.split_interacting(probe.sized(1))
+    hit, rest = region.split_interacting(probe.sized(2))
     touched, rest = rest.split_interacting(probe.edges())
     return hit + touched, rest
 
