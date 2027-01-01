@@ -185,7 +185,10 @@ leaked: 1 leak(s) in 1 file(s)
   is pattern-based it works on any machine, which is the point — a CI runner
   shares nothing with the machine that wrote the record.
 - Each Windows home path produces one finding, even when JSON doubles the
-  backslashes. The finding preserves the path's spelling and source line number.
+  backslashes. Escaped newlines and tabs in JSON separate paths without
+  changing the physical line number. Findings preserve the source spelling.
+- Commas and semicolons separate adjacent home paths. The scan keeps them
+  in a filename unless another home path follows.
 - `kind` is `home-path` for the above, or `identifier` for a caller-supplied
   identifier (hostname/login/home directory) when calling
   `find_leaks(text, extra_identifiers=[…])` from Python. The CLI passes none,

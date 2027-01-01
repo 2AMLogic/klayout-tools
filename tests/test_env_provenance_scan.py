@@ -22,14 +22,59 @@ def test_find_leaks_keeps_a_separate_posix_home_path(text):
     ]
 
 
+@pytest.mark.parametrize(
+    ("first", "separator", "second"),
+    [
+        ("/home/alice/a.gds", ",", r"C:\Users\bob\b.gds"),
+        (r"C:\Users\alice\bin", ";", "/home/bob/bin"),
+        ("/home/alice/a,b;c.gds", ",", "C:/Users/bob/b,c;d.gds"),
+        ("C:/Users/alice/bin", ":", "/Users/bob/bin"),
+    ],
+)
+def test_find_leaks_separates_paths_at_delimiters(first, separator, second):
+    text = f"PATH={first}{separator}{second}"
+    assert [leak["match"] for leak in ep.find_leaks(text)] == [first, second]
+
+
+def test_find_leaks_distinguishes_json_whitespace_from_windows_separators():
+    path = r"C:\Users\alice\new\test.gds"
+    assert ep.find_leaks(f'file="{path}"') == [
+        {"kind": "home-path", "match": path, "line": 1}
+    ]
+    record = json.dumps({"log": f"input:\n{path}\r\n\t/Users/bob/b.gds\nfinished"})
+    assert ep.find_leaks(record) == [
+        {"kind": "home-path", "match": r"C:\\Users\\alice\\new\\test.gds", "line": 1},
+        {"kind": "home-path", "match": "/Users/bob/b.gds", "line": 1},
+    ]
+
+
+def test_find_leaks_preserves_trailing_backslashes_and_verbatim_identifiers():
+    record = json.dumps({"log": "C:\\Users\\alice\\\nfinished"})
+    assert ep.find_leaks(record, extra_identifiers=[r"alice\\\nfinished"]) == [
+        {"kind": "home-path", "match": r"C:\\Users\\alice\\", "line": 1},
+        {"kind": "identifier", "match": r"alice\\\nfinished", "line": 1},
+    ]
+
+
+def test_find_leaks_preserves_unicode_escapes_inside_the_path():
+    log = "input:\u00a0" + r"C:\Users\alice\café.gds" + "\vfinished"
+    assert ep.find_leaks(json.dumps({"log": log})) == [
+        {"kind": "home-path", "match": r"C:\\Users\\alice\\caf\u00e9.gds", "line": 1}
+    ]
+
+
 def test_find_leaks_ignores_an_escaped_windows_placeholder():
     assert ep.find_leaks(json.dumps({"file": r"C:\Users\<author>\a.gds"})) == []
 
 
-@pytest.mark.parametrize(("indent", "line"), [(None, 1), (2, 2)])
-def test_cli_scan_escaped_windows_home_path(tmp_path, capsys, indent, line):
+@pytest.mark.parametrize(
+    ("prefix", "indent", "line"),
+    [("", None, 1), ("", 2, 2), ("input:\n", None, 1), ("input:\t", None, 1)],
+)
+def test_cli_scan_escaped_windows_home_path(tmp_path, capsys, prefix, indent, line):
     record = tmp_path / "record.json"
-    record.write_text(json.dumps({"file": r"C:\Users\someone\a.gds"}, indent=indent))
+    log = prefix + r"C:\Users\someone\a.gds"
+    record.write_text(json.dumps({"log": log}, indent=indent))
     command = ["env-provenance", "scan", str(record)]
     match = r"C:\\Users\\someone\\a.gds"
 

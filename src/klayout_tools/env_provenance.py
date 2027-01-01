@@ -131,16 +131,20 @@ UNKNOWN_HOST_ID = f"{HOST_ID_PREFIX}unknown"
 #: login (``ci``, ``rw``) matches everywhere and would make the scan useless.
 _MIN_IDENTIFIER_LENGTH = 3
 
-#: Scan raw lines, where a Windows backslash may be doubled by JSON encoding.
-_WINDOWS_SEP = r"(?:/|\\{1,2})"
+# Only treat escapes as whitespace inside JSON strings. In a plain Windows
+# path, \new is a folder. In JSON, \\new is that folder and \n is a newline.
+_JSON_ESCAPE_RE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
+_JSON_STRING_RE = re.compile(rf'"(?:[^"\\]++|{_JSON_ESCAPE_RE.pattern})*+"')
 
-#: One finditer pass consumes the drive-qualified path before its ``/Users/``
-#: suffix can match as a separate POSIX home. Require a plausible user name
-#: (excluding ``<author>``) and stop at the closing quote of a JSON string.
+_WINDOWS_SEP = r"(?:/|\\{1,2})"
+_WINDOWS_HOME = rf"[A-Za-z]:{_WINDOWS_SEP}Users{_WINDOWS_SEP}[A-Za-z0-9._-]+"
+_POSIX_HOME = r"/(?:Users|home)/[A-Za-z0-9._-]+"
+# Only end a filename at punctuation when another home path follows it.
+_NEXT_HOME = rf"[,;:|](?:{_WINDOWS_HOME}|{_POSIX_HOME})"
+_PATH_TAIL = rf'[^\s"]*?(?=$|[\s"]|{_NEXT_HOME})'
 _HOME_PATH_RE = re.compile(
-    rf"(?<![\w.-])[A-Za-z]:{_WINDOWS_SEP}Users{_WINDOWS_SEP}"
-    rf'[A-Za-z0-9._-]+(?:{_WINDOWS_SEP}[^\s"]*)?'
-    r'|(?<![\w./~-])/(?:Users|home)/[A-Za-z0-9._-]+(?:/[^\s"]*)?'
+    rf"(?<![\w.-]){_WINDOWS_HOME}(?:[\\/]{_PATH_TAIL})?"
+    rf"|(?<![\w./~-]){_POSIX_HOME}(?:/{_PATH_TAIL})?"
 )
 
 
@@ -197,32 +201,27 @@ def opaque_host_id(hostname: str | None = None, *, salt: str | None = None) -> s
 # --------------------------------------------------------------------------- #
 
 
+def _replace_json_whitespace(escape: re.Match[str]) -> str:
+    code = escape[0][1:]
+    is_space = chr(int(code[1:], 16)).isspace() if code[0] == "u" else code in "nrtf"
+    return " " if is_space else escape[0]
+
+
 def find_leaks(
     text: str, *, extra_identifiers: Iterable[str] = ()
 ) -> list[dict[str, Any]]:
-    """Every identifier-shaped run of text in ``text``, as
-    ``{kind, match, line}`` dicts (empty list when clean).
+    """Return ``{kind, match, line}`` findings on physical source lines.
 
-    Two kinds are reported:
+    - ``"home-path"`` -- an absolute path under ``/Users``, ``/home`` or
+      ``C:\\Users`` on any drive. A ``~/``-rooted path names no user.
+    - ``"identifier"`` -- a case-insensitive match for an ``extra_identifiers``
+      entry of at least three characters. Bare names match on word boundaries
+      and paths match as substrings.
 
-    - ``"home-path"`` -- a home-directory-shaped absolute path
-      (``/Users/<name>/...``, ``/home/<name>/...``, ``C:\\Users\\<name>\\...``).
-      Pattern-based, so it works on a CI runner that shares nothing with the
-      machine that wrote the record. A ``~/``-rooted path is *not* flagged:
-      it names no user.
-    - ``"identifier"`` -- one of ``extra_identifiers`` (a hostname, a login, a
-      home directory) appearing verbatim. Matched case-insensitively, on word
-      boundaries for bare names, as a substring for anything path-shaped.
-      Identifiers shorter than three characters are ignored.
-
-    The returned ``match`` contains the leaking text itself -- that is what
-    makes a finding actionable, and is also why scan *output* should not be
-    committed to the repo it scanned.
+    ``match`` contains the original leaking text. Keep scan output out of Git.
     """
     leaks: list[dict[str, Any]] = []
-    patterns: list[tuple[str, re.Pattern[str]]] = [
-        ("home-path", _HOME_PATH_RE),
-    ]
+    patterns = [("home-path", _HOME_PATH_RE)]
     for identifier in extra_identifiers:
         if not identifier or len(identifier) < _MIN_IDENTIFIER_LENGTH:
             continue
@@ -230,19 +229,20 @@ def find_leaks(
         if os.sep in identifier or "/" in identifier:
             pattern = re.compile(quoted, re.IGNORECASE)
         else:
-            # Asymmetric boundaries on purpose: a hyphen *before* the
-            # identifier does not make it a different word (`26.6.1-robb-pro`
-            # is a genuine leak of `robb-pro`), while a hyphen *after* it may
-            # (`robb-prometheus` is a different name).
+            # A leading hyphen in 26.6.1-robb-pro still exposes robb-pro,
+            # while robb-prometheus is a different name.
             pattern = re.compile(rf"(?<!\w){quoted}(?![\w-])", re.IGNORECASE)
         patterns.append(("identifier", pattern))
 
     for line_number, line in enumerate(text.splitlines(), start=1):
+        path_text = line
+        if "\\" in line:
+            path_text = _JSON_STRING_RE.sub(
+                lambda s: _JSON_ESCAPE_RE.sub(_replace_json_whitespace, s[0]), line
+            )
         for kind, pattern in patterns:
-            for match in pattern.finditer(line):
-                leaks.append(
-                    {"kind": kind, "match": match.group(0), "line": line_number}
-                )
+            for match in pattern.finditer(path_text if kind == "home-path" else line):
+                leaks.append({"kind": kind, "match": match[0], "line": line_number})
     return leaks
 
 
