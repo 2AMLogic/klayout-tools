@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -62,6 +63,7 @@ from .artifact_verify import (
 
 #: The only interface the store listens on.
 HOST = "127.0.0.1"
+MAX_PORT = 65535
 OBJECTS_DIR = "objects"
 FAULTS_FILE = "faults.json"
 #: The query parameter that signs a presigned URL. Its value is made per run.
@@ -101,7 +103,8 @@ def _refuse_problems(refuse: Any) -> list[str]:
         if name in refuse and not isinstance(refuse[name], str):
             problems.append(f"refuse.{name} must be a string")
     ops = refuse.get("ops", list(BROKER_OPS))
-    if not isinstance(ops, list) or not ops or set(ops) - set(BROKER_OPS):
+    # Membership by equality: an item of any JSON type, hashable or not, is judged.
+    if not isinstance(ops, list) or not ops or any(o not in BROKER_OPS for o in ops):
         problems.append(f"refuse.ops must list one or more of {', '.join(BROKER_OPS)}")
     return problems
 
@@ -154,9 +157,13 @@ class StoreServer:
     ``port`` 0 takes a free port. :attr:`broker_url` is what a client is given
     as ``--broker``. Use it as a context manager to serve from a background
     thread, or call :meth:`serve_forever` to serve from this one. A directory
-    that cannot be made, or a port that cannot be bound, raises ``OSError``."""
+    that cannot be made, or a port that cannot be bound, raises ``OSError``; a
+    port outside 0 to :data:`MAX_PORT` does so before anything is created."""
 
     def __init__(self, directory: str, port: int = 0) -> None:
+        if not 0 <= port <= MAX_PORT:
+            # bind() raises OverflowError for these, which is no OSError.
+            raise OSError(errno.EINVAL, f"port {port} is not from 0 to {MAX_PORT}")
         self.directory = os.path.abspath(directory)
         os.makedirs(os.path.join(self.directory, OBJECTS_DIR), exist_ok=True)
         self._signature = f"{SIGNATURE_PARAM}={secrets.token_hex(16)}"
@@ -196,7 +203,7 @@ class StoreServer:
                 faults = json.load(handle)
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             faults = None
             problems = [f"{FAULTS_FILE} cannot be read as JSON: {exc}"]
         else:

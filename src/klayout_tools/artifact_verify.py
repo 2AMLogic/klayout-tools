@@ -634,7 +634,8 @@ def _check_entries(
 ) -> dict[str, Any]:
     """Check each of ``entries`` with ``stat`` then a hashed ``get``: the
     report and the heartbeat count exactly these entries. A broker refusal
-    other than a missing object aborts."""
+    other than a missing object aborts. Every verify report is built here, so a
+    test store's is marked here, for a Python caller as for the CLI."""
     last_line = _clock()
     results: list[dict[str, Any]] = []
     for done, entry in enumerate(entries, start=1):
@@ -648,6 +649,8 @@ def _check_entries(
         "entry_count": len(results),
         "failed_count": len(failed),
         "entries": results,
+        # Last, so it overrides any mode above: this was no store verification.
+        **store_marker(client, mode="test_store"),
     }
 
 
@@ -727,7 +730,6 @@ def main(argv: list[str] | None = None) -> int:
     except ArtifactError as exc:
         return _emit_error(exc, args.format, store_marker(client))
     payload = {"schema_version": 1, "manifest": args.manifest, **report}
-    payload.update(store_marker(client, mode="test_store"))
     if args.format == "json":
         print(json.dumps(payload, indent=2))
     else:

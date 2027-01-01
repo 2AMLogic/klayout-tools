@@ -81,15 +81,24 @@ def _error(command: str, exc: store.ArtifactError, fmt: str, client: Any = None)
     )
 
 
+def _named_client(broker: str | None) -> store.BrokerClient | None:
+    """The client of the broker this run names, to mark an error met before one
+    was needed. ``None`` when none can be made (no broker, or a URL that does
+    not parse): the error in hand stands. Nothing is sent."""
+    try:
+        return store.resolve_broker(broker)
+    except (store.ArtifactError, ValueError):
+        return None
+
+
 def _emit(
     client: Any,
     payload: dict[str, Any],
     fmt: str,
     print_text: Callable[[dict[str, Any]], None],
-    **marker_fields: Any,
 ) -> None:
     """Emit a broker-backed report, marked when ``client`` is a test store's."""
-    payload.update(store.store_marker(client, **marker_fields))
+    payload.update(store.store_marker(client))
 
     def text(report: dict[str, Any]) -> None:
         print_text(report)
@@ -249,12 +258,10 @@ def run_get(args: argparse.Namespace) -> int:
         )
     to_stdout = args.output == "-"
     if not to_stdout and os.path.exists(args.output) and not args.force:
-        return emit_error(
-            "artifact get",
-            f"{args.output} exists; pass --force to replace it",
-            args.format,
-            code="output_exists",
+        exists = store.ArtifactError(
+            f"{args.output} exists; pass --force to replace it", "output_exists"
         )
+        return _error("get", exists, args.format, _named_client(args.broker))
     client = None
     try:
         client = store.resolve_broker(args.broker)
@@ -361,8 +368,7 @@ def run_verify(args: argparse.Namespace) -> int:
     except store.ArtifactError as exc:
         return _error("verify", exc, args.format, client)
     payload = {"schema_version": 1, "manifest": path, **report}
-    # A test store's check is no store verification: the mode says which it was.
-    _emit(client, payload, args.format, _print_verify_text, mode="test_store")
+    _emit(client, payload, args.format, _print_verify_text)
     return 0 if report["status"] == "ok" else EXIT_VERIFY_FAILED
 
 

@@ -745,10 +745,11 @@ interrupted. `--port` picks the port; the default `0` takes a free one.
   on the second, so a shell script can `read -r` the URL.
 - `broker` is the URL to pass as `--broker` or export as
   `KLT_ARTIFACT_BROKER`: `http://127.0.0.1:<port>/klt-test-store`.
-- `SIGINT` or `SIGTERM` stops it with exit `0`. Objects stay in `DIR`, and a
-  later run over the same `DIR` serves them again.
+- `SIGINT` or `SIGTERM` stops it with exit `0`, from the moment the report is
+  printed. Objects stay in `DIR`, and a later run over the same `DIR` serves
+  them again.
 - It exits `1` with `error.code: "test_store_failed"` if `DIR` cannot be
-  created or the port cannot be bound.
+  created, or `--port` is not from 0 to 65535 or cannot be bound.
 
 The store logs no request and prints nothing after its report. Its presigned
 URLs are signed with a value made for the run, and like the fleet store's they
@@ -769,7 +770,9 @@ before it sends anything, that it is talking to a test store:
 
 Because the mark comes from the URL, a run that never reaches the store is
 marked too: `broker_unreachable` against a test store's URL carries
-`error.test_store: true`. Reports from any other broker are unchanged: they
+`error.test_store: true`, and so does the `output_exists` of a `get` that
+stops before it sends anything. Two kinds of run take no broker and carry no
+mark: a usage error (exit `2`) and `verify --local`. Reports from any other broker are unchanged: they
 carry no `test_store` field, and `schema_version` stays `1`.
 
 The client also tells the store that it will mark its reports, with the
@@ -778,7 +781,9 @@ without it (HTTP 400, `broker_error: "test_store_undeclared"`). An older
 `klt`, an older vendored `artifact_verify.py`, or a client given the address
 without the `/klt-test-store` path therefore cannot make an unmarked report
 against a test store. The [standalone verifier](#standalone-verifier-no-klt-install)
-marks its report and its error the same way as `klt artifact verify`.
+marks its report and its error the same way as `klt artifact verify`. A Python
+caller is covered too: the report `verify_manifest(BrokerClient(url), path)`
+returns carries `test_store: true` and `mode: "test_store"` itself.
 
 ### Forcing a failure
 

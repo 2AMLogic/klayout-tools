@@ -246,6 +246,9 @@ FULL = {
         ({"refuse": {"status": 403, "ops": []}}, "refuse.ops must list one or more"),
         ({"refuse": {"status": 403, "ops": "put"}}, "refuse.ops must list one or more"),
         ({"refuse": {"status": 403, "ops": ["list"]}}, "refuse.ops must list one"),
+        ({"refuse": {"status": 403, "ops": [{}]}}, "refuse.ops must list one"),
+        ({"refuse": {"status": 403, "ops": ["put", []]}}, "refuse.ops must list"),
+        ({"refuse": {"status": 403, "ops": [None]}}, "refuse.ops must list one"),
         ({"stat_size": -1}, "stat_size must be a non-negative integer"),
         ({"stat_size": "7"}, "stat_size must be a non-negative integer"),
         ({"wrong_key": "yes"}, "wrong_key must be true or false"),
@@ -261,11 +264,21 @@ def test_fault_problems_names_what_is_wrong(faults, problem):
 
 
 @pytest.mark.parametrize(
-    "text", ['{"refuse_all": true}', "{not json", '{"refuse": {"status": 200}}', "[]"]
+    "text",
+    [
+        '{"refuse_all": true}',
+        "{not json",
+        '{"refuse": {"status": 200}}',
+        "[]",
+        '{"refuse": {"status": 403, "ops": [{}]}}',
+        '{"refuse": {"status": 403, "ops": [["put"]]}}',
+        pytest.param("[" * 200_000, id="nested-too-deeply"),
+    ],
 )
 def test_an_invalid_faults_file_fails_every_request(server, text):
     """Fail closed: a fault the store does not understand is never a healthy
-    store, on the broker's side or the object store's."""
+    store, on the broker's side or the object store's. Nor is it a dropped
+    connection, which the client would report as ``broker_unreachable``."""
     stored = _put_object(server)
     Path(server.directory, "faults.json").write_text(text)
 
@@ -387,6 +400,66 @@ def test_the_command_fails_when_it_cannot_start(server, tmp_path, monkeypatch, c
     code, out, err = _serve(monkeypatch, capsys, "--dir", str(blocker / "store"))
     assert (code, out) == (1, "")
     assert err.startswith("klt artifact test-store: cannot start the test store: ")
+
+
+@pytest.mark.parametrize("port", ["-1", "65536"])
+def test_a_port_out_of_range_is_a_store_that_cannot_start(
+    tmp_path, monkeypatch, capsys, port
+):
+    directory = tmp_path / "store"
+    argv = ["--dir", str(directory), "--port", port]
+
+    code, out, err = _serve(monkeypatch, capsys, *argv, "--format", "json")
+
+    assert (code, out) == (1, "")
+    error = json.loads(err)["error"]
+    assert error["code"] == "test_store_failed"
+    assert error["message"].endswith(f"port {port} is not from 0 to 65535")
+    assert not directory.exists()  # refused before anything is made
+
+
+@pytest.mark.parametrize("port", [0, 65535])
+def test_a_port_at_either_end_of_the_range_is_bound(tmp_path, monkeypatch, port):
+    """Seen at the bind, not by taking port 65535, which the host may be using."""
+    bound = []
+
+    def bind(address, handler):
+        bound.append(address)
+        raise OSError("not taken by this test")
+
+    monkeypatch.setattr(ts, "_HttpServer", bind)
+    with pytest.raises(OSError, match="not taken by this test"):
+        ts.StoreServer(str(tmp_path / "store"), port=port)
+    assert bound == [("127.0.0.1", port)]
+
+
+def test_a_store_stopped_as_soon_as_it_reports_exits_cleanly(
+    tmp_path, monkeypatch, capsys
+):
+    """A harness may send SIGTERM the moment it has read the report, before the
+    serve loop runs: the handler is there by then, and the port is freed."""
+    before = signal.getsignal(signal.SIGTERM)
+    emit = artifact_test_store_cmd.emit_success
+
+    def emit_then_terminate(*args):
+        emit(*args)
+        # Checked first: without a handler the signal would end this test run.
+        assert signal.getsignal(signal.SIGTERM) is not before
+        signal.raise_signal(signal.SIGTERM)
+
+    def never(self):
+        raise AssertionError("served after SIGTERM")
+
+    monkeypatch.setattr(artifact_test_store_cmd, "emit_success", emit_then_terminate)
+    monkeypatch.setattr(ts.StoreServer, "serve_forever", never)
+
+    argv = ["--dir", str(tmp_path / "store"), "--format", "json"]
+    assert main(["artifact", "test-store", *argv]) == 0
+
+    out, err = capsys.readouterr()
+    assert err == ""
+    assert signal.getsignal(signal.SIGTERM) is before
+    ts.StoreServer(str(tmp_path / "next"), port=json.loads(out)["port"]).close()
 
 
 def test_sigterm_ends_the_serve_loop_only_from_the_main_thread():

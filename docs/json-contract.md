@@ -6514,8 +6514,10 @@ the store answering.
   knowing about test stores. The standalone `artifact_verify.py` emits the
   same report.
 - **Error envelope.** `error.test_store: true`, beside `error.code`. It is
-  set whenever the run resolved a test store's URL, including
-  `broker_unreachable`, where nothing answered.
+  set whenever the run names a test store's URL, including
+  `broker_unreachable`, where nothing answered, and the `output_exists` of a
+  `get` that stops before it sends anything. A usage error (exit `2`) is not
+  marked.
 - **Text.** A report, or an error, ends with the line `test store: not
   evidence storage`. `get -o -` keeps stdout for the object's bytes alone and
   writes `klt artifact get: test store: not evidence storage` to stderr.

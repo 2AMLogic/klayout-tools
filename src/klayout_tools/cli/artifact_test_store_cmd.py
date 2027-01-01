@@ -12,9 +12,9 @@ running: its reader takes a line and cannot wait for the end of the file.
 ``--format text`` prints the broker URL alone on the first line.
 
 Exit codes:
-    0 - interrupted (SIGINT or SIGTERM) after serving.
-    1 - the directory cannot be made or the port cannot be bound
-        (``test_store_failed``) -- ``output.ERROR_EXIT_CODE``.
+    0 - interrupted (SIGINT or SIGTERM), at any time from the report on.
+    1 - the directory cannot be made, or the port is out of range or cannot
+        be bound (``test_store_failed``) -- ``output.ERROR_EXIT_CODE``.
 (2 is reserved for argparse usage errors.)
 """
 
@@ -67,9 +67,11 @@ def run_test_store(args: argparse.Namespace) -> int:
             print(report["broker"])
             print(f"{store.TEST_STORE_NOTICE}; serving {report['dir']}")
 
-    emit_success(payload, "text", announce)
     try:
+        # The report is what tells a harness it may stop the store, so SIGTERM
+        # is handled before it is printed.
         with _sigterm_interrupts():
+            emit_success(payload, "text", announce)
             server.serve_forever()
     except KeyboardInterrupt:
         pass
