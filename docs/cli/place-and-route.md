@@ -261,6 +261,19 @@ mounted root (`$PDK_ROOT`, `$TMPDIR`, `/tmp`, the klt cache root) were
 already visible from any directory. The bare wrapper snippet above does not
 read the variable either.
 
+**A symlinked `$TMPDIR` is mounted at its resolved path too (issue #12430).**
+When `$TMPDIR` is a symlink, or reaches its directory through one, the
+installer's wrapper mounts that writable directory twice: at the path
+`$TMPDIR` gives and at its physical path. A file in it then opens by either
+name — `$TMPDIR/probe.tcl` or `$(realpath "$TMPDIR")/probe.tcl` — without
+being listed in `KLT_OPENROAD_INPUT_FILES`, and a listed file under the
+physical path keeps the directory's write access instead of getting a
+read-only bind of its own. Only the directory itself is added, never its
+parent, and `HOME` in the container stays the `$TMPDIR` the caller set. A
+`$TMPDIR` with no symlink in it, or an unset one, gets the same mounts as
+before. A launcher generated before this change mounts the link name only:
+pass paths under `$TMPDIR` as given rather than resolved, or regenerate it.
+
 **The klt cache root must be mounted (issue #5626).** When a descriptor's
 `liberty` entry is a *list* of `.lib` files (see [`pdk.md`](pdk.md) § "4.
 Descriptor-declared tree"), `klt` merges them into one content-addressed

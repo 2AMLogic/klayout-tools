@@ -66,6 +66,15 @@
 # on `$TMPDIR` are stripped before the comparison so `/tmp/` or `/tmp//`
 # does not duplicate it either).
 #
+# A symlinked `$TMPDIR` is one directory under two names, and that mount
+# exposes it at the link name only: a path the caller resolved first
+# (`realpath`, Python's `Path.resolve()`) lay outside every mount and failed
+# with the same opaque `cannot open` (issue #12430). So the wrapper mounts
+# the directory at its physical path as well -- the directory itself, never
+# its parent -- unless an earlier mount already names that path, which is
+# every `$TMPDIR` with no symlink in it. `HOME` stays the `$TMPDIR` the
+# caller set, and an unset `$TMPDIR` keeps its single `/tmp` mount.
+#
 # And it mounts the klt cache root (issue #5626): the merged `.lib` that a
 # descriptor's LIST-form `liberty` entry produces is written under
 # `$KLT_CACHE_DIR` itself when set, else `${XDG_CACHE_HOME:-$HOME/.cache}/klt`
@@ -171,7 +180,8 @@ cat >"$WRAPPER" <<WRAPPER_EOF
 # hand, re-run that script instead. Mirrors docs/cli/place-and-route.md's
 # "Docker: extract the binary onto \$PATH" recipe, plus a \$PDK_ROOT mount
 # (falling back to \`klt pdk find\` when \$PDK_ROOT is unset -- issue #1868,
-# see this generator's own header comment for why), a \$TMPDIR mount, and
+# see this generator's own header comment for why), a \$TMPDIR mount (at
+# its physical path too when it is a symlink -- issue #12430), and
 # /tmp itself kept mounted whenever \$TMPDIR differs from it (issue #5878),
 # and the klt cache root that holds the merged Liberty file a list-form
 # descriptor's \`liberty\` entry produces (issue #5626), and the request-supplied files
@@ -218,11 +228,50 @@ fi
 TMPDIR_MOUNT="\${TMPDIR:-/tmp}"
 MOUNTS+=(-v "\$TMPDIR_MOUNT:\$TMPDIR_MOUNT")
 MOUNTED_PATHS+=("\$TMPDIR_MOUNT")
+# A symlinked \$TMPDIR is one directory under two names, and the mount above
+# exposes only the link name: a path the caller resolved first (realpath,
+# Python's Path.resolve()) then lies outside every mount (issue #12430).
+# Mount the directory at its physical path as well -- itself, never its
+# parent. Docker cleans a destination lexically (//, ., .., trailing /) and
+# rejects a second spelling of one as a "Duplicate mount point", so the
+# mount is skipped when an earlier one already names the physical path, as
+# every TMPDIR with no symlink in it does. An unset TMPDIR keeps its single
+# /tmp mount.
+docker_clean_path() {
+    local rest="\$1" part out=""
+    while [[ -n "\$rest" ]]; do
+        part="\${rest%%/*}"
+        if [[ "\$rest" == */* ]]; then rest="\${rest#*/}"; else rest=""; fi
+        case "\$part" in
+            "" | .) ;;
+            ..) out="\${out%/*}" ;;
+            *) out="\$out/\$part" ;;
+        esac
+    done
+    printf '%s' "\${out:-/}"
+}
+mounts_destination() {
+    local m
+    for m in "\${MOUNTED_PATHS[@]}"; do
+        if [[ "\$1" == "\$(docker_clean_path "\$m")" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+TMPDIR_REAL=""
+if [[ -n "\${TMPDIR:-}" ]]; then
+    TMPDIR_REAL="\$(cd -P -- "\$TMPDIR" >/dev/null 2>&1 && pwd -P)" || TMPDIR_REAL=""
+fi
+if [[ -n "\$TMPDIR_REAL" ]] && ! mounts_destination "\$TMPDIR_REAL"; then
+    MOUNTS+=(-v "\$TMPDIR_REAL:\$TMPDIR_REAL")
+    MOUNTED_PATHS+=("\$TMPDIR_REAL")
+fi
 # A \$TMPDIR other than /tmp stops /tmp itself being visible inside the
 # container, but callers legitimately pass /tmp-resident paths (issue #5878:
 # with any other TMPDIR exported, an input under /tmp failed with an opaque
 # "[ERROR STA-0340] cannot open" for a file the caller could read on the
-# host). Keep /tmp mounted too unless TMPDIR already resolves to it --
+# host). Keep /tmp mounted too unless TMPDIR already names it or links to it --
 # docker rejects a duplicate mount point, and all trailing slashes are
 # stripped from the comparison so TMPDIR=/tmp/ or /tmp// does not
 # produce one. /tmp is recorded in MOUNTED_PATHS so the klt cache-root
@@ -236,7 +285,7 @@ strip_trailing_slashes() {
     printf '%s' "\$path"
 }
 TMPDIR_CMP="\$(strip_trailing_slashes "\$TMPDIR_MOUNT")"
-if [[ "\$TMPDIR_CMP" != "/tmp" ]]; then
+if [[ "\$TMPDIR_CMP" != "/tmp" && "\$TMPDIR_REAL" != "/tmp" ]]; then
     MOUNTS+=(-v "/tmp:/tmp")
     MOUNTED_PATHS+=("/tmp")
 fi
