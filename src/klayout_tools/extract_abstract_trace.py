@@ -16,6 +16,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from ._annotation import is_reserved_annotation_layer
+from .extract_abstract_walk import at_texts, fits_search
 from .extract_abstract_walk import cover as cover
 from .extract_abstract_walk import split_kept as split_kept
 from .extract_abstract_walk import trace as trace
@@ -67,23 +68,6 @@ def unique_seeds(region: kdb.Region) -> kdb.Region:
     return kdb.Region(list(dict.fromkeys(region.each())))
 
 
-def at_points(points: Iterable[kdb.Point]) -> kdb.Region:
-    """A tiny box around each point."""
-    import klayout.db as kdb
-
-    region = kdb.Region()
-    for point in points:
-        region.insert(kdb.Box(point.x - 1, point.y - 1, point.x + 1, point.y + 1))
-    return region
-
-
-def at_texts(texts: kdb.Texts) -> kdb.Region:
-    """A tiny box around each text's anchor."""
-    import klayout.db as kdb
-
-    return at_points(kdb.Point(text.x, text.y) for text in texts.each())
-
-
 def labelled_conductors(
     layout: kdb.Layout,
     cell: kdb.Cell,
@@ -102,6 +86,10 @@ def labelled_conductors(
     only the clusters its labels sit on."""
     import klayout.db as kdb
 
+    # Even one label needs room for its seed box before the size check.
+    everything = (source_drain, gate, poly, contact, metals, vias)
+    if not fits_search(cell.bbox()):
+        return everything
     texts: dict[Any, kdb.Region] = {}
     for key, layer in [("poly", deck.poly_label), *enumerate(deck.metal_labels)]:
         index = None if layer is None else layout.find_layer(*layer)
@@ -122,7 +110,6 @@ def labelled_conductors(
         **{("metal", i): region for i, region in enumerate(metals)},
         **{("via", i): region for i, region in enumerate(vias)},
     }
-    everything = (source_drain, gate, poly, contact, metals, vias)
     if not large_enough(named.values()):
         return everything
     links: list[tuple[Any, Any]] = [
@@ -320,6 +307,13 @@ def links(
         for marker, metal, port in _metal_ports(deck)
         if _drawn(layout, top_cell, marker)
     )
+    # The plate also connects directly to its via. This makes the plate
+    # an outside seed even when the via is a sub-metal cut.
+    joined.extend(
+        (cap.top_plate, cap.top_plate_via)
+        for cap in deck.capacitors
+        if cap.top_plate_via is not None
+    )
     return joined
 
 
@@ -461,25 +455,25 @@ def ambiguous_probe(
         for metal, linked in neighbors.items():
             if sum(found[pair] for pair in linked) < 2:
                 continue
-            at = kdb.Box(box.center(), box.center())
-            if metal not in layers or not _reaches(
-                kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box), at
+            if metal not in layers or not _solid_metal(
+                kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box), box
             ):
                 return True
     return False
 
 
-def _reaches(shapes: kdb.RecursiveShapeIterator, box: kdb.Box) -> bool:
-    """Whether some shape's geometry, not just its bounding box, meets ``box``.
+def _solid_metal(shapes: kdb.RecursiveShapeIterator, box: kdb.Box) -> bool:
+    """Require a solid pad covering the whole probe neighbourhood.
 
-    ``box`` is the probe point itself, not the search box: metal *beside* an
-    ambiguous point does not tell ``probe_net`` which cut's net to return.
+    A drawn tip can disappear when a path is polygonised or a resistor body
+    is subtracted anywhere on the layer. The caller has ruled out markers
+    cutting the pad at the probe.
     """
     import klayout.db as kdb
 
-    shapes.shape_flags = kdb.Shapes.SRegions
-    while not shapes.at_end():
-        if shapes.shape().polygon.transformed(shapes.trans()).touches(box):
+    shapes.shape_flags = kdb.Shapes.SBoxes
+    for item in shapes.each():
+        trans = item.trans()
+        if trans.is_ortho() and box.inside(item.shape().box.transformed(trans)):
             return True
-        shapes.next()
     return False

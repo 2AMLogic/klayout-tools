@@ -2446,13 +2446,15 @@ Extraction silently retains all routing in the following cases.
   `PORT` geometry.
 - A placement of the macro or a cell inside it changes the database grid
   through scaling, rotation off a 90-degree step or fractional displacement.
+- The padded search or probe boxes would exceed KLayout's coordinate or span
+  limits in the macro or top cell. The label pass also checks its local bounds.
 - The run asks for parasitics, probes, DEF net names or pin-source cells, or
   the layout draws reserved annotation layers.
-- Multiple connections can answer a pin probe without a conductor joining
-  them at the point. This includes a via that doubles as a capacitor terminal,
-  and two cuts drawn on the same layer.
-  A nearby marker that can remove metal during device recognition also
-  triggers the full trace.
+- Multiple connections can answer a pin probe and no solid metal rectangle
+  covers the probe and its one-database-unit margin. A narrow tip can vanish
+  during device recognition. Competing connections can include a via that
+  doubles as a capacitor terminal or two cuts drawn on the same layer.
+  A nearby marker that can remove metal also triggers the full trace.
 - The deck is FinFET, uses a routing layer for an unmodelled device role, or
   preserves polygons on a non-routing physical layer used as a label purpose
   (for example, `--label-layer poly=66/20` on sky130).

@@ -33,6 +33,7 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import extract_abstract_trace as walk
+from . import extract_abstract_walk as geometry
 from .extract_abstract import _abstract_cell_mask_layers, _resolve_abstract_cell_pins
 from .extract_abstract_trace import cover_bridges as cover_bridges
 from .extract_dead_metal import skipped
@@ -175,36 +176,46 @@ def prune_abstract_interiors(
     ):
         return UNPRUNED
 
-    # Box the transformed point in the top cell. Scaling a local box can
-    # round it to nothing. Every matched type contributes, since its pins
-    # can land on a neighbour's routing even if it keeps all its own.
+    # Even unpruned neighbours can probe a retained cell's routing.
     probes = layout.layer()
     interiors: dict[int, _Interior] = {}
-    for cell_index, transforms in placed.items():
-        cell = layout.cell(cell_index)
-        pins, source, *_ = _resolve_abstract_cell_pins(
-            layout, cell, deck, lef_macros, candidates.get(cell_index), lef_layer_roles
-        )
-        points = [point for _name, found in pins for point, _role in found]
-        for trans in transforms:
-            at = walk.at_points(trans.trans(point) for point in points)
-            top_cell.shapes(probes).insert(at)
-        if cell_index in large and source is not None:
-            interiors[cell_index] = _read_interior(cell, layers, transforms)
+    try:
+        for cell_index, transforms in placed.items():
+            cell = layout.cell(cell_index)
+            pins, source, *_ = _resolve_abstract_cell_pins(
+                layout,
+                cell,
+                deck,
+                lef_macros,
+                candidates.get(cell_index),
+                lef_layer_roles,
+            )
+            points = [point for _name, found in pins for point, _role in found]
+            if not geometry.place_probes(
+                top_cell.shapes(probes), cell, points, transforms
+            ):
+                return UNPRUNED
+            if cell_index in large and source is not None:
+                interiors[cell_index] = _read_interior(cell, layers, transforms)
 
-    # Everything is read before anything is moved: an instance's surroundings
-    # include its neighbours' complete interiors.
-    links = walk.links(layout, top_cell, deck)
-    if not interiors or walk.ambiguous_probe(
-        layout, top_cell, deck, layers, probes, links
-    ):
+        # Search boxes, labels and whole outside polygons also travel back
+        # into the local frame, including from neighbouring placements.
+        inverses = (
+            t.inverted() for item in interiors.values() for t in item.transforms
+        )
+        links = walk.links(layout, top_cell, deck)
+        if (
+            not interiors
+            or not geometry.fits_search(top_cell.bbox(), inverses)
+            or walk.ambiguous_probe(layout, top_cell, deck, layers, probes, links)
+        ):
+            return UNPRUNED
+        partners = walk.partners(deck, links)
+        outside = _surroundings(
+            layout, top_cell, deck, layers, interiors, placed.keys(), probes, partners
+        )
+    finally:
         layout.delete_layer(probes)
-        return UNPRUNED
-    partners = walk.partners(deck, links)
-    outside = _surroundings(
-        layout, top_cell, deck, layers, interiors, placed.keys(), probes, partners
-    )
-    layout.delete_layer(probes)
     covers = [
         (pair, region)
         for region, pairs in bridges
@@ -252,7 +263,8 @@ def _read_interior(
     for pair, index in layers.items():
         drawn[pair] = walk.flat(kdb.Region(cell.begin_shapes_rec(index)))
         hull += drawn[pair].bbox()
-    return _Interior(transforms, drawn, hull.enlarged(2, 2))
+    pad = geometry.SEARCH_PAD
+    return _Interior(transforms, drawn, hull.enlarged(pad, pad))
 
 
 def _surroundings(
@@ -288,7 +300,7 @@ def _surroundings(
         for cell_index, interior in interiors.items()
         for trans in interior.transforms
     ]
-    neighbours = _touching([box for *_, box in placements])
+    neighbours = geometry.touching([box for *_, box in placements])
 
     outside: dict[int, dict[Any, kdb.Region]] = {
         cell_index: defaultdict(kdb.Region) for cell_index in interiors
@@ -315,7 +327,7 @@ def _surroundings(
         for i, index in labels.items():
             shapes = top_cell.begin_shapes_rec_touching(index, box)
             shapes.unselect_cells(black_boxes)
-            named = walk.at_texts(kdb.Texts(shapes))
+            named = geometry.at_texts(kdb.Texts(shapes))
             if not named.is_empty():
                 found[("label", i)] += named.transformed(inverse)
     for cell_index in lifted:
@@ -365,20 +377,6 @@ def _put_back(cell: kdb.Cell, ghosts: Sequence[tuple[int, int]]) -> None:
     for index, ghost in ghosts:
         cell.shapes(index).clear()
         cell.swap(index, ghost)
-
-
-def _touching(boxes: list[kdb.Box]) -> list[list[int]]:
-    """For each box, the indexes of the others that touch it."""
-    found: list[list[int]] = [[] for _ in boxes]
-    order = sorted(range(len(boxes)), key=lambda i: boxes[i].left)
-    for position, i in enumerate(order):
-        for j in order[position + 1 :]:
-            if boxes[j].left > boxes[i].right:
-                break
-            if boxes[i].touches(boxes[j]):
-                found[i].append(j)
-                found[j].append(i)
-    return found
 
 
 def _seeds(
