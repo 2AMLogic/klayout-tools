@@ -232,13 +232,11 @@ written to every block.
      local copy that was never uploaded); a regenerated file that matches
      the entry, on its own; a copy of the stream published elsewhere,
      such as a release asset. Every other requirement of this item
-     applies to a stored stream unchanged. **The store-verification
-     evidence is claimant-supplied and reviewer-checked, not
-     tool-graded**: `klt signoff` reads no `klt artifact verify` result,
-     and this checklist does not define how one is recorded (both are
-     tracked in issue #12439). What the tool mints and grades for this
-     item is unchanged; see [`docs/cli/signoff.md`](cli/signoff.md)'s
-     "What counts as a committed stream".
+     applies to a stored stream unchanged. For a single stream,
+     `klt signoff` can check the committed store verification report
+     offline alongside the manifest and passing attestation. Review the
+     report's provenance separately. See
+     [Grading a store-held layout offline](cli/signoff.md#grading-a-store-held-layout-offline).
    - **Reproducibility is shown separately from storage.** For a stored
      stream, "reproducibly generated" is checked offline: regenerate the
      file and compare its SHA-256 with the manifest entry's `sha256`. The

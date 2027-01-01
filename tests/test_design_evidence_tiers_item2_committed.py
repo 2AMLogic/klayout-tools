@@ -11,8 +11,8 @@ The doc is runtime data, so the wording's *shape* is what these tests pin:
 item 2 still parses into the two per-kind columns, the rule travels beside
 them as kind-independent notes that every ``klt signoff`` report row
 carries, and the CLI guides that restate the rule use the same sentence.
-Nothing here grades anything -- the rule is claimant-supplied evidence, and
-``klt signoff`` reads no ``klt artifact verify`` result.
+The grading tests for recorded store verification live in
+``test_signoff_layout_store.py``.
 """
 
 from __future__ import annotations
@@ -76,8 +76,7 @@ def test_item_2_defines_committed_once_for_all_three_layout_cases():
     assert "an artifact manifest that is tracked in git" in committed
     assert _RULE in committed
     assert "Store-backed means run without `--local`" in committed
-    # Claimant-supplied: this build reads no store-verification result.
-    assert "not tool-graded" in committed
+    assert "check the committed store verification report offline" in committed
 
 
 @pytest.mark.parametrize(
@@ -156,7 +155,7 @@ def test_signoff_guide_restates_the_rule_as_the_checklist_words_it():
     assert "##### What counts as a committed stream" in text
     assert text.count("(#what-counts-as-a-committed-stream)") >= 3
     assert _RULE in text
-    assert "neither reads nor writes a `klt artifact verify` result" in text
+    assert "reads the committed `klt artifact verify` result" in text
 
 
 def test_artifact_guide_says_a_local_verify_is_not_store_verification():

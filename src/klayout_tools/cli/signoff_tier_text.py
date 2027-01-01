@@ -1,12 +1,4 @@
-"""Text renderers for a tier report's citations and summary dispositions.
-
-Moved out of :mod:`.cli.signoff_cmd` to keep that module under its size
-ratchet, following the same precedent as the ``signoff_*`` module splits:
-the not-applicable, justified-gap, structural-row and composition renderers
-live here. The tier summary and per-item listings distinguish these
-dispositions from met items. Composed rows use ``[COMP ]`` and name the
-sub-blocks that supply their evidence.
-"""
+"""Text renderers for a tier report's citations and summary dispositions."""
 
 from __future__ import annotations
 
@@ -44,6 +36,12 @@ def input_verified_statement(citation: dict) -> str | None:
         )
         return f"CHANGED -- recorded hashes differ for simulation includes {paths}"
     basis = citation.get("content_hash_basis")
+    if basis == "artifact_verification":
+        prior = citation["artifact_verification"]
+        return (
+            f"prior store verification {escaped(prior['report'])} recorded ok for "
+            f"{escaped(prior['uri'])} -- grading did not read the layout"
+        )
     if basis == CONTENT_HASH_BASIS_ARTIFACT_MANIFEST:
         return (
             "used the sha256 recorded for the member in the committed store manifest "
