@@ -40,7 +40,7 @@ from klayout_tools.cli import main
 from klayout_tools.mcp_doc_links import DOCS_BASE_URL
 
 REPO = "acme/widgets"
-SECRET = "X-Amz-Signature=fake0secret0signature0do0not0print"
+SIGNED_QUERY = "tag=a%2Fb&tag=%C3%A9+z&X-Amz-Signature=fake0secret0signature"
 PAYLOAD = b'{"status": "clean"}\n'
 
 
@@ -99,7 +99,7 @@ class FakeBroker:
             return 404, {"error": "not_found", "message": "no such object"}
         return 200, {
             "key": key,
-            "url": f"{self.base}/s3/{stored}?{SECRET}",
+            "url": f"{self.base}/s3/{stored}?{SIGNED_QUERY}",
             "method": "GET",
             "exists": True,
             "size": len(self.objects[stored]),
@@ -129,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parts = urlsplit(self.path)
-        if parts.query != SECRET or not parts.path.startswith("/s3/"):
+        if parts.query != SIGNED_QUERY or not parts.path.startswith("/s3/"):
             self._send(403, b"<Error><Code>AccessDenied</Code></Error>")
             return
         data = self.fake.objects.get(parts.path.removeprefix("/s3/"))
@@ -267,6 +267,10 @@ def _both_verifiers(vendor, manifest, base, capsys, fmt="json"):
         "http://bad host",
         "https://127.0.0.1:65536",
         "http://127.0.0.1:\t80",
+        "http://127.0.0.1:1/\x85",
+        "http://127..0.0.1:1",
+        "http://127.0.0.1:1/café",
+        "http://127.0.0.1:1/?tag=café",
     ],
 )
 @pytest.mark.parametrize("source", ["broker", "presigned"])
@@ -275,10 +279,8 @@ def test_verify_rejects_bad_url_without_disclosing_it(
     broker, tmp_path, vendor, capsys, caplog, monkeypatch, bad_base, source, fmt
 ):
     manifest = _manifest(tmp_path, [_entry(_sha(PAYLOAD), len(PAYLOAD))])
-    base = bad_base
-    if source == "presigned":
-        base = broker.base
-        broker.base = bad_base  # Keep the broker reachable but break its GET URL.
+    base = broker.base if source == "presigned" else bad_base
+    broker.base = bad_base  # The fake uses this only to build presigned GET URLs.
     connect = socket.create_connection
 
     def only_broker(address, *args, **kwargs):
@@ -286,10 +288,10 @@ def test_verify_rejects_bad_url_without_disclosing_it(
         return connect(address, *args, **kwargs)
 
     monkeypatch.setattr(socket, "create_connection", only_broker)
-    hosts_and_ports = ("127.0.0.1", "notaport", "::1", "bad host", "65536")
+    endpoints = ("127.0.0.1", "127..0.0.1", "notaport", "::1", "bad host", "65536")
     for code, out, err in _both_verifiers(vendor, manifest, base, capsys, fmt):
         assert code == 1 and out == "" and err.strip()
-        for token in ("Traceback", "/s3/", "fake0secret", *hosts_and_ports):
+        for token in ("Traceback", "/s3/", "fake0secret", "caf", *endpoints):
             assert token not in out + err + caplog.text
         if fmt == "json":
             payload = json.loads(err)
@@ -298,6 +300,10 @@ def test_verify_rejects_bad_url_without_disclosing_it(
             assert error["command"] == "artifact verify"
             assert error["code"] == "bad_url"
             assert error["message"].strip()
+
+
+def test_broker_accepts_idna_host_and_escaped_path():
+    artifact_verify.BrokerClient("https://bücher.example/caf%C3%A9")
 
 
 @pytest.mark.parametrize(

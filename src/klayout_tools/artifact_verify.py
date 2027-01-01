@@ -80,8 +80,7 @@ _S3_REQUEST_ID_RE = re.compile(r"<RequestId>([A-Za-z0-9._-]{1,128})</RequestId>"
 
 
 class ArtifactError(Exception):
-    """A failure with a machine-readable ``code`` and optional ``details``.
-    Never include a presigned URL in the message or details."""
+    """A coded failure. Never include a presigned URL in the message or details."""
 
     def __init__(
         self, message: str, code: str, details: dict[str, Any] | None = None
@@ -93,8 +92,7 @@ class ArtifactError(Exception):
 
 @dataclass(frozen=True)
 class Presigned:
-    """One broker answer. ``url`` and ``headers`` are excluded from ``repr``
-    so an accidental log or traceback of the object cannot leak them."""
+    """A broker answer. Omit the URL and headers from ``repr`` to prevent leaks."""
 
     key: str
     exists: bool
@@ -107,15 +105,18 @@ class Presigned:
 # --- HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type) ---
 def _split_http_url(url: str, what: str) -> SplitResult:
     """Reject malformed URLs before connecting. Parser errors can quote the URL."""
-    if re.search(r"[\x00-\x20\x7f]", url):
+    if re.search(r"[\x00-\x20\x7f-\x9f]", url):
         raise ArtifactError(f"{what} contains spaces or control characters", "bad_url")
     try:
         parts = urlsplit(url)
         _ = parts.port  # urlsplit defers port validation until this property is read.
-    except ValueError:
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ArtifactError(f"{what} is not an http(s) URL", "bad_url")
+        parts.hostname.encode("idna")
+    except ValueError:  # Includes UnicodeError from the resolver's IDNA codec.
         raise ArtifactError(f"{what} is malformed", "bad_url") from None
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ArtifactError(f"{what} is not an http(s) URL", "bad_url")
+    if not parts.path.isascii() or not parts.query.isascii():
+        raise ArtifactError(f"{what} needs an ASCII path and query", "bad_url")
     if parts.username is not None or parts.password is not None:
         raise ArtifactError(f"{what} must not carry credentials", "bad_url")
     return parts
@@ -128,8 +129,7 @@ def _connection(parts: SplitResult, timeout: float) -> http.client.HTTPConnectio
 
 
 def _run_headers() -> dict[str, str]:
-    """The caller-reported run headers (2am#9177), built once from the environment:
-    an unset or malformed value leaves its header off, never the request."""
+    """Build run headers once, omitting unset or malformed values (2am#9177)."""
     headers = {"X-Loom-Artifact-Kind": CLIENT_KINDS[0]}
     sweep_id = os.environ.get("LOOM_SWEEP_ID", "")
     repo = os.environ.get("LOOM_REPO", "")
