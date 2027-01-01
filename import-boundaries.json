@@ -2016,6 +2016,7 @@
         "klayout_tools.sim_bin_range",
         "klayout_tools.sim_model_bins",
         "klayout_tools.sim_model_closure",
+        "klayout_tools.sim_model_closure_requirement",
         "klayout_tools.sim_model_digests",
         "klayout_tools.sim_osdi_manifest",
         "klayout_tools.sim_model_paths",

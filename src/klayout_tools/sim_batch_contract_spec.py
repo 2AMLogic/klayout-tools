@@ -17,6 +17,7 @@ from . import (
     sim_decks_reduce,
     sim_eye,
     sim_mismatch_scale,
+    sim_model_closure_requirement,
     sim_op_check,
     sim_post_commands,
     sim_search,
@@ -296,6 +297,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     "filesource_data": ((0, 10, 15), lambda r: bool(r.get("_staged_data_files"))),
     "checks.terminal_voltage": ((0, 10, 17), sim_terminal_voltage.is_declared),
     "decks[].reduce": ((0, 10, 17), sim_decks_reduce.declared),
+    sim_model_closure_requirement.FEATURE: sim_model_closure_requirement.ROW,
     # No entry for `options.measurement_cases` (#5731): `load_request` expands it
     # (`sim_measurement_template.expand_request`) and drops the key client-side.
 }
@@ -332,6 +334,7 @@ _MANDATORY_RUNNER_FEATURES = frozenset(
         "filesource_data",
         "checks.terminal_voltage",
         "decks[].reduce",  # #12336: an older worker would skip the reduction
+        sim_model_closure_requirement.FEATURE,  # #12406: never run without it
         "_regrade",
         "transfer",
         "snm",

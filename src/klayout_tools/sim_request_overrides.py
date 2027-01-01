@@ -14,6 +14,7 @@ from typing import Any
 from . import _warn, sim_batch_legacy_fingerprint, sim_closure_paths
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
+from .sim_model_closure_requirement import refuse_unobservable_request
 
 #: Report-level ``diagnostics[]`` code: ``--wait-for-capacity`` was ignored
 #: because the single-unit rule kept the run local (issue #11793).
@@ -189,7 +190,10 @@ def refuse_corner_only_flags(
     ``--closure-ignored-paths`` (#10246) is read from the run's own binding
     (:func:`~klayout_tools.sim_closure_paths.ignored_paths_requested`): a
     list report records no ``environment.netlist_closure`` to name a file
-    in, so the opt-in is refused there rather than silently doing nothing."""
+    in, so the opt-in is refused there rather than silently doing nothing.
+    ``options.require_model_library_closure`` (#12406) is refused on those
+    lists and on a Xyce request, none of which observes a closure."""
+    refuse_unobservable_request(request)
     if "commands" not in request and "decks" not in request:
         return
     if sim_closure_paths.ignored_paths_requested():

@@ -7583,6 +7583,7 @@ release segment:
 | `filesource_data` ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656)) | The job ships a `filesource` data file. The mandatory preflight checks that the installed CLI links it. | `0.10.15` release segment |
 | `checks.terminal_voltage` ([#12146](https://github.com/2AMLogic/klayout-tools/issues/12146)) | `checks.terminal_voltage` is declared; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would not run the check). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `decks[].reduce` ([#12336](https://github.com/2AMLogic/klayout-tools/issues/12336)) | a `decks[]` entry declares `reduce`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would skip the reduction and return the rawfiles). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
+| `options.require_model_library_closure` ([#12406](https://github.com/2AMLogic/klayout-tools/issues/12406)) | `options.require_model_library_closure` is `true`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`). A development build can share the release segment, so the worker's own report is also probed for `environment.model_library_closure` before launch. See [Requiring closure reporting](#requiring-closure-reporting) | `0.10.17` release segment (**mandatory**) |
 | `options.stage_model_inputs` | `options.stage_model_inputs` is set | `0.7.0` |
 
 The rows from `measurements[].expr` down are the released entries of
@@ -7665,7 +7666,7 @@ Submission prints the warning before upload and proceeds under either
 `enforce` or `warn`. The worker can then refuse an unsupported request after
 the instance launches.
 
-**Mandatory features (`transition`, [#10206](https://github.com/2AMLogic/klayout-tools/issues/10206); `transfer`, [#2924](https://github.com/2AMLogic/klayout-tools/issues/2924); `stimulus`, [#2977](https://github.com/2AMLogic/klayout-tools/issues/2977); `dual_injection`, [#3161](https://github.com/2AMLogic/klayout-tools/issues/3161); `complex_vectors`, [#3337](https://github.com/2AMLogic/klayout-tools/issues/3337); `twoport`, [#3338](https://github.com/2AMLogic/klayout-tools/issues/3338); `snm`, [#3895](https://github.com/2AMLogic/klayout-tools/issues/3895); `search`, [#4121](https://github.com/2AMLogic/klayout-tools/issues/4121); `eye`, [#4292](https://github.com/2AMLogic/klayout-tools/issues/4292); `step_resolution`, [#4773](https://github.com/2AMLogic/klayout-tools/issues/4773); `settled`, [#4780](https://github.com/2AMLogic/klayout-tools/issues/4780); `stress`, [#4592](https://github.com/2AMLogic/klayout-tools/issues/4592)/[#4858](https://github.com/2AMLogic/klayout-tools/issues/4858); `slope_band`, [#5518](https://github.com/2AMLogic/klayout-tools/issues/5518), `exclusive_bounds`, [#7645](https://github.com/2AMLogic/klayout-tools/issues/7645)).**
+**Mandatory features (`transition`, [#10206](https://github.com/2AMLogic/klayout-tools/issues/10206); `transfer`, [#2924](https://github.com/2AMLogic/klayout-tools/issues/2924); `stimulus`, [#2977](https://github.com/2AMLogic/klayout-tools/issues/2977); `dual_injection`, [#3161](https://github.com/2AMLogic/klayout-tools/issues/3161); `complex_vectors`, [#3337](https://github.com/2AMLogic/klayout-tools/issues/3337); `twoport`, [#3338](https://github.com/2AMLogic/klayout-tools/issues/3338); `snm`, [#3895](https://github.com/2AMLogic/klayout-tools/issues/3895); `search`, [#4121](https://github.com/2AMLogic/klayout-tools/issues/4121); `eye`, [#4292](https://github.com/2AMLogic/klayout-tools/issues/4292); `step_resolution`, [#4773](https://github.com/2AMLogic/klayout-tools/issues/4773); `settled`, [#4780](https://github.com/2AMLogic/klayout-tools/issues/4780); `stress`, [#4592](https://github.com/2AMLogic/klayout-tools/issues/4592)/[#4858](https://github.com/2AMLogic/klayout-tools/issues/4858); `slope_band`, [#5518](https://github.com/2AMLogic/klayout-tools/issues/5518), `exclusive_bounds`, [#7645](https://github.com/2AMLogic/klayout-tools/issues/7645); `options.require_model_library_closure`, [#12406](https://github.com/2AMLogic/klayout-tools/issues/12406)).**
 A runner that predates `measurements[].transfer` would drop the metric (and one
 that predates `stimulus` would simulate with the digital control lines
 undriven), so
@@ -19727,7 +19728,8 @@ init command, a per-corner netlist rewrite, or a working-directory file
 shadowing a dependency can prevent an observation. The walk is bounded to
 64 levels of nesting, 4,096 file reads and section expansions, and 256 MiB
 of expanded inputs per capture. Deck-list, SSH and Xyce runs have no closure
-observation.
+observation (a request that
+[requires one](#requiring-closure-reporting) is refused).
 
 For a batch job, read `environment.remote.runner_model_library_closure`.
 For a split batch run, read that field on each `environment.remote.fleet[]`
@@ -19741,6 +19743,49 @@ has no aggregate worker report.
 An attach or resume with no retained worker observation has unknown evidence
 for that job. Model staging and its existing input comparison use their own
 evidence.
+
+### Requiring closure reporting
+
+A fleet runner older than `klt` 0.10.17 runs the job and leaves its status
+`unreported`, which you learn only after paying for the run
+([#12406](https://github.com/2AMLogic/klayout-tools/issues/12406)). To have
+such a run refused instead, set:
+
+```json
+{ "options": { "require_model_library_closure": true } }
+```
+
+The option requires a runner **capability**, as a mandatory entry of the
+[request-feature capability check](#request-feature-capability-check-3249):
+
+- When every published batch image is older than 0.10.17, submit and
+  `--dry-run` fail with `batch_runner_feature_unsupported` naming
+  `options.require_model_library_closure`. Nothing is uploaded or launched,
+  under `runner_version_check: "warn"` too.
+- When the published version is unknown, or the worker is a development build
+  sharing the 0.10.17 release segment, the job's preflight decides. It exits
+  `87` with the same code, before the simulation, unless the worker's `klt` is
+  at least 0.10.17 and a report from it carries
+  `environment.model_library_closure`. The instance boots in this case.
+- On an accepted run, `environment.remote.runner_request_features` lists the
+  requirement, with `status: "supported"` when the runner's version is known
+  to have it.
+
+It does **not** require a result. A capable runner still supplies `null` for
+the reasons listed above, and timeout recovery can leave a job `unreported`.
+The run is not failed for it. A caller that must verify the included files
+checks that `runner_model_library_closure_status` is `observed` on
+`environment.remote`, or on every `fleet[]` member of a split run.
+
+On the `local` and `local-parallel` backends the installed `klt` reports the
+field itself, so the option is accepted and the same `null` caveat applies.
+Runs that never observe a closure are refused before anything runs or is
+launched: a deck list, a command list, `engine: "xyce"` and the SSH `remote`
+backend. A non-boolean value is an error.
+
+The fleet's published image must be 0.10.17 or later for a `batch` request
+with this option to run; until then the refusal is the expected result
+([#12319](https://github.com/2AMLogic/klayout-tools/issues/12319)).
 
 ## Model library resolution (via `klt pdk`)
 
@@ -21649,6 +21694,7 @@ the *response* echoes back.
 | `options.fail_on_diagnostic` | array\<string\> | Issue #2492. Diagnostic `code`s whose presence makes a corner `status: "inconclusive"` rather than `pass`/`fail` — matched on the code *before* the recovered-stepping severity downgrade, so it is how a caller says they do not trust a solve that needed gmin/source stepping to converge. Defaults to unset/`[]` (no behavior change: every count, status and statistic is exactly as before). An unrecognized code is an application error (exit 1), and so is any code marked **Emitted, never selectable** in the classification table above (issue #8552); a valid code this run never emits is a no-op. Repeatable `--fail-on-diagnostic <code>` CLI flag overrides it. See "Grading a recovered diagnostic as inconclusive" above. |
 | `options.osdi_preload`   | array\<string or {pdk_relative}\>   | Issue #2513. Compiled OSDI (Verilog-A) shared libraries to load with `pre_osdi`, emitted in declared order at the top of the generated `.control` block. `$VAR`/`~` expand; relative paths resolve against the request file's directory. Each must exist (checked before any corner runs; exit 1 otherwise). Refused for `backend: "remote"`/`"batch"` unless `options.stage_model_inputs` is `true` — except runner-resolved entries (literal `$PDK_ROOT/<rel>` or under `models.pdk_root`, issue #3819), which are forwarded unchecked — and always for `engine: "xyce"`. Defaults to unset (no `pre_osdi` lines — the deck is unchanged). See "OSDI (Verilog-A) model preload" above. |
 | `options.stage_model_inputs` | boolean       | Issue #2668. For `backend: "remote"`/`"batch"`, upload `models.lib`, per-section corner libraries and `options.osdi_preload` binaries — with their full `.include`/file-bearing `.lib` closure — and point the worker request at the staged copies. String `$PDK_ROOT/<rel>` (or `${PDK_ROOT}/<rel>`) and under-`models.pdk_root` OSDI entries are **not** staged: the runner resolves them, and klt names each one (issue #11825); use the `{"pdk_relative": …}` object to stage the file. Defaults to `false` (models resolve on the runner image, unchanged). A non-boolean is an application error (exit 1); no effect on `local`/`local-parallel`. See "Staging the request's model inputs" above. |
+| `options.require_model_library_closure` | boolean | Issue #12406. Require a host able to report `environment.model_library_closure`, so an older `batch` runner image is refused before launch instead of reporting `unreported` afterwards. Defaults to `false`. Refused for a deck list, a command list, `engine: "xyce"` and `backend: "remote"`. It does not guarantee an `observed` result; see [Requiring closure reporting](#requiring-closure-reporting). |
 | `options.pdk_revision`   | string            | Issue #5325. Caller-asserted PDK revision/stamp for a run with `options.stage_model_inputs` on an off-host backend; echoed as `environment.pdk_revision_asserted` (`{value, scope: "caller-asserted"}`), separate from the worker-observed `worker_environment.pdk`. The value is **validated on every run** — a non-string, empty or whitespace-only value is an application error (exit 1) whatever the backend and whether or not staging is on — but it is only *echoed* by a run that actually stages model inputs off-host; on any other run (staging off, or a `local`/`local-parallel` backend) a valid value is **accepted and ignored**, exactly as `options.stage_model_inputs` itself is a no-op on-host, and the report carries no `pdk_revision_asserted` field. Unset: no field. Issue #5593: on the `batch` backend, a declared value additionally yields the advisory `environment.pdk_revision_comparison` (see "Staging the request's model inputs" above) whenever a worker stamp is readable — matched by `stamp_sha256`, the `SOURCES` revision token or the `open_pdks <token>` revision line carrying it when it is the whole value (issue #10978), `mismatch` otherwise, `not_comparable` without a readable stamp; it never changes the run's outcome. |
 | `options.ngspice_binary` | string            | Issue #2423. Explicit `ngspice` binary name or path, overriding `$KLT_NGSPICE_BINARY` and the bare `ngspice` name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. Only read for `engine: "ngspice"` (the default) — see "Which ngspice binary is run" above. |
 | `options.save_mode`      | string            | Issue #2732. `"all"` (default; omitted means the same) keeps the generated `save all`; `"netlist"` suppresses it so the netlist's own `.save` cards decide the resident vector set, and the caller owns measurement/waveform coverage. Any other value (including `null`) is an application error (exit 1); an explicit value is refused for `engine: "xyce"`. Off-host workers must include this implementation. See "Opting out: `options.save_mode`" above. |
