@@ -342,6 +342,7 @@ DEFAULT_TIMESCALE = ("1ns", "1ps")
 INTERPRETER_MISMATCH_MARKERS = (
     "Unexpected sys.executable value",
     "_embed_init_python failed",
+    "Failed to initialize Python",
 )
 
 #: `mutation_testing`'s own nested schema version (spike §3c: "versioned per

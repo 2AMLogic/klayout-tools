@@ -4,7 +4,7 @@
 ``_fv._parse_run_results`` raises ``parse_results_xml``'s own "produced no
 results file" error for that case with the first lead found here appended --
 and nothing appended when the transcripts hold none, so a plain crash keeps
-its plain message. Three leads, in this order:
+its plain message. Four leads, in this order:
 
 1. **A library the simulator could not load** (issue #11266). cocotb's GPI
    logs ``utils_dyn_open`` failing and then ``gpi_load_users`` giving up
@@ -14,9 +14,14 @@ its plain message. Three leads, in this order:
    when ``vvp`` cannot start Python (finding 4 in
    ``functional_verification_python_runtime``). Each quoted line can name
    the library and the unresolved symbol, when the loader reports one.
-2. **A Python traceback** (issue #12482). When cocotb fails to import a
-   testbench, the exception names the missing module or symbol.
-3. **An interpreter-mismatch marker** (issue #1103).
+2. **A cocotb discovery exception** (issue #12482). When cocotb fails to
+   import a testbench, the exception names the missing module or symbol.
+3. **An interpreter-mismatch marker** (issue #1103). A libpython from another
+   minor release also breaks Python's own startup, and that traceback blames
+   the standard library (finding 5 in ``functional_verification_python_runtime``).
+   Any traceback from outside discovery is therefore quoted after this hint,
+   not instead of it.
+4. **Any other Python traceback**, when there is no marker.
 
 The loader error goes first because a bundled ``vvp`` (OSS CAD Suite's, for
 one) prints the benign ``Unexpected sys.executable`` banner on its way to
@@ -133,10 +138,11 @@ def _traceback_exceptions(lines: Iterator[str]) -> Iterator[tuple[str, bool]]:
                 yield line, discovery
 
 
-def _scan_traceback_exception(*log_paths: str) -> str | None:
-    """Prefer a discovery failure over earlier handled exceptions.
+def _scan_traceback_exception(*log_paths: str) -> tuple[str | None, bool]:
+    """The exception to quote, and whether it ended cocotb discovery.
 
-    Otherwise keep the first summary, ahead of any cleanup failure.
+    A discovery failure beats earlier handled exceptions. Otherwise keep the
+    first summary, ahead of any cleanup failure.
     """
     fallback = None
     for log_path in log_paths:
@@ -144,25 +150,29 @@ def _scan_traceback_exception(*log_paths: str) -> str | None:
             with open(log_path, encoding="utf-8", errors="replace") as handle:
                 for summary, discovery in _traceback_exceptions(handle):
                     if discovery:
-                        return summary
+                        return summary, True
                     fallback = fallback or summary
         except OSError:
             continue
-    return fallback
+    return fallback, False
 
 
 def _missing_results_hint(engine: str, *log_paths: str) -> str | None:
-    """Prefer loader errors, then a Python exception, then interpreter markers."""
+    """The first lead in the module docstring's order, or ``None``."""
     failures = _scan_library_load_failures(*log_paths)
     if failures:
         return _library_load_failure_hint(engine, failures)
-    exception = _scan_traceback_exception(*log_paths)
+    exception, discovery = _scan_traceback_exception(*log_paths)
+    if not discovery:
+        diagnostic = _fv._scan_interpreter_mismatch_diagnostics(*log_paths)
+        if diagnostic is not None:
+            hint = _interpreter_mismatch_hint(engine, diagnostic)
+            if exception:
+                hint += f" The transcript also contains {exception!r}."
+            return hint
     if exception:
         return f"probable cause: the {engine} transcript contains {exception!r}"
-    diagnostic = _fv._scan_interpreter_mismatch_diagnostics(*log_paths)
-    if diagnostic is None:
-        return None
-    return _interpreter_mismatch_hint(engine, diagnostic)
+    return None
 
 
 # Both imports can load functional_verification, which imports _missing_results_hint.

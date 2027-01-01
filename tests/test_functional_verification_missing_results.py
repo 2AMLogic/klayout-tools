@@ -82,6 +82,15 @@ CLEANUP = (
     "    cocotb._regression_manager._fail_simulation(msg)\n"
     "AttributeError: 'RegressionManager' object has no attribute '_running_test'\n"
 )
+# A libpython from another minor release breaks Python before cocotb discovery.
+STARTUP = (
+    "Traceback (most recent call last):\n"
+    '  File "/venv/site-packages/pygpi/entry.py", line 5, in <module>\n'
+    "    from typing import Callable\n"
+    '  File "/usr/lib/python3.12/typing.py", line 2740\n'
+    "    class SupportsAbs[T](Protocol):\n"
+    "SyntaxError: invalid syntax\n"
+)
 
 
 def test_missing_results_module_imports_first():
@@ -349,7 +358,7 @@ def test_the_benign_banner_is_not_the_lead_over_a_loader_error(tmp_path, monkeyp
         (BANNER, IMPORT_ERROR, ""),
         (BANNER, MISSING_MODULE, ""),
         (OLD_BANNER, IMPORT_ERROR, CLEANUP),
-        (BANNER + BENIGN_BANNER, IMPORT_ERROR, ""),
+        (BANNER + BENIGN_BANNER + STARTUP, IMPORT_ERROR, ""),
         (OLD_BANNER + HANDLED, IMPORT_ERROR, CLEANUP),
         (BANNER + "Loading helper ... ", IMPORT_ERROR, ""),
         (OLD_BANNER + "   ", IMPORT_ERROR, CLEANUP),
@@ -405,7 +414,12 @@ def test_startup_info_alone_keeps_plain_missing_results(tmp_path, monkeypatch, b
 
 
 @pytest.mark.parametrize(
-    "marker", [BENIGN_BANNER, "FATAL: _embed_init_python failed\n"]
+    "marker",
+    [
+        BENIGN_BANNER,
+        "FATAL: _embed_init_python failed\n",
+        "ERROR gpi ... in _embed_init_python  Failed to initialize Python\n",
+    ],
 )
 def test_explicit_marker_keeps_the_interpreter_mismatch_hint(
     tmp_path, monkeypatch, marker
@@ -424,6 +438,26 @@ def test_explicit_marker_keeps_the_interpreter_mismatch_hint(
     assert marker.strip() in message
     assert "embed layer" in message
     assert "transcript reports a library" not in message
+
+
+@pytest.mark.parametrize("engine", ["icarus", "verilator"])
+def test_explicit_marker_outranks_a_traceback_outside_discovery(
+    tmp_path, monkeypatch, engine
+):
+    """The interpreter is the lead, and the exception is only added to it."""
+    runner = ProbingRunner(None, results_xml_text=None)
+    runner.extra_test_log = BANNER + BENIGN_BANNER + STARTUP
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner, engine=engine)
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        run_functional_verification(request)
+
+    message = str(excinfo.value)
+    assert "produced no results file" in message
+    assert message.endswith(
+        rt._interpreter_mismatch_hint(engine, BENIGN_BANNER.strip())
+        + " The transcript also contains 'SyntaxError: invalid syntax'."
+    )
 
 
 def test_loader_failure_outranks_a_discovery_traceback(tmp_path, monkeypatch):
