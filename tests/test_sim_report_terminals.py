@@ -205,6 +205,46 @@ def test_reused_directory_and_disabled_deck(tmp_path):
     assert lines == [".control", "dc v1 0 1 0.1", "quit", ".endc"]
 
 
+def test_rerun_removes_stale_listing_and_event_window_before_launch(tmp_path):
+    """Both features keep a sidecar in a retained corner directory. Neither may
+    survive into a run whose engine stops before its control block."""
+    engine = tmp_path / "ngspice"
+    # The version probe also runs this stub, outside any corner directory.
+    engine.write_text("#!/bin/sh\n[ -f corner.cir ] && ls > seen.txt\nexit 1\n")
+    engine.chmod(0o755)
+    (tmp_path / "body.cir").write_text("V1 out 0 1\nR1 out 0 1k\n")
+    window = {"of": "v(out)", "reduce": "max", "from": "1n"}
+    window["to"] = {"when": "v(out)", "crosses": 0.5, "edge": "rise"}
+    request = {
+        "netlist": "body.cir",
+        "analysis": {"kind": "tran", "args": "1n 10n"},
+        "measurements": [{"name": "peak", "windowed": window}],
+        "options": {
+            "report_terminals": ["R1"],
+            "keep_artifacts": True,
+            "ngspice_binary": str(engine),
+        },
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+
+    def run():
+        report = sim.run_sim(
+            str(path), backend="local", artifacts_dir=str(tmp_path / "out")
+        )
+        return report["corners"][0]
+
+    corner_dir = Path(run()["artifacts"]["deck"]).parent
+    stale = {listing.FILENAME, "windowed_0.raw"}
+    (corner_dir / listing.FILENAME).write_text("1 : r1 out 0 1k\n")
+    (corner_dir / "windowed_0.raw").write_text("previous run")
+    corner = run()
+    assert stale.isdisjoint((corner_dir / "seen.txt").read_text().split())
+    assert corner["report_terminals"] == [
+        {"instance": "R1", "status": "listing_unavailable", "elements": None}
+    ]
+
+
 @pytest.mark.parametrize("version", ["0.10.18", "0.10.19.dev1"])
 def test_old_workers_cannot_silently_ignore_the_option(tmp_path, version):
     request = {"options": _OPTION}
