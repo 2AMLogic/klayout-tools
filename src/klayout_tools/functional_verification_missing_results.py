@@ -33,7 +33,7 @@ takes.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 
 #: Case-insensitive fragments of library load errors (issue #11266).
 #: The third spelling comes from the issue's description.
@@ -100,9 +100,17 @@ _DISCOVERY_FRAME = re.compile(
     r'  File "(?:.*[/\\])?cocotb[/\\]regression\.py", line \d+, in discover_tests'
 )
 
+#: The line that ends a traceback: an exception type, alone or before ": " and
+#: its message. The message group is empty when the text starts on the next line.
+_EXCEPTION_SUMMARY = re.compile(r"([\w.<>]+)(?::(?: (.*))?)?")
 
-def _traceback_exceptions(lines: Iterable[str]) -> Iterator[tuple[str, bool]]:
-    """Yield each exception summary and whether its stack includes cocotb discovery."""
+
+def _traceback_exceptions(lines: Iterator[str]) -> Iterator[tuple[str, bool]]:
+    """Yield each exception summary and whether its stack includes cocotb discovery.
+
+    Any exception type can end a discovery stack. Elsewhere the type must end in
+    ``Error`` or ``Exception``, so stray output is not mistaken for one.
+    """
     in_traceback = False
     discovery = False
     for raw in lines:
@@ -118,7 +126,10 @@ def _traceback_exceptions(lines: Iterable[str]) -> Iterator[tuple[str, bool]]:
                 discovery = True
         else:
             in_traceback = False
-            if re.match(r"[\w.]*(?:Error|Exception): ", line):
+            summary = _EXCEPTION_SUMMARY.fullmatch(raw.rstrip("\n"))
+            if summary and (discovery or summary[1].endswith(("Error", "Exception"))):
+                if summary[2] == "":
+                    line = f"{line} {next(lines, '').strip()}".rstrip()
                 yield line, discovery
 
 

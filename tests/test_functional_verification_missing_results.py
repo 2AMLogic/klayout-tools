@@ -213,6 +213,41 @@ def test_first_traceback_is_the_fallback_without_discovery(tmp_path):
     assert "_running_test" not in hint
 
 
+@pytest.mark.parametrize(
+    ("raised", "quoted"),
+    [
+        ("ImportError", "ImportError"),
+        (
+            "ImportError: \nPlease install missing_12482_dependency\nThen rerun",
+            "ImportError: Please install missing_12482_dependency",
+        ),
+        ("ImportError: \n\nPlease install it", "ImportError:"),
+        ("ImportError:  ", "ImportError:"),
+        ("DeprecationWarning: old API", "DeprecationWarning: old API"),
+        ("tb.load.<locals>.MissingTool: x", "tb.load.<locals>.MissingTool: x"),
+    ],
+    ids=["bare", "next-line", "blank-next-line", "blank", "warning", "custom"],
+)
+def test_discovery_summary_shapes_outrank_other_tracebacks(tmp_path, raised, quoted):
+    """A summary with no inline message, or of a type not named ``*Error``, is
+    still the discovery failure. The quote takes at most one more line."""
+    log = _log(tmp_path, "test.log", f"{HANDLED}{DISCOVERY}{raised}\n{CLEANUP}")
+
+    assert _missing_results_hint("icarus", log) == (
+        f"probable cause: the icarus transcript contains {quoted!r}"
+    )
+
+
+def test_discovery_summary_can_end_the_log(tmp_path):
+    log = _log(tmp_path, "test.log", f"{HANDLED}{DISCOVERY}ImportError: ")
+    assert "'ImportError:'" in _missing_results_hint("icarus", log)
+
+
+def test_other_tracebacks_need_an_error_or_exception_type(tmp_path):
+    log = _log(tmp_path, "test.log", "Traceback (most recent call last):\nTESTS: 0\n")
+    assert _missing_results_hint("icarus", log) is None
+
+
 # -- the wording --------------------------------------------------------------
 
 
@@ -319,6 +354,7 @@ def test_the_benign_banner_is_not_the_lead_over_a_loader_error(tmp_path, monkeyp
         (BANNER + "Loading helper ... ", IMPORT_ERROR, ""),
         (OLD_BANNER + "   ", IMPORT_ERROR, CLEANUP),
         (BANNER + HANDLED + "Loading helper ... ", MISSING_MODULE, ""),
+        (OLD_BANNER + HANDLED, "ImportError", CLEANUP),
     ],
     ids=[
         "import",
@@ -329,6 +365,7 @@ def test_the_benign_banner_is_not_the_lead_over_a_loader_error(tmp_path, monkeyp
         "unfinished-stdout",
         "whitespace-prefix",
         "handled-and-unfinished-stdout",
+        "no-message",
     ],
 )
 def test_missing_results_json_quotes_the_discovery_exception(
