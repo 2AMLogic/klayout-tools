@@ -24,6 +24,9 @@ from .extract_progress import current_timer
 
 _T = TypeVar("_T")
 
+#: Characters of a name on the heartbeat: the first and last of a longer one.
+_NAME_HEAD, _NAME_TAIL = 120, 40
+
 
 def phase(name: str) -> None:
     """Make ``name`` the open stage's phase, with no count."""
@@ -67,6 +70,19 @@ def detail(text: str | None) -> None:
     timer = current_timer()
     if timer is not None:
         timer.stage_detail(text)
+
+
+def quoted(name: str) -> str:
+    """``name`` in quotes for a :func:`detail`, the middle of a long one cut and
+    its length given instead.
+
+    A net's name joins every label on it, so it has no bound, and what follows
+    it on the line has to stay there: a heartbeat line is kept short enough to
+    be written without waiting, and the forked heartbeat cuts a long detail."""
+    if len(name) <= _NAME_HEAD + _NAME_TAIL:
+        return repr(name)
+    short = f"{name[:_NAME_HEAD]}...{name[-_NAME_TAIL:]}"
+    return f"{short!r} ({len(name)} characters)"
 
 
 @contextlib.contextmanager

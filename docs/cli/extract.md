@@ -1998,7 +1998,10 @@ The units:
   metal stack, the pair `parasitics.coupled_pairs[].levels` lists. `i` is the
   level of the item's own shapes.
 - **`NAME`** is the item's net as `parasitics.nets[].net` spells it. Two nets
-  that share a label read alike.
+  that share a label read alike. A name joins every label merged onto its net,
+  so one of more than 160 characters is shortened to its first 120 and last 40
+  with its full length after it, `'VDD|VDD_1|...|VDD_97' (4862 characters)`,
+  and the count that follows stays on the line.
 - **A candidate** is a net on level `j`, other than `NAME` itself, with a shape
   whose bounding box touches the bounding box of one of `NAME`'s shapes on
   level `i`. `n` is known as soon as the index has answered, before the first
@@ -2014,17 +2017,20 @@ And the limits:
 - **`k` counts finished checks only.** The check that is running is not in it,
   and the `net-levels` count includes an item only once its last check has
   returned. Neither ever goes down.
-- **A repeated value is one long operation, not a hang.** While a single
+- **A repeated value means that nothing further has finished.** While a single
   index build, query or overlap test runs, the line can only repeat what was
   true when it started: the same `indexing`, the same `finding candidates` or
-  the same `k/n`, with the seconds moving. A `k/n` that repeats means check
-  `k + 1` — one boolean between `NAME`'s whole level and one candidate —
-  has not returned yet. KLayout holds the interpreter lock for the whole of
+  the same `k/n`, with the seconds moving. A `k/n` that repeats means no check
+  after the `k`th has completed: check `k + 1` — one boolean between
+  `NAME`'s whole level and one candidate — has not returned yet. The line
+  cannot say why: a slow check and a stalled one read the same.
+  KLayout holds the interpreter lock for the whole of
   that boolean (measured with KLayout 0.30.14), so while it runs the lines
   come from the forked heartbeat described under
   "A held lock no longer silences the heartbeat" above: nothing until 90 s
   have passed without a line, then one per interval, each repeating `k/n`.
-  Compare `k` across lines a few minutes apart before calling a run stuck.
+  A `k` that has moved between two lines shows the item is advancing; one that
+  has not is no proof of a hang, however long it has stood.
 - **`k/n` is not a fraction of the item's time.** A check costs more the more
   geometry the two nets have, and the pass reports no estimate of what is
   left. What `n` gives early is the size of the item: a net with a few

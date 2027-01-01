@@ -26,7 +26,7 @@ from klayout_tools.extract_progress import (
     heartbeat_paused,
     stage,
 )
-from klayout_tools.extract_progress_phases import checked, detail, detailed
+from klayout_tools.extract_progress_phases import checked, detail, detailed, quoted
 
 _PHASE = " -- phase vertical_coupling -- "
 #: Lower nets of the two populated level pairs below: ``a``, ``b``; ``a``,
@@ -34,14 +34,16 @@ _PHASE = " -- phase vertical_coupling -- "
 _NET_LEVELS = 5
 
 
-def _levels(circuit: kdb.Circuit):
+def _levels(circuit: kdb.Circuit, name_of_a: str):
     """Three levels of boxes, as the pass's ``metal_regions`` and ``net_ids``.
 
     Level 0 holds ``a`` and, far away, ``b``. Level 1 holds ``a`` again (a via
     stack), ``u1`` over ``a`` and ``u2`` sharing only an edge with it. Level 2
     holds ``w``, over ``a`` and ``u1`` and nowhere near ``u2``.
     """
-    a, b, u1, u2, w = (circuit.create_net(name) for name in ("a", "b", "u1", "u2", "w"))
+    a, b, u1, u2, w = (
+        circuit.create_net(name) for name in (name_of_a, "b", "u1", "u2", "w")
+    )
 
     def box(*corners: int) -> kdb.Region:
         return kdb.Region(kdb.Box(*corners))
@@ -57,8 +59,8 @@ def _levels(circuit: kdb.Circuit):
     return levels, {net: net_id for net_id, net in enumerate((a, b, u1, u2, w))}
 
 
-def _run(circuit: kdb.Circuit):
-    levels, net_ids = _levels(circuit)
+def _run(circuit: kdb.Circuit, name_of_a: str = "a"):
+    levels, net_ids = _levels(circuit, name_of_a)
     return coupling.compute_vertical_coupling(
         levels, net_ids, sky130.PARASITICS, 0.001, circuit
     )
@@ -173,9 +175,28 @@ def test_an_error_inside_an_item_clears_its_detail(monkeypatch):
     assert after.endswith(f"{_PHASE}0/{_NET_LEVELS} net-levels")
 
 
+#: A net that sixty labels were merged into, as KLayout names it.
+_MERGED = ",".join(f"label{i:02d}_" + "x" * 72 for i in range(60))
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs fork")
+@pytest.mark.parametrize(
+    "held_check, name_of_a, stuck",
+    [
+        (2, "a", "0/5 net-levels -- level pair [0, 1], net 'a': 1/2"),
+        # Three items went by just before: the count is the held item's own.
+        (4, "a", "3/5 net-levels -- level pair [1, 2], net 'u1': 0/1"),
+        (
+            2,
+            _MERGED,
+            "0/5 net-levels -- level pair [0, 1], net "
+            f"{quoted(_MERGED.replace(',', '|'))}: 1/2",
+        ),
+    ],
+    ids=["first item", "after quick items", "long merged name"],
+)
 def test_a_check_holding_the_interpreter_lock_repeats_the_count_before_it(
-    monkeypatch, capfd
+    monkeypatch, capfd, held_check, name_of_a, stuck
 ):
     """One long native call: the thread cannot write, so the forked heartbeat
     does, and what it repeats is the number of checks *finished*."""
@@ -187,22 +208,27 @@ def test_a_check_holding_the_interpreter_lock_repeats_the_count_before_it(
     def held(box_a, box_b):
         nonlocal calls
         calls += 1
-        if calls == 2:
+        if calls == held_check:
             ctypes.PyDLL(None).sleep(2)  # returns with the lock still held
         return overlap(box_a, box_b)
 
     monkeypatch.setattr(coupling, "_bbox_overlap", held)
 
     with active_timer(timer), stage("parasitics_compute"), heartbeat_paused():
-        _run(circuit)
+        _run(circuit, name_of_a)
     lines = capfd.readouterr().err.splitlines()
 
-    stuck = (
-        f"{_PHASE}0/5 net-levels -- level pair [0, 1], net 'a': 1/2 candidates checked"
+    # Several lines, alike but for the seconds: that check is running.
+    assert len(lines) >= 2
+    assert {line.split(_PHASE)[1] for line in lines} == {f"{stuck} candidates checked"}
+
+
+def test_a_long_name_keeps_both_ends_and_says_how_long_it_is():
+    assert quoted("VDD") == "'VDD'"
+    assert quoted("n" * 160) == repr("n" * 160)
+    assert quoted("h" * 120 + "middle" + "t" * 40) == (
+        f"'{'h' * 120}...{'t' * 40}' (166 characters)"
     )
-    # Several lines, alike but for the seconds: the second check is running.
-    assert len([line for line in lines if line.endswith(stuck)]) >= 2
-    assert all("2/2 candidates" not in line for line in lines)
 
 
 def test_item_details_are_noops_without_an_active_timer():

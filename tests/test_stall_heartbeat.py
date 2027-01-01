@@ -124,10 +124,57 @@ def test_many_detail_updates_do_not_retire_a_child_that_cannot_read_them():
 
 
 def test_a_long_stage_detail_is_cut_to_the_shared_room():
-    detail = stall_heartbeat._Detail()
-    detail.write("\udcff" + "x" * 10_000)
+    """Even one whose every character takes the most bytes there are."""
+    state = stall_heartbeat._State()
+    current = ("compare", 1.5, (3, 9, "instances"), None)
+    assert state.write(current, "\udcff" + "\U0001f600" * 10_000)
 
-    assert detail.read() == "?" + "x" * (stall_heartbeat._DETAIL_BYTES - 3)
+    cut = "\udcff" + "\U0001f600" * (stall_heartbeat._DETAIL_CHARS - 1)
+    assert state.read() == (current, cut)
+
+
+def test_a_half_written_state_leaves_the_one_before_it():
+    """The parent descheduled between filling a slot and naming it."""
+    state = stall_heartbeat._State()
+    state.write(("a", 1.0, (1, 9, "nets"), None), "net 'a'")
+    shared = state._map
+
+    class Interrupted:
+        def __setitem__(self, where, data):
+            if where == slice(None, 8):
+                raise InterruptedError
+            shared[where] = data
+
+    state._map = Interrupted()
+    with pytest.raises(InterruptedError):
+        state.write(("b", 2.0, (2, 9, "nets"), None), "net 'b'")
+    state._map = shared
+
+    assert state.read() == (("a", 1.0, (1, 9, "nets"), None), "net 'a'")
+
+
+def test_a_state_rewritten_under_the_reader_is_read_again():
+    """Two writes during one read: the second refills the slot being read."""
+    state = stall_heartbeat._State()
+    state.write(("a", 1.0, (1, 9, "nets"), None), "net 'a'")
+    shared = state._map
+    reads = []
+
+    class Overtaken:
+        def __getitem__(self, where):
+            data = shared[where]
+            reads.append(where)
+            if len(reads) == 2:  # the length is read, the value is not yet
+                state._map = shared
+                state.write(("b", 2.0, (2, 9, "nets"), None), "net 'b'")
+                state.write(("c", 3.0, (3, 9, "nets"), None), "a longer net 'c'")
+                state._map = self
+            return data
+
+    state._map = Overtaken()
+
+    assert state.read() == (("c", 3.0, (3, 9, "nets"), None), "a longer net 'c'")
+    assert len(reads) > 4
 
 
 @posix_only
@@ -291,21 +338,23 @@ def test_the_child_loop_applies_updates_before_emitting(monkeypatch):
     timer = StageTimer(progress="heartbeat", heartbeat_s=0.02, stream=stream)
     reader, writer = os.pipe()
     writing = threading.Lock()
-    detail = stall_heartbeat._Detail()
-    stall = Stall(os.getpid(), writer, writing, detail)
+    state = stall_heartbeat._State()
+    stall = Stall(os.getpid(), writer, writing, state)
     child = threading.Thread(
         target=stall_heartbeat._run,
-        args=(timer, reader, writing, detail, 0.02, os.getppid()),
+        args=(timer, reader, writing, state, 0.02, os.getppid()),
         daemon=True,
     )
     child.start()
     try:
-        assert stall.send({"current": ["compare", time.monotonic(), None, None]})
-        assert stall.send({"count": [3, 9, "instances"], "phase": None})
+        assert stall.send({"open": True})
+        now = time.monotonic()
+        for done in range(4):
+            assert stall.set_state(("compare", now, (done, 9, "instances"), None), None)
         deadline = time.monotonic() + 5
         while not stream.getvalue() and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert stall.send({"current": None}, closing=True)
+        assert stall.send({"open": False}, closing=True)
         stream.write("finished\n")
     finally:
         os.close(writer)
@@ -330,11 +379,21 @@ def test_a_failed_fork_leaves_the_thread_reporting(monkeypatch, capfd):
 
 
 @posix_only
-def test_lost_control_message_retires_the_child_before_finish(capfd):
+@pytest.mark.parametrize("lost", ["message", "state"])
+def test_a_lost_update_retires_the_child_before_finish(capfd, lost):
+    """A full pipe, or a state with no room in the shared memory: the child
+    would go on to report what is no longer true."""
     timer = StageTimer(progress=True)
+    name = "x" * stall_heartbeat._SLOT_BYTES if lost == "state" else "x"
     with active_timer(timer):
         pid = timer._stall._pid
-        with stage("x" * (select.PIPE_BUF + 1)):
+        if lost == "message":
+            os.kill(pid, signal.SIGSTOP)
+            os.waitpid(pid, os.WUNTRACED)
+            with pytest.raises(BlockingIOError):
+                while True:
+                    os.write(timer._stall._writer, b"\n")
+        with stage(name):
             assert timer._stall is None
         with pytest.raises(ChildProcessError):
             os.waitpid(pid, os.WNOHANG)
@@ -384,3 +443,43 @@ def test_the_forked_heartbeat_carries_the_phase_and_its_count(capfd):
     assert all(
         line.endswith("s total) -- phase unmodelled_overlaps") for line in uncounted
     )
+
+
+@posix_only
+def test_a_hold_right_after_several_items_reports_the_last_count(capfd):
+    """Quick items, then one that holds the lock (issue #12521): every update
+    is on the line, however soon after the one before it came, and the count
+    is the one the detail belongs to."""
+    timer = StageTimer(progress="heartbeat", heartbeat_s=_INTERVAL_S)
+    with active_timer(timer), stage("parasitics_compute"), heartbeat_paused():
+        timer.stage_phase("ground_rc")
+        for done in range(8):
+            timer.stage_count(done, 7, unit="nets")
+        timer.stage_phase("vertical_coupling")
+        for done in range(3):
+            timer.stage_count(done, 5, unit="net-levels")
+            timer.stage_detail(f"item {done}")
+        _hold_gil(_HOLD_S)
+    lines = capfd.readouterr().err.splitlines()
+
+    assert lines
+    assert all(
+        line.endswith("s total) -- phase vertical_coupling -- 2/5 net-levels -- item 2")
+        for line in lines
+    )
+
+
+@posix_only
+def test_a_hold_after_a_nested_stage_reports_the_outer_stage_s_own_count(capfd):
+    """The nested stage counted too; closing it brings the outer count back."""
+    timer = StageTimer(progress="heartbeat", heartbeat_s=_INTERVAL_S)
+    with active_timer(timer), stage("outer"), heartbeat_paused():
+        timer.stage_count(4, 6, unit="cells")
+        with stage("inner"):
+            timer.stage_count(1, 2, unit="nets")
+        _hold_gil(_HOLD_S)
+    lines = capfd.readouterr().err.splitlines()
+
+    assert lines
+    assert all(line.startswith("klt extract: outer still running (") for line in lines)
+    assert all(line.endswith("s total) -- 4/6 cells") for line in lines)

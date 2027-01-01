@@ -2,22 +2,15 @@
 vertical-overlap pass (issue #760, Extract Stage 2a) and the
 critical-net-scoped lateral sidewall pass (issue #976, Epic #709 Phase 2a)
 of ``_compute_parasitics`` (:mod:`klayout_tools.extract_parasitics`), split
-out of that size-ratchet-capped module as a leaf (issue #8256) the way
-issue #6899 split the terminal-topology helpers into
-:mod:`klayout_tools.extract_terminal_topology`. The passes need nothing
-from the ground pass but each net's raw per-level ``Region`` and identity
-(its cluster id, plus its name for the lateral pass's ``--critical-net``
-check). :func:`compute_coupling` is the entry point; each pass's docstring
-carries its model.
+out of that size-ratchet-capped module as a leaf (issue #8256). The passes
+need nothing from the ground pass but each net's raw per-level ``Region`` and
+identity (its cluster id, plus its name for the lateral pass's
+``--critical-net`` check). :func:`compute_coupling` is the entry point; each
+pass's docstring carries its model.
 
-It imports only ``klayout.db``, the deck types, ``spice_safe_net_name``, the
-candidate search of :mod:`klayout_tools.extract_parasitics_neighbours`, the
-progress phases of :mod:`klayout_tools.extract_progress_phases` and the
-capacitor plate rules of :mod:`klayout_tools.extract_cap_top_plate`, never
-``extract_parasitics`` or ``extract`` (pinned by
-``tests/test_extract_base_imports.py``) -- and, like the rest of the
-parasitics subsystem, is a **private implementation module, not part of the
-public API**.
+It never imports ``extract_parasitics`` or ``extract`` (pinned by
+``tests/test_extract_base_imports.py``) and, like the rest of the parasitics
+subsystem, is a **private module, not part of the public API**.
 """
 
 from __future__ import annotations
@@ -31,7 +24,14 @@ from .extract_cap_top_plate import (
     capacitor_plate_masks,
 )
 from .extract_parasitics_neighbours import neighbour_index
-from .extract_progress_phases import checked, detail, detailed, phase, phase_counter
+from .extract_progress_phases import (
+    checked,
+    detail,
+    detailed,
+    phase,
+    phase_counter,
+    quoted,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -95,7 +95,7 @@ def _accumulate_level_pair(
     for net_a, region_a in lower_nets.items():
         bbox_a = region_a.bbox()
         id_a = net_ids[net_a]
-        item = f"{pair}, net {spice_safe_net_name(net_a.expanded_name())!r}"
+        item = f"{pair}, net {quoted(spice_safe_net_name(net_a.expanded_name()))}"
         detail(f"{item}: finding candidates")
         # Never the net itself: its own via stack is no coupling (issue #760).
         # A *distinct* net sharing its label still is a candidate (issue #9516).
