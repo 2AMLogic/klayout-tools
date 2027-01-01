@@ -1760,6 +1760,7 @@
         "klayout_tools._report_verify_diff",
         "klayout_tools._report_verify_exclude",
         "klayout_tools._report_verify_hints",
+        "klayout_tools.sdf_date",
         "klayout_tools.sdf_export",
         "klayout_tools.sdf_syntax",
         "klayout_tools.sdf_time_unit",
