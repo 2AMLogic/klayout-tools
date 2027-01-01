@@ -241,7 +241,11 @@ this document (and the code) win.
   a top-level `diagnostics[]` on `batch` when the pre-launch check under
   `batch.runner_version_check: "warn"` finds a feature the fleet runner
   predates, as a corner dry-run reports it
-  ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)) -- and it
+  ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)) -- plus,
+  on `batch`, `request_sha256`: the digest a job submitted from this request
+  file is staged with, which `--job-status` reports for that job (see
+  [Checking a deck-list request against a known job](#checking-a-deck-list-request-against-a-known-job---dry-run-12423),
+  [#12423](https://github.com/2AMLogic/klayout-tools/issues/12423)) -- and it
   is refused with `--submit-only` / `--attach`. `warnings[]` has one entry
   when the request pins `engine_version` and the backend is off-host: the
   plan cannot see that runner's engine, so the entry names the pin and says
@@ -249,7 +253,8 @@ this document (and the code) win.
   `batch`) `--attach` ([#9181](https://github.com/2AMLogic/klayout-tools/issues/9181));
   it is empty otherwise, and a `--format text` dry run prints it as a
   `warning:` line; it also prints one `stage: <name> (<kind> from
-  <source_path>, sha256 <hex>)` row per `staged_files[]` entry. The corner
+  <source_path>, sha256 <hex>)` row per `staged_files[]` entry and, on
+  `batch`, a `request_sha256: <hex>` line. The corner
   JSON response is the shared envelope
   with: `dry_run: true`, `status: "valid"`, `engine`, `backend` (resolved),
   `hosts`, `netlist`, `models_lib`, `unit_count`, `units[]` (`corner_id`
@@ -4157,7 +4162,9 @@ or shard map, which hashes the request as dispatched; the two can differ. An
 edited request does not match, and the listing says so with
 `own_request: false`, never by failing. In text output each
 job line says `this request`, `another request` or `request unknown`, and a
-summary line counts the caller's live jobs.
+summary line counts the caller's live jobs. For a `decks` request,
+`--dry-run --backend batch` reports the same digest without reading the fleet
+([below](#checking-a-deck-list-request-against-a-known-job---dry-run-12423)).
 
 A corner submit retry can reuse jobs after a change to the split settings. Each
 job keeps the digest of the request that uploaded it. List with the original
@@ -4511,7 +4518,9 @@ simulator build and runner `klt` release. Check `runner_klt_version` here and
   and is never reported, however its `request_sha256` reads. `scope` says so on
   every report.
 - `decks` and `commands` requests are refused
-  (`error.code: "find_completed_unsupported_request"`).
+  (`error.code: "find_completed_unsupported_request"`). For a `decks` request
+  and a job id obtained elsewhere, see
+  [Checking a deck-list request against a known job](#checking-a-deck-list-request-against-a-known-job---dry-run-12423).
 
 No match is a successful read: exit `0` with `matches: []`. A store that cannot
 be listed or read is an error (exit `1`, the batch error code, or
@@ -4550,6 +4559,67 @@ The command conflicts (exit `2`) with `--dry-run`, `--submit-only`,
 `--command-approvals`,
 `--batch-set`, `--check`, `--regrade`, `--check-models` and non-batch backends.
 `--wait-for-capacity` is ignored with a note, since nothing is submitted.
+
+### Checking a deck-list request against a known job (`--dry-run`, [#12423](https://github.com/2AMLogic/klayout-tools/issues/12423))
+
+`--find-completed` does not search for a `decks` request, so a client that did
+not submit a deck-list job gets its job id from somewhere else: a CI log, a
+`$KLT_BATCH_JOB_LEDGER` file, whoever submitted it. Before attaching to such an
+id, compare the request you hold with the one the job was submitted from:
+
+```bash
+klt sim request.json --backend batch --dry-run --format json | jq -r .request_sha256
+klt sim request.json --job-status klt-sim-0123456789ab --format json | jq -r .request_sha256
+```
+
+A valid `decks` dry run on `batch` reports `request_sha256`, the digest a
+submit of that request file stores with every job it stages and `--job-status`
+reads back. The dry run takes no job id and no receipt, and asks nothing of the
+fleet: no job lookup, no inventory read, no upload and no launch. Under
+`--format text` both commands print the value on a `request_sha256: <64 hex>`
+line.
+
+The value is the one described under "What the digest covers" in
+"List jobs on the fleet": the request file as loaded, before a flag rewrites
+it. So:
+
+- Flags need not be repeated. `--max-workers`, `--max-units-per-job`,
+  `--wait-for-capacity` and the rest change neither side.
+- Every shard of a split submit carries the whole request's digest, with its
+  own `shard_index` and `unit_count`.
+- `batch.capacity_wait_s`, `batch.launch_timeout_s` and
+  `batch.max_concurrent_jobs` are left out; any other change to the document,
+  one deck's `timeout_s` included, gives another digest.
+- It is not the `request_sha256` of a `--submit-only` payload or a shard map.
+  Those hash the request as dispatched, so a submit with `--max-workers 2`
+  returns a payload digest that differs from the one its job carries. Compare
+  the dry run with `--job-status` (or `--list-jobs`), not with a payload.
+
+`--job-status` omits `request_sha256` for a job staged before `klt` recorded
+one, staged by another verb, or whose `job.json` metadata could not be read
+(stderr says so). There is then nothing to compare: an absent digest means
+unknown, not different.
+
+**What equal digests establish.** The job was submitted from the same request
+*document*: the same deck ids, the same paths as written, the same options.
+They do **not** establish that the files are the same. The digest hashes the
+document, which names each deck and declared input by path. It reads neither
+those files nor the ones a deck includes, so a deck or an include edited in
+place after the submit leaves the digest as it was. The contents have their
+own evidence:
+
+- the dry run's `staged_files[].sha256` are the bytes this client would ship
+  now, one entry per file: each deck, declared input and staged include;
+- the collected report's `units[].deck_sha256`, `units[].input_sha256` and
+  `units[].include_sha256` record what each unit of the job ran (see
+  "Pre-composed decks").
+
+Those two are what to compare when the contents matter; this digest cannot
+stand in for them. A file the worker resolves itself, such as a `$PDK_ROOT`
+include, is in neither list: see `units[].host_resolved_files`.
+
+Unequal digests mean the documents differ, possibly only in how a path is
+spelled, so they do not show that the job computed something else.
 
 ### Reusing matching jobs in a blocking sweep
 
