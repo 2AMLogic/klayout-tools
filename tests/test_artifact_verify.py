@@ -253,6 +253,79 @@ def test_vendored_copy_reports_what_klt_reports(broker, tmp_path, vendor, capsys
     assert json.loads(out) == klt_payload
 
 
+def _both_verifiers(vendor, manifest, base, capsys, fmt="json"):
+    args = [str(manifest), "--broker", base, "--format", fmt]
+    code = main(["artifact", "verify", *args])
+    return (code, *capsys.readouterr()), _run_vendored(vendor, manifest, base, fmt)
+
+
+@pytest.mark.parametrize(
+    "bad_base",
+    [
+        "http://127.0.0.1:notaport",
+        "http://[::1",
+        "http://bad host",
+        "https://127.0.0.1:65536",
+        "http://127.0.0.1:\t80",
+    ],
+)
+@pytest.mark.parametrize("source", ["broker", "presigned"])
+@pytest.mark.parametrize("fmt", ["json", "text"])
+def test_verify_rejects_bad_url_without_disclosing_it(
+    broker, tmp_path, vendor, capsys, caplog, monkeypatch, bad_base, source, fmt
+):
+    manifest = _manifest(tmp_path, [_entry(_sha(PAYLOAD), len(PAYLOAD))])
+    base = bad_base
+    if source == "presigned":
+        base = broker.base
+        broker.base = bad_base  # Keep the broker reachable but break its GET URL.
+    connect = socket.create_connection
+
+    def only_broker(address, *args, **kwargs):
+        assert source == "presigned" and address == ("127.0.0.1", urlsplit(base).port)
+        return connect(address, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", only_broker)
+    hosts_and_ports = ("127.0.0.1", "notaport", "::1", "bad host", "65536")
+    for code, out, err in _both_verifiers(vendor, manifest, base, capsys, fmt):
+        assert code == 1 and out == "" and err.strip()
+        for token in ("Traceback", "/s3/", "fake0secret", *hosts_and_ports):
+            assert token not in out + err + caplog.text
+        if fmt == "json":
+            payload = json.loads(err)
+            assert payload["schema_version"] == 1
+            error = payload["error"]
+            assert error["command"] == "artifact verify"
+            assert error["code"] == "bad_url"
+            assert error["message"].strip()
+
+
+@pytest.mark.parametrize(
+    "url", ["http://user:pass@host", "http://host?query", "http://host#fragment"]
+)
+def test_broker_rejects_credentials_query_and_fragment(url):
+    with pytest.raises(artifact_verify.ArtifactError) as caught:
+        artifact_verify.BrokerClient(url)
+    assert caught.value.code == "bad_url"
+
+
+def test_verify_connection_refusal_codes(broker, tmp_path, vendor, capsys):
+    manifest = _manifest(tmp_path, [_entry(_sha(PAYLOAD), len(PAYLOAD))])
+    with socket.socket() as unused:  # Reserve a loopback port without listening.
+        unused.bind(("127.0.0.1", 0))
+        refused = f"http://127.0.0.1:{unused.getsockname()[1]}"
+        base = broker.base
+        broker.base = refused
+        for url, expected in (
+            (refused, "broker_unreachable"),
+            (base, "transfer_failed"),
+        ):
+            for code, out, err in _both_verifiers(vendor, manifest, url, capsys):
+                assert code == 1 and out == ""
+                assert "fake0secret" not in err
+                assert json.loads(err)["error"]["code"] == expected
+
+
 @pytest.mark.parametrize(
     ("knob", "expected_status"),
     [
