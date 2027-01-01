@@ -82,6 +82,33 @@ def test_cli_measures_the_pdn_from_the_def_and_ties_it_to_the_committed_gds(
     assert report["from_def"]["def_content_hash"] == f"sha256:{_sha256(def_path)}"
 
 
+@pytest.mark.parametrize("separator", ["\f", "\v"])
+def test_cli_rejects_a_miscount_even_with_a_matching_gds(
+    tmp_path, monkeypatch, capsys, separator
+):
+    text = _def_text().replace("COMPONENTS 4 ;", "COMPONENTS 3 ;")
+    text = text.replace("- tap1", separator + "- tap1")
+    request, path, gds = _build_env(tmp_path, monkeypatch, def_text=text)
+    report = _report(capsys, request, path, "--gds", gds)
+
+    assert report["from_def"]["gds"]["matches_def"] is True
+    assert report["power"]["placed"]["evidence"] == "unavailable"
+    assert report["power"]["placed"]["components"] is None
+    assert report["power"]["pdn"] is False
+
+
+@pytest.mark.parametrize("separator", ["\f", "\v"])
+def test_cli_reads_specialnets_after_a_line_break(
+    tmp_path, monkeypatch, capsys, separator
+):
+    text = _def_text().replace("SPECIALNETS 2 ;", separator + "SPECIALNETS 2 ;")
+    request, path, gds = _build_env(tmp_path, monkeypatch, def_text=text)
+    power = _report(capsys, request, path, "--gds", gds)["power"]
+
+    assert {net["name"] for net in power["placed"]["special_nets"]} == {"VPWR", "VGND"}
+    assert power["pdn"] is True
+
+
 def test_cli_correspondence_survives_a_finer_dbu_and_another_top_cell_name(
     tmp_path, monkeypatch, capsys
 ):

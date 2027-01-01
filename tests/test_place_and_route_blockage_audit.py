@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools import place_and_route_blockage_audit as blockage_audit
@@ -250,6 +251,20 @@ def _audit(def_path: str | None, lef: str | None, **extra) -> dict:
     )
 
 
+def _klayout_origins(def_path: str, lef: str, master: str) -> list[tuple[int, int]]:
+    """Where KLayout's own DEF reader places ``master``, in units of 1 nm."""
+    options = kdb.LoadLayoutOptions()
+    options.lefdef_config.lef_files = [lef]
+    options.lefdef_config.read_lef_with_def = False  # `lef` sits beside the DEF
+    layout = kdb.Layout()
+    layout.read(def_path, options)
+    return [
+        (inst.trans.disp.x, inst.trans.disp.y)
+        for inst in layout.top_cell().each_inst()
+        if inst.cell.name == master
+    ]
+
+
 def test_power_audit_carries_the_blockage_counts(tmp_path):
     """`power.placed` gains the two counts and nothing else moves: the
     sibling instance counts and the `status`/`missing` grading are the same
@@ -269,6 +284,115 @@ def test_power_audit_carries_the_blockage_counts(tmp_path):
     assert {key: blocked[key] for key in graded} == {key: plain[key] for key in graded}
     assert blocked["status"] == plain["status"] == "complete"
     assert plain["missing"] == []
+
+
+def test_blockage_counts_are_measured_on_the_section_the_power_audit_counts(
+    tmp_path,
+):
+    """The shared reader keeps a wrapped `WEIGHT` property inside the
+    component record, so both audits see the records that follow it."""
+    lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
+    wrapped = "- u0 acme_fd_sc_hd__nand2_1 + PLACED ( 20000 30000 ) N +\nWEIGHT\n3 ;"
+    def_path = tmp_path / "tiny.place.def"
+    def_path.write_text(_def_text([wrapped, *_RECORDS]), encoding="utf-8")
+
+    placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
+
+    assert placed["evidence"] == "def"
+    assert placed["components"] == len(_RECORDS) + 1
+    assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (6, 2)
+    assert (placed["endcaps"], placed["endcaps_in_blockage"]) == (2, 1)
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        'rev "a;b"',
+        r"rev x\;",
+        'rev "a ; + FIXED ( 0 0 ) N"',
+        r"rev x\; END NETS",  # END and NETS are names within a statement
+    ],
+)
+def test_placement_after_a_property_with_a_semicolon_is_measured(tmp_path, properties):
+    lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
+    records = [
+        f"- in {_TAP} + PROPERTY {properties} "
+        "+ PLACED ( 15000 30000 ) N +\nWEIGHT\n3 ;",
+        _plc("e", _ENDCAP, 50000, 50000),
+    ]
+    def_path = tmp_path / "tiny.place.def"
+    def_path.write_text(_def_text(records), encoding="utf-8")
+
+    placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
+
+    assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (1, 1)
+    assert placed["endcaps_in_blockage"] == 0
+    assert blockage_audit.blockage_overlap_warning(placed)
+
+
+@pytest.mark.parametrize(
+    ("value", "inside"),
+    [
+        ('"x"+ PLACED', 1),  # a closing quote ends its token ...
+        ("'x'+ PLACED", 1),
+        ('"a;b"+ PLACED', 1),
+        ('x"+ PLACED', 0),  # ... and a quote inside a bare name does not
+        ('x"+ PLACED ( 0 0 ) N + PLACED', 1),
+    ],
+)
+def test_placement_right_after_a_property_value_reads_as_klayout_does(
+    tmp_path, value, inside
+):
+    """Missing a `+` that touches a closing quote reports a false zero for an
+    overlapping tap. KLayout places the same instance, or leaves it out."""
+    lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
+    record = f"- t {_TAP} + PROPERTY rev {value} ( 15000 30000 ) N ;"
+    definitions = (
+        "PROPERTYDEFINITIONS\nCOMPONENT rev STRING ;\nEND PROPERTYDEFINITIONS\n"
+    )
+    text = _def_text([record]).replace("COMPONENTS 1", definitions + "COMPONENTS 1")
+    def_path = tmp_path / "tiny.place.def"
+    def_path.write_text(text, encoding="utf-8")
+
+    placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
+
+    assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (1, inside)
+    assert bool(blockage_audit.blockage_overlap_warning(placed)) is bool(inside)
+    assert _klayout_origins(str(def_path), lef, _TAP) == [(15000, 30000)] * inside
+
+
+@pytest.mark.parametrize(
+    "broken", ["split_dash", "split_master", "split_pins", "unterminated_before_nets"]
+)
+def test_ambiguous_components_leave_blockage_counts_unavailable(tmp_path, broken):
+    """Skipping the only inside tap or borrowing a pin or net as a component
+    would satisfy the wrong count and report a false zero for overlap."""
+    lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
+    outside = [_plc("t", _TAP, 60000, 60000), _plc("e", _ENDCAP, 50000, 50000)]
+    if broken == "unterminated_before_nets":
+        text = _def_text(outside, declared=3).replace(
+            " ;\nEND COMPONENTS", "\nNETS\n1 ;\n- sig ( t A ) ;\nEND NETS"
+        )
+    elif broken == "split_pins":
+        text = _def_text(outside, declared=3).replace(
+            "END COMPONENTS",
+            "PINS\n1 ;\n- gpio + NET p + PLACED ( 15000 30000 ) N ;\nEND PINS",
+        )
+    else:
+        inside = _plc("t_inside", _TAP, 15000, 30000)
+        split_at = "-" if broken == "split_dash" else "t_inside"
+        split = inside.replace(split_at + " ", split_at + "\n")
+        text = _def_text([*outside, split], declared=2)
+    def_path = tmp_path / "tiny.place.def"
+    def_path.write_text(text, encoding="utf-8")
+
+    placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
+
+    assert placed["evidence"] == "unavailable"
+    assert placed["components"] is None
+    assert placed["tapcells"] is placed["endcaps"] is None
+    assert placed["tapcells_in_blockage"] is placed["endcaps_in_blockage"] is None
+    assert _counts(text, lef) == blockage_audit.IN_BLOCKAGE_UNMEASURED
 
 
 def test_power_audit_blockage_counts_are_null_on_unavailable_evidence(tmp_path):
