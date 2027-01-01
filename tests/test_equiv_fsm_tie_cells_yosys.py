@@ -1,5 +1,6 @@
 """The FSM reset proof and named wires with bits nothing reads (#12421): constants
-survive preparation, and a bit driven on one side only is not compared."""
+survive preparation, and a bit driven on one side only or ``x`` in the gold is
+not compared."""
 
 from __future__ import annotations
 
@@ -22,6 +23,11 @@ library(ties) {
     area : 1;
     pin(HI) { direction : output; function : "1"; }
     pin(LO) { direction : output; function : "0"; }
+  }
+  cell(BUF) {
+    area : 1;
+    pin(A) { direction : input; }
+    pin(Y) { direction : output; function : "A"; }
   }
 }
 """
@@ -114,6 +120,52 @@ def test_bits_driven_on_one_side_only_are_not_compared_at_reset(tmp_path, gold, 
     # Two state bits, done, and the two bits of padded driven on both sides.
     assert report["coverage"]["equiv_cells"] == {"total": 5, "proven": 5, "unproven": 0}
     assert report["reset_check"]["status"] == "proven"
+
+
+_GOLD_X = _GOLD.replace("2'b00", "2'bxx")
+
+
+def test_a_gold_x_is_not_compared_with_a_tie_cell_at_reset(tmp_path):
+    report = _prove(tmp_path, _GOLD_X, _GATE)
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["coverage"]["equiv_cells"] == {"total": 7, "proven": 7, "unproven": 0}
+    assert report["reset_check"]["status"] == "proven"
+
+
+def test_a_gold_x_is_not_compared_with_an_unread_buffer_at_reset(tmp_path):
+    gate = _GATE.replace("TIE t2(.LO(lo2));", "BUF t2(.A(done), .Y(lo2));")
+    report = _prove(tmp_path, _GOLD_X, gate)
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["status"] == "proven"
+
+
+def test_a_gate_that_reads_the_gold_x_is_never_equivalent(tmp_path):
+    """Stage 1 makes the gate's ``w === 1'bx`` read the gold's x and proves
+    every cell, but w is never x and the gate drives a wrong output."""
+
+    def with_output(rtl: str, assigns: str) -> str:
+        return rtl.replace("output done", "output done, output ok").replace(
+            "endmodule",
+            f"""\
+  reg [3:0] count;
+  wire w;
+  always @(posedge clk or posedge rst)
+    if (rst) count <= 4'd0; else count <= count + 4'd1;
+  {assigns}
+endmodule""",
+        )
+
+    gold = with_output(_COUNTER_RTL, "assign w = 1'bx; assign ok = 1'b1;")
+    gate = with_output(
+        _RING_RTL, "assign w = ^count; assign ok = &count ? w === 1'bx : 1'b1;"
+    )
+    report = _prove(tmp_path, gold, gate)
+
+    assert report["coverage"]["equiv_cells"]["unproven"] == 0
+    assert report["status"] == "inconclusive"
+    assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_mismatch"]
 
 
 def test_a_driven_bit_beside_an_undriven_one_is_still_compared_at_reset(tmp_path):

@@ -1,15 +1,20 @@
 """The bits a map-based ``"yosys-sequential"`` start compares (issue #12421).
 
-Stage 1's ``equiv_make`` pairs an internal wire bit by bit and skips a bit
-that nothing drives on one side, for example where synthesis removed a tie
-cell whose output nothing reads. ``equiv_make -make_assert`` compares the
-whole wire instead, so the start would be asked for an equality that the
-induction never assumed.
+The start has to establish what stage 1's induction assumed.
+``equiv_make -make_assert`` compares whole wires, which asks for more in two
+cases:
 
-An exported undriven bit is ``x``, like a bit the source sets to ``x``, and
-stage 1 does pair the second kind. So :func:`pairing_lines` has Yosys pair the
-designs as stage 1 does first, and :func:`drop_unpaired_bits` takes the
-skipped bits from that log.
+- ``equiv_make`` pairs an internal wire bit by bit and skips a bit that
+  nothing drives on one side, for example where synthesis removed a tie cell
+  whose output nothing reads.
+- ``equiv_induct -undef`` accepts any gate value where the gold bit is ``x``,
+  so it assumes nothing about a bit the gold ties to ``x``. Yosys leaves the
+  argument wires of an inlined Verilog function that way.
+
+An exported undriven bit is ``x`` too, and a gate ``x`` that stage 1 does pair
+has to be compared. So :func:`pairing_lines` has Yosys pair the designs as
+stage 1 does first, and :func:`drop_unassumed_bits` takes the skipped bits and
+the paired wires from the log.
 """
 
 from __future__ import annotations
@@ -27,6 +32,10 @@ _SKIPPED_RE = re.compile(
     r"^\s*Skipping signal bit (\S+)_(gold|gate) \[([0-9]+)\]: undriven on \2 side\.$",
     re.MULTILINE,
 )
+_PAIRED_RE = re.compile(r"^Presumably equivalent wires: (\S+)_gold \(", re.MULTILINE)
+
+#: Cells that tell an ``x`` from a defined value.
+_SEES_X = frozenset({"$eqx", "$nex", "$bweqx"})
 
 
 def pairing_lines(
@@ -43,22 +52,55 @@ def pairing_lines(
     ]
 
 
-def drop_unpaired_bits(
+def _gold_x_bits(
     module: dict[str, Any], stdout: str, recoded: Collection[str]
-) -> None:
-    """Make the comparisons of ``module`` skip the bits that ``stdout`` reports
-    as unpaired.
+) -> dict[str, set[int]]:
+    """``{internal wire: bits}`` that are ``x`` in the gold, whatever the gate
+    has there.
 
-    Every other bit of the same wire is still compared. Output ports are never
-    skipped by ``equiv_make``, and a ``recoded`` register is compared whole.
+    Stage 1 makes the gate's readers of a paired net read the gold's ``x``. A
+    proof with that ``x`` holds for the real value, unless a gate cell sees the
+    ``x`` itself (``===``): then the bit stays compared. A constant gate bit is
+    safe either way, because its readers hold the constant, not the net.
     """
 
-    unpaired: dict[str, set[int]] = {}
+    sees_x = any(
+        cell["type"] in _SEES_X and name.endswith("_gate")
+        for name, cell in module["cells"].items()
+    )
+    found: dict[str, set[int]] = {}
+    for name in set(_PAIRED_RE.findall(stdout)).difference(recoded, module["ports"]):
+        gold, gate = (
+            module["netnames"].get(f"{name}_{side}", {"bits": []})["bits"]
+            for side in ("gold", "gate")
+        )
+        bits = {
+            index
+            for index, (left, right) in enumerate(zip(gold, gate, strict=False))
+            if left == "x" and (right in ("0", "1") or not sees_x)
+        }
+        if bits:
+            found[name] = bits
+    return found
+
+
+def drop_unassumed_bits(
+    module: dict[str, Any], stdout: str, recoded: Collection[str]
+) -> None:
+    """Make the comparisons of ``module`` skip the internal bits the induction
+    assumed nothing about: those ``stdout`` reports as unpaired, and those
+    that are ``x`` in the gold (:func:`_gold_x_bits`).
+
+    Every other bit of the same wire is still compared, and so are an output
+    port and a ``recoded`` register as a whole.
+    """
+
+    unassumed = _gold_x_bits(module, stdout, recoded)
     for name, side, index in _SKIPPED_RE.findall(stdout):
         bit = int(index)
         undriven = module["netnames"][f"{name}_{side}"]["bits"][bit] == "x"
         if undriven and name not in recoded:
-            unpaired.setdefault(name, set()).add(bit)
+            unassumed.setdefault(name, set()).add(bit)
 
     # equiv_make suffixes the designs' own cells, so these are its assertions.
     comparisons: dict[tuple[tuple[Any, ...], ...], list[dict[str, Any]]] = {}
@@ -68,7 +110,7 @@ def drop_unpaired_bits(
             key = (tuple(ports["A"]), tuple(ports["B"]))
             comparisons.setdefault(key, []).append(ports)
 
-    for name, bits in unpaired.items():
+    for name, bits in unassumed.items():
         gold, gate = (
             tuple(module["netnames"][f"{name}_{side}"]["bits"])
             for side in ("gold", "gate")

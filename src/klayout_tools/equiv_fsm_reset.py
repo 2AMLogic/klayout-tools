@@ -125,7 +125,7 @@ def _analysis_lines(
     ``blacklist_path`` is the ``-blacklist`` file of the stage-1 proof. The
     start has to establish what that induction assumed, so it compares the
     same pairs: a wire stage 1 stopped pairing is not compared here either,
-    nor is an undriven bit (:mod:`klayout_tools.equiv_fsm_pairs`).
+    nor is a bit it did not assume (:mod:`klayout_tools.equiv_fsm_pairs`).
     ``named_design`` is the re-encoded proof's own pairing (issue #12355)."""
 
     lines = (

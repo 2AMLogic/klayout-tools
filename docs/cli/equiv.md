@@ -277,7 +277,8 @@ tie cells and constant submodules even when nothing reads their outputs.
 The bits they drive on a named wire keep their constant values, so both
 stage 1 and the `fsm_encoding` reset check compare them. Neither compares an
 internal bit that only one side drives, for example because synthesis already
-removed an unread tie cell (#12421).
+removed an unread tie cell. The reset check also accepts a tie cell where the
+internal gold bit is `x`, as stage 1 does (#12421).
 
 **Trying the transition proof first.** Set `"transition_first": true` in
 a sequential request when you expect the registers to correspond, for
@@ -1014,9 +1015,14 @@ and encoded again* in place of the register itself. So every map-based
    so the start compares exactly the pairs the induction assumed — and
    exported as Yosys JSON. Stage 1 pairs an internal wire bit by bit and
    skips a bit that nothing drives on one side, so the check leaves out the
-   same bits. It still compares the rest of that wire, every output bit and
-   the whole mapped register. From the export
-   the check reads the decoder and encoder, every flip-flop's
+   same bits. It also leaves out an internal bit that is a constant `x` in the
+   gold, because the induction accepts any gate value there. Yosys leaves the
+   argument wires of an inlined Verilog function at `x`, for example. Such a
+   bit stays compared when the gate does not hold it constant and contains a
+   cell that can detect an `x` (`===` or `!==`): stage 1 makes the gate read
+   the gold's `x`, so its proof may not hold for the real value. The check
+   still compares the rest of that wire, every output bit and the whole mapped
+   register. From the export the check reads the decoder and encoder, every flip-flop's
    **asynchronous** reset net with its active level, its clock, the primary
    inputs that reach the re-encoded registers' next-state logic, and whether
    any register declares an initial value.
