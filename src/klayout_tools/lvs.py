@@ -152,6 +152,8 @@ from .lvs_abstract_cells import (
     _declared_pins,
     _layout_abstraction_replay,
     _LayoutAbstraction,
+    contact_warnings_out,
+    forward_contact_warnings,
 )
 from .lvs_abstract_cells import (
     _layout_abstraction_echo as _layout_abstraction_echo,
@@ -2265,14 +2267,13 @@ def _resolve_layout(
     patterns is extracted as a pin-only black box, exactly like ``klt extract
     --abstract-cells``. Already validated by
     :func:`_parse_layout_abstract_cells` (which rejects ``abstract_cells`` on
-    the ``layout.netlist`` shape -- that shape runs no extraction). No PDK is
-    resolved here (``klt lvs`` has no ``layout.pdk``), so an
+    the ``layout.netlist`` shape). No PDK is resolved here, so an
     ``abstract_cell_lef`` port is probed the way ``klt extract
     --abstract-cell-lef`` probes it without ``--pdk``. Its ``pins`` (issue
-    #9145, ``request.layout.abstract_cell_pins``) are forwarded the same way:
-    inline extraction validates them against the selected cells and the
-    effective deck (an :class:`~klayout_tools.extract.ExtractError` naming
-    the cell or entry, re-raised as :class:`LvsError` below).
+    #9145) are forwarded the same way and validated by inline extraction (an
+    :class:`~klayout_tools.extract.ExtractError`, re-raised as
+    :class:`LvsError` below). Its ``contact_check`` (issue #12497) adds the
+    parent-contact warnings to ``coverage["warnings"]``.
 
     ``combine_devices`` (issue #559): when ``True`` (``options.combine_devices``
     in the caller's request), inline extraction defers each opted-in
@@ -2391,6 +2392,7 @@ def _resolve_layout(
         # Issue #4347: stderr stage/heartbeat narration for the (possibly
         # minutes-long) inline extraction, on `klt extract`'s own timer.
         progress_scope = extract_layout_progress(progress)
+        contacts = contact_warnings_out(abstraction)  # issue #12497, opt-in
         try:
             # Borrow the extracted netlist for the duration of the LVS comparison
             # when the caller supplies its extractor lifetime.
@@ -2442,11 +2444,8 @@ def _resolve_layout(
                 # extract --label-layer`. `None` when the field was never
                 # given, unchanged from every request that predates it.
                 label_layers=label_layers,
-                # Issue #2853: `request.layout.abstract_cells`/
-                # `abstract_cell_lef` -- mirrors `klt extract
-                # --abstract-cells`/`--abstract-cell-lef`. `()` when the
-                # fields were never given, unchanged from every request that
-                # predates them.
+                # Issue #2853: `layout.abstract_cells`/`abstract_cell_lef`, as `klt
+                # extract --abstract-cells`/`--abstract-cell-lef`; `()` if not given.
                 abstract_cell_patterns=(
                     abstraction.patterns if abstraction is not None else ()
                 ),
@@ -2455,9 +2454,9 @@ def _resolve_layout(
                 ),
                 # Issue #9145: `request.layout.abstract_cell_pins` -- the pin
                 # texts a stripped abstracted cell is missing, drawn into the
-                # loaded layout before pin resolution. `None` when the field
-                # was never given.
+                # loaded layout before pin resolution; `None` when never given.
                 abstract_cell_pins=_declared_pins(abstraction),
+                abstract_contacts_out=contacts,
                 # Issue #4347: `request.layout.def_net_names`/`def_pins`
                 # (validated by `_parse_layout_def_net_names`/
                 # `_parse_layout_def_pins`), mirroring `klt extract
@@ -2475,6 +2474,7 @@ def _resolve_layout(
             raise LvsError(str(exc)) from exc
         finally:
             progress_scope.close()
+        forward_contact_warnings(coverage, contacts)
         stamp_extracted_devices(netlist, top_cell_name, _device_instance_paths)
         # Issue #11759: read before a transform joins nets or a checkpoint exists.
         from .lvs_port_short import stage_port_label_nets

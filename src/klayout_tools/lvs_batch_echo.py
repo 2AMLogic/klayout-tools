@@ -63,7 +63,12 @@ UNBOUND_FIELDS = {
 REQUIRED_TOPS = (("layout", "top"), ("reference", "top"))
 
 #: Top-level report fields that echo the ``layout`` request.
-_ABSTRACTION_KEYS = ("abstract_cells", "abstract_cell_lef", "abstract_cell_pins")
+_ABSTRACTION_KEYS = (
+    "abstract_cells",
+    "abstract_cell_lef",
+    "abstract_cell_pins",
+    "abstract_cell_contact_check",
+)
 
 
 def unbound_fields(request: Mapping[str, Any]) -> list[str]:

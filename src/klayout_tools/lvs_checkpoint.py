@@ -115,6 +115,12 @@ def extraction_identity(
             cell: sorted(texts)
             for cell, texts in sorted((abstraction.pins if abstraction else {}).items())
         },
+        # Issue #12497: the check's warnings are stored with the checkpoint.
+        **(
+            {"abstract_cell_contact_check": True}
+            if abstraction and abstraction.contact_check
+            else {}
+        ),
         "def_net_names": def_net_names,
         "def_pins": sorted(def_pins) if def_pins else None,
         "join_same_named_nets": join_same_named_nets,

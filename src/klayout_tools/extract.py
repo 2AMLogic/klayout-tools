@@ -184,14 +184,9 @@ from .erc_islands import partition_region_by_islands, sorted_islands
 from .evidence_canonicalize import rerun_result_for
 
 # The cell-level (black-box + pins) abstraction subsystem lives in its own
-# module (issue #1303, split out of this one at ~8800 lines). `_sanitize_
-# instance_name` and `DEF_NET_NAME_PROPERTY_ID` are re-exported (`X as X`)
-# because `DEF_NET_NAME_PROPERTY_ID` is used directly by `_extract_netlist`'s
-# `--def-net-names` diagnostic, `_sanitize_instance_name` is used directly by
-# the RC-parasitics subsystem (`extract_parasitics.py`, issue #1572, which
-# imports it from `extract_abstract.py` itself rather than through this
-# re-export) -- and the test suite imports `_sanitize_instance_name` from
-# `klayout_tools.extract` by name.
+# module (issue #1303). `DEF_NET_NAME_PROPERTY_ID` is re-exported (`X as X`)
+# for `_extract_netlist`'s `--def-net-names` diagnostic, and
+# `_sanitize_instance_name` because the test suite imports it from here.
 from .extract_abstract import DEF_NET_NAME_PROPERTY_ID as DEF_NET_NAME_PROPERTY_ID
 from .extract_abstract import (
     _abstract_cell_body_identity_cover,
@@ -211,6 +206,7 @@ from .extract_abstract import (
     nwell_body_binding_lines,
 )
 from .extract_abstract import _sanitize_instance_name as _sanitize_instance_name
+from .extract_abstract_contacts import parent_contact_warnings
 from .extract_abstract_pin_source import CellLabels, FileLabels
 from .extract_abstract_pins import DeclaredPins, apply_declared_pin_labels
 from .extract_abstract_poly import connect_terminal_poly, terminal_poly
@@ -3144,6 +3140,7 @@ def extract_netlist_from_layout(
     resistance_ports: Sequence[ResistancePort] = (),
     hierarchical: bool = False,
     parasitics_exclude_mom_cap_metal: bool = False,
+    abstract_contacts_out: list[str] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3188,7 +3185,10 @@ def extract_netlist_from_layout(
     empty (the default) -- byte-identical to today's behavior in that case.
     ``abstract_cell_lef_paths`` is the *fallback* pin source (#620) and
     ``abstract_cell_pins`` the pin texts a stripped cell is missing (#9145),
-    which ``resolution_source`` reports as ``"request"`` (#9929).
+    which ``resolution_source`` reports as ``"request"`` (#9929). A list
+    passed as ``abstract_contacts_out`` (#12497) opts in to
+    :func:`~klayout_tools.extract_abstract_contacts.parent_contact_warnings`
+    and receives its warnings.
 
     ``pdk_info`` (issue #2658) is the caller's resolved
     :func:`~klayout_tools.pdk.find_pdk` dict, or ``None`` when neither
@@ -3495,15 +3495,20 @@ def extract_netlist_from_layout(
             matched_cell_indices = dict.fromkeys(
                 cell_index for cell_index, _trans in abstract_instances
             )
-            # Computed *before* erasure (issue #1183): once
-            # `_erase_abstracted_cell_geometry` clears each matched cell
-            # type's own device-recognition geometry below, the
-            # poly/diffusion/contact connectivity that could tie a
-            # disjoint-but-electrically-equivalent metal fragment to an
-            # in-cell pin label is gone for good -- see
-            # `_local_pin_candidate_points`'s docstring for the full
-            # derivation (confirmed against the real gf180-trng `clkload13`
-            # case this issue reports).
+            # Issue #12497: needs the cells' own connectivity, so before erasure.
+            if abstract_contacts_out is not None:
+                abstract_contacts_out += parent_contact_warnings(
+                    layout,
+                    top_cell,
+                    deck,
+                    abstract_instances,
+                    abstract_cell_patterns,
+                    abstract_cell_lef_paths,
+                )
+            # Computed *before* erasure (issue #1183): the erasure below removes
+            # the poly/diffusion/contact connectivity that ties a disjoint metal
+            # fragment to an in-cell pin label -- see
+            # `_local_pin_candidate_points`'s docstring.
             abstract_cell_local_candidates = {
                 cell_index: _local_pin_candidate_points(
                     layout, layout.cell(cell_index), deck
@@ -3515,14 +3520,12 @@ def extract_netlist_from_layout(
             abstract_body_identity_cover = _abstract_cell_body_identity_cover(
                 layout, deck, abstract_instances
             )
-            # Same pre-erasure window, same reason (issue #2398): the
-            # well-tie slice of the matched instances' own tap geometry is
-            # the only drawn conductor joining the well cover above to the
-            # contact/metal stack abstraction leaves intact, so without it
-            # the restored well is an island the parent cannot reach. See
-            # `_abstract_cell_well_tie_cover` for why only the well-tie
-            # (never the substrate-tie) half is restored, and why it is kept
-            # off `tap` itself.
+            # Same pre-erasure window, same reason (issue #2398): the well-tie
+            # slice of the matched instances' own tap geometry is the only
+            # drawn conductor joining the well cover above to the contact/metal
+            # stack abstraction leaves intact; without it the restored well is
+            # an island the parent cannot reach. `_abstract_cell_well_tie_cover`
+            # says why only the well-tie half is restored, and kept off `tap`.
             abstract_well_tie_cover = _abstract_cell_well_tie_cover(
                 layout, deck, abstract_instances
             )
@@ -3535,15 +3538,12 @@ def extract_netlist_from_layout(
             # And computed *before* erasure for the same reason (issue
             # #2396): a capacitor's `top_plate` is a device-recognition
             # layer, so `_erase_abstracted_cell_geometry` clears it -- but
-            # its `top_plate_via` is *routing*, deliberately kept so a
-            # parent's connection to a black-boxed cell's pin can still
-            # reach through the cell's own local interconnect. Derived
+            # its `top_plate_via` is *routing*, deliberately kept. Derived
             # against the post-erasure layout, the #364/#1388 top-plate-via
-            # exclusion would therefore find no top plate to explain that
-            # via's DRM-required overlap with the bottom plate, go empty,
-            # and let the generic `vias[]` connectivity short every MiM cap
-            # in the black box plate-to-plate. See
-            # `_capacitor_top_via_exclusions`' own docstring.
+            # exclusion would find no top plate to explain that via's overlap
+            # with the bottom plate, go empty, and let the generic `vias[]`
+            # connectivity short every MiM cap in the black box plate-to-plate.
+            # See `_capacitor_top_via_exclusions`' own docstring.
             abstract_capacitor_top_via_exclusions = _capacitor_top_via_exclusions(
                 layout, top_cell, deck
             )

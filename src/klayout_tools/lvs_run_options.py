@@ -70,6 +70,7 @@ _REQUEST_FIELDS = (
 )
 _REQUEST_SECTION_FIELDS = {
     "layout": (
+        "abstract_cell_contact_check",
         "abstract_cell_lef",
         "abstract_cell_pins",
         "abstract_cells",
