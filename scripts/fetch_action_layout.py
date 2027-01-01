@@ -62,7 +62,8 @@ def fetch(url: str, expected: str, directory: Path) -> Path:
         for layer in range(2):
             named_gzip = layer == 0 and path.endswith(".gz")
             if named_gzip or stream.peek(2).startswith(_GZIP_MAGIC):
-                stream = io.BufferedReader(gzip.GzipFile(fileobj=stream))
+                # On Python 3.11 and 3.12 the previous GzipFile's mode is an integer.
+                stream = io.BufferedReader(gzip.GzipFile(fileobj=stream, mode="rb"))
         with target.open("xb") as output:
             while chunk := stream.read(1024 * 1024):
                 # KLayout would decompress these bytes again, so their digest

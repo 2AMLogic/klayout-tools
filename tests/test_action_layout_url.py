@@ -42,6 +42,7 @@ def release(monkeypatch, oasis):
         "/asset?signature=temporary": GZIPPED,
         "/bad.gds.gz": b"bad gzip",
         "/truncated.gds.gz": GZIPPED[:-4],
+        "/truncated-inner.gds.gz": gzip.compress(GZIPPED[:-4]),
         "/short.gds": LAYOUT,
         # The .gz asset gzipped again in transit, then once more.
         "/twice.gds.gz": gzip.compress(GZIPPED),
@@ -239,6 +240,7 @@ def test_changed_layout_cannot_authorize_publication(tmp_path, release):
         ("/ftp", PIN, "HTTP(S)"),
         ("/bad.gds.gz", PIN, "gzip"),
         ("/truncated.gds.gz", PIN, "end-of-stream"),
+        ("/truncated-inner.gds.gz", PIN, "end-of-stream"),
         ("/chip.gds", "0" * 64, "SHA-256 mismatch"),
         ("/chip.gds.gz", CONTAINER_PIN, "SHA-256 mismatch"),
         ("/twice.gds.gz", CONTAINER_PIN, "SHA-256 mismatch"),
@@ -263,7 +265,9 @@ def test_download_failure_stops_even_on_reused_runner(
     work.bind("run-verbs")
     failed = work.run(STEPS["run-verbs"]["run"])
     assert requests[0] == path
-    assert failed.returncode != 0 and diagnostic in failed.stderr
+    assert failed.returncode != 0
+    assert "::error::" in failed.stderr and diagnostic in failed.stderr
+    assert "Traceback" not in failed.stderr
     assert work.outputs() == {} and work.calls() == {}
     assert not list(Path(work.env["RUNNER_TEMP"]).iterdir())
     assert {p: p.read_bytes() for p in work.out.rglob("*") if p.is_file()} == stale
