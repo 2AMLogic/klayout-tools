@@ -53,6 +53,8 @@ def _add_card(listing: Expanded, card: str) -> None:
         return
     name, *rest = card.split()
     # m.x1.m1 is device m1 of x1. A top-level m1 has no type prefix.
-    path = name[2:] if name[1:2] == "." else name
+    # ngspice converts a polynomial source to e.g. a$poly$e.x1.e1.
+    instance = name.lower().removeprefix("a$poly$")
+    path = instance[2:] if instance[1:2] == "." else instance
     positional = list(takewhile(lambda token: "=" not in token, rest))
-    listing.elements.append(Element(name[0].lower(), path.lower(), positional))
+    listing.elements.append(Element(name[0].lower(), path, positional))

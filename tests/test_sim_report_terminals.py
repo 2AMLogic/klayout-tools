@@ -106,6 +106,33 @@ def test_osdi_wrapper_lists_every_node_in_card_order(tmp_path):
     ]
 
 
+def test_polynomial_sources_retain_their_paths_and_only_node_ports(tmp_path):
+    # ngspice-47 converts these controlled sources to XSPICE code models.
+    text = b"""\
+     7 : a$poly$e.x1.e1 %vd [ n1 0 n2 0 ] %vd ( x1.eout 0 ) a$poly$e.x1.e1
+     7 : .model a$poly$e.x1.e1 spice2poly coef = [ 1 1 1 ]
+     8 : a$poly$f.x1.f1 %vnam [ v.x1.vref ] %id ( x1.fout 0 ) a$poly$f.x1.f1
+     8 : .model a$poly$f.x1.f1 spice2poly coef = [ 1 2 ]
+    15 : a$poly$e2 %vd [ n1 0 n2 0 ] %vd ( out 0 ) a$poly$e2
+"""
+    (cell, top), diagnostics = _extract(tmp_path, ("x1", "e2"), text)
+    assert not diagnostics
+    voltage, current = cell["elements"]
+    assert voltage["path"] == "x1.e1"
+    assert voltage["model"] == "a$poly$e.x1.e1"
+    assert [t["node"] for t in voltage["terminals"]] == [
+        "n1",
+        "0",
+        "n2",
+        "0",
+        "x1.eout",
+        "0",
+    ]
+    assert current["path"] == "x1.f1"
+    assert [t["node"] for t in current["terminals"]] == ["x1.fout", "0"]
+    assert top["elements"][0]["path"] == "e2"
+
+
 def test_models_values_control_sources_and_extra_nodes(tmp_path):
     text = b"""\
     2 : d.x.d1 a 0 dmod 2

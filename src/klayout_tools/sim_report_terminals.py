@@ -109,6 +109,13 @@ _NAMES = {
 }
 
 
+def _xspice_nodes(tokens: list[str]) -> list[str]:
+    """An A card can group ports in vectors or differential pairs. A %vnam
+    input (as on a polynomial F or H) names a source instead of a node."""
+    ports = re.sub(r"%vnam\s*(?:\[[^\]]*\]|\S+)", "", " ".join(tokens), flags=re.I)
+    return [t for t in re.split(r"[\s,\[\]()]+", ports) if t and not t.startswith("%")]
+
+
 def _nodes_and_model(
     element: listing.Element, models: dict[str, str]
 ) -> tuple[list[str], str | None]:
@@ -135,12 +142,7 @@ def _nodes_and_model(
         at -= 1
     nodes = tokens[:at]
     if kind == "a":
-        # XSPICE port type markers and vector delimiters are not nodes.
-        nodes = [
-            t
-            for t in re.split(r"[\s,\[\]()]+", " ".join(nodes))
-            if t and not t.startswith("%")
-        ]
+        nodes = _xspice_nodes(nodes)
     return nodes, tokens[at] if tokens else None
 
 
