@@ -108,6 +108,20 @@ def _uploaded_units(root: str) -> dict[str, Any]:
         return {}
 
 
+def _differences(theirs: dict[str, str], mine: dict[str, str]) -> list[str]:
+    """The files whose content differs between what a job was submitted with
+    (``theirs``) and this request (``mine``), and those only one side has."""
+    found = []
+    for name in sorted(theirs.keys() | mine.keys()):
+        if name not in theirs:
+            found.append(f"{name} (not submitted)")
+        elif name not in mine:
+            found.append(f"{name} (submitted, not in this request)")
+        elif theirs[name] != mine[name]:
+            found.append(name)
+    return found
+
+
 def _check(
     request: dict[str, Any],
     jobs: list[_Job],
@@ -136,11 +150,7 @@ def _check(
                     mine = _files(unit, local)
                     if theirs is None or mine is None:
                         uncompared[unit["id"]] = job.job_id
-                    elif changed := sorted(
-                        name
-                        for name in theirs.keys() | mine.keys()
-                        if theirs.get(name) != mine.get(name)
-                    ):
+                    elif changed := _differences(theirs, mine):
                         differing[unit["id"]] = (job.job_id, changed)
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -243,10 +253,12 @@ def note_uncompared(
                 {
                     "severity": "warning",
                     "code": FILES_NOT_COMPARED,
-                    "message": f"the inputs that batch job {job_id} uploaded do "
-                    "not show which files this deck ran on, so its local deck, "
-                    "declared inputs and staged includes were not compared with "
-                    "them (--attach)",
+                    "message": "the local deck, declared inputs and staged "
+                    "includes of this deck were not compared with the files "
+                    f"batch job {job_id} was submitted with: its uploaded inputs "
+                    "do not show them. Compare this row's deck_sha256, "
+                    "input_sha256 and include_sha256 with the local files "
+                    "before using its result",
                 }
             )
     return report

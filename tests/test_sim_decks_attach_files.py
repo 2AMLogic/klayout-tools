@@ -99,6 +99,27 @@ class TestJobIdAttach:
         assert f"d0: {labels[0]}, {labels[1]}, {job}; " in str(err.value)
         assert f"d2: {labels[2]}, {job})" in str(err.value)
 
+    def test_a_file_only_one_side_has_is_named_as_such(
+        self, tmp_path, monkeypatch, outdir
+    ):
+        """An include the deck gained since the submit, and a declared input
+        the request dropped."""
+        request = request_with_own_files(tmp_path)
+        submitted, calls = _submit(tmp_path, monkeypatch, request)
+        (tmp_path / "late.inc").write_text("* added later\n", encoding="utf-8")
+        with open(tmp_path / "d0.spice", "a", encoding="utf-8") as handle:
+            handle.write('.include "late.inc"\n')
+        request["decks"][1]["inputs"] = []
+
+        with pytest.raises(SimError) as err:
+            run(tmp_path, request, outdir, attach_job_id=submitted["job_id"])
+
+        assert err.value.code == _MISMATCH and calls == []
+        assert "d0: deck d0.spice, include late.inc (not submitted), " in str(err.value)
+        assert "d1: input stim1.txt (submitted, not in this request), " in str(
+            err.value
+        )
+
     def test_unchanged_files_collect_and_launch_nothing(
         self, tmp_path, monkeypatch, outdir
     ):
@@ -252,6 +273,7 @@ def test_a_deck_whose_uploaded_files_cannot_be_read_is_collected_with_a_warning(
     assert warning["severity"] == "warning"
     assert submitted["job_id"] in warning["message"]
     assert "were not compared" in warning["message"]
+    assert "deck_sha256, input_sha256 and include_sha256" in warning["message"]
     assert [unit["status"] for unit in report["units"]] == ["pass", "pass"]
 
 

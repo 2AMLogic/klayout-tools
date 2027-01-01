@@ -4473,7 +4473,9 @@ modified)
 
 The message names every differing deck, and for each one its job and the
 files that differ, as `deck`, `input` or `include` followed by the file's name
-inside the unit directory. Nothing under the outdir changes. Earlier versions
+inside the unit directory. A file only one side has is marked `(not
+submitted)` (for example an include the deck gained since) or `(submitted,
+not in this request)`. Nothing under the outdir changes. Earlier versions
 collected such a job and reported the old deck's result, `status: "pass"`
 included, under the edited deck.
 
