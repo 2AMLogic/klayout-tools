@@ -79,12 +79,6 @@ from .gen_compose_base import (
 # Relocated verbatim to gen_compose_landing_pads.py (issue #5803 -- this
 # file sat exactly at its per-file size ratchet ceiling; see that module's
 # docstring for the same move gen_compose_layer_rules.py made in #5426).
-# Re-imported at module scope so every pre-existing
-# ``from .gen_compose_routing import _drawn_leg_intermediate_pad_regions``
-# path keeps resolving unchanged.
-from .gen_compose_landing_pads import (
-    _drawn_leg_intermediate_pad_regions as _drawn_leg_intermediate_pad_regions,
-)
 from .gen_compose_landing_pads import _landing_pad_box
 from .gen_compose_layer_rules import (
     _min_area_um2_for_layer as _min_area_um2_for_layer,

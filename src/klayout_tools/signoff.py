@@ -343,8 +343,6 @@ from .signoff_sdf_delay import (
     _is_post_layout_evidence,
     sdf_delay_refusal,
 )
-from .signoff_sdf_delay import _is_sdf_annotated as _is_sdf_annotated
-from .signoff_sdf_delay import _sdf_metadata as _sdf_metadata
 from .signoff_sim_closure import sim_closure_disclosure, with_sim_closure
 from .signoff_spec_row_table import build_spec_row_records
 from .signoff_sta_constraints import (
@@ -410,9 +408,6 @@ from .signoff_unmet_reasons import (
     _REASON_WRONG_KIND,
     ladder_report_rows,
     unmet_reason_counts,
-)
-from .signoff_unmet_reasons import (
-    _REASON_TIER_NOT_SUPPORTED as _REASON_TIER_NOT_SUPPORTED,
 )
 from .signoff_unmet_reasons import (
     _REASON_UNGRADEABLE_BY_BUILD as _REASON_UNGRADEABLE_BY_BUILD,
