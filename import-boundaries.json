@@ -2429,6 +2429,7 @@
         "klayout_tools.cli.sta_spef_annotation_text",
         "klayout_tools._sta_activity_common",
         "klayout_tools._sta_activity_file",
+        "klayout_tools._sta_activity_fst",
         "klayout_tools._sta_activity_saif",
         "klayout_tools._sta_activity_vcd",
         "klayout_tools._sta_artifact_inputs",
@@ -3404,6 +3405,11 @@
       "consumer": "sta",
       "exporter": "env_provenance",
       "reason": "klt sta reports its def/verilog/spef inputs as {path, scope} envelopes via repo_relative_path/render_path_field, like sim/pex (issue #2879)."
+    },
+    {
+      "consumer": "sta",
+      "exporter": "wave",
+      "reason": "Issue #12585: an FST activity file is read by the klt-wave binary. _sta_activity_fst calls wave's start_fst_to_vcd/fst_to_vcd_failure, so the binary lookup, its install remedies and its error envelope stay in one module."
     },
     {
       "consumer": "place_and_route",

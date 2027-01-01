@@ -7,6 +7,10 @@ Small, committed trace fixtures for `native/wave/`'s own `cargo test`:
 - `counter.vcd`, `counter.fst`, `modexp_canary.vcd` -- exercised by
   `tests/build_vcd_test.rs`, `tests/build_fst_test.rs`, and
   `tests/modexp_canary_test.rs` (issue #1600, `klt wave build`).
+- `activity.v`, `activity_top.v` and the `activity*.vcd` / `activity*.fst`
+  files made from them -- exercised by `tests/vcd_export_test.rs` and, from
+  the repository root, `tests/test_sta_activity_fst.py` and
+  `tests/test_sta_activity_fst_live.py` (issue #12585, `klt-wave vcd`).
 
 ## Real-signal compatibility fixtures
 
@@ -166,3 +170,28 @@ signals, 2106 value changes, a 10ns clock period, and a reset release at
 re-opens the built store independently via `fst-reader` and confirms
 `tb_modexp.done` rises exactly 3 times (one per `run_case` handshake above),
 the "known handshake count" check the epic's own Test Plan calls for.
+
+## Activity fixtures (issue #12585)
+
+Simulator output, not hand-written: Icarus Verilog 13.0 runs of `activity.v`
+and `activity_top.v`, each recorded once as VCD and once as FST so the two can
+be compared. Unlike the fixtures above, these FSTs are not `klt wave build`
+stores: they keep the simulator's scopes and names. Regenerate all seven with:
+
+```
+./regen_activity.sh
+```
+
+from this directory (needs `iverilog` and `vvp`). The `$date` in each file
+changes; nothing else should.
+
+| Files | Run |
+|---|---|
+| `activity.vcd`, `activity.fst` | The whole 99 ns run. |
+| `activity_wrapped.fst` | The same run with `vvp -fst-space`, which gzip-wraps the whole file. |
+| `activity_dumpoff.vcd`, `activity_dumpoff.fst` | Built with `-DDUMPOFF`: `$dumpoff` at 55 ns (a clock edge) and `$dumpon` at 89 ns of a 136 ns run. The FST records the interval in a blackout block. |
+| `activity_top.vcd`, `activity_top.fst` | `activity_top.v`, 64 ns at a 2 ns clock: the activity file of the live `klt sta` test, which has no Icarus to make one. |
+
+`activity.v` says what each scope holds for the tests: a vector, an escaped
+name, nets aliased through a port, signals that pass through `x`, and a scope
+whose only net is never `0` or `1`.

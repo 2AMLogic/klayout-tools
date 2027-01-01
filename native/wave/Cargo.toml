@@ -1,6 +1,6 @@
 [package]
 name = "klt-wave-native"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Native-Rust waveform build/query engine for `klt wave build` / `klt wave query` (2AMLogic/klayout-tools, issues #1599/#1600 -- Epic #1585 Phases 2a/2b), against the contract docs/design/waveform-query-contract-spike.md defines"
 license = "MIT"
@@ -78,6 +78,11 @@ globset = "0.4"
 # -- and `query` (#1599) reads the store through `fst-reader` too.
 fst-writer = "0.3"
 fst-reader = "0.17"
+
+# The version `fst-reader` already links. `vcd_export.rs` unwraps a
+# gzip-wrapped FST itself, because it has to read the blackout block that
+# `fst-reader` does not expose.
+miniz_oxide = "0.9.1"
 
 [dev-dependencies]
 tempfile = "3"

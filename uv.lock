@@ -1312,7 +1312,7 @@ source = { directory = "native/statime" }
 
 [[package]]
 name = "klt-wave-native"
-version = "0.1.0"
+version = "0.1.1"
 source = { directory = "native/wave" }
 
 [[package]]

@@ -12,6 +12,9 @@
 //! `fst_convert` adapted from the same upstream; `build`/`build_vcd`/
 //! `build_fst`/`cycle`/`store_writer`/`verify` are written fresh -- see
 //! `store_writer.rs` for the on-disk store shape the two sides share.
+//!
+//! `vcd_export` (issue #12585) is separate from both: `klt-wave vcd` writes
+//! an FST trace as VCD text for `klt sta`'s activity reader.
 
 // `parser.rs` is ported verbatim from upstream (see its own file header) --
 // these two lints fire on upstream's own style choices, not this crate's;
@@ -32,4 +35,5 @@ pub mod query;
 pub mod request;
 pub mod signal;
 pub mod store_writer;
+pub mod vcd_export;
 pub mod verify;

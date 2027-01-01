@@ -123,7 +123,7 @@ yield = [
 # checkout's Rust source through `cargo build` directly (tests/test_wave.py),
 # and the installed-wheel leg lives in publish-native.yml.
 wave = [
-    "klt-wave-native>=0.1.0,<0.2",
+    "klt-wave-native>=0.1.1,<0.2",
 ]
 # Backs `tests/test_mom_cross_validation.py` (issue #895, Phase 2c of the
 # Method-of-Moments epic #701): the external MoM oracle used to cross-check

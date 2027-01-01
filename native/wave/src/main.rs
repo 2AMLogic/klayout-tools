@@ -21,6 +21,9 @@
 //! - `klt-wave query <request.json> [--format text|json]` -- a
 //!   `klt.wave_query.request/1` document (contract section 5). Prints the
 //!   `klt.wave_query.response/1` JSON to stdout on success.
+//! - `klt-wave vcd <trace.fst> [--format text|json]` -- the FST trace as VCD
+//!   text on stdout (issue #12585, `vcd_export.rs`); `klt sta` reads an FST
+//!   activity file through it. `--format` only shapes the error on stderr.
 //!
 //! Exit codes (contract sections 4 and 5):
 //!   0 -- `build`: store built successfully. `query`: every op ran and
@@ -32,7 +35,8 @@
 //!        (unreadable/malformed request file, bad request, unreadable/
 //!        corrupt store, an op naming a signal absent from the store, cycle
 //!        addressing against a store with no clock declared, a predicate on
-//!        an op that does not define one, or an empty `ops` array).
+//!        an op that does not define one, or an empty `ops` array). `vcd`:
+//!        the trace is missing, unfinished, corrupt or not an FST file.
 //!   2 -- usage error (missing argument, unknown mode, bad `--format`
 //!        value; for `build`, also an unreadable/malformed request file).
 //!   3 -- `query` only: every op ran successfully, but at least one
@@ -40,6 +44,8 @@
 
 use std::env;
 use std::fs;
+use std::io::{self, BufWriter};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -49,6 +55,7 @@ use klt_wave_native::build;
 use klt_wave_native::cache::ColumnCache;
 use klt_wave_native::query;
 use klt_wave_native::request::{InputRef, Provenance, QueryRequest, QueryResponse, StoreRef};
+use klt_wave_native::vcd_export::{self, ExportError};
 
 #[derive(Debug)]
 struct Args {
@@ -61,7 +68,8 @@ fn parse_args(argv: &[String]) -> Result<Args, (u8, String)> {
     if argv.len() < 3 {
         return Err((
             2,
-            "usage: <build|query> <request.json> [--format text|json]".to_string(),
+            "usage: <build|query> <request.json> | vcd <trace.fst> [--format text|json]"
+                .to_string(),
         ));
     }
     let mode = argv[1].clone();
@@ -276,6 +284,41 @@ fn print_build_text(resp: &build::Response) {
     );
 }
 
+// ---------------------------------------------------------------------------
+// `vcd` (issue #12585)
+// ---------------------------------------------------------------------------
+
+/// `klt-wave vcd`: the trace at `args.request_path` as VCD text on stdout.
+fn run_vcd(args: &Args) -> ExitCode {
+    // `fst-reader` asserts on some malformed files. That is a bad trace, not
+    // a crash to report with a backtrace.
+    panic::set_hook(Box::new(|_| {}));
+    let mut out = BufWriter::with_capacity(1 << 16, io::stdout().lock());
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        vcd_export::export(&args.request_path, &mut out)
+    }));
+    let message = match outcome {
+        Ok(Ok(())) => return ExitCode::SUCCESS,
+        // The reader stopped early: it has what it needs, or its own error.
+        Ok(Err(ExportError::Output(e))) if e.kind() == io::ErrorKind::BrokenPipe => {
+            return ExitCode::SUCCESS
+        }
+        Ok(Err(ExportError::Output(e))) => format!("cannot write the VCD text: {e}"),
+        Ok(Err(ExportError::Trace(message))) => message,
+        Err(_) => "corrupt FST file (its blocks do not fit together)".to_string(),
+    };
+    if args.format == "json" {
+        let err = serde_json::json!({
+            "schema_version": 1,
+            "error": { "command": "wave vcd", "message": message },
+        });
+        eprintln!("{}", serde_json::to_string_pretty(&err).unwrap());
+    } else {
+        eprintln!("error: {message}");
+    }
+    ExitCode::from(1)
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = env::args().collect();
     let program = argv.first().map(|s| s.as_str()).unwrap_or("klt-wave");
@@ -333,10 +376,11 @@ fn main() -> ExitCode {
                 ExitCode::from(code)
             }
         },
+        "vcd" => run_vcd(&args),
         other => {
             eprintln!(
                 "{program}: unknown mode '{other}' (usage: {program} <build|query> \
-                 <request.json> [--format text|json])"
+                 <request.json> | vcd <trace.fst> [--format text|json])"
             );
             ExitCode::from(2)
         }

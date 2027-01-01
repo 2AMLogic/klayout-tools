@@ -45,6 +45,10 @@ text`` itself from the parsed dict, the same split `techmap_cmd.py` uses)
 so this module always has a real JSON document to parse, never scraping
 the binary's human-readable text summary.
 
+The binary has a third mode with no `klt wave` verb: `klt-wave vcd` writes
+an FST trace as VCD text (issue #12585). :func:`start_fst_to_vcd` starts it
+for ``klt sta``, which reads an FST switching-activity file that way.
+
 **`provenance.klt_version` override.** The Rust binary's own response sets
 ``provenance.klt_version`` to its own crate version (`CARGO_PKG_VERSION`,
 e.g. ``"0.1.0"`` -- an internal, unpublished crate version, not meaningful
@@ -60,7 +64,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from typing import Any
+from typing import IO, Any
 
 from ._native import find_cargo_binary, find_installed_binary
 from ._provenance import klt_version
@@ -90,6 +94,13 @@ _BIN_NAME = "klt-wave"
 #: module still returns the parsed response for it), distinct from a run
 #: that failed to execute at all.
 QUERY_EXIT_UNSATISFIED = 3
+
+#: Exit code `klt-wave` uses for a usage error. A binary built before issue
+#: #12585 answers the `vcd` mode with it.
+_EXIT_USAGE = 2
+
+#: The first `klt-wave-native` release with the `vcd` mode.
+_FST_EXPORT_SINCE = "0.1.1"
 
 
 class WaveError(Exception):
@@ -125,11 +136,11 @@ def _loaded_from_checkout() -> bool:
     )
 
 
-def _binary_path() -> str:
+def _binary_path(command: str = "klt wave") -> str:
     """Prefer a Cargo build when this module was loaded from a source
     checkout's ``src/`` tree. An installed package resolves the binary from
     its native wheel even if the caller set ``CARGO_TARGET_DIR`` for another
-    project.
+    project. ``command`` is the verb the error's ``uvx`` remedy re-runs.
 
     Raises :class:`WaveError` with a clear, actionable message naming both
     remedies if neither exists, or how to repair a wheel install whose own
@@ -149,11 +160,47 @@ def _binary_path() -> str:
         "the klt-wave binary is not built and the klt-wave-native wheel is "
         "not installed -- installed tool / uvx users: re-run with the extra "
         "(`pip install 'klayout-tools[wave]'`, or `uvx --from "
-        '"klayout-tools[wave]" klt wave ...`); prebuilt wheels cover Linux '
+        f'"klayout-tools[wave]" {command} ...`); prebuilt wheels cover Linux '
         "x86_64 and macOS arm64 only, other platforms build from source. "
         "From a repo checkout, run `cargo build --release` inside "
         "native/wave/ (or `cargo build` for a debug build)"
     )
+
+
+def start_fst_to_vcd(
+    path: str, stderr: IO[bytes], command: str = "klt wave"
+) -> subprocess.Popen[bytes]:
+    """Start ``klt-wave vcd <path>`` (issue #12585): the FST trace at ``path``
+    as VCD text on the returned process's ``stdout`` pipe, for a caller that
+    reads VCD (``klt sta``'s activity file). ``klt wave`` itself has no export
+    verb. The process's own error goes to ``stderr`` as the JSON envelope
+    :func:`fst_to_vcd_failure` reads.
+
+    Raises :class:`WaveError` when there is no binary (naming both remedies,
+    for a ``command`` run) or it cannot be launched.
+    """
+    binary = _binary_path(command)
+    argv = [binary, "vcd", os.path.abspath(path), "--format", "json"]
+    try:
+        return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr)
+    except OSError as exc:
+        raise WaveError(f"could not launch klt-wave: {exc}") from exc
+
+
+def fst_to_vcd_failure(returncode: int, stderr: str) -> str:
+    """Why a :func:`start_fst_to_vcd` process that exited with a non-zero
+    ``returncode`` failed, given what it wrote to ``stderr``."""
+    if returncode == _EXIT_USAGE:
+        return (
+            "the klt-wave binary found is too old to convert an FST file (it "
+            f"needs klt-wave-native {_FST_EXPORT_SINCE} or later): upgrade it "
+            "(`pip install --upgrade 'klayout-tools[wave]'`) or, from a repo "
+            "checkout, rebuild it with `cargo build --release` inside "
+            "native/wave/"
+        )
+    if returncode < 0:
+        return f"klt-wave was stopped by signal {-returncode} while reading the file"
+    return _error_detail(subprocess.CompletedProcess([], returncode, "", stderr))
 
 
 def _invoke(

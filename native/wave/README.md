@@ -7,6 +7,12 @@ functional-verification waveform trace into a compact FST store and answers
 The contract is `docs/design/waveform-query-contract-spike.md`; the CLI
 surface is [`docs/cli/wave.md`](../../docs/cli/wave.md).
 
+Since 0.1.1 it also has `klt-wave vcd <trace.fst>` (issue #12585), which
+writes an FST trace as VCD text on stdout. `klt sta` reads an FST
+switching-activity file through it
+([`docs/cli/sta.md`](../../docs/cli/sta.md#fst-files-issue-12585)); `klt wave`
+has no verb for it.
+
 Unlike `native/mom/` and `native/yield/` this crate is **not** a `pyo3`
 extension: `pyproject.toml` sets maturin `bindings = "bin"`, so the wheel
 installs the `klt-wave` binary into the environment's scripts directory and
