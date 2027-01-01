@@ -3805,7 +3805,8 @@ backend" for the resolution order and the no-bucket error):
 | `state` | `pending` (no `status.json` yet — the instance has not booted; not an error), `running`, `interrupted`, `done`, `failed`, `timeout` or `cancelled` |
 | `terminal` | `true` for `done`/`failed`/`timeout`/`cancelled` |
 | `runner_klt_version` | The runner's own `klt` version, read once from `outputs/runner_identity.json` for a terminal job. Also printed in text format. Omitted for non-terminal jobs, a missing or malformed file, or a missing, blank, unprintable, non-string or `null` version. If the read fails (for example, access denied or a timeout), the field is omitted with a stderr warning and the status still exits `0` ([#12412](https://github.com/2AMLogic/klayout-tools/issues/12412)). |
-| `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted |
+| `detail`, `started_at`, `updated_at`, `elapsed_seconds`, `exit_code`, `tool` | As written by the fleet harness; absent ones are omitted. `updated_at` is the time of the runner's last write and `elapsed_seconds` the time from `started_at` to that write. Neither advances between writes, so while the job command runs both stay at the values from just before it started: for the time since the start, read `running_seconds` |
+| `running_seconds` | Derived by `klt`, present only while `state` is `running`: the wall time in seconds from the record's `started_at` to this read, rounded to 0.1 s ([#12458](https://github.com/2AMLogic/klayout-tools/issues/12458)). It is measured on the reading host's clock and grows on every read. `started_at` is when the harness started on the instance now running the job, so setup and input fetching are counted, and time in the queue or on an earlier, interrupted attempt is not. The harness counts the job's timeout from the start of the job command, not from `started_at`: while `detail` is `executing`, `running_seconds` minus `elapsed_seconds` is the time since the command started. Absent in every other state: `pending`, `interrupted`, and the terminal ones, where the job's duration is the runner's `elapsed_seconds` and is the same on every later read. Also absent when `started_at` is missing, later than the read, or not a full timestamp: `YYYY-MM-DDTHH:MM:SS`, optionally with a fraction and with `Z` or a valid UTC offset (no zone reads as UTC). A bare date, a time without seconds or an offset such as `+00:99` is not completed or normalised into a start; `klt` reports no negative or substitute duration, and the read still exits `0`. It is a clock reading, not evidence that the job is alive or advancing (see "Wall time, the last runner update and evidence of progress" below). Costs no extra read. Additive, so callers must treat it as optional |
 | `stale`, `stale_seconds` | Derived by `klt`, present only when a non-terminal job's `updated_at` is older than its staleness threshold: `stale: true` and the age of `updated_at` in seconds — the age itself, never the amount past the threshold. The threshold is 900 s (`STALE_AFTER_S`, three heartbeat periods), except for a `running` / `executing` record. The harness writes that record right before it starts the job command, and nothing rewrites it until the command ends, so a unit that legitimately outlives 900 s is the normal reading of a healthy job; for that record — and only once the 900 s rule would already flag it — `klt` reads the job's `job.json` once (bounded, best-effort) and uses the later of 900 s and the submitted `timeout_seconds` plus the harness's 30 s kill grace ([#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The budget counts from the record's own `updated_at`, so time spent in the queue, an earlier attempt or a long input fetch spends none of it. A missing, unreadable or malformed `job.json`, or one whose `timeout_seconds` is not a positive integer, keeps the 900 s rule and never fails the status read. `state` is never rewritten — it stays the runner's own value. Absent for terminal and `pending` jobs and when `updated_at` is missing or unparseable; additive, so callers must treat both as optional ([#4616](https://github.com/2AMLogic/klayout-tools/issues/4616)) |
 | `never_started`, `unstarted_seconds`, `diagnostic` | Derived by `klt`, present only on a `pending` job whose `status.json` is confirmed missing (S3 answers that there is no such object) and whose `job.json` is older than 1800 s (`_BATCH_PROVISION_SLACK_S`): `never_started: true`, the `job.json` age in seconds, and a "never started" message that names the `klt sim` commands to list the fleet and withdraw the job, with no local path or setting in it. `klt` confirms the object is missing with a second read: a status record that read returns is reported like any other (its `state`, `terminal` and the rest), and a read that failed (throttled, denied) or returned something other than a status record leaves `pending` without these three fields. The text format prints all three, then the ready-to-run `list_command` and `cancel_command` lines. The verdict is a missing runner report plus age, not proof that nothing booted or that the job is abandoned (see "A `never_started` job" below). Additive; treat all three as optional ([#5332](https://github.com/2AMLogic/klayout-tools/issues/5332), [#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)) |
 | `submit_token` | The `--submit-token` the job was staged with, for a job in any state, `pending` included. Additive: absent for a job staged without one. A token read that fails does not fail the status read; the field is then absent too, and a stderr warning (`could not read metadata for batch job ...`) tells the two apart ([#10745](https://github.com/2AMLogic/klayout-tools/issues/10745)) |
@@ -3844,12 +3845,45 @@ provision script. When the status was read from another bucket or prefix (a
 provisioner of that store
 ([#11989](https://github.com/2AMLogic/klayout-tools/issues/11989)).
 
+**Wall time, the last runner update and evidence of progress.** A status
+payload answers three different questions, each from different fields
+([#12458](https://github.com/2AMLogic/klayout-tools/issues/12458)):
+
+| Question | Fields | What they can and cannot say |
+| -------- | ------ | ---------------------------- |
+| How long has the job been running? | `running_seconds` | The wall time since `started_at` as of this read. It advances whether or not the instance is still there |
+| When did the runner last report? | `updated_at`, `elapsed_seconds`, `detail`; `stale`, `stale_seconds` once that report is older than its threshold | The harness writes `status.json` at state transitions only and sends no heartbeat while the job command runs, so these hold one value from the `executing` write until the job ends |
+| Is the job advancing? | `progress`, when the runner publishes one | The only field that moves because the job did work. `unit_count` is the total staged at submit; no count of finished units is published |
+
+A deck-list job of 10 units, read 32 and then 40 minutes after it started:
+
+```json
+{
+  "state": "running",
+  "detail": "executing",
+  "started_at": "2027-01-01T09:48:28Z",
+  "updated_at": "2027-01-01T09:48:32Z",
+  "elapsed_seconds": 4,
+  "running_seconds": 1920.0,
+  "unit_count": 10
+}
+```
+
+The second read differs only in `"running_seconds": 2400.0`. `elapsed_seconds:
+4` is not a job that has just started: it is the 4 s the harness spent before
+the command, as it recorded them at 09:48:32Z, so at the first read the
+command had been running for 1916 s. When the job ends the runner writes
+again, and the terminal record's `elapsed_seconds` (here `2884`) is its own
+measure of the whole run. (Harness behaviour as of 2am `7d7945c3e`.)
+
 **An absent `stale` is not proof that the job is alive.** `stale` describes
 the *record*, and `status.json` is written at state transitions only: during
 execution `updated_at`, `elapsed_seconds` and `detail` stay frozen whether
 the flag is set or not, and `progress` appears only when the runner publishes
 one. A job inside its budget whose instance was lost without writing a
-terminal state reads exactly like a healthy one. Two things widen that
+terminal state reads exactly like a healthy one, `running_seconds` included:
+that field is the reader's clock against `started_at`, so it goes on growing
+for a lost job. Two things widen that
 window further. `job.json`'s `timeout_seconds` is the job's whole-job bound —
 the serial worst case `options.timeout_s × units + 120`, or a stated
 `batch.job_timeout_s` — so on a multi-unit job a lost instance is not flagged
@@ -4282,7 +4316,9 @@ The command conflicts with
 **Progress and unit counts.** The fleet's `status.json` is written at state
 transitions only and carries no completed/total unit count; `outputs/` is
 uploaded only after the job ends, and `klt` does not estimate progress from
-elapsed time. A simulated-time `progress` object appears in the status payload
+elapsed time: `--job-status`'s `running_seconds` is the wall time since the
+job started and says nothing about how much of it is done. A simulated-time
+`progress` object appears in the status payload
 only if the runner publishes one; the client side is a passthrough, so a runner
 that does not write it leaves the field absent (runner dependency tracked on
 [#4291](https://github.com/2AMLogic/klayout-tools/issues/4291)).

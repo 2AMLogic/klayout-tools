@@ -632,6 +632,30 @@ positive integer, keeps the 900 s rule. `stale_seconds` stays the age of
 unchanged. An absent `stale` is not proof that the worker is alive. See
 [`docs/cli/sim.md`](cli/sim.md)'s "Asynchronous submit, status and cancel".
 
+`klt sim --job-status` and `klt place-and-route --job-status` add an optional
+`running_seconds` number (issue #12458): while `state` is `running`, the wall
+time in seconds from the record's `started_at` to the read, rounded to 0.1 s
+and measured on the reading host's clock. The runner's own `started_at`,
+`updated_at` and `elapsed_seconds` are passed through as written. `updated_at`
+is the time of the runner's last write and `elapsed_seconds` the time from
+`started_at` to that write; the fleet harness writes at state transitions only,
+so during a long job command both stay at the values from just before the
+command started while `running_seconds` grows on every read. The field is
+absent for every other state (`pending`, `interrupted` and the terminal ones,
+whose `elapsed_seconds` is the job's duration and does not change between
+reads) and when `started_at` is missing, later than the read or not a full
+timestamp (date, time to the second and, if it names a zone, `Z` or a valid UTC
+offset; a bare date is not read as midnight): no negative or substitute
+duration is reported and the read still exits `0`. Three readings stay
+distinct. `running_seconds` is wall time. `updated_at`, `elapsed_seconds` and
+`stale` / `stale_seconds` describe the runner's last update. Only `progress`,
+when the runner publishes one, is evidence that the job is advancing;
+`unit_count` is the staged total and no finished-unit count is published.
+`running_seconds` is therefore not a liveness signal: it advances the same for
+a job whose instance was lost. It costs no extra read; no existing field is
+removed or retyped and `schema_version` is unchanged. See
+[`docs/cli/sim.md`](cli/sim.md)'s "Asynchronous submit, status and cancel".
+
 `klt sim` on a **sharded** `batch` run (issue #5522) adds two top-level
 roll-ups to `environment.remote` beside the existing `fleet[]` array:
 `job_ids` (every non-`null` shard's `job_id`, in shard order) and a worst-of
