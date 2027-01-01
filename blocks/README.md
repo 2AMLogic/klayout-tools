@@ -250,32 +250,41 @@ lies and the card names no `layout_file`. The four copies already committed
 above that limit (`asap7-riscv-core`, `gf180-efuse-otp`,
 `sky130-sigma-delta-adc`, `asap7-ucie-phy`) stay in place: a refresh keeps
 naming such a copy while it is byte-identical to upstream and never replaces
-it, so a newer upstream revision with the same filename leaves the file
-untouched and the card stops naming it. `downloadable` is `true` only when a
+it, so a newer upstream revision with the same filename, whatever its size,
+leaves the file untouched and the card stops naming it. `downloadable` is `true` only when a
 named copy also fits the 25 MiB Pages limit.
 
-When the checkout holds no layout but a committed `*.manifest.json` — a
-[`klt artifact` manifest](../docs/cli/artifact.md#manifest) — stores one,
-the refresh takes the stream from the canary's published release instead:
+When a committed `*.manifest.json` — a
+[`klt artifact` manifest](../docs/cli/artifact.md#manifest) — stores a layout
+the checkout has no file for, the refresh takes the stream from the canary's
+published release:
 
 1. **The entry.** Every `*.manifest.json` in the checkout is read for
    entries whose `name` is a repo-relative stream (`.gds`, `.gds.gz`,
    `.oas`, outside the check directories above) that the checkout does not
-   hold. When a `reports/LATEST` pointer resolves to a run with no usable
-   stream, only an entry inside that run counts: the pointer stays
-   authoritative, and a stored export of an older run is not the layout.
+   hold. When a `reports/LATEST` pointer resolves to a run, only an entry
+   inside that run counts: the pointer stays authoritative, and a stored
+   export of an older run is not the layout.
 2. **The asset.** A release declares the layout when one of its assets is
    named the entry's basename, or that plus `.gz`; drafts do not count. No
-   such asset and the card stays in design, with a note naming the stored
-   stream. The card being refreshed names the stream when its `source.path`
+   such asset and the checkout's own answer stands — its layout, or a card in
+   design — with a note naming the stored stream. The exception is a card that
+   took this stream from a release before: a withdrawn or renamed asset fails
+   the block while a manifest still stores the stream. The card being refreshed names the stream when its `source.path`
    is among the entries; otherwise a routed stream wins, and failing that the
    choice must be unambiguous — two released streams with no routed one, or
    one stream recorded under two digests, fail the block.
+
+   Another layout in the checkout does not hide a released one. The stored
+   stream the card names comes first. Otherwise a routed stream, or a
+   checkout stream that the run's `build.json` or the layout evidence names,
+   beats one that is neither; between equals the release is taken unless the
+   card already names the checkout's stream.
 3. **The check.** Assets are tried newest release first, the one whose forge
    digest matches first. Only the **uncompressed** GDS is verified: a `.gz`
    asset is inflated and its content must hash to the entry's `sha256`. A pin
    on the gzip wrapper — what batch DRC hashes — fails like any other
-   mismatch. Earlier releases carrying the same asset name are skipped this
+   mismatch, and so does a damaged archive. Earlier releases carrying the same asset name are skipped this
    way, so one entry and several revisions resolve by digest.
 
 A verified stream is downloaded into a scratch directory, never staged; the
@@ -287,7 +296,8 @@ byte of the block is written, so the previous output stays intact; in a
 `--manifest` run the other blocks still refresh and the command exits
 non-zero. The gallery needs no broker access: the `artifact:` URI is never
 resolved, and only `klt artifact verify` establishes store custody.
-[Release tests](../tests/test_ingest_canary_release_asset.py)
+[Release tests](../tests/test_ingest_canary_release_asset.py),
+[precedence tests](../tests/test_ingest_canary_release_precedence.py)
 
 `ingest-canary.py --check-manifest` prints `with layout: N, without layout: M`
 over the manifest slugs. It counts layouts from each block's

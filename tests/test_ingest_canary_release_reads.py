@@ -64,10 +64,39 @@ def test_release_assets_reads_every_page_skips_drafts_newest_first(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize("stdout", ["", "not json", '{"error": "nope"}'])
+_RECORD = {"id": 1, "name": "top.gds", "browser_download_url": "u"}
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "",
+        "not json",
+        '{"error": "nope"}',
+        "[[3]]",
+        json.dumps([[{"tag_name": "v1"}]]),
+        json.dumps([[{"assets": [_RECORD]}]]),
+        json.dumps([[{"tag_name": "v1", "assets": ["top.gds"]}]]),
+        json.dumps([[{"tag_name": "v1", "assets": [{**_RECORD, "digest": 3}]}]]),
+        json.dumps([[{"tag_name": "v1", "assets": [{**_RECORD, "name": None}]}]]),
+        *(
+            json.dumps(
+                [
+                    [
+                        {
+                            "tag_name": "v1",
+                            "assets": [{k: v for k, v in _RECORD.items() if k != drop}],
+                        }
+                    ]
+                ]
+            )
+            for drop in _RECORD
+        ),
+    ],
+)
 def test_release_assets_refuses_a_bad_answer(monkeypatch, stdout):
     monkeypatch.setattr(cr.subprocess, "run", _answered(stdout))
-    with pytest.raises(ic.IngestError):
+    with pytest.raises(ic.IngestError, match="did not return a list of release"):
         cr.release_assets(REPO)
 
 

@@ -127,3 +127,30 @@ def test_committed_oversized_copy_stays_named_and_identical(
     assert committed.read_bytes() == before
     assert newer.stat().st_size == size + 1
     assert "over the 5,000,000-byte staging limit" in capsys.readouterr().err
+
+
+def test_committed_oversized_copy_survives_an_upstream_that_fits(
+    tmp_path, monkeypatch, capsys
+):
+    """asap7-ucie-phy's 5,309,268-byte copy against a small upstream file of
+    the same name: the copy is not written over, and the card measures the
+    upstream file without naming the copy."""
+    monkeypatch.setattr(ic, "repo_description", lambda repo: None)
+    source = tmp_path / "source"
+    _padded_stream(source / "layout" / "top.gds", None)
+    block = tmp_path / "block"
+    committed = _padded_stream(block / "output" / "top.gds", 5_309_268)
+    before = committed.read_bytes()
+
+    for dry_run in (True, False):
+        record = ic.build_layout_json(
+            source, dry_run=dry_run, **_params("gf180-boundary", block)
+        )
+        assert "layout_file" not in record
+        assert record["downloadable"] is False
+        assert record["status"] == "ok"
+        assert record["layer_count"] == 1
+        assert committed.read_bytes() == before
+        assert "differs from the 5,309,268-byte committed copy" in (
+            capsys.readouterr().err
+        )
