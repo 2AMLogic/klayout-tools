@@ -183,3 +183,22 @@ def test_planar_decks_are_traceable(name):
 
 def test_finfet_deck_is_not_traceable():
     assert not traceable_deck(get_extraction_deck("asap7"))
+
+
+def test_macro_placed_once_is_traced_whole(tmp_path, monkeypatch, traced):  # noqa: F811
+    """Choosing what to keep would cost about what tracing it once does."""
+    gds = _write_design(tmp_path / "top.gds")
+
+    def keep_one(layout):
+        top = layout.cell("top")
+        placed = [
+            inst
+            for inst in top.each_inst()
+            if layout.cell(inst.cell_index).name == "MAC"
+        ]
+        for instance in placed[1:]:
+            top.erase(instance)
+
+    _edit(gds, keep_one)
+    _compare_paths(tmp_path, monkeypatch, gds, _write_lef(tmp_path / "mac.lef"))
+    assert traced[0] == traced[1]

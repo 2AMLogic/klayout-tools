@@ -20,12 +20,13 @@ rewrite is temporary: once connectivity is extracted,
 :meth:`PrunedInteriors.restoring` puts the layout back as drawn, and
 ``dead_metal[]`` reports the dropped shapes as before.
 
-The full routing is traced whenever that argument cannot be made: a cell type
-with no LEF ``MACRO``, a ``PIN`` with no readable ``PORT`` geometry, a rotation
-that is not a multiple of 90 degrees, a trace that does not settle, a probe
-point between two cuts with no metal, a run that reads geometry beyond
-connectivity (parasitics, probes, DEF net names, pin-source cells, reserved
-annotation regions), or a deck that can recognise a device from routing alone.
+The full routing is traced for a cell type placed once, and whenever that
+argument cannot be made: a cell type with no LEF ``MACRO``, a ``PIN`` with no
+readable ``PORT`` geometry, a rotation that is not a multiple of 90 degrees, a
+trace that does not settle, a probe point between two cuts with no metal, a run
+that reads geometry beyond connectivity (parasitics, probes, DEF net names,
+pin-source cells, reserved annotation regions), or a deck that can recognise a
+device from routing alone.
 """
 
 from __future__ import annotations
@@ -215,10 +216,10 @@ def _worth_pruning(
     lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
     layers: dict[Pair, int],
 ) -> bool:
-    """Whether the cell type has a complete LEF interface, placements that map
-    rectangles to rectangles at the same size, and enough routing to matter."""
+    """Whether the cell type has a complete LEF interface, repeated placements
+    that keep rectangles and sizes, and enough routing to matter."""
     pins = lef_macros.get(cell.name, ("", {}))[1]
-    if not pins or not all(pins.values()):
+    if len(transforms) < walk.MIN_PLACEMENTS or not pins or not all(pins.values()):
         return False
     if any(abs(t.mag - 1.0) >= 1e-9 or abs(t.angle % 90.0) >= 1e-9 for t in transforms):
         return False

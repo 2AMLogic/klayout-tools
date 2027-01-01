@@ -2432,7 +2432,8 @@ still traced in full, once per instance.
 
 The whole routing is traced, with no message, when any of these holds:
 
-- the cell type has no LEF `MACRO`, the `MACRO` has a `PIN` with no readable
+- the cell type is placed only once (tracing it once costs no more than
+  choosing what to keep), it has no LEF `MACRO`, the `MACRO` has a `PIN` with no readable
   `PORT` geometry, an instance is scaled or rotated off a 90-degree step, or
   the cell holds fewer than 1000 routing shapes (counted flattened);
 - the run asks for parasitics, probes, DEF net names or pin-source cells, or

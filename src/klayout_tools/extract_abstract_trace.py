@@ -31,6 +31,10 @@ if TYPE_CHECKING:
 #: sit well below it.
 MIN_INTERIOR_SHAPES = 1000
 
+#: Choosing what to keep costs about as much as tracing one placement, and holds
+#: more memory, so a cell type placed fewer times than this is traced whole.
+MIN_PLACEMENTS = 2
+
 #: Give up (and keep everything) when a walk is still growing after this many
 #: layer-to-layer steps.
 _MAX_TRACE_ROUNDS = 128
