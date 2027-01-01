@@ -22,7 +22,7 @@ that puts both numbers in the report.
 Which primitives a survivor stands for comes from the fold lineage
 (:mod:`klayout_tools.lvs_combine_lineage`), so only a fold whose membership
 KLayout's own result confirmed is reported, and only when every member sat
-on the survivor's nets (a pure parallel group) with the same ``R``, ``L``
+on the survivor's nets (``SideLineage.parallel``) with the same ``R``, ``L``
 and ``W``. Anything else -- a series leg in the group, unequal units, a
 circuit whose replay was not verified -- gets no entry rather than a guess.
 """
@@ -57,35 +57,12 @@ _IDENTICAL_REL_TOL = 1e-9
 _UNIT_PARAMETERS = ("R", "L", "W")
 
 
-def _connection(device: Any) -> tuple[frozenset[str | None], tuple[str | None, ...]]:
-    """How `device` is connected: the unordered pair of nets on its two
-    resistor terminals, then the net on every further terminal in order (the
-    bulk of a with-bulk class)."""
-    names = [
-        None if net is None else net.expanded_name()
-        for net in (
-            device.net_for_terminal(terminal.id())
-            for terminal in device.device_class().terminal_definitions()
-        )
-    ]
-    return frozenset(names[:2]), tuple(names[2:])
-
-
-def _parallel_unit(survivor: Any, members: list[Any]) -> dict[str, float] | None:
+def _identical_unit(members: list[Any]) -> dict[str, float] | None:
     """The ``R``/``L``/``W`` every primitive in `members` shares, or ``None``
-    when `survivor` is not a pure parallel fold of identical primitives.
-
-    Pure parallel: each primitive was connected, before the fold, exactly as
-    `survivor` is after it -- a primitive that reached those nets through a
-    series leg was not. Identical: the three parameters agree. A unit with
-    no ``W`` or no ``R`` is left out too: the correction applies no width
-    offset without a width, and a zero resistance has nothing to rescale.
+    when they differ. A unit with no ``W`` or no ``R`` is left out too: the
+    correction applies no width offset without a width, and a zero resistance
+    has nothing to rescale.
     """
-    connection = _connection(survivor)
-    if None in connection[0] or len(connection[0]) != 2:
-        return None
-    if any(_connection(member) != connection for member in members):
-        return None
     unit = {name: members[0].parameter(name) for name in _UNIT_PARAMETERS}
     for member in members[1:]:
         if not all(
@@ -146,25 +123,25 @@ def _warning(
 
 
 def parallel_fold_offset_absorbed_warnings(
-    pre_combine_netlist: Any, netlist: Any, deck: Any, folds: Lineage
+    pre_combine_netlist: Any, netlist: Any, deck: Any, parallel_folds: Lineage
 ) -> list[dict[str, Any]]:
     """One ``severity: "warning"``
     :data:`CATEGORY_DEVICE_PARALLEL_FOLD_OFFSET_ABSORBED` entry per
-    post-combine resistor of `netlist` that `folds` (the layout side's fold
-    lineage) records as a fold, that :func:`_parallel_unit` accepts against
-    `pre_combine_netlist`, and whose class has a nonzero ``width_offset_um``
-    in `deck`.
+    post-combine resistor of `netlist` that `parallel_folds` (the layout
+    side's ``SideLineage.parallel``) records, whose primitives in
+    `pre_combine_netlist` are identical, and whose class has a nonzero
+    ``width_offset_um`` in `deck`.
 
-    Call after the post-combine correction ran. `folds` is empty after a
-    symmetric rollback and holds nothing for a class the combine left out,
-    so neither produces an entry.
+    Call after the post-combine correction ran. `parallel_folds` is empty
+    after a symmetric rollback and holds nothing for a class the combine left
+    out, so neither produces an entry.
     """
     resistors = {
         resistor.name.lower(): resistor
         for resistor in deck.resistors
         if resistor.width_offset_um
     }
-    if not resistors or not folds:
+    if not resistors or not parallel_folds:
         return []
 
     warnings: list[dict[str, Any]] = []
@@ -173,7 +150,7 @@ def parallel_fold_offset_absorbed_warnings(
         primitives: dict[Any, Any] | None = None
         for survivor in circuit.each_device():
             resistor = resistors.get(survivor.device_class().name.lower())
-            keys = folds.get(reported_key(survivor))
+            keys = parallel_folds.get(reported_key(survivor))
             if resistor is None or keys is None or pre_circuit is None:
                 continue
             if primitives is None:
@@ -183,7 +160,7 @@ def parallel_fold_offset_absorbed_warnings(
             members = [primitives[key] for key in keys if key in primitives]
             if len(members) != len(keys):
                 continue
-            unit = _parallel_unit(survivor, members)
+            unit = _identical_unit(members)
             if unit is not None:
                 warnings.append(_warning(survivor, resistor, unit, len(members)))
     return warnings

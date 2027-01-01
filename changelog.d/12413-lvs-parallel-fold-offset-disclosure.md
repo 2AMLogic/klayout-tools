@@ -20,3 +20,8 @@
   or under `options.combine_devices_per_circuit`.
   `device.series_fold_offset_absorbed` is unchanged and stays the series-chain
   entry.
+  The fold lineage behind it now tells apart nets that share a name, as a
+  labelled cell placed twice leaves in a flattened layout. Before, one such
+  cell voided the lineage of its whole circuit, so `device.unmatched` and
+  `device.property` findings there now also carry the `details.constituents` /
+  `details.combined_parameters` they were missing.

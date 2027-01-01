@@ -9529,7 +9529,13 @@ verified is reported. No entry is emitted, rather than a guessed one, when:
   `options.apply_resistor_fixed_offset: false`;
 - the fold is not a pure parallel group of identical units: a primitive
   reached the survivor's nets through a series leg, the primitives differ in
-  `R`, `L` or `W`, or the unit resistance is zero.
+  `R`, `L` or `W`, or the unit resistance is zero;
+- the lineage could not verify the circuit's folds (see "How the membership is
+  established" under `details.constituents`). This one is not a statement that
+  nothing folded: every parallel fold in that circuit goes unreported. The one
+  known cause is two devices of one class and one name in the same circuit.
+  Nets that share a name do not cause it: a labelled cell placed several times
+  is reported once per folded group.
 
 Covers `options.combine_devices` only, not
 `options.combine_devices_per_circuit`. `device.series_fold_offset_absorbed`
@@ -9656,11 +9662,13 @@ the same surviving devices, each with the same absorbed count and the same
 connectivity. A device may already carry fold history when the combine starts
 (devices absorbed by an earlier `combine_devices()`): KLayout counts them
 without naming them, so the count is taken from the snapshot, and only the
-devices present at the snapshot are members. A circuit where the replay does
-not reproduce KLayout's result (none is known) reports no lineage rather
-than a guess: neither its folds nor a one-member list for an unfolded
-device, because an unverified circuit may hide a fold. `options.combine_devices_per_circuit` does not
-carry the evidence.
+devices present at the snapshot are members. Nets are told apart by position,
+not by name, so the several nets of one name that a repeated labelled cell
+leaves in a flattened layout stay distinct. A circuit where the replay does
+not reproduce KLayout's result, or that holds two devices of one class and one
+name, reports no lineage rather than a guess: neither its folds nor a
+one-member list for an unfolded device, because an unverified circuit may hide
+a fold. `options.combine_devices_per_circuit` does not carry the evidence.
 
 **Replay.** `--check --rerun` compares both keys like any other field, so a
 changed constituent or combined parameter in a committed report is
