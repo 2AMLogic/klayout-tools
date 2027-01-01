@@ -101,7 +101,6 @@ from .lvs_batch_report import (
     upgrade_legacy_report,
     verify_staged_inputs,
 )
-from .sim_errors import SimError
 
 #: ``--backend`` > ``$KLT_LVS_BACKEND`` > ``local``. A dedicated variable, as
 #: for ``klt drc``/``klt extract``: a host's blanket sim default must not
@@ -123,23 +122,7 @@ def resolve_backend(flag: str | None) -> str:
 def resolve_capacity_wait_s(flag: float | None, batch_spec: Any) -> float:
     """``--wait-for-capacity`` > the request's ``batch.capacity_wait_s`` >
     ``0``, validated by ``klt sim``'s own knob parser."""
-    if batch_spec is not None and not isinstance(batch_spec, dict):
-        raise LvsBatchError("`klt lvs` request field 'batch' must be a JSON object")
-    spec = dict(batch_spec or {})
-    unknown = sorted(set(spec) - {"capacity_wait_s"})
-    if unknown:
-        raise LvsBatchError(
-            f"`klt lvs` request field 'batch' has unknown key(s) {', '.join(unknown)}"
-            " (only capacity_wait_s is supported)"
-        )
-    if flag is not None:
-        spec["capacity_wait_s"] = flag
-    try:
-        return sim_batch.resolve_capacity_wait_s(spec)
-    except SimError as exc:
-        raise LvsBatchError(
-            str(exc).replace("request.batch", "--wait-for-capacity / batch")
-        ) from exc
+    return _batch_common.resolve_capacity_wait_s(flag, batch_spec, "lvs", LvsBatchError)
 
 
 @dataclasses.dataclass(frozen=True)
