@@ -161,7 +161,9 @@ def _unplaced_repo_path(echoed: Any) -> str | None:
     return None
 
 
-def unplaced_repo_path_rerun_message(echoed: Any, report_path: str) -> str | None:
+def unplaced_repo_path_rerun_message(
+    echoed: Any, report_path: str, field: str | None = None
+) -> str | None:
     """The ``--rerun`` counterpart of :data:`_UNPLACED_REPO_PATH_HINT` (issue
     #11361): the error for re-running a committed report whose ``scope:
     "repo"`` input echo recorded a path but sits outside every git checkout,
@@ -176,7 +178,8 @@ def unplaced_repo_path_rerun_message(echoed: Any, report_path: str) -> str | Non
     report kept inside the checkout. An explicit input is deliberately not
     offered, because outside a checkout the fresh report records that input
     ``external``, so the rerun ends in ``drifted`` on ``file.path``/
-    ``file.scope`` whatever file is passed.
+    ``file.scope`` whatever file is passed. ``field`` names the report field
+    in the message, for a verb with several such inputs (issue #12427).
 
     ``None`` for any other echo that resolved to no path -- an absent field,
     ``scope: "external"``/``"absent"``, or a repo scope with no path -- so
@@ -189,8 +192,9 @@ def unplaced_repo_path_rerun_message(echoed: Any, report_path: str) -> str | Non
     if recorded is None:
         return None
     report_dir = os.path.dirname(os.path.abspath(report_path))
+    what = f"the {field!r} input" if field else "the input"
     return (
-        f"cannot resolve the input {recorded!r} recorded by committed report "
+        f"cannot resolve {what} {recorded!r} recorded by committed report "
         f"{report_path}: "
         + _REPO_SCOPED_PATH_UNPLACED.format(report_dir=report_dir)
         + "; run --rerun on a report kept inside the checkout"

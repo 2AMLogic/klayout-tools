@@ -167,6 +167,7 @@ from ._report_verify import (
     resolve_committed_path,
 )
 from ._report_verify_hints import positional_input_hash_check
+from ._report_verify_rerun import rerun_input_paths
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result
 from .decks import (
@@ -2992,7 +2993,10 @@ def rerun_extract_report(
     exactly as before. A ``scope: "external"``/``"absent"`` entry names no
     path at all by construction, so there is nothing to re-run from: that is
     reported as the same clean "no 'file' field to rerun" error a report
-    missing the field entirely gets. ``committed["netlist_path"]`` is read only
+    missing the field entirely gets. A ``scope: "repo"`` path whose report sits
+    outside every checkout is named as unresolvable instead (issue #12427),
+    unless ``input_path`` supplies the layout.
+    ``committed["netlist_path"]`` is read only
     for ``null`` (census-only); the re-run's netlist is scratch and the committed
     value, in any shape, stands in for it (:func:`scope_rerun_fresh`, #9595).
 
@@ -3002,13 +3006,9 @@ def rerun_extract_report(
     file, unknown deck, engine error) -- never a traceback.
     """
     committed = _load_committed_report(report_path, ExtractError)
-    file_path = resolve_committed_path(
-        committed.get("file"), report_path=report_path, override=input_path
+    (file_path,) = rerun_input_paths(
+        committed, report_path, ExtractError, {"file": input_path}
     )
-    if not file_path:
-        raise ExtractError(
-            f"committed report has no 'file' field to rerun: {report_path}"
-        )
     deck_args = extract_rerun_replay._replay_deck_args(committed, report_path)
 
     # Issue #2394: replay only the options the *caller* pinned. Since

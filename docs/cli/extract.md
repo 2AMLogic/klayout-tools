@@ -13746,7 +13746,22 @@ resolution `klt signoff`'s `input_verified` gate applies to the same shape.
 A `scope: "external"`/`"absent"` `file` names no path by construction (the
 absolute path is deliberately never emitted): cheap mode reports it as the
 unverifiable `actual: null` an absent field gets, and `--rerun` as the same
-clean "no `'file'` field to rerun" error. In full mode, `netlist_path` is read only for
+clean "no `'file'` field to rerun" error. **Outside every checkout** (a source
+export, a tarball, a copied directory) a `scope: "repo"` `file` has a path but
+no root to join it to: `--rerun` exits `1` with the usual error envelope
+(issue #12427), in the words `klt drc --check --rerun` uses: `cannot resolve
+the input '<path>' recorded by committed report <report>: the recorded path
+is repo-scoped (scope: "repo")
+and resolves against the checkout containing the report, but no git checkout
+contains the report's directory (<dir>); run --rerun on a report kept inside
+the checkout`. It never reports that entry as a missing `'file'` field, and a
+report inside a checkout whose layout is gone is not this case: its path
+resolves, and the error names the file that was looked for. The positional
+`<file>` still wins over the recorded path, so with it the rerun runs and
+compares -- but outside a checkout the fresh run records that input as
+`external`, so it ends in `status: "drifted"` on `file.path` and `file.scope`
+instead of `match`. The remedy that reaches `match` is the one the message
+names: keep the report inside the checkout. In full mode, `netlist_path` is read only for
 whether it is `null` (a `--no-netlist` report replays as census-only): the
 re-run's own netlist always goes to a scratch directory, so whichever shape
 the committed report recorded it in — the `{path, scope}` envelope of

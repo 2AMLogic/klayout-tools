@@ -5504,6 +5504,23 @@ never affects `status` or the exit code.
 [{"field", "committed", "fresh"}, …], "fresh": {…}}`; every drifted field is
 named.
 
+**Outside every checkout** (a source export, a tarball, a copied directory)
+a `scope: "repo"` `file` has a path but no root to join it to. Cheap mode
+reports it as the missing input described above and still exits `3`.
+`--rerun` exits `1` with the usual error envelope (issue #12427), in the
+words `klt drc --check --rerun` uses: `cannot resolve the input '<path>'
+recorded by committed report <report>: the recorded path is repo-scoped
+(scope: "repo")
+and resolves against the checkout containing the report, but no git checkout
+contains the report's directory (<dir>); run --rerun on a report kept inside
+the checkout`. It never reports the entry as a missing `'file'` field; that
+error is reserved for an entry that names no path (no field, `scope:
+"external"`/`"absent"`, or a repo scope with no path). A report inside a
+checkout whose layout is gone is not this case either: its path resolves, and
+the error names the file that was looked for. `klt erc --check` takes no
+positional input, so the remedy is the one the message names: keep the
+report inside the checkout, where `--rerun` is unchanged.
+
 `erc_coverage.inapplicable` is build-dependent by design and is deliberately
 **not** excluded from the rerun diff: it is verdict-adjacent coverage
 disclosure (a newer build may disclose more, e.g. `erc.supply_short` with
