@@ -13,6 +13,7 @@ from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract_abstract_trace import traceable_deck
 from test_abstract_interior_prune import (
     _MCON,
+    _MET1,
     _MET2,
     _MET2_LABEL,
     _PORTS,
@@ -202,3 +203,49 @@ def test_macro_placed_once_is_traced_whole(tmp_path, monkeypatch, traced):  # no
     _edit(gds, keep_one)
     _compare_paths(tmp_path, monkeypatch, gds, _write_lef(tmp_path / "mac.lef"))
     assert traced[0] == traced[1]
+
+
+def test_stub_observed_only_through_an_abutting_neighbour_is_kept(
+    tmp_path,
+    monkeypatch,
+    traced,  # noqa: F811
+):
+    """As in a pad ring. The right-hand stub has no pin and no parent wire; it
+    meets the next instance's left-hand stub, which is a pin."""
+    gds = _write_design(tmp_path / "top.gds")
+
+    def abut(layout):
+        top, macro = layout.cell("top"), layout.cell("MAC")
+        _draw(layout, macro, _MET1, (0.0, 0.5, 2.0, 1.0))
+        _draw(layout, macro, _MET1, (28.0, 0.5, 30.0, 1.0))
+        for x in (200_000, 230_000):
+            top.insert(kdb.CellInstArray(macro.cell_index(), kdb.Trans(x, 0)))
+
+    _edit(gds, abut)
+    lef = _write_lef(tmp_path / "mac.lef", {**_PORTS, "EDGE": (0.0, 0.5, 2.0, 1.0)})
+    report, _cards = _compare_paths(tmp_path, monkeypatch, gds, lef)
+    # Joined to the neighbour's pin, so not dead; the outermost stub is.
+    left_edges = {round(row["bbox_um"]["left"]) for row in report["dead_metal"]}
+    assert 228 not in left_edges
+    assert 258 in left_edges
+    assert _total(traced[0]) < _total(traced[1])
+
+
+def test_parent_label_over_the_interior_still_names_its_net(
+    tmp_path,
+    monkeypatch,
+    traced,  # noqa: F811
+):
+    """A top-level label is a way to observe a cluster nothing is drawn to."""
+    gds = _write_design(tmp_path / "top.gds")
+
+    def name_a_stack(layout):
+        text = kdb.Text("inside", kdb.Trans(8_200, 11_700))
+        layout.cell("top").shapes(layout.layer(*_MET2_LABEL)).insert(text)
+
+    _edit(gds, name_a_stack)
+    report, _cards = _compare_paths(
+        tmp_path, monkeypatch, gds, _write_lef(tmp_path / "mac.lef")
+    )
+    assert "inside" in {net["name"] for net in report["nets"]}
+    assert _total(traced[0]) < _total(traced[1])
