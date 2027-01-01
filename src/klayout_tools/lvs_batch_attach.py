@@ -55,7 +55,6 @@ from .lvs_batch_job import (
     BATCH_REQUEST_FILENAME,
     BATCH_TREE_FILENAME,
     LvsBatchError,
-    _abs,
     _check_shape,
     _Inputs,
     pinned_inputs,
@@ -344,7 +343,7 @@ def _recover(
     files, total_bytes = _extract(tree_dir, tarball, job_id)
     uploaded = _uploaded_request(tree_dir, job_id)
     root = _batch_tree.resolve_root(
-        _abs(request["layout"]["file"], base_dir),
+        _batch_tree.request_path(request["layout"]["file"], base_dir),
         batch_root,
         what="layout",
         err_cls=LvsBatchError,

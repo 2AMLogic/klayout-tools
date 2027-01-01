@@ -101,10 +101,6 @@ class LvsBatchError(LvsError):
         self.details = {**(details or {}), **({"job_id": job_id} if job_id else {})}
 
 
-def _abs(path: str, base_dir: str) -> str:
-    return path if os.path.isabs(path) else os.path.join(base_dir, path)
-
-
 def _section(request: dict[str, Any], name: str) -> dict[str, Any]:
     value = request.get(name)
     if not isinstance(value, dict):
@@ -229,7 +225,7 @@ class _Inputs:
         if not isinstance(path, str) or not path:
             raise LvsBatchError(f"{what} must be a non-empty path string")
         rel = _batch_tree.relative_tracked(
-            _abs(path, self.base_dir),
+            _batch_tree.request_path(path, self.base_dir),
             self.root,
             self.tracked,
             what=what,
@@ -357,7 +353,7 @@ def stage(
     the expected pin-order sources and their include closures."""
     _check_shape(request)
     base_dir = os.path.abspath(base_dir)
-    layout = _abs(request["layout"]["file"], base_dir)
+    layout = _batch_tree.request_path(request["layout"]["file"], base_dir)
     _batch_tree.require_layout(layout, LvsBatchError)
     root = _batch_tree.resolve_root(
         layout, batch_root, what="layout", err_cls=LvsBatchError
