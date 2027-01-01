@@ -62,7 +62,7 @@ def recorded_stream_name(block_dir: Path, repo: str) -> str | None:
     path = Path(name)
     if path.is_absolute() or ".." in path.parts or not is_layout_name(path.name):
         return None
-    return name
+    return path.as_posix()
 
 
 def recorded_release_url(block_dir: Path, repo: str) -> str | None:

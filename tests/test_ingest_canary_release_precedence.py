@@ -188,6 +188,53 @@ def test_pointed_run_answers_only_to_its_own_stored_streams(
     assert_card_from_release(record, data, releases[2].url, stored)
 
 
+@pytest.mark.parametrize(
+    "tree", [None, "layout/helper.gds", "layout/helper_routed.gds"]
+)
+def test_released_sub_block_cannot_replace_a_stored_top_named_by_the_card(
+    repo_dir, block, tmp_path, monkeypatch, tree
+):
+    top, sub = gds_bytes(tmp_path, "DIE"), gds_bytes(tmp_path, "CTRL")
+    if tree:
+        put(repo_dir, tree, gds_bytes(tmp_path, "HELPER"))
+    manifest(
+        repo_dir,
+        MANIFEST,
+        [entry("layout/die_top.gds", top), entry("layout/ctrl.gds", sub)],
+    )
+    forge = Forge(monkeypatch, asset("v1", "ctrl.gds", sub, id=1), served={1: sub})
+    previous_output(block)
+    before = card(block, "layout/die_top.gds")
+
+    with pytest.raises(
+        ic.IngestError, match="layout/die_top.gds.*no published release asset"
+    ):
+        build(repo_dir, block)
+
+    assert forge.downloads == []
+    assert snapshot(block) == before
+
+
+def test_renamed_stored_layout_keeps_the_release_card_until_published(
+    repo_dir, block, tmp_path, monkeypatch
+):
+    data = gds_bytes(tmp_path, "DIE")
+    name = "layout/die_top_v2.gds"
+    manifest(repo_dir, MANIFEST, [entry(name, data)])
+    old = asset("v1", "die_top.gds", data, id=1)
+    forge = Forge(monkeypatch, old, served={1: data, 2: data})
+    before = card(block, "layout/die_top.gds", url=old.url)
+
+    with pytest.raises(ic.IngestError, match="layout/die_top_v2.gds"):
+        build(repo_dir, block)
+    assert snapshot(block) == before
+
+    new = asset("v2", "die_top_v2.gds", data, id=2)
+    forge.listed.append(new)
+    assert_card_from_release(build(repo_dir, block), data, new.url, name)
+    assert forge.downloads == [new]
+
+
 @pytest.mark.parametrize("tree", [None, "layout/helper.gds"])
 def test_withdrawn_asset_fails_a_release_sourced_card(
     repo_dir, block, tmp_path, monkeypatch, tree
@@ -235,6 +282,65 @@ def _damaged(data: bytes) -> dict[str, bytes]:
     }
 
 
+def _run_manifest(tmp_path, monkeypatch, repos):
+    monkeypatch.setattr(ic, "assert_public_repo", lambda repo: None)
+    monkeypatch.setattr(
+        ic, "clone_repo", lambda repo, cache, ref: (repos[repo.split("/")[1]], REF)
+    )
+    entries = [
+        {"repo": f"2AMLogic/{slug}", "slug": slug, "pdk": None, "ref": None}
+        for slug in repos
+    ]
+    flags = [
+        "--blocks-dir",
+        str(tmp_path / "blocks"),
+        "--cache-dir",
+        str(tmp_path / "cache"),
+    ]
+    return ic.main(["--manifest", str(_write_manifest(tmp_path, entries)), *flags])
+
+
+@pytest.mark.parametrize("name", ["./layout/top.gds", "layout//top.gds"])
+def test_manifest_refreshes_both_blocks_with_a_noncanonical_entry(
+    tmp_path, monkeypatch, name
+):
+    data = gds_bytes(tmp_path, "TOP")
+    following = gds_bytes(tmp_path, "FOLLOWING")
+    repos = {"sky130-stored": tmp_path / "stored", "sky130-next": tmp_path / "next"}
+    manifest(repos["sky130-stored"], MANIFEST, [entry(name, data)])
+    put(repos["sky130-next"], "layout/next.gds", following)
+    release = asset("v1", "top.gds", data, id=1)
+    Forge(monkeypatch, release, served={1: data})
+
+    assert _run_manifest(tmp_path, monkeypatch, repos) == 0
+
+    blocks = tmp_path / "blocks"
+    card_path = blocks / "sky130-stored" / "output" / "layout.json"
+    assert_card_from_release(json.loads(card_path.read_text()), data, release.url)
+    assert (blocks / "sky130-next" / "output" / "next.gds").read_bytes() == following
+
+
+def test_manifest_continues_when_the_download_path_is_too_long(
+    tmp_path, monkeypatch, capsys
+):
+    # The stream fits the checkout's name limit. Its gzip wrapper does not.
+    name = "x" * 251 + ".gds"
+    data = gds_bytes(tmp_path, "TOP")
+    gz = gzip.compress(data)
+    repos = {"sky130-stored": tmp_path / "stored", "sky130-next": tmp_path / "next"}
+    manifest(repos["sky130-stored"], MANIFEST, [entry(f"layout/{name}", data)])
+    put(repos["sky130-next"], "layout/next.gds", data)
+    Forge(monkeypatch, asset("v1", name + ".gz", gz, id=1), served={1: gz})
+    blocks = tmp_path / "blocks"
+    before = previous_output(blocks / "sky130-stored")
+
+    assert _run_manifest(tmp_path, monkeypatch, repos) == 1
+
+    assert f"v1/{name}.gz" in capsys.readouterr().err
+    assert snapshot(blocks / "sky130-stored") == before
+    assert (blocks / "sky130-next" / "output" / "next.gds").read_bytes() == data
+
+
 @pytest.mark.parametrize("raised", ["EOFError", "error", "BadGzipFile"])
 def test_damaged_asset_fails_its_block_and_the_rest_still_refresh(
     tmp_path, monkeypatch, capsys, raised
@@ -252,19 +358,10 @@ def test_damaged_asset_fails_its_block_and_the_rest_still_refresh(
         asset("v1", "sky130-good.gds", good, id=2),
         served=served,
     )
-    monkeypatch.setattr(ic, "assert_public_repo", lambda repo: None)
-    monkeypatch.setattr(
-        ic, "clone_repo", lambda repo, cache, ref: (repos[repo.split("/")[1]], REF)
-    )
     blocks = tmp_path / "blocks"
     before = previous_output(blocks / "sky130-bad")
-    entries = [
-        {"repo": f"2AMLogic/{slug}", "slug": slug, "pdk": None, "ref": None}
-        for slug in repos
-    ]
-    flags = ["--blocks-dir", str(blocks), "--cache-dir", str(tmp_path / "cache")]
 
-    assert ic.main(["--manifest", str(_write_manifest(tmp_path, entries)), *flags]) == 1
+    assert _run_manifest(tmp_path, monkeypatch, repos) == 1
 
     out, err = capsys.readouterr()
     assert "sky130-good: ok (status='ok')" in out

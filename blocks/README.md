@@ -262,24 +262,31 @@ published release:
 1. **The entry.** Every `*.manifest.json` in the checkout is read for
    entries whose `name` is a repo-relative stream (`.gds`, `.gds.gz`,
    `.oas`, outside the check directories above) that the checkout does not
-   hold. When a `reports/LATEST` pointer resolves to a run, only an entry
-   inside that run counts: the pointer stays authoritative, and a stored
-   export of an older run is not the layout.
+   hold. The refresh skips invalid filesystem names and treats
+   `./layout/top.gds`, `layout//top.gds` and `layout/top.gds` as one stream.
+   The card records the normalized path `layout/top.gds`. When a
+   `reports/LATEST` pointer resolves to a run, only entries inside that run
+   count.
 2. **The asset.** A release declares the layout when one of its assets is
-   named the entry's basename, or that plus `.gz`; drafts do not count. No
-   such asset and the checkout's own answer stands — its layout, or a card in
-   design — with a note naming the stored stream. The exception is a card that
-   took this stream from a release before: a withdrawn or renamed asset fails
-   the block while a manifest still stores the stream. The card being refreshed names the stream when its `source.path`
-   is among the entries; otherwise a routed stream wins, and failing that the
-   choice must be unambiguous — two released streams with no routed one, or
-   one stream recorded under two digests, fail the block.
+   named the entry's basename or that basename plus `.gz`. Drafts do not
+   count. When the card's `source.path` matches a stored entry, that stream
+   comes first. If only other stored streams have release assets, the block
+   fails. A card that previously used a release also fails if its stored
+   stream loses its asset, even when the checkout holds another layout.
 
-   Another layout in the checkout does not hide a released one. The stored
-   stream the card names comes first. Otherwise a routed stream, or a
-   checkout stream that the run's `build.json` or the layout evidence names,
-   beats one that is neither; between equals the release is taken unless the
-   card already names the checkout's stream.
+   Otherwise a routed stream, or a checkout stream that the run's
+   `build.json` or the layout evidence names, takes priority. Between equals
+   the refresh selects the release unless the card already names the checkout
+   stream. On first ingest, a passing `manifests/evidence/layout-gds.json`
+   can identify an unrouted checkout layout as the top when a release also
+   carries a sub-block. Two released streams with no recorded or routed
+   choice, or multiple digests for the selected path, fail the block.
+
+   When no release declares a stored layout, the refresh normally keeps the
+   checkout's layout or an in-design card and prints a note. If a release
+   card would go back to in-design while a manifest still lists a candidate
+   (for example, a renamed stream awaiting publication), the refresh fails
+   that block and preserves its previous output.
 3. **The check.** Assets are tried newest release first, the one whose forge
    digest matches first. Only the **uncompressed** GDS is verified: a `.gz`
    asset is inflated and its content must hash to the entry's `sha256`. A pin

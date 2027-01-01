@@ -244,8 +244,13 @@ def _fetch_verified(
     """
     tried = []
     for asset in candidates:
-        path = download_asset(repo, asset, workdir)
         label = f"{asset.tag}/{asset.name}"
+        try:
+            path = download_asset(repo, asset, workdir)
+        except OSError as exc:
+            raise IngestError(
+                f"could not download release asset {label} of {repo}: {exc}"
+            ) from exc
         try:
             served, inflated = served_and_inflated_digests(path)
         except (EOFError, OSError, zlib.error) as exc:
@@ -268,51 +273,59 @@ def _fetch_verified(
 
 
 def _pick_declared(
-    declared: dict[str, set[str]], repo: str, prefer_name: str | None
-) -> tuple[str, str] | None:
-    """The one stored stream a release declared, with its digest, or None
-    when the only match is a lone `*_inner*` export (no block layout).
+    stored: dict[str, set[str]],
+    repo: str,
+    recorded: str | None,
+    previous_url: str | None,
+) -> tuple[str, str, list[ReleaseAsset]] | None:
+    """Pick a stored stream, its digest and the assets that could supply it.
 
-    The card being refreshed names the stream when it can (`prefer_name`);
-    otherwise a routed stream wins, and failing that the choice must be
-    unambiguous. One stream recorded under several digests is ambiguous too:
-    which revision is current cannot be told.
+    Check the card against all stored streams before narrowing the choice to
+    released ones. A sub-block's release cannot stand in for a missing top.
     """
-    names = sorted(declared)
-    pick = (
-        Path(prefer_name)
-        if prefer_name in declared
-        else select_best_gds([Path(n) for n in names], strict=True)
-    )
-    if pick is None:
-        if len(names) > 1:
-            raise IngestError(
-                f"ambiguous stored layouts of {repo}: release assets match "
-                f"{len(names)} streams and none is routed: {', '.join(names)}"
-            )
+    assets = release_assets(repo)
+    matches = {
+        name: matching_assets(assets, name, digests) for name, digests in stored.items()
+    }
+    released = sorted(name for name, candidates in matches.items() if candidates)
+    if not released and not previous_url:
         return None
-    name = pick.as_posix()
-    if len(declared[name]) > 1:
-        shown = ", ".join(sorted(d[:12] + "…" for d in declared[name]))
+    if recorded is not None and recorded in stored:
+        name = recorded
+        if not matches[name]:
+            origin = f" from {previous_url}" if previous_url else ""
+            raise IngestError(
+                f"the card of {repo} names {name}{origin}, which a manifest still "
+                "stores, but no published release asset carries it"
+            )
+    else:
+        pick = select_best_gds([Path(n) for n in released], strict=True)
+        if pick is None:
+            if len(released) > 1:
+                raise IngestError(
+                    f"ambiguous stored layouts of {repo}: release assets match "
+                    f"{len(released)} streams and none is routed: {', '.join(released)}"
+                )
+            return None
+        name = pick.as_posix()
+    digests = stored[name]
+    if len(digests) > 1:
+        shown = ", ".join(sorted(d[:12] + "…" for d in digests))
         raise IngestError(
             f"ambiguous stored layout {name} of {repo}: its manifests record "
-            f"{len(declared[name])} digests ({shown}); which revision is current "
+            f"{len(digests)} digests ({shown}); which revision is current "
             "cannot be told"
         )
-    return name, next(iter(declared[name]))
+    return name, next(iter(digests)), matches[name]
 
 
 def _may_displace(name: str, tree: str, recorded: str | None, final: bool) -> bool:
     """Whether the stored stream `name`, once released, is the layout although
     the checkout holds `tree`.
 
-    The stored stream the card names always is. Otherwise a finished stream
-    beats one that is not -- routed, or for `tree` also named by the canary's
-    own record (`final`) -- and between equals `tree` stays only when the card
-    names it: an unrelated file must not hide a release or its failure.
+    A finished stream wins (routed, or for `tree` also named by the canary's
+    own record). Between equals `tree` stays only when the card names it.
     """
-    if name == recorded:
-        return True
     if is_routed(Path(name)) != final:
         return not final
     return tree != recorded
@@ -323,7 +336,9 @@ def _release_candidates(
 ) -> dict[str, set[str]]:
     """The stored streams a release asset may supply instead of `tree`."""
     stored = stored_layouts(repo_dir, run_dir)
-    if tree is None or not stored:
+    # When the manifest stores the recorded stream, check for its release
+    # alongside all other declarations, regardless of the checkout's layout.
+    if tree is None or not stored or recorded in stored:
         return stored
     final = (
         is_routed(tree)
@@ -349,25 +364,22 @@ def _release_stream(
     stored = _release_candidates(repo_dir, run_dir, tree, recorded)
     if not stored:
         return None
-    assets = release_assets(repo)
-    declared = {n: d for n, d in stored.items() if matching_assets(assets, n, d)}
     url = recorded_release_url(block_dir, repo)
-    if url and recorded in stored and recorded not in declared:
-        raise IngestError(
-            f"the card of {block_dir.name} took {recorded} from {url}, a manifest "
-            f"still stores it, and no published release asset of {repo} carries it "
-            "any more"
-        )
-    picked = _pick_declared(declared, repo, recorded) if declared else None
+    picked = _pick_declared(stored, repo, recorded, url)
     kept = tree.relative_to(repo_dir).as_posix() if tree else "in design"
     if picked is None:
+        if url and tree is None:
+            raise IngestError(
+                f"the card of {repo} took {recorded} from {url}, but no published "
+                f"release asset supplies a block layout for {', '.join(sorted(stored))}"
+            )
         print(
             f"ingest-canary: {block_dir.name}: kept {kept}, no release asset "
             f"declares a block layout: {', '.join(sorted(stored))}",
             file=sys.stderr,
         )
         return None
-    name, sha256 = picked
+    name, sha256, candidates = picked
     if tree is not None:
         print(
             f"ingest-canary: {block_dir.name}: {name} comes from its release asset; "
@@ -376,7 +388,6 @@ def _release_stream(
         )
     workdir = tempfile.TemporaryDirectory(prefix="klt-canary-release-")
     try:
-        candidates = matching_assets(assets, name, declared[name])
         path, asset = _fetch_verified(
             repo, name, sha256, candidates, Path(workdir.name)
         )

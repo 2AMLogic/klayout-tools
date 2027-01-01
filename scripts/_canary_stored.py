@@ -33,7 +33,7 @@ def artifact_manifests(repo_dir: Path) -> list[Path]:
     return sorted(found)
 
 
-def _stored_entries(path: Path, repo_dir: Path) -> Iterator[tuple[str, str]]:
+def _stored_entries(path: Path, repo_dir: Path) -> Iterator[tuple[Path, str]]:
     """`(name, sha256)` of every layout-bearing entry of a `klt artifact`
     manifest at `path`. Deliberately lenient: canaries keep other tools'
     `*.manifest.json` files and `klt` test fixtures beside their own, so a
@@ -57,13 +57,14 @@ def _stored_entries(path: Path, repo_dir: Path) -> Iterator[tuple[str, str]]:
             and isinstance(sha256, str)
             and _SHA256_RE.fullmatch(sha256)
         ):
-            yield name, sha256
+            # `klt artifact put --name-prefix .` writes "./layout/...".
+            # Collapse dots and repeated separators before comparing streams.
+            yield Path(name), sha256
 
 
-def _is_stored_name(name: str, repo_dir: Path) -> bool:
+def _is_stored_name(path: Path, repo_dir: Path) -> bool:
     """A repo-relative stream the tree search would accept, with no copy in
     the checkout (a copy is the tree search's to find)."""
-    path = Path(name)
     if path.is_absolute() or ".." in path.parts or not is_layout_name(path.name):
         return False
     if any(
@@ -71,7 +72,18 @@ def _is_stored_name(name: str, repo_dir: Path) -> bool:
         for p in path.parent.parts
     ):
         return False
-    return not (repo_dir / path).exists()
+    try:
+        # A missing parent can hide an overlong basename from stat().
+        limit = os.pathconf(repo_dir, "PC_NAME_MAX") if hasattr(os, "pathconf") else 255
+        if limit > 0 and any(len(part.encode("utf-8")) > limit for part in path.parts):
+            return False
+        (repo_dir / path).stat()
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        # Invalid paths (including embedded NULs) are not missing streams.
+        return False
+    return False
 
 
 def stored_layouts(repo_dir: Path, run_dir: Path | None) -> dict[str, set[str]]:
@@ -88,5 +100,5 @@ def stored_layouts(repo_dir: Path, run_dir: Path | None) -> dict[str, set[str]]:
         for name, sha256 in _stored_entries(path, repo_dir):
             inside = run_dir is None or (repo_dir / name).is_relative_to(run_dir)
             if inside and _is_stored_name(name, repo_dir):
-                stored.setdefault(name, set()).add(sha256)
+                stored.setdefault(name.as_posix(), set()).add(sha256)
     return stored

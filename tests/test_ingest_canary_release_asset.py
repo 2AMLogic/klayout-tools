@@ -322,6 +322,41 @@ def test_stored_layouts_reads_only_klt_layout_entries(tmp_path, stored):
     assert cr.stored_layouts(repo_dir, None) == {"layout/top.gds": {sha256(data)}}
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "layout/bad\x00name.gds",
+        "layout/" + "x" * 300 + ".gds",
+        "é" * 130 + "/top.gds",
+        "x" * 300 + ".gds",
+    ],
+    ids=["nul", "long-basename", "long-directory-in-bytes", "long-at-root"],
+)
+def test_invalid_stored_paths_are_ignored(stored, name):
+    repo_dir, data = stored
+    manifest(repo_dir, "invalid.manifest.json", [entry(name, data)])
+
+    assert cr.stored_layouts(repo_dir, None) == {"layout/top.gds": {sha256(data)}}
+
+
+def test_equivalent_manifest_paths_share_one_set_of_digests(
+    stored, tmp_path, quiet, monkeypatch
+):
+    repo_dir, data = stored
+    alias = "other.manifest.json"
+    manifest(repo_dir, alias, [entry("./layout//top.gds", data)])
+    release = asset("v1", "top.gds", data, id=1)
+    forge = Forge(monkeypatch, release, served={1: data})
+    block = tmp_path / "block"
+
+    assert_card_from_release(build(repo_dir, block), data, release.url)
+
+    manifest(repo_dir, alias, [entry("./layout/top.gds", b"other")])
+    with pytest.raises(ic.IngestError, match="layout/top.gds.*2 digests"):
+        build(repo_dir, block)
+    assert forge.downloads == [release]
+
+
 def test_release_listing_failure_fails_closed(stored, tmp_path, quiet, monkeypatch):
     repo_dir, _ = stored
 

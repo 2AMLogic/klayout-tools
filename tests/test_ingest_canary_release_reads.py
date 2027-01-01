@@ -178,6 +178,7 @@ def test_matching_assets_orders_by_digest_then_release():
     ("source", "expected"),
     [
         ({"repo": REPO, "ref": "old", "path": "layout/top.gds"}, "layout/top.gds"),
+        ({"repo": REPO, "path": "./layout//top.gds"}, "layout/top.gds"),
         (
             {
                 "repo": REPO,
