@@ -63,14 +63,10 @@ from ._layout import region as _region
 from ._layout import texts as _texts
 from ._paths import load_spec_json, reject_unknown_keys
 from ._provenance import content_hash
-from ._report_verify import (
-    build_check_result,
-    get_path,
-    hash_check,
-    resolve_committed_path,
-)
+from ._report_verify import build_check_result, get_path, hash_check
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
+from ._report_verify_rerun import rerun_input_paths
 from .build_identity import require_supported_klayout
 from .coverage import build_check_coverage, coverage_rollup, rollup_status, work_id
 from .coverage_work import coverage_work_count
@@ -2717,11 +2713,11 @@ def rerun_erc_report(report_path: str) -> dict[str, Any]:
     stream. A top-level field a report predates is left out of its diff. Missing inputs
     and cell lookup failures raise :class:`ErcError` naming the recorded input, which
     the error carries for the text error line (issue #10771). A ``klayout`` module below
-    the supported floor is refused as a fresh run is (issue #10842)."""
+    the supported floor is refused as a fresh run is (issue #10842). A repo-scoped
+    ``file`` whose report sits outside every checkout is named as unresolvable, not as
+    a missing field (issue #12427)."""
     committed = _load_committed_report(report_path, ErcError)
-    file_path = resolve_committed_path(committed.get("file"), report_path=report_path)
-    if not file_path:
-        raise ErcError(f"committed report has no 'file' field to rerun: {report_path}")
+    (file_path,) = rerun_input_paths(committed, report_path, ErcError, {"file": None})
     if not committed.get("spec"):
         raise ErcError(f"committed report has no 'spec' field to rerun: {report_path}")
     if "top" in committed and not isinstance(committed["top"], str):

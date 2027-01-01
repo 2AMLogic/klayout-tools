@@ -4361,6 +4361,11 @@ All eight share one contract:
   entry names no path by construction: `--check` reports it as the same
   unverifiable `actual: null` an absent field gets, and `--rerun` as the
   same clean "no `file`/`layout` field to rerun" error, never a traceback.
+  A `scope: "repo"` entry whose report sits outside every checkout is a
+  different failure -- it records a path, and it is the checkout that is
+  missing -- so `--rerun` exits `1` naming the recorded path and the report's
+  directory instead of a missing field (`drc`, issue #11361; `erc`,
+  `extract` and `lvs`, issue #12427).
   A report predating #2659, whose field is a bare string, keeps the old
   anchoring described in the next bullet exactly as before.
 - **An explicit input restores the non-repo workflow (issue #2699).** For
