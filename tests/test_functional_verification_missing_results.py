@@ -1,5 +1,5 @@
 """The leads ``klt functional-verification`` quotes when a run leaves no
-``results.xml`` (issue #11266).
+``results.xml`` (issues #11266 and #12482).
 
 cocotb's GPI logs an error when the dynamic loader refuses a library inside
 the simulator -- a system ``libpython`` that an OSS CAD Suite ``vvp`` wrapper
@@ -14,12 +14,14 @@ No OSS CAD Suite is needed.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 
 import pytest
 
 from klayout_tools import functional_verification_python_runtime as rt
+from klayout_tools.cli import main
 from klayout_tools.functional_verification import (
     FunctionalVerificationError,
     run_functional_verification,
@@ -27,6 +29,7 @@ from klayout_tools.functional_verification import (
 from klayout_tools.functional_verification_missing_results import (
     LIBRARY_LOAD_FAILURE_QUOTE_LIMIT,
     _library_load_failure_hint,
+    _missing_results_hint,
     _scan_library_load_failures,
 )
 from test_functional_verification_python_runtime import (
@@ -52,6 +55,42 @@ BENIGN_BANNER = (
     "'<venv>/bin/python', got '.../vvp')\n"
 )
 LOADER_TRANSCRIPT = BANNER + BENIGN_BANNER + "".join(LOADER_LINES)
+
+# cocotb 2.0.1 names the embed function even on a healthy startup. On a
+# discovery failure it also logs a second traceback during cleanup.
+OLD_BANNER = BANNER.replace("in initialize", "in _embed_init_python")
+HANDLED = (
+    "Traceback (most recent call last):\n"
+    '  File "tb.py", line 4, in <module>\n'
+    "    import optional_renderer\n"
+    "ModuleNotFoundError: No module named 'optional_renderer'\n"
+)
+DISCOVERY = (
+    "Traceback (most recent call last):\n"
+    '  File "cocotb/regression.py", line 255, in discover_tests\n'
+    "    mod = import_module(module_name)\n"
+    "          ^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+    '  File "tb.py", line 2, in <module>\n'
+)
+IMPORT_ERROR = (
+    "ImportError: cannot import name 'MISSING_NAME' from 'helpers' (/tb/helpers.py)"
+)
+MISSING_MODULE = "ModuleNotFoundError: No module named 'missing_12482_dependency'"
+CLEANUP = (
+    "Traceback (most recent call last):\n"
+    '  File "cocotb/_init.py", line 117, in _sim_event\n'
+    "    cocotb._regression_manager._fail_simulation(msg)\n"
+    "AttributeError: 'RegressionManager' object has no attribute '_running_test'\n"
+)
+# A libpython from another minor release breaks Python before cocotb discovery.
+STARTUP = (
+    "Traceback (most recent call last):\n"
+    '  File "/venv/site-packages/pygpi/entry.py", line 5, in <module>\n'
+    "    from typing import Callable\n"
+    '  File "/usr/lib/python3.12/typing.py", line 2740\n'
+    "    class SupportsAbs[T](Protocol):\n"
+    "SyntaxError: invalid syntax\n"
+)
 
 
 def test_missing_results_module_imports_first():
@@ -143,6 +182,79 @@ def test_scan_is_empty_without_a_marker(tmp_path):
     log = _log(tmp_path, "test.log", BANNER + BENIGN_BANNER + "TESTS=0\n")
 
     assert _scan_library_load_failures(log, str(tmp_path / "nope.log")) == []
+
+
+def test_missing_or_unreadable_logs_give_no_hint(tmp_path):
+    assert (
+        _missing_results_hint("icarus", str(tmp_path / "no.log"), str(tmp_path)) is None
+    )
+
+
+def test_traceback_cannot_continue_into_another_log(tmp_path):
+    build = _log(tmp_path, "build.log", DISCOVERY)
+    test = _log(tmp_path, "test.log", IMPORT_ERROR)
+    assert _missing_results_hint("icarus", build, test) is None
+
+
+def test_interrupted_traceback_does_not_claim_a_later_error(tmp_path):
+    log = _log(tmp_path, "test.log", DISCOVERY + "Simulation stopped\n" + IMPORT_ERROR)
+    assert _missing_results_hint("icarus", log) is None
+
+
+def test_discovery_outranks_a_traceback_in_the_build_log(tmp_path):
+    build = _log(tmp_path, "build.log", HANDLED)
+    stack = DISCOVERY.replace("cocotb/", "/venv/site-packages/cocotb/")
+    test = _log(tmp_path, "test.log", stack + IMPORT_ERROR)
+
+    hint = _missing_results_hint("icarus", build, test)
+    assert repr(IMPORT_ERROR) in hint
+    assert "optional_renderer" not in hint
+
+
+def test_first_traceback_is_the_fallback_without_discovery(tmp_path):
+    error = "RuntimeError: simulator failed"
+    log = _log(
+        tmp_path, "test.log", f"Traceback (most recent call last):\n{error}\n{CLEANUP}"
+    )
+
+    hint = _missing_results_hint("icarus", log)
+    assert repr(error) in hint
+    assert "_running_test" not in hint
+
+
+@pytest.mark.parametrize(
+    ("raised", "quoted"),
+    [
+        ("ImportError", "ImportError"),
+        (
+            "ImportError: \nPlease install missing_12482_dependency\nThen rerun",
+            "ImportError: Please install missing_12482_dependency",
+        ),
+        ("ImportError: \n\nPlease install it", "ImportError:"),
+        ("ImportError:  ", "ImportError:"),
+        ("DeprecationWarning: old API", "DeprecationWarning: old API"),
+        ("tb.load.<locals>.MissingTool: x", "tb.load.<locals>.MissingTool: x"),
+    ],
+    ids=["bare", "next-line", "blank-next-line", "blank", "warning", "custom"],
+)
+def test_discovery_summary_shapes_outrank_other_tracebacks(tmp_path, raised, quoted):
+    """A summary with no inline message, or of a type not named ``*Error``, is
+    still the discovery failure. The quote takes at most one more line."""
+    log = _log(tmp_path, "test.log", f"{HANDLED}{DISCOVERY}{raised}\n{CLEANUP}")
+
+    assert _missing_results_hint("icarus", log) == (
+        f"probable cause: the icarus transcript contains {quoted!r}"
+    )
+
+
+def test_discovery_summary_can_end_the_log(tmp_path):
+    log = _log(tmp_path, "test.log", f"{HANDLED}{DISCOVERY}ImportError: ")
+    assert "'ImportError:'" in _missing_results_hint("icarus", log)
+
+
+def test_other_tracebacks_need_an_error_or_exception_type(tmp_path):
+    log = _log(tmp_path, "test.log", "Traceback (most recent call last):\nTESTS: 0\n")
+    assert _missing_results_hint("icarus", log) is None
 
 
 # -- the wording --------------------------------------------------------------
@@ -240,11 +352,82 @@ def test_the_benign_banner_is_not_the_lead_over_a_loader_error(tmp_path, monkeyp
     assert "Unexpected sys.executable" not in message
 
 
-def test_a_banner_alone_keeps_the_interpreter_mismatch_hint(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("prefix", "exception", "suffix"),
+    [
+        (BANNER, IMPORT_ERROR, ""),
+        (BANNER, MISSING_MODULE, ""),
+        (OLD_BANNER, IMPORT_ERROR, CLEANUP),
+        (BANNER + BENIGN_BANNER + STARTUP, IMPORT_ERROR, ""),
+        (OLD_BANNER + HANDLED, IMPORT_ERROR, CLEANUP),
+        (BANNER + "Loading helper ... ", IMPORT_ERROR, ""),
+        (OLD_BANNER + "   ", IMPORT_ERROR, CLEANUP),
+        (BANNER + HANDLED + "Loading helper ... ", MISSING_MODULE, ""),
+        (OLD_BANNER + HANDLED, "ImportError", CLEANUP),
+    ],
+    ids=[
+        "import",
+        "missing-module",
+        "cocotb-2.0.1",
+        "interpreter-marker",
+        "handled-before-discovery",
+        "unfinished-stdout",
+        "whitespace-prefix",
+        "handled-and-unfinished-stdout",
+        "no-message",
+    ],
+)
+def test_missing_results_json_quotes_the_discovery_exception(
+    tmp_path, monkeypatch, capsys, prefix, exception, suffix
+):
+    runner = ProbingRunner(None, results_xml_text=None)
+    runner.extra_test_log = f"{prefix}{DISCOVERY}{exception}\n{suffix}"
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner)
+
+    assert main(["functional-verification", request, "--format", "json"]) == 1
+
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "produced no results file" in message
+    assert "results_icarus.xml' -- the regression did not run to completion" in message
+    assert repr(exception) in message
+    for noise in (
+        "Traceback",
+        "tb.py",
+        "optional_renderer",
+        "_running_test",
+        "interpreter",
+        "sys.executable",
+    ):
+        assert noise not in message
+
+
+@pytest.mark.parametrize("banner", [BANNER, OLD_BANNER])
+def test_startup_info_alone_keeps_plain_missing_results(tmp_path, monkeypatch, banner):
+    runner = ProbingRunner(None, results_xml_text=None)
+    runner.extra_test_log = banner
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner)
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        run_functional_verification(request)
+
+    assert str(excinfo.value).endswith("the regression did not run to completion")
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        BENIGN_BANNER,
+        "FATAL: _embed_init_python failed\n",
+        "ERROR gpi ... in _embed_init_python  Failed to initialize Python\n",
+    ],
+)
+def test_explicit_marker_keeps_the_interpreter_mismatch_hint(
+    tmp_path, monkeypatch, marker
+):
     """No loader line: the interpreter-mismatch lead (issue #1103) is
     unchanged, in its own wording, and says nothing about a library."""
     runner = ProbingRunner(None, results_xml_text=None)
-    runner.extra_test_log = BANNER + BENIGN_BANNER
+    runner.extra_test_log = OLD_BANNER + marker
     request = _stage_over_transcript(tmp_path, monkeypatch, runner)
 
     with pytest.raises(FunctionalVerificationError) as excinfo:
@@ -252,17 +435,63 @@ def test_a_banner_alone_keeps_the_interpreter_mismatch_hint(tmp_path, monkeypatc
 
     message = str(excinfo.value)
     assert "produced no results file" in message
-    assert "Unexpected sys.executable value" in message
+    assert marker.strip() in message
     assert "embed layer" in message
     assert "transcript reports a library" not in message
 
 
-def test_a_valid_results_xml_ignores_a_loader_line(tmp_path, monkeypatch):
-    """The scan runs only once ``results.xml`` is confirmed missing: a run
-    that wrote one is reported on its own evidence, whatever its transcript
-    says about libraries."""
+@pytest.mark.parametrize("engine", ["icarus", "verilator"])
+def test_explicit_marker_outranks_a_traceback_outside_discovery(
+    tmp_path, monkeypatch, engine
+):
+    """The interpreter is the lead, and the exception is only added to it."""
+    runner = ProbingRunner(None, results_xml_text=None)
+    runner.extra_test_log = BANNER + BENIGN_BANNER + STARTUP
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner, engine=engine)
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        run_functional_verification(request)
+
+    message = str(excinfo.value)
+    assert "produced no results file" in message
+    assert message.endswith(
+        rt._interpreter_mismatch_hint(engine, BENIGN_BANNER.strip())
+        + " The transcript also contains 'SyntaxError: invalid syntax'."
+    )
+
+
+def test_loader_failure_outranks_a_discovery_traceback(tmp_path, monkeypatch):
+    runner = ProbingRunner(None, results_xml_text=None)
+    runner.extra_test_log = f"{DISCOVERY}{IMPORT_ERROR}\n{LOADER_TRANSCRIPT}"
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner)
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        run_functional_verification(request)
+
+    assert "Unable to open lib" in str(excinfo.value)
+    assert IMPORT_ERROR not in str(excinfo.value)
+
+
+def test_malformed_results_xml_keeps_its_parse_error(tmp_path, monkeypatch):
+    runner = ProbingRunner(None, results_xml_text="<testsuites")
+    runner.extra_test_log = f"{DISCOVERY}{IMPORT_ERROR}\n"
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner)
+
+    with pytest.raises(
+        FunctionalVerificationError, match="not parseable XML"
+    ) as excinfo:
+        run_functional_verification(request)
+
+    assert IMPORT_ERROR not in str(excinfo.value)
+
+
+@pytest.mark.parametrize("transcript", [LOADER_TRANSCRIPT, DISCOVERY + IMPORT_ERROR])
+def test_a_valid_results_xml_ignores_transcript_errors(
+    tmp_path, monkeypatch, transcript
+):
+    """A run that wrote results is reported on its own evidence."""
     runner = ProbingRunner(None)
-    runner.extra_test_log = LOADER_TRANSCRIPT
+    runner.extra_test_log = transcript
     request = _stage_over_transcript(tmp_path, monkeypatch, runner)
 
     report = run_functional_verification(request)
