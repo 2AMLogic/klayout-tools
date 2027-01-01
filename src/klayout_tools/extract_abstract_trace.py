@@ -1,0 +1,276 @@
+"""Find the conductor clusters of an abstracted cell that a caller can reach,
+without tracing the others among themselves (issue #12398).
+
+The walk starts from seed geometry and follows layer-to-layer links, one
+``Region`` interaction per step, so a polygon no seed leads to is only ever
+tested for contact. :mod:`klayout_tools.extract_abstract_prune` uses it ahead
+of extraction; :func:`labelled_conductors` ahead of the label-candidate pass,
+which reads a cell's geometry before erasure. The checks for when a trace
+cannot stand in for the full routing live here too.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import TYPE_CHECKING, Any
+
+from ._annotation import is_reserved_annotation_layer
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+    import klayout.db as kdb
+
+    from .decks import ExtractionDeck
+
+    #: ``(layer, datatype)``.
+    Pair = tuple[int, int]
+
+#: A cell type with fewer drawn routing shapes than this (flattened) is traced
+#: whole: choosing what to keep would cost more than it saves. Standard cells
+#: sit well below it.
+MIN_INTERIOR_SHAPES = 1000
+
+#: Give up (and keep everything) when a walk is still growing after this many
+#: layer-to-layer steps.
+_MAX_TRACE_ROUNDS = 128
+
+
+def at_points(points: Iterable[kdb.Point]) -> kdb.Region:
+    """A tiny box around each point."""
+    import klayout.db as kdb
+
+    region = kdb.Region()
+    for point in points:
+        region.insert(kdb.Box(point.x - 1, point.y - 1, point.x + 1, point.y + 1))
+    return region
+
+
+def at_texts(texts: kdb.Texts) -> kdb.Region:
+    """A tiny box around each text's anchor."""
+    import klayout.db as kdb
+
+    return at_points(kdb.Point(text.x, text.y) for text in texts.each())
+
+
+def trace(
+    merged: dict[Any, kdb.Region],
+    seeds: dict[Any, kdb.Region],
+    links: Sequence[tuple[Any, Any]],
+) -> dict[Any, kdb.Region] | None:
+    """The polygons of ``merged`` (one merged region per layer key) connected
+    to any seed through ``links``, or ``None`` if the walk does not settle."""
+    import klayout.db as kdb
+
+    remaining = dict(merged)
+    kept = {key: kdb.Region() for key in merged}
+    frontier: dict[Any, kdb.Region] = {}
+    for key, seed in seeds.items():
+        if key in remaining:
+            frontier[key], remaining[key] = remaining[key].split_interacting(seed)
+            kept[key] += frontier[key]
+    both = [(a, b) for a, b in links if a in merged and b in merged]
+    both += [(b, a) for a, b in both]
+    for _round in range(_MAX_TRACE_ROUNDS):
+        if all(region.is_empty() for region in frontier.values()):
+            return kept
+        reached: dict[Any, kdb.Region] = defaultdict(kdb.Region)
+        for source, target in both:
+            front = frontier.get(source)
+            if front is None or front.is_empty() or remaining[target].is_empty():
+                continue
+            hit, remaining[target] = remaining[target].split_interacting(front)
+            kept[target] += hit
+            reached[target] += hit
+        frontier = reached
+    return None
+
+
+def labelled_conductors(
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    source_drain: kdb.Region,
+    gate: kdb.Region,
+    poly: kdb.Region,
+    contact: kdb.Region,
+    metals: list[kdb.Region],
+    vias: list[kdb.Region],
+) -> tuple[Any, ...]:
+    """The regions :func:`~klayout_tools.extract_abstract.
+    indexed_pin_candidate_points` traces, cut down to the clusters that carry
+    a label. It only reads points off a metal-labelled cluster, so its result
+    is unchanged: a cell with no metal label needs nothing, and a large one
+    only the clusters its labels sit on."""
+    import klayout.db as kdb
+
+    texts: dict[Any, kdb.Region] = {}
+    for key, layer in [("poly", deck.poly_label), *enumerate(deck.metal_labels)]:
+        index = None if layer is None else layout.find_layer(*layer)
+        if index is None:
+            continue
+        found = at_texts(kdb.Texts(cell.shapes(index)))
+        if not found.is_empty():
+            texts[key] = found
+    if not any(key != "poly" for key in texts):
+        empty = [kdb.Region() for _ in range(4)]
+        return (*empty, [kdb.Region() for _ in metals], [kdb.Region() for _ in vias])
+
+    named: dict[Any, kdb.Region] = {
+        "sd": source_drain,
+        "gate": gate,
+        "poly": poly,
+        "contact": contact,
+        **{("metal", i): region for i, region in enumerate(metals)},
+        **{("via", i): region for i, region in enumerate(vias)},
+    }
+    everything = (source_drain, gate, poly, contact, metals, vias)
+    if sum(region.count() for region in named.values()) < MIN_INTERIOR_SHAPES:
+        return everything
+    links: list[tuple[Any, Any]] = [
+        ("sd", "contact"),
+        ("gate", "poly"),
+        ("poly", "contact"),
+        ("contact", ("metal", 0)),
+    ]
+    for i in range(len(vias)):
+        links += [(("metal", i), ("via", i)), (("via", i), ("metal", i + 1))]
+    seeds = {
+        (key if key == "poly" else ("metal", key)): region
+        for key, region in texts.items()
+    }
+    # A label off its own conductor but on a neighbouring layer is answered by
+    # whichever of those ``probe_net`` finds first: keep everything then.
+    stray = any(
+        not named[other].interacting(found.not_interacting(named[key])).is_empty()
+        for key, found in seeds.items()
+        for a, b in links
+        for other in ((b,) if a == key else (a,) if b == key else ())
+    )
+    kept = trace({key: r.merged() for key, r in named.items()}, seeds, links)
+    if stray or kept is None:
+        return everything
+    cut = {key: region.interacting(kept[key]) for key, region in named.items()}
+    return (
+        cut["sd"],
+        cut["gate"],
+        cut["poly"],
+        cut["contact"],
+        [cut[("metal", i)] for i in range(len(metals))],
+        [cut[("via", i)] for i in range(len(vias))],
+    )
+
+
+def sub_pairs(deck: ExtractionDeck) -> list[Pair]:
+    return [pair for level in deck.sub_metals for pair in level.layers]
+
+
+def partners(deck: ExtractionDeck) -> dict[Pair, set[Pair]]:
+    """For each routing layer, the layers whose outside geometry can join it,
+    directly or as the other terminal of a device read off it."""
+    metals, vias, subs = deck.metals, deck.vias, set(sub_pairs(deck))
+    routing = {deck.contact, *deck.merge_layers}
+    # Devices recognised on metal: plates, markers and their own vias.
+    overlays: set[Any] = {m.marker for m in deck.mom_capacitors}
+    for capacitor in deck.capacitors:
+        overlays |= {capacitor.top_plate, capacitor.top_plate_via}
+    overlays |= {r.marker for r in deck.resistors if r.body in routing}
+    for inductor in deck.inductors:
+        overlays |= set(inductor.recognition_layers)
+    overlays -= routing | {None}
+
+    found: dict[Pair, set[Any]] = defaultdict(set)
+    found[deck.contact] |= {deck.contact, deck.poly, deck.active, deck.tap} | subs
+    for i, metal in enumerate(metals):
+        found[metal] |= {metal, *vias[max(i - 1, 0) : i + 1]} | overlays | subs
+        if i == 0:
+            found[metal].add(deck.contact)
+            found[deck.contact].add(metal)
+    for i, via in enumerate(vias):
+        found[via] |= {via, *metals[i : i + 2]} | overlays
+    for pair in subs:
+        found[pair] |= routing | {deck.poly, deck.active}
+    for layers in found.values():
+        layers.discard(None)
+    return found
+
+
+def links(deck: ExtractionDeck) -> list[tuple[Pair, Pair]]:
+    """The layer pairs that connect inside an erased cell."""
+    metals, vias = deck.metals, deck.vias
+    joined = [(deck.contact, metals[0])] if metals else []
+    for i, via in enumerate(vias):
+        joined += [(metals[i], via), (via, metals[i + 1])]
+    conductors = {level.name: level.layer for level in deck.sub_metals}
+    for level in deck.sub_metals:
+        for cut in level.cuts:
+            joined.append((level.layer, cut.layer))
+            if isinstance(cut.joins, int):
+                if cut.joins < len(metals):
+                    joined.append((cut.layer, metals[cut.joins]))
+            elif cut.joins in conductors:
+                joined.append((cut.layer, conductors[cut.joins]))
+    return joined
+
+
+def traceable_deck(deck: ExtractionDeck) -> bool:
+    """Whether erasing the non-routing layers rules out any device inside a
+    black box, so its routing only ever carries connectivity."""
+    from .extract_finfet import is_finfet_deck
+
+    if is_finfet_deck(deck):
+        return False
+    routing = {deck.contact, *deck.merge_layers}
+    markers = [c.top_plate for c in deck.capacitors]
+    markers += [m.marker for m in deck.mom_capacitors]
+    markers += [r.marker for r in deck.resistors]
+    return not any(marker in routing for marker in markers) and not any(
+        set(inductor.recognition_layers) <= routing for inductor in deck.inductors
+    )
+
+
+def has_annotation_geometry(layout: kdb.Layout, top_cell: kdb.Cell) -> bool:
+    """Reserved-layer regions count the shapes they exclude, so see them all."""
+    for index in layout.layer_indexes():
+        info = layout.get_info(index)
+        if is_reserved_annotation_layer(info.layer, info.datatype):
+            if not top_cell.begin_shapes_rec(index).at_end():
+                return True
+    return False
+
+
+def ambiguous_probe(
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck,
+    layers: dict[Pair, int],
+    probes: int,
+) -> bool:
+    """Whether a pin probe point sits between two cuts with no metal joining
+    them there. ``probe_net`` then picks one of two nets by internal cluster
+    order, which dropping geometry anywhere can change."""
+    import klayout.db as kdb
+
+    joined = links(deck)
+    pair_of = {index: pair for pair, index in layers.items()}
+    points = top_cell.begin_shapes_rec(probes)
+    while not points.at_end():
+        box = points.shape().bbox().transformed(points.trans())
+        found = set()
+        near = kdb.RecursiveShapeIterator(layout, top_cell, list(pair_of), box)
+        near.shape_flags = kdb.Shapes.SRegions
+        while not near.at_end():
+            found.add(pair_of[near.layer()])
+            near.next()
+        for metal in deck.metals:
+            cuts = {b if a == metal else a for a, b in joined if metal in (a, b)}
+            if len(cuts & found) < 2:
+                continue
+            here = kdb.Region()
+            if metal in layers:
+                at = kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box)
+                here = kdb.Region(at)
+            if here.interacting(kdb.Region(box)).is_empty():
+                return True
+        points.next()
+    return False
