@@ -10,12 +10,13 @@ from dataclasses import replace
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import extract
+from klayout_tools import extract, extract_abstract_trace
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract_abstract_trace import traceable_deck
 from test_abstract_interior_prune import (
     _MCON,
     _MET1,
+    _MET1_LABEL,
     _MET2,
     _MET2_LABEL,
     _PORTS,
@@ -211,6 +212,50 @@ def test_macro_placed_once_is_traced_whole(tmp_path, monkeypatch, traced):  # no
     _edit(gds, keep_one)
     _compare_paths(tmp_path, monkeypatch, gds, _write_lef(tmp_path / "mac.lef"))
     assert traced[0] == traced[1]
+
+
+@pytest.mark.parametrize(
+    ("placements", "fill", "expected_seeds"),
+    [(1001, 1, []), (2, 998, []), (2, 999, [1, 1])],
+)
+def test_pruning_threshold_counts_one_flattened_instance(
+    tmp_path, monkeypatch, placements, fill, expected_seeds
+):
+    """The label and connectivity walks count the pin and the nested fill,
+    regardless of how many times the parent places the macro."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("top")
+    macro = layout.create_cell("MAC")
+    child = layout.create_cell("FILL")
+    pad = (0, 0, 0.3, 0.3)
+    _draw(layout, macro, _MET1, pad)
+    macro.shapes(layout.layer(*_MET1_LABEL)).insert(kdb.Text("A", kdb.Trans(150, 150)))
+    _draw(layout, child, _MET2, pad)
+    _place(layout, macro, child, y_um=1, dy=1, ny=fill)
+    _place(layout, top, macro, dx=2, nx=placements)
+    gds = tmp_path / "top.gds"
+    layout.write(str(gds))
+    lef = _write_lef(tmp_path / "mac.lef", {"A": pad})
+
+    seed_counts = []
+    trace = extract_abstract_trace.trace
+
+    def counting(drawn, seeds, links):
+        seed_counts.append(max(region.count() for region in seeds.values()))
+        return trace(drawn, seeds, links)
+
+    monkeypatch.setattr(extract_abstract_trace, "trace", counting)
+    extract.extract_netlist_from_layout(
+        str(gds),
+        "sky130",
+        top="top",
+        abstract_cell_patterns=("MAC",),
+        abstract_cell_lef_paths=(lef,),
+        detect_dead_metal=False,
+    )
+    # With enough fill each walk needs just one copy of the same local pin.
+    assert seed_counts == expected_seeds
 
 
 def test_stub_observed_only_through_an_abutting_neighbour_is_kept(

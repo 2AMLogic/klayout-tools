@@ -40,6 +40,33 @@ MIN_INTERIOR_SHAPES = 1000
 MIN_PLACEMENTS = 2
 
 
+def large_enough(regions: Iterable[kdb.Region]) -> bool:
+    """Does one flattened cell contain enough shapes to justify a walk?
+
+    On a recursive region, KLayout's count() can include every placement of
+    the cell in the layout. Iterate the raw polygons under this cell instead,
+    stopping at the threshold even for a large nested array.
+    """
+    needed = MIN_INTERIOR_SHAPES
+    for region in regions:
+        for _ in region.each():
+            needed -= 1
+            if needed <= 0:
+                return True
+    return False
+
+
+def unique_seeds(region: kdb.Region) -> kdb.Region:
+    """Keep one copy of each seed before merging, in first-seen order.
+
+    Thousands of placements can put the same pin boxes at the same local
+    coordinates. Merging that many coincident edges is expensive.
+    """
+    import klayout.db as kdb
+
+    return kdb.Region(list(dict.fromkeys(region.each())))
+
+
 def at_points(points: Iterable[kdb.Point]) -> kdb.Region:
     """A tiny box around each point."""
     import klayout.db as kdb
@@ -96,7 +123,7 @@ def labelled_conductors(
         **{("via", i): region for i, region in enumerate(vias)},
     }
     everything = (source_drain, gate, poly, contact, metals, vias)
-    if sum(region.count() for region in named.values()) < MIN_INTERIOR_SHAPES:
+    if not large_enough(named.values()):
         return everything
     links: list[tuple[Any, Any]] = [
         ("sd", "contact"),

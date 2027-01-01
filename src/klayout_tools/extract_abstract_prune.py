@@ -239,7 +239,7 @@ def _worth_pruning(
     import klayout.db as kdb
 
     regions = (kdb.Region(cell.begin_shapes_rec(i)) for i in layers.values())
-    return sum(r.count() for r in regions) >= max(walk.MIN_INTERIOR_SHAPES, 1)
+    return walk.large_enough(regions)
 
 
 def _read_interior(
@@ -407,7 +407,7 @@ def _seeds(
         for trans in interior.transforms:
             near = cover.interacting(kdb.Region(interior.hull.transformed(trans)))
             seeds[pair] += near.transformed(trans.inverted())
-    return seeds
+    return {pair: walk.unique_seeds(seed) for pair, seed in seeds.items()}
 
 
 def _set_aside(
