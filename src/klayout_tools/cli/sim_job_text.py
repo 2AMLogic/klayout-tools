@@ -18,6 +18,7 @@ def print_job_status_text(status: dict) -> None:
     for key in (
         "detail",
         "elapsed_seconds",
+        "running_seconds",
         "updated_at",
         "runner_klt_version",
         "submit_token",

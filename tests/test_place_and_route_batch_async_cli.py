@@ -11,11 +11,13 @@ done through the library, the reads and collections through `main`.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from helpers.batch_status_fakes import freeze_status_clock
 from klayout_tools import place_and_route_batch_async as par_async
 from klayout_tools.cli import main
 from klayout_tools.place_and_route import PlaceAndRouteError
@@ -113,6 +115,29 @@ def test_cli_submit_then_status_then_attach(fake, capsys):
     assert report["status"] == "ok"
     assert report["environment"]["remote"]["job_id"] == job_id
     assert fake.launched == [job_id]
+
+
+def test_cli_job_status_of_a_running_job_reports_running_seconds(
+    fake, capsys, monkeypatch
+):
+    """The status read is `klt sim`'s, so a running P&R job carries the wall
+    time since its `started_at` beside the runner's own figure (#12458)."""
+    request_path = _single(fake)
+    job_id = _submit(request_path)["job_id"]
+    record = json.loads(_status("running", detail="executing")) | {
+        "started_at": "2027-01-01T09:48:28Z",
+        "updated_at": "2027-01-01T09:48:32Z",
+    }
+    fake.status[CORNERS[0]] = json.dumps(record)
+    freeze_status_clock(monkeypatch, datetime(2027, 1, 1, 9, 58, 28, tzinfo=UTC))
+
+    assert _cli(request_path, "--job-status", job_id) == 0
+    status = json.loads(capsys.readouterr().out)
+
+    assert status["state"] == "running"
+    assert status["running_seconds"] == 600.0
+    assert status["elapsed_seconds"] == 41
+    assert "stale" not in status
 
 
 def test_cli_submit_only_text_names_both_follow_up_commands(fake, capsys):

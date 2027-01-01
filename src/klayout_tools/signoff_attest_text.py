@@ -119,10 +119,17 @@ def _what_recorded_hash(c: dict) -> str:
 
 def _what_metric(c: dict) -> str:
     value = c.get("value")
-    return (
+    what = (
         f"{c['role']} {c['corner']} {c['metric']}: "
         f"{'missing' if value is None else value}"
     )
+    other = c.get("element_corner")
+    if other is not None:  # issue #12507: a positional field read another corner
+        what += (
+            f" (field {c['field']} selects the list element labelled {other}, "
+            f"not {c['corner']})"
+        )
+    return what
 
 
 def _what_unmeasured_metric(c: dict) -> str:

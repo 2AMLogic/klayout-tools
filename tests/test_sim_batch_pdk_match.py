@@ -35,9 +35,12 @@ _WORKER_SHA = "a" * 64  # what `_capture()`'s worker stamp reports
 _OTHER_SHA = "b" * 64
 
 
-def _gated_run(tmp_path, monkeypatch, *, pin, tree, enforced, worker_sha=_WORKER_SHA):
+def _gated_run(
+    tmp_path, monkeypatch, *, pin, tree, enforced, worker_sha=_WORKER_SHA, **worker_pdk
+):
     """One batch job under the gate. ``tree``: the local PDK tree's stamp text
-    (``None`` for no local tree at all)."""
+    (``None`` for no local tree at all). ``worker_pdk`` overrides fields of the
+    worker's ``pdk`` block."""
     scrub_pdk_search_space(monkeypatch)
     request = {"netlist": "body.spice", "models": {"pdk": "sky130A"}}
     if tree is not None:
@@ -51,7 +54,9 @@ def _gated_run(tmp_path, monkeypatch, *, pin, tree, enforced, worker_sha=_WORKER
     pdk = json.loads(_capture())["pdk"]
     runner.outputs = {
         "report.json": _sim_report(),
-        "worker_environment.json": _capture(pdk={**pdk, "stamp_sha256": worker_sha}),
+        "worker_environment.json": _capture(
+            pdk={**pdk, "stamp_sha256": worker_sha, **worker_pdk}
+        ),
     }
     return _run_one_job(tmp_path, monkeypatch, runner, request=request)
 
@@ -60,6 +65,10 @@ def _tree_sha(text):
     import hashlib
 
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+_STAGED = ("not_comparable", "models_staged")
+_UNLIKE = ("not_comparable", "scheme_differs")
 
 
 @pytest.mark.parametrize("enforced", [False, True])
@@ -94,6 +103,40 @@ def test_require_pdk_match_matrix(tmp_path, monkeypatch, pin, tree, status, enfo
             assert _tree_sha(tree) in diag["message"]
     else:
         assert corners[0]["status"] != "error"  # unenforced / match: untouched
+
+
+_STORE = {"stamp_scheme": "store-version-sha256"}
+_TREE = "open_pdks abc"
+
+
+@pytest.mark.parametrize(
+    ("pin", "tree", "worker_pdk", "status", "reason"),
+    [
+        (_WORKER_SHA, None, _STORE, "match", None),
+        (_OTHER_SHA, None, _STORE, "mismatch", None),
+        (_WORKER_SHA, None, {**_STORE, "models_staged": True}, *_STAGED),
+        (_WORKER_SHA, None, {"stamp_scheme": "other"}, *_UNLIKE),
+        # No pin: the submitter's own ``SOURCES`` stamp names its scheme.
+        (None, _TREE, {**_STORE, "stamp_sha256": _tree_sha(_TREE)}, *_UNLIKE),
+    ],
+    ids=["equal", "other-digest", "staged", "unknown-scheme", "no-pin"],
+)
+def test_a_pin_is_graded_under_the_workers_own_scheme(
+    tmp_path, monkeypatch, pin, tree, worker_pdk, status, reason
+):
+    """Issue #12455: a pin is a bare digest, so a ``store-version-sha256``
+    worker reporting it passes the gate, and nothing else about it does."""
+    corners, _, environment = _gated_run(
+        tmp_path, monkeypatch, pin=pin, tree=tree, enforced=True, **worker_pdk
+    )
+    comparison = environment["worker_environment"]["pdk_stamp_comparison"]
+    assert (comparison["status"], comparison.get("reason")) == (status, reason)
+    if status == "match":
+        assert comparison["expected"] == {"stamp_sha256": pin}
+        assert corners[0]["status"] == "pass" and not corners[0]["diagnostics"]
+    else:
+        assert corners[0]["status"] == "error"
+        assert corners[0]["diagnostics"][0]["code"] == f"pdk_stamp_{status}"
 
 
 def test_require_pdk_match_fails_closed_on_a_legacy_worker(tmp_path, monkeypatch):

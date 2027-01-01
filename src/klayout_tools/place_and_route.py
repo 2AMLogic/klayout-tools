@@ -75,7 +75,6 @@ from .place_and_route_base import _ANTENNA_VIOLATIONS_END as _ANTENNA_VIOLATIONS
 from .place_and_route_base import (
     _EXTRACT_DECK_FOR_CELL_LIBRARY as _EXTRACT_DECK_FOR_CELL_LIBRARY,
 )
-from .place_and_route_base import _GLOBAL_PLACEMENT_DENSITY as _GLOBAL_PLACEMENT_DENSITY
 from .place_and_route_base import _HOLD_VIOLATIONS_BEGIN as _HOLD_VIOLATIONS_BEGIN
 from .place_and_route_base import _HOLD_VIOLATIONS_END as _HOLD_VIOLATIONS_END
 from .place_and_route_base import (  # noqa: F401 -- compatibility re-exports
@@ -270,16 +269,10 @@ from .place_and_route_script import (
     _filler_masters as _filler_masters,
 )
 from .place_and_route_script import (
-    _floorplan_init_lines as _floorplan_init_lines,
-)
-from .place_and_route_script import (
     _io_delay_lines as _io_delay_lines,
 )
 from .place_and_route_script import (
     _macro_pdn_grid_lines as _macro_pdn_grid_lines,
-)
-from .place_and_route_script import (
-    _pdn_connects_applied as _pdn_connects_applied,
 )
 from .place_and_route_script import (
     _power_delivery_lines as _power_delivery_lines,
@@ -306,7 +299,6 @@ from .place_and_route_sta import _def_pin_net_names as _def_pin_net_names
 from .place_and_route_sta import _post_route_spef_metrics as _post_route_spef_metrics
 from .place_and_route_sta import _run_corner_sweep as _run_corner_sweep
 from .place_and_route_sta import _spef_sta_script_lines as _spef_sta_script_lines
-from .place_and_route_sta import _sweep_macro_libs as _sweep_macro_libs
 from .place_and_route_sta import def_pin_names as def_pin_names
 
 # Stage-output helpers live in place_and_route_stage_output (#8224). Keep the

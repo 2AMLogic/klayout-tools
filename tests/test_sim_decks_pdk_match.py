@@ -144,6 +144,28 @@ class TestDeckPdkMatchAsync:
         assert _codes(attached["units"][0]) == ["pdk_stamp_mismatch"]
         assert _comparison(attached)["required"] is True
 
+    @pytest.mark.parametrize("stamp", [_PDK_SHA, _OTHER_SHA], ids=["equal", "other"])
+    def test_a_pin_grades_a_store_version_worker(self, tmp_path, monkeypatch, stamp):
+        # Issue #12455: the pin is a bare digest, whichever of the two schemes
+        # a klt worker reports it under.
+        capture = _capture(stamp, stamp_scheme="store-version-sha256")
+        async_gate, _, _ = self._install(monkeypatch, tmp_path, capture)
+        request = _gated_request(tmp_path)
+        submitted = async_gate.run(tmp_path, request, submit_only=True)
+
+        attached = async_gate.run(tmp_path, request, attach_job_id=submitted["job_id"])
+
+        comparison = _comparison(attached)
+        assert comparison["expected"] == {"stamp_sha256": _PDK_SHA}
+        assert comparison["required"] is True
+        (unit,) = attached["units"]
+        if stamp == _PDK_SHA:
+            assert comparison["status"] == "match" and attached["status"] == "pass"
+            assert unit["status"] == "pass" and unit["diagnostics"] == []
+        else:
+            assert comparison["status"] == "mismatch" and attached["status"] == "error"
+            assert _codes(unit) == ["pdk_stamp_mismatch"]
+
     def test_attach_repeats_a_flag_only_policy(self, tmp_path, monkeypatch):
         async_gate, _, _ = self._install(monkeypatch, tmp_path, _capture(_OTHER_SHA))
         request = _gated_request(tmp_path, pin=None, enabled=False)

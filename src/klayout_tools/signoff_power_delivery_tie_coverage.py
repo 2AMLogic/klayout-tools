@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from .coverage import work_id
+from .signoff_malformed_coverage import erc_work_records
 
 #: Issue #6987: a declared ``ties[]`` class the cited `klt erc` run's
 #: envelope carries **no verdict** for -- its exact
@@ -60,16 +61,14 @@ def _erc_missing_tie_skipped(envelope: dict[str, Any]) -> bool:
     -- is the third, and needed no change here either.
     An envelope with no ``erc_coverage`` block
     (every report before #2179) skips nothing and is graded exactly as it
-    was.
+    was. A ``skipped`` value that is not a list supplies no skip record
+    either (issue #12500): the block is malformed, and the
+    ``malformed_coverage`` gate is what says so.
     """
-    block = envelope.get("erc_coverage")
-    if not isinstance(block, dict):
-        return False
     return any(
-        isinstance(record, dict)
-        and isinstance(record.get("id"), str)
+        isinstance(record.get("id"), str)
         and record["id"].startswith("erc.missing_tie:")
-        for record in block.get("skipped") or []
+        for record in erc_work_records(envelope, "skipped")
     )
 
 

@@ -50,6 +50,7 @@ from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
 from .signoff_base import SignoffError
 from .signoff_disclosed_evidence import _lookup_evidence
 from .signoff_erc import _erc_envelope_refusal
+from .signoff_malformed_coverage import erc_work_records
 from .signoff_power_delivery_port_location import _ports_touching_lef_rects
 from .signoff_power_delivery_route import (
     _pdn_branch_reason,
@@ -582,55 +583,52 @@ def _erc_supply_findings(
 def _resolve_power_delivery_parts(
     specs: list[dict[str, Any]],
     repo_root: str | Path | None = None,
-) -> tuple[dict[str, dict[str, Any]] | None, str | None]:
-    """Resolve every part of T1 item 11's compound citation (issue #2025) and
-    index the resolutions by :func:`~klayout_tools.signoff._classify` kind.
-    All parts are resolved before validation so item 2 can compare every
-    cited layout digest. Item 11 still reports the first failure in manifest
-    order, including the detail of an unavailable artifact.
+) -> tuple[dict[str, dict[str, Any]] | None, str | None, dict[str, Any]]:
+    """Resolve all item 11 parts before validation so item 2 sees every layout
+    digest. Index by kind, rejecting duplicates within a group (#5597).
 
-    Each part goes through :func:`~klayout_tools.signoff._resolve_evidence`,
-    the same read/run/classify/hash path as a single-artifact citation. An
-    error envelope is ``check_errored`` and a kind outside
-    :data:`_POWER_DELIVERY_KINDS` is ``wrong_kind``. A pin that disagrees
-    with the resolved hash is ``stale_evidence``. A pin with no resolved
-    hash is ``unverifiable_provenance`` (issue #2182).
-
-    Duplicate kinds within a group are ``invalid_evidence`` (issue #5597).
-    Use one group per stream. Once all parts in a group pass these checks,
-    :func:`_grade_power_delivery` applies the item-specific rules.
+    Report the first failure in manifest order. Keep each unavailable pin's
+    original position so ``--check`` detects moves even within one URI (#12460).
     """
     from .signoff import _resolve_evidence
 
-    resolved: list[tuple[dict[str, Any] | None, str | ArtifactUnavailable | None]] = []
-    for spec in specs:
+    resolved: list[tuple[dict[str, Any] | None, str | None, dict[str, Any]]] = []
+    claims = []
+    for index, spec in enumerate(specs):
         try:
-            resolved.append(_resolve_evidence(spec, repo_root))
+            resolved.append((*_resolve_evidence(spec, repo_root), {}))
         except ArtifactUnavailable as exc:
-            resolved.append((None, exc))
+            resolved.append((None, "artifact_unavailable", exc.detail))
+            if "expected_content_hash" in exc.detail:
+                claims.append({"part_index": index, **exc.detail})
+    pins = {"unverifiable_pins": claims} if claims else {}
 
     by_kind: dict[str, dict[str, Any]] = {}
-    for spec, (resolution, reason) in zip(specs, resolved, strict=True):
-        if isinstance(reason, ArtifactUnavailable):
-            raise reason
+    for spec, (resolution, reason, detail) in zip(specs, resolved, strict=True):
         if resolution is None:
-            return None, reason
+            return None, reason, {**detail, **pins}
         kind = resolution["kind"]
-        if kind == "error":
-            return None, _REASON_CHECK_ERRORED
-        if kind not in _POWER_DELIVERY_KINDS:
-            return None, _REASON_WRONG_KIND
-        expected_hash = spec.get("content_hash")
-        if expected_hash is not None and resolution["content_hash"] != expected_hash:
-            return None, (
-                _REASON_UNVERIFIABLE_PROVENANCE
-                if resolution["content_hash"] is None
-                else _REASON_STALE_EVIDENCE
-            )
-        if kind in by_kind:
-            return None, _REASON_INVALID_EVIDENCE
+        reason = _part_refusal(spec, resolution)
+        if reason is None and kind in by_kind:
+            reason = _REASON_INVALID_EVIDENCE
+        if reason is not None:
+            return None, reason, pins
         by_kind[kind] = resolution
-    return _require_route_for_drc(by_kind)
+    return (*_require_route_for_drc(by_kind), {})
+
+
+def _part_refusal(spec: dict[str, Any], resolution: dict[str, Any]) -> str | None:
+    """Why one resolved part cannot count toward item 11, or ``None``. A pin
+    with no resolved hash to compare is unverifiable, not stale (#2182)."""
+    kind = resolution["kind"]
+    if kind == "error":
+        return _REASON_CHECK_ERRORED
+    if kind not in _POWER_DELIVERY_KINDS:
+        return _REASON_WRONG_KIND
+    pin, actual = spec.get("content_hash"), resolution["content_hash"]
+    if pin is None or actual == pin:
+        return None
+    return _REASON_UNVERIFIABLE_PROVENANCE if actual is None else _REASON_STALE_EVIDENCE
 
 
 #: The item-11 reason each of `klt erc`'s *disclosed* ``erc.missing_tie``
@@ -689,19 +687,18 @@ def _erc_missing_tie_disclosed(envelope: dict[str, Any]) -> str | None:
     does not distinguish disclosed from undisclosed here -- all three render
     an ``erc.missing_tie:`` entry in ``inapplicable`` regardless. An
     envelope with no ``erc_coverage`` block (every report before #2179)
-    discloses nothing and is graded exactly as it was.
+    discloses nothing and is graded exactly as it was, as is one whose
+    ``inapplicable`` is not a list or whose reason is not a string (#12500).
     """
-    block = envelope.get("erc_coverage")
-    if not isinstance(block, dict):
-        return None
-    for record in block.get("inapplicable") or []:
+    for record in erc_work_records(envelope, "inapplicable"):
+        record_id, reason = record.get("id"), record.get("reason")
         if (
-            isinstance(record, dict)
-            and isinstance(record.get("id"), str)
-            and record["id"].startswith("erc.missing_tie:")
-            and record.get("reason") in _DISCLOSED_TIE_REASONS
+            isinstance(record_id, str)
+            and record_id.startswith("erc.missing_tie:")
+            and isinstance(reason, str)
+            and reason in _DISCLOSED_TIE_REASONS
         ):
-            return _DISCLOSED_TIE_REASONS[record["reason"]]
+            return _DISCLOSED_TIE_REASONS[reason]
     return None
 
 
@@ -1550,9 +1547,9 @@ def _grade_power_delivery(
         parts_citation_or_none,
     )
 
-    by_kind, reason = _resolve_power_delivery_parts(specs, repo_root)
+    by_kind, reason, detail = _resolve_power_delivery_parts(specs, repo_root)
     if by_kind is None:
-        return "unmet", reason, None, {}
+        return "unmet", reason, None, detail
 
     parts_citation = parts_citation_or_none(by_kind, group_provenance)
 

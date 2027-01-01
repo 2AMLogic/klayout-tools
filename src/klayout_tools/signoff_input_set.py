@@ -106,7 +106,10 @@ def _local_status(
 ) -> str:
     status = "unverifiable"
     for candidate in resolve_input_artifact_value(path, spec, evidence_dir, repo_root):
-        digest = sha256_file(candidate)
+        try:
+            digest = sha256_file(candidate)
+        except OSError:
+            continue
         if digest is not None:
             if f"sha256:{digest}" == recorded:
                 return "verified"

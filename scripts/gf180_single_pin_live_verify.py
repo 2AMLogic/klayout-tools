@@ -78,18 +78,17 @@ from _gf180_single_pin_checks import (
     scan_single_pin_markers,
     sha256_file,
     verify_inputs,
-    wheel_expected_klayout,
     write_json,
 )
 from _gf180_single_pin_job import (
     collect_evidence,
-    ensure_klt_venv,
     ensure_pdk,
     keep,
     parse_args,
     run_klt,
 )
 from _gf180_single_pin_verdict import control_acceptance, evaluate_leg, job_verdict
+from _klt_wheel_venv import ensure_klt_venv, wheel_expected_klayout
 
 _VENV_READY_ENV = "GF180_SINGLE_PIN_VERIFY_VENV_READY"
 

@@ -11,6 +11,7 @@ import argparse
 from ... import _batch_tree, extract_batch
 from ...extract_label_scope import LABEL_SCOPES
 from .._extract_passthrough_args import add_shared_arg
+from .extract_omit_nets import add_omit_nets_arg
 
 
 def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
@@ -253,6 +254,7 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "drift. See docs/cli/extract.md's 'Dead metal' section."
         ),
     )
+    add_omit_nets_arg(extract_parser)
     extract_parser.add_argument(
         "--abstract-cells",
         dest="abstract_cells",

@@ -28,7 +28,6 @@ from klayout_tools import (
 from klayout_tools import (
     sim_mismatch_declarations as decl,
 )
-from klayout_tools.sim_include_reader import ClosureReader
 
 #: A probe's element card, as :func:`table.circuit` writes it (``R9`` is the
 #: netlist's own resistor, whose value is a parameter).
@@ -39,20 +38,6 @@ def _numbers(text: str) -> set[int] | None:
     """The probes a reader saw in ``text``; ``None`` when it saw none."""
     found = {int(number) for number in _ELEMENT.findall(text)}
     return found or None
-
-
-def _visited(path: str, section: str | None, reader: ClosureReader) -> list[str]:
-    """Every line the declaration scan reads in ``path``'s region, as the
-    per-instance mismatch gate's ``gauss`` check reads them."""
-    lines: list[str] = []
-    decl.scan_library_declared_params(
-        path,
-        section,
-        {},
-        visit=lambda _path, _raw, _first, _last, code: lines.append(code),
-        reader=reader,
-    )
-    return lines
 
 
 # -- netlist shape --------------------------------------------------------- #
@@ -82,8 +67,8 @@ def _bridge(root, _layout):
 
 
 def _declarations(root, _layout):
-    lines = _visited(str(root / "body.cir"), None, ClosureReader(expand_variables=True))
-    return _numbers("\n".join(lines))
+    regions = decl.deck_regions(str(root / "body.cir"), None, [])
+    return _numbers("\n".join(card.code for cards in regions for card in cards))
 
 
 def _source(root, _layout):

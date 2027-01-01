@@ -271,6 +271,15 @@ engine already made for `miter`/`sat`. Two stages:
    unbounded claim induction itself could not prove) — **never** silently
    upgraded to `"equivalent"`.
 
+**Unread wires.** On both `gold` and `gate`, the sequential engine runs
+`flatten` before `opt_clean` removes unused logic. This lets Yosys inline
+tie cells and constant submodules even when nothing reads their outputs.
+The bits they drive on a named wire keep their constant values, so both
+stage 1 and the `fsm_encoding` reset check compare them. Neither compares an
+internal bit that only one side drives, for example because synthesis already
+removed an unread tie cell. Both accept any gate value, such as a tie cell's,
+while the internal gold bit is `x` (#12421).
+
 **Trying the transition proof first.** Set `"transition_first": true` in
 a sequential request when you expect the registers to correspond, for
 example after buffering an enable net. The engine runs the register-transition
@@ -1045,8 +1054,23 @@ and encoded again* in place of the register itself. So every map-based
    `equiv_make -make_assert -encfile` — and with the stage-1 proof's own
    `-blacklist` when cut-point refinement wrote one, on a resumed run too,
    so the start compares exactly the pairs the induction assumed — and
-   exported as Yosys JSON. From it
-   the check reads the decoder and encoder, every flip-flop's
+   exported as Yosys JSON. Stage 1 pairs an internal wire bit by bit and
+   skips a bit that nothing drives on one side, so the check leaves out the
+   same bits. The induction also accepts any gate value while the gold bit is
+   `x`, so the check accepts it too: it compares an internal bit only in the
+   steps where the gold bit is defined. An RTL don't-care that applies in the
+   reset state is such an `x`, and so are the argument wires of an inlined
+   Verilog function. Stage 1 makes the gate read the gold's `x`, so its proof
+   may not hold for the real value where the gate can tell an `x` from a
+   defined value. The check therefore compares a bit that the gate does not
+   hold constant even while the gold is `x` in two cases: the gate contains a
+   cell that detects an `x` (`===` or `!==`), or the bit reaches the clock of a
+   gate flip-flop, for example as the enable of a clock gate. Stage 1 sees no
+   clock edge where the clock is `x`. A correct clock gate can then report
+   `fsm_reset_mismatch` if its enable is a don't-care in the reset state of the
+   gold. Every output bit and the whole mapped register are always compared
+   exactly. From the export the check reads the decoder and encoder, every
+   flip-flop's
    **asynchronous** reset net with its active level, its clock, the primary
    inputs that reach the re-encoded registers' next-state logic, and whether
    any register declares an initial value.
@@ -1063,7 +1087,8 @@ and encoded again* in place of the register itself. So every map-based
 3. *The pair has a corresponding start.* After `clk2fflogic`, with every
    register undefined unless it declares an initial value
    (`-set-init-undef -enable_undef`) and every input a defined Boolean,
-   every pair compares equal for `max(2, induction_depth) + 1` steps: from
+   every pair compares equal, as far as step 1 compares it, for
+   `max(2, induction_depth) + 1` steps: from
    reset when the pair has one, else from the declared
    initial values. Only the **gold design's external reset inputs** are held
    active: the primary inputs that reset a gold flip-flop, asynchronously
@@ -1102,8 +1127,9 @@ machine later than four edges, is not found, and the run is
 A check that fails or cannot be established is **never** `"equivalent"`: the
 run reports `"inconclusive"`. A mismatch at the start is
 `fsm_reset_mismatch` — including, without a reset or on a register the reset
-does not drive, an initial value only one side declares, or a register
-defined on one side only.
+does not drive, an initial value only the gold declares, or a register
+only the gold defines. The reverse is a mismatch on a mapped register or an
+output port alone: elsewhere the gold's `x` accepts any start.
 `fsm_reset_inconclusive` names why no start could be established: a map that
 re-encoded no register, no external reset input in the gold design although
 the pair has asynchronous resets, a reset net those inputs do not imply, **no
@@ -1903,7 +1929,7 @@ ten log entries represent two distinct assertions.
 | `coverage` | object \| null | **Issue #12453.** Counts for the reset base case, separate from the top-level `coverage`. This object is `null` when the check stops before planning a final proof. Within it, `null` means the evidence for that count was unavailable or unreadable. A measured zero is `0`. |
 | `coverage.paired_signals` | integer \| null | Distinct signal names paired by the reset analysis's `equiv_make` after applying the proof's blacklist. Includes input ports. A bus counts once. |
 | `coverage.non_input_pairs` | integer \| null | Paired names excluding input ports of the paired reset module. Includes outputs and internal signals. |
-| `coverage.asserted` | integer \| null | How many of the `non_input_pairs` the check asserts. Each pair has one assertion comparing its two sides, regardless of width. Assertions in the design's own source are excluded. |
+| `coverage.asserted` | integer \| null | How many of the `non_input_pairs` the check asserts. Each pair has one assertion comparing its two sides, regardless of width. A pair counts even where the check leaves out some of its bits or accepts any gate value for them (see "FSM encoding map"). Assertions in the design's own source are excluded. |
 | `coverage.imported_asserts` | integer \| null | How many of the `non_input_pairs` have their assertion imported by the final `sat -prove-asserts` pass. Each assertion counts once across all time steps. Earlier queries contribute nothing. Assertions in the design's own source are excluded, although the same pass imports and proves them. |
 | `resets` | object \| null | `{reset input: active level}` of every external reset input of the gold design the proof held active — asynchronously, or as the synchronous reset the search found (see "Reset base case") — (every other reset net is proven implied, never held) — `{"rst_n": "0"}` for an active-low reset, `{"rst[1]": "1"}` for one bit of a bus; `{}` when the start is the declared initial values alone; `null` when the check stopped before proving. |
 | `reason` | string \| null | Every status but `proven`: what differs, the timeout, the error, or why no start could be established. `null` when proven. |
@@ -2457,18 +2483,17 @@ and a diagnostic
   A `(* whitebox *)` module in `sources` is logic ("`(* whitebox *)` modules"
   above).
 - **When the check runs.** A request that declares a blackbox is checked
-  before any proof. Any other request is proven as usual, but every proof
-  script asserts, after `hierarchy` and `proc` and before the first
+  before any proof. For other requests, the script that elaborates each
+  side asserts after `hierarchy` and `proc`, before either `flatten` or
   `opt_clean`, that nothing instantiates a black box
   (`select -assert-none =* * %d %C * %i`). When that assertion fails, the
   script stops and the same check runs to name the instances. A design with no
   such instance launches no extra Yosys run.
 - **The check.** Without a cut, both engines elaborate each side — the same
   reads, `hierarchy -check`, `proc` — and dump the design as JSON *before*
-  the `opt_clean` of the regular side preparation, the pass that would
-  otherwise remove an instance whose outputs nothing reads. The dump is
-  walked from the top module, so an instance nested in a submodule is found
-  like a top-level one and reported by its path (`gold.u_sub.u_sram`).
+  flattening or cleanup. The check walks the dump from the top module and
+  reports each opaque instance by its path (`gold.u_sub.u_sram`), even if
+  it sits inside a submodule or nothing reads its outputs.
   The check uses the side's `flatten_separator`. With a cut it reads the
   planner's hierarchy before flattening can erase a stub. It skips only
   the selected instance paths. An unselected copy of the same submodule

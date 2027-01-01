@@ -302,15 +302,19 @@ def engine_failure_diagnostics(spawn: Any) -> list[dict[str, str]]:
 
 def grade_unit(spawn: Any, diagnostics: list[dict[str, Any]]) -> str:
     """Grade how the engine ended and add the evidence its streams hold: the
-    cause of a non-zero exit, then (issue #12424) a transient operating-point
-    fallback ngspice reported on either stream. The fallback is evidence on
-    any status and changes none."""
+    cause of a non-zero exit, then (issue #12487) a timestep abort and (issue
+    #12424) a transient operating-point fallback ngspice reported on either
+    stream. Those two are evidence on any status and change none."""
     # Imported here: this file also runs as the supervisor's own script.
+    from . import sim_decks_abort
     from .sim_homotopy import deck_transient_op_diagnostic
 
     status = unit_status(spawn, diagnostics)
     if status == "error" and spawn.exit_code is not None:
         diagnostics.extend(engine_failure_diagnostics(spawn))
+    # ngspice reports an abort on stderr: its first line there is described.
+    if abort := sim_decks_abort.diagnostic(spawn.stderr, spawn.stdout):
+        diagnostics.append(abort)
     if fallback := deck_transient_op_diagnostic(spawn.stdout, spawn.stderr):
         diagnostics.append(fallback)
     return status
