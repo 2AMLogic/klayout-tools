@@ -211,7 +211,7 @@ def test_a_stage_the_thread_reports_stays_the_thread_s_alone(capfd):
 def test_a_block_that_reports_itself_keeps_the_forked_heartbeat_quiet(
     capfd, monkeypatch, deadline
 ):
-    """Both the deadline wait and the ordinary compare worker report for the stage."""
+    """The stage thread may report before the compare takes over and after it."""
     monkeypatch.setattr(lvs_timeout, "HEARTBEAT_INTERVAL_S", _INTERVAL_S)
     timer = Counting(progress=True, heartbeat_s=_INTERVAL_S, label="klt lvs")
     with active_timer(timer), stage("compare"):
@@ -226,8 +226,8 @@ def test_a_block_that_reports_itself_keeps_the_forked_heartbeat_quiet(
 
     own = [line for line in lines if line.startswith("klt lvs: comparing netlists")]
     assert len(own) >= 2
-    assert not [line for line in lines if "still running" in line]
-    assert [line for line in lines if line not in own] == timer.written
+    first = lines.index(own[0])
+    assert lines == timer.written[:first] + own + timer.written[first:]
 
 
 @posix_only
@@ -376,6 +376,21 @@ def test_a_failed_fork_leaves_the_thread_reporting(monkeypatch, capfd):
     with active_timer(timer), stage("small"):
         assert timer._stall is None
     assert "small finished in" in capfd.readouterr().err
+
+
+@posix_only
+def test_a_string_subclass_leaves_the_thread_reporting(capfd):
+    class Phase(str):
+        pass
+
+    with active_timer(StageTimer(progress=True)) as timer, stage("compare"):
+        with heartbeat_paused():
+            timer.stage_phase(Phase("matching"))
+            assert timer._stall is None
+        # Resuming restarts the timer with the same unencodable phase.
+        assert timer._stall is None
+        assert timer._heartbeat_line().endswith(" -- phase matching")
+    assert "compare finished in" in capfd.readouterr().err
 
 
 @posix_only

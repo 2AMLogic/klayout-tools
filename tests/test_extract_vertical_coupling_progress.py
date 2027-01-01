@@ -204,21 +204,30 @@ def test_a_check_holding_the_interpreter_lock_repeats_the_count_before_it(
     timer = StageTimer(progress="heartbeat", heartbeat_s=0.2)
     overlap = coupling._bbox_overlap
     calls = 0
+    during = ""
+
+    def read_stderr():
+        # capfd seeks and truncates the same file the child writes to.
+        with timer._stall._writing:
+            return capfd.readouterr().err
 
     def held(box_a, box_b):
-        nonlocal calls
+        nonlocal calls, during
         calls += 1
         if calls == held_check:
+            # A beat after this check returns can already name the next item.
+            read_stderr()
             ctypes.PyDLL(None).sleep(2)  # returns with the lock still held
+            during = read_stderr()
         return overlap(box_a, box_b)
 
     monkeypatch.setattr(coupling, "_bbox_overlap", held)
 
     with active_timer(timer), stage("parasitics_compute"), heartbeat_paused():
         _run(circuit, name_of_a)
-    lines = capfd.readouterr().err.splitlines()
 
     # Several lines, alike but for the seconds: that check is running.
+    lines = during.splitlines()
     assert len(lines) >= 2
     assert {line.split(_PHASE)[1] for line in lines} == {f"{stuck} candidates checked"}
 

@@ -48,7 +48,8 @@ def fork_stall(timer: Any, interval_s: float) -> Stall | None:
         os.fstat(timer._stream.fileno())
         writing = multiprocessing.get_context("fork").Lock()
         state = _State()
-        state.write(timer._current, timer._detail)
+        if not state.write(timer._current, timer._detail):
+            return None
         reader, writer = os.pipe()
     except (AttributeError, OSError, TypeError, ValueError):
         return None
@@ -91,11 +92,15 @@ class _State:
         self._writes = 0
 
     def write(self, current: Any, detail: str | None) -> bool:
-        """Whether the state fits; the child keeps the one before if not."""
+        """Whether the state could be published. On failure the old one remains."""
         text = None if detail is None else detail[:_DETAIL_CHARS]
         # Both ends are one interpreter, so `marshal` is safe, and it is cheap
         # enough to run for every item of a loop.
-        data = marshal.dumps((current, text))
+        try:
+            data = marshal.dumps((current, text))
+        except ValueError:
+            # Even a valid stage, phase or unit can be a str subclass.
+            return False
         if len(data) > _SLOT_BYTES - 4:
             return False
         self._writes += 1
