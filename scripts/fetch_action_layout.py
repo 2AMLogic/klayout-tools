@@ -18,6 +18,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
+_GZIP_MAGIC = b"\x1f\x8b"
+
 
 class _HTTPRedirects(HTTPRedirectHandler):
     """Allow release redirects to asset hosts, excluding urllib's FTP support."""
@@ -55,14 +57,25 @@ def fetch(url: str, expected: str, directory: Path) -> Path:
     digest = hashlib.sha256()
     opener = build_opener(_HTTPRedirects)
     with opener.open(url, timeout=60) as response, io.BufferedReader(response) as raw:
-        compressed = path.endswith(".gz") or raw.peek(2).startswith(b"\x1f\x8b")
-        stream = gzip.GzipFile(fileobj=raw, mode="rb") if compressed else raw
-        with stream, target.open("xb") as output:
+        stream = raw
+        # A server may gzip an already compressed asset again in transit.
+        for layer in range(2):
+            named_gzip = layer == 0 and path.endswith(".gz")
+            if named_gzip or stream.peek(2).startswith(_GZIP_MAGIC):
+                stream = io.BufferedReader(gzip.GzipFile(fileobj=stream))
+        with target.open("xb") as output:
             while chunk := stream.read(1024 * 1024):
+                # KLayout would decompress these bytes again, so their digest
+                # would not identify the layout that the verbs read.
+                if not output.tell() and chunk.startswith(_GZIP_MAGIC):
+                    raise ValueError("layout is still gzip data after decoding twice")
                 output.write(chunk)
                 digest.update(chunk)
             if not output.tell():
                 raise ValueError("empty layout download")
+        # Reading past a dropped connection looks like a normal end of file.
+        if response.length:
+            raise ValueError(f"incomplete response, {response.length} bytes missing")
     if digest.hexdigest() != expected.lower():
         raise ValueError(
             f"uncompressed layout SHA-256 mismatch: expected {expected}, "

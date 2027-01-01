@@ -53,7 +53,10 @@ of the CLI's — it doesn't; they are the same artifact release-for-release.
 5. **Uploads artifacts.** Every verb's raw JSON output (plus the rendered
    summary markdown) under one artifact (`json-artifact-name`, default
    `klt-json-outputs`); any `klt render` PNGs under another
-   (`render-artifact-name`, default `klt-render`).
+   (`render-artifact-name`, default `klt-render`). The summary and both
+   artifacts contain only files this run wrote. If a verb's report cannot be
+   written, the run logs an error and counts the verb as failed. Files an
+   earlier run left in `output-dir` are ignored.
 6. **Fails clearly on findings.** The action's `status` output (and, unless
    `fail-on-findings: false`, the step's own exit code) reflects whether
    every requested verb ran clean — a DRC violation or a hard error is
@@ -158,7 +161,8 @@ jobs:
 Take the digest from a trusted copy with `sha256sum chip.gds` before
 compressing it, or copy the `sha256` field for the uncompressed file from
 your [artifact manifest](../cli/artifact.md). The same pin works for
-`chip.gds` and `chip.gds.gz`. A hash of the gzip container fails the check.
+`chip.gds` and `chip.gds.gz`, including when the server gzips the response
+again. A hash of the gzip container fails the check.
 OASIS files such as `chip.oas.gz` work the same way.
 
 Use a public, percent-encoded URL without credentials, a query string or
@@ -167,8 +171,8 @@ URL and verified digest in the summary and any rolling release notes.
 It stages the uncompressed file in a fresh temporary directory for all
 file-based verbs. Leave `block` unset so `layout-metrics` reads that file too.
 
-Supply exactly one source. Invalid inputs, HTTP errors, corrupt gzip data
-and digest mismatches stop the Action before any layout verb runs, even
+Supply exactly one source. Invalid inputs, HTTP errors, incomplete responses,
+corrupt gzip data and digest mismatches stop the Action before any layout verb runs, even
 with `fail-on-findings: false`. The Action skips the report, artifact
 uploads and rolling release for that invocation.
 

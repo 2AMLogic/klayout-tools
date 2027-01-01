@@ -358,6 +358,7 @@ runs:
         overall_status=0
         render_exit_code=""
         drc_report_current=false
+        json_files=()
         : > "$OUTPUT_DIR/.report-files"
 
         # Native-deck options for the `drc` verb only (issue #8707), appended
@@ -389,25 +390,16 @@ runs:
           out="$OUTPUT_DIR/$verb.json"
           echo "::group::klt $verb"
 
+          verb_args=()
           case "$verb" in
-            drc|precheck)
-              # Bash skips the whole group when it cannot open the report,
-              # leaving a previous invocation's JSON readable on a reused runner.
-              opened_report=false
-              {
-                opened_report=true
-                if [[ "$verb" == drc ]]; then
-                  klt drc "$LAYOUT" "${drc_deck[@]}" --format json "${drc_args[@]}"
-                else
-                  klt "$verb" "$LAYOUT" --deck "$DECK" --format json
-                fi
-              } > "$out"
-              exit_code=$?
-              if [[ "$verb" == drc ]]; then drc_report_current=$opened_report; fi
+            drc)
+              verb_args=("$LAYOUT" "${drc_deck[@]}" --format json "${drc_args[@]}")
+              ;;
+            precheck)
+              verb_args=("$LAYOUT" --deck "$DECK" --format json)
               ;;
             layout-metrics)
-              klt layout-metrics "$block" --deck "$DECK" --format json > "$out"
-              exit_code=$?
+              verb_args=("$block" --deck "$DECK" --format json)
               ;;
             render)
               mkdir -p "$OUTPUT_DIR/renders"
@@ -433,19 +425,35 @@ runs:
                 # that release's defaults rather than fail on an unknown flag.
                 echo "::warning::klt-action: the installed klt render has no --no-labels/--fit; rendering with labels and whole-layout framing (render-labels needs a newer klt-version)."
               fi
-              klt render "$LAYOUT" -o "$OUTPUT_DIR/renders" ${render_view[@]+"${render_view[@]}"} --format json > "$out"
-              exit_code=$?
-              render_exit_code=$exit_code
+              verb_args=("$LAYOUT" -o "$OUTPUT_DIR/renders" ${render_view[@]+"${render_view[@]}"} --format json)
               ;;
             layers|cells|stats)
-              klt "$verb" "$LAYOUT" --format json > "$out"
-              exit_code=$?
+              verb_args=("$LAYOUT" --format json)
               ;;
-            *)
-              echo "klt-action: unsupported verb '$verb' -- see this action's 'verbs' input docs (action.yml)" >&2
-              exit_code=2
-              rm -f "$out"
-              ;;
+          esac
+
+          opened_report=false
+          if [[ "${#verb_args[@]}" -eq 0 ]]; then
+            echo "klt-action: unsupported verb '$verb' -- see this action's 'verbs' input docs (action.yml)" >&2
+            exit_code=2
+            rm -f "$out"
+          else
+            # Bash skips the whole group when it cannot open the report,
+            # leaving a previous invocation's JSON readable on a reused runner.
+            {
+              opened_report=true
+              klt "$verb" "${verb_args[@]}"
+            } > "$out"
+            exit_code=$?
+            if [[ "$opened_report" == true ]]; then
+              json_files+=("$out")
+            else
+              echo "::error::klt-action: could not write $out, so klt $verb did not run. Any earlier report there is ignored." >&2
+            fi
+          fi
+          case "$verb" in
+            drc) drc_report_current=$opened_report ;;
+            render) render_exit_code=$exit_code ;;
           esac
 
           echo "klt $verb exited $exit_code"
@@ -459,7 +467,7 @@ runs:
           # `klt report` -- see docs/cli/report.md's "Envelope-kind detection".
           case "$verb" in
             drc|lvs|layout-metrics)
-              [[ -f "$out" ]] && echo "$out" >> "$OUTPUT_DIR/.report-files"
+              [[ "$opened_report" == true ]] && echo "$out" >> "$OUTPUT_DIR/.report-files"
               ;;
           esac
         done
@@ -475,7 +483,27 @@ runs:
           echo "render-exit-code=$render_exit_code" >> "$GITHUB_OUTPUT"
           echo "drc-report-current=$drc_report_current" >> "$GITHUB_OUTPUT"
         fi
-        echo "overall-status=$overall_status" >> "$GITHUB_OUTPUT"
+        # Upload only what this invocation wrote. A reused output directory can
+        # also hold reports and images of another layout.
+        render_files=""
+        if [[ "$render_exit_code" == 0 ]]; then
+          render_files="$(python3 -I - "$OUTPUT_DIR/render.json" <<'PY'
+        import json
+        import sys
+
+        with open(sys.argv[1]) as handle:
+            report = json.load(handle)
+        images = [report["overview"], *(layer["path"] for layer in report.get("layers", []))]
+        print("\n".join(image for image in images if image))
+        PY
+          )" || render_files=""
+        fi
+        {
+          printf 'json-files<<KLT_FILES\n'
+          printf '%s\n' ${json_files[@]+"${json_files[@]}"}
+          printf 'KLT_FILES\nrender-files<<KLT_FILES\n%s\nKLT_FILES\n' "$render_files"
+          echo "overall-status=$overall_status"
+        } >> "$GITHUB_OUTPUT"
 
     # Findings leave run-verbs successful. Failed setup must never read or
     # upload a previous invocation's outputs on a reused runner.
@@ -532,8 +560,8 @@ runs:
       with:
         name: ${{ inputs.json-artifact-name }}
         path: |
-          ${{ inputs.output-dir }}/*.json
-          ${{ inputs.output-dir }}/step-summary.md
+          ${{ steps.run-verbs.outputs.json-files }}
+          ${{ steps.report.outputs.summary-path }}
         if-no-files-found: warn
 
     - name: Back off before retrying klt JSON outputs upload
@@ -547,19 +575,19 @@ runs:
       with:
         name: ${{ inputs.json-artifact-name }}
         path: |
-          ${{ inputs.output-dir }}/*.json
-          ${{ inputs.output-dir }}/step-summary.md
+          ${{ steps.run-verbs.outputs.json-files }}
+          ${{ steps.report.outputs.summary-path }}
         if-no-files-found: warn
         overwrite: true
 
     - name: Upload klt render PNGs
       id: upload-renders
-      if: always() && steps.run-verbs.outcome == 'success'
+      if: always() && steps.run-verbs.outcome == 'success' && steps.run-verbs.outputs.render-files != ''
       continue-on-error: true
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.render-artifact-name }}
-        path: ${{ inputs.output-dir }}/renders/**
+        path: ${{ steps.run-verbs.outputs.render-files }}
         if-no-files-found: ignore
 
     - name: Back off before retrying klt render PNGs upload
@@ -572,7 +600,7 @@ runs:
       uses: actions/upload-artifact@v7
       with:
         name: ${{ inputs.render-artifact-name }}
-        path: ${{ inputs.output-dir }}/renders/**
+        path: ${{ steps.run-verbs.outputs.render-files }}
         if-no-files-found: ignore
         overwrite: true
 
