@@ -1,0 +1,1 @@
+- A batch corner run resumed after a capacity refusal retries the staged job under its recorded ID when its corner group still matches, even after a sibling finishes. A staged job whose uploaded timeout exceeds the current job bound is replaced instead of launched (#12400).

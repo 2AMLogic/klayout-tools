@@ -294,7 +294,7 @@ def _try_reattach_job(
         result = attach()
     except BatchError as exc:
         replaceable = (BATCH_UNKNOWN_JOB_CODE, *UNUSABLE_OUTPUT_CODES)
-        if not isinstance(exc, sim_batch_launch_seen.CancelledUnlaunched) and (
+        if not isinstance(exc, sim_batch_launch_seen.UnlaunchedJobUnusable) and (
             isinstance(exc, sim_batch_launch_seen.JobStillAtWork)
             or exc.code not in replaceable
         ):
