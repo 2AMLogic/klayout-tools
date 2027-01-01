@@ -28,7 +28,9 @@ import re
 from typing import Any
 
 from . import sim_staging
+from ._spice_logical import logical_lines_with_comments
 from .pdk_families import pdk_variant_family
+from .sim_mismatch_sg13cmos5l import Cmos5lCalls
 from .sim_mismatch_sg13g2 import _SG13G2_SECTION_FAMILIES as _SG13G2_SECTION_FAMILIES
 from .sim_mismatch_sg13g2 import _sg13g2_section_activity as _sg13g2_section_activity
 
@@ -268,19 +270,30 @@ def _classify_device_family(element_type: str, line: str) -> str | None:
     return None
 
 
-def _detect_device_families(netlist_text: str) -> list[str]:
+def _detect_device_families(
+    netlist_text: str, *, cmos5l: Cmos5lCalls | None = None
+) -> list[str]:
     """Distinct device families ``netlist_text`` instantiates, in
     first-seen order. Comment (``*``/``;``), continuation (``+``), and
     dot-command (``.subckt``/``.control``/...) lines never name a device
     and are skipped, along with blank lines."""
     families: list[str] = []
     seen: set[str] = set()
-    for raw_line in netlist_text.splitlines():
+    # Only CMOS5L needs instance parameters. A continuation can override
+    # mm_ok, while a comment containing the very same text does nothing.
+    lines = (
+        (line[2] for line in logical_lines_with_comments(netlist_text))
+        if cmos5l is not None
+        else netlist_text.splitlines()
+    )
+    for raw_line in lines:
         line = raw_line.strip()
         if not line or line.startswith(("*", ";", "+", ".")):
             continue
         element_type = line[0].upper()
         family = _classify_device_family(element_type, line)
+        if cmos5l is not None and element_type == "X":
+            family = cmos5l.record(line) or family
         if family is not None and family not in seen:
             seen.add(family)
             families.append(family)
@@ -348,6 +361,7 @@ def _mismatch_family_report(
     *,
     request: dict[str, Any] | None = None,
     process_sections: list[str] | None = None,
+    library_context: tuple[Any, ...] = (),
     repo_root: str | None = None,
     scan: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -370,6 +384,12 @@ def _mismatch_family_report(
     # netlist actually instantiates. When ``scan`` is passed it is filled
     # with ``{"scanned": [...], "not_scanned": [...]}`` for the caller.
     files, not_scanned = _mismatch_scan_closure(request, netlist_path, repo_root)
+    pdk_family = pdk_variant_family(pdk_variant) if pdk_variant else None
+    cmos5l = (
+        Cmos5lCalls(netlist_path, library_context)
+        if pdk_family == "sg13cmos5l"
+        else None
+    )
     families: list[str] = []
     seen_families: set[str] = set()
     for _label, path in files:
@@ -379,7 +399,7 @@ def _mismatch_family_report(
         except (OSError, UnicodeDecodeError):
             not_scanned.append({"target": _label, "reason": "unreadable"})
             continue
-        for family in _detect_device_families(text):
+        for family in _detect_device_families(text, cmos5l=cmos5l):
             if family not in seen_families:
                 seen_families.add(family)
                 families.append(family)
@@ -387,13 +407,25 @@ def _mismatch_family_report(
         scan["scanned"] = [label for label, _ in files]
         scan["not_scanned"] = not_scanned
 
-    pdk_family = pdk_variant_family(pdk_variant) if pdk_variant else None
+    return _family_rows(families, pdk_family, process_sections, cmos5l)
 
+
+def _family_rows(
+    families: list[str],
+    pdk_family: str | None,
+    process_sections: list[str] | None,
+    cmos5l: Cmos5lCalls | None,
+) -> list[dict[str, Any]]:
     report: list[dict[str, Any]] = []
     for family in families:
         entry = _MISMATCH_ACTIVITY.get((pdk_family, family)) if pdk_family else None
         if pdk_family == "sg13g2" and family in _SG13G2_SECTION_FAMILIES:
             entry = _sg13g2_section_activity(family, process_sections) or entry
+        elif cmos5l is not None and family in cmos5l.calls:
+            entry = (
+                cmos5l.activity(family, process_sections)
+                or _MISMATCH_ACTIVITY[("sg13g2", family)]
+            )
         if entry is not None:
             report.append(
                 {"family": family, "active": entry["active"], "note": entry["note"]}

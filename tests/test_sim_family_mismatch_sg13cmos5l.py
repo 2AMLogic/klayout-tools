@@ -1,0 +1,224 @@
+"""CMOS5L shares the IHP MOS and poly models, including their mm_ok gate."""
+
+import json
+
+import pytest
+
+from helpers.subprocess_fakes import _stub_subprocess_run
+from helpers.tool_probes import requires_ngspice
+from klayout_tools import sim
+
+pytestmark = pytest.mark.usefixtures(
+    "real_build_identity_git", "bare_name_ngspice_resolution"
+)
+
+_MOS = "XN out vdd 0 0 sg13_lv_nmos w=1u l=0.13u{n}\nXP out 0 vdd vdd sg13_lv_pmos{p}\n"
+_DIR = "libs.tech/ngspice/models"
+
+
+def _models(tmp_path, default):
+    # As installed by the fetch scripts, the corner file links to the sibling.
+    # Keep the included files beside the real library only.
+    sibling = tmp_path / "pdk/ihp-sg13g2" / _DIR
+    sibling.mkdir(parents=True)
+    link = tmp_path / "pdk/ihp-sg13cmos5l" / _DIR
+    link.mkdir(parents=True)
+    (sibling / "mos.lib").write_text(
+        ".lib mos_tt\n.param nominal=1\n.endl mos_tt\n"
+        ".lib mos_tt_stat\n.param stat=1\n.endl mos_tt_stat\n"
+        ".lib mos_ss_mismatch\n.include other.lib\n.endl mos_ss_mismatch\n"
+        ".lib mos_tt_mismatch\n.include devices.lib\n.endl mos_tt_mismatch\n"
+    )
+    (link / "mos.lib").symlink_to(sibling / "mos.lib")
+    for filename, value in (("devices.lib", default), ("other.lib", 1)):
+        (sibling / filename).write_text(
+            "".join(
+                f".subckt sg13_{voltage}_{kind} d g s b\n"
+                f"+ w=1u l=0.13u MM_OK = {value} ; mm_ok=1\n"
+                "R1 d s 'agauss(1000, 10, (mm_ok != 1 ? 0 : 1))'\n.ends\n"
+                for voltage in ("lv", "hv")
+                for kind in ("nmos", "pmos")
+            )
+        )
+    (link / "res.lib").write_text(
+        ".lib res_typ\n.endl res_typ\n.lib res_typ_mismatch\n"
+        ".subckt rsil a b bulk\n.param mm_ok=0\n.ends\n.endl res_typ_mismatch\n"
+    )
+    (link / "cap.lib").write_text(".lib cap_typ_mismatch\n.endl cap_typ_mismatch\n")
+    return sibling
+
+
+def _request(tmp_path, calls, *sections, vary="mismatch", include=False, n=1):
+    body = "Vdd vdd 0 1.2\n"
+    if include:
+        (tmp_path / "devices.cir").write_text(calls)
+        body += ".include devices.cir\n"
+    else:
+        body += calls
+    (tmp_path / "body.cir").write_text(body)
+    refs = [
+        {"lib": f"{_DIR}/{name.split('_')[0]}.lib", "section": name}
+        for name in sections
+    ]
+    spec = {
+        "netlist": "body.cir",
+        "models": {"pdk": "ihp-sg13cmos5l", "pdk_root": str(tmp_path / "pdk")},
+        "corners": {"process": [{"name": "tt", "sections": refs}]},
+        "monte_carlo": {"vary": vary, "n": n, "seed": 1},
+        "analysis": {"kind": "tran", "args": "1n 10n"},
+    }
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(spec))
+    return path
+
+
+def _rows(path):
+    plan = sim.run_sim(str(path), dry_run=True)["monte_carlo"]
+    local = sim.run_sim(str(path))
+    assert local["status"] == "not_checked"  # no measurements requested
+    assert (
+        local["environment"]["monte_carlo"]["family_mismatch"]
+        == plan["family_mismatch"]
+    )
+    return {row["family"]: row for row in plan["family_mismatch"]}
+
+
+@pytest.mark.parametrize(
+    "default, override, expected",
+    [
+        (0, "", False),
+        (1, "", True),
+        (0, " ; mm_ok=0\n+ MM_OK = 1", True),
+        (1, " mm_ok=0", False),
+        (1, " mm_ok=2", False),
+        (1, " mm_ok={flag}", None),
+        ("{gate}", "", None),
+    ],
+)
+def test_gate_in_design_include(tmp_path, monkeypatch, default, override, expected):
+    _models(tmp_path, default)
+    calls = _MOS.format(n=override, p=override)
+    path = _request(tmp_path, calls, "mos_tt_mismatch", include=True, vary="both")
+    _stub_subprocess_run(monkeypatch)
+
+    row = _rows(path)["mosfet"]
+
+    assert row["active"] is expected
+    for term in ("mos_tt_mismatch", "mm_ok=1", "instance", "override"):
+        assert term in row["note"]
+    if not override:
+        assert "default" in row["note"]
+    if expected is None:
+        assert "literal" in row["note"]
+    assert (tmp_path / "devices.cir").read_text() == calls
+
+
+@pytest.mark.parametrize(
+    "sections, poly, mos, resistor",
+    [
+        (("mos_tt_mismatch", "res_typ"), "rsil", True, False),
+        (("mos_tt", "res_typ_mismatch"), "rsil", False, True),
+        (("mos_tt_stat",), "rppd", False, None),
+        (("res_typ",), "rhigh", None, False),
+        (("mos_tt_mismatch", "mos_tt"), "rsil", None, None),
+    ],
+)
+def test_only_shared_families_follow_their_sections(
+    tmp_path, monkeypatch, sections, poly, mos, resistor
+):
+    _models(tmp_path, 0)
+    calls = (
+        "XM out g 0 0 SG13_HV_NMOS mm_ok=1\n"
+        f"XR out 0 0 {poly} mm_ok=1\n"
+        "XC out 0 cap_cmomi\nXU out 0 unknown\n"
+    )
+    path = _request(tmp_path, calls, *sections, "cap_typ_mismatch")
+    _stub_subprocess_run(monkeypatch)
+
+    rows = _rows(path)
+
+    assert {family: row["active"] for family, row in rows.items()} == {
+        "mosfet": mos,
+        "resistor": resistor,
+        "capacitor": None,
+        "other": None,
+    }
+    if mos is None:
+        note = rows["mosfet"]["note"]
+        if "mos_tt" in sections:
+            assert "mos_tt_mismatch" in note and "plain: mos_tt" in note
+            assert "set corners.process" not in note
+        else:
+            assert "set corners.process" in note
+
+
+def test_omitted_gate_requires_a_default_for_each_model(tmp_path, monkeypatch):
+    sibling = _models(tmp_path, 1)
+    (sibling / "devices.lib").write_text(
+        ".param mm_ok=1\n.subckt sg13_lv_nmos d g s b mm_ok=1\n.ends\n"
+        ".subckt sg13_lv_pmos d g s b w=1u\n* mm_ok=1\n.ends\n"
+    )
+    path = _request(tmp_path, _MOS.format(n="", p=""), "mos_tt_mismatch")
+    _stub_subprocess_run(monkeypatch)
+
+    row = _rows(path)["mosfet"]
+
+    assert row["active"] is None
+    assert "sg13_lv_pmos" in row["note"] and "default" in row["note"]
+
+
+def test_models_lib_defaults_must_agree_across_corners(tmp_path, monkeypatch):
+    _models(tmp_path, 0)
+    path = _request(tmp_path, _MOS.format(n="", p=""), "mos_tt_mismatch")
+    spec = json.loads(path.read_text())
+    spec["models"]["lib"] = f"{_DIR}/mos.lib"
+    spec["corners"]["process"] = ["mos_tt_mismatch", "mos_ss_mismatch"]
+    path.write_text(json.dumps(spec))
+    _stub_subprocess_run(monkeypatch)
+
+    row = _rows(path)["mosfet"]
+
+    assert row["active"] is None
+    assert "default" in row["note"]
+
+
+def test_resistor_body_parameter_and_mixed_mos_calls(tmp_path, monkeypatch):
+    _models(tmp_path, 0)
+    calls = _MOS.format(n=" mm_ok=1", p="") + "XR out 0 0 rsil\n"
+    path = _request(tmp_path, calls, "mos_tt_mismatch", "res_typ_mismatch")
+    _stub_subprocess_run(monkeypatch)
+
+    rows = _rows(path)
+
+    assert rows["resistor"]["active"] is False
+    assert "mm_ok=0" in rows["resistor"]["note"]
+    assert rows["mosfet"]["active"] is None
+    assert "mixed" in rows["mosfet"]["note"]
+
+
+@requires_ngspice(min_major=47)
+@pytest.mark.parametrize("override, active", [("", False), (" mm_ok=1", True)])
+def test_report_agrees_with_divider_spread(tmp_path, override, active):
+    _models(tmp_path, 0)
+    calls = _MOS.format(n=override, p=override)
+    path = _request(tmp_path, calls, "mos_tt_mismatch", include=True, n=4)
+    spec = json.loads(path.read_text())
+    spec["measurements"] = [
+        {
+            "name": "out_v",
+            "spice": ".meas tran out_v find v(out) at=5n",
+            "limits": {"min": 0.5, "max": 0.7},
+        }
+    ]
+    path.write_text(json.dumps(spec))
+
+    plan = sim.run_sim(str(path), dry_run=True)["monte_carlo"]
+    local = sim.run_sim(str(path))
+
+    assert local["status"] == "pass"
+    assert (
+        local["environment"]["monte_carlo"]["family_mismatch"]
+        == plan["family_mismatch"]
+    )
+    assert (local["measurements"][0]["monte_carlo"]["stddev"] > 0) is active
+    assert plan["family_mismatch"][0]["active"] is active

@@ -18237,11 +18237,9 @@ Put `exclude` at the top level of the request, alongside `corners`.
   (`{"name": "tt", "sections": ["tt"]}`) is functionally equivalent to the
   bare string `"tt"`.
 
-  **Known-good mismatch mechanisms (per-device variation):** Until full Monte
-  Carlo orchestration lands, hand-rolled MC harnesses can reference the
-  validated per-device-variation mechanism for each PDK's vendor model deck.
-  Note the two PDKs differ structurally — sky130 selects a mismatch `.lib`
-  section, while gf180mcu toggles a model parameter:
+  **Known-good mismatch mechanisms (per-device variation)** depend on the
+  vendor model deck. Sky130 and the IHP variants select mismatch through
+  `.lib` sections, while gf180mcu uses a model parameter.
 
   - **sky130A**: `tt_mm` is confirmed to resolve correctly in
     `libs.tech/ngspice/sky130.lib.spice` and produces plausible per-device
@@ -18339,6 +18337,25 @@ Put `exclude` at the top level of the request, alongside `corners`.
     `grep agauss`/`grep mm_ok` reports it as a binary file and prints nothing:
     the HBT subcircuits **do** carry `mm_ok`-gated `agauss()` terms
     (`grep -a`, 2026-11-13, #5487).
+  - **ihp-sg13cmos5l** shares the SG13G2 MOS and poly resistor libraries
+    ([#12557](https://github.com/2AMLogic/klayout-tools/issues/12557)).
+    For `sg13_lv_nmos`, `sg13_lv_pmos`, `sg13_hv_nmos` and `sg13_hv_pmos`,
+    select `mos_<corner>_mismatch`. For `rsil`, `rppd` and `rhigh`, select
+    `res_<corner>_mismatch`. Each call also needs **`mm_ok=1`** to draw.
+    An instance assignment overrides the subcircuit default. For example,
+    under `mos_tt_mismatch`, `XN out vdd 0 0 sg13_lv_nmos w=1u l=0.13u mm_ok=1`
+    enables the draw and `mm_ok=0` disables it. Plain and `*_stat` sections
+    supply no per-instance draws, even with `mm_ok=1`.
+
+    If the call omits `mm_ok`, the installed SG13G2 sibling matters. Its LV
+    MOS models default to [`1` in v0.3.0](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/v0.3.0/ihp-sg13g2/libs.tech/ngspice/models/sg13g2_moslv_mod_mismatch.lib#L66-L174)
+    and [`0` at `f7bca326`](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13g2/libs.tech/ngspice/models/sg13g2_moslv_mod_mismatch.lib#L66-L174).
+    The fetch scripts pin SG13G2 to v0.3.0 and CMOS5L to `f7bca326`.
+    `family_mismatch` reads the default for each called model from the
+    selected decks, including `.subckt` continuations and local `.param`
+    declarations. CMOS5L's [capacitor library](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/f7bca32694fe3d58be0cc7d9df4b9f5db7161a14/ihp-sg13cmos5l/libs.tech/ngspice/models/cornerCAP.lib#L19-L50)
+    uses nominal MoM models even under `cap_typ_mismatch`, so `cap_cmomi`
+    and `cap_cmomf` remain unverified (`active: null`).
   - **gf180mcu**: Mismatch works differently — there is **no** corner-suffixed
     `_mm` section to select. `sm141064.ngspice` (`libs.tech/ngspice/`) exposes
     only plain corner sections (`typical`, `ss`, `ff`, `sf`, `fs`, plus
@@ -19212,20 +19229,32 @@ call whose body is in an unscanned file are not expanded.
   For ihp-sg13g2's section-selected families (MOS, resistor, capacitor, HBT)
   `false` also means "the selected sections are all plain": the note says
   which.
-- **`active: null`** — not independently verified: either the family has no
-  curated entry for the resolved PDK, or `models.pdk` was omitted so the PDK
-  itself could not be determined. Treat any spread for a `null` family as
-  unconfirmed, not as evidence mismatch was (or wasn't) sampled.
+- **`active: null`** — activity is unverified or varies across the request.
+  Check the note for details about the PDK, device model, selected sections
+  or instance gates. Treat sampled spread for a `null` family as unconfirmed.
+
+For **ihp-sg13cmos5l**, `--dry-run` reports the same rows under
+`monte_carlo.family_mismatch` as a local run under
+`environment.monte_carlo.family_mismatch`. With `mm_ok=1` on the MOS and
+poly resistor calls, selecting `mos_tt_mismatch` and `res_typ` gives
+`active: true` for `mosfet` and `active: false` for `resistor`. Selecting
+`mos_tt` and `res_typ_mismatch` reverses those results. Under mismatch
+sections, the report gives `true` when all scanned calls enable draws
+and `false` when all disable them. Mixed gates, unevaluated expressions,
+missing defaults and conflicting defaults give `null`. A missing family
+section also gives `null`. For a mix of plain and mismatch sections the
+note names both sets. This check reads the design and its includes
+without changing any instance or enabling `monte_carlo.instances`.
 
 The PDK is resolved from `models.pdk` (e.g. `"gf180mcuC"` → PDK family
 `"gf180mcu"`, mirroring the family-prefix resolution `klt extract`'s
 device-model binding already uses); the curated table currently covers
 gf180mcu (MOS/BJT active, resistor structurally disabled — see above),
-sky130 (MOS/BJT active under an `_mm`-suffixed section) and ihp-sg13g2 (MOS,
+sky130 (MOS/BJT active under an `_mm`-suffixed section), ihp-sg13g2 (MOS,
 resistor, capacitor and HBT active under their own `*_mismatch` sections,
-diode structurally absent — see "Known-good mismatch mechanisms"). Every
-other family
-and every unrecognised/omitted PDK reports `active: null`. This report is
+diode structurally absent) and ihp-sg13cmos5l (shared MOS and poly resistor
+models as described above). Every other family and every unrecognised or
+omitted PDK reports `active: null`. This report is
 informational only — `klt sim` does not gate `status` on it, and it is
 independent of the per-measurement statistics rollup described in "Monte
 Carlo statistics" below: the rollup reduces whatever spread the samples

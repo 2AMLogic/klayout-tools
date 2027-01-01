@@ -1,0 +1,152 @@
+"""Read the instance gates on CMOS5L's shared IHP mismatch models (#12557).
+
+The corner libraries link into a sibling SG13G2 install. Its revision
+determines the mm_ok defaults, so look them up in the selected decks only
+when a design call omits the override. This scan never rewrites a card.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from functools import cached_property
+from typing import Any
+
+from . import sim_mismatch_declarations
+from ._spice_number import parse
+from ._spice_tokens import split_card_assignments, split_spice_tokens
+from .sim_include_expand import Card
+from .sim_mismatch_sg13g2 import _SG13G2_SECTION_FAMILIES, _sg13g2_section_activity
+
+# Only these subcircuits share the section and mm_ok rules. In particular,
+# CMOS5L's cap_cmomi and cap_cmomf are nominal even under cap_typ_mismatch.
+_SHARED = {
+    "sg13_lv_nmos": "mosfet",
+    "sg13_lv_pmos": "mosfet",
+    "sg13_hv_nmos": "mosfet",
+    "sg13_hv_pmos": "mosfet",
+    "rsil": "resistor",
+    "rppd": "resistor",
+    "rhigh": "resistor",
+}
+
+
+def _gate(pairs: list[tuple[str, str]]) -> str | None:
+    return next((v for k, v in reversed(pairs) if k.lower() == "mm_ok"), None)
+
+
+def _literal(value: str) -> float | None:
+    return parse(value.strip("'\"{}"))
+
+
+def _declared_gates(cards: Iterable[Card]) -> Iterator[tuple[str, float | None]]:
+    """Read header parameters (MOS) and subcircuit-local .param cards (poly)."""
+    stack: list[str] = []
+    for card in cards:
+        code = card.code.lstrip()
+        if not code.lower().startswith((".subckt", ".ends", ".param")):
+            continue
+        tokens = split_spice_tokens(code)
+        directive = tokens[0].lower()
+        if directive == ".subckt":
+            stack.append(tokens[1].lower() if len(tokens) > 1 else "")
+        elif directive == ".ends" and stack:
+            stack.pop()
+            continue
+        elif directive != ".param":
+            continue
+        if stack and stack[-1] in _SHARED:
+            pairs, _ = split_card_assignments(tokens[1:], unbraced_expressions=True)
+            value = _gate(pairs)
+            if value is not None:
+                yield stack[-1], _literal(value)
+
+
+class Cmos5lCalls:
+    """Distinct (model, override) pairs across all scanned design files."""
+
+    def __init__(self, netlist_path: str, library_context: tuple[Any, ...]) -> None:
+        self.netlist_path = netlist_path
+        self.library_context = library_context
+        self.calls: dict[str, set[tuple[str, str | None]]] = {}
+
+    def record(self, line: str) -> str | None:
+        tokens = split_spice_tokens(line)[1:]
+        if not tokens:
+            return None
+        pairs, name = split_card_assignments(tokens, unbraced_expressions=True)
+        model = (name or tokens[-1]).lower()
+        family = _SHARED.get(model)
+        if family:
+            self.calls.setdefault(family, set()).add((model, _gate(pairs)))
+        return family
+
+    @cached_property
+    def _defaults(self) -> dict[str, float | None]:
+        """A default must be literal and consistent in every distinct deck."""
+        param_file, decks = sim_mismatch_declarations.deck_files(*self.library_context)
+        values: dict[str, set[float | None]] = {name: set() for name in _SHARED}
+        for sections in decks:
+            found: set[str] = set()
+            for cards in sim_mismatch_declarations.deck_regions(
+                self.netlist_path, param_file, sections
+            ):
+                for name, value in _declared_gates(cards):
+                    values[name].add(value)
+                    found.add(name)
+            for name in _SHARED.keys() - found:
+                values[name].add(None)
+        return {
+            model: next(iter(seen)) for model, seen in values.items() if len(seen) == 1
+        }
+
+    def _gate_result(self, family: str) -> tuple[bool | None, str]:
+        enabled: set[bool] = set()
+        defaults: set[float] = set()
+        unknown: set[str] = set()
+        for model, override in self.calls[family]:
+            if override is None:
+                value = self._defaults.get(model)
+                if value is None:
+                    unknown.add(f"no consistent literal mm_ok default for {model}")
+                else:
+                    defaults.add(value)
+            else:
+                value = _literal(override)
+                if value is None:
+                    unknown.add(f"nonliteral mm_ok override on {model}")
+            if value is not None:
+                enabled.add(value == 1)
+        if unknown:
+            return None, "Gate undetermined (" + ", ".join(sorted(unknown)) + ")."
+        if len(enabled) > 1:
+            return None, "The scanned calls have mixed mm_ok gate states."
+        active = True in enabled
+        state = "enabled" if active else "disabled"
+        note = f"Draws are {state} on all scanned calls."
+        if defaults:
+            note += (
+                " Model default "
+                + ", ".join(f"mm_ok={v:g}" for v in sorted(defaults))
+                + "."
+            )
+        return active, note
+
+    def activity(
+        self, family: str, sections: list[str] | None
+    ) -> dict[str, Any] | None:
+        section = _sg13g2_section_activity(family, sections)
+        if not section or section["active"] is not True:
+            return section
+        spec = _SG13G2_SECTION_FAMILIES[family]
+        own = sorted(
+            {s for s in sections or () if s.lower().startswith(spec["prefix"])}
+        )
+        active, reason = self._gate_result(family)
+        return {
+            "active": active,
+            "note": (
+                f"The selected {spec['label']} sections ({', '.join(own)}) provide "
+                "per-instance mismatch draws only when mm_ok=1. Set mm_ok=1 or "
+                "mm_ok=0 on the instance to override the model default. " + reason
+            ),
+        }
