@@ -93,9 +93,7 @@ def test_the_option_is_a_mandatory_runner_feature():
 
 
 @pytest.mark.parametrize("value", ["true", 1, None, []])
-def test_a_non_boolean_is_refused_rather_than_read_as_off(
-    tmp_path, monkeypatch, value
-):
+def test_a_non_boolean_is_refused_rather_than_read_as_off(tmp_path, monkeypatch, value):
     runner, error = _submit(
         tmp_path, monkeypatch, CAPABLE, options={requirement.OPTION: value}
     )
