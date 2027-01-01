@@ -118,6 +118,7 @@ def _kept(root):
     ("original", "changed"),
     [
         (".temp 27", ".temp 85"),
+        (".include", "* .include"),
         ("bench/tb.spice", "other/tb.spice"),
         ("/pdk/", "/another-pdk/"),
     ],
@@ -141,7 +142,8 @@ def test_same_filename_different_digest(tmp_path, capsys, portable, index):
         for deck in (a, b):
             deck.write_text(_deck("$REQUEST_DIR/netlist.cir"))
     before = a.read_bytes(), b.read_bytes()
-    assert _compare(left, right) == 0
+    # The default MCP invocation includes this local-only pin.
+    assert _compare(left, right, "--backend", "local") == 0
     capsys.readouterr()
     report = json.loads(right.read_text())
     report["environment"]["netlist_closure"][index]["sha256"] = "c" * 64
@@ -195,7 +197,13 @@ def test_incomplete_evidence_is_never_a_match(tmp_path, capsys, missing):
 
 @pytest.mark.parametrize(
     "extra",
-    [[], ["--corner", "a", "--corner", "b"], ["--attach", "job-1"], ["request.json"]],
+    [
+        [],
+        ["--corner", "a", "--corner", "b"],
+        ["--corner", CORNER, "--attach", "job-1"],
+        ["--corner", CORNER, "--backend", "batch"],
+        ["--corner", CORNER, "request.json"],
+    ],
 )
 def test_comparison_requires_one_corner_and_no_other_mode(extra, capsys):
     assert main(["sim", "--compare-decks", "a", "b", *extra]) == 2

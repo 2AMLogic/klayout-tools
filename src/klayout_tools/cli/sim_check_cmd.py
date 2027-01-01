@@ -132,6 +132,9 @@ def _compare_decks(args: argparse.Namespace) -> int:
     if args.request is not None:
         return _emit_usage("--compare-decks takes no positional request", args)
     for dest, (flag, default) in args.request_argv_flags.items():
+        # The MCP bridge pins --backend local even for offline modes.
+        if dest == "backend" and args.backend == "local":
+            continue
         if getattr(args, dest, default) != default:
             return _emit_usage(f"--compare-decks cannot be combined with {flag}", args)
     if len(args.corners or []) != 1:

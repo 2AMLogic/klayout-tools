@@ -8488,7 +8488,7 @@ decks, run just the last command. The example uses two checkouts named
 ```sh
 klt sim A/request.json --backend batch --attach "$JOB" -o A/kept
 klt sim B/request.json --backend batch --attach "$JOB" -o B/kept
-klt sim --compare-decks A/kept/report.json B/kept/report.json --corner tt_1.800_27 --format json
+klt sim --compare-decks A/kept/report.json B/kept/report.json --corner default/novdd/27C --format json
 ```
 
 Use the exact `corners[].corner_id` from the reports. The comparison reads
@@ -8508,8 +8508,8 @@ The JSON result (`schema_version: 1`, `mode: "compare_decks"`) gives the
 selected `corner_id`, `deck` (`identical`, `checkout_path_only` or `different`)
 and `inputs_match`. The command compares the ordered netlist closure with
 its recorded digests, the model library digest and the selected worker's
-closure and library digest when present. A changed digest counts even if the filename
-and deck bytes are identical. A match describes the saved evidence. For a
+closure and library digest when present. A changed digest counts even if
+the filename and deck bytes are identical. A match describes the saved evidence. For a
 legacy attach the digests may describe the client's files at collection time.
 Use `klt sim --check` to check the current files.
 
