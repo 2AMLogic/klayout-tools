@@ -9254,10 +9254,10 @@ transient op that only started or that failed, and a longer line containing
 the phrase are not counted. Neither is the deck's own title: ngspice prints
 it after `Circuit:` and repeats it alone on a line above each `print` table,
 so a line that reads exactly as a title the engine printed after `Circuit:`
-is left out. ngspice 47 lowercases the title, so under a deck titled with the
-note's own text its capitalised note is still counted; an engine that printed
-such a title unchanged would leave nothing to tell the two apart, and the
-unit would report no entry.
+on the same stream is left out. ngspice 47 prints both echoes on stdout and
+the note on stderr, so under a deck titled with the note's own text the note
+is still counted. Only a note on the same stream as a title spelled exactly
+like it cannot be told from the echo, and is not counted.
 
 **Effect on status: none.** The entry changes nothing else. The unit's
 `status` and `exit_code`, the report's `status` and counts, the CLI exit
@@ -9313,8 +9313,11 @@ that completes reports `2`. `time_s`, `timestep_s` and `node` describe the
 first abort line, `stderr.bin` read before `stdout.bin` because ngspice
 reports an abort on stderr. They are read by the pattern a corner report's
 `timestep_too_small` uses, and each is `null` when the line does not state
-that part in that form. An abort at the initial timepoint (`Timestep too
-small; initial timepoint: …`) and the abort of a `dc` sweep (measured:
+that part in that form. A time or timestep too large for a double (`1e400`,
+which only a line the deck printed itself can hold) is `null` too, because
+JSON has no infinity; the line is still counted and quoted. An abort at the
+initial timepoint (`Timestep too small; initial timepoint: …`) and the abort
+of a `dc` sweep (measured:
 `doAnalyses: DC:  Timestep too small;  v1 = 2: trouble with node "x"`) name
 no time, and all three fields are `null` for them. `message` quotes the first
 400 characters of the line either way. The entry carries no analysis index.
@@ -9334,11 +9337,13 @@ Not counted:
   successful recovery is reported as before, by `transient_op_recovery`;
 - the deck's own title. ngspice prints it after `Circuit:` and repeats it
   alone on a line above each `print` table, so a line that reads exactly as a
-  title the engine printed after `Circuit:` is left out. ngspice 47
-  lowercases the title, so its echo never reads as the report, and under a
-  deck titled with the abort line itself a real abort is still counted. An
-  engine that printed such a title unchanged would leave nothing to tell the
-  two apart, and the unit would report no entry.
+  title the engine printed after `Circuit:` on the same stream is left out.
+  Measured with ngspice 47: a title on the deck's first line is echoed
+  lowercased and one set by a `.title` directive as written, both echoes are
+  on stdout, and the abort report is on stderr. Under a deck titled with the
+  abort line itself a real abort is therefore still counted, whichever way
+  the title was set. Only an abort line on the same stream as a title spelled
+  exactly like it cannot be told from the echo, and is not counted.
 
 **What it does not cover.** Only this abort is classified. An analysis that
 ended another way, such as `doAnalyses: iteration limit reached`, leaves no

@@ -68,21 +68,21 @@ def transient_op_diagnostic(log_text: str) -> dict[str, str] | None:
     }
 
 
-def without_title_echoes(lines: list[bytes], streams: Sequence[bytes]) -> list[bytes]:
-    """``lines`` found in a caller-owned deck's raw ``streams``, stripped,
-    without the echoes of the deck's own title.
+def without_title_echoes(lines: list[bytes], raw: bytes) -> list[bytes]:
+    """``lines`` found in ``raw``, one raw stream of a caller-owned deck,
+    stripped, without that stream's echoes of the deck's own title.
 
     The caller names the deck's title, and ngspice announces it as ``Circuit:
-    <title>`` and repeats it bare above each ``print`` table: a line reading
-    exactly as an announced title is that echo and is left out. The titles
-    are read from the bytes, so a large or non-UTF-8 transcript is never
-    copied to decode it, and only when there is a line to compare.
+    <title>`` and repeats it bare above each ``print`` table, both on stdout:
+    a line reading exactly as a title announced on its own stream is that echo
+    and is left out. A title says nothing about the other stream, where the
+    same words are the engine's own report. The titles are read from the
+    bytes, so a large or non-UTF-8 transcript is never copied to decode it,
+    and only when there is a line to compare.
     """
     if not lines:
         return []
-    titles = {
-        title.strip() for raw in streams for title in _CIRCUIT_TITLE_RE.findall(raw)
-    }
+    titles = {title.strip() for title in _CIRCUIT_TITLE_RE.findall(raw)}
     return [line for line in map(bytes.strip, lines) if line not in titles]
 
 
@@ -92,10 +92,10 @@ def deck_transient_op_diagnostic(*streams: bytes) -> dict[str, Any] | None:
     ``occurrences`` is the number of success lines over all ``streams``, the
     deck's own title left out (:func:`without_title_echoes`).
     """
-    found = [
-        match[0] for raw in streams for match in _TRANSIENT_OP_BYTES_RE.finditer(raw)
-    ]
-    count = len(without_title_echoes(found, streams))
+    count = sum(
+        len(without_title_echoes(_TRANSIENT_OP_BYTES_RE.findall(raw), raw))
+        for raw in streams
+    )
     if not count:
         return None
     return {

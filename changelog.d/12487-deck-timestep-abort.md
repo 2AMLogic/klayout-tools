@@ -7,12 +7,12 @@
   deck runner now appends one `timestep_too_small` diagnostic
   (`severity: "error"`) to the affected unit: `time_s`, `timestep_s` and
   `node` of the first abort line, read by the pattern a corner report uses
-  and `null` where the line does not state them, and `occurrences` counting
-  the abort lines in `stderr.bin` and `stdout.bin` together. Stepping
-  narration without that report, the phrase inside a longer line or in
-  another letter case and the deck's own title as ngspice echoes it are not
-  counted, and other ways an analysis can end are not classified. It is
-  evidence only: the unit and report `status`, the counts, the exit codes,
+  and `null` where the line does not state them as a finite number, and
+  `occurrences` counting the abort lines in `stderr.bin` and `stdout.bin`
+  together. Stepping narration without that report, the phrase inside a
+  longer line or in another letter case and the deck's own title as ngspice
+  echoes it on the same stream are not counted, and other ways an analysis
+  can end are not classified. It is evidence only: the unit and report `status`, the counts, the exit codes,
   the unit's failure, timeout and `transient_op_recovery` diagnostics, the
   raw streams, the outputs and their hashes are unchanged, and klt grades
   nothing on it for a deck list, so a passing unit can carry it. The entry is

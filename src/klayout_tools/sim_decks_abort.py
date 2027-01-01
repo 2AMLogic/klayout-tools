@@ -15,6 +15,7 @@ process ended, so the entry rides on a ``pass``, an ``error`` or a
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -26,10 +27,10 @@ CODE = "timestep_too_small"
 #: ngspice's abort report to the end of its line, e.g. ``doAnalyses: TRAN:
 #: Timestep too small; time = 1e-09, timestep = 1.25e-23: trouble with node
 #: "x"``. The analysis name is optional. The letter case is the engine's own:
-#: the deck and what it prints are the caller's, and ngspice 47 echoes a
-#: deck's title lowercased. The pattern starts with a literal so a large
-#: transcript is searched, not matched position by position; whether a hit
-#: starts its line is :func:`_starts_line`'s to say.
+#: the deck and what it prints are the caller's, and ngspice 47 echoes the
+#: title on a deck's first line lowercased. The pattern starts with a literal
+#: so a large transcript is searched, not matched position by position;
+#: whether a hit starts its line is :func:`_starts_line`'s to say.
 _ABORT_RE = re.compile(rb"doAnalyses:[ \t]*(?:\w+:[ \t]*)?Timestep too small[^\r\n]*")
 
 #: Characters of the first abort line quoted in ``message``.
@@ -48,6 +49,13 @@ def _starts_line(raw: bytes, start: int) -> bool:
     return not start or raw[start - 1] in b"\r\n"
 
 
+def _seconds(text: str | None) -> float | None:
+    """A matched number, ``None`` when absent or too large for a float: the
+    deck can print the line itself, and JSON has no infinity."""
+    value = float(text) if text is not None else None
+    return value if value is not None and math.isfinite(value) else None
+
+
 def diagnostic(*streams: bytes) -> dict[str, Any] | None:
     """Describe the timestep aborts in a caller-owned deck's raw ``streams``.
 
@@ -55,27 +63,28 @@ def diagnostic(*streams: bytes) -> dict[str, Any] | None:
     own title left out (:func:`sim_homotopy.without_title_echoes`).
     ``time_s``, ``timestep_s`` and ``node`` are read from the first of them
     in stream order by the corner classifier's own pattern, and each is
-    ``None`` when that line does not carry it. ``None`` when no stream holds
-    an abort line.
+    ``None`` when that line does not carry it as a finite value. ``None`` when
+    no stream holds an abort line.
     """
-    found = [
-        match[0]
-        for raw in streams
-        for match in _ABORT_RE.finditer(raw)
-        if _starts_line(raw, match.start())
-    ]
-    lines = without_title_echoes(found, streams)
+    lines: list[bytes] = []
+    for raw in streams:
+        found = [
+            match[0]
+            for match in _ABORT_RE.finditer(raw)
+            if _starts_line(raw, match.start())
+        ]
+        lines += without_title_echoes(found, raw)
     if not lines:
         return None
     # The corner runner's module: needed only once there is a line to read.
     from .sim import _TIMESTEP_TOO_SMALL_RE
 
     count = len(lines)
-    raw = lines[0].decode("utf-8", errors="replace")
-    fields = _TIMESTEP_TOO_SMALL_RE.search(raw)
+    first = lines[0].decode("utf-8", errors="replace")
+    fields = _TIMESTEP_TOO_SMALL_RE.search(first)
     assert fields is not None  # the abort line holds the phrase it is matched on
-    time_s = float(fields["time"]) if fields["time"] is not None else None
-    timestep_s = float(fields["timestep"]) if fields["timestep"] is not None else None
+    time_s = _seconds(fields["time"])
+    timestep_s = _seconds(fields["timestep"])
     node = fields["node"]
     detail = f" at time = {time_s:g} s" if time_s is not None else ""
     if node is not None:
@@ -92,5 +101,5 @@ def diagnostic(*streams: bytes) -> dict[str, Any] | None:
         "message": f"ngspice aborted {count} analys{'e' if count > 1 else 'i'}s "
         f"with a timestep too small{detail}; an aborted analysis has no results "
         "past its abort, and the unit's status reports only how the engine "
-        f"exited (engine log: {raw[:_QUOTED_CHARS]})",
+        f"exited (engine log: {first[:_QUOTED_CHARS]})",
     }
