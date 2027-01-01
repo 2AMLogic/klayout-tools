@@ -35,11 +35,31 @@ LAYER Metal3
   WIDTH 0.2 ;
   PITCH 0.4 ;
 END Metal3
+LAYER Metal4
+  TYPE ROUTING ;
+  DIRECTION HORIZONTAL ;
+  WIDTH 0.2 ;
+  PITCH 0.4 ;
+END Metal4
+LAYER Via4
+  TYPE CUT ;
+END Via4
+LAYER Metal5
+  TYPE ROUTING ;
+  DIRECTION VERTICAL ;
+  WIDTH 0.2 ;
+  PITCH 0.4 ;
+END Metal5
 VIA V23
   LAYER Metal2 ; RECT -0.1 -0.1 0.1 0.1 ;
   LAYER Via2 ; RECT -0.05 -0.05 0.05 0.05 ;
   LAYER Metal3 ; RECT -0.1 -0.1 0.1 0.1 ;
 END V23
+VIA V2
+  LAYER Metal4 ; RECT -0.1 -0.1 0.1 0.1 ;
+  LAYER Via4 ; RECT -0.05 -0.05 0.05 0.05 ;
+  LAYER Metal5 ; RECT -0.1 -0.1 0.1 0.1 ;
+END V2
 END LIBRARY
 """
 _MAP = """Metal2 LEFPIN,NET,SPNET,PIN,VIA 10 0
@@ -47,21 +67,44 @@ NAME Metal2/PIN 10 25
 Via2 VIA 29 0
 Metal3 LEFPIN,NET,SPNET,PIN,VIA 30 0
 NAME Metal3/PIN 30 25
+Metal4 LEFPIN,NET,SPNET,PIN,VIA 50 0
+NAME Metal4/PIN 50 25
+Via4 VIA 66 0
+Metal5 LEFPIN,NET,SPNET,PIN,VIA 67 0
 """
 _PORT = "LAYER Metal2 ; RECT 0 1 0.6 1.6 ;"
 # No WIDTH of its own: the technology LEF supplies 0.2 um.
 _PATH = "LAYER Metal2 ; PATH 0.1 1.3 0.5 1.3 ;"
+_OTHER_PIN = "PIN {0} DIRECTION INPUT ; PORT {1} ; END END {0}"
+# A via of another pin, on the wire. V2 is at the same point, two layers up.
+_OTHER_VIA = _OTHER_PIN.format("B", "VIA 0.1 1.2 V23")
+# The macro LEF's own via. KLayout also names V23 with MASK 1 this way.
+_LOCAL_VIA = b"""VIA V23_1_0_0
+  LAYER Metal4 ; RECT -0.1 -0.1 0.1 0.1 ;
+  LAYER Via4 ; RECT -0.05 -0.05 0.05 0.05 ;
+  LAYER Metal5 ; RECT -0.1 -0.1 0.1 0.1 ;
+END V23_1_0_0
+"""
+# Both on one point. With a FOREIGN the merge draws neither, so it accepts them.
+_SAME_VIA_CELL = {
+    "foreign": "FOREIGN blk 0 0 ;",
+    "port": "VIA 0.1 1.2 V23_1_0_0 ;",
+    "after": _OTHER_PIN.format("B", "VIA MASK 1 0.1 1.2 V23"),
+    "comment": _LOCAL_VIA,
+}
 _LEF = """VERSION 5.8 ;
 MACRO blk
   CLASS BLOCK ;
   {foreign}
   SIZE 2 BY 2 ;
+  {before}
   PIN I
     DIRECTION INPUT ;
     PORT
       {port}
     END
   END I
+  {after}
 END blk
 END LIBRARY
 """
@@ -120,6 +163,11 @@ def _macro_view(path, view):
         for layer, half in ((10, 100), (29, 50), (30, 100)):
             box = kdb.Box(1300 - half, 1300 - half, 1300 + half, 1300 + half)
             cell.shapes(layout.layer(layer, 0)).insert(box)
+    if view == "stacked-vias":  # V23 and V2, with no cut between them
+        for layer, half in ((10, 100), (29, 50), (30, 100), (50, 100), (66, 50)):
+            box = kdb.Box(100 - half, 1200 - half, 100 + half, 1200 + half)
+            cell.shapes(layout.layer(layer, 0)).insert(box)
+        cell.shapes(layout.layer(67, 0)).insert(kdb.Box(0, 1100, 200, 1300))
     layout.write(str(path))
 
 
@@ -138,10 +186,14 @@ def _route(
     master="blk",
     lef_name="blk.lef",
     comment=b"",
+    before="",
+    after="",
     **options,
 ):
     macro = {"instance": "u", "cell": "blk", "lef": lef_name, "x_um": 5, "y_um": 2}
-    lef = _LEF.replace("blk", master).format(foreign=foreign, port=port)
+    lef = _LEF.replace("blk", master).format(
+        foreign=foreign, port=port, before=before, after=after
+    )
     (tmp_path / lef_name).write_bytes(comment + lef.encode())
     if view != "abstract":
         macro["gds"] = "blk.gds"
@@ -209,6 +261,8 @@ def test_wire_reaches_edge_of_placed_port(
         {"view": "unlabeled", "end": 4000, "foreign": "FOREIGN blk ( 0 0 ) n ;"},
         {"view": "unlabeled", "end": 4000, "port": _PATH},
         {"view": "unlabeled", "end": 4000, "port": "VIA 0.3 1.3 V23 ;"},
+        {"view": "stacked-vias", "port": "VIA 0.1 1.2 V2 ;", "after": _OTHER_VIA},
+        {"view": "stacked-vias", **_SAME_VIA_CELL},
     ],
     ids=[
         "gap",
@@ -224,6 +278,8 @@ def test_wire_reaches_edge_of_placed_port(
         "foreign-orientation",
         "default-width-path",
         "port-via",
+        "port-via-above-another",
+        "port-via-named-like-a-masked-one",
     ],
 )
 def test_isolated_drawn_pad_fails_route(tmp_path, monkeypatch, case):
@@ -258,26 +314,38 @@ def test_unusable_lef_geometry_names_file_and_error(tmp_path, monkeypatch):
 def test_undefined_port_via_names_pin_and_via(tmp_path, monkeypatch):
     """The other contact is connected, but this one could be on another island."""
     _, _, check = _route(
-        tmp_path, monkeypatch, view="unlabeled", port=_PORT + " VIA 1.3 1.3 NOPE ;"
+        tmp_path,
+        monkeypatch,
+        view="unlabeled",
+        port=_PORT + " VIA 1.3 1.3 NOPE ;",
+        # Unused, so not a reason why a net is unresolved.
+        after=_OTHER_PIN.format("B", "VIA 1 1 ALSO_UNDEFINED"),
     )
     assert check["status"] == "unchecked"
     lef = tmp_path / "blk.lef"
-    assert f"from '{lef}': pin I: VIA 'NOPE' was not placed" in check["reason"]
+    assert f"from '{lef}': pin I: VIA '1.3 1.3 NOPE' was not placed" in check["reason"]
+    assert "ALSO_UNDEFINED" not in check["reason"]
 
 
 def test_port_vias_belong_to_their_own_pin():
     body = """
       PIN VIA DIRECTION INPUT ; PORT LAYER VIA ; RECT 0 0 1 1 ; END END VIA
       PIN A PORT LAYER VIA SPACING 1 ; via 1 2 V12 ; VIA ( 3 4 ) V23 ; END
-        PORT VIA 5 6 V12 ; END END A
+        PORT VIA MASK 1 5 6 V12 ; VIA iterate mask 2 5 6 V12 DO 2 BY 1 STEP 1 0 ; END
+      END A
       OBS VIA 7 8 V12 ; END
+      PIN pin PORT LAYER M1 ; RECT 0 0 1 1 ; END END pin
       PIN B PORT VIA 9 9 V12 ; END END B
+      PIN obs PORT VIA 1 1 V12 ; END END obs PIN C PORT VIA 2 2 V12;END END C
     """
-    assert list(_port_vias(body)) == [
+    assert _port_vias(body) == [
         ("A", "1 2 V12"),
         ("A", "( 3 4 ) V23"),
         ("A", "5 6 V12"),
+        ("A", "iterate 5 6 V12 DO 2 BY 1 STEP 1 0"),
         ("B", "9 9 V12"),
+        ("obs", "1 1 V12"),
+        ("C", "2 2 V12"),
     ]
 
 
@@ -305,6 +373,12 @@ def test_via_landing_on_pin_layer_counts(tmp_path, monkeypatch, view):
         # Connected by the upper landing of the PORT's own via.
         {"layer": "Metal3", "port": "VIA 0.1 1.2 V23 ;"},
         {"port": "VIA ITERATE MASK 1 0.1 1.2 V23 DO 3 BY 2 STEP 0.3004 0.2 ;"},
+        {"port": "VIA ITERATE 0.1 1.2 V23 DO +1 BY 1 STEP 0 0 ;"},
+        {
+            "layer": "Metal4",
+            "port": "VIA 0.1 1.2 V23_1_0_0 ;",
+            "comment": _LOCAL_VIA,
+        },
         {"port": "LAYER Metal2 ; POLYGON 0 1 0.6 1 0.6 1.2 0.2 1.2 0.2 1.6 0 1.6 ;"},
     ],
     ids=[
@@ -314,6 +388,8 @@ def test_via_landing_on_pin_layer_counts(tmp_path, monkeypatch, view):
         "default-width-path",
         "via-upper-landing",
         "via-array",
+        "via-array-signed-count",
+        "via-defined-in-macro-lef",
         "polygon",
     ],
 )
@@ -339,8 +415,16 @@ def test_placed_port_geometry(tmp_path, monkeypatch, case):
         {"view": "split", "port": _PORT + " PATH 1.1 1.3 1.5 1.3 ;"},
         {"view": "via", "port": _PORT + " VIA 1.3 1.3 V23 ;"},
         {"view": "via", "port": "VIA ITERATE 0.3 1.3 V23 DO 2 BY 1 STEP 1 0 ;"},
-        # KLayout places this via array, but its count is not one we read.
-        {"port": _PORT + " VIA ITERATE 0.3 1.3 V23 DO +1 BY 1 STEP 0 0 ;"},
+        {
+            "view": "via",
+            "port": _PORT + " VIA 1.3 1.3 V23 ;",
+            "before": _OTHER_PIN.format("pin", "LAYER Metal2 ; RECT 1.7 1.7 1.8 1.8"),
+        },
+        # The wire only reaches a via of something else.
+        {"port": "VIA 0.1 1.2 V2 ;", "after": _OTHER_VIA},
+        {"port": "VIA 0.1 1.2 V2 ;", "after": "OBS VIA 0.1 1.2 V23 ; END"},
+        {"view": "unlabeled", "port": "VIA 0.1 1.2 V ; VIA 0.1 1.2 V23 ;"},
+        _SAME_VIA_CELL,
         # Both segments are in the same DEF net and hit a single LEF RECT.
         {"extra": "NEW Metal2 ( 5500 3200 ) ( 5800 3200 )"},
     ],
@@ -358,7 +442,11 @@ def test_placed_port_geometry(tmp_path, monkeypatch, case):
         "disconnected-path-pad",
         "disconnected-via-pad",
         "disconnected-via-array",
-        "unsupported-via-count",
+        "disconnected-via-after-pin-named-pin",
+        "via-above-another-pin",
+        "via-above-obstruction",
+        "undefined-via-name-prefix",
+        "via-named-like-a-masked-one",
         "disconnected-wires",
     ],
 )

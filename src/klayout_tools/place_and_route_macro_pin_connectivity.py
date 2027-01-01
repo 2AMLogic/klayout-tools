@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cache
@@ -13,7 +12,13 @@ from typing import TYPE_CHECKING, Any
 from ._c_stdout import native_stdout_to_stderr
 from .extract_abstract import polygon_interior_point
 from .extract_spef import DefName
-from .lef_blocks import Statement, lef_statements, top_level_blocks
+from .lef_blocks import (
+    Statement,
+    lef_statements,
+    pin_statements,
+    statement_tokens,
+    top_level_blocks,
+)
 from .lef_header import parse_lef_header
 from .place_and_route_pin_conductor import _lef_net_layer_gds_map
 
@@ -22,23 +27,13 @@ if TYPE_CHECKING:
 
     from .decks import ExtractionDeck
 
+    # Metal level, stream layer index and shape.
+    Contact = tuple[int, int, kdb.Polygon]
+
 
 _PIN_KEY = 2
 _FOREIGN = Statement(r"FOREIGN\s+(\S+)\s*([^;]*);")
 _ORIGIN = Statement(r"ORIGIN\s+(\S+)\s+(\S+)\s*;")
-# LEF lets a point be parenthesized.
-_POINT = r"(?:\(\s+)?(\S+)\s+(\S+)(?:\s+\))?"
-# A name spelled VIA is matched first, so that it opens no VIA statement.
-_PIN_OR_VIA = re.compile(
-    r"(?<![^\s;])(?:(?:END|LAYER)\s+VIA(?![^\s;])"
-    r"|PIN\s+(?P<pin>[^\s;]+)|(?P<obs>OBS)(?!\S)|VIA\s+(?P<via>[^\s;][^;]*);)",
-    re.IGNORECASE,
-)
-_VIA = re.compile(
-    rf"(?:ITERATE\s+)?(?:MASK\s+\S+\s+)?{_POINT}\s+(\S+)"
-    r"(?:\s+DO\s+(\d+)\s+BY\s+(\d+)\s+STEP\s+(\S+)\s+(\S+))?\s*",
-    re.IGNORECASE,
-)
 
 
 @dataclass
@@ -47,9 +42,14 @@ class MacroPins:
 
     master: str
     drawn: bool
-    ports: dict[str, list[tuple[int, int, kdb.Polygon]]] = field(default_factory=dict)
+    ports: dict[str, list[Contact]] = field(default_factory=dict)
     outputs: set[str] = field(default_factory=set)
+    # Why no pin's PORT can be used, or just this pin's.
     error: str | None = None
+    pin_errors: dict[str, str] = field(default_factory=dict)
+
+    def error_for(self, pin: str) -> str | None:
+        return self.error or self.pin_errors.get(pin)
 
     def points(
         self, top: kdb.Cell, ref: kdb.Instance, pin: str
@@ -101,49 +101,23 @@ def _port_offset(body: str, master: str, dbu: float) -> kdb.Vector:
     return kdb.DVector(x, y).to_itype(dbu)
 
 
-def _port_vias(body: str) -> Iterator[tuple[str, str]]:
-    """Each pin's PORT VIA statements. KLayout does not say who owns a via."""
-    pin = None
-    for match in _PIN_OR_VIA.finditer(body):
-        if match["pin"] or match["obs"]:
-            pin = match["pin"]
-        elif match["via"] and pin is not None:
-            yield pin, match["via"].strip()
-
-
-def _placed_vias(
-    placed: dict[kdb.Vector, list[kdb.Instance]], statement: str, dbu: float
-) -> list[kdb.Instance]:
-    """The vias KLayout placed for one PORT VIA statement, all or an error."""
-    import klayout.db as kdb
-
-    args = _VIA.fullmatch(statement)
-    if args is None:
-        raise ValueError(f"unsupported VIA '{statement}'")
-    x, y, name, columns, rows, dx, dy = args.groups()
-    base = kdb.DVector(float(x), float(y)).to_itype(dbu)
-    step = kdb.DVector(float(dx or 0), float(dy or 0))
+def _port_vias(body: str) -> list[tuple[str, str]]:
+    """Each pin's PORT VIA statements, without the MASK that only colors one."""
     vias = []
-    for i in range(int(columns or 1)):
-        for j in range(int(rows or 1)):
-            # KLayout rounds the array's base and each offset on its own.
-            at = base + kdb.DVector(step.x * i, step.y * j).to_itype(dbu)
-            # A mask assignment adds a suffix to the cell name.
-            found = [
-                via
-                for via in placed.get(at, ())
-                if via.cell.name.startswith(f"VIA_{name}")
-            ]
-            if not found:
-                raise ValueError(f"VIA '{name}' was not placed")
-            vias += found
+    for pin, keyword, args in pin_statements(statement_tokens(body)):
+        if keyword == "VIA":
+            at = 1 if args[0].upper() == "ITERATE" else 0
+            if "".join(args[at : at + 1]).upper() == "MASK":
+                del args[at : at + 2]
+            vias.append((pin, " ".join(args)))
     return vias
 
 
-def _read_lef(path: str, tech_lef: str, dbu: float) -> kdb.Layout:
+def _read_lef(lef: Path, tech_lef: str, dbu: float) -> kdb.Layout:
     """Read a macro LEF without the DEF, which can suppress FOREIGN geometry.
 
-    The technology LEF supplies the default PATH widths and the vias.
+    The technology LEF supplies the default PATH widths and the vias. KLayout
+    picks its LEF reader from the suffix, so ``lef`` must be named ``*.lef``.
     """
     import klayout.db as kdb
 
@@ -152,13 +126,58 @@ def _read_lef(path: str, tech_lef: str, dbu: float) -> kdb.Layout:
     options.lefdef_config.pin_property_name = _PIN_KEY
     options.lefdef_config.lef_files = [str(Path(tech_lef).resolve())]
     layout = kdb.Layout()
-    # KLayout picks its LEF reader from the suffix, but a request accepts any name.
-    with TemporaryDirectory(prefix="klt-macro-lef-") as tmp:
-        link = Path(tmp, "macro.lef")
-        link.symlink_to(Path(path).resolve())
-        with native_stdout_to_stderr():
-            layout.read(str(link), options)
+    with native_stdout_to_stderr():
+        layout.read(str(lef), options)
     return layout
+
+
+def _mapped_layers(
+    layout: kdb.Layout, layers: dict[str, tuple[int, int]]
+) -> list[tuple[int, tuple[int, int]]]:
+    """A via landing is drawn on the plain layer, a pin shape on its PIN purpose."""
+    return [
+        (index, layers[name])
+        for index in layout.layer_indexes()
+        if (name := layout.get_info(index).name.removesuffix(".PIN")) in layers
+    ]
+
+
+def _via_contacts(
+    definitions: str,
+    statements: Sequence[str],
+    tmp: str,
+    tech_lef: str,
+    dbu: float,
+    layers: dict[str, tuple[int, int]],
+) -> Iterator[list[Contact] | None]:
+    """The landings of each PORT VIA statement, or None if it places no via.
+
+    KLayout does not record which pin or statement placed a via, and gives two
+    vias one cell if their names match once it adds a mask suffix. So each
+    statement is read in a macro of its own, apart from the macro LEF.
+    """
+    lef = Path(tmp, "vias.lef")
+    names = [f"klt-port-via-{i}" for i in range(len(statements))]
+    macros = (
+        f"MACRO {name}\nPIN P\nPORT\nVIA {statement} ;\nEND\nEND P\nEND {name}\n"
+        for name, statement in zip(names, statements, strict=True)
+    )
+    lef.write_text("".join([definitions, *macros, "END LIBRARY\n"]), encoding="utf-8")
+    layout = _read_lef(lef, tech_lef, dbu)
+    mapped = _mapped_layers(layout, layers)
+    for name in names:
+        vias = list(layout.cell(name).each_inst())
+        yield (
+            [
+                (*layer, shape.polygon.transformed(via.trans))
+                for via in vias
+                for index, layer in mapped
+                for shape in via.cell.shapes(index).each()
+                if shape.polygon is not None
+            ]
+            if vias
+            else None
+        )
 
 
 def _read_ports(
@@ -177,66 +196,54 @@ def _read_ports(
         for pin in macro["pins"]
         if pin["direction"] == "OUTPUT"
     }
-    layout = _read_lef(path, tech_lef, dbu)
-    cell = layout.cell(pins.master)
-    body = next(
-        (
-            body
-            for kind, name, body in top_level_blocks(lef_statements(text))
-            if kind == "MACRO" and name == pins.master
-        ),
-        None,
-    )
-    if cell is None or body is None:
-        return
+    blocks = list(top_level_blocks(lef_statements(text)))
+    body = next((b for kind, n, b in blocks if (kind, n) == ("MACRO", pins.master)), "")
+    contacts: list[tuple[str, Contact]] = []
+    with TemporaryDirectory(prefix="klt-macro-lef-") as tmp:
+        link = Path(tmp, "macro.lef")
+        link.symlink_to(Path(path).resolve())
+        layout = _read_lef(link, tech_lef, dbu)
+        cell = layout.cell(pins.master)
+        if cell is None or not body:
+            return
+        for index, layer in _mapped_layers(layout, layers):
+            for shape in cell.shapes(index).each():
+                pin = shape.property(_PIN_KEY)
+                if pin is not None and shape.polygon is not None:
+                    contacts.append((pin, (*layer, shape.polygon)))
+        if vias := _port_vias(body):
+            definitions = "".join(
+                f"VIA {name} {via}\nEND {name}\n"
+                for kind, name, via in blocks
+                if kind == "VIA"
+            )
+            statements = [statement for _, statement in vias]
+            found = _via_contacts(definitions, statements, tmp, tech_lef, dbu, layers)
+            for (pin, statement), landings in zip(vias, found, strict=True):
+                if landings is None:
+                    # A contact that cannot be located could sit on another island.
+                    error = f"pin {pin}: VIA '{statement}' was not placed"
+                    pins.pin_errors.setdefault(DefName(pin), _unusable(path, error))
+                contacts += [(pin, landing) for landing in landings or ()]
     offset = _port_offset(body, pins.master, dbu)
-    # A via landing is drawn on the plain layer, a pin shape on its PIN purpose.
-    mapped = [
-        (index, layers[name])
-        for index in layout.layer_indexes()
-        if (name := layout.get_info(index).name.removesuffix(".PIN")) in layers
-    ]
-    for index, layer in mapped:
-        for shape in cell.shapes(index).each():
-            pin = shape.property(_PIN_KEY)
-            if pin is not None and shape.polygon is not None:
-                pins.ports.setdefault(DefName(pin), []).append(
-                    (*layer, shape.polygon.moved(offset))
-                )
-    placed: dict[kdb.Vector, list[kdb.Instance]] = {}
-    for ref in cell.each_inst():
-        placed.setdefault(ref.trans.disp, []).append(ref)
-    incomplete = set()
-    for pin, statement in _port_vias(body):
-        try:
-            vias = _placed_vias(placed, statement, dbu)
-        except ValueError as exc:
-            # A contact that cannot be located could sit on another island.
-            incomplete.add(DefName(pin))
-            pins.error = _unusable(path, f"pin {pin}: {exc}")
-            continue
-        pins.ports.setdefault(DefName(pin), []).extend(
-            (*layer, shape.polygon.transformed(via.trans).moved(offset))
-            for via in vias
-            for index, layer in mapped
-            for shape in via.cell.shapes(index).each()
-            if shape.polygon is not None
-        )
-    for name in incomplete:
-        pins.ports.pop(name, None)
+    for pin, (level, index, polygon) in contacts:
+        if DefName(pin) not in pins.pin_errors:
+            pins.ports.setdefault(DefName(pin), []).append(
+                (level, index, polygon.moved(offset))
+            )
 
 
 def _unusable(path: str, error: object) -> str:
     return f"Could not read PORT geometry from '{path}': {error}"
 
 
-def unresolved_reason(macros: Sequence[MacroPins]) -> str:
-    """Explain unresolved hard-macro pins, naming each LEF that was unusable."""
+def unresolved_reason(errors: Sequence[str | None]) -> str:
+    """Explain unresolved hard-macro pins, with each one's LEF error, if any."""
     reason = (
         "Could not resolve a unique conductor for a hard-macro pin "
         "from its label or placed LEF PORT geometry."
     )
-    return " ".join([reason, *sorted({m.error for m in macros if m.error})])
+    return " ".join([reason, *sorted({error for error in errors if error})])
 
 
 def macro_pins(

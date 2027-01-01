@@ -169,6 +169,41 @@ def top_level_blocks(statements: str) -> Iterator[tuple[str, str, str]]:
         position = end.end(1)
 
 
+def statement_tokens(statements: str) -> Iterator[str]:
+    """The tokens of :func:`lef_statements` output, each ``;`` one of its own."""
+    return iter(statements.replace(";", " ; ").split())
+
+
+def _block_name(keyword: str, tokens: Iterator[str]) -> str | None:
+    """What ``END`` repeats to close this block; ``None`` for a bare ``END``."""
+    if keyword == "PIN":
+        return next(tokens, "")
+    return keyword if keyword == "TIMING" else None
+
+
+def pin_statements(tokens: Iterator[str]) -> Iterator[tuple[str, str, list[str]]]:
+    """``(pin, keyword, arguments)`` for each statement inside a ``PIN``, its
+    ``PORT`` blocks included. ``tokens`` starts right after ``MACRO name``, and
+    is read up to the macro's own ``END``."""
+    #: The open blocks, by the name that closes each. The macro comes first.
+    blocks: list[str | None] = [""]
+    for word in tokens:
+        keyword = word.upper()
+        if keyword == "END":
+            if blocks.pop() is not None:
+                next(tokens, None)
+            if not blocks:
+                return
+        elif keyword in ("PIN", "PORT", "OBS", "DENSITY", "TIMING"):
+            blocks.append(_block_name(keyword, tokens))
+        elif keyword != ";":
+            # A statement: its arguments run to the next ``;``.
+            args = list(iter(lambda: next(tokens, ";"), ";"))
+            pin = blocks[1] if len(blocks) > 1 else None
+            if pin is not None and args:
+                yield pin, keyword, args
+
+
 def _tokens_before(text: str, index: int, start: int = 0) -> list[str]:
     """Up to three tokens before ``index``, a ``;`` being a token of its own."""
     size = 64

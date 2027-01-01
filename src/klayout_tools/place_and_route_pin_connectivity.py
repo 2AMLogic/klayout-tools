@@ -27,7 +27,6 @@ from klayout_tools.extract_abstract import indexed_pin_candidate_points
 from klayout_tools.extract_spef import DefName, DefNetConnections, def_net_instance_pins
 from klayout_tools.lef_header import read_lef_header
 from klayout_tools.place_and_route_macro_pin_connectivity import (
-    MacroPins,
     macro_pins,
     unresolved_reason,
 )
@@ -204,7 +203,7 @@ def _measure(
     stream: _Stream, refs: DefNetConnections, outputs: set[tuple[str, str]]
 ) -> dict:
     opens, missing = [], []
-    unresolved: list[MacroPins] = []
+    unresolved: list[str | None] = []
     checked = 0
     for name in sorted(refs.routed_signals):
         terminals: list[Terminal] = list(refs.get(name, ()))
@@ -214,7 +213,11 @@ def _measure(
         access = {term: stream.terminal(*term) for term in terminals}
         absent = [term for term, islands in access.items() if not islands]
         if absent:
-            unresolved += [m for i, _ in absent if (m := stream.macros.get(i or ""))]
+            unresolved += [
+                macro.error_for(pin)
+                for inst, pin in absent
+                if (macro := stream.macros.get(inst or ""))
+            ]
             missing.append({"net": name, "pins": [_pin(term) for term in absent]})
             continue
         checked += 1
