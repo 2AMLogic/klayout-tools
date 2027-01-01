@@ -80,7 +80,7 @@ class _Stream:
         deck: ExtractionDeck,
         macros: Sequence[dict[str, Any]] = (),
         layer_map_path: str | None = None,
-        tech_lef: str | None = None,
+        lefs: Sequence[str] = (),
     ):
         import klayout.db as kdb
 
@@ -97,7 +97,7 @@ class _Stream:
             )
         self.deck = deck
         self.top = top
-        self.macros = macro_pins(self.layout, deck, macros, layer_map_path, tech_lef)
+        self.macros = macro_pins(self.layout, deck, macros, layer_map_path, lefs)
         self.graph = kdb.LayoutToNetlist(top.name, self.layout.dbu)
         self.metals = [region(self.layout, top, layer) for layer in deck.metals]
         for index, metal in enumerate(self.metals):
@@ -361,7 +361,7 @@ def _audit(
             get_extraction_deck(deck_name),
             macros,
             layer_map_path,
-            tech_lef,
+            (tech_lef, *cell_lefs) if tech_lef is not None else (),
         )
         outputs = {
             (macro["name"], pin["name"])

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ._tcl import tcl_literal
-from .lef_blocks import lef_statements, pin_statements, statement_tokens
+from .lef_blocks import lef_statements, pin_statements
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_macro_pg_contact import contact_report
 
@@ -49,7 +49,7 @@ def _lef_supply_pins(lef_path: str, cell: str) -> dict[str, list[str]]:
     """
     with open(lef_path, encoding="utf-8", errors="replace") as handle:
         statements = lef_statements(handle.read())
-    tokens = statement_tokens(statements)
+    tokens = iter(statements.replace(";", " ; ").split())
     uses: dict[str, str] = {}
     #: ``{pin: {layer: None}}``, an ordered set.
     layers: dict[str, dict[str, None]] = {}

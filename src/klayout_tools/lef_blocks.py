@@ -169,11 +169,6 @@ def top_level_blocks(statements: str) -> Iterator[tuple[str, str, str]]:
         position = end.end(1)
 
 
-def statement_tokens(statements: str) -> Iterator[str]:
-    """The tokens of :func:`lef_statements` output, each ``;`` one of its own."""
-    return iter(statements.replace(";", " ; ").split())
-
-
 def _block_name(keyword: str, tokens: Iterator[str]) -> str | None:
     """What ``END`` repeats to close this block; ``None`` for a bare ``END``."""
     if keyword == "PIN":

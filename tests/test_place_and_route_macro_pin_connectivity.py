@@ -1,78 +1,13 @@
 """Hard-macro signal terminals in the real DEF-to-GDS route audit (#12518)."""
 
-import klayout.db as kdb
 import pytest
 
-from klayout_tools import place_and_route_reports as reports
-from klayout_tools.place_and_route import run_place_and_route
+from _place_and_route_macro_pin_support import _PORT, _route
 from klayout_tools.place_and_route_macro_pin_connectivity import _port_vias
-from test_place_and_route import (
-    _setup_sg13g2_success_env,
-    _stub_openroad_success,
-    _write_tiny_cell_lef,
-)
-from test_place_and_route_congestion import _wrap_route_stdout
 from test_place_and_route_pin_connectivity import audit_process as audit_process
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git", "audit_process")
 
-_TECH = """VERSION 5.8 ;
-UNITS
-  DATABASE MICRONS 1000 ;
-END UNITS
-LAYER Metal2
-  TYPE ROUTING ;
-  DIRECTION HORIZONTAL ;
-  WIDTH 0.2 ;
-  PITCH 0.4 ;
-END Metal2
-LAYER Via2
-  TYPE CUT ;
-END Via2
-LAYER Metal3
-  TYPE ROUTING ;
-  DIRECTION VERTICAL ;
-  WIDTH 0.2 ;
-  PITCH 0.4 ;
-END Metal3
-LAYER Metal4
-  TYPE ROUTING ;
-  DIRECTION HORIZONTAL ;
-  WIDTH 0.2 ;
-  PITCH 0.4 ;
-END Metal4
-LAYER Via4
-  TYPE CUT ;
-END Via4
-LAYER Metal5
-  TYPE ROUTING ;
-  DIRECTION VERTICAL ;
-  WIDTH 0.2 ;
-  PITCH 0.4 ;
-END Metal5
-VIA V23
-  LAYER Metal2 ; RECT -0.1 -0.1 0.1 0.1 ;
-  LAYER Via2 ; RECT -0.05 -0.05 0.05 0.05 ;
-  LAYER Metal3 ; RECT -0.1 -0.1 0.1 0.1 ;
-END V23
-VIA V2
-  LAYER Metal4 ; RECT -0.1 -0.1 0.1 0.1 ;
-  LAYER Via4 ; RECT -0.05 -0.05 0.05 0.05 ;
-  LAYER Metal5 ; RECT -0.1 -0.1 0.1 0.1 ;
-END V2
-END LIBRARY
-"""
-_MAP = """Metal2 LEFPIN,NET,SPNET,PIN,VIA 10 0
-NAME Metal2/PIN 10 25
-Via2 VIA 29 0
-Metal3 LEFPIN,NET,SPNET,PIN,VIA 30 0
-NAME Metal3/PIN 30 25
-Metal4 LEFPIN,NET,SPNET,PIN,VIA 50 0
-NAME Metal4/PIN 50 25
-Via4 VIA 66 0
-Metal5 LEFPIN,NET,SPNET,PIN,VIA 67 0
-"""
-_PORT = "LAYER Metal2 ; RECT 0 1 0.6 1.6 ;"
 # No WIDTH of its own: the technology LEF supplies 0.2 um.
 _PATH = "LAYER Metal2 ; PATH 0.1 1.3 0.5 1.3 ;"
 _OTHER_PIN = "PIN {0} DIRECTION INPUT ; PORT {1} ; END END {0}"
@@ -85,6 +20,11 @@ _LOCAL_VIA = b"""VIA V23_1_0_0
   LAYER Metal5 ; RECT -0.1 -0.1 0.1 0.1 ;
 END V23_1_0_0
 """
+# A via whose name KLayout reads whole. V23 is another via, two layers down.
+_SEMICOLON_VIA = {
+    "port": "VIA 0.1 1.2 V23;X ;",
+    "comment": _LOCAL_VIA.replace(b"V23_1_0_0", b"V23;X"),
+}
 # Both on one point. With a FOREIGN the merge draws neither, so it accepts them.
 _SAME_VIA_CELL = {
     "foreign": "FOREIGN blk 0 0 ;",
@@ -92,139 +32,6 @@ _SAME_VIA_CELL = {
     "after": _OTHER_PIN.format("B", "VIA MASK 1 0.1 1.2 V23"),
     "comment": _LOCAL_VIA,
 }
-_LEF = """VERSION 5.8 ;
-MACRO blk
-  CLASS BLOCK ;
-  {foreign}
-  SIZE 2 BY 2 ;
-  {before}
-  PIN I
-    DIRECTION INPUT ;
-    PORT
-      {port}
-    END
-  END I
-  {after}
-END blk
-END LIBRARY
-"""
-_DEF = """VERSION 5.8 ;
-DESIGN gcd ;
-UNITS DISTANCE MICRONS 1000 ;
-DIEAREA ( 0 0 ) ( 10000 10000 ) ;
-COMPONENTS 2 ;
-- u blk + FIXED ( 5000 2000 ) {orient} ;
-- c logic + PLACED ( 5000 6000 ) N ;
-END COMPONENTS
-PINS 2 ;
-- A + NET sig + DIRECTION INPUT
-  + LAYER {layer} ( -100 -100 ) ( 100 100 ) + PLACED ( 1000 3200 ) N ;
-- CTRL + NET CTRL + DIRECTION INPUT
-  + LAYER Metal2 ( -100 -100 ) ( 100 100 ) + PLACED ( 1000 6050 ) N ;
-END PINS
-NETS 2 ;
-- sig ( PIN A ) ( u I ) + ROUTED {layer} ( 1000 3200 ) ( {end} 3200 ) {extra} ;
-- CTRL ( PIN CTRL ) ( c A ) + ROUTED Metal2 ( 1000 6050 ) ( {control} 6050 ) ;
-END NETS
-END DESIGN
-"""
-
-
-def _views(root):
-    lib = root / "libs.ref/sg13g2_stdcell"
-    (lib / "techlef/sg13g2_stdcell__nom.tlef").write_text(_TECH)
-    cell_lef = lib / "lef/sg13g2_stdcell.lef"
-    _write_tiny_cell_lef(cell_lef, "logic")
-    cell_lef.write_text(cell_lef.read_text().replace("met1", "Metal2"))
-    layout = kdb.Layout()
-    cell = layout.create_cell("logic")
-    cell.shapes(layout.layer(10, 0)).insert(kdb.Box(0, 0, 100, 100))
-    cell.shapes(layout.layer(10, 25)).insert(kdb.Text("A", 50, 50))
-    layout.write(str(lib / "gds/sg13g2_stdcell.gds"))
-    tech = root / "libs.tech/klayout/tech"
-    tech.mkdir(parents=True)
-    (tech / "ihp-sg13g2C.map").write_text(_MAP)
-
-
-def _macro_view(path, view):
-    layout = kdb.Layout()
-    cell = layout.create_cell("blk")
-    metal = cell.shapes(layout.layer(10, 0))
-    labels = cell.shapes(layout.layer(10, 25))
-    if view != "missing":
-        metal.insert(kdb.Box(0, 1000, 600, 1600))
-    if view in ("labeled", "duplicate"):
-        labels.insert(kdb.Text("I", 300, 1300))
-    if view in ("missing", "split", "duplicate", "remote-label"):
-        metal.insert(kdb.Box(1000, 1000, 1600, 1600))
-    if view in ("duplicate", "remote-label"):
-        labels.insert(kdb.Text("I", 1300, 1300))
-    if view == "via":  # V23, apart from the first pad
-        for layer, half in ((10, 100), (29, 50), (30, 100)):
-            box = kdb.Box(1300 - half, 1300 - half, 1300 + half, 1300 + half)
-            cell.shapes(layout.layer(layer, 0)).insert(box)
-    if view == "stacked-vias":  # V23 and V2, with no cut between them
-        for layer, half in ((10, 100), (29, 50), (30, 100), (50, 100), (66, 50)):
-            box = kdb.Box(100 - half, 1200 - half, 100 + half, 1200 + half)
-            cell.shapes(layout.layer(layer, 0)).insert(box)
-        cell.shapes(layout.layer(67, 0)).insert(kdb.Box(0, 1100, 200, 1300))
-    layout.write(str(path))
-
-
-def _route(
-    tmp_path,
-    monkeypatch,
-    *,
-    view="abstract",
-    foreign="",
-    port=_PORT,
-    orient="N",
-    layer="Metal2",
-    end=5100,
-    control=5050,
-    extra="",
-    master="blk",
-    lef_name="blk.lef",
-    comment=b"",
-    before="",
-    after="",
-    **options,
-):
-    macro = {"instance": "u", "cell": "blk", "lef": lef_name, "x_um": 5, "y_um": 2}
-    lef = _LEF.replace("blk", master).format(
-        foreign=foreign, port=port, before=before, after=after
-    )
-    (tmp_path / lef_name).write_bytes(comment + lef.encode())
-    if view != "abstract":
-        macro["gds"] = "blk.gds"
-        _macro_view(tmp_path / "blk.gds", view)
-    request = _setup_sg13g2_success_env(
-        tmp_path, monkeypatch, macros=[macro], **options
-    )
-    _views(tmp_path / "install/ihp-sg13g2C")
-    definition = _DEF.format(
-        orient=orient, layer=layer, end=end, control=control, extra=extra
-    )
-    _stub_openroad_success(
-        monkeypatch,
-        def_text=definition,
-        verilog_text="module gcd(A, CTRL); input A, CTRL; wire sig; assign sig = A; "
-        "blk u(.I(sig)); logic c(.A(CTRL)); endmodule\n",
-    )
-    _wrap_route_stdout(
-        monkeypatch,
-        f"{reports.ROUTING_COMPLETENESS_BEGIN}\n"
-        "KLT_ROUTING_COMPLETENESS signal_nets=2 unrouted=0\n"
-        f"{reports.ROUTING_COMPLETENESS_END}",
-        {},
-    )
-    report = run_place_and_route(request)
-    comp = report["congestion"]["completeness"]
-    return (
-        report["status"],
-        comp["partially_routed_net_count"],
-        comp["pin_connectivity"],
-    )
 
 
 @pytest.mark.parametrize("view", ["abstract", "unlabeled", "labeled"])
@@ -263,6 +70,19 @@ def test_wire_reaches_edge_of_placed_port(
         {"view": "unlabeled", "end": 4000, "port": "VIA 0.3 1.3 V23 ;"},
         {"view": "stacked-vias", "port": "VIA 0.1 1.2 V2 ;", "after": _OTHER_VIA},
         {"view": "stacked-vias", **_SAME_VIA_CELL},
+        {"view": "stacked-vias", **_SEMICOLON_VIA},
+        {
+            "view": "unlabeled",
+            "end": 4000,
+            "port": "VIA 0.1 1.2 V23 ;",
+            "via_in_cell_lef": True,
+        },
+        # KLayout uses the last FOREIGN. The first would put the port off the pad.
+        {
+            "view": "unlabeled",
+            "end": 4000,
+            "foreign": "FOREIGN blk 0 9 ; FOREIGN blk 0 0 ;",
+        },
     ],
     ids=[
         "gap",
@@ -280,6 +100,9 @@ def test_wire_reaches_edge_of_placed_port(
         "port-via",
         "port-via-above-another",
         "port-via-named-like-a-masked-one",
+        "port-via-with-semicolon",
+        "port-via-defined-in-cell-lef",
+        "last-foreign",
     ],
 )
 def test_isolated_drawn_pad_fails_route(tmp_path, monkeypatch, case):
@@ -327,6 +150,18 @@ def test_undefined_port_via_names_pin_and_via(tmp_path, monkeypatch):
     assert "ALSO_UNDEFINED" not in check["reason"]
 
 
+def test_via_that_klayout_reads_differently_is_not_trusted(tmp_path, monkeypatch):
+    """``V23;END`` is one name for KLayout. Here it looks like V23 and an END."""
+    _, _, check = _route(
+        tmp_path,
+        monkeypatch,
+        port="VIA 0.1 1.2 V23;END ;",
+        comment=_LOCAL_VIA.replace(b"V23_1_0_0", b"V23;END"),
+    )
+    assert check["status"] == "unchecked"
+    assert "KLayout reads other vias in its PORTs" in check["reason"]
+
+
 def test_port_vias_belong_to_their_own_pin():
     body = """
       PIN VIA DIRECTION INPUT ; PORT LAYER VIA ; RECT 0 0 1 1 ; END END VIA
@@ -337,6 +172,7 @@ def test_port_vias_belong_to_their_own_pin():
       PIN pin PORT LAYER M1 ; RECT 0 0 1 1 ; END END pin
       PIN B PORT VIA 9 9 V12 ; END END B
       PIN obs PORT VIA 1 1 V12 ; END END obs PIN C PORT VIA 2 2 V12;END END C
+      PIN I;B PORT VIA 3 3 V12;X ; VIA 4 4 V12;VIA 5 5 V12 ; END END I;B
     """
     assert _port_vias(body) == [
         ("A", "1 2 V12"),
@@ -346,6 +182,9 @@ def test_port_vias_belong_to_their_own_pin():
         ("B", "9 9 V12"),
         ("obs", "1 1 V12"),
         ("C", "2 2 V12"),
+        ("I;B", "3 3 V12;X"),
+        ("I;B", "4 4 V12"),
+        ("I;B", "5 5 V12"),
     ]
 
 
@@ -379,7 +218,15 @@ def test_via_landing_on_pin_layer_counts(tmp_path, monkeypatch, view):
             "port": "VIA 0.1 1.2 V23_1_0_0 ;",
             "comment": _LOCAL_VIA,
         },
+        {"layer": "Metal4", **_SEMICOLON_VIA},
+        {"port": "VIA 0.1 1.2 V23 ;", "via_in_cell_lef": True},
         {"port": "LAYER Metal2 ; POLYGON 0 1 0.6 1 0.6 1.2 0.2 1.2 0.2 1.6 0 1.6 ;"},
+        {"foreign": "FOREIGN alt 0 0 ; FOREIGN blk 0 0.6 ;"},
+        {
+            "port": "VIA 0.1 1.2 V23 ;",
+            "after": "OBS LAYER Metal3 ; RECT ITERATE 0 0 0.1 0.1 DO 2 BY 1 STEP 1 0 ; "
+            "VIA ITERATE 1 0.2 V23 DO 2 BY 1 STEP 0.5 0 ; END",
+        },
     ],
     ids=[
         "bound-lef-finer-dbu",
@@ -390,7 +237,11 @@ def test_via_landing_on_pin_layer_counts(tmp_path, monkeypatch, view):
         "via-array",
         "via-array-signed-count",
         "via-defined-in-macro-lef",
+        "via-with-semicolon",
+        "via-defined-in-cell-lef",
         "polygon",
+        "last-foreign",
+        "obstruction-arrays",
     ],
 )
 def test_placed_port_geometry(tmp_path, monkeypatch, case):
@@ -425,6 +276,17 @@ def test_placed_port_geometry(tmp_path, monkeypatch, case):
         {"port": "VIA 0.1 1.2 V2 ;", "after": "OBS VIA 0.1 1.2 V23 ; END"},
         {"view": "unlabeled", "port": "VIA 0.1 1.2 V ; VIA 0.1 1.2 V23 ;"},
         _SAME_VIA_CELL,
+        _SEMICOLON_VIA,
+        {
+            "port": "VIA 0.1 1.2 V2 ;",
+            "after": _OTHER_PIN.format("I;B", "VIA 0.1 1.2 V23"),
+        },
+        # The first FOREIGN would leave the port on the wire.
+        {
+            "foreign": "FOREIGN alt 0 0 ; FOREIGN blk 0 0.6 ;",
+            "port": "LAYER Metal2 ; RECT 0 1.6 0.6 2 ;",
+        },
+        {"foreign": "FOREIGN blk 0 0.6 ;", "port": "LAYER Metal2 ; RECT 0 1.6 0.6 2 ;"},
         # Both segments are in the same DEF net and hit a single LEF RECT.
         {"extra": "NEW Metal2 ( 5500 3200 ) ( 5800 3200 )"},
     ],
@@ -447,6 +309,10 @@ def test_placed_port_geometry(tmp_path, monkeypatch, case):
         "via-above-obstruction",
         "undefined-via-name-prefix",
         "via-named-like-a-masked-one",
+        "via-with-semicolon",
+        "via-above-pin-with-semicolon",
+        "last-foreign-gap",
+        "single-foreign-gap",
         "disconnected-wires",
     ],
 )
