@@ -145,23 +145,10 @@ def test_a_supervisor_that_must_be_killed_takes_the_worker_with_it(monkeypatch):
             os.close(held)
 
 
-def test_group_termination_with_a_host_handler_reaps_the_worker():
-    script = """
-import os
-import signal
-import time
-from klayout_tools.lvs_timeout import run_with_deadline
-
-signal.signal(signal.SIGTERM, lambda signum, frame: os._exit(128 + signum))
-
-def compare():
-    # Model a native compare that cannot act on SIGTERM while it is running.
-    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
-    print(os.getpid(), flush=True)
-    time.sleep(60)
-
-run_with_deadline(compare, 60, {})
-"""
+def _assert_group_sigterm_reaps_the_worker(script):
+    """Run ``script``, a caller in a session of its own whose worker prints
+    its PID, and SIGTERM the caller's group once that worker is up: the caller
+    ends as its handler says, with the worker gone, before any cleanup."""
     caller = subprocess.Popen(
         [sys.executable, "-c", script],
         stdout=subprocess.PIPE,
@@ -184,6 +171,66 @@ run_with_deadline(compare, 60, {})
             with suppress(ProcessLookupError):
                 os.kill(worker_pid, signal.SIGKILL)
         caller.wait()
+
+
+def test_group_termination_with_a_host_handler_reaps_the_worker():
+    script = """
+import os
+import signal
+import time
+from klayout_tools.lvs_timeout import run_with_deadline
+
+signal.signal(signal.SIGTERM, lambda signum, frame: os._exit(128 + signum))
+
+def compare():
+    # Model a native compare that cannot act on SIGTERM while it is running.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    print(os.getpid(), flush=True)
+    time.sleep(60)
+
+run_with_deadline(compare, 60, {})
+"""
+    _assert_group_sigterm_reaps_the_worker(script)
+
+
+def test_group_termination_pending_in_the_caller_reaps_the_worker():
+    """The signal that trips the host's handler does not always interrupt the
+    caller's wait for the result (issue #12515). CPython runs a Python-level
+    handler only from the eval loop, so one left pending while the main thread
+    is in a blocking poll is not run until that poll returns: with one poll
+    per heartbeat, 30 s here, while the supervisor and the worker held the
+    caller's pipes open. Make the state on demand: the kernel gives the
+    group's SIGTERM to a thread that does not block it, so with the main
+    thread blocking it only a sibling thread takes the signal, and the
+    handler is pending in the main thread throughout its wait."""
+    script = """
+import os
+import signal
+import threading
+import time
+from klayout_tools.lvs_timeout import run_with_deadline
+
+signal.signal(signal.SIGTERM, lambda signum, frame: os._exit(128 + signum))
+
+def compare():
+    # Model a native compare that cannot act on SIGTERM while it is running.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    print(os.getpid(), flush=True)
+    time.sleep(60)
+
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+taking = threading.Event()
+
+def sibling():
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})
+    taking.set()
+    time.sleep(120)
+
+threading.Thread(target=sibling, daemon=True).start()
+taking.wait()
+run_with_deadline(compare, 60, {})
+"""
+    _assert_group_sigterm_reaps_the_worker(script)
 
 
 def test_normal_exit_during_a_daemon_threads_compare_reaps_the_worker():
