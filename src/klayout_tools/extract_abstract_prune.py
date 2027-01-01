@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import extract_abstract_trace as walk
 from .extract_abstract import _abstract_cell_mask_layers, _resolve_abstract_cell_pins
+from .extract_abstract_trace import cover_bridges as cover_bridges
 from .extract_abstract_trace import poly_cut_pairs as poly_cut_pairs
 from .extract_dead_metal import skipped
 
@@ -109,7 +110,7 @@ class PrunedInteriors:
 
         dropped: dict[Pair, kdb.Region] = {}
         for pair, side in self._sides.items() if wanted else ():
-            dropped[pair] = _flat(kdb.Region(top_cell.begin_shapes_rec(side)))
+            dropped[pair] = walk.flat(kdb.Region(top_cell.begin_shapes_rec(side)))
         for cell_index in self._hidden:
             cell = layout.cell(cell_index)
             _put_back(cell, self._ghosts)
@@ -138,7 +139,7 @@ def prune_abstract_interiors(
     lef_layer_roles: dict[str, str],
     bridges: Sequence[tuple[kdb.Region | None, Sequence[Pair]]],
     via_bridges: dict[int, kdb.Region] | None,
-    whole_geometry_readers: Sequence[Any],
+    readers: Sequence[Any],
 ) -> PrunedInteriors:
     """Drop each LEF-backed abstracted cell type's unobservable routing from
     ``layout``, in place. Runs after erasure and before extraction.
@@ -146,12 +147,12 @@ def prune_abstract_interiors(
     ``bridges`` are top-frame covers restored after erasure (well ties,
     terminal poly), each with every routing layer the extractor connects it to;
     ``via_bridges`` the capacitor via exclusions by ``vias`` index. Any truthy
-    ``whole_geometry_readers`` entry keeps everything.
+    ``readers`` entry keeps everything.
     """
     if (
         not lef_macros
         or not instances
-        or any(whole_geometry_readers)
+        or any(readers)
         or not walk.traceable_deck(deck)
         or walk.has_annotation_geometry(layout, top_cell)
     ):
@@ -232,21 +233,12 @@ def _worth_pruning(
         return False
     if any(abs(t.mag - 1.0) >= 1e-9 or abs(t.angle % 90.0) >= 1e-9 for t in transforms):
         return False
+    if not walk.rigid_subtree(cell):
+        return False
     import klayout.db as kdb
 
     regions = (kdb.Region(cell.begin_shapes_rec(i)) for i in layers.values())
     return sum(r.count() for r in regions) >= max(walk.MIN_INTERIOR_SHAPES, 1)
-
-
-def _flat(region: kdb.Region) -> kdb.Region:
-    """``region`` detached from the layout, with its shapes kept as drawn.
-
-    A region built from a shape iterator reads the layout when it is used, so
-    it has to be materialized before the layout changes underneath it.
-    """
-    region.merged_semantics = False
-    region.flatten()
-    return region
 
 
 def _read_interior(
@@ -258,7 +250,7 @@ def _read_interior(
     merged: dict[Pair, kdb.Region] = {}
     hull = kdb.Box()
     for pair, index in layers.items():
-        drawn[pair] = _flat(kdb.Region(cell.begin_shapes_rec(index)))
+        drawn[pair] = walk.flat(kdb.Region(cell.begin_shapes_rec(index)))
         merged[pair] = drawn[pair].merged()
         hull += drawn[pair].bbox()
     return _Interior(transforms, drawn, merged, hull.enlarged(2, 2))
@@ -320,7 +312,7 @@ def _surroundings(
             if not region.is_empty():
                 found[pair] += region.transformed(inverse)
         shapes = top_cell.begin_shapes_rec_touching(probes, box)
-        found["probe"] += _flat(kdb.Region(shapes)).transformed(inverse)
+        found["probe"] += walk.flat(kdb.Region(shapes)).transformed(inverse)
         for i, index in labels.items():
             shapes = top_cell.begin_shapes_rec_touching(index, box)
             shapes.unselect_cells(black_boxes)
@@ -349,13 +341,13 @@ def _around(
 
     shapes = top_cell.begin_shapes_rec_touching(indexes[0], box)
     shapes.unselect_cells(hidden)
-    region = _flat(kdb.Region(shapes))
+    region = walk.flat(kdb.Region(shapes))
     for cell_index, trans in beside:
         near = box.transformed(trans.inverted())
         for layer_index in set(indexes):
             cell = layout.cell(cell_index)
             shapes = cell.begin_shapes_rec_touching(layer_index, near)
-            region += _flat(kdb.Region(shapes)).transformed(trans)
+            region += walk.flat(kdb.Region(shapes)).transformed(trans)
     return region
 
 

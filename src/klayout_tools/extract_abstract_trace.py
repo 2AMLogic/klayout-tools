@@ -182,6 +182,49 @@ def poly_cut_pairs(deck: ExtractionDeck) -> list[Pair]:
     ]
 
 
+def rigid_subtree(cell: kdb.Cell) -> bool:
+    """Whether every placement inside ``cell``'s subtree is rigid and on-axis.
+
+    Retained shapes are read in the cell's own frame and re-inserted flat, so
+    a descendant's geometry passes through one extra rounding to the integer
+    database grid. Under a scaled or off-axis descendant placement that can
+    land an edge a DBU away from where the hierarchy puts it, which shorts or
+    opens parent wiring that abuts the macro. Only the macro's own placements
+    are checked by the caller; this covers the placements *inside* it.
+    """
+    layout = cell.layout()
+    for index in (cell.cell_index(), *cell.called_cells()):
+        for inst in layout.cell(index).each_inst():
+            trans = inst.cell_inst.cplx_trans
+            if abs(trans.mag - 1.0) >= 1e-9 or abs(trans.angle % 90.0) >= 1e-9:
+                return False
+    return True
+
+
+def flat(region: kdb.Region) -> kdb.Region:
+    """``region`` detached from the layout, with its shapes kept as drawn.
+
+    A region built from a shape iterator reads the layout when it is used, so
+    it has to be materialized before the layout changes underneath it.
+    """
+    region.merged_semantics = False
+    region.flatten()
+    return region
+
+
+def cover_bridges(
+    deck: ExtractionDeck, terminal_poly: Any, well_tie: Any
+) -> tuple[tuple[Any, tuple[Pair, ...]], ...]:
+    """The restored covers, each with every routing layer the extractor joins
+    it to. A restored terminal polygon joins the ordinary contact and every
+    sub-metal cut declared ``joins: "poly"`` (``connect_terminal_poly``), so a
+    cut reaching it makes that cut observable too (#12398)."""
+    return (
+        (terminal_poly, (deck.contact, *poly_cut_pairs(deck))),
+        (well_tie, (deck.contact,)),
+    )
+
+
 def partners(deck: ExtractionDeck) -> dict[Pair, set[Pair]]:
     """For each routing layer, the layers whose outside geometry can join it,
     directly or as the other terminal of a device read off it."""
@@ -198,6 +241,7 @@ def partners(deck: ExtractionDeck) -> dict[Pair, set[Pair]]:
 
     found: dict[Pair, set[Any]] = defaultdict(set)
     found[deck.contact] |= {deck.contact, deck.poly, deck.active, deck.tap} | subs
+    found[deck.contact] |= _contact_terminals(deck)
     for i, metal in enumerate(metals):
         found[metal] |= {metal, *vias[max(i - 1, 0) : i + 1]} | overlays | subs
         if i == 0:
@@ -215,6 +259,26 @@ def partners(deck: ExtractionDeck) -> dict[Pair, set[Pair]]:
     for layers in found.values():
         layers.discard(None)
     return found
+
+
+def _contact_terminals(deck: ExtractionDeck) -> set[Any]:
+    """Declared device-terminal layers the extractor joins to ``deck.contact``.
+
+    A junction device may declare a terminal on a layer of its own rather than
+    on ``deck.active``; ``extract_passive_regions`` connects such a terminal to
+    the ordinary contact, so outside terminal geometry can reach a macro's
+    contact-level routing. Terminals resolved against a well or the substrate
+    instead are already covered by the substrate pairs.
+    """
+    wired: set[Any] = set()
+    for diode in deck.diodes:
+        for layer, well in (
+            (diode.anode, None),
+            (diode.cathode, diode.cathode_well),
+        ):
+            if well is None and layer is not None and layer != deck.nwell:
+                wired.add(layer)
+    return wired
 
 
 def links(deck: ExtractionDeck) -> list[tuple[Pair, Pair]]:
@@ -316,6 +380,17 @@ def ambiguous_probe(
         for pair in found
         if pair in layers and not top_cell.bbox(layers[pair]).empty()
     }
+    # Device recognition runs after pruning and subtracts a resistor body from
+    # its own conductor, so metal drawn at the point is not necessarily metal
+    # the connectivity pass sees there.
+    cut_out = {
+        metal: {
+            spec.marker
+            for spec in deck.resistors
+            if spec.body == metal and spec.marker is not None
+        }
+        for metal in deck.metals
+    }
     points = top_cell.begin_shapes_rec(probes)
     while not points.at_end():
         box = points.shape().bbox().transformed(points.trans())
@@ -333,7 +408,36 @@ def ambiguous_probe(
                 kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box), at
             ):
                 return True
+            if _recognised_away(layout, top_cell, layers, cut_out[metal], at):
+                return True
         points.next()
+    return False
+
+
+def _recognised_away(
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    layers: dict[Pair, int],
+    markers: set[Any],
+    at: kdb.Box,
+) -> bool:
+    """Whether a device-recognition marker covers the probe point ``at``.
+
+    The metal that joins two cuts at the point is then taken out of the
+    connectivity metal by device recognition, leaving the cuts on independent
+    nets again -- the ambiguity the caller guards against.
+    """
+    import klayout.db as kdb
+
+    for marker in markers:
+        index = layers.get(marker)
+        if index is None:
+            index = layout.find_layer(*marker)
+        if index is None:
+            continue
+        shapes = kdb.RecursiveShapeIterator(layout, top_cell, index, at)
+        if _reaches(shapes, at):
+            return True
     return False
 
 

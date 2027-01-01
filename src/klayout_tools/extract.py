@@ -217,7 +217,7 @@ from .extract_abstract_poly import connect_terminal_poly, terminal_poly
 from .extract_abstract_prune import (
     UNPRUNED,
     PrunedInteriors,
-    poly_cut_pairs,
+    cover_bridges,
     prune_abstract_interiors,
 )
 
@@ -3550,20 +3550,9 @@ def extract_netlist_from_layout(
         lef_macros,
         candidates=abstract_cell_local_candidates,
         lef_layer_roles=abstract_cell_lef_layer_roles,
-        bridges=(
-            # A restored terminal polygon joins the ordinary contact and every
-            # sub-metal cut declared `joins: "poly"` (`connect_terminal_poly`),
-            # so a cut reaching it makes that cut observable too (#12398).
-            (terminal_poly_cover, (deck.contact, *poly_cut_pairs(deck))),
-            (abstract_well_tie_cover, (deck.contact,)),
-        ),
+        bridges=cover_bridges(deck, terminal_poly_cover, abstract_well_tie_cover),
         via_bridges=abstract_capacitor_top_via_exclusions,
-        whole_geometry_readers=(
-            parasitics_deck,
-            def_net_names,
-            probes,
-            pin_source_cells,
-        ),
+        readers=(parasitics_deck, def_net_names, probes, pin_source_cells),
     )
 
     (

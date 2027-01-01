@@ -66,7 +66,7 @@ def _extract_both(tmp_path, monkeypatch, layout, deck, patterns=("MAC",), **opti
         deck,
         output=str(pruned_path),
         top="top",
-        abstract_cell_patterns=("MAC",),
+        abstract_cell_patterns=patterns,
         **options,
     )
     return full, pruned, full_path, pruned_path
