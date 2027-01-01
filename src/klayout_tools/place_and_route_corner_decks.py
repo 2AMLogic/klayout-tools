@@ -71,15 +71,22 @@ def _sweep_macro_libs(
     return paths
 
 
-def sweep_load_lines(decks: Sequence[tuple[str, Sequence[str]]]) -> list[str]:
-    """Tcl loading each ``(corner name, liberty paths)`` entry of the post-route
-    sweep into its own corner, on either OpenSTA command set (issue #12383).
+def corner_load_lines(
+    decks: Sequence[tuple[str, Sequence[str]]], *, current: str | None = None
+) -> list[str]:
+    """Tcl loading each ``(corner name, liberty paths)`` entry into its own
+    corner, on either OpenSTA command set (issue #12383). The post-route sweep
+    and the repair sessions both load through it.
 
     With ``define_corners``, the corners are declared first and each deck binds
     as it is read (``read_liberty -corner``). OpenROAD 26Q4 builds have neither:
     every deck is read, then ``define_scene`` binds each corner's own decks by
     the file name they were read under. The script tests for ``define_corners``
     because some builds that have it also have ``define_scene``.
+
+    ``current`` names the corner that commands which act on a single one use.
+    ``define_corners`` takes the first corner for that and ``define_scene``
+    the last, so the ``define_scene`` branch selects it with ``set_scene``.
     """
     corner_lines = [
         "define_corners " + " ".join(tcl_literal(name) for name, _ in decks),
@@ -102,6 +109,7 @@ def sweep_load_lines(decks: Sequence[tuple[str, Sequence[str]]]) -> list[str]:
             f"-liberty [list {' '.join(map(tcl_literal, paths))}]"
             for name, paths in sorted(decks, key=lambda deck: deck[0] == "default")
         ),
+        *([f"set_scene {tcl_literal(current)}"] if current is not None else []),
     ]
     return [
         "if {[llength [info commands define_corners]]} {",
@@ -209,8 +217,8 @@ class RepairCorners:
     every stage's single-corner load."""
 
     #: ``(corner name, liberty paths)``, the standard-cell deck first and then
-    #: each macro's. ``pdk.corner`` leads: the first corner defined is
-    #: OpenSTA's default one.
+    #: each macro's. ``pdk.corner`` leads, and is the current corner of the
+    #: sessions that load them all.
     decks: tuple[tuple[str, tuple[str, ...]], ...] = ()
     #: ``(liberty path, :func:`liberty_identity`)`` for every deck, taken once
     #: before the first stage: what the stages must read, what ``--resume`` keys
@@ -227,18 +235,11 @@ class RepairCorners:
 
     def load_lines(self, stage: str, default_lines: list[str]) -> list[str]:
         """``stage``'s ``read_liberty`` lines: ``default_lines`` unless the
-        stage repairs under several corners, which needs ``define_corners``
-        before any ``read_liberty`` (OpenSTA ``STA-482``)."""
+        stage repairs at the repair corners, each of which binds its own decks
+        (:func:`corner_load_lines`). ``pdk.corner`` stays the current one."""
         if not self.decks or stage not in REPAIR_STAGES:
             return default_lines
-        return [
-            "define_corners " + " ".join(map(tcl_literal, self.names)),
-            *(
-                f"read_liberty -corner {tcl_literal(name)} {tcl_literal(path)}"
-                for name, paths in self.decks
-                for path in paths
-            ),
-        ]
+        return corner_load_lines(self.decks, current=self.names[0])
 
     def adapt_lines(self, stage: str, lines: list[str]) -> list[str]:
         """``stage``'s finished script with what OpenROAD needs once several
@@ -246,9 +247,11 @@ class RepairCorners:
 
         - ``report_power_metric`` must name one (``pdk.corner``): it has no
           default and fails the stage (``STA-0103``).
-        - ``clock_tree_synthesis`` must insert no dummy loads: it picks them
-          from every corner's library but can place only the first's, and
-          fails the stage on any other (``CTS-0118``)."""
+        - ``clock_tree_synthesis`` must insert no dummy loads: with
+          ``define_corners`` it picks them from every corner's library but can
+          place only the first's, and fails the stage on any other
+          (``CTS-0118``). 26Q4 builds did not, but get the same flag so both
+          command sets behave alike."""
         if len(self.decks) < 2 or stage not in REPAIR_STAGES:
             return lines
         suffixes = {

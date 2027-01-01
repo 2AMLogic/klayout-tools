@@ -3553,12 +3553,25 @@ example setup at a slow corner and hold at a fast one:
 }
 ```
 
-Each session runs `define_corners` and reads every corner's standard-cell deck
-and every `macros[].lib` resolved for it with `read_liberty -corner`. OpenROAD
-26Q4 builds have neither command, so `repair_corners` does not work on them yet
-(issue #12392).
+Each session loads every corner's standard-cell deck, and every `macros[].lib`
+resolved for that corner, into a corner of its own.
 `pdk.corner` is always loaded and comes first, whether or not the list names
 it. Corner names are the ones `pdk.sweep_corners` takes.
+
+**Both OpenSTA command sets load the corners (issue #12392).** As in the
+post-route sweep, the script checks for `define_corners` when it runs. Where it
+exists, the session declares the corners and reads each deck with
+`read_liberty -corner`. OpenROAD 26Q4 builds removed both, so there the session
+reads every deck with `read_liberty`, binds each corner's own with
+`define_scene`, and selects `pdk.corner` with `set_scene` (the last corner
+defined would otherwise be the current one, and repair's buffering depends on
+it). Checked live on 2027-01-01 against `26Q3-1510-g6cb3f2b704`
+(`define_corners`) and `26Q4-4490-g51b519df38` (`define_scene`): on both,
+`route` runs with three repair corners and with `pdk.corner` alone completed,
+and setup, hold and maximum-slew violations present only at a corner other than
+`pdk.corner` were reported, and repair had reduced or removed them by the end of
+`cts`. The two builds' resizers differ, so their repaired layouts and slacks do
+too.
 
 **At `place` and `cts`, the timing fields cover all loaded repair corners.**
 OpenSTA reports slack, total negative slack and `fmax_mhz` for the combined
@@ -3612,10 +3625,11 @@ them when `target_stage` is `place` or `cts`. Power still uses `pdk.corner`.
   response are unchanged.
 - One wire RC model serves every corner: interconnect RC is not varied.
 - **CTS inserts no dummy loads** when more than one corner is loaded (`cts`
-  adds `-dont_use_dummy_load`): OpenROAD picks them from every loaded library
-  but can place only the first corner's, and fails on any other (`CTS-0118`).
-  The clock tree's load balance, and so its skew, can differ from a
-  single-corner run's.
+  adds `-dont_use_dummy_load`), on either command set. With `define_corners`,
+  OpenROAD picks them from every loaded library but can place only the first
+  corner's, and fails on any other (`CTS-0118`). `26Q4-4490` inserted them
+  without that error, but gets the same flag so the two behave alike. The clock
+  tree's load balance, and so its skew, can differ from a single-corner run's.
 - With a generated clock, a session holding several corners can pair one
   corner's clock delay with another's data path
   ([issue #10681](#clock-mode-clock_mode-issue-10681)), so the `cts` slacks

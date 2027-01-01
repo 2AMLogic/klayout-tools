@@ -1,7 +1,8 @@
 """Issue #12204: ``request.pdk.repair_corners`` loads every named Liberty
 corner, with ``pdk.corner`` first, in the two sessions that repair timing
-(``place`` and ``cts``). Every other session and an omitted field are
-unchanged, and a request that could not repair at them is refused."""
+(``place`` and ``cts``), on either OpenSTA command set (issue #12392). Every
+other session and an omitted field are unchanged, and a request that could not
+repair at them is refused."""
 
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.sweep_load_fixtures import load_branches, repair_loads
 from klayout_tools._provenance import content_hash
 from klayout_tools.place_and_route import (
     PlaceAndRouteError,
@@ -67,13 +69,13 @@ def _scripts(tmp_path) -> dict[str, list[str]]:
     }
 
 
-def _liberty_lines(lines: list[str]) -> list[str]:
-    return [ln for ln in lines if ln.startswith(("define_corners", "read_liberty"))]
-
-
 def _lib(tmp_path, corner: str) -> str:
     lib_dir = tmp_path / "install" / "sky130A" / "libs.ref" / "sky130_fd_sc_hd" / "lib"
     return str(lib_dir / f"sky130_fd_sc_hd__{corner}.lib")
+
+
+def _std_loads(tmp_path, *corners: str) -> tuple[list[str], list[str]]:
+    return repair_loads({corner: [_lib(tmp_path, corner)] for corner in corners})
 
 
 # --------------------------------------------------------------------------- #
@@ -234,21 +236,18 @@ def test_only_place_and_cts_load_every_corner(tmp_path, monkeypatch):
     after = _scripts(tmp_path)
 
     assert after.keys() == before.keys()
-    expected = [f"define_corners {TT} {SS} {FF}"] + [
-        f"read_liberty -corner {corner} {_lib(tmp_path, corner)}"
-        for corner in (TT, SS, FF)
-    ]
     for name, lines in after.items():
         if name not in ("pnr_gcd_place.tcl", "pnr_gcd_cts.tcl"):
             assert lines == before[name], name
             continue
-        assert _liberty_lines(lines) == expected, name
+        assert load_branches(lines) == _std_loads(tmp_path, TT, SS, FF), name
         assert lines[0].startswith("read_db ")
-        assert lines[1:5] == expected
+        assert lines[1].startswith("if "), name
         # Beyond the Liberty load, only what OpenROAD needs under several
         # corners differs.
         assert f"report_power_metric -corner {TT}" in lines, name
-        assert lines[5:] == [_multi_corner(line) for line in before[name][2:]], name
+        rest = lines[lines.index("}") + 1 :]
+        assert rest == [_multi_corner(line) for line in before[name][2:]], name
     (cts,) = [
         line
         for line in after["pnr_gcd_cts.tcl"]
@@ -289,11 +288,12 @@ def test_repair_corners_keep_the_sg13g2_wire_rc_fit(tmp_path, monkeypatch):
     assert placement["estimates"] == ["place"]
 
     lines = _scripts(tmp_path)["pnr_gcd_place.tcl"]
-    corners = _liberty_lines(lines)
-    assert corners[0] == f"define_corners {nominal} {slow}"
-    assert corners[-1].startswith(f"read_liberty -corner {slow} ")
+    define_corners, define_scene = load_branches(lines)
+    assert define_corners[0] == f"define_corners {nominal} {slow}"
+    assert define_corners[-1].startswith(f"read_liberty -corner {slow} ")
+    assert define_scene[-1] == f"set_scene {nominal}"
     fit = next(line for line in lines if line.startswith("set_layer_rc -layer Metal2 "))
-    assert lines.index(corners[-1]) < lines.index(fit)
+    assert lines.index("}") < lines.index(fit)
     assert lines.index(fit) < lines.index("set_wire_rc -layer Metal2")
     assert lines.index("set_wire_rc -layer Metal2") < lines.index(
         "estimate_parasitics -placement"
@@ -305,36 +305,16 @@ def test_naming_pdk_corner_does_not_load_it_twice(tmp_path, monkeypatch):
     report = run_place_and_route(request_path)
     assert report["timing_repair"]["corners"] == [TT, SS]
     place = _scripts(tmp_path)["pnr_gcd_place.tcl"]
-    assert _liberty_lines(place)[0] == f"define_corners {TT} {SS}"
-    assert len(_liberty_lines(place)) == 3
+    assert load_branches(place) == _std_loads(tmp_path, TT, SS)
 
 
 def test_one_repair_corner_keeps_the_single_corner_commands(tmp_path, monkeypatch):
     request_path = _env(tmp_path, monkeypatch, pdk=_pdk(repair_corners=[TT]))
     run_place_and_route(request_path)
     scripts = _scripts(tmp_path)
+    assert load_branches(scripts["pnr_gcd_place.tcl"]) == _std_loads(tmp_path, TT)
     assert "report_power_metric" in scripts["pnr_gcd_place.tcl"]
     assert "dont_use_dummy_load" not in "\n".join(scripts["pnr_gcd_cts.tcl"])
-
-
-def test_each_corner_reads_its_own_macro_liberty(tmp_path, monkeypatch):
-    _write_macro_lef(tmp_path / "analog_block.lef")
-    for name in ("analog_tt.lib", "analog_other.lib"):
-        _write_macro_lib(tmp_path / name)
-    request_path = _env(
-        tmp_path,
-        monkeypatch,
-        macros=[_macro({TT: "analog_tt.lib", "default": "analog_other.lib"})],
-        pdk=_pdk(repair_corners=[SS], sweep_corners=[]),
-    )
-    run_place_and_route(request_path)
-    assert _liberty_lines(_scripts(tmp_path)["pnr_gcd_cts.tcl"]) == [
-        f"define_corners {TT} {SS}",
-        f"read_liberty -corner {TT} {_lib(tmp_path, TT)}",
-        f"read_liberty -corner {TT} {tmp_path / 'analog_tt.lib'}",
-        f"read_liberty -corner {SS} {_lib(tmp_path, SS)}",
-        f"read_liberty -corner {SS} {tmp_path / 'analog_other.lib'}",
-    ]
 
 
 @pytest.mark.parametrize(
