@@ -25,7 +25,7 @@ from klayout_tools.extract_abstract_contacts import (
     connected_layers,
     parent_contact_warnings,
 )
-from klayout_tools.lvs import LvsError, run_lvs
+from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from klayout_tools.lvs_abstract_cells import (
     _layout_abstraction_replay,
     _LayoutAbstraction,
@@ -244,6 +244,16 @@ def test_report_echo_validates_and_replays(tmp_path):
         "abstract_cells": ["BITCELL"],
         FIELD: True,
     }
+    # `--check --rerun` rebuilds the request from the report and gets the
+    # same warning back, so a committed report with the check does not drift.
+    (tmp_path / "lvs.json").write_text(json.dumps(report))
+    result = rerun_lvs_report(
+        str(tmp_path / "lvs.json"),
+        layout_path=str(tmp_path / "array.gds"),
+        reference_path=str(tmp_path / "ref.spice"),
+    )
+    assert result["drift"] == []
+    assert result["fresh"]["warnings"] == report["warnings"] != []
 
 
 def test_a_resumed_extraction_keeps_the_warning(tmp_path):
