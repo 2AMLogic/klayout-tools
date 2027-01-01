@@ -5931,11 +5931,143 @@ in "A large array from GDS" below.
 - **Top-level wiring is checked against the cell's pins.** Swapping two pins
   of a cell that is symmetric in those pins is an isomorphic circuit, and both
   the flat and the hierarchical compare report `match` for it, as they should.
+- **Parent routing that touches a cell's internal metal is not compared.**
+  Abstraction keeps a cell's contact, metal and via shapes so the parent can
+  reach its pins, and the cell's internal nodes are drawn on those same
+  layers. A parent wire that joins two internal nodes of one placement, or an
+  internal node to a pin net, changes no pin connection, so the verdict is
+  still `match`, with no finding. `layout.abstract_cell_contact_check` adds a
+  warning for each such contact: see "Parent routing on a cell's internal
+  metal" below.
 - **GDS to verdict.** At CI size an abstracted array starting from a GDS
   reaches `match` in one request, and a broken top-level wire reports
   `mismatch` (`tests/test_lvs_regular_array.py`,
   `test_gds_abstracted_array_*`). The ~50k-device GF180 SRAM was measured
   out of band, not in CI; see "A large array from GDS" below.
+
+<a id="abstract-cell-contact-check"></a>
+
+#### Parent routing on a cell's internal metal (`layout.abstract_cell_contact_check`, issue #12497)
+
+With `layout.abstract_cells` the array is verified by two compares, and one
+kind of fault passes both:
+
+- **The abstracted compare** checks which net each pin of each placement is
+  on. A parent shape that shorts node `Q` to node `QB` inside one placement,
+  or `Q` to the `VSS` rail, leaves every pin of that placement on its
+  expected net.
+- **The separate compare of the cell** checks the cell definition. The shape
+  belongs to the parent, so the cell on its own is still correct.
+
+Measured on a 2×2 GF180MCU array of the six-transistor cell of
+`scripts/lvs_array_bench.py` (pins `BL`, `BLB`, `WL`, `VDD`, `VSS`; `Q` and
+`QB` have no pin), with one shape added to the parent and nothing else
+changed (`tests/test_lvs_abstract_contact_check.py`):
+
+| Shape added to the parent | Flat compare, nets layout / reference | Abstracted compare | Warning |
+| --- | --- | --- | --- |
+| none | `match`, 16 / 16 | `match`, 8 / 8 | no |
+| Metal1 joining `Q` to `QB` | `mismatch`, 15 / 16 | `match`, 8 / 8 | yes |
+| Metal1 joining `Q` to `VSS` | `mismatch`, 15 / 16 | `match`, 8 / 8 | yes |
+| Metal2 over `Q` and `QB`, with two Via1 cuts | `mismatch`, 15 / 16 | `match`, 8 / 8 | yes |
+| the same Metal2 with no via | `match`, 16 / 16 | `match`, 8 / 8 | no |
+| Metal1 joining `BL` to `BLB` | `mismatch`, 15 / 16 | `mismatch`, 7 / 8 (`pin.short`) | no |
+
+The last row is a short between two pins, which the pin compare reports
+itself.
+
+**Getting the warning.** The check is off by default. Set
+`abstract_cell_contact_check` beside `abstract_cells`:
+
+```json
+{
+  "layout": {"file": "array.gds", "deck": "gf180mcu", "top": "ARRAY",
+             "top_cell_pins": true, "abstract_cells": ["BITCELL"],
+             "abstract_cell_contact_check": true},
+  "reference": {"netlist": "array.spice", "top": "ARRAY"}
+}
+```
+
+Each abstracted cell type with an affected placement then adds one entry to
+the report's `warnings`. For the `Q`–`QB` shape drawn over the placement in
+the second column and second row of that array:
+
+```text
+abstract_cells: parent routing touches internal metal of 1 of 4 placement(s)
+of cell 'BITCELL' -- contact, metal or via shapes the cell itself connects to
+none of its pins. BITCELL_3 (r0 at (35.000, 12.000) um): parent 34/0 on
+internal 34/0, 35/0 at (28.025, 20.975) um; parent 34/0 on internal 34/0,
+35/0 at (28.975, 20.025) um. The pin comparison cannot verify these
+connections: [...]
+```
+
+**Reading it.**
+
+- `1 of 4 placement(s)` counts the affected placements of that cell type.
+  Clean copies are not listed.
+- `BITCELL_3 (r0 at (35.000, 12.000) um)` is one affected placement: the
+  instance name extraction gives it (the `X` card of that name in the
+  netlist `options.keep_extracted` writes), then its orientation in KLayout's
+  notation (`r0`, `r90`, `m0`, `m45`, ...) and its origin in the top cell.
+  Two placements of one cell always differ in name, and in orientation or
+  origin.
+- `parent 34/0 on internal 34/0, 35/0 at (28.975, 20.025) um` is one
+  contact: the GDS layer/datatype of the parent shape, the layer of each
+  internal shape it touches there, and the centre of the contact in top-cell
+  micrometres. A parent shape over a pad and the via on that pad is one
+  contact.
+- At most 10 placements per cell type and 4 contacts per placement are
+  written out; the rest are counted (`+2 more contact(s)`).
+
+The warning is informational. It does not change `status`, adds no
+`mismatches[]` entry and counts no error, because the check cannot tell a
+short from a connection the designer intended to an undeclared node. Open
+each location. If the connection is intended, give the node a pin (a label
+in the cell, `layout.abstract_cell_pins`, or a `layout.abstract_cell_lef`
+port) and add it to the reference stub, so the pin compare verifies it. To
+see what a contact joins, compare those placements without abstraction.
+
+**What counts as internal metal.** Before the cell's devices are erased, the
+check traces the cell's own wiring from each pin extraction resolves for it
+(in-cell labels, `abstract_cell_pins`, `abstract_cell_lef` ports), through
+diffusion (split at each gate), poly, contacts, metals and vias. The shapes
+on the deck's contact, metal and via layers that the trace does not reach
+are internal. So a parent wire that reaches a pin through the cell's own
+wiring, away from its label, is not reported.
+
+**What counts as a contact.** A shape drawn outside every abstracted cell
+that overlaps or abuts an internal shape on the same layer, or on a layer
+the deck connects to it: a via and the metal below or above it, the contact
+layer and the first metal. This is the rule extraction itself joins shapes
+by, so a parent wire that crosses internal metal on another layer with no
+via between them is not reported.
+
+**Limits of scope.**
+
+- Only the contact, metal and via layers are examined. Parent poly or
+  diffusion that reaches into an abstracted cell is not.
+- Only shapes outside every abstracted cell count as parent routing. Two
+  abstracted placements whose own shapes overlap or abut are not examined.
+- A parent stub that touches internal metal and leads nowhere is reported
+  like any other contact.
+- The trace passes through poly and diffusion, so metal that a pin reaches
+  only through a resistor body counts as pin metal, and a contact on it is
+  not reported.
+- A pin labelled on a well, or bound to the substrate, marks no metal. Metal
+  tied to such a pin only through a tap counts as internal.
+- A LEF port is read at the centre of each port rectangle. `klt lvs`
+  resolves no LEF layer map, so the port marks the poly and every metal
+  under that point as pin metal.
+- Inline extraction only (`layout.file`): the check reads the layout. It is
+  an application error on `layout.netlist` and without `abstract_cells`, and
+  the `klayout-runset` engine does not support it.
+
+**Cost.** One cell-sized connectivity pass per abstracted cell type, then
+one spatial query per placement for each pair of connected layers that
+carries both internal and parent shapes. On the 256×32 array below (8,192
+placements, internal shapes on four layers) the check took about 2 s of a
+12–17 s request, measured once on a loaded dispatch host. It is not run
+unless requested, so a request without it costs what it did before.
 
 ### Request shape, GDS to verdict
 
@@ -6423,8 +6555,9 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   variable, not `$KLT_SIM_BACKEND`. `--backend local`, or no backend set, is
   byte-identical to a run before this flag existed.
 - **The shape it carries.** The inline-extraction `layout.file` form — with
-  or without `layout.abstract_cells`, `layout.abstract_cell_lef` and
-  `layout.abstract_cell_pins` — on engine `"klayout"` (the default), against
+  or without `layout.abstract_cells`, `layout.abstract_cell_lef`,
+  `layout.abstract_cell_pins` and `layout.abstract_cell_contact_check` — on
+  engine `"klayout"` (the default), against
   one of the reference shapes below. `layout.netlist`, `engine: "netgen"` /
   `"klayout-runset"` (with `--deck-file` / `--deck-var`) and an unknown
   `reference.form` are refused before any S3 write, naming the field. Run
@@ -6562,7 +6695,8 @@ klt lvs --check lvs-report.json --format json   # re-hashes the committed stream
   circuits up), `reference_conversion`, `parameter_tolerance`,
   `mismatches_omitted`, `net_correspondence_omitted`, `engine`, the `layout`
   echoes (`abstract_cells`,
-  `abstract_cell_lef`, `abstract_cell_pins`, `def_pins`, `def_net_names`,
+  `abstract_cell_lef`, `abstract_cell_pins`, `abstract_cell_contact_check`,
+  `def_pins`, `def_net_names`,
   `label_layers`, `join_same_named_nets`, `ignore_devices_in_cells`,
   `layout_conversion` and the pin options `top_cell_pins`, `declared_pins`,
   `pin_source_cells`, `rename_declared_pins`, `label_scope`) and the passed
@@ -6774,6 +6908,7 @@ are unknown fields like any other.
 | `layout.abstract_cells` | string \| array\<string\> | Optional, issue #2853. The request-document counterpart of `klt extract --abstract-cells <glob>` (issue #620): the same shape `klt extract`'s own `abstract_cells` request field takes (a bare string is a one-element list). Every instantiated cell whose name matches one of these `fnmatch` globs is extracted as a pin-only black box: its devices are erased, and its pins are resolved from in-cell labels or `layout.abstract_cell_lef`. It does not contribute devices to the flat top circuit. One request can then compare a transistor-level region next to placed cells against a reference carrying pin-only stubs for those cells (see "Mixed-level LVS" below). **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape is an application error (exit 1). Abstract with `klt extract --abstract-cells` instead, or give `layout.file`. Omitting it, or giving `null` or `[]`, extracts exactly as before this field existed. A value that is neither a string nor an array of strings is an application error. Echoed as the response's top-level `abstract_cells`, with the per-cell report as `abstracted_cells`, and replayed by `--check --rerun`. |
 | `layout.abstract_cell_lef` | string \| array\<string\> | Optional, issue #2853. The counterpart of `klt extract --abstract-cell-lef <path>`: LEF files whose `MACRO`/`PIN`/`PORT` data supplies pins for a `layout.abstract_cells`-matched cell type: an in-cell label wins per pin name and LEF-only pins are merged in on top (issue #3749, see `klt extract` "LEF merge"), so a LEF's well/substrate ports are added even to types whose label pins were complete. Paths resolve against the request document's directory (the same rule as `layout.file`) and are echoed as given. Requires a non-empty `layout.abstract_cells` on the inline-extraction shape (an application error otherwise, mirroring `klt extract`). **On the pre-extracted `layout.netlist` shape it is accepted alone, as a disclosure-only input (issue #5842):** nothing is extracted, and the LEF only populates `power_connectivity.excluded_pins` (well/substrate-layer LEF pins), so a two-step `klt extract --abstract-cells --abstract-cell-lef … -o out.spice && klt lvs` run discloses the same pins as the inline route. An unreadable LEF there yields an empty `excluded_pins` rather than an error. An unreadable LEF, or a matched cell type that resolves no pins from either source, is an application error. `klt lvs` has no `layout.pdk`, so a LEF `PORT` is probed the way `klt extract --abstract-cell-lef` probes it without `--pdk`: bottom-up across the deck's metals, with no PDK `.map`-file layer lookup. |
 | `layout.abstract_cell_pins` | object | Optional, issue #9145. The pin texts an abstracted cell is missing, declared instead of restored in a scratch GDS: `{"<exact cell name>": {"<pin name>": [[layer, datatype, x, y], ...]}}`. Every key must name a cell `layout.abstract_cells` selected, exactly (never a glob, never a cell with no selected instance, not even when the globs matched nothing); each access point is a GDS label layer and an integer point in **cell-local** database units, and a pin may declare several access points (the same rule as repeated in-cell labels, issue #1181: every point is probed and the routed one wins). A layer must be one the effective deck reads a pin from -- its `poly_label` or a `metal_labels` entry (`layout.label_layers` overrides apply); a well label is not a declared pin source. One label layer and point names one pin, whether the other name is declared or already drawn in the cell, and a declared point that repeats a label the cell already draws is merged with it. Inline extraction draws each label once into the matched cell's definition **in memory**, before pin resolution and terminal-poly collection, so the file on disk is never written and the report's layout digest stays the digest of the committed stream. From there a declared pin behaves exactly as an in-cell one: it wins per pin name over a `layout.abstract_cell_lef` port and LEF-only pins still merge, while `abstracted_cells[].resolution_source` still names the request (`request`, or `in_cell_labels+request` beside labels the cell draws; issue #9929). An unknown cell, an unsupported layer or a conflicting point is an application error (exit 1) naming the cell or the `layout.abstract_cell_pins.<cell>.<pin> [layer, datatype, x, y]` entry; a malformed entry (wrong length, a non-integer, a negative layer or datatype, an empty pin or cell) is an application error naming the entry. **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape, or without `abstract_cells`, is an application error; the `klayout-runset` engine does not support it. Omitting it, or giving `null` or `{}`, changes nothing. Echoed as the response's top-level `abstract_cell_pins` and replayed by `--check --rerun`. |
+| `layout.abstract_cell_contact_check` | boolean | Optional, issue #12497, default `false`. `true` adds one `warnings[]` entry per abstracted cell type with a placement whose internal metal (contact, metal or via shapes the cell itself connects to none of its pins) is touched by a shape drawn outside every abstracted cell, on the same layer or through a via or contact. Such a contact can short two internal nodes of one placement, or an internal node to a pin net, without changing any pin connection, so the pin compare still reports `match`. The entry names the cell, each affected placement (instance name, orientation, origin) and each contact (parent layer, internal layers, location in top-cell micrometres). It is informational: `status`, `mismatches[]` and the error count are unchanged. **Inline extraction only**: `true` on the pre-extracted `layout.netlist` shape, or without a non-empty `abstract_cells`, is an application error, as is a non-boolean value; the `klayout-runset` engine does not support it. Echoed as the response's top-level `abstract_cell_contact_check` and replayed by `--check --rerun`. See "Parent routing on a cell's internal metal" under "Large regular arrays" for how to read the warning, its limits and its cost. |
 | `layout.ignore_devices_in_cells` | string \| array\<string\> | Optional, issue #9874. Case-sensitive `fnmatch` cell-name glob(s) (a bare string is a one-element list) whose extracted devices are dropped before pin promotion, net purge, and comparison while keeping those cells' wiring, power rails, wells, and taps intact — intended for decap fill cells (`["*fill*"]`) that carry decoupling transistors absent from a transistor-level SPICE reference. Because connectivity extraction runs unmodified before the devices are dropped, a short between a signal and a rail inside a matched cell is still reported, and internal nets that only connected to dropped devices are purged automatically. **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape, or on engine `klayout-runset`, is an application error (exit 1). Omitting it, or giving `null` or `[]`, leaves the report unchanged. Echoed as the response's top-level `ignore_devices_in_cells`, with the per-cell matched/dropped tally as `ignored_device_cells` (and a `device.ignored_in_cells` warning when at least one device is dropped), and replayed by `--check --rerun`. |
 | `reference.netlist` | string, required | Path to the reference (schematic/golden) SPICE netlist, parsed via `NetlistSpiceReader`. Relative paths resolve against the request file's directory (or the current working directory for the `-`/inline-JSON request forms — see the `<request>` bullet above). |
 | `reference.top` | string | The subcircuit in the reference netlist to compare. Omit when the reference file has exactly one top-level circuit (auto-selected, same convention as `layout.top`/`klt extract`'s `--top`). |
@@ -6828,7 +6963,7 @@ The report echoes the switch and records one layout warning even when the nets a
 
 Extraction and compare are separable steps that also compose in one call:
 
-- **Inline extraction** — `{"file": "design.gds", "deck": "sky130", "top": "ota_5t"}`. Runs `klt extract`'s core extraction (the same `extract_netlist_from_layout` function `klt extract` itself calls) against the named curated deck (`sky130`/`gf180mcu`/`sg13g2`/`sg13cmos5l`), then compares the resulting in-memory netlist directly — no SPICE round-trip is required unless `options.keep_extracted` is set. `top` is optional (defaults to the layout's sole top cell, same as `klt extract --top`); `deck` is required in this shape. An optional boolean `top_cell_pins` (default `false`) mirrors `klt extract --top-cell-pins`: when `true`, only labels drawn directly in the top cell are promoted to top-level pins, so a net named only by a label inside an instanced sub-cell stays internal instead of demanding a matching port in `reference.netlist` (issue #291). An optional array of strings `declared_pins` (default unset) mirrors `klt extract --pins` (issue #514): when given, every promoted pin not named in this set is demoted back to an internal net, so naming an internal node of a lumped schematic device (e.g. one tap of a metal-option ladder) for documentation no longer promotes it to a pin `options.combine_devices` cannot fold through. Applied after `top_cell_pins`'s own reconciliation — it can only further restrict the promoted set. An empty `declared_pins` array is a request error (omit the field entirely to keep every named net promoted). An optional array of strings `pin_source_cells` (default unset, issue #1513) mirrors `klt extract --pin-source-cells`: a *positional* counterpart to `declared_pins`, for a `klt gen-compose`d assembly of several pre-labelled macros with no governing top-level DEF of its own — every drawn pin-name label physically located inside an instance of one of these named cells (anywhere in the hierarchy, at any depth) is resolved to its real net by probing that label's own position, not by matching its text; every currently-promoted pin not reached this way is demoted, exactly as `declared_pins` demotes on a miss. Applied after `declared_pins`'s own reconciliation (when both are given) — it can only further restrict. An empty `pin_source_cells` array is likewise a request error. `top_cell_pins`, `declared_pins`, and `pin_source_cells` are all only meaningful in this inline-extraction shape — they have no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. An applied one is echoed as the response's same-named top-level field (the two lists sorted) and replayed by `--check --rerun` (issue #8203), so a report whose pins depended on it reruns without drift. An optional boolean `rename_declared_pins` (default `false`, issue #2854) mirrors `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose component labels contain exactly one `declared_pins` name to that name, so `options.anchor_top_level_pins` can pair it with a same-named reference pin — see the `layout.rename_declared_pins` field-table row above for the full contract. An optional object `deck_options` (issue #600) mirrors `klt extract --deck-option`: selects a caller-visible sheet-rho flavour of a shared-geometry resistor family for this extraction — see the `layout.deck_options` field-table row above. An optional object `label_layers` (issue #2686) mirrors `klt extract --label-layer`: re-points a label role at the GDS purpose this layout wrote its names on — see the `layout.label_layers` field-table row above. An optional string `label_scope` (issue #9298) mirrors `klt extract --label-scope top`: `"top"` names layout nets from the labels drawn directly in the top cell only, so a labelled sub-cell's own pin text no longer leaks into the parent's net names — see the `layout.label_scope` field-table row above and "Reading only the top cell's labels" below. Optional `abstract_cells`/`abstract_cell_lef` (issue #2853) mirror `klt extract --abstract-cells`/`--abstract-cell-lef`: matched cells become pin-only black boxes. Optional `abstract_cell_pins` (issue #9145) declares the pin texts a stripped abstracted cell is missing, drawn in memory so the GDS on disk is compared unmodified. See the field-table rows above and "Mixed-level LVS" below. Optional `def_net_names` (boolean) and `def_pins` (DEF path) (issue #4347) mirror `klt extract --def-net-names`/`--def-pins`, so a DEF-merged GDS from `klt place-and-route` can be verified in one call; both are inline-extraction only.
+- **Inline extraction** — `{"file": "design.gds", "deck": "sky130", "top": "ota_5t"}`. Runs `klt extract`'s core extraction (the same `extract_netlist_from_layout` function `klt extract` itself calls) against the named curated deck (`sky130`/`gf180mcu`/`sg13g2`/`sg13cmos5l`), then compares the resulting in-memory netlist directly — no SPICE round-trip is required unless `options.keep_extracted` is set. `top` is optional (defaults to the layout's sole top cell, same as `klt extract --top`); `deck` is required in this shape. An optional boolean `top_cell_pins` (default `false`) mirrors `klt extract --top-cell-pins`: when `true`, only labels drawn directly in the top cell are promoted to top-level pins, so a net named only by a label inside an instanced sub-cell stays internal instead of demanding a matching port in `reference.netlist` (issue #291). An optional array of strings `declared_pins` (default unset) mirrors `klt extract --pins` (issue #514): when given, every promoted pin not named in this set is demoted back to an internal net, so naming an internal node of a lumped schematic device (e.g. one tap of a metal-option ladder) for documentation no longer promotes it to a pin `options.combine_devices` cannot fold through. Applied after `top_cell_pins`'s own reconciliation — it can only further restrict the promoted set. An empty `declared_pins` array is a request error (omit the field entirely to keep every named net promoted). An optional array of strings `pin_source_cells` (default unset, issue #1513) mirrors `klt extract --pin-source-cells`: a *positional* counterpart to `declared_pins`, for a `klt gen-compose`d assembly of several pre-labelled macros with no governing top-level DEF of its own — every drawn pin-name label physically located inside an instance of one of these named cells (anywhere in the hierarchy, at any depth) is resolved to its real net by probing that label's own position, not by matching its text; every currently-promoted pin not reached this way is demoted, exactly as `declared_pins` demotes on a miss. Applied after `declared_pins`'s own reconciliation (when both are given) — it can only further restrict. An empty `pin_source_cells` array is likewise a request error. `top_cell_pins`, `declared_pins`, and `pin_source_cells` are all only meaningful in this inline-extraction shape — they have no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. An applied one is echoed as the response's same-named top-level field (the two lists sorted) and replayed by `--check --rerun` (issue #8203), so a report whose pins depended on it reruns without drift. An optional boolean `rename_declared_pins` (default `false`, issue #2854) mirrors `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose component labels contain exactly one `declared_pins` name to that name, so `options.anchor_top_level_pins` can pair it with a same-named reference pin — see the `layout.rename_declared_pins` field-table row above for the full contract. An optional object `deck_options` (issue #600) mirrors `klt extract --deck-option`: selects a caller-visible sheet-rho flavour of a shared-geometry resistor family for this extraction — see the `layout.deck_options` field-table row above. An optional object `label_layers` (issue #2686) mirrors `klt extract --label-layer`: re-points a label role at the GDS purpose this layout wrote its names on — see the `layout.label_layers` field-table row above. An optional string `label_scope` (issue #9298) mirrors `klt extract --label-scope top`: `"top"` names layout nets from the labels drawn directly in the top cell only, so a labelled sub-cell's own pin text no longer leaks into the parent's net names — see the `layout.label_scope` field-table row above and "Reading only the top cell's labels" below. Optional `abstract_cells`/`abstract_cell_lef` (issue #2853) mirror `klt extract --abstract-cells`/`--abstract-cell-lef`: matched cells become pin-only black boxes. Optional `abstract_cell_pins` (issue #9145) declares the pin texts a stripped abstracted cell is missing, drawn in memory so the GDS on disk is compared unmodified. Optional `abstract_cell_contact_check` (issue #12497) warns where parent routing touches an abstracted cell's internal metal. See the field-table rows above and "Mixed-level LVS" below. Optional `def_net_names` (boolean) and `def_pins` (DEF path) (issue #4347) mirror `klt extract --def-net-names`/`--def-pins`, so a DEF-merged GDS from `klt place-and-route` can be verified in one call; both are inline-extraction only.
 - **Pre-extracted netlist** — `{"netlist": "design.spice", "top": "ota_5t"}`. Reads an existing extracted (or hand-written) SPICE netlist directly via `NetlistSpiceReader`, skipping extraction entirely. `top` is optional (defaults to the sole top circuit). `deck_options` is also honored here when `deck` is supplied alongside `netlist` (issue #585's pre-extracted-plus-deck shape): no extraction runs in this shape, so `deck_options` only affects `device_classes` and the deferred resistor `fixed_offset_ohm` correction (`options.combine_devices`) — it has no effect on the SPICE `R` values already baked into the supplied netlist. **`body_verification` with a deck (issue #3177):** when `deck` accompanies `netlist`, the `body_verification` / `device.body_unverified` determination runs against the netlist read back from disk, comparing class and net names case-insensitively and recognizing the escaped `\\$<n>` anonymous-net spelling, so it agrees with the inline-extraction verdict for the same layout. `label_layers` is **not** accepted here (a non-empty value is an application error): it only changes where extraction reads name text from, and this shape runs no extraction — re-extract with `klt extract --label-layer ...` instead. `label_scope` is **not** accepted here either (issue #9298, same reasoning): re-extract with `klt extract --label-scope top` and pass that netlist. `abstract_cells` is likewise **not** accepted here (issue #2853): this netlist was already abstracted, or not, when it was extracted. `abstract_cell_lef` alone **is** accepted as a disclosure-only input (issue #5842): it does not affect extraction, it only feeds `power_connectivity.excluded_pins`. **Capacitor device-class recovery (issue #1876):** `klt extract -o` writes an unbound capacitor's `C` card bare and value-only, with no trailing device-class token (issue #1558 — see `klt extract`'s own docs for why). This shape (and `reference.netlist`, below) recovers that capacitor's real device-class name from the writer's own preceding `* device instance … <class>` comment instead of falling back to KLayout's generic `CAP` class, so a two-step `klt extract -o netlist.spice && klt lvs` pipeline against a reference that names the capacitor's class explicitly still reaches `status: "match"`. A missing or malformed comment (e.g. a hand-edited SPICE file) degrades gracefully to the generic class, exactly as before this recovery existed — it never raises. This is unrelated to `options.combine_devices_per_circuit` immediately below except that both are only meaningful against this pre-extracted shape; recovery runs regardless of whether per-circuit combining is used. **Naming the extraction (issue #11045):** an optional string `extract_report` names the `klt extract` report that wrote this netlist. The compare itself still involves no deck, so `provenance.deck` stays `null` (unless `deck` is given too); what the key adds is the deck the verdict rests on: the report's `provenance.deck` is recorded under `provenance.extraction_deck` once its `netlist_sha256` is shown to be this netlist's digest, and `klt signoff`'s `deck_drift` for the citation reads `current`/`stale` against the installed deck instead of `unverifiable`. See the `layout.extract_report` field-table row above.
 
 `layout.top`/`reference.top` are always compared as a declared pair, even
@@ -7293,6 +7428,7 @@ section this engine buckets rather than fully structures:
 | `abstract_cells` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |
 | `abstract_cell_lef` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cell_lef` (alone, on the pre-extracted netlist shape, no `abstracted_cells` accompanies it): the LEF paths, as given (unresolved). `--check --rerun` replays it. |
 | `abstract_cell_pins` | object | Issue #9145. Present **only** when the request gave a non-empty `layout.abstract_cell_pins`, and omitted otherwise, so every other report is unchanged: `{"<cell>": {"<pin>": [[layer, datatype, x, y], ...]}}`, cells and pins sorted and each pin's access points in the order given (cell-local database units). `--check --rerun` replays it. |
+| `abstract_cell_contact_check` | boolean | Issue #12497. Present, and `true`, **only** when the request set `layout.abstract_cell_contact_check`, and omitted otherwise, so every other report is unchanged. The check's findings are entries of `warnings`. `--check --rerun` replays it. |
 | `abstracted_cells` | array\<object\> | Issue #2853. Present **only** alongside `abstract_cells`. Inline extraction's per-matched-cell-type report, the same entries `klt extract` emits under this name (`{"cell", "instance_count", "pin_count", "resolution_source", "lef_path"}`), except that `lef_path` stays a plain string here (`klt extract` scopes it to `{path, scope}` since its `schema_version` 6, issue #9595). `[]` when the globs matched no instantiated cell. `resolution_source` is `in_cell_labels` (labels the cell draws), `lef_abstract` (a `layout.abstract_cell_lef` macro), or, for pins `layout.abstract_cell_pins` declared (issue #9145), `request` (the request drew every label the cell resolves) or `in_cell_labels+request` (the file draws some too) -- see "The report still names a declared pin's source" under "Mixed-level LVS" (issue #9929). |
 | `abstract_cell_verification` | object | `klayout-runset` engine only, present when `layout.abstract_cells` abstracted at least one instance (issues #8427, #8560). Discloses what the boundary-only compare did **not** check: `interiors_verified` and `equivalent_parent_net_swaps_detected` are always `false`. Under `options.abstract_cell_name_binding` ("klayout-runset" above) it adds `labelled_parent_net_swaps_detected` -- `true` when the overlay bound at least one labelled parent net, as `provenance.runset.abstract_cell_name_binding.bound_parent_nets` lists -- and `unlabelled_equivalent_net_swaps_detected`, always `false`. Two unlabelled equivalent parent nets can still swap undetected. |
 | `ignore_devices_in_cells` | array\<string\> | Issue #9874. Present **only** when the request gave a non-empty `layout.ignore_devices_in_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |

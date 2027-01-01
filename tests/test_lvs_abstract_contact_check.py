@@ -328,6 +328,17 @@ def test_check_needs_a_layout_to_read(tmp_path):
         run_lvs(str(tmp_path / "request.json"))
 
 
+def test_runset_engine_refuses_the_check(tmp_path):
+    # The runset runs its own extraction, so the check would silently not run.
+    request = {
+        "engine": "klayout-runset",
+        "layout": {"file": "array.gds", "abstract_cells": ["BITCELL"], FIELD: True},
+        "reference": {"netlist": "ref.spice", "top": "ARRAY"},
+    }
+    with pytest.raises(LvsError, match=f"layout.{FIELD} is not supported by engine"):
+        run_lvs(json.dumps(request))
+
+
 # --- the check itself, on a hand-drawn cell --------------------------------
 
 POLY, CONTACT = (30, 0), (33, 0)
