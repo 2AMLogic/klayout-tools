@@ -40,12 +40,14 @@ def _has_layout(metadata: Path) -> bool:
         layout = json.loads(metadata.read_text())
     except (OSError, ValueError):
         return False
-    if not isinstance(layout, dict) or not layout.get("layout_file"):
+    if not isinstance(layout, dict):
         return False
     source = layout.get("source")
     source_path = source.get("path") if isinstance(source, dict) else None
-    # Older metadata can name only the staged file.
-    path = PurePosixPath(str(source_path or layout["layout_file"]))
+    # A card can name its stream without staging it (issue #12446): one over
+    # the staging limit, or one from a release asset. Older metadata can name
+    # only the staged file, and a card in design names no stream.
+    path = PurePosixPath(str(source_path or layout.get("layout_file") or "."))
     return is_layout_name(path.name) and all(
         part == POINTER_RUN_DIR_NAME or not is_excluded_search_dir(part)
         for part in path.parent.parts

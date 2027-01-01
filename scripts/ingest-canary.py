@@ -51,8 +51,10 @@ this same command** -- no separate refresh mechanism exists or is needed:
     python scripts/ingest-canary.py --repo 2AMLogic/gf180-bandgap
 
 Once a block's layout lands, refresh adds layer and cell metrics, an overview,
-and the selected stream to the same card. Streams up to the 25 MiB Pages limit
-are downloadable. Larger streams stay in the block's output directory.
+and the selected stream to the same card. A stream is copied under `blocks/`
+only up to 5 MB; a layout the checkout does not hold but a committed artifact
+manifest names is taken from the canary's published release asset, verified
+by its uncompressed sha256 and never staged (`scripts/_canary_release.py`).
 See `tests/test_ingest_canary.py` for refresh coverage and
 `tests/test_ingest_canary_latest_pointer.py` for recorded components and GDS-less runs.
 
@@ -95,7 +97,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CACHE_DIR = REPO_ROOT / ".cache" / "canary-repos"
 DEFAULT_BLOCKS_DIR = REPO_ROOT / "blocks"
 DEFAULT_MANIFEST = DEFAULT_BLOCKS_DIR / "canaries.json"
-MAX_PAGES_ASSET_BYTES = 25 * 1024 * 1024
 
 # A public repo of this org is a canary block when it is named `<pdk>-<name>`
 # for one of these PDK prefixes (`--check-manifest` / `--sync-manifest`). Value
@@ -118,6 +119,7 @@ SRC_DIR = REPO_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from _canary_errors import IngestError  # noqa: E402
 from _canary_layout_inventory import is_excluded_search_dir, layout_counts  # noqa: E402
 from _canary_layout_streams import (  # noqa: E402
     file_within,
@@ -130,9 +132,9 @@ from _canary_manifest_prune import PruneError, prune_dropped_blocks  # noqa: E40
 from _canary_pointer import (  # noqa: E402
     components_under,
     current_run,
-    layout_source,
     recorded_component,
 )
+from _canary_release import resolve_layout  # noqa: E402
 from _gallery_common import (  # noqa: E402
     attach_overview_render,
     infer_layer_names,
@@ -158,10 +160,6 @@ _LAYOUT_SEARCH_DIRS = ("layout", "gds", ".")
 # when no `reports/LATEST` pointer is found (gf180-bandgap's
 # `layout/bandgap_top/bandgap_top.gds` is one level deep).
 _MAX_SEARCH_DEPTH = 3
-
-
-class IngestError(Exception):
-    """Raised for any refusal/failure that must abort before writing files."""
 
 
 # --------------------------------------------------------------------------- #
@@ -781,18 +779,6 @@ def find_layout_gds(repo_dir: Path, prefer: Path | None = None) -> Path | None:
     return stream
 
 
-def _stage_gds(gds_path: Path, block_dir: Path) -> Path:
-    """Copy a found layout file into `<block_dir>/output/<name>`, matching
-    where `site/scripts/copy-renders.mjs` looks for a `downloadable`
-    `layout_file` (relative to `output/`, the same convention `renders`
-    values use)."""
-    output_dir = block_dir / "output"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    dest = output_dir / gds_path.name
-    shutil.copyfile(gds_path, dest)
-    return dest
-
-
 # --------------------------------------------------------------------------- #
 # Assemble + write layout.json
 # --------------------------------------------------------------------------- #
@@ -862,6 +848,11 @@ def build_layout_json(
     When neither yields a PDK the field is omitted entirely -- no field
     rather than a wrong one; the site keeps its own slug heuristic for
     those blocks.
+
+    The stream measured is `scripts/_canary_release.py`'s `resolve_layout`:
+    a checkout layout staged when within the limit, else the canary's
+    verified release asset, else none. A release failure raises before
+    anything under `block_dir` is written.
     """
     if pdk is not None and pdk not in deck_names():
         raise IngestError(f"unknown pdk: {pdk} (known: {', '.join(deck_names())})")
@@ -882,29 +873,36 @@ def build_layout_json(
         layout["pdk"] = resolved_pdk
 
     prefer = recorded_component(repo_dir, block_dir, repo)  # refresh: same component
-    gds_path, component = _locate_layout(repo_dir, prefer)
-    if gds_path is not None:
-        staged = gds_path if dry_run else _stage_gds(gds_path, block_dir)
-        downloadable = staged.stat().st_size <= MAX_PAGES_ASSET_BYTES
-        parsed_ok = True
-        try:
-            layers = layers_report(str(staged))
-            layout["layer_count"] = layers["layer_count"]
-        except LayersError:
-            parsed_ok = False
-        try:
-            cells = cells_report(str(staged))
-            layout["cell_count"] = cells["cell_count"]
-            layout["instance_count"] = sum(c["instances"] for c in cells["cells"])
-        except CellsError:
-            parsed_ok = False
-        layout["layout_file"] = staged.name
-        status = "ok" if parsed_ok else "partial"
-        if not dry_run:
-            _attach_overview_render(slug, block_dir, staged, layout)
-    else:
-        downloadable = True
-        status = IN_DESIGN_STATUS
+    stream = resolve_layout(
+        repo_dir,
+        block_dir,
+        repo,
+        ref,
+        prefer=prefer,
+        locate=_locate_layout,
+        dry_run=dry_run,
+    )
+    with stream:
+        if stream.path is None:
+            downloadable, status = True, IN_DESIGN_STATUS
+        else:
+            parsed_ok = True
+            try:
+                layers = layers_report(str(stream.path))
+                layout["layer_count"] = layers["layer_count"]
+            except LayersError:
+                parsed_ok = False
+            try:
+                cells = cells_report(str(stream.path))
+                layout["cell_count"] = cells["cell_count"]
+                layout["instance_count"] = sum(c["instances"] for c in cells["cells"])
+            except CellsError:
+                parsed_ok = False
+            layout.update(stream.card_fields())
+            downloadable = stream.downloadable
+            status = "ok" if parsed_ok else "partial"
+            if not dry_run:
+                _attach_overview_render(slug, block_dir, stream.path, layout)
 
     readme_path = repo_dir / "README.md"
     if readme_path.is_file():
@@ -916,7 +914,7 @@ def build_layout_json(
     if signals:
         layout["signals"] = signals
 
-    layout["source"] = layout_source(repo, ref, repo_dir, gds_path, component)
+    layout["source"] = stream.source
     layout["downloadable"] = downloadable
     layout["status"] = status
     return layout
