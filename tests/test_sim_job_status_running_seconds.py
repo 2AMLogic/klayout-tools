@@ -208,6 +208,18 @@ def test_running_seconds_and_stale_seconds_share_one_clock_sample(
         pytest.param("not-a-date", id="malformed"),
         pytest.param("2027-13-01T09:48:28Z", id="impossible-date"),
         pytest.param(1798796908, id="number"),
+        pytest.param("2027-01-01T09:48:28+24:00", id="offset-hours-24"),
+        pytest.param("2027-01-01T25:48:28Z", id="impossible-hour"),
+        # ``datetime.fromisoformat`` accepts each of these, by filling in the
+        # missing time or carrying the offset over: a start nobody recorded.
+        pytest.param("2027-01-01", id="date-only"),
+        pytest.param("2027-01-01Z", id="date-only-utc"),
+        pytest.param("20270101", id="basic-date-only"),
+        pytest.param("2027-01-01T09Z", id="hour-only"),
+        pytest.param("2027-01-01T09:48Z", id="no-seconds"),
+        pytest.param("2027-01-01T09:48:28+00:99", id="offset-minutes-99"),
+        pytest.param("2027-01-01T09:48:28+0099", id="basic-offset-minutes-99"),
+        pytest.param("2027-01-01T09:48:28+00:00:99", id="offset-seconds-99"),
         pytest.param("2027-01-01T10:20:29Z", id="one-second-ahead"),
         pytest.param("2027-01-02T09:48:28Z", id="a-day-ahead"),
     ],
@@ -229,6 +241,18 @@ def test_unusable_start_reads_without_a_running_duration(
     assert _reads_of(commands) == {"status": 1, "spec": 1, "head": 1}
 
 
+def test_unusable_start_leaves_the_stale_verdict_alone(tmp_path, monkeypatch):
+    """The two ages are judged apart: a start that gives no duration takes
+    nothing from the verdict on ``updated_at``."""
+    fleet = _Fleet(started_at="2027-01-01")
+
+    status, _ = _read(fleet, tmp_path, monkeypatch, _at(10, 44, 3))
+
+    assert "running_seconds" not in status
+    assert status["stale"] is True
+    assert status["stale_seconds"] == 3331.0
+
+
 def test_start_at_the_moment_of_the_read_is_zero_not_absent(tmp_path, monkeypatch):
     fleet = _Fleet(started_at="2027-01-01T10:20:28Z")
 
@@ -238,7 +262,18 @@ def test_start_at_the_moment_of_the_read_is_zero_not_absent(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "started_at", ["2027-01-01T09:48:28", "2027-01-01T10:48:28+01:00"]
+    "started_at",
+    [
+        "2027-01-01T09:48:28",
+        "2027-01-01 09:48:28",
+        "2027-01-01T09:48:28.000Z",
+        "2027-01-01T09:48:28+00:00",
+        "2027-01-01T10:48:28+01:00",
+        "2027-01-01T10:48:28+0100",
+        "2027-01-01T10:48:28+01",
+        "2027-01-01T04:18:28-05:30",
+        "2027-01-02T09:47:28+23:59",
+    ],
 )
 def test_start_without_a_zone_reads_as_utc_and_an_offset_is_honoured(
     tmp_path, monkeypatch, started_at

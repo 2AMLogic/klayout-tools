@@ -33,6 +33,7 @@ nothing more: it advances the same for a job whose instance was lost.
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -64,6 +65,16 @@ _EXECUTING = ("running", "executing")
 #: command running, and a terminal job's duration is the runner's own
 #: ``elapsed_seconds``, which must not move between reads.
 _RUNNING_STATE = "running"
+
+#: The form a ``started_at`` must have to be measured from: a date, a time to
+#: the second and, when it names a zone, ``Z`` or an offset within 23:59.
+#: ``datetime.fromisoformat`` alone is too lenient for a duration: it reads a
+#: bare date as midnight, a bare hour as ``:00:00`` and ``+00:99`` as
+#: ``+01:39``, each of which is hours of run time nobody recorded.
+_START_STAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?"
+    r"(?:Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)?"
+)
 
 #: States never reported stale whatever their age: the terminal ones, and
 #: the ``pending`` state :func:`~klayout_tools.sim_batch_async.read_job_status`
@@ -101,12 +112,16 @@ def running_fields(
     ``elapsed_seconds`` is the same span as the runner measured it at its last
     write; it is passed through untouched and this field is reported beside
     it. Nothing is claimed without a usable start: a ``started_at`` that is
-    missing, unparseable or later than the read gives ``{}``, not a negative
-    duration or a stand-in zero. Every other state gives ``{}`` too.
+    missing, not a full timestamp (:data:`_START_STAMP`) or later than the
+    read gives ``{}``, not a negative duration or a stand-in zero. Every other
+    state gives ``{}`` too.
     """
-    if state != _RUNNING_STATE:
+    started_at = document.get("started_at")
+    if state != _RUNNING_STATE or not isinstance(started_at, str):
         return {}
-    age_s = _age_s(document.get("started_at"), now)
+    if not _START_STAMP.fullmatch(started_at):
+        return {}
+    age_s = _age_s(started_at, now)
     if age_s is None or age_s < 0:
         return {}
     return {"running_seconds": round(age_s, 1)}
