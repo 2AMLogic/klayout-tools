@@ -101,8 +101,8 @@ def running_fields(
     ``elapsed_seconds`` is the same span as the runner measured it at its last
     write; it is passed through untouched and this field is reported beside
     it. Nothing is claimed without a usable start: a ``started_at`` that is
-    missing, unparseable or later than the read gives ``{}``, never a zero or
-    a negative duration. Every other state gives ``{}`` too.
+    missing, unparseable or later than the read gives ``{}``, not a negative
+    duration or a stand-in zero. Every other state gives ``{}`` too.
     """
     if state != _RUNNING_STATE:
         return {}
