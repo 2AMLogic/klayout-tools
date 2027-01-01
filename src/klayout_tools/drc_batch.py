@@ -167,10 +167,6 @@ def derived_deck_timeout_s(batch_timeout_s: float) -> float:
 # --------------------------------------------------------------------------- #
 
 
-def _abs(path: str, base_dir: str) -> str:
-    return path if os.path.isabs(path) else os.path.join(base_dir, path)
-
-
 def package(
     request: dict[str, Any],
     base_dir: str,
@@ -205,8 +201,9 @@ def package(
     for key in INPUT_FILE_FIELDS:
         if request.get(key) is None or (release and key == "file"):
             continue
+        path = _batch_tree.request_path(request[key], base_dir)
         rel = _batch_tree.relative_tracked(
-            _abs(request[key], base_dir),
+            path,
             root,
             tracked,
             what=key,
@@ -215,7 +212,7 @@ def package(
         )
         _batch_tree.require_selected(rel, chosen, what=key, err_cls=DrcBatchError)
         if key == "negative_control":  # the other layout stream the runner reads
-            _batch_tree.require_layout(_abs(request[key], base_dir), DrcBatchError)
+            _batch_tree.require_layout(path, DrcBatchError)
         runner_request[key] = rel
 
     tree = _batch_tree.measure_tree_within_cap(
@@ -286,7 +283,8 @@ def _partial_path(request: dict[str, Any], base_dir: str, job_id: str) -> str:
     """Beside ``output`` as ``<stem>.partial.json``, else in the temp dir."""
     output = request.get("output")
     if isinstance(output, str) and output:
-        return f"{os.path.splitext(_abs(output, base_dir))[0]}.partial.json"
+        path = _batch_tree.request_path(output, base_dir)
+        return f"{os.path.splitext(path)[0]}.partial.json"
     return os.path.join(tempfile.gettempdir(), f"klt-{job_id}.partial.json")
 
 
