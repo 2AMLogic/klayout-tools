@@ -7,10 +7,16 @@ delete), :mod:`klayout_tools.artifact_put` (the upload step of put),
 :mod:`klayout_tools.artifact_restore` (``get --all``); this module only maps
 arguments and emits through the shared envelope in
 :mod:`.output` (``docs/json-contract.md``, ``docs/cli/artifact.md``).
+``klt artifact test-store``, the loopback stand-in for the store that
+consumers test against (issue #12467), is :mod:`.artifact_test_store_cmd`.
 
 No presigned URL ever reaches this module's output: the library keeps URLs
 in-process, and the payloads below carry digests, sizes, keys and manifest
 entries only.
+
+A run against a test store says so: its report carries ``test_store: true``
+(a verify report ``mode: "test_store"`` too), its error ``error.test_store``,
+and the text of either ends with a line naming the test store.
 
 Exit codes:
     0 - put: every file stored (or already present). get: the object was
@@ -49,7 +55,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from .. import artifact_objects as store
@@ -61,10 +67,45 @@ from .output import emit_error, emit_success
 EXIT_VERIFY_FAILED = 3
 
 
-def _error(command: str, exc: store.ArtifactError, fmt: str) -> int:
+def _error(command: str, exc: store.ArtifactError, fmt: str, client: Any = None) -> int:
+    """The error envelope of a failed run. ``client`` is the broker client the
+    run resolved, if it got that far: an error met against a test store says
+    so, whether or not the store could be reached."""
+    marker = store.store_marker(client)
+    message = str(exc)
+    if marker and fmt != "json":
+        message += f"\n{store.TEST_STORE_NOTICE}"
+    details = {**exc.details, **marker}
     return emit_error(
-        f"artifact {command}", str(exc), fmt, code=exc.code, details=exc.details or None
+        f"artifact {command}", message, fmt, code=exc.code, details=details or None
     )
+
+
+def _named_client(broker: str | None) -> store.BrokerClient | None:
+    """The client of the broker this run names, to mark an error met before one
+    was needed. ``None`` when none can be made (no broker, or a URL that does
+    not parse): the error in hand stands. Nothing is sent."""
+    try:
+        return store.resolve_broker(broker)
+    except (store.ArtifactError, ValueError):
+        return None
+
+
+def _emit(
+    client: Any,
+    payload: dict[str, Any],
+    fmt: str,
+    print_text: Callable[[dict[str, Any]], None],
+) -> None:
+    """Emit a broker-backed report, marked when ``client`` is a test store's."""
+    payload.update(store.store_marker(client))
+
+    def text(report: dict[str, Any]) -> None:
+        print_text(report)
+        if report.get("test_store"):
+            print(store.TEST_STORE_NOTICE)
+
+    emit_success(payload, fmt, text)
 
 
 def _put_entry_names(args: argparse.Namespace) -> Sequence[str | None] | str:
@@ -111,6 +152,7 @@ def run_put(args: argparse.Namespace) -> int:
     if args.keep_existing_producer and not args.manifest:
         problem = "--keep-existing-producer applies to --manifest only"
         return emit_error("artifact put", problem, args.format, exit_code=2)
+    client = None
     try:
         client = store.resolve_broker(args.broker)
         repo = store.resolve_repo(args.repo)
@@ -143,7 +185,7 @@ def run_put(args: argparse.Namespace) -> int:
             entries = merged["entries"]
             merge = {"appended": merged["appended"], "restamped": merged["restamped"]}
     except store.ArtifactError as exc:
-        return _error("put", exc, args.format)
+        return _error("put", exc, args.format, client)
     payload = {
         "schema_version": 1,
         "status": "stored",
@@ -155,7 +197,7 @@ def run_put(args: argparse.Namespace) -> int:
         ],
         "merge": merge,
     }
-    emit_success(payload, args.format, _print_put_text)
+    _emit(client, payload, args.format, _print_put_text)
     return 0
 
 
@@ -216,12 +258,11 @@ def run_get(args: argparse.Namespace) -> int:
         )
     to_stdout = args.output == "-"
     if not to_stdout and os.path.exists(args.output) and not args.force:
-        return emit_error(
-            "artifact get",
-            f"{args.output} exists; pass --force to replace it",
-            args.format,
-            code="output_exists",
+        exists = store.ArtifactError(
+            f"{args.output} exists; pass --force to replace it", "output_exists"
         )
+        return _error("get", exists, args.format, _named_client(args.broker))
+    client = None
     try:
         client = store.resolve_broker(args.broker)
         target, entry = _target_for_ref(args.ref, args.repo)
@@ -230,10 +271,13 @@ def run_get(args: argparse.Namespace) -> int:
         else:
             observed = _fetch_to_path(client, target, args.output)
     except store.ArtifactError as exc:
-        return _error("get", exc, args.format)
+        return _error("get", exc, args.format, client)
     if to_stdout:
         # stdout carries the verified bytes themselves (so a command-backed
         # `klt signoff --manifest` evidence entry can grade them); no envelope.
+        # With no report to mark, a test store is named on stderr instead.
+        if store.store_marker(client):
+            store.progress_to_stderr(f"klt artifact get: {store.TEST_STORE_NOTICE}")
         return 0
     payload = {
         "schema_version": 1,
@@ -244,7 +288,7 @@ def run_get(args: argparse.Namespace) -> int:
         "name": entry.get("name") if entry else None,
         "output": args.output,
     }
-    emit_success(payload, args.format, _print_get_text)
+    _emit(client, payload, args.format, _print_get_text)
     return 0
 
 
@@ -272,6 +316,7 @@ def _run_get_all(args: argparse.Namespace) -> int:
     problem = _get_all_usage_problem(args.ref, args.output)
     if problem is not None:
         return emit_error("artifact get", problem, args.format, exit_code=2)
+    client = None
     try:
         client = store.resolve_broker(args.broker)
         report = restore.restore_manifest(
@@ -283,8 +328,9 @@ def _run_get_all(args: argparse.Namespace) -> int:
             progress=store.progress_to_stderr,
         )
     except store.ArtifactError as exc:
-        return _error("get", exc, args.format)
-    emit_success({"schema_version": 1, **report}, args.format, _print_restore_text)
+        return _error("get", exc, args.format, client)
+    payload = {"schema_version": 1, **report}
+    _emit(client, payload, args.format, _print_restore_text)
     return 0 if report["status"] == "ok" else EXIT_VERIFY_FAILED
 
 
@@ -308,6 +354,7 @@ def run_verify(args: argparse.Namespace) -> int:
             exit_code=2,
         )
     path, _, selector = args.manifest.partition("#")
+    client = None
     try:
         client = store.resolve_broker(args.broker)
         if selector:
@@ -319,9 +366,9 @@ def run_verify(args: argparse.Namespace) -> int:
                 client, path, progress=store.progress_to_stderr
             )
     except store.ArtifactError as exc:
-        return _error("verify", exc, args.format)
+        return _error("verify", exc, args.format, client)
     payload = {"schema_version": 1, "manifest": path, **report}
-    emit_success(payload, args.format, _print_verify_text)
+    _emit(client, payload, args.format, _print_verify_text)
     return 0 if report["status"] == "ok" else EXIT_VERIFY_FAILED
 
 
@@ -349,6 +396,7 @@ def _print_verify_text(payload: dict[str, Any]) -> None:
 
 
 def run_delete(args: argparse.Namespace) -> int:
+    client = None
     try:
         client = store.resolve_broker(args.broker)
         targets = [_target_for_ref(ref, args.repo)[0] for ref in args.refs]
@@ -360,9 +408,9 @@ def run_delete(args: argparse.Namespace) -> int:
             force_referenced=args.force_referenced,
         )
     except store.ArtifactError as exc:
-        return _error("delete", exc, args.format)
+        return _error("delete", exc, args.format, client)
     payload = {"schema_version": 1, **report}
-    emit_success(payload, args.format, _print_delete_text)
+    _emit(client, payload, args.format, _print_delete_text)
     return 0
 
 

@@ -136,7 +136,8 @@ def restore_manifest(
 ) -> dict[str, Any]:
     """Restore the selected entries of the manifest at ``path`` under the
     directory ``output``, each at its manifest ``name``, and return
-    ``{status, manifest, output, entry_count, failed_count, entries}``.
+    ``{status, manifest, output, entry_count, failed_count, entries}``. A test
+    store's report also carries ``test_store: true``.
 
     ``client`` is a :class:`~artifact_verify.BrokerClient` or any object with
     its ``fetch_into`` method (the offline CI seam). ``prefix`` selects the
@@ -185,4 +186,5 @@ def restore_manifest(
         "entry_count": len(results),
         "failed_count": len(failed),
         "entries": results,
+        **artifact_verify.store_marker(client),
     }

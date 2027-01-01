@@ -17,11 +17,16 @@ klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force] [--broker URL]
     [--format text|json]
 klt artifact verify MANIFEST[#SELECTOR] [--broker URL] [--format text|json]
 klt artifact verify MANIFEST[#SELECTOR] --local [--root DIR] [--format text|json]
+klt artifact test-store --dir DIR [--port N] [--format text|json]
 ```
 
 Access: evidence bytes are **private** and manifests are **public**. A manifest
 commits safely to a public repo, but only callers the broker admits can
 resolve its `uri`s. The broker has no public-read route.
+
+To test a script that calls these commands, run it against
+[`klt artifact test-store`](#testing-against-a-test-store-test-store), a
+stand-in for the store that ships with `klt`. It is not evidence storage.
 
 ## Configuration
 
@@ -514,6 +519,8 @@ run as `broker_rate_limited`, not as an unverified or mismatched entry.
 Store verification with `--format json` emits
 `{schema_version: 1, manifest, mode: "store", status: "ok"|"failed",
 entry_count, failed_count, entries: [{sha256, name, size, uri, status, ...}]}`.
+A [test store](#testing-against-a-test-store-test-store) run instead carries
+`mode: "test_store"` and `test_store: true`. Signoff rejects it as evidence.
 
 ### Verifying one entry (`#SELECTOR`, issue #12452)
 
@@ -718,6 +725,11 @@ verify`. There is no second implementation to drift: `klt artifact verify`
 imports this same module, and `tests/test_artifact_verify.py` runs a vendored
 copy under `python -I` and diffs its report against the verb's.
 
+Given the URL of a [test store](#testing-against-a-test-store-test-store), the
+standalone verifier marks its report and its error exactly as `klt artifact
+verify` does. A copy vendored from a release older than the test store sends
+no `X-Klt-Test-Store` header, so the test store refuses it.
+
 ### Offline CI: an injected fake broker client
 
 `verify_manifest(client, path)` accepts any object with the broker client's
@@ -765,6 +777,220 @@ Stat the entry with `presign`, hash the fetched bytes with `fetch_into`: the
 fake controls both, so every verdict (`ok`, `missing`, `size_mismatch`,
 `hash_mismatch`, `key_mismatch`) can be rehearsed offline. Never log or
 print anything `fetch_into` is handed if your fake mints URLs.
+
+## Testing against a test store (`test-store`)
+
+A repo whose scripts call `klt artifact put`, `get` and `verify` needs tests
+of what those scripts do when the store refuses, loses or corrupts something.
+The shared store cannot produce any of that on demand, and a test must not
+upload to it or depend on reaching it. `klt artifact test-store` (issue
+#12467) is a stand-in that ships with `klt`: one process that plays the broker
+and the object store behind its presigned URLs, over a directory.
+
+```
+klt artifact test-store --dir DIR [--port N] [--format text|json]
+```
+
+The commands under test are the real ones. They talk to the test store over
+HTTP exactly as they talk to the fleet broker, so every report, `error.code`
+and exit code a test sees is made by the client code that runs in production.
+Nothing needs a repo checkout, a network beyond loopback or another package.
+
+**A test store is not evidence storage.** A report made against it shows how
+a script behaves. It is no proof that the fleet store holds anything, and it
+must never be committed or cited as evidence. `klt signoff` and `klt sta`
+fetch stored objects through `KLT_ARTIFACT_BROKER` too: never produce or grade
+evidence in an environment where that variable names a test store.
+
+### Starting and stopping it
+
+The command creates `DIR` if needed, listens on `127.0.0.1` only (there is no
+option to listen anywhere else), prints one report, and serves until it is
+interrupted. `--port` picks the port; the default `0` takes a free one.
+
+- `--format json` prints `{schema_version: 1, status: "serving", test_store:
+  true, broker, dir, port, pid}` on **one line**. Every other `klt` report is
+  indented over several lines; this one is not, because the process goes on
+  running and its reader cannot wait for the end of the file. Read one line.
+- `--format text` prints the broker URL alone on the first line and a notice
+  on the second, so a shell script can `read -r` the URL.
+- `broker` is the URL to pass as `--broker` or export as
+  `KLT_ARTIFACT_BROKER`: `http://127.0.0.1:<port>/klt-test-store`.
+- `SIGINT` or `SIGTERM` stops it with exit `0`, from the moment the report is
+  printed. Objects stay in `DIR`, and a later run over the same `DIR` serves
+  them again.
+- It exits `1` with `error.code: "test_store_failed"` if it cannot create or
+  open `DIR/objects`, if `objects` is a symlink, or if `--port` is outside
+  0 to 65535 or cannot be bound.
+
+The store logs no request and prints nothing after its report. Its presigned
+URLs are signed with a value made for the run, and like the fleet store's they
+never appear in the output of the commands that use them.
+
+### Every report says it came from a test store
+
+The broker URL ends in `/klt-test-store`. A client that sees that path knows,
+before it sends anything, that it is talking to a test store:
+
+| Output | How it is marked |
+|---|---|
+| `put`, `get`, `get --all`, `verify` and `delete` reports (`--format json`) | `test_store: true` |
+| `verify` report | also `mode: "test_store"`, never `mode: "store"` |
+| error envelope (`--format json`) | `error.test_store: true` |
+| text report or text error | a last line `test store: not evidence storage` |
+| `get -o -` | stdout is the object's bytes alone, as always; the line `klt artifact get: test store: not evidence storage` goes to stderr |
+
+Because the mark comes from the URL, a run that never reaches the store is
+marked too: `broker_unreachable` against a test store's URL carries
+`error.test_store: true`, and so does the `output_exists` of a `get` that
+stops before it sends anything. Two kinds of run take no broker and carry no
+mark: a usage error (exit `2`) and `verify --local`. Reports from any other broker are unchanged: they
+carry no `test_store` field, and `schema_version` stays `1`.
+
+The client also tells the store that it will mark its reports, with the
+request header `X-Klt-Test-Store: 1`, and the store refuses a broker call
+without it (HTTP 400, `broker_error: "test_store_undeclared"`). An older
+`klt`, an older vendored `artifact_verify.py`, or a client given the address
+without the `/klt-test-store` path therefore cannot make an unmarked report
+against a test store. The [standalone verifier](#standalone-verifier-no-klt-install)
+marks its report and its error the same way as `klt artifact verify`. In
+Python, `restore_manifest`, `verify_manifest` and `verify_selected` return
+reports with `test_store: true` when given a test store's `BrokerClient`.
+Both verification functions also set `mode: "test_store"`.
+
+### Forcing a failure
+
+The store keeps two things in `DIR`:
+
+- `objects/<key>` — one file per stored object. `<key>` is the key `put`
+  reports in `objects[].key` and a manifest entry carries after `artifact:`
+  in its `uri`: `evidence/<owner>__<name>/<aa>/<sha256>`.
+- `faults.json` — optional. It names the failures the store is to produce.
+  The store reads it on every request, so a test writes it to select a
+  failure and removes it to have a healthy store again.
+
+Use regular files and directories under `DIR`. The store refuses symlinks
+in an object path, including links added after the broker issued a transfer
+URL. A broker request for such an object returns HTTP 500 with
+`broker_error: "test_store_bad_object"`. A linked `faults.json` counts as
+an invalid faults file.
+
+Each condition below is selected through one of those two, or needs nothing
+from the store at all. The results are what the real client gives:
+
+| Condition | How to select it | `verify` | `get -o FILE` |
+|---|---|---|---|
+| Healthy | nothing | `0`, `ok` | `0`, `verified` |
+| Nothing listening | stop the test store and keep its URL | `1`, `broker_unreachable` | `1`, `broker_unreachable` |
+| Broker answers 403 | `{"refuse": {"status": 403}}` | `1`, `broker_refused` | `1`, `broker_refused` |
+| Broker answers 429 every time | `{"refuse": {"status": 429}}` | `1`, `broker_rate_limited` | `1`, `broker_rate_limited` |
+| Object missing | delete `objects/<key>` | `3`, entry `missing` | `1`, `broker_refused` with `broker_status: 404` |
+| Same-length content change | rewrite `objects/<key>` with other bytes of the same length | `3`, entry `hash_mismatch` | `1`, `hash_mismatch` |
+| `stat` reports another size | `{"stat_size": N}` | `3`, entry `size_mismatch` | `0`, `verified` (`get` does not call `stat`) |
+| Manifest entry has the wrong size | edit `size` in the manifest | `3`, entry `size_mismatch` | `1`, `size_mismatch` |
+| Broker returns another key | `{"wrong_key": true}` | `3`, entry `key_mismatch` | `1`, `key_mismatch` |
+| Store answers 500 | `{"download_status": 500}` | `1`, `transfer_failed` | `1`, `transfer_failed` |
+| Store cuts the download short | `{"download_short": true}` | `1`, `transfer_failed` | `1`, `transfer_failed` |
+| `put` refused | `{"refuse": {"status": 403, "ops": ["put"]}}` (or `503`) | — | `put`: `1`, `broker_refused` |
+
+A failed `get` writes no output file. The 429 case does not wait out the
+[retry backoff](#rate-limiting): the test store sends `Retry-After: 0` with
+each 429, so the client makes its 8 attempts at once and reports
+`attempts: 8` and `retry_after_s: 0`.
+
+`faults.json` is one JSON object with any of these fields:
+
+| Field | Value | Effect |
+|---|---|---|
+| `refuse` | `{"status": 400–599, "error"?, "message"?, "ops"?}` | The broker answers each call with this refusal. `ops` limits it to some of `put`, `get`, `stat` and `delete`; without it every call is refused. `error` and `message` default to `test_store_fault` and a sentence naming `faults.json`. |
+| `stat_size` | integer ≥ 0 | `stat` reports this size for an object that exists. |
+| `wrong_key` | `true` | The broker answers with the key of another object (an all-zero digest). |
+| `download_status` | 400–599 | The store answers a presigned GET with this status. |
+| `download_short` | `true` | The store announces the object's full length, sends half of it and closes. |
+| `upload_status` | 400–599 | The store answers a presigned PUT with this status and stores nothing: `put` exits `1` with `transfer_failed`. |
+
+An unknown field, a value of the wrong type or a file that is not JSON fails
+**every** request until it is fixed: broker calls are refused with HTTP 500
+and `broker_error: "test_store_bad_faults"`, whose message says what is wrong.
+A misspelt fault never reads as a healthy store. A fault applies to every
+object; to fail one entry of several, delete or rewrite that object's file.
+
+### A worked consumer test
+
+This `pytest` module is all a consumer needs: an installed `klt`, and no
+checkout of this repo. It covers one success and one forced failure. A test of
+your own script would export `KLT_ARTIFACT_BROKER` and run that script where
+this one runs `klt`.
+
+<!-- worked-consumer-test: tests/test_artifact_test_store_processes.py runs this block -->
+```python
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO = "acme/widgets"
+
+
+@pytest.fixture
+def test_store(tmp_path):
+    """One test store per test: the report `klt artifact test-store` prints."""
+    command = ["klt", "artifact", "test-store", "--dir", str(tmp_path / "store")]
+    server = subprocess.Popen(
+        [*command, "--format", "json"], stdout=subprocess.PIPE, text=True
+    )
+    try:
+        yield json.loads(server.stdout.readline())
+    finally:
+        server.terminate()
+        server.wait(timeout=30)
+
+
+def klt_artifact(test_store, *argv):
+    """Run `klt artifact ...` against the test store: the run and its JSON."""
+    command = ["klt", "artifact", *argv, "--broker", test_store["broker"]]
+    run = subprocess.run([*command, "--format", "json"], capture_output=True, text=True)
+    return run, json.loads(run.stdout or run.stderr)
+
+
+@pytest.fixture
+def report(tmp_path):
+    path = tmp_path / "report.json"
+    path.write_text('{"status": "clean"}\n')
+    return path
+
+
+def test_a_stored_report_verifies(test_store, report, tmp_path):
+    manifest = tmp_path / "artifacts.manifest.json"
+    put = ("put", str(report), "--manifest", str(manifest), "--repo", REPO)
+
+    run, stored = klt_artifact(test_store, *put)
+    assert run.returncode == 0
+    run, verified = klt_artifact(test_store, "verify", str(manifest))
+
+    assert run.returncode == 0
+    assert verified["status"] == "ok"
+    # The report says where it was made. It is not evidence.
+    assert stored["test_store"] is True
+    assert verified["test_store"] is True
+
+
+def test_a_refusing_store_fails_the_publish(test_store, report):
+    fault = {"refuse": {"status": 403, "error": "repo_firewalled"}}
+    Path(test_store["dir"], "faults.json").write_text(json.dumps(fault))
+
+    run, refused = klt_artifact(test_store, "put", str(report), "--repo", REPO)
+
+    assert run.returncode == 1
+    assert refused["error"]["code"] == "broker_refused"
+    assert refused["error"]["broker_error"] == "repo_firewalled"
+    assert refused["error"]["test_store"] is True
+```
+
+A Python test that already imports `klayout_tools` can run the store in its
+own process instead: `with klayout_tools.artifact_test_store.StoreServer(DIR)
+as store:` serves from a background thread, and `store.broker_url` is the URL.
 
 ## `delete`
 
@@ -838,6 +1064,11 @@ Campaign outputs are cited the same way.
 | `2` | Usage error |
 | `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`; with a `#SELECTOR`, the one selected entry) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
 
+`test-store` exits `0` when it is interrupted after serving and `1` when it
+cannot start (`test_store_failed`). The codes above are the same against a
+[test store](#testing-against-a-test-store-test-store) as against the fleet
+store.
+
 The library behind the verb is `klayout_tools.artifact_verify` (the verify
 path, vendorable standalone as above), `klayout_tools.artifact_objects`
 (put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`),
@@ -845,4 +1076,6 @@ path, vendorable standalone as above), `klayout_tools.artifact_objects`
 `klayout_tools.artifact_fetch` (the download step of `get`) and
 `klayout_tools.artifact_restore` (`get --all`, built on
 `artifact_objects.fetch_to`); `artifact_verify` and `artifact_fetch.fetch_to`
-are re-exported through `artifact_objects`.
+are re-exported through `artifact_objects`. `klayout_tools.artifact_test_store`
+is the [test store](#testing-against-a-test-store-test-store); it builds no
+report.

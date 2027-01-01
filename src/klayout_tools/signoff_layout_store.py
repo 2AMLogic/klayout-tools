@@ -96,6 +96,7 @@ def _recorded_ok(report: Any, manifest: str, entry: dict[str, Any]) -> bool:
         or report.get("manifest") != manifest
         or "error" in report
         or "root" in report
+        or "test_store" in report
         or not isinstance(rows, list)
         or not is_int(report.get("entry_count"))
         or report["entry_count"] != len(rows)

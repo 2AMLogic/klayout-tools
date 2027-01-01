@@ -98,11 +98,13 @@ from .artifact_verify import PRODUCER_FIELDS as PRODUCER_FIELDS
 from .artifact_verify import RATE_LIMIT_ATTEMPTS as RATE_LIMIT_ATTEMPTS
 from .artifact_verify import RATE_LIMIT_MAX_SLEEP_S as RATE_LIMIT_MAX_SLEEP_S
 from .artifact_verify import RATE_LIMIT_TOTAL_WAIT_S as RATE_LIMIT_TOTAL_WAIT_S
+from .artifact_verify import TEST_STORE_NOTICE as TEST_STORE_NOTICE
 from .artifact_verify import URI_SCHEME as URI_SCHEME
 from .artifact_verify import Presigned as Presigned
 from .artifact_verify import entry_problems as entry_problems
 from .artifact_verify import progress_to_stderr as progress_to_stderr
 from .artifact_verify import resolve_broker as resolve_broker
+from .artifact_verify import store_marker as store_marker
 from .artifact_verify import target_for_entry as target_for_entry
 from .artifact_verify import verify_manifest as verify_manifest
 

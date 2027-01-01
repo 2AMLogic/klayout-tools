@@ -31,6 +31,10 @@ from urllib.parse import SplitResult, urlsplit
 
 #: Environment variable naming the broker's base URL (``http(s)://host:port``).
 ENV_BROKER = "KLT_ARTIFACT_BROKER"
+#: A broker URL ending in this path is a ``klt artifact test-store`` (issue #12467).
+TEST_STORE_PATH = "/klt-test-store"
+TEST_STORE_HEADER = "X-Klt-Test-Store"
+TEST_STORE_NOTICE = "test store: not evidence storage"
 MANIFEST_SCHEMA_VERSION = 1
 #: Every kind the store knows. A manifest entry may name any of them.
 KINDS = ("evidence", "transcript", "log", "pdk")
@@ -145,16 +149,15 @@ class BrokerClient:
             )
         self._parts = parts
         self._timeout = timeout
-        self._run_headers = _run_headers()
+        self.test_store = parts.path.rstrip("/").endswith(TEST_STORE_PATH)
+        declared = {TEST_STORE_HEADER: "1"} if self.test_store else {}
+        self._run_headers = {**_run_headers(), **declared}
 
     def call(self, op: str, body: dict[str, Any]) -> dict[str, Any]:
-        """One broker call; returns the parsed success body or raises.
-
-        HTTP 429 is retried (``Retry-After`` seconds when the broker sends
-        them, else exponential backoff with full jitter) within
-        :data:`RATE_LIMIT_ATTEMPTS` and :data:`RATE_LIMIT_TOTAL_WAIT_S`;
-        exhausted retries raise ``broker_rate_limited``. No other status is
-        retried."""
+        """One broker call; returns the parsed success body or raises. Only HTTP
+        429 is retried (``Retry-After`` seconds when the broker sends them, else
+        exponential backoff with full jitter), within :data:`RATE_LIMIT_ATTEMPTS`
+        and :data:`RATE_LIMIT_TOTAL_WAIT_S`; then it is ``broker_rate_limited``."""
         waited = 0.0
         attempt = 0
         while True:
@@ -226,13 +229,8 @@ class BrokerClient:
     def fetch_into(
         self, target: FetchTarget, sink: Callable[[bytes], object] | None
     ) -> dict[str, Any]:
-        """Fetch ``target`` streaming into ``sink`` while hashing; return
-        ``{"key", "sha256", "size"}`` of what was observed. Raises on a
-        broker refusal (including 404).
-
-        A method, not a module function, so :func:`verify_manifest` can take
-        any object with ``presign`` and ``fetch_into`` -- an in-process fake
-        for offline CI -- in place of a :class:`BrokerClient`."""
+        """Stream into ``sink`` and return the observed key, SHA-256 and size.
+        A broker refusal, including HTTP 404, raises ``ArtifactError``."""
         answer = self.presign("get", target.kind, target.repo, target.sha256)
         _check_key(answer.key, target.sha256, target.key)
         hasher = hashlib.sha256()
@@ -251,16 +249,13 @@ class BrokerClient:
 
 def _parse_retry_after(value: str | None) -> float | None:
     """``Retry-After`` in delta-seconds form; the HTTP-date form is ignored."""
-    if value is None or not value.strip().isdigit():
-        return None
-    return float(int(value.strip()))
+    return float(int(value)) if value and value.strip().isdigit() else None
 
 
 def _rate_limited(
     op: str, raw: bytes, attempts: int, retry_after: float | None
 ) -> ArtifactError:
-    """The exhausted-429 error: the broker's refusal text, code
-    ``broker_rate_limited``, and how many attempts were made."""
+    """The exhausted-429 error: the refusal's text and the attempts made."""
     refusal = _refusal(op, 429, raw)
     details = {**refusal.details, "attempts": attempts}
     if retry_after is not None:
@@ -271,8 +266,7 @@ def _rate_limited(
 
 
 def _refusal(op: str, status: int, raw: bytes) -> ArtifactError:
-    """The broker's ``{"error", "message"}`` refusal as an ArtifactError. A
-    refusal never carries a URL, so its text is safe to surface verbatim."""
+    """The broker's refusal: it carries no URL, so its text is surfaced verbatim."""
     error: str = f"http_{status}"
     message = ""
     try:
@@ -310,8 +304,7 @@ def _parse_headers(raw: Any, op: str) -> dict[str, str]:
 
 
 def _is_int(value: Any) -> TypeGuard[int]:
-    """A JSON integer, excluding ``bool`` (a Python int). Inlined from
-    ``klayout_tools._jsonnum.is_int`` so this file runs standalone."""
+    """A JSON integer, not a ``bool``: ``_jsonnum.is_int``, inlined to run alone."""
     return not isinstance(value, bool) and isinstance(value, int)
 
 
@@ -461,6 +454,11 @@ def resolve_broker(explicit: str | None) -> BrokerClient:
             "broker_unconfigured",
         )
     return BrokerClient(url)
+
+
+def store_marker(client: Any, **fields: Any) -> dict[str, Any]:
+    """The report fields that mark a test store's client; ``{}`` for any other."""
+    return {"test_store": True, **fields} if getattr(client, "test_store", 0) else {}
 
 
 # --- Manifest ---
@@ -647,6 +645,7 @@ def _check_entries(
         "entry_count": len(results),
         "failed_count": len(failed),
         "entries": results,
+        **store_marker(client, mode="test_store"),  # last: overrides any mode
     }
 
 
@@ -691,15 +690,16 @@ def _print_verify_text(payload: dict[str, Any]) -> None:
         f"{payload['manifest']}: {payload['status']} "
         f"({payload['failed_count']} of {payload['entry_count']} failed)"
     )
+    if payload.get("test_store"):
+        print(TEST_STORE_NOTICE)
 
 
-def _emit_error(exc: ArtifactError, fmt: str) -> int:
-    """The ``docs/json-contract.md`` error envelope, inlined stdlib-only so
-    this file runs alone; the same-report test pins it to the CLI's."""
-    text = f"artifact verify: {exc}"
+def _emit_error(exc: ArtifactError, fmt: str, marker: dict[str, Any]) -> int:
+    """The ``docs/json-contract.md`` error envelope, inlined; tests pin it to klt's."""
+    text = f"artifact verify: {exc}" + (f"\n{TEST_STORE_NOTICE}" if marker else "")
     if fmt == "json":
         error = {"command": "artifact verify", "message": str(exc), "code": exc.code}
-        for key, value in exc.details.items():
+        for key, value in {**exc.details, **marker}.items():
             error.setdefault(key, value)
         text = json.dumps({"schema_version": 1, "error": error}, indent=2)
     _stderr_line(text)
@@ -707,8 +707,7 @@ def _emit_error(exc: ArtifactError, fmt: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``python artifact_verify.py MANIFEST --broker URL [--format ...]``:
-    the standalone verify run (see the module docstring)."""
+    """The standalone ``python artifact_verify.py MANIFEST`` run (module docstring)."""
     parser = argparse.ArgumentParser(
         prog="artifact_verify.py",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -719,11 +718,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--broker", metavar="URL", help=f"else ${ENV_BROKER}")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     args = parser.parse_args(argv)
+    client = None
     try:
         client = resolve_broker(args.broker)
         report = verify_manifest(client, args.manifest, progress=progress_to_stderr)
     except ArtifactError as exc:
-        return _emit_error(exc, args.format)
+        return _emit_error(exc, args.format, store_marker(client))
     payload = {"schema_version": 1, "manifest": args.manifest, **report}
     if args.format == "json":
         print(json.dumps(payload, indent=2))

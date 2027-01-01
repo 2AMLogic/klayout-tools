@@ -6,8 +6,8 @@ caller passes in, so this module never imports :mod:`parser` back.
 
 The verb's logic lives in :mod:`klayout_tools.artifact_objects`,
 :mod:`klayout_tools.artifact_verify`, :mod:`klayout_tools.artifact_verify_local`,
-:mod:`klayout_tools.artifact_restore` and :mod:`.artifact_cmd`; see
-docs/cli/artifact.md.
+:mod:`klayout_tools.artifact_restore`, :mod:`.artifact_cmd` and
+:mod:`.artifact_test_store_cmd`; see docs/cli/artifact.md.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .. import artifact_objects
-from . import artifact_cmd
+from . import artifact_cmd, artifact_test_store_cmd
 
 
 def add_artifact_parser(
@@ -27,7 +27,8 @@ def add_artifact_parser(
 ) -> None:
     """Register the ``artifact`` verb with nested ``put``/``get``/``verify``/``delete``
     subcommands (issues #4063, #4101): the client for the fleet artifact store's
-    broker. See docs/cli/artifact.md.
+    broker. ``test-store`` serves the loopback stand-in tests run them against
+    (issue #12467). See docs/cli/artifact.md.
     """
     artifact_parser = subparsers.add_parser(
         "artifact",
@@ -242,6 +243,40 @@ def add_artifact_parser(
     )
     _add_artifact_common_args(delete_parser, repo=True, _add_format_arg=_add_format_arg)
     delete_parser.set_defaults(func=artifact_cmd.run_delete)
+
+    test_store_parser = artifact_sub.add_parser(
+        "test-store",
+        help="serve a loopback stand-in for the store, for tests of scripts "
+        "that call put/get/verify (not evidence storage)",
+        description=(
+            "Serve a broker and object store over DIR on 127.0.0.1 until "
+            "interrupted, and first print the broker URL to pass to "
+            f"--broker or ${artifact_objects.ENV_BROKER} (--format json: one "
+            "JSON object on one line). put, get, verify and delete then run "
+            "against it unchanged, and every report they make says it came "
+            "from a test store. Objects are files under DIR/objects/<key>; "
+            "DIR/faults.json, read on every request, names the failures to "
+            "produce (docs/cli/artifact.md). It is not evidence storage: a "
+            "report made against it is no proof that the fleet store holds "
+            "anything."
+        ),
+    )
+    test_store_parser.add_argument(
+        "--dir",
+        metavar="DIR",
+        required=True,
+        help="directory the store keeps its objects and faults.json in "
+        "(created if absent)",
+    )
+    test_store_parser.add_argument(
+        "--port",
+        metavar="N",
+        type=int,
+        default=0,
+        help="loopback port to listen on (default: 0, a free port)",
+    )
+    _add_format_arg(test_store_parser)
+    test_store_parser.set_defaults(func=artifact_test_store_cmd.run_test_store)
 
 
 def _add_artifact_common_args(
