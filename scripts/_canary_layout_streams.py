@@ -108,7 +108,9 @@ def build_top(run_dir: Path) -> Path | None:
     return None
 
 
-def find_via_layout_evidence(repo_dir: Path) -> Path | None:
+def evidence_top(repo_dir: Path) -> tuple[Path, str] | None:
+    """The stream a passing layout check names and the content hash it
+    records, whether or not the checkout holds the file."""
     record = _read_layout_record(
         repo_dir / "manifests/evidence/layout-gds.json", repo_dir
     )
@@ -123,14 +125,16 @@ def find_via_layout_evidence(repo_dir: Path) -> Path | None:
             },
         }:
             path = repo_dir / name
-        case _:
-            return None
-    if (
-        Path(name).is_absolute()
-        or not is_layout_name(path.name)
-        or not file_within(path, repo_dir)
-    ):
+            if not Path(name).is_absolute() and is_layout_name(path.name):
+                return path, expected
+    return None
+
+
+def find_via_layout_evidence(repo_dir: Path) -> Path | None:
+    top = evidence_top(repo_dir)
+    if top is None or not file_within(top[0], repo_dir):
         return None
+    path, expected = top
     try:
         if content_hash(str(path)) == expected:
             return path

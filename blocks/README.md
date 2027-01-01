@@ -274,11 +274,14 @@ published release:
 2. **The asset.** A release declares the layout when one of its assets is
    named the entry's basename or that basename plus `.gz`. Drafts do not
    count. When the card's `source.path` matches a stored entry, that stream
-   comes first; next comes a stored stream the current run's `build.json`
-   names, unless the checkout holds a routed one. If only other stored streams
-   have release assets, the block fails. A card that previously used a release
-   also fails if its stored stream loses its asset, even when the checkout
-   holds another layout.
+   comes first. Unless the checkout holds a routed stream, the next to count
+   are the stored stream the current run's `build.json` names, the one a
+   passing `manifests/evidence/layout-gds.json` names with the entry's
+   `sha256`, and the one entry pinned to the digest on a release card, which
+   finds a renamed stream again. If only other stored streams have release
+   assets, the block fails. A card that previously used a release also fails
+   if its stored stream loses its asset, even when the checkout holds another
+   layout.
 
    Otherwise a routed stream, or a checkout stream that the run's
    `build.json` or the layout evidence names, takes priority. Between equals
@@ -290,10 +293,12 @@ published release:
    do multiple digests for the selected path.
 
    When no release declares a stored layout, the refresh normally keeps the
-   checkout's layout or an in-design card and prints a note. If a release card
-   would go back to in-design while a manifest still lists a candidate (for
-   example, a renamed stream awaiting publication), the refresh fails that
-   block and preserves its previous output.
+   checkout's layout or an in-design card and prints a note. A release card is
+   not replaced that way: while a manifest still lists a stream that could
+   take its place (for example, a renamed one awaiting publication), the
+   refresh fails that block and preserves its previous output, whether or not
+   the checkout holds another layout. A checkout stream that takes priority as
+   above, or that the card names, still replaces it.
 3. **The check.** Assets are tried newest release first, the one whose forge
    digest matches first. Only the **uncompressed** GDS is verified: a `.gz`
    asset is inflated and its content must hash to the entry's `sha256`. A pin

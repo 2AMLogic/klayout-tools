@@ -70,6 +70,12 @@ def recorded_release_url(block_dir: Path, repo: str) -> str | None:
     return _recorded_source(block_dir, repo).get("url") or None
 
 
+def recorded_release_digest(block_dir: Path, repo: str) -> str | None:
+    """The sha256 `block_dir`'s card verified that asset against, if any."""
+    digest = _recorded_source(block_dir, repo).get("sha256")
+    return digest if isinstance(digest, str) else None
+
+
 def components_under(root: Path) -> Iterator[Path]:
     """Check the root pointer, then direct child pointers in sorted order."""
     yield root

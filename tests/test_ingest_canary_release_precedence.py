@@ -31,6 +31,7 @@ from ingest_canary_release_helpers import (
     previous_output,
     put,
     run_manifest,
+    sha256,
     snapshot,
 )
 
@@ -122,15 +123,7 @@ def test_the_checkouts_own_top_keeps_its_place(
     if held == "named by the card":
         card(block, name)
     elif held == "in the evidence":
-        source = {
-            "path": {"scope": "repo", "path": name},
-            "content_hash": layout_hash(repo_dir / name),
-        }
-        evidence = repo_dir / "manifests" / "evidence" / "layout-gds.json"
-        evidence.parent.mkdir(parents=True)
-        evidence.write_text(
-            json.dumps({"status": "pass", "provenance": {"input": source}})
-        )
+        layout_evidence(repo_dir, name, (repo_dir / name).read_bytes())
 
     record = build(repo_dir, block)
 
@@ -142,10 +135,46 @@ def test_the_checkouts_own_top_keeps_its_place(
     assert forge.listed_calls == []
 
 
-def layout_hash(path: Path) -> str:
-    from klayout_tools._provenance import content_hash
+def layout_evidence(repo_dir: Path, name: str, data: bytes) -> None:
+    """A passing layout check of `data`, which it names `name`."""
+    source = {
+        "path": {"scope": "repo", "path": name},
+        "content_hash": f"sha256:{sha256(data)}",
+    }
+    record = {"status": "pass", "provenance": {"input": source}}
+    path = "manifests/evidence/layout-gds.json"
+    put(repo_dir, path, json.dumps(record).encode())
 
-    return content_hash(str(path))
+
+@pytest.mark.parametrize("tree", [None, "layout/helper.gds"])
+def test_released_sub_block_cannot_replace_a_stored_top_named_by_the_evidence(
+    repo_dir, block, tmp_path, monkeypatch, tree
+):
+    """Evidence counts for a stored stream as for one in the tree: by path
+    and by hash. Evidence of other bytes names no top."""
+    top, sub = gds_bytes(tmp_path, "SOC"), gds_bytes(tmp_path, "ADC")
+    name = "layout/soc_top.gds"
+    if tree:
+        put(repo_dir, tree, gds_bytes(tmp_path, "HELPER"))
+    manifest(repo_dir, MANIFEST, [entry(name, top), entry("layout/adc.gds", sub)])
+    layout_evidence(repo_dir, name, top)
+    adc = asset("v1", "adc.gds", sub, id=1)
+    forge = Forge(monkeypatch, adc, served={1: sub, 2: top})
+
+    with pytest.raises(ic.IngestError, match=f"evidence of {REPO} names {name}"):
+        build(repo_dir, block)
+    assert forge.downloads == [] and not block.exists()
+
+    forge.listed.append(asset("v1", "soc_top.gds", top, id=2))
+    if tree:  # a card from before any release does not hold the top back
+        card(block, tree)
+    record = build(repo_dir, block)
+    assert_card_from_release(record, top, forge.listed[1].url, name)
+
+    forge.listed.pop()
+    layout_evidence(repo_dir, name, b"an older revision")
+    record = build(repo_dir, tmp_path / "first-ingest")
+    assert_card_from_release(record, sub, adc.url, "layout/adc.gds")
 
 
 def test_pointed_run_answers_only_to_its_own_stored_streams(
@@ -212,12 +241,16 @@ def test_released_sub_block_cannot_replace_a_stored_top_named_by_the_card(
     assert snapshot(block) == before
 
 
+@pytest.mark.parametrize("tree", [None, "layout/helper.gds"])
 def test_renamed_stored_layout_keeps_the_release_card_until_published(
-    repo_dir, block, tmp_path, monkeypatch
+    repo_dir, block, tmp_path, monkeypatch, tree
 ):
+    """Neither an in-design card nor an unrelated tree layout replaces it."""
     data = gds_bytes(tmp_path, "DIE")
     name = "layout/die_top_v2.gds"
     manifest(repo_dir, MANIFEST, [entry(name, data)])
+    if tree:
+        put(repo_dir, tree, gds_bytes(tmp_path, "HELPER"))
     old = asset("v1", "die_top.gds", data, id=1)
     forge = Forge(monkeypatch, old, served={1: data, 2: data})
     before = card(block, "layout/die_top.gds", url=old.url)
@@ -230,6 +263,46 @@ def test_renamed_stored_layout_keeps_the_release_card_until_published(
     forge.listed.append(new)
     assert_card_from_release(build(repo_dir, block), data, new.url, name)
     assert forge.downloads == [new]
+
+
+@pytest.mark.parametrize("tree", ["layout/top_routed.gds", "layout/die_top.gds"])
+def test_finished_or_recorded_tree_layout_replaces_a_release_card(
+    repo_dir, block, tmp_path, monkeypatch, tree
+):
+    """A routed stream, or the card's own now committed, is the layout while
+    another stored entry awaits its asset."""
+    data = gds_bytes(tmp_path, "DIE")
+    put(repo_dir, tree, data)
+    manifest(repo_dir, MANIFEST, [entry("layout/die_top_v2.gds", data)])
+    old = asset("v1", "die_top.gds", data, id=1)
+    Forge(monkeypatch, old)
+    card(block, "layout/die_top.gds", url=old.url, sha256=old.digest)
+
+    record = build(repo_dir, block)
+
+    assert record["source"]["path"] == tree and "url" not in record["source"]
+    assert record["layout_file"] == Path(tree).name
+
+
+def test_released_sub_block_does_not_replace_a_renamed_release_layout(
+    repo_dir, block, tmp_path, monkeypatch
+):
+    """The digest the card verified identifies its stream under a new name."""
+    top, sub = gds_bytes(tmp_path, "DIE"), gds_bytes(tmp_path, "ADC")
+    name = "layout/die_top_v2.gds"
+    manifest(repo_dir, MANIFEST, [entry(name, top), entry("layout/adc.gds", sub)])
+    old = asset("v1", "die_top.gds", top, id=1)
+    adc = asset("v1", "adc.gds", sub, id=2)
+    forge = Forge(monkeypatch, old, adc, served={2: sub, 3: top})
+    before = card(block, "layout/die_top.gds", url=old.url, sha256=old.digest)
+
+    with pytest.raises(ic.IngestError, match=f"names {name} from {old.url}"):
+        build(repo_dir, block)
+    assert forge.downloads == [] and snapshot(block) == before
+
+    new = asset("v2", "die_top_v2.gds", top, id=3)
+    forge.listed.append(new)
+    assert_card_from_release(build(repo_dir, block), top, new.url, name)
 
 
 @pytest.mark.parametrize("tree", [None, "layout/helper.gds"])

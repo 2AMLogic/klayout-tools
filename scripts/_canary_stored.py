@@ -20,7 +20,12 @@ from pathlib import Path, PurePosixPath
 
 from _canary_errors import IngestError
 from _canary_layout_inventory import POINTER_RUN_DIR_NAME, is_excluded_search_dir
-from _canary_layout_streams import is_layout_name
+from _canary_layout_streams import (
+    build_top,
+    evidence_top,
+    is_layout_name,
+    is_routed,
+)
 
 _MANIFEST_SUFFIX = ".manifest.json"
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
@@ -88,6 +93,8 @@ def _is_stored_name(path: Path, repo_dir: Path, files: dict[str, str]) -> bool:
     copy in the checkout (a copy is the tree search's to find)."""
     if path.is_absolute() or ".." in path.parts or not is_layout_name(path.name):
         return False
+    if path.as_posix() in files:  # even when the cached clone lost the file
+        return False
     if any(
         p != POINTER_RUN_DIR_NAME and is_excluded_search_dir(p)
         for p in path.parent.parts
@@ -135,3 +142,42 @@ def stored_layouts(
                 if sha256 is not None:
                     digests.add(sha256)
     return stored
+
+
+def named_top(
+    stored: dict[str, set[str]],
+    repo_dir: Path,
+    run_dir: Path | None,
+    tree: str | None,
+    recorded: str | None,
+    verified: str | None,
+) -> tuple[str, str] | None:
+    """The stored stream an explicit record names as the layout, and that
+    record.
+
+    The card's `recorded` stream comes first. The others yield to a routed
+    `tree` stream: the current run's `build.json`, the layout evidence when it
+    checked the stored bytes, then the digest the card `verified`, which finds
+    a release's stream again under a new name unless the checkout now holds
+    the recorded one.
+    """
+    if recorded in stored:
+        return recorded, "the card"
+    if tree is not None and is_routed(Path(tree)):
+        return None
+    top = build_top(run_dir) if run_dir is not None else None
+    if top is not None:
+        name = top.relative_to(repo_dir).as_posix()
+        if name in stored:
+            return name, "the current run's build.json"
+        if name == tree:
+            return None
+    evidence = evidence_top(repo_dir)
+    if evidence is not None:
+        name = evidence[0].relative_to(repo_dir).as_posix()
+        if evidence[1].removeprefix("sha256:") in stored.get(name, ()):
+            return name, "the layout evidence"
+    if tree is not None and tree == recorded:
+        return None
+    renamed = [name for name, digests in stored.items() if verified in digests]
+    return (renamed[0], "the digest on the card") if len(renamed) == 1 else None

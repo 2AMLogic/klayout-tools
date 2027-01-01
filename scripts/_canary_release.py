@@ -48,10 +48,11 @@ from _canary_layout_streams import (
 from _canary_pointer import (
     current_run,
     layout_source,
+    recorded_release_digest,
     recorded_release_url,
     recorded_stream_name,
 )
-from _canary_stored import stored_layouts
+from _canary_stored import named_top, stored_layouts
 
 #: New layout bytes this repository stages under ``blocks/``: 5 MB as
 #: produced, before any transport compression.
@@ -327,21 +328,16 @@ def _release_candidates(
     run_dir: Path | None,
     tree: Path | None,
     recorded: str | None,
+    verified: str | None,
 ) -> tuple[dict[str, set[str]], tuple[str, str] | None]:
     """The stored streams a release may supply instead of `tree`, and the one
-    an explicit record names, with that record: the card, then the current
-    run's `build.json` (which yields to a routed stream in the checkout)."""
-    if recorded in stored:
-        return stored, (recorded, "the card")
+    an explicit record names, with that record (`named_top`)."""
+    name = tree.relative_to(repo_dir).as_posix() if tree is not None else None
+    named = named_top(stored, repo_dir, run_dir, name, recorded, verified)
+    if named is not None or tree is None or name is None or not stored:
+        return stored, named
     top = build_top(run_dir) if run_dir is not None else None
-    if top is not None and not (tree is not None and is_routed(tree)):
-        name = top.relative_to(repo_dir).as_posix()
-        if name in stored:
-            return stored, (name, "the current run's build.json")
-    if tree is None or not stored:
-        return stored, None
     final = is_routed(tree) or tree in (top, find_via_layout_evidence(repo_dir))
-    name = tree.relative_to(repo_dir).as_posix()
     return {
         n: d for n, d in stored.items() if _may_displace(n, name, recorded, final)
     }, None
@@ -360,7 +356,12 @@ def _release_stream(
     run_dir = current_run(component, repo_dir) if component is not None else None
     recorded = recorded_stream_name(block_dir, repo)
     stored, named = _release_candidates(
-        stored_layouts(repo_dir, ref, run_dir), repo_dir, run_dir, tree, recorded
+        stored_layouts(repo_dir, ref, run_dir),
+        repo_dir,
+        run_dir,
+        tree,
+        recorded,
+        recorded_release_digest(block_dir, repo),
     )
     if not stored:
         return None
@@ -368,7 +369,7 @@ def _release_stream(
     picked = _pick_declared(stored, repo, named, url)
     kept = tree.relative_to(repo_dir).as_posix() if tree else "in design"
     if picked is None:
-        if url and tree is None:
+        if url:
             raise IngestError(
                 f"the card of {repo} took {recorded} from {url}, but no published "
                 f"release asset supplies a block layout for {', '.join(sorted(stored))}"

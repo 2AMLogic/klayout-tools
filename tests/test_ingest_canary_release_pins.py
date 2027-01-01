@@ -137,6 +137,18 @@ def test_a_local_copy_does_not_stand_in_for_the_stored_stream(
     assert_card_from_release(_ingest(tmp_path), committed, release.url)
 
 
+def test_a_committed_layout_missing_from_the_cache_is_not_stored(tmp_path):
+    """The commit holds the stream; the cached clone has lost the file."""
+    data = gds_bytes(tmp_path, "TOP")
+    repo_dir = tmp_path / "repo"
+    put(repo_dir, "layout/top.gds", data)
+    manifest(repo_dir, MANIFEST, [entry("layout/top.gds", data)])
+    ref = commit(repo_dir)
+    (repo_dir / "layout" / "top.gds").unlink()
+
+    assert cr.stored_layouts(repo_dir, ref, None) == {}
+
+
 def test_an_unreadable_commit_fails_the_block(tmp_path):
     commit(tmp_path)
     with pytest.raises(ic.IngestError, match="could not read the pinned commit"):
