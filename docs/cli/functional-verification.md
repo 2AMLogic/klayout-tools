@@ -677,7 +677,7 @@ the output layout (`.klt/functional-verification/` or `-o/--outdir`).
 | `klt_sdf_output_concat_sources/<n>/<file>` | Written only when the SDF carries a nonzero `INTERCONNECT` onto a bit of a top-level output port the netlist drives through separate per-bit assigns (issue #7534). A copy of each request source declaring such a port, with those assigns replaced by the equivalent whole-vector `assign y = {bN,…,b0};`; an escaped-identifier right-hand side — the `\sub.block_any` spelling a flattening P&R writer emits for every hierarchical net name — qualifies as the same scalar (issue #7693), its concat element keeping the terminating space (`assign y = {\sub.b1 ,\sub.b0 };`). `environment.sdf.output_assign_rewritten` lists `{port, bits, file}` per rewritten port. The caller's own files are untouched, and shapes the rewrite cannot prove equivalent are never copied (the #6937 refusal fires instead). |
 | `klt_sdf_bounded.sdf` / `klt_sdf_bound_models/<n>/<file>` | Annotation copy with per-transition bounds, and build copies of cell models whose `ifnone` pairs were rewritten. Each is written only when needed. The `environment.sdf.file` hash identifies the input SDF. |
 | `klt_sdf_cond_wrappers.v` / `klt_sdf_cond_wrapper.sdf` / `klt_sdf_cond_wrapper_sources/<n>/<file>` | Written only when the SDF carries an instance whose `COND`-wrapped `IOPATH` entries have no unconditional twin and a generated conditional-path wrapper can carry them exactly (issue #11246; see "SDF back-annotation"). The wrapper modules (the cell's ports re-declared around one inner instance of the unmodified cell model, with one `if` module path per `COND` entry holding that entry's delays), the annotation copy of the SDF with those entries removed and the instance's `CELLTYPE` naming its wrapper, and a copy of each request source declaring the scope module with the instance retyped to the wrapper. `environment.sdf.cond_path_wrappers` lists `{instance, celltype, wrapper, arcs, netlist, file}` per wrapped instance. The caller's own files are untouched; every shape the wrapper cannot carry exactly is left to the #9513 refusal, which names it. |
-| `sim_build_icarus/<hdl_toplevel>.fst` (Icarus) or `dump.vcd` (Verilator) | The waveform trace, on `options.trace: true` runs only (Epic #1585 Phase 3, issue #1845) — location and format are cocotb's own per-engine convention, not a request choice: Icarus writes into `sim_build_icarus/`, Verilator writes directly into `.klt/functional-verification/`. Echoed by path/format/size in the response's `trace` field. Copy its `path` and `format` into a [wave-build request](wave.md) to query it. |
+| `sim_build_icarus/<hdl_toplevel>.fst` (Icarus) or `dump.vcd` (Verilator) | The waveform trace, on `options.trace: true` runs only (Epic #1585 Phase 3, issue #1845) — location and format are cocotb's own per-engine convention, not a request choice: Icarus writes into `sim_build_icarus/`, Verilator writes directly into `.klt/functional-verification/`. Echoed by path/format/size in the response's `trace` field. Copy its `path` and `format` into a [wave-build request](wave.md) to query it (`klt wave` needs the `wave` extra, or a checkout build of `native/wave/`). |
 
 Each artifact's `sha256` — `environment.results_xml`, `environment.test_log`,
 `environment.build_log`, coverage `info_path` — is the digest of the file's
@@ -3266,7 +3266,11 @@ absolute one would embed a host path in committed evidence.
 set `options.trace: true`. For a [wave-build request](wave.md), copy `path` and
 `format` from the response's `trace` object. The response also reports the
 waveform's byte count. Its absolute `trace.path` can trigger a provenance lint
-finding in a serialized report.
+finding in a serialized report. `klt wave` itself runs on a native `klt-wave`
+binary that a plain install does not carry: re-run with the `wave` extra
+(`uvx --from "klayout-tools[wave]" klt wave build ...`; prebuilt for Linux
+x86_64 and macOS arm64) or build `native/wave/` with cargo from a checkout —
+see [`klt wave`: Building the native binary](wave.md#building-the-native-binary).
 
 ```json
 "trace": {

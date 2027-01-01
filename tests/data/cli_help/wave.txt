@@ -1,10 +1,11 @@
 Build an indexed FST store from a VCD/FST waveform trace (`build`), then
 answer one or more query operations against it (`query`) -- `value`, `find`,
 `count`, `sample`, `stuck`, `diff`, `wave` (see docs/cli/wave.md's op table).
-Invokes the standalone `klt-wave` binary as a subprocess (built via `cargo
-build --release` inside native/wave/); never re-implements the FST/VCD engine
-in Python. Both subcommands take a request-document path (like `klt lvs`/`klt
-sim`/`klt techmap`), not positional trace/store file args.
+Invokes the standalone `klt-wave` binary as a subprocess (prebuilt through the
+`klayout-tools[wave]` extra, or `cargo build` in native/wave/); never re-
+implements the FST/VCD engine in Python. Both subcommands take a request-
+document path (like `klt lvs`/`klt sim`/`klt techmap`), not positional
+trace/store file args.
 
 positional arguments:
   <subcommand> build build an indexed store from a VCD/FST trace query answer one or more query ops against a built store
