@@ -5,6 +5,7 @@ import pytest
 
 from klayout_tools import place_and_route_reports as reports
 from klayout_tools.place_and_route import run_place_and_route
+from klayout_tools.place_and_route_macro_pin_connectivity import _port_vias
 from test_place_and_route import (
     _setup_sg13g2_success_env,
     _stub_openroad_success,
@@ -48,6 +49,8 @@ Metal3 LEFPIN,NET,SPNET,PIN,VIA 30 0
 NAME Metal3/PIN 30 25
 """
 _PORT = "LAYER Metal2 ; RECT 0 1 0.6 1.6 ;"
+# No WIDTH of its own: the technology LEF supplies 0.2 um.
+_PATH = "LAYER Metal2 ; PATH 0.1 1.3 0.5 1.3 ;"
 _LEF = """VERSION 5.8 ;
 MACRO blk
   CLASS BLOCK ;
@@ -113,6 +116,10 @@ def _macro_view(path, view):
         metal.insert(kdb.Box(1000, 1000, 1600, 1600))
     if view in ("duplicate", "remote-label"):
         labels.insert(kdb.Text("I", 1300, 1300))
+    if view == "via":  # V23, apart from the first pad
+        for layer, half in ((10, 100), (29, 50), (30, 100)):
+            box = kdb.Box(1300 - half, 1300 - half, 1300 + half, 1300 + half)
+            cell.shapes(layout.layer(layer, 0)).insert(box)
     layout.write(str(path))
 
 
@@ -196,6 +203,12 @@ def test_wire_reaches_edge_of_placed_port(
         {"view": "unlabeled", "end": 4000, "comment": b"# \xa9 Vendor\n"},
         {"view": "unlabeled", "end": 4000, "lef_name": "blk.plef"},
         {"view": "unlabeled", "end": 4000, "lef_name": "blk.lef.txt"},
+        {"view": "unlabeled", "end": 4000, "lef_name": "a" * 252},
+        {"view": "unlabeled", "end": 4000, "foreign": "FOREIGN blk 0 0 ;"},
+        {"view": "unlabeled", "end": 4000, "foreign": "FOREIGN blk ( 0 0 ) ;"},
+        {"view": "unlabeled", "end": 4000, "foreign": "FOREIGN blk ( 0 0 ) n ;"},
+        {"view": "unlabeled", "end": 4000, "port": _PATH},
+        {"view": "unlabeled", "end": 4000, "port": "VIA 0.3 1.3 V23 ;"},
     ],
     ids=[
         "gap",
@@ -205,6 +218,12 @@ def test_wire_reaches_edge_of_placed_port(
         "non-utf8-lef",
         "plef",
         "lef-txt",
+        "long-lef-name",
+        "foreign",
+        "foreign-parentheses",
+        "foreign-orientation",
+        "default-width-path",
+        "port-via",
     ],
 )
 def test_isolated_drawn_pad_fails_route(tmp_path, monkeypatch, case):
@@ -236,6 +255,32 @@ def test_unusable_lef_geometry_names_file_and_error(tmp_path, monkeypatch):
     assert f"from '{lef}': rotated FOREIGN frame" in check["reason"]
 
 
+def test_undefined_port_via_names_pin_and_via(tmp_path, monkeypatch):
+    """The other contact is connected, but this one could be on another island."""
+    _, _, check = _route(
+        tmp_path, monkeypatch, view="unlabeled", port=_PORT + " VIA 1.3 1.3 NOPE ;"
+    )
+    assert check["status"] == "unchecked"
+    lef = tmp_path / "blk.lef"
+    assert f"from '{lef}': pin I: VIA 'NOPE' was not placed" in check["reason"]
+
+
+def test_port_vias_belong_to_their_own_pin():
+    body = """
+      PIN VIA DIRECTION INPUT ; PORT LAYER VIA ; RECT 0 0 1 1 ; END END VIA
+      PIN A PORT LAYER VIA SPACING 1 ; via 1 2 V12 ; VIA ( 3 4 ) V23 ; END
+        PORT VIA 5 6 V12 ; END END A
+      OBS VIA 7 8 V12 ; END
+      PIN B PORT VIA 9 9 V12 ; END END B
+    """
+    assert list(_port_vias(body)) == [
+        ("A", "1 2 V12"),
+        ("A", "( 3 4 ) V23"),
+        ("A", "5 6 V12"),
+        ("B", "9 9 V12"),
+    ]
+
+
 @pytest.mark.parametrize("view", ["abstract", "unlabeled"])
 def test_via_landing_on_pin_layer_counts(tmp_path, monkeypatch, view):
     status, partial, check = _route(
@@ -252,9 +297,25 @@ def test_via_landing_on_pin_layer_counts(tmp_path, monkeypatch, view):
             "foreign": "FOREIGN blk 0 1 ; ORIGIN 0 0.8 ;",
             "port": "LAYER Metal2 ; RECT 0 0.2 0.6 0.8 ;",
         },
+        {
+            "foreign": "FOREIGN blk ( 0 1 ) ; ORIGIN 0 0.8 ;",
+            "port": "VIA ( 0.1 0.4 ) V23 ;",
+        },
+        {"port": _PATH},
+        # Connected by the upper landing of the PORT's own via.
+        {"layer": "Metal3", "port": "VIA 0.1 1.2 V23 ;"},
+        {"port": "VIA ITERATE MASK 1 0.1 1.2 V23 DO 3 BY 2 STEP 0.3004 0.2 ;"},
         {"port": "LAYER Metal2 ; POLYGON 0 1 0.6 1 0.6 1.2 0.2 1.2 0.2 1.6 0 1.6 ;"},
     ],
-    ids=["bound-lef-finer-dbu", "foreign-origin", "polygon"],
+    ids=[
+        "bound-lef-finer-dbu",
+        "foreign-origin",
+        "foreign-origin-via",
+        "default-width-path",
+        "via-upper-landing",
+        "via-array",
+        "polygon",
+    ],
 )
 def test_placed_port_geometry(tmp_path, monkeypatch, case):
     status, partial, check = _route(tmp_path, monkeypatch, **case)
@@ -275,6 +336,11 @@ def test_placed_port_geometry(tmp_path, monkeypatch, case):
         {"view": "missing"},
         {"view": "duplicate"},
         {"view": "split", "port": _PORT + " RECT 1 1 1.6 1.6 ;"},
+        {"view": "split", "port": _PORT + " PATH 1.1 1.3 1.5 1.3 ;"},
+        {"view": "via", "port": _PORT + " VIA 1.3 1.3 V23 ;"},
+        {"view": "via", "port": "VIA ITERATE 0.3 1.3 V23 DO 2 BY 1 STEP 1 0 ;"},
+        # KLayout places this via array, but its count is not one we read.
+        {"port": _PORT + " VIA ITERATE 0.3 1.3 V23 DO +1 BY 1 STEP 0 0 ;"},
         # Both segments are in the same DEF net and hit a single LEF RECT.
         {"extra": "NEW Metal2 ( 5500 3200 ) ( 5800 3200 )"},
     ],
@@ -289,6 +355,10 @@ def test_placed_port_geometry(tmp_path, monkeypatch, case):
         "missing-pad",
         "duplicate-label",
         "disconnected-pads",
+        "disconnected-path-pad",
+        "disconnected-via-pad",
+        "disconnected-via-array",
+        "unsupported-via-count",
         "disconnected-wires",
     ],
 )

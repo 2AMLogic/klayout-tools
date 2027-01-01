@@ -81,6 +81,7 @@ class _Stream:
         deck: ExtractionDeck,
         macros: Sequence[dict[str, Any]] = (),
         layer_map_path: str | None = None,
+        tech_lef: str | None = None,
     ):
         import klayout.db as kdb
 
@@ -97,7 +98,7 @@ class _Stream:
             )
         self.deck = deck
         self.top = top
-        self.macros = macro_pins(self.layout, deck, macros, layer_map_path)
+        self.macros = macro_pins(self.layout, deck, macros, layer_map_path, tech_lef)
         self.graph = kdb.LayoutToNetlist(top.name, self.layout.dbu)
         self.metals = [region(self.layout, top, layer) for layer in deck.metals]
         for index, metal in enumerate(self.metals):
@@ -254,6 +255,7 @@ def audit_pin_connectivity(
     io_lefs: tuple[str, ...] = (),
     macros: Sequence[dict[str, Any]] = (),
     layer_map_path: str | None = None,
+    tech_lef: str | None = None,
 ) -> dict:
     """Return confirmed opens and evidence gaps separately, within
     ``time_limit_s`` seconds of wall time (issue #11743).
@@ -290,6 +292,7 @@ def audit_pin_connectivity(
         (cell_lef, *io_lefs),
         macros,
         layer_map_path,
+        tech_lef,
     )
     try:
         check = call_with_time_limit(
@@ -325,6 +328,7 @@ def _audit(
     cell_lefs: tuple[str, ...],
     macros: Sequence[dict[str, Any]],
     layer_map_path: str | None,
+    tech_lef: str | None,
     note: Note,
 ) -> dict:
     """The audit itself, telling ``note`` what it does and how large it is.
@@ -349,7 +353,12 @@ def _audit(
         }
         note((_EXTRACTING, size))
         stream = _Stream(
-            gds_path, top, get_extraction_deck(deck_name), macros, layer_map_path
+            gds_path,
+            top,
+            get_extraction_deck(deck_name),
+            macros,
+            layer_map_path,
+            tech_lef,
         )
         outputs = {
             (macro["name"], pin["name"])

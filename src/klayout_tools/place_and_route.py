@@ -1262,6 +1262,7 @@ def _run_single_corner(
             io_lefs,
             macros,
             merge_info["path"],
+            tech_lef,
         )
         route_open = apply_pin_connectivity(stages[-1], check)
         # Issue #10203: advisory -- the physical-only cells' N-well against each

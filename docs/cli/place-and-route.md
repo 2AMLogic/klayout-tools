@@ -4557,9 +4557,11 @@ the engine's raw values:
   master's own conductors.
   For a `request.macros` signal pin without a usable label, the audit looks
   for metal overlapping the placed LEF `PORT` shapes on their mapped routing
-  layers. With a GDS view, the macro must supply that metal. A wire that stops
-  short of an isolated pad leaves an open. For a LEF-only macro, the routed
-  metal itself must reach the port. A gap leaves the pin unresolved.
+  layers. This includes the landings of a `PORT` `VIA`, and a `PATH` without a
+  `WIDTH` takes its layer's width from the technology LEF. With a GDS view,
+  the macro must supply that metal. A wire that stops short of an isolated pad
+  leaves an open. For a LEF-only macro, the routed metal itself must reach the
+  port. A gap leaves the pin unresolved.
   The fallback requires a single metal and via island. Conflicting labels
   or overlaps on disconnected islands leave the net unchecked. The audit
   never adds the LEF shapes to the stream or uses them to join islands.
