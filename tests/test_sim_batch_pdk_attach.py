@@ -15,7 +15,7 @@ import pytest
 
 from helpers.pdk_install_fixtures import scrub_pdk_search_space
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_pdk
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shard_fingerprint as sbf
 from test_sim_batch import (
@@ -69,10 +69,12 @@ def _rewrite_sources(tmp_path, tree: str) -> None:
     tmp_path.joinpath("pdkroot", "sky130A", "SOURCES").write_text(tree)
 
 
-def _fake_fleet(monkeypatch, tmp_path, *, worker_stamp: str | None) -> _FakeRunner:
+def _fake_fleet(
+    monkeypatch, tmp_path, *, worker_stamp: str | None, **worker_pdk
+) -> _FakeRunner:
     """The fake transport under the real ``run_sim``: each job's report covers
     its own shard's units, and its worker leaves a ``worker_environment.json``
-    reporting ``worker_stamp``."""
+    reporting ``worker_stamp`` (``worker_pdk`` overrides other ``pdk`` fields)."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -91,7 +93,7 @@ def _fake_fleet(monkeypatch, tmp_path, *, worker_stamp: str | None) -> _FakeRunn
                     corner_ids=tuple(f"tt_1.800_{i}" for i in range(count))
                 ),
                 "worker_environment.json": _capture(
-                    pdk={**pdk, "stamp_sha256": worker_stamp}
+                    pdk={**pdk, "stamp_sha256": worker_stamp, **worker_pdk}
                 ),
             }
         return runner(argv, timeout_s)
@@ -318,6 +320,42 @@ def test_a_pinned_request_does_not_key_in_the_host_stamp(tmp_path, monkeypatch):
         _attach(tmp_path, path, manifest)
     assert err.value.code == "resume_fingerprint_mismatch"
     assert "PDK requirement" not in str(err.value)
+
+
+@pytest.mark.parametrize("stamp", [_WORKER_SHA, "b" * 64], ids=["equal", "other"])
+def test_a_pinned_map_is_graded_under_the_workers_own_scheme(
+    tmp_path, monkeypatch, stamp
+):
+    """Issue #12455: a pin read off a ``store-version-sha256`` worker passes
+    the gate when its map is collected. The requirement keyed into the map's
+    fingerprint is the one a pin has always given, so a saved map still
+    attaches."""
+    scrub_pdk_search_space(monkeypatch)
+    runner = _fake_fleet(
+        monkeypatch, tmp_path, worker_stamp=stamp, stamp_scheme="store-version-sha256"
+    )
+    path = _request(tmp_path, pin=_WORKER_SHA)
+    with open(path, encoding="utf-8") as handle:
+        keyed = sim_batch_pdk.checkpoint_requirement(json.load(handle))
+    assert keyed == _requirement(_MATCHING_TREE)
+    submitted = _submit(tmp_path, path)
+    launches = _launches(runner)
+
+    collected = _attach(tmp_path, path, submitted["manifest_path"])
+
+    assert _launches(runner) == launches
+    comparisons = [
+        member["worker_environment"]["pdk_stamp_comparison"]
+        for member in collected["environment"]["remote"]["fleet"]
+    ]
+    assert [c["expected"] for c in comparisons] == [{"stamp_sha256": _WORKER_SHA}] * 2
+    if stamp == _WORKER_SHA:
+        assert [c["status"] for c in comparisons] == ["match"] * 2
+        assert [c["status"] for c in collected["corners"]] == ["pass", "pass"]
+        assert _codes(collected) == []
+    else:
+        assert [c["status"] for c in comparisons] == ["mismatch"] * 2
+        assert _codes(collected) == ["pdk_stamp_mismatch"] * 2
 
 
 def test_an_ungated_map_records_no_pdk_requirement(tmp_path, monkeypatch):

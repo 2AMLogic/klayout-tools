@@ -243,11 +243,90 @@ both the pointed and flat layouts with public canaries.
 [Ingest tests](../tests/test_ingest_canary.py),
 [pointer tests](../tests/test_ingest_canary_latest_pointer.py)
 
+**Staging limit and release assets (issue #12446).** A stream the checkout
+holds is copied into `blocks/<slug>/output/` only while it is at most
+5,000,000 bytes as produced; a larger one is measured and rendered where it
+lies and the card names no `layout_file`. Gzip is detected by content, not by
+filename, and the inflated layout has to fit too, so a gzip that does not
+inflate is not staged either. The four copies already committed above that
+limit (`asap7-riscv-core`, `gf180-efuse-otp`, `sky130-sigma-delta-adc`,
+`asap7-ucie-phy`) stay in place: a refresh keeps naming such a copy while it
+is byte-identical to upstream and never replaces it, so a newer upstream
+revision with the same filename, whatever its size, leaves the file untouched
+and the card stops naming it. `downloadable` is `true` only when a named copy
+also fits the 25 MiB Pages limit.
+
+When a committed `*.manifest.json` — a
+[`klt artifact` manifest](../docs/cli/artifact.md#manifest) — stores a layout
+the checkout has no file for, the refresh takes the stream from the canary's
+published release:
+
+1. **The entry.** Every `*.manifest.json` of the pinned commit, outside hidden
+   directories, is read for entries whose `name` is a repo-relative stream
+   (`.gds`, `.gds.gz`, `.oas`, outside the check directories above) that the
+   commit does not hold. Local edits and untracked files in a cached clone do
+   not count. An entry without a valid `sha256` still names a stored stream,
+   so a release asset for it fails the block unless another entry pins it. The
+   refresh skips invalid filesystem names and treats `./layout/top.gds`,
+   `layout//top.gds` and `layout/top.gds` as one stream. The card records the
+   normalized path `layout/top.gds`. When a `reports/LATEST` pointer resolves
+   to a run, only entries inside that run count.
+2. **The asset.** A release declares the layout when one of its assets is
+   named the entry's basename or that basename plus `.gz`. Drafts do not
+   count. When the card's `source.path` matches a stored entry, that stream
+   comes first. Unless the checkout holds a routed stream, the next to count
+   are the stored stream the current run's `build.json` names, the one a
+   passing `manifests/evidence/layout-gds.json` names with the entry's
+   `sha256`, and the one entry pinned to the digest on a release card, which
+   finds a renamed stream again. If only other stored streams have release
+   assets, the block fails. A card that previously used a release also fails
+   if its stored stream loses its asset, even when the checkout holds another
+   layout.
+
+   Otherwise a routed stream, or a checkout stream that the run's
+   `build.json` or the layout evidence names, takes priority. Between equals
+   the refresh selects the release unless the card already names the checkout
+   stream. On first ingest, a passing `manifests/evidence/layout-gds.json`
+   can identify an unrouted checkout layout as the top when a release also
+   carries a sub-block. Two equally ranked released streams fail the block,
+   even two routed ones, because path order does not say which is the top. So
+   do multiple digests for the selected path.
+
+   When no release declares a stored layout, the refresh normally keeps the
+   checkout's layout or an in-design card and prints a note. A release card is
+   not replaced that way: while a manifest still lists a stream that could
+   take its place (for example, a renamed one awaiting publication), the
+   refresh fails that block and preserves its previous output, whether or not
+   the checkout holds another layout. A checkout stream that takes priority as
+   above, or that the card names, still replaces it.
+3. **The check.** Assets are tried newest release first, the one whose forge
+   digest matches first. Only the **uncompressed** GDS is verified: a `.gz`
+   asset is inflated and its content must hash to the entry's `sha256`. A pin
+   on the gzip wrapper — what batch DRC hashes — fails like any other
+   mismatch, and so does a damaged archive. Earlier releases carrying the same
+   asset name are skipped this way, so one entry and several revisions resolve
+   by digest.
+
+A verified stream is downloaded into a scratch directory, never staged; the
+card records `source.url` and `source.sha256` (the uncompressed digest)
+alongside `repo`, `ref` and the entry's `name` as `path`, with counts and
+renders from those bytes, no `layout_file` and `downloadable: false`. An
+unavailable asset, a digest mismatch or an ambiguous entry raises before a
+byte of the block is written, so the previous output stays intact; in a
+`--manifest` run the other blocks still refresh and the command exits
+non-zero. The gallery needs no broker access: the `artifact:` URI is never
+resolved, and only `klt artifact verify` establishes store custody.
+[Release tests](../tests/test_ingest_canary_release_asset.py),
+[precedence tests](../tests/test_ingest_canary_release_precedence.py),
+[pin tests](../tests/test_ingest_canary_release_pins.py)
+
 `ingest-canary.py --check-manifest` prints `with layout: N, without layout: M`
-over the manifest slugs. It counts staged layouts from each block's
-`output/layout.json`, using the recorded source path to exclude control
-streams and check fixtures. A source under `reports/<run>/` can count as
-a pointed layout. Entries awaiting their first ingest count as without layout.
+over the manifest slugs. It counts layouts from each block's
+`output/layout.json` -- the recorded stream, staged or not, or the staged
+`layout_file` of older metadata -- using the recorded source path to exclude
+control streams and check fixtures. A source under `reports/<run>/` can count
+as a pointed layout. Entries awaiting their first ingest count as without
+layout.
 
 **Sim-evidence cards for pre-layout blocks.** A canary with no GDS
 findable this way (or a future wave-1+ canary that hasn't reached layout
@@ -274,8 +353,10 @@ canaries' `layout.json` still carries both alongside their real
   pass/fail/error value for it.
 
 Every canary block also carries `source: {repo, ref, path}` provenance and
-`downloadable: true` (the public-repo gate having just confirmed the repo
-is public) — see `site/src/data/types.ts`'s `LayoutSource`/
+`downloadable` (the public-repo gate having just confirmed the repo is
+public; `true` for a staged copy within the Pages limit and for a pre-layout
+card, `false` for an oversized stream and for a release-sourced one, whose
+`source` adds `url` and `sha256`) — see `site/src/data/types.ts`'s `LayoutSource`/
 `LayoutSpecSummary` for the field-level TypeScript contract, and
 `scripts/ingest-canary.py`'s module docstring for the full derivation
 (including the markdown-parsing helpers for the two different `sim/`

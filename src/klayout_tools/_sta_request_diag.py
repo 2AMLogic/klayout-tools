@@ -4,11 +4,12 @@
 the ``klt sta`` known-request-key list (issue #5065), the SPEF net-name
 mismatch hint, the SPEF net-correlation Tcl and its missing-nets parser, the
 net exemptions both correlation loops share (issues #6970, #11618), the
-opt-in complete annotation lists (issue #11187), and the marker-block
-extractor every ``klt sta`` stdout parser shares (issue #6767) live here,
-alongside the connectivity test shared by both SPEF correlation loops. The
-post-``read_spef`` driver evidence those lists split by is in
-``_sta_driver_evidence``.
+opt-in complete annotation lists (issue #11187), the marker-block
+extractor every ``klt sta`` stdout parser shares (issue #6767), and the
+per-entry slack-measurement reader ``path_delays`` and ``multicycle_paths``
+share (issue #12298) live here, alongside the connectivity test shared by
+both SPEF correlation loops. The post-``read_spef`` driver evidence those
+lists split by is in ``_sta_driver_evidence``.
 """
 
 from __future__ import annotations
@@ -163,6 +164,107 @@ def extract_block(
     except ValueError:
         return None
     return text[start_idx:stop_idx]
+
+
+#: The engine's ``-path_delay`` side of a measurement row, as responses name it.
+_MEASURE_SIDES = {"max": "setup", "min": "hold"}
+
+
+def parse_measurement_block(
+    stdout: str,
+    entries: list[dict[str, Any]],
+    *,
+    begin: str,
+    end: str,
+    row_tag: str,
+    error_tag: str,
+    missing_reason: str,
+) -> dict[int, dict[str, Any]]:
+    """``{index: {"setup": rows, "hold": rows, "reason": str | None}}`` from
+    one session's ``begin``/``end`` block of per-entry slack measurements:
+    one ``<row_tag>\\t<index>\\t<max|min>\\t<slack_ns>\\t<endpoint>`` row per
+    timed path end, or ``<error_tag>\\t<index>\\t<side>\\t<error>`` when that
+    side's query itself failed. ``rows`` is a list of ``(slack_ns, endpoint)``
+    pairs in engine order, and ``reason`` is set when a side's query failed
+    or returned a malformed row (that side's rows are ``None`` then, never
+    ``0`` and never the global WNS). A present-but-empty list is "no timed
+    path on this side" -- distinct from a missing block, which leaves every
+    side ``None`` with ``missing_reason``.
+
+    ``constraints.path_delays`` and ``constraints.multicycle_paths`` both
+    read their block through here (issue #12298), so one set of rules
+    decides which rows count as measured."""
+    rows: dict[int, dict[str, list[tuple[float, str]]]] = {
+        entry["index"]: {"setup": [], "hold": []} for entry in entries
+    }
+    failed: dict[int, dict[str, str]] = {index: {} for index in rows}
+    block = extract_block(stdout, begin, end)
+    if block is None:
+        return {
+            index: {"setup": None, "hold": None, "reason": missing_reason}
+            for index in rows
+        }
+    for line in block.splitlines():
+        _fold_measure_row(line, row_tag, error_tag, rows, failed)
+    return {
+        index: {
+            "setup": None if "setup" in failed[index] else sides["setup"],
+            "hold": None if "hold" in failed[index] else sides["hold"],
+            "reason": "; ".join(
+                f"{side}: {why}" for side, why in sorted(failed[index].items())
+            )
+            or None,
+        }
+        for index, sides in rows.items()
+    }
+
+
+def _fold_measure_row(
+    line: str,
+    row_tag: str,
+    error_tag: str,
+    rows: dict[int, dict[str, list[tuple[float, str]]]],
+    failed: dict[int, dict[str, str]],
+) -> None:
+    """Fold one measurement or error row into ``rows``/``failed`` in place,
+    ignoring every line that carries neither tag (stray engine warnings) or
+    names an unknown entry index."""
+    parts = line.split("\t")
+    if parts[0] not in (row_tag, error_tag) or len(parts) < 2:
+        return
+    try:
+        index = int(parts[1])
+    except ValueError:
+        return
+    if index not in rows:
+        return
+    side = _MEASURE_SIDES.get(parts[2] if len(parts) > 2 else "")
+    if parts[0] == error_tag:
+        reason = "engine query failed: " + "\t".join(parts[3:]).strip()
+        # An error row that names no side fails both.
+        for failed_side in ("setup", "hold") if side is None else (side,):
+            failed[index][failed_side] = reason
+    elif side is not None:
+        problem = _measure_row_problem(parts)
+        if problem is None:
+            rows[index][side].append((float(parts[3]), parts[4]))
+        else:
+            failed[index][side] = f"{problem}: {line!r}"
+
+
+def _measure_row_problem(parts: list[str]) -> str | None:
+    """Why one measurement row cannot be measured, or ``None`` if it can."""
+    if len(parts) != 5:
+        return "malformed engine row"
+    try:
+        slack = float(parts[3])
+    except ValueError:
+        return "malformed engine slack"
+    if slack != slack or abs(slack) == float("inf"):
+        return "non-finite engine slack"
+    if not parts[4].strip():
+        return "malformed engine row"
+    return None
 
 
 def spef_net_check_lines(

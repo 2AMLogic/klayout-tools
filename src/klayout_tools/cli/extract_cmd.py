@@ -252,9 +252,9 @@ def run(args: argparse.Namespace) -> int:
             # deferred-correction contract `docs/cli/lvs.md` describes: the flag
             # says "defer", `run_extract`'s kwarg "apply" (default `True`).
             apply_resistor_fixed_offset=not args.defer_resistor_fixed_offset,
-            # `--omit-dead-metal` (issue #5545): drops `dead_metal[]`'s
-            # per-cluster rows, keeps `dead_metal_summary`. `False` by default.
+            # `--omit-dead-metal`/`--omit-nets` (issues #5545, #12481): opt-in.
             omit_dead_metal=args.omit_dead_metal,
+            omit_nets=args.omit_nets,
             # `--deck-option` (issue #595): selects a caller-visible flavour of a
             # shared-geometry device family (e.g. gf180mcu's `poly_res`). `None` when
             # the flag was never given, unchanged from every call site that predates it.

@@ -6,7 +6,12 @@ the request-form tests stay there."""
 
 from __future__ import annotations
 
+import io
 import json
+import subprocess
+import sys
+
+import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
@@ -207,3 +212,154 @@ def test_request_is_still_required_without_job_status(capsys):
 
     assert main(["sim", "--op-lint"]) == 2
     assert "arguments are required: request" in capsys.readouterr().err
+
+
+_JOB_ID = "klt-sim-deadbeef"
+_IDENTITY = f"s3://{FAKE_BUCKET}/jobs/{_JOB_ID}/outputs/runner_identity.json"
+_RECORDED = fake_completed(
+    '{"runner_klt_version": "0.10.9", "client_klt_version": "0.11.0"}'
+)
+
+
+@pytest.fixture
+def status_runner(tmp_path, monkeypatch):
+    _requestless_batch_env(tmp_path, monkeypatch)
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    runner.queue("head-object", fake_completed('{"Metadata":{"submit-token":"abc"}}'))
+    return runner
+
+
+def _read_status(capsys):
+    assert main(["sim", "--job-status", _JOB_ID, "--format", "json"]) == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["schema_version"] == 1
+    assert payload["submit_token"] == "abc"
+    return payload, captured.err
+
+
+@pytest.mark.parametrize(("state", "code"), [("done", "0"), ("failed", "87")])
+def test_terminal_status_reads_runner_version_without_report(
+    status_runner, capsys, state, code
+):
+    status_runner.queue("status.json", fake_completed(_status(state, exit_code=code)))
+    status_runner.queue(_IDENTITY, _RECORDED)
+
+    status, err = _read_status(capsys)
+
+    assert (status["state"], status["exit_code"]) == (state, code)
+    assert status["runner_klt_version"] == "0.10.9"
+    assert err == ""
+    assert len(status_runner.argvs_matching(_IDENTITY, "cp")) == 1
+    assert status_runner.argvs_matching("report.json") == []
+
+
+def test_status_text_shows_the_runner_version(status_runner, capsys):
+    status_runner.queue("status.json", fake_completed(_status("done")))
+    status_runner.queue(_IDENTITY, _RECORDED)
+
+    assert main(["sim", "--job-status", _JOB_ID, "--format", "text"]) == 0
+    assert "runner_klt_version: 0.10.9" in capsys.readouterr().out.splitlines()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        fake_completed(
+            returncode=1, stderr="fatal error: An error occurred (404): Not Found"
+        ),
+        fake_completed("broken json"),
+        fake_completed("[]"),
+        fake_completed('{"client_klt_version": "0.11.0"}'),
+        fake_completed('{"runner_klt_version": null}'),
+        fake_completed('{"runner_klt_version": 10}'),
+        fake_completed('{"runner_klt_version": "  "}'),
+        fake_completed(r'{"runner_klt_version": "\ud800"}'),
+        fake_completed(r'{"runner_klt_version": "0.10.9\nextra line"}'),
+    ],
+)
+def test_status_omits_unrecorded_runner_version(status_runner, capsys, answer):
+    status_runner.queue("status.json", fake_completed(_status("done")))
+    status_runner.queue(_IDENTITY, answer)
+
+    status, err = _read_status(capsys)
+
+    assert status["state"] == "done"
+    assert "runner_klt_version" not in status
+    assert err == ""
+
+
+@pytest.mark.parametrize("version", [r"\ud800", r"\udc80", r"0.10.9\nextra line"])
+def test_status_text_survives_an_unprintable_runner_version(
+    status_runner, monkeypatch, version
+):
+    """``json.loads`` accepts an escaped lone surrogate that stdout cannot
+    encode. ``capsys`` would hide that, so print to a real UTF-8 stream."""
+    status_runner.queue("status.json", fake_completed(_status("done")))
+    status_runner.queue(
+        _IDENTITY, fake_completed(f'{{"runner_klt_version": "{version}"}}')
+    )
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(raw, encoding="utf-8", errors="surrogateescape")
+    monkeypatch.setattr(sys, "stdout", stdout)
+
+    assert main(["sim", "--job-status", _JOB_ID, "--format", "text"]) == 0
+
+    stdout.flush()
+    lines = raw.getvalue().decode("utf-8").splitlines()
+    assert lines[0] == f"job: {_JOB_ID}  state: done"
+    assert "submit_token: abc" in lines
+    assert lines[-1] == "instance: c7i.4xlarge (spot, us-east-1)"
+    assert not any("runner_klt_version" in line for line in lines)
+    assert "extra line" not in lines
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        fake_completed(returncode=1, stderr=f"AccessDenied on {_IDENTITY}"),
+        fake_completed(returncode=1, stderr=f"Throttling on {_IDENTITY}"),
+        subprocess.TimeoutExpired(["aws", "s3", "cp", _IDENTITY, "-"], 10),
+        OSError(f"could not read {_IDENTITY}"),
+        sb.BatchError(f"failed to read {_IDENTITY}"),
+    ],
+)
+def test_failed_identity_read_warns_and_keeps_status(status_runner, capsys, failure):
+    status_runner.queue("status.json", fake_completed(_status("failed", exit_code="4")))
+    status_runner.queue("outputs/report.json", fake_completed('{"status":"error"}'))
+    status_runner.queue(_IDENTITY, failure)
+
+    status, err = _read_status(capsys)
+
+    assert status["state"] == "failed"
+    assert status["exit_reason"]["exit_code"] == 4
+    assert "runner_klt_version" not in status
+    assert "warning" in err and "runner_identity.json" in err and _JOB_ID in err
+    assert FAKE_BUCKET not in err
+
+
+def test_runner_identity_read_propagates_interruption(status_runner):
+    status_runner.queue("status.json", fake_completed(_status("done")))
+    status_runner.queue(
+        _IDENTITY, sb.BatchClientInterrupted("stopped", job_id=_JOB_ID, signum=2)
+    )
+
+    with pytest.raises(sb.BatchClientInterrupted):
+        sba.read_job_status({}, _JOB_ID)
+
+
+@pytest.mark.parametrize("state", ["pending", "running"])
+def test_nonterminal_status_skips_runner_identity(status_runner, capsys, state):
+    answer = (
+        fake_completed(returncode=1, stderr="NoSuchKey")
+        if state == "pending"
+        else fake_completed(_status(state))
+    )
+    status_runner.queue("status.json", answer)
+
+    status, err = _read_status(capsys)
+
+    assert status["state"] == state
+    assert "runner_klt_version" not in status
+    assert err == ""
+    assert status_runner.argvs_matching("runner_identity.json") == []

@@ -27,6 +27,20 @@ def _replay_safe_spice_names(committed: Mapping[str, Any]) -> bool:
     return isinstance(committed.get("safe_spice_names"), dict)
 
 
+def _replay_omissions(committed: Mapping[str, Any]) -> dict[str, bool]:
+    """The ``run_extract`` arguments replaying ``--omit-dead-metal`` (issue
+    #5545) and ``--omit-nets`` (issue #12481) from their own
+    ``dead_metal_omitted``/``nets_omitted`` echoes: a flagged report must
+    rerun flagged, else it drifts on its own omission. A report without an
+    echo reruns unflagged, exactly as before that flag existed. Only a JSON
+    ``true`` replays ``--omit-nets``: the rows are what a full report is
+    compared on, so a damaged echo must never drop them from the fresh run."""
+    return {
+        "omit_dead_metal": bool(committed.get("dead_metal_omitted")),
+        "omit_nets": committed.get("nets_omitted") is True,
+    }
+
+
 def _rerun_pdk_selection(
     committed: Mapping[str, Any],
     pdk_variant: str | None,

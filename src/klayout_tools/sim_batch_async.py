@@ -8,15 +8,8 @@ output. Two small entry points here let a caller hand the run off:
 * :func:`submit_only` -- the same upload + launch as the blocking path
   (:func:`sim_batch.submit_job`, :func:`sim_batch.launch_job`), then return
   the job's identity **without polling or collecting**.
-* :func:`read_job_status` -- one ``status.json`` read by job id (plus one
-  ``job.json`` head for its submit token, issue #10745, and, for an old
-  ``running`` / ``executing`` record, one to bound ``stale``, issue #9712).
-
-What a status read can report is bounded by what the fleet publishes: the
-harness writes ``status.json`` at state transitions only and carries **no
-unit counts** (2am ``batch-fleet-harness.sh`` ``write_status``). So this
-module reports state/detail/timing/instance fields and never invents a
-"units done / total"; that needs a fleet-side change first.
+* :func:`read_job_status` -- read the fleet state and staged metadata by job
+  id. Terminal jobs can also report the runner version and exit reason.
 
 Both functions take an injectable command ``runner`` like the rest of the
 batch transport, so tests never touch ``aws``.
@@ -54,6 +47,7 @@ from .sim_batch_job_identity import status_fields
 from .sim_batch_launch_record import LaunchRecord
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
+from .sim_batch_read import read_runner_version
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES
 from .sim_batch_shards import (  # noqa: F401
     SUBMIT_ONLY_UNSUPPORTED_CODE,
@@ -76,6 +70,7 @@ from .sim_batch_unstarted import confirm_unstarted, with_unstarted_fields
 from .sim_batch_upload import staged_job
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_exit_reason
+from .sim_remote import _points_to_push
 from .sim_staging import StagedNetlist
 
 #: Schema version of the two payloads this module builds. They are new
@@ -224,6 +219,7 @@ def submit_only(
             want_waveforms=want_waveforms,
             request_dir=request_dir,
             captured_netlist=batch_netlist.require_staged(),
+            explicit_points=_points_to_push(request, corner_points, None),
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -475,6 +471,8 @@ def read_job_status(
         payload.update(failed_job_exit_reason(config, job_id, document, run))
     payload.update(stale_fields(config, job_id, state, document, run, now))
     payload.update(status_fields(config, job_id, job_head, run))
+    if payload["terminal"] and (version := read_runner_version(config, job_id, run)):
+        payload["runner_klt_version"] = version
     instance = {k: document[k] for k in _STATUS_INSTANCE_FIELDS if k in document}
     if instance:
         payload["instance"] = instance

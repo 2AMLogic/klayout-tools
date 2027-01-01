@@ -241,6 +241,7 @@ def test_request_document_is_forwarded_with_root_relative_inputs(repo, fake, tmp
                 "net_names_from_lvs": "lvs.json",
                 "load_solve": "case.json",
                 "subcircuit": None,
+                "omit_nets": True,
                 "output": str(tmp_path / "o.spice"),
             }
         ),
@@ -250,6 +251,7 @@ def test_request_document_is_forwarded_with_root_relative_inputs(repo, fake, tmp
     assert main(["extract", str(doc), "--backend", "batch", "--format", "json"]) == 0
     request = json.loads(_tar_members(fake)["request.json"])
     assert request["file"] == "layout/top.gds"
+    assert request["omit_nets"] is True
     assert request["def_pins"] == "layout/pins.def"
     assert request["net_names_from_lvs"] == "layout/lvs.json"
     assert request["load_solve"] == "layout/case.json"
@@ -274,9 +276,12 @@ def test_pdk_is_required(repo, fake, no_local_extract, tmp_path, capsys):
     assert fake.aws_calls() == []
 
 
-def test_unforwardable_argv_flag_is_refused(repo, fake, tmp_path, capsys):
-    assert main(_argv(repo, tmp_path / "o.spice", "--mom-net", "x")) == 1
-    assert "--mom-net" in _error(capsys)["message"]
+@pytest.mark.parametrize(
+    "flag", [["--mom-net", "x"], ["--omit-dead-metal"], ["--omit-nets"]]
+)
+def test_unforwardable_argv_flag_is_refused(repo, fake, tmp_path, capsys, flag):
+    assert main(_argv(repo, tmp_path / "o.spice", *flag)) == 1
+    assert flag[0] in _error(capsys)["message"]
     assert fake.aws_calls() == []
 
 

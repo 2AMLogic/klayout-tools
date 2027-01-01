@@ -15,7 +15,6 @@ import hashlib
 import json
 import os
 import re
-import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -424,16 +423,6 @@ def write_json(path: Path, payload: Any) -> None:
     """A request document or the record, sorted so two runs diff cleanly."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-
-
-def wheel_expected_klayout(wheel: Path) -> str | None:
-    """``KLAYOUT_VERSION_EXPECTED`` from the wheel's generated
-    ``_build_info.py`` -- the KLayout the commit's ``uv.lock`` pins, so the
-    job installs the engine the build was validated against."""
-    with zipfile.ZipFile(wheel) as archive:
-        text = archive.read("klayout_tools/_build_info.py").decode()
-    match = re.search(r"KLAYOUT_VERSION_EXPECTED = ['\"]([^'\"]+)['\"]", text)
-    return match.group(1) if match else None
 
 
 def check_klt_identity(record: dict[str, Any]) -> None:

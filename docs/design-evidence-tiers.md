@@ -73,7 +73,8 @@ hash. The row is `met` only when the artifact still re-hashes to that value.
 The artifact per item:
 
 - item 1: the design-source inventory;
-- item 2: the committed layout stream;
+- item 2: the committed layout stream — tracked in git, or held in the
+  artifact store under the store-verification rule item 2 states below;
 - item 9: the testbench inventory;
 - item 10: the repo-hygiene inventory (repo-owned files only, not
   Loom/Repo-Skills resync-managed paths; listed files must be stable by
@@ -161,7 +162,13 @@ written to every block.
     the two labels `Analog`/`Digital`) nor its manifest `kind` enum
     (`analog`/`digital`/`mixed-signal`, `signoff.py`'s `_BLOCK_KINDS`) needs
     to change — a full-custom digital block still declares `kind: "digital"`
-    and is graded the same way any other digital block is. Item 7 needs no
+    and is graded the same way any other digital block is. Item 2's rule
+    for when a layout stream counts as committed (tracked in git, or a
+    store-verified artifact manifest entry) is stated once, in a note
+    under that item, and covers a full-custom layout exactly as it covers
+    an analog or a routed one; what stays specific to the sub-case is the
+    artifact — a hand-drawn layout, reproducibly generated or with
+    documented provenance, never P&R output. Item 7 needs no
     separate full-custom text either: a digital block's item 7 accepts a
     `klt pex` citation *or* the RTL-flow artifact the Digital column itself
     names (issue #1959 — see
@@ -205,6 +212,42 @@ written to every block.
      sub-case, this item is satisfied instead by the Analog column's
      artifact: committed GDS/OASIS, reproducibly generated or with
      documented provenance — hand-drawn layout, not P&R output.
+   - **"Committed" means one thing in all three cases** — an analog
+     layout, a routed digital layout and a full-custom digital layout.
+     Either the stream is tracked in git, or it is held in the artifact
+     store (`docs/cli/artifact.md`) and named by an entry of an artifact
+     manifest that is tracked in git, **with evidence that a store-backed
+     `klt artifact verify MANIFEST` run reported `ok` for that same entry
+     and SHA-256**. Store-backed means run without `--local`: the run
+     fetched the entry from the store and re-hashed it, so the store
+     supplied those bytes at verification time. A result for another
+     entry or another SHA-256, any status other than `ok`, a run that
+     ended before it checked the entry, and no result at all do not
+     qualify. None of the following is that evidence either: the manifest
+     entry on its own; a manifest that parses or passes schema
+     validation; a `klt artifact verify --local` result, which reads
+     local files and never contacts the store (run without a selector it
+     exits `0` with the layout `absent` when another listed file, such as
+     a committed summary, matches, and it reports `ok` for a matching
+     local copy that was never uploaded); a regenerated file that matches
+     the entry, on its own; a copy of the stream published elsewhere,
+     such as a release asset. Every other requirement of this item
+     applies to a stored stream unchanged. For a single stream,
+     `klt signoff` can check the committed store verification report
+     offline alongside the manifest and passing attestation. Review the
+     report's provenance separately. See
+     [Grading a store-held layout offline](cli/signoff.md#grading-a-store-held-layout-offline).
+   - **Reproducibility is shown separately from storage.** For a stored
+     stream, "reproducibly generated" is checked offline: regenerate the
+     file and compare its SHA-256 with the manifest entry's `sha256`. The
+     entry records a raw-byte digest, so this is a byte-for-byte
+     comparison: a regeneration that differs only in its write timestamp
+     or record order does not match (`docs/json-contract.md`,
+     "Stream-stability contract"). A match shows that the generator
+     reproduces the bytes the entry names. It does not show that the
+     store holds them, and a store verification does not show that the
+     stream can be regenerated, so a stored stream claimed as
+     reproducibly generated needs both.
 3. **DRC clean** — latest `klt drc` JSON report: `status: clean`, fresh,
    with the deck identified (content hash). Known deck coverage gaps
    (rule-free layers, skipped rules) must be enumerated in the claim, not

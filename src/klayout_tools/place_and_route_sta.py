@@ -57,7 +57,6 @@ from .place_and_route_base import (
     reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
-from .place_and_route_corner_decks import _sweep_macro_libs as _sweep_macro_libs
 from .place_and_route_corner_decks import corner_load_lines, extra_corner_liberties
 from .place_and_route_library_limits import library_limit_fields, prepare_reports
 from .place_and_route_post_route import (

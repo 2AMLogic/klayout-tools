@@ -69,7 +69,12 @@ _CURRENT_DENSITY_TABLE_RE = re.compile(
     r"(?:FREQUENCY|WIDTH|CUTAREA)\b[\s\S]*?\bTABLEENTRIES\b[^;]*;",
     re.IGNORECASE,
 )
-_THICKNESS_RE = Statement(r"THICKNESS\s+([0-9.eE+-]+)\s*;")
+_THICKNESS_RE = Statement(rf"THICKNESS\s+{_SCALAR}\s*;")
+# Only presence matters for partial metal side area. The limit itself can be
+# a scalar (gf180mcu) or a diffusion-dependent PWL table (sky130).
+_SIDE_AREA_RATIO_RE = Statement(
+    rf"ANTENNA(?:DIFF)?SIDEAREARATIO\s+(?:{_SCALAR}|PWL\s*\([^;]*\))\s*;"
+)
 _DCCURRENTDENSITY_RE = Statement(r"DCCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
 _ACCURRENTDENSITY_RE = Statement(r"ACCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
 _RESISTANCE_RPERSQ_RE = Statement(r"RESISTANCE\s+RPERSQ\s+([0-9.eE+-]+)\s*;")
@@ -206,6 +211,7 @@ def _parse_layer(name: str, body: str) -> dict[str, Any]:
         "offset_x_um": offset_x,
         "offset_y_um": offset_y,
         "thickness_um": _float(thickness_match.group(1)) if thickness_match else None,
+        "has_antenna_side_area_ratio": _SIDE_AREA_RATIO_RE.search(body) is not None,
         # Unit is layer-``TYPE``-dependent per the LEF spec, not normalised
         # here: for a ``ROUTING`` layer this is a per-unit-width current (mA
         # per micron of wire width); for a ``CUT`` layer (a via/contact) it
@@ -295,8 +301,8 @@ def parse_lef_header(
             "layers": [
                 {"name", "type", "direction", "width_um", "spacing_um",
                  "pitch_x_um", "pitch_y_um", "offset_x_um", "offset_y_um",
-                 "thickness_um", "dc_current_density", "ac_current_density",
-                 "resistance_rpersq", "resistance_ohms"},
+                 "thickness_um", "has_antenna_side_area_ratio", "dc_current_density",
+                 "ac_current_density", "resistance_rpersq", "resistance_ohms"},
                 ...
             ],
             "macros": [
@@ -320,9 +326,8 @@ def parse_lef_header(
     original ``SIZE`` tokens in each macro's ``size_literals`` field (a pair of
     strings, or ``None`` when absent) for decimal arithmetic.
 
-    A field that a block does not declare is ``None`` (or ``[]`` for
-    ``symmetry``/``pins``) -- never guessed, matching this repo's existing
-    ``None``-means-absent convention (see ``pdk.py``'s ``_asset_dirs``).
+    Missing attributes are ``None``, empty lists for ``symmetry`` and ``pins``,
+    or ``False`` for presence flags such as ``has_antenna_side_area_ratio``.
 
     Never raises on malformed/partial LEF text -- a statement this parser
     does not recognise is simply not extracted; this is a best-effort header

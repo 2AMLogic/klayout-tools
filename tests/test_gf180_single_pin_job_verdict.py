@@ -35,6 +35,7 @@ def _load(name: str):
 
 live = _load("_gf180_single_pin_checks")
 verdict = _load("_gf180_single_pin_verdict")
+venv = _load("_klt_wheel_venv")  # the job and the driver import this sibling
 job = _load("_gf180_single_pin_job")
 driver = _load("gf180_single_pin_live_verify")
 

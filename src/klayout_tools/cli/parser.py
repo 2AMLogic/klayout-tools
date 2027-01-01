@@ -297,15 +297,15 @@ def create_parser() -> argparse.ArgumentParser:
     _add_eval_parser(subparsers)
 
     add_gen_parser(subparsers, _add_pdk_args, _add_format_arg)
-
     add_gen_compose_parser(subparsers, _add_format_arg)
 
     add_layout_plan_parser(subparsers, _no_subcommand_handler, _add_format_arg)
 
     add_draw_parser(subparsers, _add_format_arg)
 
-    add_sim_parser(subparsers, _add_pdk_args, _add_format_arg)
-
+    add_sim_parser(
+        subparsers, _add_pdk_args, _add_format_arg, _record_request_argv_flags
+    )
     add_sim_report_parsers(subparsers, _add_format_arg)
 
     add_pex_parser(

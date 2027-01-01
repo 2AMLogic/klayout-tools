@@ -130,6 +130,7 @@ from . import (
     sim_noise_spectrum,
     sim_op_args,
     sim_outdir,
+    sim_par_call_cap,
     sim_passes,
     sim_pdk_option_check,
     sim_plot,
@@ -226,9 +227,7 @@ from .sim_batch import (
     attach_engine_build_comparison,
     attach_staged_model_comparison,
 )
-from .sim_batch import (
-    _run_batch_fleet as _run_batch_fleet,
-)
+from .sim_batch import _run_batch_fleet as _run_batch_fleet
 from .sim_batch_async import refuse_hosts_over_units, shard_attach_scope
 from .sim_batch_async import submit_only as _submit_batch_only
 from .sim_batch_content_identity import narrow_to_job_units, note_submission
@@ -296,7 +295,6 @@ from .sim_corners import (
     expand_corners,
 )
 from .sim_corners import _corner_points_to_wire as _corner_points_to_wire
-from .sim_corners import _normalize_nodeset_values as _normalize_nodeset_values
 from .sim_corners import (
     validate_nodeset_rules as _validate_nodeset_rules,
 )
@@ -465,9 +463,7 @@ from .sim_measurement_grading import (
 from .sim_measurement_grading import (
     SAVE_MODE_NETLIST_NO_VALUE_HINT as SAVE_MODE_NETLIST_NO_VALUE_HINT,
 )
-from .sim_measurement_grading import (
-    _attach_not_reached_count,
-)
+from .sim_measurement_grading import _attach_not_reached_count
 from .sim_measurement_grading import (
     _cycle_mean_measurement_result as _cycle_mean_measurement_result,
 )
@@ -494,9 +490,6 @@ from .sim_measurement_grading import (
 )
 from .sim_measurement_grading import (
     _stress_measurement_result as _stress_measurement_result,
-)
-from .sim_measurement_grading import (
-    _tian_measurement_result as _tian_measurement_result,
 )
 from .sim_measurement_grading import (
     _within_plausible_range as _within_plausible_range,
@@ -558,6 +551,7 @@ from .sim_request_overrides import (
 from .sim_request_overrides import _with_max_units_override as _with_max_units_override
 from .sim_request_overrides import _with_timeout_override as _with_timeout_override
 from .sim_request_overrides import with_pdk_root_override as with_pdk_root_override
+from .sim_run_context import run_context_environment
 from .sim_save_lines import save_control_lines as _save_control_lines
 from .sim_slug import _slugify_corner_id as _slugify_corner_id
 from .sim_slug import _slugify_signal as _slugify_signal
@@ -1763,9 +1757,7 @@ def _dispatch_deck_request(
 
 @dataclass(frozen=True)
 class _ResolvedSimRequest:
-    """Validated inputs from :func:`_prepare_sim_request` before dispatch.
-    Field names match the locals unpacked by :func:`_run_sim_corners`.
-    """
+    """Corner inputs validated by :func:`_prepare_sim_request` before dispatch."""
 
     analysis: Any
     artifacts_dir: Any
@@ -1796,6 +1788,7 @@ class _ResolvedSimRequest:
     netlist_identity: Any
     netlist_identity_error: Any
     request_identity: str
+    run_context_environment: dict[str, Any]
     adapt_environment: Any
     netlist_overrides_report: Any
     mismatch_sensitivity: Any
@@ -1867,6 +1860,7 @@ def _prepare_sim_request(
     for JSON error precedence. Only instance gating treats a dry run differently
     (#11404). Attach and reuse defer the T-line check to a launch (#12201).
     """
+    run_context = run_context_environment()
     request_identity = sim_netlist_identity.request_identity(request)  # #11395
     request = _with_max_units_override(request, max_units_per_job)
     request = _with_max_concurrent_override(request, max_concurrent_jobs)
@@ -2537,6 +2531,7 @@ def _prepare_sim_request(
         netlist_identity=netlist_identity,
         netlist_identity_error=netlist_identity_error,
         request_identity=request_identity,
+        run_context_environment=run_context,
         adapt_environment=adapt_env,
         netlist_overrides_report=netlist_overrides_report,
         mismatch_sensitivity=sensitivity_plan,
@@ -3009,6 +3004,16 @@ def _run_sim_corners(
     osdi_notices = disclose_runner_resolved_osdi(
         osdi_runner_environment, stage_model_inputs, dry_run
     )
+    if (
+        backend == "batch"
+        and engine == "ngspice"
+        and dispatch_points
+        and attach_job_id is None
+        and not collecting_matches
+    ):
+        report_warnings += sim_par_call_cap.batch_preflight(
+            per_corner_specs, dry_run=dry_run
+        )
     if dry_run:
         published_runner: dict[str, Any] = {}
         prelaunch_diagnostics: list[dict[str, Any]] = []
@@ -3332,6 +3337,7 @@ def _run_sim_corners(
     sim_netlist_identity.stamp_netlist_identity(
         environment, netlist_identity, netlist_identity_error, request_identity
     )
+    environment.update(resolved.run_context_environment)
     environment.update(sim_env_report.netlist_source_environment(netlist_source))
     environment.update(model_digests.environment(repo_root=repo_root))
     # Additive/optional (issue #3819): `.osdi` entries the executing host
@@ -3559,10 +3565,10 @@ def _build_dry_run_report(
     ``prelaunch_diagnostics`` are batch warnings (#2901, #11264).
     ``job_ceiling`` is the submit assessment (#5674), reported under
     ``environment.remote.job_ceiling`` when present. ``report_warnings`` carries
-    the report-level advisories a real run emits: ``supply_v_near_miss`` (#9463)
-    and ``model_option_excluded`` (#10314). ``instance_refusal`` is the
-    ``monte_carlo_instances_offhost`` entry (#11404) for a dry-run request
-    the resolved backend would refuse on submission.
+    the advisories a real run emits, including ``supply_v_near_miss`` (#9463),
+    ``model_option_excluded`` (#10314) and ``par_call_cap`` (#12419).
+    ``instance_refusal`` is the ``monte_carlo_instances_offhost`` entry (#11404)
+    for a dry-run request the resolved backend would refuse on submission.
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -6578,41 +6584,11 @@ def _timestep_too_small_diagnostic(
     }
 
 
-#: ngspice's per-file ceiling on `par()` calls (issue #4084).
-_PAR_CALL_CAP = 99
-_PAR_CALL_RE = re.compile(r"\bpar\s*\(", re.IGNORECASE)
-
-_PAR_CALL_CAP_WORKAROUND = (
-    "expose the quantity as a node voltage (e.g. a 1 ohm CCVS) and measure "
-    "`v(node)`, or capture the sweep with `options.waveforms` (+ "
-    "`capture_only`) instead of one `.meas` card per point"
-)
-_PAR_CALL_CAP_MESSAGE = (
-    "ngspice aborted at its limit of " + str(_PAR_CALL_CAP) + " par() calls per "
-    "input file ({raw}); every measurement then reports no value. To stay "
-    "under the cap, " + _PAR_CALL_CAP_WORKAROUND
-)
-
-
 def _par_call_cap_preflight(deck_path: str, is_xyce: bool) -> list[dict[str, str]]:
-    """A one-item ``warning`` diagnostic list when the emitted deck holds more
-    than :data:`_PAR_CALL_CAP` ``par(`` calls (issue #4084), else ``[]`` (always
-    ``[]`` for Xyce, which has no such cap). Counts on the already-written deck
-    text; no extra netlist pass."""
+    """Check the emitted ngspice deck, including any generated cards (#4084)."""
     if is_xyce:
         return []
-    count = len(_PAR_CALL_RE.findall(_read_log_file(deck_path)))
-    if count <= _PAR_CALL_CAP:
-        return []
-    return [
-        {
-            "severity": "warning",
-            "code": "par_call_cap",
-            "message": f"the corner deck contains {count} par() calls; ngspice "
-            f"allows at most {_PAR_CALL_CAP} per input file and aborts the run "
-            "beyond that. To stay under the cap, " + _PAR_CALL_CAP_WORKAROUND,
-        }
-    ]
+    return sim_par_call_cap.deck_preflight(_read_log_file(deck_path))
 
 
 def classify_diagnostics(
@@ -6644,7 +6620,7 @@ def classify_diagnostics(
                 log_text, match.end() - 1
             )
         elif code == "par_call_cap":
-            message = _PAR_CALL_CAP_MESSAGE.format(raw=message.strip())
+            message = sim_par_call_cap.LOG_MESSAGE.format(raw=message.strip())
         elif code in _PREREQUISITE_MESSAGES:
             message = _PREREQUISITE_MESSAGES[code].format(raw=message.strip())
         if code == "ngspice_fatal":

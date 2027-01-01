@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .signoff_malformed_coverage import erc_work_records
+
 #: Issue #5346 (piece E of #5336): the cited ``klt erc`` run *disclosed* that
 #: it could not decide substrate-path ``erc.supply_short``
 #: (``erc_coverage.inapplicable[erc.supply_short]``, reason
@@ -29,18 +31,19 @@ def _erc_substrate_undecidable(envelope: dict[str, Any]) -> list[str] | None:
     Reads the design note's section 8 contract only -- the older
     ``substrate_continuity_not_modelled`` reason (issue #4384) is a different
     string and keeps grading as it did. A record with no usable ``missing``
-    list still counts (``[]``): the disclosure itself is what blocks.
+    list still counts (``[]``): the disclosure itself is what blocks. An
+    ``inapplicable`` value that is not a list discloses nothing (issue
+    #12500) and is left to the ``malformed_coverage`` gate.
     """
-    block = envelope.get("erc_coverage")
-    if not isinstance(block, dict):
-        return None
-    for record in block.get("inapplicable") or []:
+    for record in erc_work_records(envelope, "inapplicable"):
         if (
-            isinstance(record, dict)
-            and record.get("id") == "erc.supply_short"
+            record.get("id") == "erc.supply_short"
             and record.get("reason") == REASON_SUBSTRATE_ISOLATION_UNDECIDABLE
         ):
-            return [m for m in record.get("missing") or [] if isinstance(m, str)]
+            missing = record.get("missing")
+            if not isinstance(missing, list):
+                return []
+            return [m for m in missing if isinstance(m, str)]
     return None
 
 

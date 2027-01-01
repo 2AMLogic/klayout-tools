@@ -64,13 +64,15 @@ def _resolve_section(
     return resolved_section, section_sources
 
 
-def json_node(root: str, path: str, field: str) -> Any:
-    """The raw node at dotted ``field`` (digit segments index lists) of the
-    JSON file at repo-relative ``path``, or ``None`` when the file cannot be
-    read or parsed, or the key is absent. A JSON ``null`` at the key is
-    indistinguishable from an absent one; both callers require a type a
-    ``null`` fails (item 8's metric bindings a finite number, item 9's pins a
-    non-empty string), so the ambiguity never reaches a caller.
+def json_nodes(root: str, path: str, field: str) -> list[Any] | None:
+    """Every node the walk along dotted ``field`` (digit segments index
+    lists) visits in the JSON file at repo-relative ``path``: the document
+    first, the node the field names last. ``None`` when the file cannot be
+    read or parsed, or a segment is absent.
+
+    :func:`json_node` is the last entry. Item 8 also reads the ones before
+    it (issue #12507): a digit segment selects a list element by position,
+    and the element's own corner label sits on a node above the leaf.
 
     The read is the shared :func:`~.signoff._read_envelope`, like every other
     evidence read in ``klt signoff``: a ``.json.gz`` is read as it stands (gzip
@@ -81,6 +83,7 @@ def json_node(root: str, path: str, field: str) -> Any:
         node: Any = _read_envelope(os.path.join(root, path))
     except SignoffError:
         return None
+    nodes = [node]
     for segment in field.split("."):
         if isinstance(node, Mapping) and segment in node:
             node = node[segment]
@@ -88,7 +91,20 @@ def json_node(root: str, path: str, field: str) -> Any:
             node = node[int(segment)]
         else:
             return None
-    return node
+        nodes.append(node)
+    return nodes
+
+
+def json_node(root: str, path: str, field: str) -> Any:
+    """The raw node at dotted ``field`` (digit segments index lists) of the
+    JSON file at repo-relative ``path``, or ``None`` when the file cannot be
+    read or parsed, or the key is absent (see :func:`json_nodes`). A JSON
+    ``null`` at the key is indistinguishable from an absent one; both callers
+    require a type a ``null`` fails (item 8's metric bindings a finite number,
+    item 9's pins a non-empty string), so the ambiguity never reaches a
+    caller."""
+    nodes = json_nodes(root, path, field)
+    return None if nodes is None else nodes[-1]
 
 
 def _pin_leaf(

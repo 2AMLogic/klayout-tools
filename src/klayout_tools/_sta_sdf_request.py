@@ -10,7 +10,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from . import sdf_time_unit
+from . import sdf_date, sdf_time_unit
 from ._provenance import sha256_file
 from .post_route_sta_errors import PostRouteStaError
 from .sdf_export import SdfExportOptions, validate_options
@@ -42,8 +42,10 @@ def sdf_record(
 ) -> dict[str, Any]:
     """The ``sdf`` response record (issue #2886) for one corner session's
     ``write_sdf`` output: ``{path, scope, content_hash}``, the ``content_hash``
-    being the ``sha256:``-prefixed digest of the delivered bytes. With
-    ``request.sdf_time_unit`` (issue #8332) the file is first rewritten into
+    being the ``sha256:``-prefixed digest of the delivered bytes. The file is
+    delivered with the fixed header ``DATE`` of :mod:`.sdf_date` (issue
+    #12499), so the digest does not carry the time of the run. With
+    ``request.sdf_time_unit`` (issue #8332) the file is also rewritten into
     that unit and ``time_unit``/``converted_from`` are added.
 
     A missing or empty file is a :class:`PostRouteStaError`, carrying the
@@ -59,6 +61,7 @@ def sdf_record(
             f"write_sdf produced {'no' if size is None else 'an empty'} file "
             f"'{os.path.basename(sdf_path)}': {diagnostic()}"
         )
+    sdf_date.deliver(sdf_path, "request.sdf", PostRouteStaError)
     units = (
         {}
         if unit is None

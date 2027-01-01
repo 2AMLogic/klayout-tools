@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
-from _canary_layout_streams import file_within
+from _canary_layout_streams import file_within, is_layout_name
 
 
 def recorded_component(repo_dir: Path, block_dir: Path, repo: str) -> Path | None:
@@ -40,6 +41,39 @@ def layout_source(
     elif component is not None:
         source["component"] = str(component.relative_to(repo_dir))
     return source
+
+
+def _recorded_source(block_dir: Path, repo: str) -> dict[str, Any]:
+    """The `source` of `block_dir`'s card when the same repo recorded it."""
+    card = block_dir / "output" / "layout.json"
+    try:
+        source = json.loads(card.read_text())["source"]
+        return source if source["repo"] == repo else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def recorded_stream_name(block_dir: Path, repo: str) -> str | None:
+    """The stream `block_dir`'s card names in `source.path`, when the same
+    repo recorded it and the name is a repo-relative layout stream."""
+    name = _recorded_source(block_dir, repo).get("path")
+    if not isinstance(name, str):
+        return None
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts or not is_layout_name(path.name):
+        return None
+    return path.as_posix()
+
+
+def recorded_release_url(block_dir: Path, repo: str) -> str | None:
+    """The release asset `block_dir`'s card took its layout from, if any."""
+    return _recorded_source(block_dir, repo).get("url") or None
+
+
+def recorded_release_digest(block_dir: Path, repo: str) -> str | None:
+    """The sha256 `block_dir`'s card verified that asset against, if any."""
+    digest = _recorded_source(block_dir, repo).get("sha256")
+    return digest if isinstance(digest, str) else None
 
 
 def components_under(root: Path) -> Iterator[Path]:

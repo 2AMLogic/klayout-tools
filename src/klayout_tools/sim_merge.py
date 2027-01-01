@@ -297,11 +297,12 @@ def _measurement_specs(report: dict[str, Any]) -> list[dict[str, Any]]:
     return specs
 
 
-def _union(values: list[Any], *, force_list: bool = False) -> Any:
-    """One value when every shard agrees, else the per-shard array."""
-    if not force_list and all(v == values[0] for v in values):
-        return copy.deepcopy(values[0])
-    return copy.deepcopy(values)
+def _shards_agree(key: str, values: list[Any]) -> bool:
+    if key == "run_context":
+        # Python equates True with 1. Compare JSON types without making the
+        # caller's key order significant or changing the reported object.
+        values = [json.dumps(v, sort_keys=True) for v in values]
+    return all(v == values[0] for v in values)
 
 
 def _union_blocks(
@@ -322,7 +323,8 @@ def _union_blocks(
                 )
             )
         else:
-            merged[key] = _union(values, force_list=key in per_report)
+            shared = key not in per_report and _shards_agree(key, values)
+            merged[key] = copy.deepcopy(values[0] if shared else values)
     return merged
 
 

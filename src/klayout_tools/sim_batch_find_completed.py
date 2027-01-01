@@ -46,7 +46,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_netlist import BatchNetlist
-from .sim_batch_read import read_job_object
+from .sim_batch_read import read_job_object, recorded_runner_version
 from .sim_batch_transport import _run_checked
 from .sim_errors import SimError
 from .sim_exit_reason import status_exit_code
@@ -212,17 +212,14 @@ def _job_results(
         state == "failed" and exit_code in _BATCH_SIM_SUCCESS_EXIT_CODES
     )
     identity_name = f"outputs/{BATCH_RUNNER_IDENTITY_FILENAME}"
-    runner_doc = read_document(config, job_id, identity_name, run) or {}
-    version = runner_doc.get("runner_klt_version")
+    runner_doc = read_document(config, job_id, identity_name, run)
     report_name = f"outputs/{BATCH_REPORT_FILENAME}"
     return {
         "state": state,
         "exit_code": exit_code,
         "results_available": finished
         and _head(config, job_id, report_name, run) is not None,
-        "runner_klt_version": version.strip()
-        if isinstance(version, str) and version.strip()
-        else None,
+        "runner_klt_version": recorded_runner_version(runner_doc),
     }
 
 

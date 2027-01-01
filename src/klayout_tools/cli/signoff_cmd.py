@@ -144,7 +144,6 @@ from ..signoff_corner_box import print_corner_box
 from ..signoff_coverage_disclosure import drc_citation_lines, format_undisclosed
 from ..signoff_coverage_disclosure import format_coverage as _format_coverage
 from ..signoff_details import _pex_citation_lines
-from ..signoff_evidence_pin import INPUT_VERIFIED_NOTE_GLOSSES
 from ..signoff_fleet_reduction import drc_coverage_row_has_gap
 from ..signoff_foundry_cell import disclosed_exception_text
 from ..signoff_generator_batch import (
@@ -167,6 +166,7 @@ from .signoff_flags import (
     mode_flag_problem,
     pre_dispatch_problem,
 )
+from .signoff_input_text import _print_input_verified, print_unverified_inputs
 from .signoff_migrate_cmd import run_manifest_writer
 from .signoff_scorer_text import command_scorer_suffix, print_command_scorers
 from .signoff_tier_text import (
@@ -179,7 +179,6 @@ from .signoff_tier_text import (
     _print_not_applicable,
     _print_structural_rows,
     _print_t1_scope_shortfall,
-    input_verified_statement,
     print_citation_disclosures,
     print_unmet_listings,
     print_unverified_graded_citations,
@@ -476,25 +475,6 @@ def _print_text(result: dict) -> None:
         print_report_line(line + command_scorer_suffix(check["detail"]))
 
 
-def _print_input_verified(citation: dict) -> None:
-    """Print the citation's hash source and any verification details."""
-    statement = input_verified_statement(citation)
-    if statement is None:
-        return
-    print_report_line(f"        input: {statement}")
-    note = citation.get("input_verified_note")
-    if note is not None:
-        gloss = INPUT_VERIFIED_NOTE_GLOSSES.get(note)
-        print_report_line(
-            f"        input note: {note}" + (f" -- {gloss}" if gloss else "")
-        )
-    for pex_input in citation.get("pex_inputs") or []:
-        # Issue #2875: per-role schematic-side verification of a `pex` run.
-        print_report_line(
-            f"        pex input {pex_input['role']}: {pex_input['status']}"
-        )
-
-
 def _print_artifact_binding(item: dict, citation: dict) -> None:
     """Print what a met item 1/2/9/10 citation is actually bound to (issue
     #2718), or nothing for every other item.
@@ -653,6 +633,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
         _print_structural_rows(item)
         _print_group_coverage(item)
         print_unverified_graded_citations(item)
+        print_unverified_inputs(item)
         print_corner_box(item)
         citation = item["citation"]
         if citation:

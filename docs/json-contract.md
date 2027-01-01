@@ -467,6 +467,18 @@ its `process` name selected, and `corners[].process_section_lib_sha256`, the
 SHA-256 of the library each of those sections was read from, in the same order.
 No `schema_version` bump.
 
+`klt sim` corner reports include the caller's job label as
+`environment.run_context` (issue #12426) when `$KLT_SIM_RUN_CONTEXT` is set
+and nonblank. It must be a flat JSON object with unique keys and at most
+4096 characters after trimming whitespace. Values may be strings, finite
+numbers, booleans or `null`. Strings such as `"002"` stay intact. Invalid
+input returns the usual error envelope (exit 1) before dispatch.
+The label is unauthenticated and never affects `request_identity`. Its
+`job_id` stays inside `run_context` and cannot populate `corners[].job_id`
+or `environment.remote`. Deck-list and command-list reports omit the field.
+No `schema_version` bump. See "Which job ran it" in
+[`docs/cli/sim.md`](cli/sim.md).
+
 `klt sim` corner reports also gain an additive `environment.max_workers`
 (issue #8348): the `local-parallel` pool width after every clamp (`1` on
 `local`; off-host, the worker's own report carries it). When the request sets
@@ -554,6 +566,15 @@ the runner publishes one. Additive and absent otherwise; the existing fields
 and `schema_version` are unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Asynchronous submit, status and cancel".
 
+`klt sim --job-status` and `klt place-and-route --job-status` include
+`runner_klt_version` when a terminal job recorded a nonblank, printable
+version string in `outputs/runner_identity.json` (issue #12412). The field is
+absent for non-terminal jobs, missing or malformed files, and missing, `null`,
+blank, unprintable or non-string versions. A failed read also omits the field
+and prints a warning to stderr with the bucket name withheld. The status still
+exits `0`. Neither the client nor the published image supplies a fallback.
+The existing fields and `schema_version` are unchanged.
+
 `klt sim --job-status` returns an optional `submit_token` string (issue
 #10745): the `--submit-token` the job was staged with. Additive, and absent for
 a job staged without one or whose token could not be read (a stderr warning);
@@ -589,6 +610,15 @@ jobs that already ran the request, matched by a content identity. No match is
 exit `0` with `matches: []`; `searched: false` means no identity could be
 established and `content_identity.unavailable_reason` says why. Fields are
 listed in [`docs/cli/sim.md`](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097).
+
+A deck-list `klt sim --dry-run --backend batch` report carries an additive
+top-level `request_sha256` (issue #12423): the digest a job submitted from that
+request file is staged with, the value `--job-status` and `--list-jobs` report
+for it. It is a 64-character lowercase hex string and covers the request
+document only, not the files it names. A deck-list dry run on another backend
+and a corner dry run do not gain the key, no existing member changes type or
+meaning, and `schema_version` is unchanged. See
+[`docs/cli/sim.md`](cli/sim.md#checking-a-deck-list-request-against-a-known-job---dry-run-12423).
 
 `klt sim --job-status`'s optional `stale` / `stale_seconds` (issue #4616)
 account for the job's own budget (issue #9712). A `running` / `executing`
@@ -2640,6 +2670,41 @@ store-pin key on a command-backed entry yields `invalid_evidence` for that
 item. A samples file present on disk always wins; entries that name no `artifact_manifest` are byte-identical to
 before. See [`docs/cli/signoff.md`](cli/signoff.md)'s "Citing an object in
 the artifact store".
+
+Issue #12439 adds `mode: "store"` and `entries[].uri` to the schema-1
+broker-backed `klt artifact verify MANIFEST --format json` result and
+the standalone verifier. The URI contains the full logical key. Each
+row identifies the object by `uri`, `name`, `size` and `sha256`. Only
+`status: "ok"` on the exact row records a successful store read. A
+completed report's counts and overall status must agree with its rows.
+Each row needs a positive integer size, a URI whose key names its SHA-256
+and a `name` field (`null` for an unnamed object). An unrelated failure
+can leave the layout row `ok`. An error envelope,
+`mode: "local"`, a schema check, a manifest alone or an older report
+lacking the mode or URI cannot supply that observation.
+
+For [offline item 2](cli/signoff.md#grading-a-store-held-layout-offline),
+mint with `klt signoff --attest 2 --input layout/top.gds`. Recheck against
+the same file with `--check`. The file-backed block entry adds
+`artifact_verification` (report path) alongside `artifact_manifest`
+(the path used in the store verification), `file` (the passing envelope)
+and the required `content_hash` pin. All three files must be tracked.
+The attestation's single repo-scoped path must match one entry name
+exactly. The envelope and block pin both bind `sha256:<entry.sha256>`.
+An identical release asset, untracked rebuild or regeneration claim
+cannot replace the report. Conflicting tracked bytes, ambiguous layout
+entries and same-partition physical report mismatches still withhold credit.
+
+When grading uses that observation, `citation.content_hash_basis` is
+`"artifact_verification"` and `citation.artifact_verification` carries
+`{report, manifest, mode: "store", uri, name, size, sha256, status: "ok",
+layout_read: false}`. Both `citation.input_verified` and
+`citation.artifact_binding.input_verified` remain `null`. The text report
+also identifies the prior verification and says the grader did not read
+the layout. This makes no claim about current availability. A fresh
+re-hash of tracked or fetched bytes can report `true`. Passing the same
+manifest via `--artifact-manifest` requests a live fetch, whose failure
+cannot be overridden by a prior result.
 
 `klt erc` since issue #2183 also carries a second verb-local key,
 `provenance.devices`: one entry per `devices[]` spec declaration (`{name,
@@ -5100,9 +5165,12 @@ and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
 as does the `klt sim: notice:` line naming a runner-resolved
 `options.osdi_preload` entry, which has to reach the submitter before the
-result (issue #11825), and so do the batch recovery hints (`warn_unlaunched`,
-`apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
-stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
+result (issue #11825). The ngspice batch client also prints its
+`par_call_cap` warning before the first upload so the submitter sees it
+before waiting for capacity (issue #12419). A dry run carries that warning
+in the report's `diagnostics[]` instead. The batch recovery hints
+(`warn_unlaunched`, `apply_unrun_signal`) also print immediately.
+So does a `klt pex --measure-command` harness's own stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (overlong lines are split into
 side-prefixed pieces, and klt keeps the exact bytes as
@@ -5723,6 +5791,44 @@ records no `environment.netlist_closure`), the re-hash of the report's recorded
 report field is added and `provenance.input.content_hash` keeps meaning the top
 deck only. A stale include sets `citation.input_verified` to `false` without
 changing the item's status. See [`cli/signoff.md`](cli/signoff.md).
+
+### `klt signoff` `items[].unverified_inputs` (issue #12416)
+
+A tier-report item with `status: "met"` gains `unverified_inputs` when one of
+its `pex` or `sim` citations records an input that did not verify:
+
+```json
+{"stale": 0, "unverifiable": 1, "inputs": [
+  {"member": 1, "citation": "evidence/sim.json", "kind": "sim",
+   "role": "include", "path": "sub.spice",
+   "status": "unverifiable", "reason": "not_found"}]}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `stale` | integer | Rows whose `status` is `"stale"`. |
+| `unverifiable` | integer | Rows whose `status` is `"unverifiable"`. |
+| `inputs[].member` | integer | The citation's 1-based position in `citations[]`; `1` for an item with a single `citation`. A list's primary is `citation` and `citations[0]` and is read once. |
+| `inputs[].citation` | string | That member's `file`, or its `command` for a command-backed entry. |
+| `inputs[].kind` | string | `"pex"` or `"sim"`. |
+| `inputs[].role` | string | `"layout"` (`pex`) or `"netlist"` (`sim`) for the input the cited report names; a `pex_inputs[].role`; or `"include"` for a `sim_closure` entry. |
+| `inputs[].path` | string \| null | The recorded path when it is a string, otherwise `null`. The `layout` and `netlist` rows always use `null`. |
+| `inputs[].status` | string | `"stale"`: the file was read and differs from its recorded digest. `"unverifiable"`: nothing was compared. A missing file is never `"stale"`. |
+| `inputs[].reason` | string \| null | The `sim_closure.unverifiable[].reason` of an include when it is a string, otherwise `null`. |
+
+The object restates `citation.input_verified`, `pex_layout_verified`,
+`pex_inputs` and `sim_closure` at the item and adds no result of its own. Not
+listed: an input with no recorded digest (`content_hash: null`), the includes
+of a `not_recorded` closure, and the top deck of a `sim` citation that has a
+`stale` include (that include alone makes `input_verified` `false`). This is
+an **additive** change to the signoff output, so no `schema_version` changes.
+The key is absent when every recorded input verified, on every item that is
+not `met`, and for citations of any other kind. Disclosure only: `status`,
+`reason`, every count, the exit code and every citation field are unchanged.
+`klt signoff --check` leaves the key out of its comparison, so a report
+committed before it existed still matches, and keeps comparing the citation
+fields it restates. See
+[`cli/signoff.md`](cli/signoff.md#unverified-inputs-behind-a-met-item-issue-12416).
 
 ### `klt lvs` `provenance.extraction_deck` (issue #11045)
 

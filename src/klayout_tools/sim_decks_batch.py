@@ -367,10 +367,14 @@ def dry_run_fields(
     pre-launch ``warn`` feature diagnostic, when there is one (#9040), the
     deck-list init-recording gap likewise (issue #11353), and the ``batch``
     object every dry run carries -- the resolved ``capacity`` (issue #10198)
-    and an explicit launch limit, as the corner dry run reports them."""
+    and an explicit launch limit, as the corner dry run reports them. It also
+    carries ``request_sha256`` (issue #12423): the digest ``config`` would
+    store with every job it staged, which ``--job-status`` reads back. That
+    is the request file as loaded, not what a submit payload hashes."""
     return prelaunch_diagnostics_field(request, config) | {
         "batch": dry_run_batch_fields(request.get("batch") or {}),
         "job_ceiling": job_ceiling,
+        "request_sha256": config.request_listing_sha256,
     }
 
 

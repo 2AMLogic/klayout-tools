@@ -150,12 +150,12 @@ def job_fields(config: Any, deck_inputs: dict[str, str]) -> dict[str, Any]:
 
 
 def _recorded_location(record: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
-    """The location of ``entry``'s job. An older record states only some of it,
-    at the top of the file."""
-    recorded = entry.get(LOCATION_KEY)
-    if recorded is None:
-        recorded = {key: record[key] for key in _LOCATION_FIELDS if key in record}
-    return dict(recorded)
+    """Older records state only part of the location at the top of the file."""
+    if LOCATION_KEY not in entry:
+        return {key: record[key] for key in _LOCATION_FIELDS if key in record}
+    if not isinstance(entry[LOCATION_KEY], dict):
+        raise ValueError("invalid job location")
+    return entry[LOCATION_KEY]
 
 
 def verify_location(config: Any, job: RecordedJob) -> None:
@@ -357,19 +357,19 @@ def _receipt_job(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
         return []
     recorded = receipt.get(DECK_INPUTS_KEY)
     if not isinstance(recorded, dict):
-        # request_sha256 changes with client waits: `identified` reads the job.
         if {"netlist_sha256", "units_sha256"} & receipt.keys():
             return []  # a corner sweep's receipt
         recorded = dict.fromkeys(d["id"] for d in request[sim_decks.DECKS_FIELD])
-    entry: dict[str, Any] = {
-        **sim_batch_shard_map.pending_entry(
-            0, receipt["job_id"], units_digest(list(recorded))
-        ),
-        "state": receipt.get("launch_state", "launched"),
-        **{key: receipt[key] for key in _LAUNCH_FIELDS if key in receipt},
-        LOCATION_KEY: _recorded_location(receipt, receipt),
-    }
-    reported = receipt.get("state") in sim_batch.BATCH_TERMINAL_STATES
+    try:
+        location = _recorded_location(receipt, receipt)
+        reported = receipt.get("state") in sim_batch.BATCH_TERMINAL_STATES
+    except (TypeError, ValueError) as exc:
+        raise _unreadable("submit receipt", path, exc) from exc
+    entry = sim_batch_shard_map.pending_entry(
+        0, receipt["job_id"], units_digest(list(recorded)), location=location
+    )
+    entry["state"] = receipt.get("launch_state", "launched")
+    entry.update({key: receipt[key] for key in _LAUNCH_FIELDS if key in receipt})
     return [RecordedJob(entry, recorded, reported)]
 
 

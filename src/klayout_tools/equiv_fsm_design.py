@@ -34,6 +34,9 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from .equiv_fsm_coverage import ResetCoverage, analysis_coverage
+from .equiv_fsm_pairs import compare_as_assumed
+
 #: The paired module of the analysis.
 MODULE = "equiv_reset"
 #: The paired module's mapped gold registers, one net for the whole start.
@@ -94,6 +97,8 @@ class ProofPlan:
 
     autoidx: int = 1
     """The next private-name index from the analysis that exported the design."""
+    coverage: ResetCoverage = field(default_factory=ResetCoverage)
+    """The pairs the analysis made and the assertions comparing them."""
 
     @property
     def start_step(self) -> int:
@@ -444,12 +449,16 @@ def plan_proof(
 def plan_from_analysis(
     document: dict[str, Any], signals: tuple[str, ...], stdout: str
 ) -> ProofPlan | NoPlan:
-    """Plan from the paired design and the encoder names and counter Yosys logged."""
+    """Plan from the paired design and the encoder names, pairs and counter
+    Yosys logged."""
     encoders = re.findall(r"^Creating encoder/decoder for signal (.+)\.$", stdout, re.M)
     plan = plan_proof(document, signals, encoders)
     if not isinstance(plan, ProofPlan):
         return plan
+    # Counted first: the counts match each comparison with the wires it pairs.
+    coverage = analysis_coverage(document["modules"][MODULE], stdout)
+    compare_as_assumed(document["modules"][MODULE], stdout, plan.signals)
     counter = proof_autoidx(stdout, document)
     if isinstance(counter, str):
         return "inconclusive", counter
-    return replace(plan, autoidx=counter)
+    return replace(plan, autoidx=counter, coverage=coverage)

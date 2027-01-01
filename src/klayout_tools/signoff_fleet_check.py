@@ -46,6 +46,7 @@ from .signoff_power_delivery_routed_def import ROUTED_DEF_REPORT_PATHS
 from .signoff_reference_drift import REFERENCE_DRIFT_REPORT_PATHS
 from .signoff_sta_geometry import drop_unrecorded_sta_timing_failed
 from .signoff_unmet_reasons import DERIVED_REPORT_PATHS
+from .signoff_unverified_inputs import UNVERIFIED_INPUTS_REPORT_PATHS
 
 #: The tier/fleet-report paths ``--check`` excludes from its drift diff
 #: (issue #2249): the ``build`` block, and only it.
@@ -318,8 +319,8 @@ def _check_signoff_report(
     honestly that can be asserted (see :func:`_build_skew`).
     """
     # Run identity is dropped from both diffs (and so is never doc drift).
-    # Also dropped: fields derived from `items[]` (issue #5903), which stay
-    # compared through the items themselves, and the install-relative
+    # Also dropped: fields derived from `items[]` (issues #5903, #12416), which
+    # stay compared through the items themselves, and the install-relative
     # `deck_drift` (issue #9550) and tree-relative `reference_drift` (issue
     # #9684) disclosures -- see their constants for why.
     ignored = (
@@ -328,6 +329,7 @@ def _check_signoff_report(
         | DECK_DRIFT_REPORT_PATHS
         | REFERENCE_DRIFT_REPORT_PATHS
         | ROUTED_DEF_REPORT_PATHS
+        | UNVERIFIED_INPUTS_REPORT_PATHS
     )
     # Issue #11672: a file-backed citation's `exit_status` is derived from
     # its `check_status`, never observed, so a record's pre-#11672 inferred
@@ -336,8 +338,7 @@ def _check_signoff_report(
         without_file_backed_exit_status(committed), ignored
     )
     fresh_graded = strip_path_patterns(without_file_backed_exit_status(fresh), ignored)
-    # Issues #10448 and #11577: a listing or citation field the committed
-    # report predates is not drift.
+    # A field the committed report predates is not drift (#10448, #11577).
     fresh_graded = drop_unrecorded_pex_layout_verified(committed_graded, fresh_graded)
     fresh_graded = drop_unrecorded_sta_timing_failed(committed_graded, fresh_graded)
     result = build_rerun_result(

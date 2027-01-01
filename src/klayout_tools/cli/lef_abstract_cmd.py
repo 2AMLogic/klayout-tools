@@ -140,14 +140,22 @@ def _antenna_text(antenna: dict) -> str:
     written, or the reason none were computed."""
     if antenna["status"] != "computed":
         return f"not computed ({antenna['reason']})"
-    metal = ", ".join(
-        f"{entry['layer']}={entry['area_um2']:.6f}"
-        for entry in antenna["partial_metal_area_um2"]
-    )
-    return (
+    text = (
         f"gate={antenna['gate_area_um2']:.6f} um^2, "
         f"diff={antenna['diff_area_um2']:.6f} um^2, "
-        f"metal=[{metal}] um^2"
+        f"metal=[{_metal_text(antenna['partial_metal_area_um2'])}] um^2"
+    )
+    if sides := antenna["partial_metal_side_area_um2"]:
+        text += f", side=[{_metal_text(sides)}] um^2"
+    return text
+
+
+def _metal_text(entries: list[dict]) -> str:
+    return ", ".join(
+        f"{entry['layer']}={entry['area_um2']:.6f}"
+        if entry["area_um2"] is not None
+        else f"{entry['layer']}=unavailable ({entry['reason']})"
+        for entry in entries
     )
 
 
@@ -307,13 +315,12 @@ def add_parser(
         "--antenna",
         action="store_true",
         help=(
-            "emit ANTENNA* pin properties (issue #11330): trace each PIN's "
-            "net through the layout and write its ANTENNAGATEAREA (gate "
-            "area, poly over diffusion), ANTENNADIFFAREA (source/drain and "
-            "diode diffusion, channel excluded) and ANTENNAPARTIALMETALAREA "
-            "(the net's metal area beyond the PORT, per routing layer), "
-            "computed from the PDK's device layers (sky130, gf180mcu); the "
-            "report says per pin what was written or why not"
+            "trace each PIN's net (sky130, gf180mcu) and write ANTENNAGATEAREA "
+            "(gate oxide), ANTENNADIFFAREA (source/drain and diode diffusion) "
+            "and ANTENNAPARTIALMETALAREA (metal beyond the PORT). Layers with "
+            "a side-area limit also get ANTENNAPARTIALMETALSIDEAREA (exposed "
+            "perimeter times THICKNESS). The report identifies missing "
+            "thickness by pin and layer"
         ),
     )
     _add_format_arg(lef_abstract_parser)

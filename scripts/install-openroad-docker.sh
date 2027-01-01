@@ -61,10 +61,21 @@
 # `/tmp`-but-not-`$TMPDIR` fails inside the container with an opaque
 # `[ERROR STA-0340] cannot open '<path>'` for a file the caller can still
 # `cat` on the host (measured, issue #5878). So when `$TMPDIR` differs from
-# `/tmp` the wrapper keeps `/tmp` mounted as well (skipped when they are
-# equal -- docker rejects a duplicate mount point; all trailing slashes
-# on `$TMPDIR` are stripped before the comparison so `/tmp/` or `/tmp//`
-# does not duplicate it either).
+# `/tmp` the wrapper keeps `/tmp` mounted as well (skipped when an earlier
+# mount already names it -- docker rejects a duplicate mount point; paths are
+# compared as docker cleans them, so `/tmp/` or `//tmp` does not duplicate
+# it either).
+#
+# A symlinked `$TMPDIR` is one directory under two names, and that mount
+# exposes it at the link name only: a path the caller resolved first
+# (`realpath`, Python's `Path.resolve()`) lay outside every mount and failed
+# with the same opaque `cannot open` (issue #12430). So the wrapper mounts
+# the directory at its physical path as well -- the directory itself, never
+# its parent -- unless an earlier mount already names that path, which is
+# every `$TMPDIR` with no symlink in it. A physical path that `-v` cannot
+# express (`/`, or one with a `:` in it) is left out, so the extra mount never
+# stops a run that works without it. `HOME` stays the `$TMPDIR` the caller
+# set, and an unset `$TMPDIR` keeps its single `/tmp` mount.
 #
 # And it mounts the klt cache root (issue #5626): the merged `.lib` that a
 # descriptor's LIST-form `liberty` entry produces is written under
@@ -80,8 +91,8 @@
 # by the wrapper BEFORE `docker run` (Docker creates a missing bind-mount
 # source as root -- issue #3151's exact hazard, reachable whenever no
 # list-form corner has ever created `~/.cache/klt`), and the mount is
-# skipped when its path equals a path already mounted after stripping trailing
-# slashes (`docker run` rejects a duplicate mount point, so
+# skipped when its path, cleaned the same way, is already mounted
+# (`docker run` rejects a duplicate mount point, so
 # `KLT_CACHE_DIR=$TMPDIR/` must not become a second `-v` for it). A leading
 # `~` or `~/` in KLT_CACHE_DIR expands to ${HOME:-/tmp} before mkdir or
 # comparison; unlike Python's expanduser, `~user` is left literal.
@@ -171,7 +182,8 @@ cat >"$WRAPPER" <<WRAPPER_EOF
 # hand, re-run that script instead. Mirrors docs/cli/place-and-route.md's
 # "Docker: extract the binary onto \$PATH" recipe, plus a \$PDK_ROOT mount
 # (falling back to \`klt pdk find\` when \$PDK_ROOT is unset -- issue #1868,
-# see this generator's own header comment for why), a \$TMPDIR mount, and
+# see this generator's own header comment for why), a \$TMPDIR mount (at
+# its physical path too when it is a symlink -- issue #12430), and
 # /tmp itself kept mounted whenever \$TMPDIR differs from it (issue #5878),
 # and the klt cache root that holds the merged Liberty file a list-form
 # descriptor's \`liberty\` entry produces (issue #5626), and the request-supplied files
@@ -218,25 +230,58 @@ fi
 TMPDIR_MOUNT="\${TMPDIR:-/tmp}"
 MOUNTS+=(-v "\$TMPDIR_MOUNT:\$TMPDIR_MOUNT")
 MOUNTED_PATHS+=("\$TMPDIR_MOUNT")
+# A symlinked \$TMPDIR is one directory under two names, and the mount above
+# exposes only the link name: a path the caller resolved first (realpath,
+# Python's Path.resolve()) then lies outside every mount (issue #12430).
+# Mount the directory at its physical path as well -- itself, never its
+# parent. Docker cleans a destination lexically (//, ., .., trailing /) and
+# rejects a second spelling of one as a "Duplicate mount point", so the
+# mount is skipped when an earlier one already names the physical path, as
+# every TMPDIR with no symlink in it does. An unset TMPDIR keeps its single
+# /tmp mount. Both sides of each comparison are cleaned: pwd -P keeps a
+# leading //. Nor may this extra mount stop a run that works without it, so a
+# physical path -v cannot express (/, or one containing :) is left out.
+docker_clean_path() {
+    local rest="\$1" part out=""
+    while [[ -n "\$rest" ]]; do
+        part="\${rest%%/*}"
+        if [[ "\$rest" == */* ]]; then rest="\${rest#*/}"; else rest=""; fi
+        case "\$part" in
+            "" | .) ;;
+            ..) out="\${out%/*}" ;;
+            *) out="\$out/\$part" ;;
+        esac
+    done
+    printf '%s' "\${out:-/}"
+}
+mounts_destination() {
+    local dest m
+    dest="\$(docker_clean_path "\$1")"
+    for m in "\${MOUNTED_PATHS[@]}"; do
+        if [[ "\$dest" == "\$(docker_clean_path "\$m")" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+TMPDIR_REAL=""
+if [[ -n "\${TMPDIR:-}" ]]; then
+    TMPDIR_REAL="\$(cd -P -- "\$TMPDIR" >/dev/null 2>&1 && pwd -P)" || TMPDIR_REAL=""
+fi
+if [[ "\$TMPDIR_REAL" == /*[!/]* && "\$TMPDIR_REAL" != *:* ]] &&
+    ! mounts_destination "\$TMPDIR_REAL"; then
+    MOUNTS+=(-v "\$TMPDIR_REAL:\$TMPDIR_REAL")
+    MOUNTED_PATHS+=("\$TMPDIR_REAL")
+fi
 # A \$TMPDIR other than /tmp stops /tmp itself being visible inside the
 # container, but callers legitimately pass /tmp-resident paths (issue #5878:
 # with any other TMPDIR exported, an input under /tmp failed with an opaque
 # "[ERROR STA-0340] cannot open" for a file the caller could read on the
-# host). Keep /tmp mounted too unless TMPDIR already resolves to it --
-# docker rejects a duplicate mount point, and all trailing slashes are
-# stripped from the comparison so TMPDIR=/tmp/ or /tmp// does not
-# produce one. /tmp is recorded in MOUNTED_PATHS so the klt cache-root
-# dedupe below also sees it (KLT_CACHE_DIR=/tmp must not become a second
-# -v for it).
-strip_trailing_slashes() {
-    local path="\$1"
-    while [[ "\$path" == */ && "\$path" != / ]]; do
-        path="\${path%/}"
-    done
-    printf '%s' "\$path"
-}
-TMPDIR_CMP="\$(strip_trailing_slashes "\$TMPDIR_MOUNT")"
-if [[ "\$TMPDIR_CMP" != "/tmp" ]]; then
+# host). Keep /tmp mounted too unless a mount above already names it, as
+# TMPDIR=/tmp/ and a TMPDIR that links to /tmp do. /tmp is recorded in
+# MOUNTED_PATHS so the klt cache-root dedupe below also sees it
+# (KLT_CACHE_DIR=/tmp must not become a second -v for it).
+if ! mounts_destination /tmp; then
     MOUNTS+=(-v "/tmp:/tmp")
     MOUNTED_PATHS+=("/tmp")
 fi
@@ -246,10 +291,9 @@ fi
 # as src/klayout_tools/liberty_merge.py's cache_root(), expanding only ~ and
 # ~/ in KLT_CACHE_DIR (not ~user), with HOME defaulting to /tmp. mkdir -p
 # BEFORE docker run -- Docker would otherwise create a missing bind-mount
-# source as root (issue #3151). The mount is skipped when the path already
-# equals one mounted above after stripping trailing slashes from both paths
-# (keeping /) -- docker run rejects a duplicate mount point. Only comparisons
-# are normalized; existing mount arguments and permissions stay intact.
+# source as root (issue #3151). The mount is skipped when a mount above
+# already names the path -- docker run rejects a duplicate mount point. Only
+# comparisons are cleaned; mount arguments and permissions stay intact.
 # \$HOME is defaulted (\${HOME:-/tmp}) and a failed mkdir degrades to no
 # cache mount instead of killing the run: this block executes on EVERY
 # invocation under \`set -euo pipefail\`, and an unset or unwritable HOME
@@ -260,15 +304,7 @@ if [[ "\${KLT_CACHE_DIR:-}" == \~ || "\${KLT_CACHE_DIR:-}" == \~/* ]]; then
     KLT_CACHE_ROOT="\${HOME:-/tmp}\${KLT_CACHE_DIR:1}"
 fi
 mkdir -p "\$KLT_CACHE_ROOT" 2>/dev/null || KLT_CACHE_ROOT=""
-KLT_CACHE_CMP="\$(strip_trailing_slashes "\$KLT_CACHE_ROOT")"
-CACHE_DUPE=0
-for m in "\${MOUNTED_PATHS[@]}"; do
-    if [[ "\$KLT_CACHE_CMP" == "\$(strip_trailing_slashes "\$m")" ]]; then
-        CACHE_DUPE=1
-        break
-    fi
-done
-if [[ -n "\$KLT_CACHE_ROOT" && "\$CACHE_DUPE" -eq 0 ]]; then
+if [[ -n "\$KLT_CACHE_ROOT" ]] && ! mounts_destination "\$KLT_CACHE_ROOT"; then
     MOUNTS+=(-v "\$KLT_CACHE_ROOT:\$KLT_CACHE_ROOT:ro")
     # Recorded so an input in it gets no second bind below (issue #10205).
     MOUNTED_PATHS+=("\$KLT_CACHE_ROOT")

@@ -40,6 +40,12 @@ _VALUE = "  Measurements for Transient Analysis\n\nvout = 1.00000e+00\n"
 _CODE = "dc_homotopy_recovery"
 _FALLBACK_CODE = "transient_op_recovery"
 _FALLBACK = "Note: Transient op started\nNote: Transient op finished successfully\n"
+# Logs without a completed transient op; the deck matcher must agree (#12424).
+_NOT_A_COMPLETED_TRANSIENT_OP = [
+    "Note: Transient op started\nError: Transient op failed, timestep too small\n",
+    "Circuit: Note: Transient op finished successfully\n",
+    "Note: Transient op finished successfully later\n",
+]
 
 
 @pytest.mark.parametrize(
@@ -218,13 +224,6 @@ def test_steps_report_each_fallback_before_grading(tmp_path, monkeypatch, capsys
     assert stepping["message"] == "DC operating point recovered via source stepping"
 
 
-@pytest.mark.parametrize(
-    "log",
-    [
-        "Note: Transient op started\nError: Transient op failed, timestep too small\n",
-        "Circuit: Note: Transient op finished successfully\n",
-        "Note: Transient op finished successfully later\n",
-    ],
-)
+@pytest.mark.parametrize("log", _NOT_A_COMPLETED_TRANSIENT_OP)
 def test_only_a_completed_transient_op_is_reported(log):
     assert sim_homotopy.transient_op_diagnostic(log) is None

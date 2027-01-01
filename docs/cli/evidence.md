@@ -282,6 +282,21 @@ and whether it fires is fixed by the layout digest, the `label_layers` echo
 and the deck, which stay in the comparison. Every other `warnings[]` entry
 is compared as before.
 
+For `extract`, `nets_omitted: false` (issue #12481) is left out of the view
+and `nets_omitted: true` stays, so a report that predates the key and a
+fresh one compare equal. In an `--omit-nets` report `nets[]` is empty,
+so the anonymous names to rename are read from `devices[].nets`.
+
+The `extract` view also sorts `single_terminal_nets[]` by the renamed nets,
+and renames a `--safe-spice-names` alias only where the renaming rule gives
+it to that net, keeping a `_dup<n>` collision suffix. A canonical extract
+file committed before this (#12490) can differ from today's output although
+the report did not change, if it lists several single-terminal nets, or has
+an anonymous net with a collision suffix or with `--parasitics` leg nets
+under `--safe-spice-names`, or a cell spelled like such a net's alias
+(`n_2`): regenerate it once when upgrading. `--rerun` is not affected,
+because it canonicalizes both reports itself.
+
 Guarantees:
 
 - **Relationship with `--rerun` (one-directional).** If two canonical

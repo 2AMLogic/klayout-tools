@@ -28,16 +28,8 @@ from .signoff_store_pin import (
 )
 from .signoff_unmet_reasons import _REASON_UNVERIFIABLE_PROVENANCE
 
-#: Per kind, the top-level envelope field(s) naming the **input artifact**
-#: whose bytes ``provenance.input.content_hash`` covers -- the file
-#: :func:`~.signoff._verify_input_artifact` re-hashes to check that self-reported hash
-#: against the artifact itself (issue #2196).
-#:
-#: Each entry is the producing verb's own ``input_path=`` argument to
-#: :func:`klayout_tools._provenance.build_provenance`, named by the field
-#: that run echoes it back under -- so this table cannot claim to verify a
-#: hash of something the envelope does not actually point at:
-#:
+#: The fields each verb echoes for the input it hashed into
+#: ``provenance.input.content_hash`` (#2196).
 #: - ``drc``/``extract``/``erc`` -- ``file``, the layout stream each ran on.
 #: - ``lvs`` -- ``layout``: the *layout side* is what `klt lvs` hashes into
 #:   ``provenance.input`` (issue #1969), either the GDS/OASIS stream of the
@@ -56,22 +48,8 @@ from .signoff_unmet_reasons import _REASON_UNVERIFIABLE_PROVENANCE
 #:   and only the first *present* field is consulted, so the two can never
 #:   be crossed.
 #:
-#: Yield verifies samples separately in :func:`~.signoff._yield_samples_content_hash`.
-#: A successful re-hash sets ``input_verified`` to true. A digest supplied by
-#: the committed store manifest leaves it null (#5963).
-#: ``functional-verification``/``power``/``place-and-route``
-#: populate no ``provenance.input`` at all today, or echo no path for
-#: the artifact they hashed (`klt place-and-route` pins the gate-level
-#: netlist it placed but echoes only its *outputs*); ``error`` envelopes
-#: carry no verdict to anchor.
-#:
-#: ``generic`` is deliberately absent from this table -- a generic
-#: envelope's author chooses their own field names, so this module must
-#: never guess which one is the artifact. It is handled by a separate,
-#: **opt-in** branch in :func:`input_artifact_value` instead (issue
-#: #2403): an envelope that sets ``provenance.input.path`` is asking to be
-#: verified against it; one that does not keeps ``input_verified: null``,
-#: unchanged from before this field existed.
+#: Yield verifies samples separately. Generic and model-run opt in
+#: through ``provenance.input.path`` in :func:`input_artifact_value`.
 _INPUT_ARTIFACT_FIELDS: dict[str, tuple[str, ...]] = {
     "drc": ("file",),
     "extract": ("file",),
@@ -152,20 +130,25 @@ class _ArtifactResolver:
     def __init__(self, manifests: list[str], directory: str) -> None:
         self.manifests = manifests
         self.directory = directory
-        self.entries: dict[str, dict[str, dict[str, Any]]] = {}
+        self.entries: dict[str, list[dict[str, Any]]] = {}
+        self.by_key: dict[str, dict[str, Any]] = {}
         self.files: dict[str, str] = {}
         self.failures: dict[str, str] = {}
+
+    def load(self, path: str) -> list[dict[str, Any]]:
+        if path not in self.entries:
+            entries = load_manifest(path)["entries"]
+            for entry in entries:
+                self.by_key.setdefault(uri_key(entry["uri"]), entry)
+            self.entries[path] = entries
+        return self.entries[path]
 
     def _entry(self, uri: str) -> dict[str, Any]:
         key = uri_key(uri)
         for path in self.manifests:
-            if path not in self.entries:
-                by_key: dict[str, dict[str, Any]] = {}
-                for entry in load_manifest(path)["entries"]:
-                    by_key.setdefault(uri_key(entry["uri"]), entry)
-                self.entries[path] = by_key
-            if key in self.entries[path]:
-                return self.entries[path][key]
+            self.load(path)
+            if key in self.by_key:
+                return self.by_key[key]
         raise ArtifactError(
             f"no entry for {uri} in the given artifact manifest(s)", "no_entry"
         )
@@ -191,6 +174,14 @@ class _ArtifactResolver:
 _resolver: ContextVar[_ArtifactResolver | None] = ContextVar(
     "signoff_artifact_resolver", default=None
 )
+
+
+def live_manifests() -> dict[str, list[dict[str, Any]]]:
+    """All entries, including duplicate names, for item 2's conflict check."""
+    resolver = _resolver.get()
+    if resolver is None:
+        return {}
+    return {os.path.realpath(p): resolver.load(p) for p in resolver.manifests}
 
 
 @contextmanager

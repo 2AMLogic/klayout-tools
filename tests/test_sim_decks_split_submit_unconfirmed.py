@@ -50,7 +50,7 @@ def _install_cancel_and_inventory(monkeypatch, fleet):
             return fake_completed(json.dumps(inventory()))
         if "head-object" in argv and argv[-1].endswith("/job.json"):
             assert argv[-1].split("/")[-2] in fleet.specs
-            return fake_completed("{}")
+            return fake_completed('{"Metadata": {}}')
         return run(argv, timeout_s)
 
     monkeypatch.setattr(sb, "_run_subprocess", provision)
@@ -58,7 +58,11 @@ def _install_cancel_and_inventory(monkeypatch, fleet):
 
 def _job_state(path, job, capsys):
     assert main(["sim", path, "--job-status", job, "--format", "json"]) == 0
-    return json.loads(capsys.readouterr().out)["state"]
+    captured = capsys.readouterr()
+    status = json.loads(captured.out)
+    assert captured.err == ""
+    assert "runner_klt_version" not in status
+    return status["state"]
 
 
 def _submit_with_unconfirmed_shards(

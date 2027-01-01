@@ -357,6 +357,7 @@ from .extract_netlist_write import (
     write_spice_netlist,
 )
 from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
+from .extract_omit_nets import omit_net_rows
 from .extract_on_resistance import measure_on_resistance, resolve_on_resistance
 from .extract_openrcx import load_committed_extract_report as _load_committed_report
 from .extract_orient import orient_asymmetric_mos
@@ -497,9 +498,8 @@ from .extract_substrate_nets import (
 # Top-level pin promotion reconciliation (`--top-cell-pins`, issues #291 and
 # #8236) lives in its own module, like the other splits of this one. The
 # `X as X` re-exports keep `klayout_tools.extract.<name>` resolving for the
-# three names that were defined here before (docstrings elsewhere cite them
+# two names that were defined here before (docstrings elsewhere cite them
 # by this path).
-from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
 from .extract_top_cell_pins import _reconcile_below_top_pins
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
@@ -732,6 +732,7 @@ def run_extract(
     parasitics_file: str | None = None,
     *,
     parasitics_exclude_mom_cap_metal: bool = False,
+    omit_nets: bool = False,
     load_solve: str | Mapping[str, Any] | None = None,
     resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
     resistance_subcircuit: str | None = None,
@@ -2025,9 +2026,9 @@ def run_extract(
     ``docs/cli/extract.md``'s "Dead metal" section. Always a list, empty when
     every metal/via shape joins a net.
 
-    ``omit_dead_metal`` (``--omit-dead-metal``, issue #5545) emits that list
-    as ``[]`` with ``dead_metal_omitted: True``, keeping the always-present
-    ``dead_metal_summary``. See :mod:`klayout_tools.extract_dead_metal`.
+    ``omit_dead_metal`` (issue #5545) emits that list as ``[]`` with
+    ``dead_metal_omitted: True``, keeping ``dead_metal_summary``. ``omit_nets`` (issue
+    #12481) does the same to ``nets``: see :mod:`klayout_tools.extract_omit_nets`.
 
     ``matched_device_groups`` (issue #1018) is one entry per ``--matched-
     group`` declaration, in the order given -- see ``matched_device_groups``
@@ -2640,7 +2641,7 @@ def run_extract(
     if port_network_report is not None:
         result["resistance_subcircuit"] = port_network_report
     result.update(load_field)
-    return result
+    return omit_net_rows(result, omit_nets)
 
 
 # --------------------------------------------------------------------------- #
@@ -2933,8 +2934,8 @@ def rerun_extract_report(
     report -- while a block without the separate echoes, i.e. one produced
     by an earlier build of this unreleased feature or hand-edited, replays
     its ``declared`` union as ``--pins`` alone) -- when the committed report
-    carries a ``pin_renames`` block, plus ``--omit-dead-metal`` (issue #5545,
-    from its own ``dead_metal_omitted`` echo), and so is the PDK selection
+    carries a ``pin_renames`` block, plus ``--omit-dead-metal``/``--omit-nets`` (issues
+    #5545/#12481, from their own ``*_omitted`` echoes), and so is the PDK selection
     (issue #10892): ``pdk_variant``/``pdk_root`` when this call passes them,
     else the variant recorded in ``provenance.pdk.name`` (a report recording
     none reruns with none, ``$PDK`` notwithstanding), plus the
@@ -3072,9 +3073,7 @@ def rerun_extract_report(
             tie_declared_pins=isinstance(
                 (committed.get("pin_renames") or {}).get("ties"), list
             ),
-            # Issue #5545: a flagged report must rerun flagged, else it
-            # drifts on its own omission. Absent/non-`true` runs unflagged.
-            omit_dead_metal=bool(committed.get("dead_metal_omitted")),
+            **extract_rerun_replay._replay_omissions(committed),
             safe_spice_names=extract_rerun_replay._replay_safe_spice_names(committed),
             label_scope=committed.get("label_scope"),  # issue #9298
             pdk_variant=pdk_variant,

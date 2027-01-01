@@ -20,6 +20,10 @@ _CONTROL_STREAMS = {
 _ROUTED_GDS_RE = re.compile(r"_routed(?!.*_inner)", re.IGNORECASE)
 
 
+def is_routed(path: Path) -> bool:
+    return _ROUTED_GDS_RE.search(path.stem) is not None
+
+
 def select_best_gds(candidates: list[Path], *, strict: bool = False) -> Path | None:
     """Among multiple GDS candidates in one directory, prefer a
     `*_routed*.gds` (excluding `*_inner*`) match -- the fully assembled,
@@ -42,7 +46,7 @@ def select_best_gds(candidates: list[Path], *, strict: bool = False) -> Path | N
     """
     if not candidates:
         return None
-    routed = [p for p in candidates if _ROUTED_GDS_RE.search(p.stem)]
+    routed = [p for p in candidates if is_routed(p)]
     if routed:
         return sorted(routed)[0]
     if len(candidates) == 1:
@@ -92,15 +96,21 @@ def run_layout(run_dir: Path) -> Path | None:
     best = select_best_gds(candidates, strict=True)
     if best is not None or len(candidates) < 2:
         return best
+    declared = build_top(run_dir)
+    return declared if declared in candidates else None
+
+
+def build_top(run_dir: Path) -> Path | None:
+    """The stream a run's own `build.json` names as its top, if any."""
     match _read_layout_record(run_dir / "build.json", run_dir):
         case {"top": {"gds_path": str(name)}} if not Path(name).is_absolute():
-            declared = run_dir / name
-            if declared in candidates:
-                return declared
+            return run_dir / name
     return None
 
 
-def find_via_layout_evidence(repo_dir: Path) -> Path | None:
+def evidence_top(repo_dir: Path) -> tuple[Path, str] | None:
+    """The stream a passing layout check names and the content hash it
+    records, whether or not the checkout holds the file."""
     record = _read_layout_record(
         repo_dir / "manifests/evidence/layout-gds.json", repo_dir
     )
@@ -115,14 +125,16 @@ def find_via_layout_evidence(repo_dir: Path) -> Path | None:
             },
         }:
             path = repo_dir / name
-        case _:
-            return None
-    if (
-        Path(name).is_absolute()
-        or not is_layout_name(path.name)
-        or not file_within(path, repo_dir)
-    ):
+            if not Path(name).is_absolute() and is_layout_name(path.name):
+                return path, expected
+    return None
+
+
+def find_via_layout_evidence(repo_dir: Path) -> Path | None:
+    top = evidence_top(repo_dir)
+    if top is None or not file_within(top[0], repo_dir):
         return None
+    path, expected = top
     try:
         if content_hash(str(path)) == expected:
             return path
