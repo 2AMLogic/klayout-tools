@@ -2503,7 +2503,10 @@ Shards are collected up to eight at a time
 campaign's finished work no longer holds up its outstanding units one
 download at a time. A collection reads a job's status and downloads its
 outputs, and launches nothing, so `batch.max_concurrent_jobs` — paid jobs in
-flight — does not bound it. Whatever order the shards complete in, the report
+flight — does not bound it. With `options.keep_artifacts` it installs into the
+shard's own `<outdir>/<job_id>/`, as the run that dispatched the shard did, and
+does not download a kept file it can verify there
+([rule](#resume-kept-shard-files)). Whatever order the shards complete in, the report
 and the map follow map order, exactly as if they were collected one at a
 time. Each shard is recorded as soon as it is collected — its corners into
 `checkpoint.json`, then `collected` on its map entry — so a session stopped
@@ -8681,6 +8684,35 @@ copies under `DIR` (one `DIR/<job_id>/` subdirectory per shard when
 `hosts > 1`) -- by absolute path, or relative to the report's `outdir` under
 `--portable-paths`. This works for any run that produced a simulator report,
 including failed corners and exit-3/4 jobs.
+
+<a id="resume-kept-shard-files"></a>
+**A shard's directory is the same on every run**
+([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). A partial
+sharded run without `--resume` writes no checkpoint, so `--resume` reads an
+already collected shard's results again. That second collection installs into
+the shard's own `DIR/<job_id>/`: the resumed report, and every later report
+replayed from `batch-complete.json`, names the paths the first report named,
+and no second copy appears at `DIR/<corner-dir>/`. An unsharded job has no job
+directory and installs under `DIR` itself, as before.
+
+Before that download, klt lists the job's `outputs/artifacts/` objects (one
+metadata request: keys, sizes and ETags) and hashes the files already in the
+shard's directory. A file whose size and hash equal the stored object's stays
+where it is and is excluded from the transfer. The job's report and every file
+that is missing, changed or not verifiable are downloaded and installed as
+usual. The hash is the store's ETag: the object's MD5, or for a multipart
+upload the MD5 of its parts' MD5s, which klt recomputes for the common part
+sizes (8 MiB, the `aws` CLI default, first). An ETag that is neither (an
+object encrypted with a KMS key has one), a part size klt does not try, or a
+listing that cannot be read verifies nothing: those files are downloaded again,
+into the same directory. `corner.cir` is normally among them, because klt
+rewrote its netlist include for this host (below) and it no longer equals the
+job's copy. At most 2000 files are reused per collection; the rest are
+downloaded.
+
+A client older than this change installed a harvested shard's files at
+`DIR/<corner-dir>/`. Those files are neither moved nor removed, and a report
+or completed-run record that client wrote keeps naming them.
 
 What comes back for a kept corner, per corner directory: `corner.cir`, the
 engine log (`ngspice.log` / `xyce.log`) and, when the request needs them,

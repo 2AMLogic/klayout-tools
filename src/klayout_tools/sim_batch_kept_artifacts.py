@@ -34,7 +34,7 @@ import os
 import posixpath
 import re
 import shutil
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -291,16 +291,23 @@ def install_batch_artifacts(
     client_netlist: str | None = None,
     include_sources: Callable[[], dict[str, str]] | None = None,
     job_id: str | None = None,
+    reused: Mapping[Path, Path] | None = None,
 ) -> None:
     """Install kept worker files and localize their report and deck paths (#7905).
 
     The worker's own ``report.json`` at the tree's root stays behind
-    (#11407); see :data:`_NOT_INSTALLED`."""
+    (#11407); see :data:`_NOT_INSTALLED`. ``reused`` maps the files of this
+    job that were verified in ``artifacts_dir`` and so were not collected
+    (#12551, :mod:`.sim_batch_kept_reuse`): they count as installed, exactly
+    as if the same bytes had been copied there again."""
     source = os.path.join(collected_dir, BATCH_ARTIFACTS_DIRNAME)
-    installed = {}
+    collected = os.path.isdir(source)
+    installed = dict(reused or {}) if artifacts_dir is not None else {}
     root = None
-    if artifacts_dir is not None and os.path.isdir(source):
-        installed = copy_collected_tree(source, artifacts_dir, skip=_NOT_INSTALLED)
+    if artifacts_dir is not None and (collected or installed):
+        if collected:
+            copied = copy_collected_tree(source, artifacts_dir, skip=_NOT_INSTALLED)
+            installed.update(copied)
         root = recover_remote_root(corners, f"/{BATCH_ARTIFACTS_DIRNAME}/")
 
     def installed_here(path: str) -> bool:
