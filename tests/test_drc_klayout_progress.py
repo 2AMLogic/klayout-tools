@@ -16,11 +16,7 @@ from klayout_tools.cli import main
 from klayout_tools.decks.asap7_rules import DECK_PATH, RULE_IDS
 from klayout_tools.drc import DrcError
 from klayout_tools.drc_klayout_list import _not_listable
-from klayout_tools.drc_klayout_progress import (
-    DeckWatch,
-    last_progress,
-    strip_progress,
-)
+from klayout_tools.drc_klayout_progress import DeckWatch, strip_progress
 from test_drc_klayout_engine import _EMPTY_RDB, _write_deck_file, _write_gds
 
 _needs_klayout = pytest.mark.skipif(
@@ -31,40 +27,6 @@ _needs_klayout = pytest.mark.skipif(
 # --------------------------------------------------------------------------
 # Reading markers
 # --------------------------------------------------------------------------
-
-
-def test_last_marker_wins_and_other_lines_are_ignored():
-    stdout = (
-        "klt-drc-progress: Table 3.2.1 WELL\n"
-        "asap7 execution_mode: flat\n"
-        "klt-drc-progress: V1.M2.EN.2\n"
-        "  klt-drc-progress: indented\n"
-        "note klt-drc-progress: mid-line\n"
-    )
-    assert last_progress(stdout) == "V1.M2.EN.2"
-
-
-@pytest.mark.parametrize(
-    "stdout", ["", "asap7 execution_mode: flat\n", "klt-drc-progress: \n"]
-)
-def test_no_marker_names_nothing(stdout):
-    assert last_progress(stdout) is None
-
-
-def test_a_marker_cut_short_by_the_kill_is_not_read():
-    stdout = "klt-drc-progress: V1.M1.EN.1\nklt-drc-progress: V1.M"
-    assert last_progress(stdout) == "V1.M1.EN.1"
-
-
-def test_strip_keeps_every_other_line_byte_for_byte():
-    stdout = (
-        "klt-drc-progress: Table 3.2.1 WELL\n"
-        "kept\r\n"
-        "klt-drc-progress: V1.M2.EN.2\r\n"
-        "\n"
-        "no final newline"
-    )
-    assert strip_progress(stdout) == "kept\r\n\nno final newline"
 
 
 def _watched(log: Path) -> DeckWatch:
@@ -80,6 +42,40 @@ def _kept_log_progress(tmp_path: Path, log: bytes) -> str | None:
     return markers[-1][0] if markers else None
 
 
+def test_last_marker_wins_and_other_lines_are_ignored(tmp_path):
+    stdout = (
+        "klt-drc-progress: Table 3.2.1 WELL\n"
+        "asap7 execution_mode: flat\n"
+        "klt-drc-progress: V1.M2.EN.2\n"
+        "  klt-drc-progress: indented\n"
+        "note klt-drc-progress: mid-line\n"
+    )
+    assert _kept_log_progress(tmp_path, stdout.encode()) == "V1.M2.EN.2"
+
+
+@pytest.mark.parametrize(
+    "stdout", ["", "asap7 execution_mode: flat\n", "klt-drc-progress: \n"]
+)
+def test_no_marker_names_nothing(tmp_path, stdout):
+    assert _kept_log_progress(tmp_path, stdout.encode()) is None
+
+
+def test_a_marker_cut_short_by_the_kill_is_not_read(tmp_path):
+    stdout = "klt-drc-progress: V1.M1.EN.1\nklt-drc-progress: V1.M"
+    assert _kept_log_progress(tmp_path, stdout.encode()) == "V1.M1.EN.1"
+
+
+def test_strip_keeps_every_other_line_byte_for_byte():
+    stdout = (
+        "klt-drc-progress: Table 3.2.1 WELL\n"
+        "kept\r\n"
+        "klt-drc-progress: V1.M2.EN.2\r\n"
+        "\n"
+        "no final newline"
+    )
+    assert strip_progress(stdout) == "kept\r\n\nno final newline"
+
+
 @pytest.mark.parametrize(
     ("log", "reached"),
     [
@@ -90,9 +86,8 @@ def _kept_log_progress(tmp_path: Path, log: bytes) -> str | None:
         (b"", None),
     ],
 )
-def test_kept_log_is_read_like_captured_output(tmp_path, log, reached):
+def test_kept_log_names_the_last_marker(tmp_path, log, reached):
     assert _kept_log_progress(tmp_path, log) == reached
-    assert last_progress(log.decode(errors="replace")) == reached
 
 
 @pytest.mark.parametrize("length", [65535, 65536, 65537, 200_000])
@@ -305,5 +300,5 @@ def test_packaged_deck_success_keeps_its_report(tmp_path, monkeypatch, capsys):
     assert rc in (0, 3)
     assert report["coverage_assertion"]["satisfied"] is True
     assert report["deck_output"]["stdout"] == ""
-    raw = Path("kept/deck-stdout.log").read_text()
-    assert last_progress(raw) == "writing the report"
+    watch = _watched(Path("kept/deck-stdout.log"))
+    assert watch.markers[-1][0] == "writing the report"
