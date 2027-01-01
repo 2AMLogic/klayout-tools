@@ -2737,7 +2737,7 @@ def _run_sim_corners(
     )
     corner_points, slice_env = sim_slice.apply(unit_slice, resolved, corner_points)
     shard_fingerprint, netlist_digests, report_netlist_digests, pdk_pin = (
-        run_fingerprint(resolved, corner_points)
+        run_fingerprint(resolved, corner_points, slice_env)
     )
     reuse_plan = sim_batch_matching.plan_reuse(
         reuse_matching, resolved, shard_fingerprint, netlist_digests

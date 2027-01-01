@@ -10805,7 +10805,8 @@ units, in unit order, plus `environment.slice`:
     "slice": {
       "offset": 4, "count": 3, "total": 10,
       "shard_index": 1, "shard_count": 3,
-      "expansion_sha256": "9f4aa30c..."
+      "expansion_sha256": "9f4aa30c...",
+      "grading": {"fail_on_diagnostic": [], "on_unreached": {}}
     }
   }
 }
@@ -10824,6 +10825,12 @@ units, in unit order, plus `environment.slice`:
   `corner_id` as well (a named bundle whose `sections` changed, a renamed
   rail). This digest is what tells their slices apart. It is not the
   `units_sha256` of a batch record, which covers ids and seeds only.
+- `grading` — the policy the rows were graded under, which `request_identity`
+  does not cover: the `options.fail_on_diagnostic` codes, sorted, and each
+  measurement whose `on_unreached` is not the default `"error"`.
+- `replacement_identities` — only with `netlist_overrides`: for each replaced
+  subcircuit, the normalised identity of its replacement file and that file's
+  includes (`null` when an include cannot be read here).
 - `request_identity` and `environment.monte_carlo` are the unsplit request's.
   Each row's `corner_id`, `monte_carlo.sample_index`, `seed`, `process_seed`
   and `mismatch_seed` are the ones the unsplit run gives that unit.
@@ -10837,8 +10844,11 @@ errored rows as they ran. The `--format text` rendering marks a slice with a
 
 Inside a slice, `--max-workers` and `--hosts` (which sub-shards the slice in
 process) work as in any local run, and `--resume` lets a job that was cut
-short finish its own units: the checkpoint is matched on the slice's units, so
-another slice never reuses it. Give each job its own `-o` (one run owns an
+short finish its own units. A slice's checkpoint is matched on its range, the
+whole expansion, `request_identity`, the grading policy and the
+`models.param_file` digest, besides what an unsliced run's is matched on. After
+any change to the request the slice runs all its units again, and another slice
+never reuses them. Give each job its own `-o` (one run owns an
 output directory at a time); with `-o` the report is also saved to
 `<dir>/report.json`, which is what the merge reads.
 
@@ -10849,6 +10859,7 @@ output directory at a time); with `-o` the report is also saved to
 | `2` | a selector that is not `<index>/<count>` or `<start>:<count>` in non-negative decimal integers, a `--shard` index that is not below its count, a zero count, both selectors at once, or a selector with `--batch-set`, `--regrade`, `--check`, `--check-models`, `--op-lint`, `--job-status`, `--cancel`, `--list-jobs`, `--find-completed`, `--attach` or `--submit-only` |
 | `1` | a range past the last unit, or a shard that is empty because the request expands to fewer units than shards |
 | `1` | a backend other than `local`/`local-parallel`; `remote` and `batch` split their own jobs (`--hosts`, `--max-units-per-job`). On a host that defaults to `batch` through `$KLT_SIM_BACKEND`, pass `--backend` explicitly |
+| `1` | a `--fail-on-diagnostic` list other than the request's own `options.fail_on_diagnostic`: the merge grades by the request, so the slice could never be merged. Declare the codes in the request |
 | `1` | a deck-list or command-list request (they have no corner expansion), a request with a cross-corner `derive` measurement, and a `mismatch_sensitivity` request: each of the last two reduces units that a slice would not all hold |
 
 **Merging the slices.** `klt sim-merge --slices` takes the request every slice
@@ -10875,20 +10886,29 @@ only when it is that expansion, exactly once:
 - every report is a slice (`environment.slice`) with this request's
   `request_identity`, and its `total` and `expansion_sha256` are this
   expansion's;
+- its rows were graded under this request's policy (`slice.grading`). Saved
+  grades are merged, not judged again, so after an `on_unreached` change run
+  the slices again;
 - each row is the request's unit at its position: `corner_id`, sample index
   and all three seeds;
 - the slices cover units `0` to `total - 1` with no gap, repeat or overlap;
 - the slices agree on `schema_version`, the simulated netlist and its digests
-  (`netlist_sha256`, `netlist_identity`), `engine`, `models_lib_sha256`, the
-  digests of `corner_section_libs[]`, `models_param_file_sha256` and
-  `coverage.capture_only`;
+  (`netlist_sha256`, `netlist_identity`), the `netlist_overrides` replacements
+  (`replacement_sha256` and `slice.replacement_identities`), `engine`,
+  `models_lib_sha256`, the digests of `corner_section_libs[]`,
+  `models_param_file_sha256` and `coverage.capture_only`;
+- the request resolves to those same files where the slices are merged:
+  `netlist_identity` (the file digests when it is `null`), the replacements,
+  and the model library, section library and parameter file digests. Contents
+  are compared, so the merge may run in another directory or checkout;
 - no model library dependency changed between the slices. In
   [`environment.model_library_closure`](#model-library-dependency-hashes), a
   file listed under the same root library has one digest in every slice, and
   the same sequence of `.lib` cards reads the same files. Slices of different
   process corners list different sections, which is not a disagreement.
 
-The last check compares what the reports recorded. A slice whose closure is
+The last check compares the slices with one another only, on what their reports
+recorded. A slice whose closure is
 `null` (unknown, which includes a slice finished with `--resume`) has no
 dependency digests to compare, and a dependency that only one slice read has
 nothing to compare with. Files that `models.param_file` includes and
@@ -10925,16 +10945,18 @@ slice's `<start>:<count>` spelling), `request` (the request's file name),
 | `5` | `missing_shard` | some units have no report (the message names the ranges) |
 | `6` | `duplicate_shard` | the same slice is given twice |
 | `8` | `corner_mismatch` | a slice of another expansion (`total` or `expansion_sha256` differ: another corner grid, exclusion list or seed rule), a row count that is not the slice's, or a row that is not the request's unit at its position |
-| `9` | `request_mismatch` | a slice whose `request_identity` is not this request's (another seed, sample count, netlist, analysis or measurement) |
-| `10` | `inconsistent_shards` | slices disagree on what they simulated (the list above) |
+| `9` | `request_mismatch` | a slice whose `request_identity` is not this request's (another seed, sample count, netlist, analysis or measurement), or whose rows were graded under another policy |
+| `10` | `inconsistent_shards` | slices disagree on what they simulated (the list above), or simulated other file contents than the request resolves to here |
 | `11` | `overlapping_slices` | two different slices cover some of the same units |
 
 When several classes apply the exit code is the first in the order `9, 8, 6,
 11, 5, 10`; the message lists every problem. Exit `1` (error envelope on
 stderr) covers an input that cannot be a slice at all: a request that does not
-expand, an unreadable report, a deck-list report, and a report without a
-valid `environment.slice`. That last case keeps ordinary Monte Carlo reports
-ineligible: independent runs of a request, or runs of smaller requests, each
+expand, an unreadable report, a deck-list report, a report with a missing or
+malformed field that the merge reads (the message names the file and the
+field), and a report without a valid `environment.slice`. That last case keeps
+ordinary Monte Carlo reports ineligible: independent runs of a request, or
+runs of smaller requests, each
 draw their own sample sequence, and nothing in them says which units of one
 expansion they are. Without `--slices`, `klt sim-merge` still refuses every
 Monte Carlo report, sliced or not.

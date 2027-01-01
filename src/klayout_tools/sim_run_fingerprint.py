@@ -8,7 +8,7 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
-from . import sim_batch_pdk, sim_derive, sim_provenance
+from . import sim_batch_pdk, sim_derive, sim_provenance, sim_slice
 from .sim_batch_content_identity import unkeyed_legacy_models
 from .sim_batch_netlist import BatchNetlist, capture_digests
 from .sim_checkpoint import resume_fingerprint
@@ -21,10 +21,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 
 def run_fingerprint(
-    resolved: _ResolvedSimRequest, corner_points: list[CornerPoint]
+    resolved: _ResolvedSimRequest,
+    corner_points: list[CornerPoint],
+    slice_env: dict[str, Any] | None = None,
 ) -> tuple[Callable[[], str], NetlistDigests, NetlistDigests, str | None]:
     """``(resume fingerprint, dispatch netlist digests, report netlist digests,
-    deck PDK-root pin)`` of a prepared request over ``corner_points``."""
+    deck PDK-root pin)`` of a prepared request over ``corner_points``.
+    ``slice_env`` is a unit slice's ``environment`` entry (issue #12425)."""
     request = resolved.request
     fingerprint_inputs: dict[str, Any] = {
         "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
@@ -47,6 +50,7 @@ def run_fingerprint(
         "transient_noise_seed": resolved.transient_noise_seed,
         "stimulus_lines": resolved.stimulus_lines,
         "terminal_voltage": resolved.terminal_voltage,
+        "unit_slice": sim_slice.checkpoint_key(resolved, slice_env or {}),
     }
     # Ship the gated closure and cite the original request (#10175).
     netlist_digests, report_netlist_digests = capture_digests(
