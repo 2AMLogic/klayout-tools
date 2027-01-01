@@ -5,7 +5,8 @@
   OpenROAD writes it reports what it did before. Where a DEF breaks a
   statement across lines so that a line reads like a section header (a
   component property wrapped as `WEIGHT` / `3 ;`), the two counts were
-  `null` beside measured instance counts and are now measured too. If a
-  component's opening words span lines or a split section header hides a
-  count mismatch, the audit reports unavailable evidence. No response field
-  is added or removed.
+  `null` beside measured instance counts and are now measured too. A quoted
+  or escaped semicolon in a property no longer hides a placement that follows
+  it. If a component's opening words span lines, a record lacks its own
+  terminator, or a split section header hides a count mismatch, the audit
+  reports unavailable evidence. No response field is added or removed.

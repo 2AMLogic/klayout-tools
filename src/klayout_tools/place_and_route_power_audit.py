@@ -112,6 +112,7 @@ def parse_def_component_masters(text: str) -> dict[str, int] | None:
 
     - no ``COMPONENTS <n> ;`` header at all (an unparseable file, or one
       truncated before the section began);
+    - a record missing its opening words or its own terminating ``;``;
     - a header whose declared record count disagrees with the number of
       records actually found. A section cut off mid-way (or one whose
       records ran into the next section because ``END COMPONENTS`` never
@@ -131,7 +132,8 @@ def parse_def_component_masters(text: str) -> dict[str, int] | None:
     if section is None:
         return None
     counts: dict[str, int] = {}
-    for _name, master in COMPONENT_START_RE.findall(section):
+    for opening in COMPONENT_START_RE.finditer(section):
+        master = opening[2]
         counts[master] = counts.get(master, 0) + 1
     return counts
 

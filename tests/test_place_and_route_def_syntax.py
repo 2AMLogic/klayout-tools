@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import routed_def_pdn_fixtures as pdn
 from klayout_tools import place_and_route_def_syntax
 from klayout_tools.cli import main
 from klayout_tools.place_and_route_base import PlaceAndRouteError
@@ -190,6 +191,7 @@ def test_counted_section_is_none_without_a_header_line(text):
         "SPECIALNETS 1 ;\n- VPWR ( * VPWR ) ;\nEND SPECIALNETS\n",
         "PINS\n1 ;\n- gpio + NET p ;\nEND PINS\n",
         "PINS 1\n;\n- gpio + NET p ;\nEND PINS\n",
+        "OTHER\n1 ;\n- extra entry ;\nEND OTHER\n",  # unrecognized section name
         "END DESIGN\n",  # ... or the `END` of anything else ...
         "",  # ... or the file does
     ],
@@ -213,6 +215,11 @@ def test_counted_section_reads_the_named_section_only():
 
     assert count == 1
     assert _statements(body) == ["- VPWR ( * VPWR ) + USE POWER ;"]
+
+
+def test_unrecognized_header_also_ends_an_empty_section():
+    text = "COMPONENTS 0 ;\nOTHER 1 ;\n- extra entry ;\nEND OTHER\n"
+    assert place_and_route_def_syntax.components_section(text) == "\n"
 
 
 def test_split_nets_header_cannot_supply_a_missing_special_net():
@@ -269,6 +276,10 @@ def test_counted_section_sees_an_inline_end_once_the_def_is_laid_out():
         ("COMPONENTS 1 ;\n- + UNPLACED ;\nEND COMPONENTS\n", None),
         ("COMPONENTS 1 ;\n- u1 ;\nEND COMPONENTS\n", None),  # missing master
         ("COMPONENTS 1 ;\n- u1 + UNPLACED ;\nEND COMPONENTS\n", None),
+        ("COMPONENTS 1 ;\n- u1 TAP", None),  # cut off inside the last record
+        ("COMPONENTS 1 ;\n- u1 TAP + PROPERTY rev x\\;\nEND COMPONENTS\n", None),
+        ("COMPONENTS 1 ;\n- u1 TAP\n- u2 INV ;\nEND COMPONENTS\n", None),
+        ('COMPONENTS 1 ;\n- u1 TAP + PROPERTY rev "a ; b";\nEND COMPONENTS\n', 1),
         ("COMPONENTS 1 ;\n- u1 TAP + FIXED (\n-10 0 ) N ;\nEND COMPONENTS\n", 1),
         ("DESIGN top ;\nEND DESIGN\n", None),  # no section at all
     ],
@@ -312,6 +323,30 @@ def test_sections_are_read_from_a_crlf_def(tmp_path):
     assert _statements(place_and_route_def_syntax.components_section(text)) == (
         _statements(_TWO_RECORDS)
     )
+
+
+@pytest.mark.parametrize("declared", [4, 1])
+def test_cli_checks_all_components_after_an_escaped_semicolon(
+    tmp_path, monkeypatch, capsys, declared
+):
+    """The wrapped GRADE property still belongs to the first instance.
+    Even a matching GDS cannot make a one-component declaration correct."""
+    definitions = (
+        "PROPERTYDEFINITIONS\n  COMPONENT rev STRING ;\n"
+        "  COMPONENT GRADE INTEGER ;\nEND PROPERTYDEFINITIONS\n"
+    )
+    text = pdn._def_text().replace("DIEAREA", definitions + "DIEAREA")
+    text = text.replace("COMPONENTS 4 ;", f"COMPONENTS {declared} ;").replace(
+        "( 500 500 ) N ;", "( 500 500 ) N + PROPERTY rev x\\;\nGRADE\n3 ;"
+    )
+    request, path, gds = pdn._build_env(tmp_path, monkeypatch, def_text=text)
+    report = pdn._report(capsys, request, path, "--gds", gds)
+
+    assert report["from_def"]["gds"]["matches_def"] is True
+    placed = report["power"]["placed"]
+    assert placed["evidence"] == ("def" if declared == 4 else "unavailable")
+    assert placed["components"] == (4 if declared == 4 else None)
+    assert report["power"]["pdn"] is (declared == 4)
 
 
 def _def_line_of(text: str, prefix: str) -> int:

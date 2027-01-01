@@ -66,7 +66,11 @@ from collections.abc import Collection, Sequence
 from typing import Any
 
 from .lef_header import read_lef_header
-from .place_and_route_def_syntax import COMPONENT_START_RE, components_section
+from .place_and_route_def_syntax import (
+    COMPONENT_START_RE,
+    component_attributes,
+    components_section,
+)
 
 #: A rectangle as ``(x1, y1, x2, y2)``, in microns or in DEF database units.
 Region = tuple[float, float, float, float]
@@ -82,12 +86,9 @@ IN_BLOCKAGE_UNMEASURED: dict[str, None] = dict.fromkeys(IN_BLOCKAGE_KEYS)
 _WARNING = "tap cells inside the macro keep-out blockage (issue #10925): "
 
 _UNITS_RE = re.compile(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;")
-#: A whole record: the opening words the section's count goes by, then the
-#: rest up to its ``;``.
-_COMPONENT_STATEMENT_RE = re.compile(
-    COMPONENT_START_RE.pattern + r"([^;]*);", re.MULTILINE
+_PLACED_RE = re.compile(
+    r"(?<!\S)\+\s*(?:PLACED|FIXED|COVER)\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)"
 )
-_PLACED_RE = re.compile(r"\+\s*(?:PLACED|FIXED|COVER)\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)")
 
 
 def in_blockage_counts(
@@ -181,10 +182,11 @@ def _placed_origins(
     if units is None or section is None:
         return None
     origins: dict[str, list[tuple[int, int]]] = {}
-    for _name, master, body in _COMPONENT_STATEMENT_RE.findall(section):
+    for opening in COMPONENT_START_RE.finditer(section):
+        master = opening[2]
         if master not in masters:
             continue
-        placed = _PLACED_RE.search(body)
+        placed = _PLACED_RE.search(component_attributes(section, opening.end()))
         if placed:
             origins.setdefault(master, []).append((int(placed[1]), int(placed[2])))
     return int(units[1]), origins

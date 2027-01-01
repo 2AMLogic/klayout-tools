@@ -289,13 +289,45 @@ def test_blockage_counts_are_measured_on_the_section_the_power_audit_counts(
     assert (placed["endcaps"], placed["endcaps_in_blockage"]) == (2, 1)
 
 
-@pytest.mark.parametrize("broken", ["split_dash", "split_master", "split_pins"])
+@pytest.mark.parametrize(
+    "properties",
+    [
+        'rev "a;b"',
+        r"rev x\;",
+        'rev "a ; + FIXED ( 0 0 ) N"',
+        r"rev x\; END NETS",  # END and NETS are names within a statement
+    ],
+)
+def test_placement_after_a_property_with_a_semicolon_is_measured(tmp_path, properties):
+    lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
+    records = [
+        f"- in {_TAP} + PROPERTY {properties} "
+        "+ PLACED ( 15000 30000 ) N +\nWEIGHT\n3 ;",
+        _plc("e", _ENDCAP, 50000, 50000),
+    ]
+    def_path = tmp_path / "tiny.place.def"
+    def_path.write_text(_def_text(records), encoding="utf-8")
+
+    placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
+
+    assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (1, 1)
+    assert placed["endcaps_in_blockage"] == 0
+    assert blockage_audit.blockage_overlap_warning(placed)
+
+
+@pytest.mark.parametrize(
+    "broken", ["split_dash", "split_master", "split_pins", "unterminated_before_nets"]
+)
 def test_ambiguous_components_leave_blockage_counts_unavailable(tmp_path, broken):
-    """Skipping the only inside tap or borrowing a pin as a component
+    """Skipping the only inside tap or borrowing a pin or net as a component
     would satisfy the wrong count and report a false zero for overlap."""
     lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
     outside = [_plc("t", _TAP, 60000, 60000), _plc("e", _ENDCAP, 50000, 50000)]
-    if broken == "split_pins":
+    if broken == "unterminated_before_nets":
+        text = _def_text(outside, declared=3).replace(
+            " ;\nEND COMPONENTS", "\nNETS\n1 ;\n- sig ( t A ) ;\nEND NETS"
+        )
+    elif broken == "split_pins":
         text = _def_text(outside, declared=3).replace(
             "END COMPONENTS",
             "PINS\n1 ;\n- gpio + NET p + PLACED ( 15000 30000 ) N ;\nEND PINS",

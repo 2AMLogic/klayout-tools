@@ -19,6 +19,10 @@ from .place_and_route_base import PlaceAndRouteError
 #: preceding token and the character is a real boundary.
 _DEF_SCAN_BOUNDARY_RE = re.compile(r'(?<!\\)(?:\\\\)*["#;]')
 
+_SECTION_NAMES = (
+    "BLOCKAGES COMPONENTS DESIGN FILLS GROUPS NETS NONDEFAULTRULES PINPROPERTIES "
+    "PINS PROPERTYDEFINITIONS REGIONS SCANCHAINS SLOTS SPECIALNETS STYLES VIAS"
+).split()
 
 #: What decides where a DEF's statements fall, matched as KLayout's DEF reader
 #: reads it: a quoted string (either quote) or a ``#`` comment opens only at
@@ -32,9 +36,7 @@ _DEF_LAYOUT_RE = re.compile(
     r"""|'[^'\\]*(?:\\[\s\S][^'\\]*)*'))"""
     r"|(?P<comment>(?<!\S)#[^\n]*)"
     r"""|(?P<terminator>(?<![^\s"']);(?!\S))"""
-    r"|(?<!\S)END\s+(?P<section>BLOCKAGES|COMPONENTS|DESIGN|FILLS|GROUPS"
-    r"|NETS|NONDEFAULTRULES|PINPROPERTIES|PINS|PROPERTYDEFINITIONS|REGIONS"
-    r"|SCANCHAINS|SLOTS|SPECIALNETS|STYLES|VIAS)(?!\S)"
+    rf"|(?<!\S)END\s+(?P<section>{'|'.join(_SECTION_NAMES)})(?!\S)"
     r")"
 )
 
@@ -87,31 +89,36 @@ def read_def_statement_lines(path: str) -> str | None:
 #: (``END <SECTION>``): where a section's body stops. A section whose own
 #: ``END`` never arrives therefore cannot take the next section's records for
 #: its own -- a truncated ``COMPONENTS`` would otherwise report the ``- VPWR``
-#: and ``- VGND`` special nets after it as placed instances. A split header
-#: can still bound the previous section even though we cannot read its own
-#: count as a single line.
+#: and ``- VGND`` special nets after it as placed instances.
 _SECTION_BOUNDARY_RE = re.compile(
-    r"^[ \t]*(?:END[ \t\n]+\S+|[A-Z][A-Z0-9]*[ \t\n]+\d+[ \t\n]*;)[ \t]*$",
+    r"^[ \t]*(?:END[ \t\n]+\S+|([A-Z][A-Z0-9]*)[ \t\n]+\d+[ \t\n]*;)[ \t]*$",
     re.MULTILINE,
 )
 
-#: The dash alone identifies a record, even if its opening words cannot
-#: be read. A negative coordinate on a continuation line is not a dash token.
+#: A negative coordinate on a continuation line is not a second record.
 _COMPONENT_DASH_RE = re.compile(r"^[ \t]*-(?=[ \t]|$)", re.MULTILINE)
 COMPONENT_START_RE = re.compile(r"^[ \t]*-[ \t]+(\S+)[ \t]+(\S+)", re.MULTILINE)
 
 
 def _section_end(text: str, start: int) -> int:
-    """A split header can only start between statements. A wrapped
-    ``WEIGHT`` and its value inside a record have the same shape."""
+    """An END or a known header like ``NETS 1 ;`` stops even a broken record.
+
+    Other words followed by a count can open a section between statements,
+    but inside one they can be wrapped properties like ``WEIGHT 3 ;``.
+    The layout pass has removed comments and flattened quoted strings, so
+    the lexer can check the preceding line's last token in isolation.
+    """
     for boundary in _SECTION_BOUNDARY_RE.finditer(text, start):
-        if "\n" in boundary[0]:
-            pos = boundary.start()
-            while pos > start and text[pos - 1].isspace():
-                pos -= 1
-            if pos > start and text[pos - 1] != ";":
-                continue
-        return boundary.start()
+        if boundary[1] is None or boundary[1] in _SECTION_NAMES:
+            return boundary.start()
+        pos = boundary.start()
+        while pos > start and text[pos - 1].isspace():
+            pos -= 1
+        if pos == start:
+            return boundary.start()
+        token = _DEF_LAYOUT_RE.match(text, pos - 1)
+        if token and token["terminator"]:
+            return boundary.start()
     return len(text)
 
 
@@ -139,10 +146,22 @@ def counted_section(text: str, name: str) -> tuple[int, str] | None:
     return int(header[1]), text[header.end() : _section_end(text, header.end())]
 
 
+def _one_component(body: str, start: int, end: int) -> bool:
+    """Exactly one readable opening before the statement's terminator."""
+    opening = COMPONENT_START_RE.search(body, start, end)
+    return (
+        opening is not None
+        and not body[start : opening.start()].strip()
+        and opening[1] not in ("+", ";")
+        and opening[2] not in ("+", ";")
+        and _COMPONENT_DASH_RE.search(body, opening.end(), end) is None
+    )
+
+
 def components_section(text: str) -> str | None:
     """The ``COMPONENTS`` body :func:`counted_section` reads, or ``None``
     unless every record opens with ``- <instance> <master>`` on one line
-    and the record count agrees with the header.
+    and ends with its own terminator, and the count agrees with the header.
 
     A section cut off mid-way, or one whose records ran into the next section,
     would otherwise read as a complete list; a caller that counts or places
@@ -153,13 +172,33 @@ def components_section(text: str) -> str | None:
     if section is None:
         return None
     declared, body = section
+    start = 0
     records = 0
-    for dash in _COMPONENT_DASH_RE.finditer(body):
-        opening = COMPONENT_START_RE.match(body, dash.start())
-        if opening is None or opening[1] in ("+", ";") or opening[2] in ("+", ";"):
+    for token in _DEF_LAYOUT_RE.finditer(body):
+        if not token["terminator"]:
+            continue
+        if not _one_component(body, start, token.start()):
             return None
+        start = token.end()
         records += 1
-    return body if records == declared else None
+    return body if records == declared and not body[start:].strip() else None
+
+
+def component_attributes(section: str, start: int) -> str:
+    """Attributes after a validated component opening, up to its real ``;``.
+
+    Omit quoted property values so placement-like text in one cannot supply
+    an instance's coordinates.
+    """
+    parts = []
+    for token in _DEF_LAYOUT_RE.finditer(section, start):
+        if token["section"]:
+            continue
+        parts.append(section[start : token.start()])
+        if token["terminator"]:
+            break
+        start = token.end()
+    return '""'.join(parts)
 
 
 def _scan_def_line_for_stray_terminator(
