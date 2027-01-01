@@ -1,6 +1,7 @@
-"""Check an uploaded job against the ``--submit-only`` retry that would reuse it.
+"""Check an uploaded job against the ``--submit-only`` retry or ``--resume``
+that would reuse it.
 
-The fleet runs a job as its uploaded ``job.json`` states. A retry can launch
+The fleet runs a job as its uploaded ``job.json`` states. A later run can launch
 that job, or report it under a revised request, but cannot change it."""
 
 from __future__ import annotations
@@ -16,12 +17,13 @@ from . import (
     sim_batch,
     sim_batch_launch_receipt,
     sim_batch_launch_record,
+    sim_batch_launch_seen,
     sim_batch_receipt,
     sim_batch_shard_map,
 )
 from ._broken_pipe import print_diagnostic
 from ._digest import canonical_json_sha256, normalize_sha256
-from .sim_batch_contract import BATCH_WAITING_STATES
+from .sim_batch_contract import BATCH_JOB_CEILING_CODE, BATCH_WAITING_STATES
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_corner_recovery import IDENTITY_ENV, SUBMISSION_FIELD
 from .sim_batch_knobs import DEFAULT_BATCH_CAPACITY
@@ -57,6 +59,30 @@ def _read_contract(
     except ValueError:
         return None
     return document if isinstance(document, dict) else None
+
+
+class StagedJobOverBound(sim_batch_launch_seen.UnlaunchedJobUnusable):
+    """A staged job's uploaded bound is not within what this run admits."""
+
+
+def check_staged_bound(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    admitted_s: int,
+    runner: remote_transport.CommandRunner | None = None,
+) -> None:
+    """Raise :class:`StagedJobOverBound` unless the uploaded ``job.json`` of
+    ``job_id`` states a timeout of at most ``admitted_s``, the bound this run
+    would upload for the same units. A failed read raises as itself."""
+    bound = _submitted_timeout_s(_read_contract(config, job_id, runner))
+    if bound is not None and bound <= admitted_s:
+        return
+    stated = "no positive timeout_seconds" if bound is None else f"a {bound:g}s bound"
+    raise StagedJobOverBound(
+        f"job {job_id} was uploaded with {stated}, but this run admits at most "
+        f"{admitted_s}s and an uploaded job cannot be changed",
+        code=BATCH_JOB_CEILING_CODE,
+    )
 
 
 def reconcile_launched(

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_owner, sim_batch_pdk
 from .sim_batch_contract import BATCH_TERMINAL_STATES
+from .sim_batch_contract_jobspec import job_timeout_seconds
 from .sim_batch_fleet_rollups import job_records
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
@@ -24,7 +25,7 @@ from .sim_remote import _lost_shard_corner
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
-    from .sim_batch import BatchConfig, BatchError, _ShardManifest
+    from .sim_batch import BatchConfig, BatchError, _BatchFleetRun, _ShardManifest
     from .sim_batch_shard_fingerprint import RunFingerprint
     from .sim_batch_shards import ShardFingerprint
 
@@ -45,6 +46,27 @@ def observe_resume_state(
         # A lookup, collection or later shard probe may abort.
         entry.update(launched)
         publish_map(job_id)
+
+
+def dispatch_admission(
+    fleet: _BatchFleetRun, job_id: str, shard_points: list[Any], resumed: bool
+) -> Callable[..., None]:
+    """The check made before a fleet job is dispatched. A job ``resumed`` from
+    an earlier run must also fit the bound this run gives ``shard_points``."""
+    admit = fleet.recovery.admit if fleet.recovery else fleet.version_refusal.admit
+    if not resumed:
+        return admit
+
+    def admit_staged(*confirm_unstarted: Callable[[], None]) -> None:
+        from .sim_batch_submit_contract import check_staged_bound
+
+        bound_s = job_timeout_seconds(
+            fleet.config.job_timeout_s, len(shard_points), fleet.timeout_s
+        )
+        check_staged_bound(fleet.config, job_id, bound_s)
+        admit(*confirm_unstarted)
+
+    return admit_staged
 
 
 def _entry_index(entry: dict[str, Any]) -> int:

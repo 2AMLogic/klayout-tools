@@ -2449,6 +2449,12 @@ index or only one job from a cap split remains. After a capacity refusal,
 `--wait-for-capacity` retries that ID within the supplied budget. If the
 budget runs out, the shard stays `submitted` for the next `--resume`.
 
+An uploaded job cannot be changed. Before resume launches a staged job, it
+compares the `timeout_seconds` in its `job.json` with the value this run would
+upload for the same units. If the staged value is larger (for example, after
+`batch.job_timeout_s` was lowered) or missing, that job is not launched. A
+`klt sim: notice:` line names it, and its units run as a new job.
+
 Each launched shard the harvest skips prints one stderr notice —
 `klt sim: notice: --resume did not harvest shard <i> (job <id>): <reason>`
 with the reason `status unreadable`, `remote state <state>`, or

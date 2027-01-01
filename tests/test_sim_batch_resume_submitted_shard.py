@@ -1,6 +1,7 @@
 """Blocking corner resume after a confirmed capacity refusal (#12400)."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -12,6 +13,7 @@ from helpers.subprocess_fakes import (
 )
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_submit_contract as submit_contract
 from klayout_tools.cli import main
 from test_sim_batch import (
     _CAPACITY_REFUSAL,
@@ -22,6 +24,7 @@ from test_sim_batch import (
 )
 from test_sim_batch_capacity_provenance import _on_clock
 from test_sim_batch_launch_recovery import _corner_request
+from test_sim_batch_submit_preserves_state import _serve_uploaded_contracts
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
@@ -140,3 +143,98 @@ def test_resume_splits_a_staged_group_that_exceeds_the_new_unit_cap(
     assert [(c["corner_id"], c["job_id"]) for c in corners] == list(
         zip(done["units"] + staged["units"], [done["job_id"]] * 2 + fresh, strict=True)
     )
+
+
+def _stage_one_under_long_bound(tmp_path, monkeypatch, capsys, *, hosts, refused):
+    """Stage two jobs under a 900s bound, collect one and refuse the other."""
+    args, manifest, fleet = _sharded_request(
+        tmp_path, monkeypatch, hosts=hosts, temperatures=[27, 125]
+    )
+    uploaded = _serve_uploaded_contracts(monkeypatch)
+    _limit_jobs(args, job_timeout_s=900, max_job_seconds=1800)
+    fleet.launch_outcomes = [None, None]
+    fleet.launch_outcomes[refused] = _REFUSAL
+    assert main([*args, "--max-units-per-job", "1"]) == 4
+    capsys.readouterr()
+    rows = json.loads(manifest.read_text())["shards"]
+    staged, done = rows[refused], rows[1 - refused]
+    assert (staged["state"], done["state"]) == ("submitted", "collected")
+    assert json.loads(uploaded[staged["job_id"]])["timeout_seconds"] == 900
+    fleet.calls.clear()
+    return args, manifest, fleet, uploaded, staged, done
+
+
+def _limit_jobs(args, **limits):
+    path = Path(args[1])
+    request = json.loads(path.read_text())
+    request["batch"].update(limits)
+    path.write_text(json.dumps(request))
+
+
+@pytest.mark.parametrize(
+    ("hosts", "refused"),
+    [(2, 1), (1, 0), (2, 0)],
+    ids=["moved-shard", "one-outstanding-after-cap-split", "same-index"],
+)
+def test_resume_never_launches_a_staged_job_over_the_current_bound(
+    tmp_path, monkeypatch, capsys, hosts, refused
+):
+    args, manifest, fleet, uploaded, staged, done = _stage_one_under_long_bound(
+        tmp_path, monkeypatch, capsys, hosts=hosts, refused=refused
+    )
+    _limit_jobs(
+        args, job_timeout_s=120, max_job_seconds=240, job_ceiling_check="enforce"
+    )
+    clock = _FakeClock()
+    _on_clock(monkeypatch, clock)
+    monkeypatch.setattr(sb, "_abortable_sleep", lambda _: clock.sleep)
+    fleet.launch_outcomes = [_REFUSAL]  # the replacement waits for capacity too
+
+    assert main([*args, "--resume", "--wait-for-capacity", "60"]) == 0
+
+    output = capsys.readouterr()
+    fresh, again = [argv[3] for argv in _launches(fleet)]
+    assert fresh == again != staged["job_id"]
+    assert json.loads(uploaded[fresh])["timeout_seconds"] == 120
+    assert any(
+        staged["job_id"] in line and "900s bound" in line and "again" in line
+        for line in output.err.splitlines()
+    )
+    assert not manifest.exists()  # every shard was collected
+    corners = json.loads(output.out)["corners"]
+    assert {c["corner_id"]: c["job_id"] for c in corners} == {
+        done["units"][0]: done["job_id"],
+        staged["units"][0]: fresh,
+    }
+
+
+def test_resume_collects_an_over_bound_job_that_already_started(
+    tmp_path, monkeypatch, capsys
+):
+    args, _, fleet, _, staged, _ = _stage_one_under_long_bound(
+        tmp_path, monkeypatch, capsys, hosts=2, refused=1
+    )
+    _limit_jobs(args, job_timeout_s=120)
+    fleet.paid.append(staged["job_id"])  # it launched; the map write was lost
+
+    assert main([*args, "--resume"]) == 0
+
+    corners = json.loads(capsys.readouterr().out)["corners"]
+    assert staged["job_id"] in {c["job_id"] for c in corners}
+    assert not _launches(fleet)
+    assert not any(job_upload_of(argv) for argv in fleet.calls)
+
+
+@pytest.mark.parametrize("timeout_seconds", [None, 121])
+def test_a_staged_job_must_state_a_bound_within_the_admitted_one(
+    monkeypatch, timeout_seconds
+):
+    contract = {"cmd": "true", "timeout_seconds": timeout_seconds}
+    monkeypatch.setattr(submit_contract, "_read_contract", lambda *_: contract)
+
+    with pytest.raises(submit_contract.StagedJobOverBound) as refused:
+        submit_contract.check_staged_bound(None, "job-1", 120)
+
+    assert refused.value.code == sb.BATCH_JOB_CEILING_CODE
+    contract["timeout_seconds"] = 120
+    submit_contract.check_staged_bound(None, "job-1", 120)

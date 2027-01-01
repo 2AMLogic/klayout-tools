@@ -174,13 +174,7 @@ def _build_batch_job_spec(
         pdk_root=models.get("pdk_root"),
         cores_per_job=ASSUMED_THREADS_PER_CORNER,
         max_launch_attempts=max_launch_attempts,
-        timeout_seconds=int(
-            math.ceil(
-                job_timeout_s
-                if job_timeout_s is not None
-                else default_batch_job_timeout_s(corner_count, timeout_s)
-            )
-        ),
+        timeout_seconds=job_timeout_seconds(job_timeout_s, corner_count, timeout_s),
         include_sources=staged_include_sources(staged.netlist),
         inputs=(
             *(
@@ -219,6 +213,16 @@ def default_batch_job_timeout_s(
     :func:`assess_job_ceiling` warns about before submission (issue #2833).
     """
     return per_corner_timeout_s * max(1, corner_count) + _BATCH_JOB_OVERHEAD_S
+
+
+def job_timeout_seconds(
+    job_timeout_s: float | None, corner_count: int, per_corner_timeout_s: float
+) -> int:
+    """The ``timeout_seconds`` uploaded for a job of ``corner_count`` units:
+    the caller's ``batch.job_timeout_s``, else the serial worst case."""
+    if job_timeout_s is None:
+        job_timeout_s = default_batch_job_timeout_s(corner_count, per_corner_timeout_s)
+    return int(math.ceil(job_timeout_s))
 
 
 def _default_batch_poll_timeout_s(
