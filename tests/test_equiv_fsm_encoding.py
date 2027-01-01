@@ -415,7 +415,7 @@ def test_reset_check_classification():
     defined = query(True) + query(False)
     classify = equiv_fsm_reset._classify
     faithful, held = proof(True), defined + proof(True)
-    assert classify(faithful + held, "reset") == ("proven", None)
+    assert classify(faithful + held, "reset") == ("proven", None, set())
     assert classify(proof(False) + held, "reset")[0] == "unfaithful"
     vacuous = classify(faithful + query(False) + query(False) + proof(True), "reset")
     assert vacuous[0] == "inconclusive" and "reset's hold" in vacuous[1]
@@ -423,10 +423,12 @@ def test_reset_check_classification():
     # would hold on `x === x` for that initial state.
     unforced = classify(faithful + query(True) + query(True) + proof(True), "reset")
     assert unforced[0] == "inconclusive" and "does not drive it" in unforced[1]
-    status, reason = classify(faithful + defined + proof(False), "reset")
+    status, reason, imports = classify(faithful + defined + proof(False), "reset")
+    assert imports == set()
     assert status == "failed"
     assert reason.startswith("after reset the re-encoded state registers do not decode")
-    status, reason = classify(faithful + defined + proof(False), "initial")
+    status, reason, imports = classify(faithful + defined + proof(False), "initial")
+    assert imports == set()
     assert status == "failed" and reason.startswith("from the declared initial values")
     timeout = "5. Executing SAT pass\nInterrupted SAT solver: TIMEOUT!\n"
     assert classify(timeout + held, "reset")[0] == "inconclusive"
@@ -434,6 +436,12 @@ def test_reset_check_classification():
     assert classify(faithful + query(True) + timeout, "reset")[0] == "inconclusive"
     assert classify("nothing", "reset")[0] == "inconclusive"
     assert classify(faithful, "reset")[0] == "inconclusive"
+    assert classify(faithful + defined, "reset")[2] is None
+    assert classify(faithful + defined + timeout, "reset")[2] is None
+    malformed = held.replace(
+        "SAT proof finished", "Import proof for assert: ???\nSAT proof finished"
+    )
+    assert classify(faithful + malformed, "reset") == ("proven", None, None)
 
 
 @pytest.mark.parametrize(

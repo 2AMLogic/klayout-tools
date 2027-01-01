@@ -417,6 +417,7 @@ from .signoff_unmet_reasons import (
 from .signoff_unmet_reasons import (
     _REASON_UNGRADEABLE_BY_BUILD as _REASON_UNGRADEABLE_BY_BUILD,
 )
+from .signoff_unverified_inputs import with_unverified_inputs
 from .signoff_upstream_source import read_upstream_source
 
 # The `klt yield` campaign-disclosure rollups (issue #2467), split out of
@@ -3349,10 +3350,9 @@ def build_tier_report(
         # t1_item_count`. `None` when the shipped doc is unreadable.
         "build_t1_item_count": _build_t1_row_count(build_item_ids, len(partitions)),
         "t1_met_count": met_count,
-        # Issue #2865: recorded "not applicable" items; issue #5599:
-        # justified declared gaps; issue #6927: composed rows
-        # (`signoff_composition.py`) -- all three never in `t1_met_count`,
-        # each omitted when zero (absent means 0).
+        # Issue #2865: recorded "not applicable" items; issue #5599: justified declared
+        # gaps; issue #6927: composed rows (`signoff_composition.py`) -- all three never
+        # in `t1_met_count`, each omitted when zero (absent means 0).
         **(
             {"t1_not_applicable_count": not_applicable_count}
             if not_applicable_count
@@ -3369,7 +3369,7 @@ def build_tier_report(
         "source_doc": doc_source_label(tiers_doc),
         "source_doc_content_hash": doc["content_hash"],
         "build": _build_identity(),
-        "items": items,
+        "items": with_unverified_inputs(items),  # issue #12416
     }
 
 

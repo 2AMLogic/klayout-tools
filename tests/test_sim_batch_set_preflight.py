@@ -190,6 +190,8 @@ def _deck_member(tmp_path, name, *, max_job_seconds=3600):
 def test_decks_members_preflight_and_submit_in_a_set(tmp_path, monkeypatch):
     from klayout_tools import sim_set
 
+    # A deck-only set ignores even a malformed corner label.
+    monkeypatch.setenv("KLT_SIM_RUN_CONTEXT", "[1]")
     calls = []
     _patch_set_run(monkeypatch, lambda path, **kw: calls.append(path) or _fake_report())
     paths = [_deck_member(tmp_path, "d1"), _deck_member(tmp_path, "d2")]
@@ -201,6 +203,34 @@ def test_decks_members_preflight_and_submit_in_a_set(tmp_path, monkeypatch):
     assert report["submitted"] == 2
     # Both members are in flight at once, so which one starts first is not fixed.
     assert sorted(calls) == sorted(paths)
+
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]], ids=["run", "dry-run"])
+def test_bad_corner_context_blocks_the_whole_set_before_submission(
+    tmp_path, monkeypatch, capsys, extra
+):
+    from helpers.subprocess_fakes import fake_completed
+    from klayout_tools.cli import main
+    from test_sim_batch import _FakeRunner, _install_fake_batch_transport, _status
+
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    runner.default = fake_completed(_status("done"))
+    _write_body(tmp_path)
+    deck = _deck_member(tmp_path, "deck")
+    corner = _member(tmp_path, "corner")
+    out = tmp_path / "out"
+    monkeypatch.setenv("KLT_SIM_RUN_CONTEXT", "[1]")
+
+    args = ["sim", "--batch-set", deck, corner, "-o", str(out), "--format", "json"]
+    assert main([*args, *extra]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["code"] == "batch_set_preflight_failed"
+    assert "KLT_SIM_RUN_CONTEXT" in error["message"]
+    assert corner in error["message"] and deck not in error["message"]
+    assert not (out / "set-manifest.json").exists()
+    assert runner.calls == []
 
 
 def test_over_ceiling_deck_member_refused_by_name(tmp_path, monkeypatch):

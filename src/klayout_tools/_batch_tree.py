@@ -1,5 +1,5 @@
 """The git-tracked *input tree* stage of the batch lifecycle, shared by
-``netlist_batch``, ``extract_batch``, ``drc_batch`` and
+``netlist_batch``, ``extract_batch``, ``drc_batch``, ``lvs_batch`` and
 ``signoff_generator_batch``: resolve the checkout root, list its git-tracked
 files, filter them with the ``--batch-include`` / ``--batch-exclude`` globs,
 measure the selected set against the size cap and write the deterministic
@@ -12,6 +12,7 @@ It imports no verb module, and every refusal is raised as the ``err_cls``
 the caller passes -- :class:`~klayout_tools.netlist.NetlistError` for ``klt
 netlist``, :class:`~klayout_tools.extract.ExtractError` for ``klt extract``,
 :class:`~klayout_tools.drc_batch.DrcBatchError` for ``klt drc``,
+:class:`~klayout_tools.lvs_batch_job.LvsBatchError` for ``klt lvs``,
 :class:`~klayout_tools.signoff_generator_batch.GeneratorApprovalError` for
 ``klt signoff`` -- so no caller translates another verb's error, and the
 root refusal names the file *that* verb ships (``what``). The size-cap
@@ -80,6 +81,11 @@ def run_git(cwd: str, *args: str, err_cls: type[_E]) -> bytes:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
         raise err_cls(f"git {' '.join(args)} failed in {cwd}: {detail}")
     return result.stdout
+
+
+def request_path(path: str, base_dir: str) -> str:
+    """Keep absolute paths intact and join relative paths without normalization."""
+    return path if os.path.isabs(path) else os.path.join(base_dir, path)
 
 
 def require_layout(path: str, err_cls: Callable[[str], Exception]) -> None:

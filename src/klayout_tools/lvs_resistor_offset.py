@@ -28,7 +28,10 @@ carry no branch of their own for it.
 
 The fold disclosure that correction makes possible,
 :func:`_series_fold_offset_absorbed_warnings` (issue #3017), lives here too:
-``lvs_combine`` only ever reached it through this correction.
+``lvs_combine`` only ever reached it through this correction. Its parallel
+counterpart (issue #12413) is :mod:`klayout_tools.lvs_resistor_parallel_fold`.
+Both read which primitives a survivor stands for from the run's fold lineage
+(:mod:`klayout_tools.lvs_combine_lineage`, issue #12456).
 
 Split out of ``lvs.py``/``lvs_combine.py`` so the per-file size ratchet
 holds. Nothing here imports ``lvs`` back, so ``lvs.py`` imports this module
@@ -42,12 +45,15 @@ from typing import TYPE_CHECKING, Any
 
 from .extract_device_corrections import apply_resistor_fixed_offset_corrections
 from .lvs_base import CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED, LvsError
+from .lvs_combine_origin import reported_key
 from .lvs_mismatch import _mismatch
+from .lvs_resistor_parallel_fold import parallel_fold_offset_absorbed_warnings
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
+    from .lvs_combine_lineage import FoldLineage, SeriesResistorFolds
     from .lvs_run_options import _LvsRunOptions
 
 
@@ -88,62 +94,29 @@ def apply_layout_resistor_offset(
 
 
 def post_combine_resistor_offset(
-    pre_combine_netlist: kdb.Netlist,
     netlist: kdb.Netlist,
     deck: ExtractionDeck,
     opts: _LvsRunOptions,
-    *,
-    combine_incomplete: bool,
+    lineage: FoldLineage,
 ) -> list[dict[str, Any]]:
     """Apply the deferred correction once per surviving device (issues #559/#585).
 
     After a symmetric rollback the correction applies to each restored
-    primitive, and ``combine_incomplete`` suppresses the fold disclosure
-    (issue #3017). Turning off ``options.apply_resistor_fixed_offset`` skips
-    both the correction and the disclosure (issue #9923).
+    primitive, and ``lineage``, the run's fold lineage, is empty, which
+    suppresses the series fold disclosure (issue #3017) and the parallel one
+    (issue #12413). Turning off ``options.apply_resistor_fixed_offset`` skips
+    the correction and both disclosures (issue #9923).
     """
     if not opts.apply_resistor_fixed_offset:
         return []
     apply_resistor_fixed_offset_corrections(netlist, deck)
-    return _series_fold_offset_absorbed_warnings(
-        pre_combine_netlist, netlist, deck, combine_incomplete=combine_incomplete
-    )
-
-
-def _series_chain_lengths(pre_circuit: Any, class_name: str, interior: set[str]):
-    """Map ``(net_a, net_b)`` (sorted expanded net names) to the lengths of
-    every pure series chain of ``class_name`` devices in `pre_circuit`
-    running between those two non-interior nets through `interior` nets
-    only (a lone device between two non-interior nets is a chain of 1)."""
-    edges: dict[str, list[tuple[Any, str]]] = {}
-    for device in pre_circuit.each_device():
-        if device.device_class().name != class_name:
-            continue
-        net_a, net_b = device.net_for_terminal(0), device.net_for_terminal(1)
-        if net_a is None or net_b is None:
-            continue
-        name_a, name_b = net_a.expanded_name(), net_b.expanded_name()
-        edges.setdefault(name_a, []).append((device, name_b))
-        edges.setdefault(name_b, []).append((device, name_a))
-
-    chains: dict[tuple[str, str], list[int]] = {}
-    for start, incident in edges.items():
-        if start in interior:
-            continue
-        for first_device, first_next in incident:
-            length, previous, here = 1, first_device, first_next
-            while here in interior:
-                onward = [e for e in edges.get(here, []) if e[0] is not previous]
-                if len(onward) != 1:
-                    break  # a branch or dead end, not a pure series chain
-                previous, here = onward[0]
-                length += 1
-            else:
-                key = (min(start, here), max(start, here))
-                # Each chain is walked from both ends; keep one direction.
-                if start <= here:
-                    chains.setdefault(key, []).append(length)
-    return chains
+    folds = lineage.sides["layout"]
+    return [
+        *_series_fold_offset_absorbed_warnings(netlist, deck, folds.series_resistors),
+        *parallel_fold_offset_absorbed_warnings(
+            netlist, deck, folds.parallel_resistors
+        ),
+    ]
 
 
 def _resistor_head_term_ohm(device: Any, fixed_offset: float, end_term: float) -> float:
@@ -155,11 +128,7 @@ def _resistor_head_term_ohm(device: Any, fixed_offset: float, end_term: float) -
 
 
 def _series_fold_offset_absorbed_warnings(
-    pre_combine_netlist: Any,
-    netlist: Any,
-    deck: Any,
-    *,
-    combine_incomplete: bool = False,
+    netlist: Any, deck: Any, series_folds: SeriesResistorFolds
 ) -> list[dict[str, Any]]:
     """One ``severity: "warning"``
     :data:`CATEGORY_DEVICE_SERIES_FOLD_OFFSET_ABSORBED` entry per post-combine
@@ -176,16 +145,17 @@ def _series_fold_offset_absorbed_warnings(
     both readings rather than asserting the
     deferred pairing's arithmetic for a run that cannot tell them apart, and
     is not emitted at all when ``options.apply_resistor_fixed_offset`` left
-    the correction off. N is derived from `pre_combine_netlist` topology: the
-    survivor's two end nets are walked back through the nets the fold
-    emptied. Only a **pure series chain** is reported -- when more than one
-    chain (or a parallel primitive) joins the same two end nets, N cannot be
-    attributed to the survivor, so no entry is emitted rather than a guessed
-    one.
+    the correction off. N comes from `series_folds`, the layout side's
+    ``SideLineage.series_resistors``: the fold KLayout performed, with nets
+    told apart by position, so a second net of the same name or a second path
+    between the same two ends that KLayout left alone does not hide a chain
+    (issue #12456). Only a **pure series chain** is reported -- for a
+    survivor that also took in a parallel primitive, or in a circuit whose
+    fold the lineage could not verify, no entry is emitted rather than a
+    guessed one.
 
     Call after the correction ran, so ``fraction_of_r`` uses the final ``R``.
-    Returns ``[]`` when `combine_incomplete` (a symmetric degrade folded
-    nothing).
+    `series_folds` is empty after a symmetric rollback, which folded nothing.
     """
 
     offsets = {
@@ -193,41 +163,21 @@ def _series_fold_offset_absorbed_warnings(
         for resistor in deck.resistors
         if resistor.fixed_offset_ohm or resistor.end_term_ohm_um
     }
-    if combine_incomplete or not offsets:
+    if not offsets or not series_folds:
         return []
 
     warnings: list[dict[str, Any]] = []
     for circuit in netlist.each_circuit():
-        pre_circuit = pre_combine_netlist.circuit_by_name(circuit.name)
-        if pre_circuit is None:
-            continue
-        post_nets = {net.expanded_name() for net in circuit.each_net()}
-        interior = {net.expanded_name() for net in pre_circuit.each_net()} - post_nets
-        if not interior:
-            continue
-        chain_cache: dict[str, Any] = {}
         for device in circuit.each_device():
             device_class = device.device_class()
             resistor = offsets.get(device_class.name.lower())
-            if resistor is None:
+            folded = series_folds.get(reported_key(device))
+            if resistor is None or folded is None:
                 continue
             fixed_offset = resistor.fixed_offset_ohm
             offset = _resistor_head_term_ohm(
                 device, fixed_offset, resistor.end_term_ohm_um
             )
-            net_a, net_b = device.net_for_terminal(0), device.net_for_terminal(1)
-            if net_a is None or net_b is None:
-                continue
-            if device_class.name not in chain_cache:
-                chain_cache[device_class.name] = _series_chain_lengths(
-                    pre_circuit, device_class.name, interior
-                )
-            name_a, name_b = net_a.expanded_name(), net_b.expanded_name()
-            key = (min(name_a, name_b), max(name_a, name_b))
-            lengths = chain_cache[device_class.name].get(key, [])
-            if len(lengths) != 1 or lengths[0] < 2:
-                continue
-            folded = lengths[0]
             absorbed = (folded - 1) * offset
             r_final = device.parameter("R")
             fraction = absorbed / r_final if r_final else None

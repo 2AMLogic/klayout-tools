@@ -84,7 +84,6 @@ from ._drc_batch_job import (
     build_job_spec,
 )
 from ._drc_batch_runner_floor import submit_refusal
-from .sim_errors import SimError
 
 SUPPORTED_BACKENDS = ("local", "batch")
 
@@ -136,23 +135,7 @@ def resolve_backend(flag: str | None) -> str:
 def resolve_capacity_wait_s(flag: float | None, batch_spec: Any) -> float:
     """``--wait-for-capacity`` > the request's ``batch.capacity_wait_s`` >
     ``0``, validated by ``klt sim``'s own knob parser."""
-    if batch_spec is not None and not isinstance(batch_spec, dict):
-        raise DrcBatchError("`klt drc` request field 'batch' must be a JSON object")
-    spec = dict(batch_spec or {})
-    unknown = sorted(set(spec) - {"capacity_wait_s"})
-    if unknown:
-        raise DrcBatchError(
-            f"`klt drc` request field 'batch' has unknown key(s) {', '.join(unknown)}"
-            " (only capacity_wait_s is supported)"
-        )
-    if flag is not None:
-        spec["capacity_wait_s"] = flag
-    try:
-        return sim_batch.resolve_capacity_wait_s(spec)
-    except SimError as exc:
-        raise DrcBatchError(
-            str(exc).replace("request.batch", "--wait-for-capacity / batch")
-        ) from exc
+    return _batch_common.resolve_capacity_wait_s(flag, batch_spec, "drc", DrcBatchError)
 
 
 def derived_deck_timeout_s(batch_timeout_s: float) -> float:
@@ -165,10 +148,6 @@ def derived_deck_timeout_s(batch_timeout_s: float) -> float:
 # --------------------------------------------------------------------------- #
 # Request and input tree
 # --------------------------------------------------------------------------- #
-
-
-def _abs(path: str, base_dir: str) -> str:
-    return path if os.path.isabs(path) else os.path.join(base_dir, path)
 
 
 def package(
@@ -205,8 +184,9 @@ def package(
     for key in INPUT_FILE_FIELDS:
         if request.get(key) is None or (release and key == "file"):
             continue
+        path = _batch_tree.request_path(request[key], base_dir)
         rel = _batch_tree.relative_tracked(
-            _abs(request[key], base_dir),
+            path,
             root,
             tracked,
             what=key,
@@ -215,7 +195,7 @@ def package(
         )
         _batch_tree.require_selected(rel, chosen, what=key, err_cls=DrcBatchError)
         if key == "negative_control":  # the other layout stream the runner reads
-            _batch_tree.require_layout(_abs(request[key], base_dir), DrcBatchError)
+            _batch_tree.require_layout(path, DrcBatchError)
         runner_request[key] = rel
 
     tree = _batch_tree.measure_tree_within_cap(
@@ -286,7 +266,8 @@ def _partial_path(request: dict[str, Any], base_dir: str, job_id: str) -> str:
     """Beside ``output`` as ``<stem>.partial.json``, else in the temp dir."""
     output = request.get("output")
     if isinstance(output, str) and output:
-        return f"{os.path.splitext(_abs(output, base_dir))[0]}.partial.json"
+        path = _batch_tree.request_path(output, base_dir)
+        return f"{os.path.splitext(path)[0]}.partial.json"
     return os.path.join(tempfile.gettempdir(), f"klt-{job_id}.partial.json")
 
 

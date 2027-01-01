@@ -13,26 +13,34 @@ from ._verilog_netlist_expr import (
 )
 
 
-def _port_bit_pins(port: str, pins: list[str], *, library: bool) -> list[str]:
-    """``port``'s per-bit pins among ``pins`` (every `<port>[<index>]`
-    entry), MSB-first (issue #2657).
+def _port_bit_pins(
+    port: str, pins: list[str], *, library_cell: str | None
+) -> list[str]:
+    """Return ``port``'s per-bit pins MSB-first (issues #2657, #12464).
 
-    A parsed sub-module's ports were bit-expanded by :func:`_expand_range`
-    from its own `[msb:lsb]` declaration, so their declared order already is
-    MSB-first, ascending range included. A library cell's pins come from a
-    `.subckt`/`.cdl` header, whose bit names carry the Verilog index but
-    whose header position carries nothing Verilog defines, so they are
-    sorted by that index, highest first: the `[N-1:0]` convention every real
-    vector-ported macro checked uses (see the module docstring)."""
-    pattern = re.compile(rf"^{re.escape(port)}\[(-?\d+)\]$")
-    hits = [
-        (int(match.group(1)), pin)
-        for pin in pins
-        if (match := pattern.match(pin)) is not None
-    ]
-    if library:
-        hits.sort(key=lambda hit: hit[0], reverse=True)
-    return [pin for _, pin in hits]
+    A parsed sub-module's ports are already in declared order, including
+    ascending ranges. Only library pins can use angle brackets for the
+    index. Their header order is arbitrary, so bind by numeric index while
+    retaining each pin's original name for SPICE emission.
+    """
+    square = re.compile(rf"{re.escape(port)}\[(-?\d+)\]")
+    if library_cell is None:
+        return [pin for pin in pins if square.fullmatch(pin)]
+
+    angle = re.compile(rf"{re.escape(port)}<(-?\d+)>")
+    by_index: dict[int, str] = {}
+    for pin in pins:
+        match = square.fullmatch(pin) or angle.fullmatch(pin)
+        if match is None:
+            continue
+        index = int(match[1])
+        if index in by_index:
+            raise VerilogNetlistError(
+                f"library cell '{library_cell}' port '{port}' has duplicate "
+                f"pins '{by_index[index]}' and '{pin}' for bit {index}"
+            )
+        by_index[index] = pin
+    return [by_index[index] for index in sorted(by_index, reverse=True)]
 
 
 def _case_fold_pin(
@@ -93,7 +101,9 @@ def _bind_connections(
         if isinstance(net, str) and port in pin_set:
             bit_pins = [port]
         else:
-            bit_pins = _port_bit_pins(port, pins, library=library)
+            bit_pins = _port_bit_pins(
+                port, pins, library_cell=instance["cell"] if library else None
+            )
             if not bit_pins and port in pin_set:
                 bit_pins = [port]
             if not bit_pins and library and isinstance(net, str):

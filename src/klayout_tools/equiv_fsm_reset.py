@@ -32,6 +32,7 @@ from ._yosys_error_messages import yosys_error_message
 from ._yosys_script import read_json_lines, write_json_lines
 from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
+from .equiv_fsm_coverage import imported_conditions
 from .equiv_fsm_design import MAP_MODULE, MODULE, STATES, ProofPlan, plan_from_analysis
 from .equiv_fsm_pairs import pairing_lines
 from .equiv_paths import engine_run_kwargs
@@ -142,13 +143,6 @@ def _analysis_lines(
     return [*lines, f"hierarchy -top {MODULE}", *write_json_lines(json_path)]
 
 
-def _base(plan: ProofPlan) -> str:
-    """The start this pair is proven from: under reset when it has one,
-    asynchronous or not, else from its declared initial values."""
-
-    return "reset" if plan.reset_nets else "initial"
-
-
 def _proof_lines(
     json_path: str, plan: ProofPlan, induction_depth: int, sat_timeout_s: int
 ) -> list[str]:
@@ -212,8 +206,8 @@ def _outcome(
     paths: dict[str, str | None],
     *,
     reason: str | None,
-    signals: list[str] | None = None,
-    resets: dict[str, str] | None = None,
+    plan: ProofPlan | None,
+    imports: set[str] | None,
 ) -> ResetOutcome:
     """The outcome for ``status``; ``unfaithful`` is a failed check under its
     own diagnostic code."""
@@ -238,8 +232,9 @@ def _outcome(
         elapsed_s,
         {
             "status": status,
-            "signals": signals or [],
-            "resets": resets,
+            "signals": plan.signals if plan else [],
+            "resets": plan.resets if plan else None,
+            "coverage": plan.coverage.block(imports) if plan else None,
             "reason": reason,
             "elapsed_s": elapsed_s,
         },
@@ -385,22 +380,24 @@ def _queried(section: str, wanted: bool, short: str) -> str | None:
     return "the solver gave no verdict on the start"
 
 
-def _classify(stdout: str, base: str, implied: bool = False) -> tuple[str, str | None]:
-    """``(status, reason)`` of the proof script's ``sat`` invocations: the
+def _classify(
+    stdout: str, base: str, implied: bool = False
+) -> tuple[str, str | None, set[str] | None]:
+    """``(status, reason, imports)`` of the proof script's ``sat`` invocations: the
     faithfulness proof, the reset implication when ``implied``, the queries
     for a defined ``base`` start and for one defined for every initial
     state, then the proof of the start."""
 
     sections = _SAT_PASS_RE.split(stdout)[1:]
     if len(sections) != 4 + implied:
-        return "inconclusive", "the solver reported no verdict"
-    faithful, query, forced, proof = (
-        sections[0],
-        sections[-3],
-        sections[-2],
-        sections[-1],
-    )
-    status, diagnostics = _classify_sat_result(faithful)
+        return "inconclusive", "the solver reported no verdict", None
+    status, reason = _verdict(sections, base, implied)
+    return status, reason, imported_conditions(sections[-1])
+
+
+def _verdict(sections: list[str], base: str, implied: bool) -> tuple[str, str | None]:
+    query, forced, proof = sections[-3:]
+    status, diagnostics = _classify_sat_result(sections[0])
     if status == "counterexample":
         return "unfaithful", _UNFAITHFUL
     if status == "equivalent" and implied:
@@ -429,7 +426,7 @@ def _prove(
     paths: dict[str, str | None],
     plan: ProofPlan,
     budget: Budget,
-) -> tuple[str, str | None]:
+) -> tuple[str, str | None, set[str] | None]:
     """Run SAT with the budget left after analysis and proof setup."""
 
     stdout, failure = _run(
@@ -447,13 +444,15 @@ def _prove(
         paths,
     )
     if failure is not None:
-        return "inconclusive", f"the proof {failure}"
-    verdict = _classify(stdout, _base(plan), bool(plan.implied_nets))
+        return "inconclusive", f"the proof {failure}", None
+    base = "reset" if plan.reset_nets else "initial"
+    verdict = _classify(stdout, base, bool(plan.implied_nets))
     expired = budget.spent("classifying the reset proof")
     if expired:
         return (
             "inconclusive",
             f"exceeded the {budget.timeout_s}s budget classifying the proof",
+            None,
         )
     return verdict
 
@@ -486,15 +485,14 @@ def run_reset_check(
             budget,
             _run,
         )
-    signals, resets = None, None
+    imports = None
     if plan is not None:
-        signals, resets = plan.signals, plan.resets
-        status, reason = _prove(report_ctx, output_dir, paths, plan, budget)
+        status, reason, imports = _prove(report_ctx, output_dir, paths, plan, budget)
     return _outcome(
         status,
         round(budget.elapsed, 3),
         paths,
         reason=reason,
-        signals=signals,
-        resets=resets,
+        plan=plan,
+        imports=imports,
     )

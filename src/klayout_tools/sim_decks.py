@@ -105,9 +105,8 @@ from . import (
 )
 from ._jsonnum import is_int
 from .remote_launcher import RemoteLauncher
-from .sim_decks_engine import engine_failure_diagnostics as _engine_failure_diagnostics
+from .sim_decks_engine import grade_unit as _grade_unit
 from .sim_decks_engine import spawn_engine_process
-from .sim_decks_engine import unit_status as _unit_status
 from .sim_decks_record import (
     DECK_STDERR_FILENAME,
     DECK_STDOUT_FILENAME,
@@ -733,9 +732,7 @@ def run_deck_unit(
     )
     if engine_version is None and (spawn.exit_code is not None or spawn.timed_out):
         engine_version = _probe_engine_version("ngspice", ngspice_binary)
-    status = _unit_status(spawn, diagnostics)
-    if status == "error" and spawn.exit_code is not None:
-        diagnostics.extend(_engine_failure_diagnostics(spawn))
+    status = _grade_unit(spawn, diagnostics)
     status, reduced = sim_decks_reduce.after_engine(
         unit,
         run_dir=unit_dir,

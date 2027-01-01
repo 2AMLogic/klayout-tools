@@ -11,8 +11,9 @@ manifest per evidence shape, rendered by the build *before* the change
 and the test below re-grades every case and demands an empty diff.
 
 A pinned row carries the same exclusions ``--check`` applies to its drift
-verdict -- the volatile ``build`` block and the checklist quotation -- and
-nothing else, so a change to any graded field of those rows fails here. To
+verdict -- the volatile ``build`` block, the checklist quotation and the
+``unverified_inputs`` summary that restates citation fields (issue #12416) --
+and nothing else, so a change to any graded field of those rows fails here. To
 re-pin after an intentional change: with the build whose output is to be
 pinned first on ``sys.path``, write :func:`_write_evidence` into an empty
 directory, ``chdir`` there, and map :func:`_pre_9559_cases` through
@@ -31,6 +32,7 @@ from klayout_tools.signoff_fleet_check import (
     DOC_PROSE_REPORT_PATHS,
     VOLATILE_REPORT_PATHS,
 )
+from klayout_tools.signoff_unverified_inputs import UNVERIFIED_INPUTS_REPORT_PATHS
 from test_signoff import (
     FUNCTIONAL_VERIFICATION_PASS_ENVELOPE,
     FUNCTIONAL_VERIFICATION_SDF_ENVELOPE,
@@ -145,8 +147,13 @@ def _pre_9559_cases() -> dict[str, dict]:
 def _graded_item7_rows(report: dict) -> list[dict]:
     """Item 7's row(s) as ``klt signoff --check`` compares a report: with the
     paths ``--check`` itself excludes from its drift verdict stripped -- the
-    volatile ``build`` block and the checklist quotation."""
-    graded = strip_path_patterns(report, VOLATILE_REPORT_PATHS | DOC_PROSE_REPORT_PATHS)
+    volatile ``build`` block, the checklist quotation, and the item-level
+    ``unverified_inputs`` summary (issue #12416), which postdates the pin and
+    only restates the citation fields pinned here."""
+    excluded = (
+        VOLATILE_REPORT_PATHS | DOC_PROSE_REPORT_PATHS | UNVERIFIED_INPUTS_REPORT_PATHS
+    )
+    graded = strip_path_patterns(report, excluded)
     return [item for item in graded["items"] if item["id"] == 7]
 
 

@@ -48,8 +48,13 @@ def test_gzip_evidence_grades_identically_to_the_plain_json_twin(tmp_path):
     assert plain_item["status"] == "met"
     assert gz_item["citation"]["file"] == gzipped
     # Equal apart from the file name itself: same status, same reason, same
-    # citation fields.
+    # citation fields. The unverified-inputs summary (issue #12416) names the
+    # citation too -- the fixture's netlist is not on disk -- so the name is
+    # normalized in both places it is written.
     gz_item["citation"]["file"] = plain_item["citation"]["file"]
+    (row,) = gz_item["unverified_inputs"]["inputs"]
+    assert row["citation"] == gzipped
+    row["citation"] = plain
     assert gz_item == plain_item
 
 

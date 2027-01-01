@@ -34,10 +34,6 @@ doc = {"corners": [{"corner_id": "tt",
                     "measurements": [{"name": "a", "value": 1.0}]}]}
 """
 _PRINT = "print(json.dumps(doc))\n"
-_PIDS = """\
-with open(os.path.join(os.environ["KLT_PEX_ARTIFACTS_DIR"], "pid"), "w") as handle:
-    handle.write(str(os.getpid()))
-"""
 
 
 def _command(body: str) -> list[str]:
@@ -220,14 +216,21 @@ def test_measure_command_error_tail_is_whole_however_long_the_lines(
     assert _log(tmp_path) == "".join(line + "\n" for line in _TWELVE_LONG_LINES)
 
 
-#: Records its pid, says something, then never returns.
+#: Reports progress, then hangs.
 _HANGS = (
-    "import os, sys, time\n"
-    + _PIDS
-    + 'sys.stderr.write("request 3 submitted\\n")\n'
-    + "sys.stderr.flush()\n"
-    + "time.sleep(60)\n"
+    "import sys, time\n"
+    'sys.stderr.write("request 3 submitted\\n")\n'
+    "sys.stderr.flush()\n"
+    "time.sleep(60)\n"
 )
+
+
+def _wait_for_progress(tmp_path):
+    for _ in range(400):
+        if _log_bytes(tmp_path):
+            return
+        time.sleep(0.05)
+    pytest.fail("the measure command never logged its progress")
 
 
 @pytest.mark.skipif(
@@ -236,27 +239,23 @@ _HANGS = (
 def test_measure_command_timeout_kills_the_command_and_keeps_what_it_said(
     tmp_path, capsys, monkeypatch
 ):
-    """The cap expires only once the command is ready (its pid recorded and
-    its line kept), so the test does not race a wall-clock cap."""
+    """Expire the cap once the command's progress line has been logged."""
     real_wait = subprocess.Popen.wait
-    measure = tmp_path / "measure"
-    expired = []
+    pid = None
 
     def wait(self, *args, **kwargs):
-        if expired or "timeout" not in kwargs:
+        nonlocal pid
+        if pid is not None or "timeout" not in kwargs:
             return real_wait(self, *args, **kwargs)
-        expired.append(True)
-        for _ in range(400):
-            if (measure / "pid").exists() and _log_bytes(tmp_path):
-                break
-            time.sleep(0.05)
+        pid = self.pid
+        _wait_for_progress(tmp_path)
         raise subprocess.TimeoutExpired(self.args, kwargs["timeout"])
 
     monkeypatch.setattr(subprocess.Popen, "wait", wait)
     with pytest.raises(PexError, match="did not finish within 600s"):
         _measure(tmp_path, _HANGS, timeout_s=600)
 
-    pid = int((measure / "pid").read_text())
+    assert pid is not None
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     assert _log(tmp_path) == "request 3 submitted\n"
@@ -266,28 +265,28 @@ def test_measure_command_timeout_kills_the_command_and_keeps_what_it_said(
 @pytest.mark.skipif(
     sys.platform == "win32", reason="signal-0 liveness probe is POSIX only"
 )
-def test_measure_command_interrupt_kills_the_command(tmp_path, monkeypatch):
-    """As with `subprocess.run`: Ctrl-C while waiting kills the harness rather
-    than leaving it running behind the interrupted run."""
+@pytest.mark.parametrize("after_progress", [False, True], ids=["silent", "running"])
+def test_measure_command_interrupt_kills_the_command(
+    tmp_path, monkeypatch, after_progress
+):
+    """Ctrl-C must reap the harness even before it has written anything."""
     real_wait = subprocess.Popen.wait
-    pidfile = tmp_path / "measure" / "pid"
-    interrupted = []
+    pid = None
 
     def wait(self, *args, **kwargs):
-        if not interrupted:
-            interrupted.append(True)
-            for _ in range(400):
-                if pidfile.exists():
-                    break
-                time.sleep(0.05)
-            raise KeyboardInterrupt
-        return real_wait(self, *args, **kwargs)
+        nonlocal pid
+        if pid is not None:
+            return real_wait(self, *args, **kwargs)
+        pid = self.pid
+        if after_progress:
+            _wait_for_progress(tmp_path)
+        raise KeyboardInterrupt
 
     monkeypatch.setattr(subprocess.Popen, "wait", wait)
     with pytest.raises(KeyboardInterrupt):
-        _measure(tmp_path, _HANGS)
+        _measure(tmp_path, _HANGS if after_progress else "import time\ntime.sleep(60)")
 
-    pid = int(pidfile.read_text())
+    assert pid is not None
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
 

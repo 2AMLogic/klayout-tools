@@ -53,10 +53,9 @@ from ._sta_path_selectors import (
     selector_fields,
     validate_selections,
 )
-from ._sta_request_diag import extract_block as _extract_block
+from ._sta_request_diag import parse_measurement_block
 from ._sta_selection_errors import no_timed_path_error, selection_request_error
 from .post_route_sta_errors import PostRouteStaError
-from .post_route_sta_multicycle import _measure_row_problem
 
 #: ``constraints.path_delays`` as a path-selecting request field.
 PATH_DELAYS_FIELD = SelectionField(
@@ -272,73 +271,18 @@ def parse_path_delay_measurements(
     stdout: str, entries: list[dict[str, Any]]
 ) -> dict[int, dict[str, Any]]:
     """``{index: {"setup": rows, "hold": rows, "reason": str | None}}`` from
-    one session's :data:`PD_BEGIN`/:data:`PD_END` block, where ``rows`` is a
-    list of ``(slack_ns, endpoint)`` pairs and ``reason`` is set when a
-    side's query failed or returned a malformed row (that side's rows are
-    ``None`` then, never ``0`` and never the global WNS). A present-but-empty
-    list is "no timed path on this side" -- distinct from a missing block,
-    which leaves every side ``None`` with a reason."""
-    failed: dict[int, dict[str, str]] = {entry["index"]: {} for entry in entries}
-    rows: dict[int, dict[str, list[tuple[float, str]]]] = {
-        entry["index"]: {"setup": [], "hold": []} for entry in entries
-    }
-    block = _extract_block(stdout, PD_BEGIN, PD_END)
-    if block is None:
-        return {
-            index: {
-                "setup": None,
-                "hold": None,
-                "reason": "path delay measurements absent from engine output",
-            }
-            for index in rows
-        }
-    for line in block.splitlines():
-        _fold_measure_row(line, rows, failed)
-    return {
-        index: {
-            "setup": None if "setup" in failed[index] else sides["setup"],
-            "hold": None if "hold" in failed[index] else sides["hold"],
-            "reason": "; ".join(
-                f"{side}: {why}" for side, why in sorted(failed[index].items())
-            )
-            or None,
-        }
-        for index, sides in rows.items()
-    }
-
-
-def _fold_measure_row(
-    line: str,
-    rows: dict[int, dict[str, list[tuple[float, str]]]],
-    failed: dict[int, dict[str, str]],
-) -> None:
-    """Fold one ``PD``/``PDERR`` row into ``rows``/``failed`` in place,
-    ignoring every line that is neither (stray engine warnings) or names an
-    unknown entry index."""
-    parts = line.split("\t")
-    if parts[0] not in ("PD", "PDERR") or len(parts) < 2:
-        return
-    try:
-        index = int(parts[1])
-    except ValueError:
-        return
-    if index not in rows:
-        return
-    side = {"max": "setup", "min": "hold"}.get(parts[2] if len(parts) > 2 else "")
-    if side is None:
-        if parts[0] == "PDERR":  # side-less: both sides failed
-            reason = "engine query failed: " + "\t".join(parts[3:]).strip()
-            failed[index]["setup"] = reason
-            failed[index]["hold"] = reason
-        return
-    if parts[0] == "PDERR":
-        failed[index][side] = "engine query failed: " + "\t".join(parts[3:]).strip()
-        return
-    problem = _measure_row_problem(parts)
-    if problem is None:
-        rows[index][side].append((float(parts[3]), parts[4]))
-    else:
-        failed[index][side] = f"{problem}: {line!r}"
+    one session's :data:`PD_BEGIN`/:data:`PD_END` block, under the row rules
+    ``multicycle_paths`` shares
+    (:func:`~klayout_tools._sta_request_diag.parse_measurement_block`)."""
+    return parse_measurement_block(
+        stdout,
+        entries,
+        begin=PD_BEGIN,
+        end=PD_END,
+        row_tag="PD",
+        error_tag="PDERR",
+        missing_reason="path delay measurements absent from engine output",
+    )
 
 
 # --------------------------------------------------------------------------- #

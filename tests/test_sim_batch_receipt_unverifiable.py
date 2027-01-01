@@ -145,12 +145,15 @@ def test_an_unchanged_worker_read_deck_reattaches_with_its_entries_unverified(
         False, ({"target": target, "unhashed_reason": reason},)
     )
     # --resume keeps its own rule (#10652): never beside a job that may run.
-    assert (
-        sim_batch_receipt.resumable_job_id(
-            str(tmp_path), request, 1, True, None, netlist_closure=later
-        )
-        is None
+    # Dispatch still gets that job, with why it cannot be reused, so it checks
+    # the job's status instead of launching a second one as if none existed.
+    job = sim_batch_receipt.resumable_job(
+        str(tmp_path), request, 1, True, None, netlist_closure=later
     )
+    assert job is not None
+    assert (job.job_id, job.closure_verified) == ("job-7", False)
+    assert job.reuse_blocker is not None
+    assert f"{target!r} ({reason})" in job.reuse_blocker
 
 
 @pytest.mark.parametrize(

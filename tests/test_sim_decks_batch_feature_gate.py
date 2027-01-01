@@ -332,9 +332,10 @@ def test_attach_lifts_the_job_s_own_runner_diagnostic(tmp_path, monkeypatch):
 #: The keys of a deck-list ``--dry-run`` report with nothing to report: the
 #: shape every caller read before #9040. A ``batch`` dry run adds ``batch``
 #: (issue #10198: the resolved ``capacity``, with ``max_launch_attempts``
-#: only when the request states one) and ``job_ceiling``, the preflight's
-#: assessment (issue #10488); a ``local`` one resolves no batch config and
-#: gains no key.
+#: only when the request states one), ``job_ceiling``, the preflight's
+#: assessment (issue #10488), and ``request_sha256``, the digest a job of the
+#: request would carry (issue #12423); a ``local`` one resolves no batch
+#: config and gains no key.
 DRY_RUN_KEYS = {
     "schema_version",
     "mode",
@@ -347,7 +348,7 @@ DRY_RUN_KEYS = {
     "staged_files",
     "warnings",
 }
-BATCH_DRY_RUN_KEYS = DRY_RUN_KEYS | {"batch", "job_ceiling"}
+BATCH_DRY_RUN_KEYS = DRY_RUN_KEYS | {"batch", "job_ceiling", "request_sha256"}
 
 
 def _no_fleet(monkeypatch) -> list[str]:

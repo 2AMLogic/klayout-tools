@@ -79,6 +79,16 @@ def _prove(tmp_path: Path, gold: str, gate: str) -> dict:
     return run_equiv(str(path))
 
 
+def _assert_every_pair_is_covered(report: dict, pairs: int) -> None:
+    """A pair counts once, also where the check leaves out some of its bits."""
+
+    coverage = dict(report["reset_check"]["coverage"])
+    coverage.pop("paired_signals")
+    assert coverage == dict.fromkeys(
+        ("non_input_pairs", "asserted", "imported_asserts"), pairs
+    )
+
+
 @pytest.mark.parametrize("gold", [_GOLD, _GOLD_CHILD], ids=["literal", "submodule"])
 def test_unread_tie_bits_prove_at_reset(tmp_path, gold):
     report = _prove(tmp_path, gold, _GATE)
@@ -120,6 +130,7 @@ def test_bits_driven_on_one_side_only_are_not_compared_at_reset(tmp_path, gold, 
     # Two state bits, done, and the two bits of padded driven on both sides.
     assert report["coverage"]["equiv_cells"] == {"total": 5, "proven": 5, "unproven": 0}
     assert report["reset_check"]["status"] == "proven"
+    _assert_every_pair_is_covered(report, 3)  # state, done and padded
 
 
 _GOLD_X = _GOLD.replace("2'b00", "2'bxx")
@@ -171,6 +182,7 @@ def test_a_gold_dont_care_in_the_reset_state_accepts_any_gate_value(tmp_path, se
 
     assert report["status"] == "equivalent", report["diagnostics"]
     assert report["reset_check"]["status"] == "proven"
+    _assert_every_pair_is_covered(report, 4)  # state, done, o and sel
 
 
 def test_a_gold_bit_defined_in_the_reset_state_is_still_compared(tmp_path):
