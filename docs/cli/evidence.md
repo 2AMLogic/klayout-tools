@@ -283,10 +283,18 @@ and the deck, which stay in the comparison. Every other `warnings[]` entry
 is compared as before.
 
 For `extract`, `nets_omitted: false` (issue #12481) is left out of the view
-and `nets_omitted: true` stays. A report that predates the key and a fresh
-one therefore compare equal, and a canonical file committed before the key
-still matches today's output. In an `--omit-nets` report `nets[]` is empty,
+and `nets_omitted: true` stays, so a report that predates the key and a
+fresh one compare equal. In an `--omit-nets` report `nets[]` is empty,
 so the anonymous names to rename are read from `devices[].nets`.
+
+The `extract` view also sorts `single_terminal_nets[]` by the renamed nets,
+and renames a `--safe-spice-names` alias only where the renaming rule gives
+it to that net, keeping a `_dup<n>` collision suffix. A canonical extract
+file committed before this (#12490) can differ from today's output although
+the report did not change, if it lists several single-terminal nets, or has
+an anonymous net with a collision suffix or with `--parasitics` leg nets
+under `--safe-spice-names`: regenerate it once when upgrading. `--rerun` is
+not affected, because it canonicalizes both reports itself.
 
 Guarantees:
 
