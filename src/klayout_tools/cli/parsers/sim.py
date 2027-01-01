@@ -10,7 +10,6 @@ from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
 from ..sim_find_completed import add_store_read_args
 from ..sim_retry_args import add_resume_args
-from ..sim_slice_args import add_slice_args
 from ..sim_submit_args import add_submit_only_args
 from .sim_check import add_sim_check_args
 
@@ -325,7 +324,6 @@ def add_sim_parser(
         ),
     )
     add_resume_args(sim_parser)
-    add_slice_args(sim_parser)
     sim_parser.add_argument(
         "--dry-run",
         dest="dry_run",
