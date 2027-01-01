@@ -4908,9 +4908,9 @@ combinations. `pool_error_counts` counts only the errors it printed during the
 **final refused launch call**. Across that call's internal attempts, each
 instance-type/subnet pair counts once per error code. A row missing either
 identifier counts as one observation. The summary omits subnet IDs and says
-when the provisioner printed no per-pool error codes. If several shards fail,
-`image_profile`, `limit` and `pool_error_counts` describe the shard that
-supplies the capacity code.
+when the provisioner printed no per-pool error codes. If several shards are
+refused for capacity, the first refusal in shard order supplies `error.code`,
+`image_profile`, `limit` and `pool_error_counts`.
 
 **Partial launches on a split submit.** For a deck list or corner grid,
 either capacity code can mean that other shards already launched. The command
@@ -10968,10 +10968,13 @@ def run_klt_sim(request_path, *, report_out=None, klt="klt", on_stderr=None):
   sweep is sharded and per `shards[]` entry when a deck list is split, so
   the report confirms the wait that applied; one collected with `--attach`
   does not carry it.
-  A capacity refusal starts no instance and computes nothing: the client
-  waits it out within the budget, and when the budget runs out the run is
-  exit `1` with `error.code: "batch_no_capacity"` (under sharding, the shard
-  comes back `lost_shard` in the report instead), safe to resubmit.
+  A capacity refusal starts no instance for the refused job. After the wait
+  budget runs out, a single job exits `1` with `batch_no_capacity` or
+  `batch_concurrency_cap`. A blocking sharded corner run reports the refused
+  shard as `lost_shard`. A split `--submit-only` can exit `1` with either
+  capacity code even when other shards launched. Check
+  [`error.launched_job_ids`](#capacity-refusal-and-batch_no_capacity) and
+  retry with the original `-o` directory to avoid duplicating work.
   **A command-list request differs on both counts.** It has no flag:
   `--wait-for-capacity` is refused for it (exit `1`, `--wait-for-capacity
   does not apply to command-list requests`), so set `batch.capacity_wait_s`
