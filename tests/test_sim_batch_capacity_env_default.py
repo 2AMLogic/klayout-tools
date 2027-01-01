@@ -206,8 +206,8 @@ def test_only_klt_sim_reads_the_environment_default(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("args", "response", "field", "expected", "commands"),
     [
-        # status.json, then the job.json head its submit token is on (#10745).
-        (["--job-status", JOB], _status("done"), "state", "done", 2),
+        # status.json, the job.json head and the terminal job's runner identity.
+        (["--job-status", JOB], _status("done"), "state", "done", 3),
         (["--cancel", JOB], _CANCELLED_STDOUT, "state", "cancelled", 1),
         (["--list-jobs"], json.dumps(inventory()), "jobs", [], 1),
     ],
@@ -228,6 +228,8 @@ def test_existing_job_commands_ignore_a_bad_default(
     assert main(["sim", *args, "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)[field] == expected
     assert len(runner.calls) == commands
+    if "--job-status" in args:
+        assert len(runner.argvs_matching("/outputs/runner_identity.json -")) == 1
 
 
 def test_attaching_to_an_existing_corner_job_ignores_a_bad_default(

@@ -328,7 +328,9 @@ def test_terminal_states_are_never_stale_and_read_no_job_spec(
     assert status["state"] == state
     assert status["terminal"] is True
     assert "stale" not in status
-    assert len(_calls_beside_token_read(runner)) == 1
+    assert len(_calls_beside_token_read(runner)) == 2
+    assert len(runner.argvs_matching("/status.json -")) == 1
+    assert len(runner.argvs_matching("/outputs/runner_identity.json -")) == 1
     assert runner.argvs_matching(_SPEC_READ) == []
 
 
