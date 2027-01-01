@@ -7,10 +7,16 @@ broker has presigned a put. It lives in a module of its own because
 ratchet's hard limit, and because the retry on a refused URL and the error
 that names the object are one concern: what to do when the store says no.
 
-A 403 on the first wire PUT triggers one fresh presign. A refusal after a
-transport retry (:func:`.artifact_verify._transfer`) or on the fresh URL
-ends the upload. The fresh PUT rewinds and reuses the handle from the first
-PUT, so replacing the path between requests does not change the bytes sent.
+A 403 on the first wire PUT triggers one fresh presign. A 403 after a retry
+or on the fresh URL ends the upload. The fresh PUT rewinds and reuses the
+handle from the first PUT, so replacing the path between requests does not
+change the bytes sent.
+
+A 500 or a 503 (:data:`RETRY_STATUSES`) is the store asking for the same PUT
+again, so :func:`_put` sends it again on the same URL. Those retries and the
+transport retries of :func:`.artifact_verify._transfer` share one budget of
+attempts and one backoff schedule per presigned URL (issue #12530). Any other
+status ends the upload at once.
 
 The invariants of ``artifact_objects`` and ``artifact_verify`` hold here. A
 presigned URL is a bearer credential and is never named in an error, which
@@ -21,7 +27,9 @@ the file whole, from its first byte.
 from __future__ import annotations
 
 import base64
+from typing import IO
 
+from . import artifact_verify as _verify  # the backoff, read when it is used
 from .artifact_verify import (
     ArtifactError,
     BrokerClient,
@@ -30,6 +38,12 @@ from .artifact_verify import (
     _transfer,
     _TransferRejected,
 )
+
+#: Store answers to a PUT that are retried on the same URL: S3's
+#: ``InternalError`` (500) and its ``SlowDown`` and ``ServiceUnavailable``
+#: (503). The status alone decides, because the error body that carries the
+#: store's code may not arrive.
+RETRY_STATUSES = (500, 503)
 
 
 def _checksum_header(sha256: str) -> str:
@@ -61,6 +75,33 @@ def rejection(exc: ArtifactError, name: str, key: str, sha256: str) -> ArtifactE
     )
 
 
+def _put(answer: Presigned, handle: IO[bytes], size: int) -> None:
+    """PUT the open file to one presigned URL, within that URL's attempts.
+
+    ``_transfer`` retries a PUT that fails in transit. A store answer in
+    :data:`RETRY_STATUSES` spends an attempt of the same budget: the next one
+    starts where that answer left off, after the same jittered backoff, and
+    sends the file whole. When the attempts run out, the last rejection is
+    raised with ``attempts`` in its details. Any other rejection is raised as
+    it is, so a rejection carries ``attempts`` only when retries ran out."""
+    caps = _verify.TRANSFER_BACKOFF_S
+    attempt = 1
+    while True:
+        try:
+            _transfer(answer, "PUT", handle, size, None, attempt)
+            return
+        except _TransferRejected as exc:
+            attempt = exc.wire_attempt
+            if exc.details["http_status"] not in RETRY_STATUSES:
+                raise
+            if attempt > len(caps):  # that was the last attempt
+                exc.details["attempts"] = attempt
+                raise
+        handle.seek(0)  # the next attempt sends it whole again
+        _verify._sleep(_verify._jitter(caps[attempt - 1]))
+        attempt += 1
+
+
 def upload(
     client: BrokerClient,
     answer: Presigned,
@@ -75,15 +116,16 @@ def upload(
     """Upload ``path`` and report whether a PUT succeeded.
 
     An initial or fresh presign can report the object already present. A
-    fresh answer must identify the original key used by the manifest. A final
-    store rejection includes the entry name, key and digest."""
+    fresh answer must identify the original key used by the manifest. Each
+    presigned URL gets its own attempts (:func:`_put`). A final store
+    rejection includes the entry name, key and digest."""
     if answer.exists:
         return False
     key = answer.key
     _check_checksum_header(answer.headers, sha256)
     with open(path, "rb") as handle:
         try:
-            _transfer(answer, "PUT", handle, size, None)
+            _put(answer, handle, size)
         except _TransferRejected as exc:
             if exc.wire_attempt != 1 or exc.details["http_status"] != 403:
                 raise rejection(exc, name, key, sha256) from exc
@@ -97,7 +139,7 @@ def upload(
         _check_checksum_header(answer.headers, sha256)
         handle.seek(0)
         try:
-            _transfer(answer, "PUT", handle, size, None)
+            _put(answer, handle, size)
         except _TransferRejected as exc:
             raise rejection(exc, name, key, sha256) from exc
     return True

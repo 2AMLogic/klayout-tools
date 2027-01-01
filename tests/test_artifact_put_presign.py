@@ -6,10 +6,11 @@ with an error naming no object, so the caller could not tell a bad key from a
 one-off bad presign. ``artifact_put.upload`` now asks the broker to presign a
 403 on an upload's first attempt once more and sends the file again; the
 object is named by its digest, so that stores the same bytes. A 403 the
-second time and any other non-200 answer are final (``test_artifact_put_retry``
-keeps the other statuses), and a final rejection names the entry, its key and
-its digest, with the store's request id when its error body carries a plain
-token.
+second time is final, as is any other non-200 answer once the attempts a 500
+or a 503 earns are spent (``test_artifact_put_retry`` and
+``test_artifact_put_store_retry`` keep the other statuses), and a final
+rejection names the entry, its key and its digest, with the store's request
+id when its error body carries a plain token.
 
 The failures are real: the fake store's handler reads the whole request and
 answers it with an S3-style error. The broker fixtures come from
@@ -342,7 +343,8 @@ def test_the_store_request_id_is_surfaced_only_as_a_bounded_plain_token(
 
     assert code == 1
     error = payload["error"]
-    assert seen == [500] and error["store_request_id"] == shown
+    assert seen == [500] * 3 and error["attempts"] == 3  # a 500 is retried
+    assert error["store_request_id"] == shown
     assert error["message"].endswith(
         "presigned PUT was rejected: HTTP 500 (InternalError)"
         + (f", request {shown}" if shown else "")
