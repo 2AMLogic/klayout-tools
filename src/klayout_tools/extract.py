@@ -214,7 +214,12 @@ from .extract_abstract import _sanitize_instance_name as _sanitize_instance_name
 from .extract_abstract_pin_source import CellLabels, FileLabels
 from .extract_abstract_pins import DeclaredPins, apply_declared_pin_labels
 from .extract_abstract_poly import connect_terminal_poly, terminal_poly
-from .extract_abstract_prune import UNPRUNED, PrunedInteriors, prune_abstract_interiors
+from .extract_abstract_prune import (
+    UNPRUNED,
+    PrunedInteriors,
+    poly_cut_pairs,
+    prune_abstract_interiors,
+)
 
 # Final report assembly moved out of `run_extract` (issue #5196).
 from .extract_assemble import assemble_extract_report, finfet_device_census
@@ -3545,7 +3550,13 @@ def extract_netlist_from_layout(
         lef_macros,
         candidates=abstract_cell_local_candidates,
         lef_layer_roles=abstract_cell_lef_layer_roles,
-        bridges=(terminal_poly_cover, abstract_well_tie_cover),
+        bridges=(
+            # A restored terminal polygon joins the ordinary contact and every
+            # sub-metal cut declared `joins: "poly"` (`connect_terminal_poly`),
+            # so a cut reaching it makes that cut observable too (#12398).
+            (terminal_poly_cover, (deck.contact, *poly_cut_pairs(deck))),
+            (abstract_well_tie_cover, (deck.contact,)),
+        ),
         via_bridges=abstract_capacitor_top_via_exclusions,
         whole_geometry_readers=(
             parasitics_deck,

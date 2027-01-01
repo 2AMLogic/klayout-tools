@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import extract_abstract_trace as walk
 from .extract_abstract import _abstract_cell_mask_layers, _resolve_abstract_cell_pins
+from .extract_abstract_trace import poly_cut_pairs as poly_cut_pairs
 from .extract_dead_metal import skipped
 
 if TYPE_CHECKING:
@@ -135,16 +136,17 @@ def prune_abstract_interiors(
     *,
     candidates: dict[int, Any],
     lef_layer_roles: dict[str, str],
-    bridges: Sequence[kdb.Region | None],
+    bridges: Sequence[tuple[kdb.Region | None, Sequence[Pair]]],
     via_bridges: dict[int, kdb.Region] | None,
     whole_geometry_readers: Sequence[Any],
 ) -> PrunedInteriors:
     """Drop each LEF-backed abstracted cell type's unobservable routing from
     ``layout``, in place. Runs after erasure and before extraction.
 
-    ``bridges`` are top-frame covers that can join a ``contact`` (well ties,
-    terminal poly); ``via_bridges`` the capacitor via exclusions by ``vias``
-    index. Any truthy ``whole_geometry_readers`` entry keeps everything.
+    ``bridges`` are top-frame covers restored after erasure (well ties,
+    terminal poly), each with every routing layer the extractor connects it to;
+    ``via_bridges`` the capacitor via exclusions by ``vias`` index. Any truthy
+    ``whole_geometry_readers`` entry keeps everything.
     """
     if (
         not lef_macros
@@ -174,9 +176,12 @@ def prune_abstract_interiors(
     ):
         return UNPRUNED
 
-    # Where pin binding will probe, drawn into each matched cell on a scratch
-    # layer so the hierarchy places it. A point can land on a neighbouring
-    # instance, so every matched type contributes, prunable or not.
+    # Where pin binding will probe, drawn on a scratch layer of the top cell,
+    # one box per placement around the *transformed* point -- the point pin
+    # binding actually probes. A cell-local box would be placed by the
+    # hierarchy, but a scaled placement can round it to nothing (#12398). A
+    # point can land on a neighbouring instance, so every matched type
+    # contributes, prunable or not.
     probes = layout.layer()
     interiors: dict[int, _Interior] = {}
     for cell_index, transforms in placed.items():
@@ -185,7 +190,9 @@ def prune_abstract_interiors(
             layout, cell, deck, lef_macros, candidates.get(cell_index), lef_layer_roles
         )
         points = [point for _name, found in pins for point, _role in found]
-        cell.shapes(probes).insert(walk.at_points(points))
+        for trans in transforms:
+            at = walk.at_points(trans.trans(point) for point in points)
+            top_cell.shapes(probes).insert(at)
         if cell_index in large and source is not None:
             interiors[cell_index] = _read_interior(cell, layers, transforms)
 
@@ -198,7 +205,9 @@ def prune_abstract_interiors(
         layout, top_cell, deck, layers, interiors, placed.keys(), probes
     )
     layout.delete_layer(probes)
-    covers = [(deck.contact, cover) for cover in bridges if cover is not None]
+    covers = [
+        (pair, cover) for cover, pairs in bridges if cover is not None for pair in pairs
+    ]
     covers += [(deck.vias[i], region) for i, region in (via_bridges or {}).items()]
     links = walk.links(deck)
     retained: dict[int, dict[Pair, kdb.Region]] = {}

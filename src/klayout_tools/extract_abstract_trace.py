@@ -169,6 +169,19 @@ def sub_pairs(deck: ExtractionDeck) -> list[Pair]:
     return [pair for level in deck.sub_metals for pair in level.layers]
 
 
+def poly_cut_pairs(deck: ExtractionDeck) -> list[Pair]:
+    """The sub-metal cut layers the extractor joins to the ``poly`` role, and
+    so to an abstracted cell's restored terminal poly (issue #12398)."""
+    from .decks.extraction_sub_metal import JOINS_POLY
+
+    return [
+        cut.layer
+        for level in deck.sub_metals
+        for cut in level.cuts
+        if cut.joins == JOINS_POLY
+    ]
+
+
 def partners(deck: ExtractionDeck) -> dict[Pair, set[Pair]]:
     """For each routing layer, the layers whose outside geometry can join it,
     directly or as the other terminal of a device read off it."""
@@ -287,8 +300,8 @@ def ambiguous_probe(
     probes: int,
 ) -> bool:
     """Whether a pin probe point sits between two cuts with no metal joining
-    them there. ``probe_net`` then picks one of two nets by internal cluster
-    order, which dropping geometry anywhere can change."""
+    them *at the point*. ``probe_net`` then picks one of two nets by internal
+    cluster order, which dropping geometry anywhere can change."""
     import klayout.db as kdb
 
     joined = links(deck)
@@ -315,8 +328,9 @@ def ambiguous_probe(
         for metal, linked in cuts.items():
             if len(found) < 2 or len(linked & found) < 2:
                 continue
+            at = kdb.Box(box.center(), box.center())
             if metal not in layers or not _reaches(
-                kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box), box
+                kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box), at
             ):
                 return True
         points.next()
@@ -324,7 +338,11 @@ def ambiguous_probe(
 
 
 def _reaches(shapes: kdb.RecursiveShapeIterator, box: kdb.Box) -> bool:
-    """Whether some shape's geometry, not just its bounding box, meets ``box``."""
+    """Whether some shape's geometry, not just its bounding box, meets ``box``.
+
+    ``box`` is the probe point itself, not the search box: metal *beside* an
+    ambiguous point does not tell ``probe_net`` which cut's net to return.
+    """
     import klayout.db as kdb
 
     shapes.shape_flags = kdb.Shapes.SRegions

@@ -11,10 +11,14 @@ from klayout_tools.lvs import run_lvs
 from test_abstract_interior_prune import (
     _CONTACT,
     _LI1,
+    _LI1_LABEL,
     _MCON,
     _MET1,
     _MET1_LABEL,
+    _MET2,
+    _MET2_LABEL,
     _POLY,
+    _VIA,
     _draw,
     _full_routing,
     _normalized,
@@ -42,7 +46,7 @@ def _label(layout, cell, layer, name, x, y):
     cell.shapes(layout.layer(*layer)).insert(kdb.Text(name, kdb.Trans(x, y)))
 
 
-def _extract_both(tmp_path, monkeypatch, layout, deck, **options):
+def _extract_both(tmp_path, monkeypatch, layout, deck, patterns=("MAC",), **options):
     gds = tmp_path / "top.gds"
     layout.write(str(gds))
     full_path = tmp_path / "full.spice"
@@ -54,7 +58,7 @@ def _extract_both(tmp_path, monkeypatch, layout, deck, **options):
             deck,
             output=str(full_path),
             top="top",
-            abstract_cell_patterns=("MAC",),
+            abstract_cell_patterns=patterns,
             **options,
         )
     pruned = run_extract(
@@ -211,3 +215,33 @@ def test_label_probe_on_cut_next_to_unrelated_metal(tmp_path, monkeypatch):
     )
     assert "ADJ" not in full_card
     assert _normalized(pruned_card) == _normalized(full_card)
+
+
+def test_metal_beside_an_ambiguous_probe_keeps_the_full_routing(tmp_path, monkeypatch):
+    """An `mcon` and a `via` meet pin `P` with no met1 between them. A met1 pad
+    starting one DBU away touches the probe's search box but not the point
+    itself, so it cannot decide which cut's net `probe_net` returns: the full
+    routing has to be traced (issue #12398)."""
+    layout, top, macro = _design()
+    _draw(layout, macro, _MCON, (-0.3, -0.1, 0, 0.1))
+    _draw(layout, macro, _VIA, (-0.3, -0.1, 0, 0.1))
+    _draw(layout, macro, _MET1, (0.001, -0.5, 0.3, 0.5))
+    _label(layout, macro, _MET1_LABEL, "P", 0, 0)
+    _draw(layout, macro, _LI1, (-0.24, -0.06, -0.14, 3.0))
+    _draw(layout, macro, _MET2, (-0.24, -3.0, -0.14, 0.06))
+    _isolated_boxes(layout, macro, _LI1)
+    for offset in (0, 40):
+        _place(layout, top, macro, float(offset))
+        _label(layout, top, _LI1_LABEL, f"LOW{offset}", offset * 1000 - 190, 1950)
+        _label(layout, top, _MET2_LABEL, f"HIGH{offset}", offset * 1000 - 190, -1950)
+    lef = tmp_path / "mac.lef"
+    _write_lef(lef, ports={"P": (-0.001, -0.001, 0.001, 0.001)})
+    full, pruned, _full_path, _pruned_path = _extract_both(
+        tmp_path,
+        monkeypatch,
+        layout,
+        "sky130",
+        abstract_cell_lef_paths=(str(lef),),
+    )
+    assert _normalized(pruned) == _normalized(full)
+    assert {"LOW0", "HIGH0", "LOW40", "HIGH40"} <= _net_names(full)
