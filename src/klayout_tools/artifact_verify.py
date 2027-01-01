@@ -451,19 +451,6 @@ def _check_key(key: str, sha256: str, expected_key: str | None = None) -> None:
         )
 
 
-def uri_for_key(key: str) -> str:
-    """The manifest ``uri`` for a broker key: ``artifact:<key>``, the key
-    verbatim. A key that would not read back as itself is refused."""
-    uri = f"{URI_SCHEME}:{key}"
-    match = _URI_RE.match(uri)
-    if match is None or match.group(1) != key:
-        raise ArtifactError(
-            "the artifact broker's key cannot be written as a manifest uri",
-            "broker_bad_response",
-        )
-    return uri
-
-
 def check_repo(repo: str) -> str:
     """Validate ``owner/name`` the way the broker spells it into a key."""
     if not _REPO_RE.match(repo) or any(
@@ -644,18 +631,13 @@ def _verify_entry(client: Any, entry: dict[str, Any]) -> dict[str, Any]:
     return {**result, "status": "ok"}
 
 
-def verify_manifest(
-    client: Any, path: str, progress: Callable[[str], None] | None = None
+def _check_entries(
+    client: Any, entries: list[dict[str, Any]], progress: Callable[[str], None] | None
 ) -> dict[str, Any]:
-    """Check every entry of the manifest at ``path`` with ``stat`` then a
-    hashed ``get``. A broker refusal other than a missing object aborts.
-
-    ``client`` is a :class:`BrokerClient` or any object with its ``presign``
-    and ``fetch_into`` methods (the offline CI seam). ``progress``, when
-    given, gets one line per :data:`PROGRESS_INTERVAL_S` of run time, after
-    an entry completes (issue #8985); ``None`` keeps the function silent."""
+    """Check each of ``entries`` with ``stat`` then a hashed ``get``: the
+    report and the heartbeat count exactly these entries. A broker refusal
+    other than a missing object aborts."""
     last_line = _clock()
-    entries = load_manifest(path)["entries"]
     results: list[dict[str, Any]] = []
     for done, entry in enumerate(entries, start=1):
         results.append(_verify_entry(client, entry))
@@ -669,6 +651,19 @@ def verify_manifest(
         "failed_count": len(failed),
         "entries": results,
     }
+
+
+def verify_manifest(
+    client: Any, path: str, progress: Callable[[str], None] | None = None
+) -> dict[str, Any]:
+    """Check every entry of the manifest at ``path`` with ``stat`` then a
+    hashed ``get``. A broker refusal other than a missing object aborts.
+
+    ``client`` is a :class:`BrokerClient` or any object with its ``presign``
+    and ``fetch_into`` methods (the offline CI seam). ``progress``, when
+    given, gets one line per :data:`PROGRESS_INTERVAL_S` of run time, after
+    an entry completes (issue #8985); ``None`` keeps the function silent."""
+    return _check_entries(client, load_manifest(path)["entries"], progress)
 
 
 def _stderr_line(line: str) -> None:

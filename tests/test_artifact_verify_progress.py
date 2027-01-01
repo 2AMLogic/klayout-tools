@@ -166,6 +166,32 @@ def test_heartbeat_writes_one_line_per_interval_of_clock_time(
 
 
 @pytest.mark.parametrize("fmt", ["text", "json"])
+def test_selected_entry_heartbeats_one_of_one(
+    broker, tmp_path, capsys, monkeypatch, fmt
+):
+    """``MANIFEST#SELECTOR`` (issue #12452) counts the selected entry alone:
+    on a two-entry manifest the heartbeat says ``1 of 1``, never ``of 2``, and
+    stdout is the one-entry report."""
+    manifest = _two_entry_manifest(broker, tmp_path)
+    second = json.loads(manifest.read_text())["entries"][1]["sha256"]
+
+    clock = FakeClock()
+    monkeypatch.setattr(artifact_verify, "_clock", clock)
+    _stepping_broker(monkeypatch, clock)
+    code = main(["artifact", "verify", f"{manifest}#{second}", "--format", fmt])
+
+    out, err = capsys.readouterr()
+    assert code == 0
+    assert err.splitlines() == ["klt artifact verify: 1 of 1 entries checked"]
+    payload = json.loads(out) if fmt == "json" else None
+    if payload is not None:
+        assert payload["entry_count"] == 1 and payload["failed_count"] == 0
+        assert payload["entries"][0]["sha256"] == second
+    else:
+        assert out.endswith(f"{manifest}: ok (0 of 1 failed)\n")
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
 def test_short_run_leaves_stderr_empty(broker, tmp_path, capsys, vendor, fmt):
     """A verify that finishes inside one interval writes nothing to stderr,
     from ``klt artifact verify`` and from the vendored copy under ``python -I``
