@@ -209,6 +209,70 @@ def test_declared_macro_and_external_cell_report_their_own_views(
     assert inputs["macro_gds"] == [str(lib / "second.gds")]
 
 
+def _add_wrapper_macros(external, lib, names):
+    """Place one macro per ``names`` entry, each drawing a box and referencing
+    ``contact$1``: a name the second external view is a candidate to take. Only
+    ``OTHER`` defines it, as an empty cell; ``WRAP`` leaves it unresolved."""
+    request, routed = map(Path, external)
+    fields = json.loads(request.read_text())
+    components = ""
+    fields["macros"] = []
+    for i, name in enumerate(names):
+        view = kdb.Layout()
+        view.dbu = 0.00025
+        master = view.create_cell(name)
+        master.shapes(view.layer(70, 3)).insert(kdb.Box(0, 0, 40, 40))
+        leaf = view.create_cell("contact$1")
+        leaf.ghost_cell = name == "WRAP"  # GDS omits a ghost cell's definition.
+        master.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
+        view.write(str(lib / f"{name}.gds"))
+        _write_cell_lef(lib / f"{name}.lef", name)
+        x = 2600 + 600 * i
+        components += f"- u_{name} {name} + FIXED ( {x} 100 ) N ;\n"
+        fields["macros"].append(
+            dict(
+                instance=f"u_{name}",
+                lef=f"views/{name}.lef",
+                gds=f"views/{name}.gds",
+                x_um=x / 1000,
+                y_um=0.1,
+            )
+        )
+    request.write_text(json.dumps(fields))
+    routed.write_text(
+        routed.read_text()
+        .replace("COMPONENTS 2 ;", f"COMPONENTS {2 + len(names)} ;")
+        .replace("END COMPONENTS", components + "END COMPONENTS")
+    )
+
+
+def test_external_alias_cannot_satisfy_an_unresolved_macro_reference(
+    external, tmp_path, capsys
+):
+    _add_wrapper_macros(external, tmp_path / "views", ["WRAP"])
+    assert _run_cli(*external, "--format", "json") == 1
+    assert "empty (unmatched) cells: contact$1" in capsys.readouterr().err
+    assert not (tmp_path / "artifacts/top_from_def.gds").exists()
+
+
+@pytest.mark.parametrize("names", [["WRAP", "OTHER"], ["OTHER", "WRAP"]])
+def test_external_alias_leaves_a_defined_literal_name_to_its_definition(
+    external, tmp_path, capsys, names
+):
+    _add_wrapper_macros(external, tmp_path / "views", names)
+    report = _run_cli_json(capsys, *external)
+
+    layout = kdb.Layout()
+    layout.read(report["gds_path"])
+    assert layout.cell("contact$1").is_empty()
+    for name in names:
+        metal = kdb.Region(layout.cell(name).begin_shapes_rec(layout.layer(70, 3)))
+        assert (metal ^ kdb.Region(kdb.Box(0, 0, 40, 40))).is_empty()
+    for name, width in (("INV", 203), ("VIA_BUF", 601)):
+        metal = kdb.Region(layout.cell(name).begin_shapes_rec(layout.layer(70, 3)))
+        assert (metal ^ kdb.Region(kdb.Box(1, 2, width, 200))).is_empty()
+
+
 @pytest.mark.parametrize("problem", ["missing", "label_only", "duplicate"])
 def test_external_master_errors_leave_output_unpublished(
     external, tmp_path, capsys, problem

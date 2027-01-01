@@ -7,6 +7,8 @@ from klayout_tools.place_and_route_merge_only import run_merge_from_def
 from test_place_and_route_def_drcfill import _write_cell_gds
 from test_place_and_route_macro_gds_dedup import (
     _M1,
+    _MASTER,
+    _macro_env,
     _merge_placed_macros,
     _placed_macro_inputs,
     _reopen,
@@ -98,5 +100,27 @@ def test_generated_empty_leaf_name_cannot_fill_an_undefined_reference(
 
     with pytest.raises(
         PlaceAndRouteError, match=r"empty \(unmatched\) cells: corner\$1$"
+    ):
+        run_merge_from_def(request, routed_def)
+
+
+@pytest.mark.parametrize("declares_gds", [[True, True], [True, False]])
+@pytest.mark.parametrize("view_cell", [_MASTER, "unrelated"], ids=["empty", "absent"])
+def test_library_private_cell_cannot_fill_an_empty_declared_master(
+    tmp_path, monkeypatch, declares_gds, view_cell
+):
+    request, routed_def, source = _macro_env(tmp_path, monkeypatch, declares_gds)
+    macro = kdb.Layout()
+    macro.create_cell(view_cell)
+    macro.write(str(source))
+    library = tmp_path / "install/asap7/libs.ref/testcell/gds/testcell.gds"
+    cells = _reopen(library)
+    private = cells.create_cell(_MASTER)
+    private.shapes(cells.layer(*_M1)).insert(kdb.Box(0, 0, 40, 40))
+    cells.cell("testcell").insert(kdb.CellInstArray(private.cell_index(), kdb.Trans()))
+    cells.write(str(library))
+
+    with pytest.raises(
+        PlaceAndRouteError, match=rf"empty \(unmatched\) cells: {_MASTER}$"
     ):
         run_merge_from_def(request, routed_def)

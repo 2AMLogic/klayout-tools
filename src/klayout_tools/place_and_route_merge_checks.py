@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_gds_cells import LibraryMergeInfo
 
 #: Database units per micron in the input DEF.
 _DEF_UNITS_RE = re.compile(r"UNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;")
@@ -104,18 +105,23 @@ def check_empty_and_orphan_cells(
     hdl_toplevel: str,
     macros: list[dict[str, Any]],
     placed: frozenset[str],
-    empty_macro_leaves: set[str],
+    library: LibraryMergeInfo,
 ) -> None:
     # A shared master has a physical view if any placement declares one.
     declared = {macro["cell_name"] for macro in macros}
     physical = {macro["cell_name"] for macro in macros if macro["gds"] is not None}
-    allowed_empty = (declared - physical) | (empty_macro_leaves - placed)
+    allowed_empty = (declared - physical) | (library.empty_macro_leaves - placed)
+    # Another view's same-named cell does not stand in for a declared view.
+    undefined = physical - library.defined_masters
     # A placed master containing only empty descendants also needs a definition.
     missing = sorted(
         cell.name
         for cell in top_only.each_cell()
-        if cell.name not in allowed_empty
-        and (cell.is_empty() or (cell.name in placed and cell.bbox().empty()))
+        if cell.name in undefined
+        or (
+            cell.name not in allowed_empty
+            and (cell.is_empty() or (cell.name in placed and cell.bbox().empty()))
+        )
     )
     if missing:
         raise PlaceAndRouteError(

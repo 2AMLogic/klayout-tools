@@ -30,7 +30,6 @@ from .place_and_route_gds_cells import (
     PlacedCellSources,
     _merge_gds_view,
     clear_lef_abstracts,
-    macro_gds_views,
 )
 from .place_and_route_gds_grid import (
     check_collapsed_library_cells,
@@ -41,6 +40,7 @@ from .place_and_route_gds_grid import (
     restore_exact_cells,
     view_rounding_report,
 )
+from .place_and_route_gds_views import macro_gds_views
 from .place_and_route_m4_grid import repair_m4_grid
 from .place_and_route_merge_checks import (
     check_die_area_bounds,
@@ -84,6 +84,7 @@ def _merge_library_views(
             ) from exc
 
     sources: dict[str, str] = {}
+    views, info.literal_names = macro_gds_views(kdb, macros, cell_gds)
     if isinstance(cell_gds, str):
         merge_view(cell_gds, "standard-cell")
     else:
@@ -98,7 +99,7 @@ def _merge_library_views(
                 sources=sources,
             )
         info.master_gds = external.require_complete()
-    for gds, provides, reserved in macro_gds_views(kdb, macros):
+    for gds, provides, reserved in views:
         merge_view(gds, "macro", provides=provides, reserved=reserved, sources=sources)
         info.master_gds.update(
             {name: sources[name] for name in provides & placed & sources.keys()}
@@ -378,9 +379,7 @@ def _merge_def_to_gds(
     with post_route_pass("merge_checks"):
         view_grid_um = top_only.dbu
         check_collapsed_library_cells(top_only, library.rounded)
-        check_empty_and_orphan_cells(
-            top_only, hdl_toplevel, macros, placed, library.empty_macro_leaves
-        )
+        check_empty_and_orphan_cells(top_only, hdl_toplevel, macros, placed, library)
         die_area_um = check_die_area_bounds(
             def_path,
             top_only,
