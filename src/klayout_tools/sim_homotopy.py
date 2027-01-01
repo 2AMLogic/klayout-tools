@@ -68,23 +68,34 @@ def transient_op_diagnostic(log_text: str) -> dict[str, str] | None:
     }
 
 
-def deck_transient_op_diagnostic(*streams: bytes) -> dict[str, Any] | None:
-    """Count the successful fallbacks in a caller-owned deck's raw streams.
+def without_title_echoes(lines: list[bytes], streams: Sequence[bytes]) -> list[bytes]:
+    """``lines`` found in a caller-owned deck's raw ``streams``, stripped,
+    without the echoes of the deck's own title.
 
-    ``occurrences`` is the number of success lines over all ``streams``, read
-    as bytes so a large or non-UTF-8 transcript is never copied to decode it.
     The caller names the deck's title, and ngspice announces it as ``Circuit:
     <title>`` and repeats it bare above each ``print`` table: a line reading
-    exactly as an announced title is that echo and is not counted.
+    exactly as an announced title is that echo and is left out. The titles
+    are read from the bytes, so a large or non-UTF-8 transcript is never
+    copied to decode it, and only when there is a line to compare.
     """
+    if not lines:
+        return []
     titles = {
         title.strip() for raw in streams for title in _CIRCUIT_TITLE_RE.findall(raw)
     }
-    count = sum(
-        match[0].strip() not in titles
-        for raw in streams
-        for match in _TRANSIENT_OP_BYTES_RE.finditer(raw)
-    )
+    return [line for line in map(bytes.strip, lines) if line not in titles]
+
+
+def deck_transient_op_diagnostic(*streams: bytes) -> dict[str, Any] | None:
+    """Count the successful fallbacks in a caller-owned deck's raw streams.
+
+    ``occurrences`` is the number of success lines over all ``streams``, the
+    deck's own title left out (:func:`without_title_echoes`).
+    """
+    found = [
+        match[0] for raw in streams for match in _TRANSIENT_OP_BYTES_RE.finditer(raw)
+    ]
+    count = len(without_title_echoes(found, streams))
     if not count:
         return None
     return {
