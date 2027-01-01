@@ -46,7 +46,7 @@ from .sim_batch_refusal import shared_budget_hold
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from . import remote_transport
     from .sim_batch import BatchConfig
@@ -232,19 +232,19 @@ class HeadroomWait:
         that hold. Returns the seconds slept, which leaves out the time the
         status reads took, and raises through ``abort`` rather than return to
         an interrupted client."""
-        hold = shared_budget_hold(exc)
-        if hold is None or delay <= HEADROOM_FLOOR_S:
-            slept = self._timed_sleep(delay)
-        else:
-            slept = self._watch(hold, delay)
+        slept = sum(self._timed_sleep(s) for s in self.delays(exc, delay))
         self._abort()
         return slept
 
-    def _watch(self, hold: int, delay: float) -> float:
-        """Sleep up to ``delay``, reading the headroom after the floor; returns
-        the seconds slept."""
+    def delays(self, exc: BatchError, delay: float) -> Iterator[float]:
+        """Yield each sleep before rechecking headroom or launching. A shard
+        dispatcher can wait for completions during the same intervals."""
+        hold = shared_budget_hold(exc)
+        if hold is None or delay <= HEADROOM_FLOOR_S:
+            yield delay
+            return
         deadline = self._monotonic() + delay
-        slept = self._timed_sleep(HEADROOM_FLOOR_S)
+        yield HEADROOM_FLOOR_S
         while self._monotonic() < deadline:
             if self._readings.fits(
                 self._config,
@@ -257,8 +257,7 @@ class HeadroomWait:
                 break
             left = deadline - self._monotonic()
             if left > 0:
-                slept += self._timed_sleep(min(HEADROOM_POLL_S, left))
-        return slept
+                yield min(HEADROOM_POLL_S, left)
 
     def _timed_sleep(self, seconds: float) -> float:
         before = self._monotonic()

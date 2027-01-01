@@ -2758,22 +2758,22 @@ takes precedence when both are given; `--collect-partial` still requires
 `--attach <shard map>`. The two-command recovery (`--collect-partial`, then
 `--resume`) still works — `--resume` alone is now enough.
 
-**Retry contract, up front.** A launch refused for lack of Spot capacity is
-*not* retried unless you opt in: `batch.capacity_wait_s` defaults to `0` (one
-attempt), and the refusal then fails the request with
-`error.code: "batch_no_capacity"` — match on that code, not on the message
-text. With `capacity_wait_s > 0` the client re-launches the same job id with
+**Retry contract, up front.** For a single job, `batch.capacity_wait_s`
+defaults to `0` (one attempt). A Spot capacity refusal then fails the request
+with `error.code: "batch_no_capacity"`. Use that code to identify the refusal.
+With `capacity_wait_s > 0` the client re-launches the same job id with
 backoff until that budget is spent (see "Capacity refusal and
 `batch_no_capacity`" below). The same budget covers a launch the fleet refused
 because it could not confirm its own reservation record
 (`batch_reservation_unconfirmed`), up to 3 re-launches. A Spot **interruption** is never retried by the
 client — 2am's `reconcile` re-launches — but the wait is bounded by
 `batch.interrupted_grace_s` ([#2992](https://github.com/2AMLogic/klayout-tools/issues/2992)).
-On a sharded run a refused shard is a `lost_shard`, not a request-level
-error, and since
-[#9725](https://github.com/2AMLogic/klayout-tools/issues/9725) such shards
-are re-launched in up to three further passes by default
-(`batch.capacity_retries`; `0` turns it off).
+On a blocking sharded run, the client can retry a refused shard while
+siblings run ([#12554](https://github.com/2AMLogic/klayout-tools/issues/12554))
+and in up to three further passes by default
+([#9725](https://github.com/2AMLogic/klayout-tools/issues/9725)).
+Setting `batch.capacity_retries` to `0` disables both. A corner shard that
+remains refused is reported as a `lost_shard`.
 
 What differs from `remote` is *who acquires the machine*:
 
@@ -5149,11 +5149,10 @@ made. Things worth knowing:
     costs a later one its retry. (`--submit-only` refuses this combination
     instead: see the `batch.max_concurrent_jobs` row.)
 
-  In both cases a shard whose budget runs out is first re-launched in the
-  run's capacity-retry passes (`--capacity-retries`, default `3`,
-  [#9725](https://github.com/2AMLogic/klayout-tools/issues/9725); see
-  "Submitting a set of requests" below) and, still refused after them, is
-  reported as a `lost_shard` (see "Fleet sharding" below) whose message
+  After either budget runs out, a blocking run can retry the shard
+  while siblings run and in later passes (`--capacity-retries`,
+  default `3`, see "Submitting a set of requests" below). A corner shard
+  still refused after them is reported as a `lost_shard` whose message
   carries the refusal code (e.g. `[batch_concurrency_cap]`), not a
   request-level `error.code` -- its sibling shards' results are kept, the run
   exits non-zero, and the shard stays `submitted` in `batch-shards.json` for
@@ -5223,15 +5222,17 @@ made. Things worth knowing:
 - **`--wait-for-capacity SECONDS`** ([#3564](https://github.com/2AMLogic/klayout-tools/issues/3564))
   sets the effective `batch.capacity_wait_s` from the command line, for callers
   who do not own the request file. It takes a finite number `>= 0` and **wins
-  over** the request field (`--wait-for-capacity 0` forces a single attempt even
-  if the request asks for a wait). It applies to the blocking path and to
+  over** the request field. `--wait-for-capacity 0` skips the initial wait.
+  On a blocking sharded run, also pass `--capacity-retries 0` to make only
+  one attempt per shard. The wait applies to the blocking path and to
   `--submit-only`; an invalid value is refused before any S3 write, like the
   request field. It requires the `batch` backend (with the one-unit exception
   below). With `--attach` (and `--find-completed`) it is ignored with a
   `capacity_wait_ignored` note, since nothing is submitted
   ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)). It is
   refused with `--job-status`; with `--batch-set` it is applied to every member request and
-  coexists with `--capacity-retries`. It applies to deck-list requests too. On expiry the run fails with the existing `batch_no_capacity` /
+  coexists with `--capacity-retries`. It applies to deck-list requests too.
+  On expiry an unsharded run fails with the existing `batch_no_capacity` /
   `batch_concurrency_cap` code. `--submit-only`'s reported `request_sha256`
   covers the request with every override folded in **except** the
   submission-only `batch.capacity_wait_s`, `batch.launch_timeout_s` and
@@ -6046,31 +6047,39 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   the entry's `job_ids` stay empty (the id is in `shards[]` and in
   `set-manifest.json`).
 
-  On a **sharded single request** (`remote.hosts > 1`, or a split job)
+  On a **blocking sharded request** (corners or a split deck list)
   `--capacity-retries N` ([#5567](https://github.com/2AMLogic/klayout-tools/issues/5567))
-  recovers shards lost to a capacity refusal inside the same invocation: once
-  every other shard has finished and released its instance, the shards lost
-  with `batch_no_capacity` / `batch_concurrency_cap` are launched again, in up
-  to `N` further passes with doubling backoff (5s, 10s, ...), each pass with a
-  fresh `--wait-for-capacity` budget. The already-submitted job of each such
-  shard is launched (nothing is submitted twice, so `batch-shards.json` and a
-  later `--resume` stay consistent). This also applies when **every** shard of
-  a split deck list is refused. The client announces each pass on stderr.
-  The report's `environment.remote.capacity_retry_passes` gives the number of
-  extra passes for each shard index. A recovered corner shard reports its real
-  corners in global order with no `lost_shard`; a shard still refused after
-  `N` passes is reported exactly as before and stays resumable. Shards lost
-  for any other reason are never retried, and an interrupt during a backoff
-  returns the partial report. An unsharded single job has nothing to retry.
+  retries `batch_no_capacity` and `batch_concurrency_cap` after a shard spends
+  its `--wait-for-capacity` budget. Each attempt uses the submitted job ID
+  without uploading again.
+
+  - **While siblings run**, if a retry pass remains, the client keeps offering
+    the shard in free job slots ([#12554](https://github.com/2AMLogic/klayout-tools/issues/12554)).
+    Queued shards take priority. Even with `capacity_wait_s: 0`,
+    offers follow the jittered capacity backoff, its configured cap and the
+    shared vCPU headroom check described above. Each launch takes a fleet
+    reservation. These offers spend no retry passes.
+  - **When the last active shard finishes**, any outstanding backoff for an
+    early offer ends. Shards still refused get up to `N` extra passes with
+    doubling pauses (5 s, 10 s, …) and a fresh wait budget per pass. This
+    also works when every shard was refused. Early offers can resume during
+    a later pass if another pass remains.
+
+  The client announces each extra pass on stderr. The report's
+  `environment.remote.capacity_retry_passes` counts these passes per shard
+  index. A shard recovered during the initial pass has count `0`. Results
+  keep request order. A corner shard still refused after the last pass is a
+  resumable `lost_shard`. Other failures get no capacity retries. An interrupt
+  during backoff returns the partial report.
 
   **Default `3`** (`batch.capacity_retries`;
   [#9725](https://github.com/2AMLogic/klayout-tools/issues/9725)). A sharded
-  request that sets neither the flag nor the field re-runs its
-  capacity-refused shards in up to three further passes: a refusal often
-  comes from the run's own earlier shards holding the shared vCPU budget,
-  which frees as they finish -- the condition a retry pass waits for. A run
-  whose shards stay refused therefore reports them `lost_shard` later than a
-  single pass would: up to 35 s of backoff (5 + 10 + 20) plus one
+  request that sets neither the flag nor the field gets early offers and up
+  to three further passes. Early waits overlap running jobs. A launch or
+  inventory read already in progress can still take time after a sibling
+  finishes, and the client waits for any newly admitted jobs to finish.
+  Excluding command and job runtimes, the worst-case added wait for shards
+  that stay refused is 35 s of backoff (5 + 10 + 20) plus one
   `capacity_wait_s` budget per wave of refused shards in each of the three
   passes. Without a `max_concurrent_jobs` cap below the shard count, a pass's
   shards share one run-wide deadline, so a pass is one wave (three more
@@ -6079,9 +6088,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `ceil(refused / max_concurrent_jobs)` waves: with three shards refused for
   good, `max_concurrent_jobs: 1` and `capacity_wait_s: 10`, a single pass gives
   up after 30 s and the default after 155 s -- 35 s of backoff plus nine 10 s
-  waits. `--capacity-retries 0` (or `batch.capacity_retries: 0`) restores the
-  single-pass behaviour; an explicit `N` is still the number of passes. On
-  `--batch-set` an explicit `--capacity-retries N` (`0` included) is also each
+  waits. `--capacity-retries 0` (or `batch.capacity_retries: 0`) disables
+  both early offers and extra passes. On `--batch-set` an explicit
+  `--capacity-retries N` (`0` included) is also each
   sharded corner member's own pass count for that invocation, on top of the
   set's re-submit above; left out, such a member keeps its request's
   `batch.capacity_retries` or the default. A split deck-list member has no
@@ -7454,9 +7463,9 @@ the field.
 `waited_s` and `attempts` are `0` when the first launch succeeded, and under
 sharding every `fleet[]` entry reports its own values, as every `shards[]`
 entry of a split deck list does. A shard that a
-`--capacity-retries` pass recovers reports the sum over every pass that
-launched its job -- the pass that spent its budget and the one that launched
--- while the pause between passes counts towards neither. The key is omitted for
+`--capacity-retries` pass recovers reports the sum across passes, including
+backoffs that led to early offers. Pauses between passes count towards
+neither field. The key is omitted for
 a job this client only collected -- `--attach`, or a shard `--resume`
 re-attaches to, on a corner request or a deck list alike -- which has no
 original provenance, and for a shard that never launched, a split deck list's

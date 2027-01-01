@@ -93,7 +93,8 @@ class _CapacityWatch:
         emit: Callable[[str], None] | None = None,
     ) -> None:
         self.passes: CapacityRetryPasses | None = None
-        self._history = CapacityWaitLedger()
+        self.history = CapacityWaitLedger()
+        self._running: set[int] = set()
         self._total = total
         self._monotonic = monotonic
         self._emit = emit if emit is not None else _progress
@@ -276,7 +277,7 @@ class _CapacityWatch:
             )
 
         try:
-            kwargs: dict[str, Any] = dict(on_refusal=on_refusal, history=self._history)
+            kwargs: dict[str, Any] = dict(on_refusal=on_refusal, history=self.history)
             if self.sleep is not None:
                 kwargs["sleep"] = self.sleep
             if attached is not None:
@@ -322,6 +323,8 @@ class _CapacityWatch:
         evidence = _refusal_evidence(exc)
         with self._lock:
             self._forget_waiting(index)
+            if self.passes is not None:
+                self.passes.refused[index] = job_id, exc, config
             self._emit(
                 f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}]"
                 + (f" ({', '.join(evidence)})" if evidence else "")
@@ -364,19 +367,27 @@ class _CapacityWatch:
     def launched(self, index: int) -> None:
         with self._lock:
             self._forget_waiting(index)
+            self._running.add(index)
+
+    def running(self) -> bool:
+        with self._lock:
+            return bool(self._running)
+
+    def reoffer(self) -> bool:
+        """Undo one refused attempt's finished count without resetting siblings."""
+        with self._lock:
+            if not self._running:
+                return False
+            self._finished -= 1
+            return True
 
     def start_retry_pass(self, refused: Collection[int]) -> None:
         """Re-base the pending count for a ``--capacity-retries`` pass (#6535).
 
-        :meth:`finished` runs once per shard *attempt*, so a shard re-run by a
-        retry pass would be counted done a second time and the ``K of M
-        shards pending`` line would drift to 0 and then below. Only the
-        ``refused`` shards are outstanding in the new pass (every other shard
-        already reached its terminal outcome), so ``_finished`` restarts at
-        ``_total - len(refused)`` and each retry attempt's ``finished`` then
-        counts it down once. Lifecycle states, launch-rate history and
-        emission throttling are run-wide and left alone; waiting membership
-        is rebuilt by the pass's own refusals."""
+        The previous pass has drained. Count only the shards queued for
+        this pass, retaining lifecycle states and heartbeat history. Early
+        offers instead undo one :meth:`finished` count via :meth:`reoffer`.
+        """
         with self._lock:
             self._finished = self._total - len(set(refused))
             self._waiting.clear()
@@ -390,6 +401,7 @@ class _CapacityWatch:
 
     def finished(self, index: int) -> None:
         with self._lock:
+            self._running.discard(index)
             self._forget_waiting(index)
             self._finished += 1
             if self._states.get(index) == "launched":

@@ -1,34 +1,37 @@
-"""Bounded in-invocation retry of capacity-refused shards (issue #5567).
-
-A sharded ``klt sim --backend batch`` request that exhausts
-``--wait-for-capacity`` on some shards reports those shards lost
-(``lost_shard`` / ``batch_no_capacity``). ``--capacity-retries N`` -- the
-single-request twin of ``--batch-set``'s member retry (#3520) -- makes up to
-``N`` further passes over exactly those shards, *after* every sibling has
-reached a terminal outcome (the condition the refusal clears on), with
-doubling backoff between passes and a fresh capacity-wait budget per pass.
-The recovered shards are spliced over their lost entries by shard index, so
-the report is that of a run that never lost them. Shards lost for any other
-reason are never retried.
+"""Capacity-refused shards can launch while siblings run (#12554). Once
+they finish, up to N further passes still have fresh wait budgets (#5567).
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
+from concurrent import futures
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
+from functools import partial
 from itertools import accumulate
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import BatchClientInterrupted, BatchError
+from .sim_batch_headroom import HeadroomWait
 from .sim_batch_runner_version import held_back_corners
 from .sim_remote import _lost_shard_corner
 
 if TYPE_CHECKING:
+    from threading import Event
+
     from .sim import CornerPoint
-    from .sim_batch import _BatchFleetRun
+    from .sim_batch import BatchConfig, _BatchFleetRun
+    from .sim_batch_capacity import CapacityWaitTally
+    from .sim_batch_capacity_watch import _CapacityWatch
+    from .sim_decks_split import ShardOutcome
+    from .sim_decks_split_failure import RunnerVersionRefusal
+    from .sim_decks_split_plan import DeckJob
+    from .sim_remote import ShardCompletions
 
 Merged = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
+_T = TypeVar("_T")
 
 
 class CapacityRetryPasses:
@@ -38,6 +41,9 @@ class CapacityRetryPasses:
         self.limit = limit
         self.number = 0
         self.counts = {str(index): 0 for index in indexes}
+        # Each worker owns its index until its future completes. Both the
+        # early offer and the next pass can then use the same submitted ID.
+        self.refused: dict[int, tuple[str, BatchError, BatchConfig]] = {}
 
     def begin(self, refused: Collection[int], sleep: Callable[[float], None]) -> None:
         from ._broken_pipe import print_diagnostic
@@ -55,10 +61,127 @@ class CapacityRetryPasses:
     def refusal_notice(self) -> str:
         if self.number < self.limit:
             return (
-                ", will retry after the other shards finish unless interrupted "
+                ", will retry with backoff unless interrupted "
                 "or the runner version is refused"
             )
         return ", no further capacity retry pass this run"
+
+
+@dataclass
+class _Offer:
+    """A shard's next timer or headroom check. No worker or job slot is
+    occupied until the entire backoff completes."""
+
+    tally: CapacityWaitTally
+    delays: Iterator[float]
+    due: float = 0
+    slept: float = 0
+
+    def advance(self) -> bool:
+        """True when ready to launch. Exclude inventory reads from slept time."""
+        from . import sim_batch
+
+        delay = next(self.delays, None)
+        if delay is None:
+            return True
+        self.due = sim_batch.time.monotonic() + delay
+        self.slept += delay
+        return False
+
+
+def _offer(
+    watch: _CapacityWatch, job: str, exc: BatchError, config: BatchConfig
+) -> _Offer:
+    from . import sim_batch
+
+    tally = watch.history.tally(job)
+    delay = sim_batch._capacity_backoff_s(
+        tally.attempts, sim_batch.random.random, config.capacity_backoff_cap_s
+    )
+    wait = HeadroomWait(
+        config,
+        sim_batch._run_subprocess,
+        sim_batch.time.sleep,
+        sim_batch.time.monotonic,
+        abort=partial(launch_process.refuse_if_stopped, job),
+    )
+    offer = _Offer(tally, wait.delays(exc, delay))
+    offer.advance()
+    return offer
+
+
+def completions(
+    pool: ThreadPoolExecutor,
+    by_future: dict[Future[_T], int],
+    *,
+    watch: _CapacityWatch,
+    cap: int | None,
+    stopped: Callable[[], bool],
+    retry: Callable[[int], _T],
+) -> Iterator[Future[_T]]:
+    """Yield each attempt and replace only refused futures, by shard index.
+
+    All first attempts are submitted before entry. Even queued ones count
+    against the cap here, so they always take precedence. Only a launched,
+    uncollected sibling keeps offers alive. Refusals cannot sustain one
+    another, and a completion wakes the dispatcher even during long backoff.
+    """
+    from . import sim_batch
+
+    passes = watch.passes
+    if passes is None or passes.number >= passes.limit or cap == 1:
+        yield from by_future
+        return
+    active = set(by_future)
+    workers = cap or len(active)
+    waiting: dict[Future[_T], _Offer] = {}
+    while active:
+        timeout = None
+        if waiting and len(active) < workers and not stopped():
+            previous = min(waiting, key=lambda f: waiting[f].due)
+            offer = waiting[previous]
+            left = offer.due - sim_batch.time.monotonic()
+            if left <= 0 and watch.running():
+                # The headroom read can outlast the last collector.
+                if offer.advance() and not stopped() and watch.reoffer():
+                    del waiting[previous]
+                    offer.tally.slept(offer.slept)
+                    future = pool.submit(retry, by_future[previous])
+                    by_future[future] = by_future.pop(previous)
+                    active.add(future)
+                continue
+            # Launch and stop notifications need not finish a future.
+            timeout = min(1.0, left) if left > 0 else 1.0
+        done, active = futures.wait(
+            active, timeout=timeout, return_when=futures.FIRST_COMPLETED
+        )
+        for future in done:
+            yield future
+            index = by_future[future]
+            refusal = passes.refused.get(index)
+            if refusal is not None and future.exception() is None:
+                waiting[future] = _offer(watch, *refusal)
+
+
+def corner_completions(
+    fleet: _BatchFleetRun, shards: list[list[CornerPoint]]
+) -> ShardCompletions | None:
+    cap = fleet.config.max_concurrent_jobs
+    if fleet.attach_only or cap == 1 or fleet.passes.number >= fleet.passes.limit:
+        return None
+
+    def retry(index: int) -> Merged:
+        return fleet.retry_shard_points(shards[index], early=True)
+
+    return partial(
+        completions,
+        watch=fleet.watch,
+        cap=cap,
+        stopped=lambda: (
+            fleet.abort.is_set() or fleet.version_refusal.message is not None
+        ),
+        retry=launch_process.scoped(retry),
+    )
 
 
 def refused_shard_result(
@@ -91,27 +214,23 @@ def retry_capacity_refused(
     passes = fleet.passes
     corners, engine_version, environment = merged
     environment = {**(environment or {}), "capacity_retry_passes": passes.counts}
-    if not fleet.capacity_refused or passes.limit == 0:
+    if not passes.refused or passes.limit == 0:
         return corners, engine_version, environment
     offsets = list(accumulate(map(len, shards), initial=0))
     fleet_entries: list[dict[str, Any] | None] = (
         list(environment["fleet"]) if "fleet" in environment else [None] * len(shards)
     )
-    while (
-        passes.number < passes.limit
-        and fleet.capacity_refused
-        and not fleet.abort.is_set()
-    ):
+    while passes.number < passes.limit and passes.refused and not fleet.abort.is_set():
         message = fleet.version_refusal.message
         if message is not None:
-            for index in fleet.capacity_refused:
+            for index in passes.refused:
                 corners[offsets[index] : offsets[index + 1]] = held_back_corners(
                     shards[index], fleet.measurements_spec, message
                 )
             break
         try:
-            passes.begin(fleet.capacity_refused, fleet.abortable_sleep)
-            refused = sorted(fleet.capacity_refused)
+            passes.begin(passes.refused, fleet.abortable_sleep)
+            refused = sorted(passes.refused)
             fleet.started = sim_batch.time.monotonic()
             fleet.budget_spent.clear()
             fleet.watch.start_retry_pass(refused)
@@ -121,7 +240,8 @@ def retry_capacity_refused(
         except (KeyboardInterrupt, BatchClientInterrupted) as exc:
             fleet.on_interrupt(exc)
             break
-        for index, (result, error) in outcomes.items():
+        for index in refused:
+            result, error = outcomes[index]
             lo, hi = offsets[index], offsets[index + 1]
             if result is None:
                 corners[lo:hi] = [
@@ -150,15 +270,14 @@ def _run_pass(
     workers = max(1, len(refused))
     if max_concurrent is not None:
         workers = min(workers, max(1, max_concurrent))
-    futures: dict[int, Future[Any]] = {}
     outcomes: dict[int, tuple[Any, str | None]] = {}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        for index in refused:
-            retry = launch_process.scoped(fleet.retry_shard_points)
-            futures[index] = pool.submit(retry, shards[index])
+        retry = launch_process.scoped(fleet.retry_shard_points)
+        by_future = {pool.submit(retry, shards[i]): i for i in refused}
+        complete = corner_completions(fleet, shards)
         try:
-            for index, future in futures.items():
-                outcomes[index] = _outcome(future)
+            for future in complete(pool, by_future) if complete else by_future:
+                outcomes[by_future[future]] = _outcome(future)
         except (KeyboardInterrupt, BatchClientInterrupted):
             # An interrupted pass contributes nothing: ``outcomes`` is dropped
             # with this frame and the caller skips the splice, so the shards
@@ -174,3 +293,73 @@ def _outcome(future: Future[Any]) -> tuple[Any, str | None]:
         return future.result(), None
     except Exception as exc:  # "shard never returned"
         return None, str(exc)
+
+
+def _settle_interrupted_wave(
+    wave: list[DeckJob],
+    futures: dict[int, Future[ShardOutcome]],
+    results: dict[int, ShardOutcome],
+    run_one: Callable[[DeckJob, bool], ShardOutcome],
+) -> None:
+    """Drain active collectors and retain prior outcomes for unstarted retries."""
+    for queued in futures.values():
+        queued.cancel()
+    for job in wave:
+        future = futures.get(job.index)
+        if future is not None and not future.cancelled():
+            results[job.index] = future.result()
+        elif job.index not in results:
+            # The dispatch guard produces an interrupted outcome without uploading.
+            results[job.index] = run_one(job, False)
+
+
+def run_deck_waves(
+    prepared: list[DeckJob],
+    run_one: Callable[[DeckJob, bool], ShardOutcome],
+    passes: CapacityRetryPasses,
+    refusal: RunnerVersionRefusal,
+    watch: _CapacityWatch,
+    interrupted: Event,
+) -> dict[int, ShardOutcome]:
+    """Offer refused jobs in spare slots, then retry under fresh budgets."""
+    from . import sim_batch
+
+    jobs = {job.index: job for job in prepared}
+    cap = prepared[0].config.max_concurrent_jobs or len(prepared)
+
+    def stopped() -> bool:
+        return bool(
+            refusal.message or interrupted.is_set() or launch_process.stop_requested()
+        )
+
+    with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
+        results: dict[int, ShardOutcome] = {}
+        wave = prepared
+        while wave:
+            futures: dict[Future[ShardOutcome], int] = {}
+            try:
+                if results:
+                    indices = [j.index for j in wave]
+                    passes.begin(indices, watch.sleep or sim_batch.time.sleep)
+                    watch.start_retry_pass(indices)
+                for job in wave:
+                    futures[pool.submit(run_one, job, False)] = job.index
+                for future in completions(
+                    pool,
+                    futures,
+                    watch=watch,
+                    cap=cap,
+                    stopped=stopped,
+                    retry=lambda i: run_one(jobs[i], True),
+                ):
+                    results[futures[future]] = future.result()
+            except (KeyboardInterrupt, BatchClientInterrupted):
+                interrupted.set()
+                _settle_interrupted_wave(
+                    wave, {i: f for f, i in futures.items()}, results, run_one
+                )
+                break
+            if passes.number >= passes.limit or stopped():
+                break
+            wave = [j for j in prepared if j.index in passes.refused]
+    return {i: results[i] for i in jobs}

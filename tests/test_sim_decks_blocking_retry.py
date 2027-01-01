@@ -92,7 +92,8 @@ def test_deck_pass_relaunches_only_refused_jobs(
     }
     lines = capsys.readouterr().err.splitlines()
     assert sum("capacity retry pass 1 of 3" in line for line in lines) == 1
-    assert any("after the other shards finish" in line for line in lines)
+    assert any("will retry with backoff" in line for line in lines)
+    assert not any("after the other shards finish" in line for line in lines)
     assert backoffs == [5]
 
 
