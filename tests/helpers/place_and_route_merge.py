@@ -37,4 +37,10 @@ def _skipped_m4_grid_repair(variant: str) -> dict:
         "targets": 0,
         "repaired": 0,
         "left": 0,
+        "left_by_class": {
+            "v3_v4_stack": 0,
+            "v3_only": 0,
+            "neighbour_spacing": 0,
+            "other": 0,
+        },
     }
