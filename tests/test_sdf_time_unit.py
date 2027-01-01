@@ -37,6 +37,11 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "sdf_time_unit"
 _OPENSTA_SDF = (_FIXTURE / "asap7_seq_opensta.sdf").read_text(encoding="utf-8")
+#: The fixture as both producers deliver it (issue #12499): OpenSTA's wall
+#: clock replaced by the fixed date, every other byte the engine's.
+_ENGINE_DATE = '(DATE "Mon Nov 30 22:49:40 2026")'
+_DELIVERED_SDF = _OPENSTA_SDF.replace(_ENGINE_DATE, '(DATE "Thu Jan 01 00:00:00 1970")')
+assert _OPENSTA_SDF.count(_ENGINE_DATE) == 1
 
 _NUM = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 #: Every value list: ``(n)``, ``(n:n:n)`` with any member empty, or ``()``.
@@ -269,16 +274,19 @@ def test_validate_unit_requires_the_export():
 # --------------------------------------------------------------------------- #
 
 
-def _write_fixture_sdf_after(module, monkeypatch, text: str = _OPENSTA_SDF) -> None:
+def _write_fixture_sdf_after(module, monkeypatch, text=_OPENSTA_SDF) -> None:
     """Let the stubbed session run, then put real OpenSTA output where its
-    ``write_sdf`` line points, as the real engine would."""
+    ``write_sdf`` line points, as the real engine would. ``text`` may be a
+    callable of that path, for an engine whose output differs between files."""
     inner = module.run_openroad
 
     def run(script_path, *args, **kwargs):
         result = inner(script_path, *args, **kwargs)
         for line in Path(script_path).read_text(encoding="utf-8").splitlines():
             if line.startswith("write_sdf "):
-                Path(line.split()[-1]).write_text(text, encoding="utf-8")
+                target = Path(line.split()[-1])
+                written = text if isinstance(text, str) else text(str(target))
+                target.write_text(written, encoding="utf-8")
         return result
 
     monkeypatch.setattr(module, "run_openroad", run)
@@ -290,7 +298,7 @@ def _sha256(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _sta_env(tmp_path, monkeypatch, sdf_text: str = _OPENSTA_SDF, **overrides):
+def _sta_env(tmp_path, monkeypatch, sdf_text=_OPENSTA_SDF, **overrides):
     from test_post_route_sta import _setup_success_env, _stub_openroad_success
 
     (tmp_path / "top.spef").write_text("*D_NET clk 0.01\n*END\n", encoding="utf-8")
@@ -311,7 +319,7 @@ def test_sta_sdf_time_unit_delivers_converted_file_and_reports_it(
 
     sdf_file = tmp_path / ".klt" / "sta" / "top.tt_025C_1v80.sdf"
     delivered = sdf_file.read_text(encoding="utf-8")
-    assert delivered == convert_sdf_text(_OPENSTA_SDF, "1ns")[0]
+    assert delivered == convert_sdf_text(_DELIVERED_SDF, "1ns")[0]
     assert report["sdf"] == {
         "path": None,
         "scope": "external",
@@ -321,13 +329,13 @@ def test_sta_sdf_time_unit_delivers_converted_file_and_reports_it(
     }
 
 
-def test_sta_without_unit_reports_the_engine_file_unchanged(tmp_path, monkeypatch):
+def test_sta_without_unit_changes_only_the_engine_files_date(tmp_path, monkeypatch):
     request_path = _sta_env(tmp_path, monkeypatch, sdf=True)
 
     report = run_sta(request_path)
 
     sdf_file = tmp_path / ".klt" / "sta" / "top.tt_025C_1v80.sdf"
-    assert sdf_file.read_text(encoding="utf-8") == _OPENSTA_SDF
+    assert sdf_file.read_text(encoding="utf-8") == _DELIVERED_SDF
     assert set(report["sdf"]) == {"path", "scope", "content_hash"}
     assert report["sdf"]["content_hash"] == _sha256(sdf_file)
 
@@ -363,7 +371,7 @@ def test_sta_unsupported_construct_is_an_error_with_no_file(tmp_path, monkeypatc
 # --------------------------------------------------------------------------- #
 
 
-def _par_env(tmp_path, monkeypatch, **overrides):
+def _par_env(tmp_path, monkeypatch, sdf_text=_OPENSTA_SDF, **overrides):
     from test_place_and_route import (
         _setup_success_env,
         _stub_merge_def_to_gds,
@@ -378,7 +386,7 @@ def _par_env(tmp_path, monkeypatch, **overrides):
     _stub_openroad_success_with_post_route_spef(monkeypatch, writes_sdf=writes)
     _stub_merge_def_to_gds(monkeypatch)
     _stub_run_extract_for_post_route_spef(monkeypatch)
-    _write_fixture_sdf_after(place_and_route_sta, monkeypatch)
+    _write_fixture_sdf_after(place_and_route_sta, monkeypatch, sdf_text)
     return request_path
 
 
@@ -390,9 +398,8 @@ def test_par_unit_delivers_converted_file_and_reports_it(tmp_path, monkeypatch):
     spef_sta = run_place_and_route(request_path)["spef_sta"]
 
     sdf_file = Path(spef_sta["sdf_path"])
-    assert (
-        sdf_file.read_text(encoding="utf-8") == convert_sdf_text(_OPENSTA_SDF, "1ns")[0]
-    )
+    delivered = sdf_file.read_text(encoding="utf-8")
+    assert delivered == convert_sdf_text(_DELIVERED_SDF, "1ns")[0]
     assert spef_sta["sdf_time_unit"] == "1ns"
     assert spef_sta["sdf_converted_from"] == "1ps"
     assert spef_sta["sdf_content_hash"] == _sha256(sdf_file)
@@ -403,7 +410,7 @@ def test_par_without_unit_adds_no_fields(tmp_path, monkeypatch):
 
     spef_sta = run_place_and_route(request_path)["spef_sta"]
 
-    assert Path(spef_sta["sdf_path"]).read_text(encoding="utf-8") == _OPENSTA_SDF
+    assert Path(spef_sta["sdf_path"]).read_text(encoding="utf-8") == _DELIVERED_SDF
     unit_keys = {"sdf_time_unit", "sdf_converted_from", "sdf_content_hash"}
     assert not unit_keys & set(spef_sta)
 

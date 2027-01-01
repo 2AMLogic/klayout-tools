@@ -485,7 +485,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `timing_derate` | object | Additive field (issue #7014), always present (hoisted to the top level on a `corners` response, never repeated per corner). `{"applied": false}` when `constraints.timing_derate` was omitted or `null`; otherwise `{"applied": true, "early": <number or null>, "late": <number or null>}` — a side the request did not give is `null` (not derated), never copied from the other. Check it before comparing slack against a flow whose SDC applies `set_timing_derate`. |
 | `io_constraints` | object | Additive field (issue #11279), always present at the top level of both response shapes (hoisted once on a `corners` response, never repeated per corner). The I/O delays and output loads every analyzed corner applied, under their request names: `input_delay_ns`/`output_delay_ns` are the all-port default delays, `input_delays`/`output_delays` the per-port delay maps (each entry carries only the `min_ns`/`max_ns` bounds, `clock` and `reference_pin` the request gave -- an omitted bound stays absent, never filled from the scalar default; a derived `after_port` entry carries `after_port`/`delay_ns` instead of bounds), and `output_load_pf`/`output_loads` the output load and its per-port overrides. A field the request omitted or gave as an empty map is `null`; an explicit zero is `0.0`. A per-corner bound (issue #11280) is echoed in its map form. Driving cells and input transitions are not part of the block. See "Applied I/O constraints echo" below. |
 | `spef_annotation` | object \| null | `null` unless `request.spef` was given. See "Annotation evidence" below for the field shapes — and read it before quoting a SPEF-annotated timing number as a real-parasitics measurement. |
-| `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
+| `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. The file is delivered with a fixed header `DATE` (issue #12499), so the digest does not carry the time of the run. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: using the extracted parasitics with a `spef`, or the session's DEF or netlist wire model otherwise (see `wire_load`). Per `corners[]` entry on a multi-corner response. Each class carries a `limit_census` (issue #11278): how many pins or checks had a limit, how many had none, how many the engine skipped. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `engine_netlist` | object \| omitted | Additive field (issue #11854), present only when the `verilog` netlist carries instance parameter overrides and OpenSTA therefore read a derived copy (hoisted to the top level on a `corners` response). `{path, scope, content_hash, removed_parameter_overrides}`: the copy's identity and what it leaves out. `verilog_path` and `provenance.input` still name and hash the netlist you supplied. See "Parameter overrides" below. |
@@ -2088,9 +2088,27 @@ timing numbers that corner's session reports:
   Any earlier file at the same path is removed before the session runs, so a
   re-run overwrites cleanly and a stale file can never be reported as this
   run's output.
-- **`content_hash` names the bytes, not a reproducible value.** OpenSTA
-  stamps a `(DATE ...)` line into the header, so two runs of the same request
-  write different bytes; cite the hash of the file you actually consume.
+- **The delivered header carries a fixed `DATE`, not the time of the run
+  (issue #12499).** OpenSTA's `write_sdf` stamps the wall clock into the file
+  it writes, for example `(DATE "Fri Jan  1 13:58:51 2027")`. When the session
+  ends, klt replaces that value with `(DATE "Thu Jan 01 00:00:00 1970")`, the
+  value `klt extract --spef` gives `*DATE`. It does so before any
+  `sdf_time_unit` rewrite and before the file is hashed, in this verb and in
+  `klt place-and-route`'s `post_route_sdf` alike.
+  - **Only the quoted value changes.** Names, formatting, delays, timing
+    checks and line endings keep their bytes. A file with no header `DATE`
+    clause is delivered as written: none is added. A `DATE` inside a comment,
+    a quoted string or a `CELL` is not the header clause and is left alone.
+  - **`content_hash` is the digest of the delivered file**, the one on disk
+    when the run returns, so it still identifies the exact bytes a consumer
+    reads. Two runs whose engine output differs only in that timestamp now
+    deliver byte-identical files with equal `content_hash`; a changed delay
+    changes both. The engine's own timestamp is not kept.
+  - **A file exported before this change** keeps the engine's date and the
+    digest reported with it. Rewriting the date by hand afterwards makes the
+    file disagree with its report; re-export it instead.
+  - **`--check --rerun` still does not compare this digest** — see
+    [`--check` / `--rerun`](#--check----rerun-issue-5841).
 - **The file is in the Liberty `time_unit`** unless `sdf_time_unit` asks
   otherwise — see [below](#explicit-sdf-time-unit-sdf_time_unit-issue-8332).
 - **Set/reset arcs are written as zero** unless `sdf_preset_clear_arcs` asks
@@ -5558,8 +5576,15 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
   `pdk.version` / `pdk.commit` and `engine_version` (tool churn, not evidence
   drift), the run-scoped `engine_log` object (a fresh `invocation_id` and the
   log paths named after it, at the top level and in every `corners[]` entry),
-  and `sdf.content_hash` (OpenSTA stamps a `(DATE ...)` header, so the digest
-  is not reproducible). Everything else, including every `{path, scope}`
+  and `sdf.content_hash`, at the top level and in every `corners[]` entry.
+  That digest was excluded because OpenSTA's `(DATE ...)` timestamp made it
+  differ on every run. The delivered `DATE` is fixed since issue #12499, so
+  two runs now agree on it, but the exclusion stands: a report committed
+  before that change carries the digest of a dated file and would read
+  `drifted` until regenerated, and comparing it is a separate decision. So
+  `--rerun` does not report a changed SDF delay through this digest; compare
+  the `content_hash` of two reports, or the files, directly. Only the digest
+  is left out of the `sdf` record. Everything else, including every `{path, scope}`
   envelope and `provenance.request_sha256`, is compared as-is: both sides are
   produced by the same code, so a committed report needs no extra
   normalization. The fresh report is embedded as `fresh`.
