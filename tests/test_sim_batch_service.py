@@ -46,7 +46,7 @@ def test_happy_path_submits_stages_waits_and_collects(worker, tmp_path, capsys):
     assert sorted(stored.uploaded) == sorted(i["path"] for i in body["inputs"])
     (ready,) = worker.called("POST", "/ready")
     jsonschema.validate(ready[2], schema("request-ready"))
-    assert worker.called("POST", "/outputs")
+    assert len(worker.called("POST", "/outputs")) == 1
     service = report["environment"]["remote"]["service"]
     assert service["request_id"] == body["job_id"]
     assert (service["state"], service["replayed"]) == ("done", False)
@@ -57,6 +57,7 @@ def test_happy_path_submits_stages_waits_and_collects(worker, tmp_path, capsys):
     # The key goes to the service and nowhere else.
     assert worker.transfer_headers
     assert all("Authorization" not in h for h in worker.transfer_headers)
+    assert all("If-Match" not in h for h in worker.transfer_headers)
     assert KEY not in err and KEY not in json.dumps(report)
     # No presigned URL is printed either.
     assert "/store/" not in err
@@ -244,6 +245,7 @@ def test_cancel_records_the_cancel_and_claims_no_termination(
 ):
     body = fixture("request-create-sim")
     worker.create(body)
+    worker.requests[body["job_id"]].document["admission"] = 7
 
     code = main(
         ["sim", "--cancel", body["job_id"], "--backend", "batch-service"]
@@ -254,7 +256,9 @@ def test_cancel_records_the_cancel_and_claims_no_termination(
     jsonschema.validate(fixture("cancel-recorded"), schema("cancel"))
     assert code == 0
     assert out["cancel"] == "recorded" and out["job_id"] == body["job_id"]
-    assert worker.called("DELETE", body["job_id"])
+    assert [(verb, path) for verb, path, _ in worker.calls] == [
+        (verb, f"/v1/requests/{body['job_id']}") for verb in ("GET", "DELETE")
+    ]
     assert worker.requests[body["job_id"]].document["cancel_requested"] is True
     # The host default selects the same route, and the text claims no kill.
     monkeypatch.setenv("KLT_SIM_BACKEND", "batch-service")
@@ -276,6 +280,7 @@ def test_cancel_of_an_unknown_job_reports_the_refusal(worker, capsys):
     assert code == 1
     envelope = json.loads(captured.out or captured.err)
     assert envelope["error"]["code"] == "batch_service_refused"
+    assert not worker.called("DELETE")
 
 
 def test_wait_for_capacity_is_sent_as_the_requests_wait(worker, tmp_path):

@@ -1,5 +1,6 @@
 {
   "id": "klt-sim-0123456789ab",
+  "admission": 1,
   "state": "staging",
   "owner": "sim-example-1-codex",
   "repo": "example-org/example-oscillator",

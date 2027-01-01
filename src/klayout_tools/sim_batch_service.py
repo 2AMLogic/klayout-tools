@@ -48,6 +48,7 @@ from .sim_batch_job_timeout import resolve_poll_interval_s, resolve_poll_timeout
 from .sim_batch_knobs import _resolve_interrupted_grace_s, _resolve_runner_version_check
 from .sim_batch_models import _validate_batch_models_lib, _validate_batch_pdk_root
 from .sim_batch_netlist import BatchNetlist, job_netlist
+from .sim_batch_service_admission import Admission
 from .sim_batch_service_errors import (
     BACKEND,
 )
@@ -66,7 +67,6 @@ from .sim_batch_service_submit import (
     _NO_BINARY,
     _NO_STORE,
     _Job,
-    record_cancel,
 )
 from .sim_errors import SimError
 from .sim_remote import ShardResult, _run_sharded
@@ -117,13 +117,12 @@ def with_estimate(
 
 
 def cancel_request(job_id: str) -> dict[str, Any]:
-    """``DELETE /v1/requests/{id}``. The service records the cancel; the
-    fleet's launcher acts on it, so this never reports a termination. An
-    answer that does not acknowledge this job's cancel is an error."""
+    """Read the current admission and request its cancellation. The service
+    acknowledges the request. Only the fleet's launcher can stop the job."""
     if not _JOB_ID_RE.fullmatch(job_id):
         raise SimError(f"{job_id!r} is not a batch job id")
     try:
-        record_cancel(_open_client(), job_id)
+        Admission.current(_open_client(), job_id).cancel()
     except BatchError as exc:
         raise as_sim_error(exc) from exc
     return {"job_id": job_id, "backend": BACKEND, "cancel": "recorded"}

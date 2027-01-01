@@ -3,7 +3,8 @@
 The schemas and example documents the `batch-service` backend of `klt sim`
 is written against: the client-facing half of the batch fleet's launch
 service contract (its configuration, request, error and cancel documents,
-and the golden cases for the hold arithmetic).
+and the golden cases for the hold arithmetic). The source revision is
+`0fd9b034e6` of the Stage 1 contract.
 
 - `schema/` holds the JSON Schemas, unchanged.
 - `fixtures/` holds the example documents, with identifying values replaced

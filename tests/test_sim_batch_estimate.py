@@ -205,6 +205,7 @@ _SCHEMA_OF = {
     "config": "config",
     "hold-cases": "hold-cases",
     "request-create-sim": "request-create",
+    "request-outputs-interrupted": "request-outputs",
     "request-ready": "request-ready",
     "cancel-recorded": "cancel",
 }

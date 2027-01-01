@@ -29,6 +29,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ._jsonnum import is_int
+from .sim_batch_service_admission import Admission
 from .sim_batch_service_errors import (
     BAD_RESPONSE_CODE,
     DOWNLOAD_FAILED_CODE,
@@ -37,7 +38,7 @@ from .sim_batch_service_errors import (
     TransferRejected,
     service_word,
 )
-from .sim_batch_service_http import ServiceClient, get_file, post_file
+from .sim_batch_service_http import get_file, post_file
 
 #: A URL this close to its expiry is not started on: ask for a fresh one.
 EXPIRY_MARGIN_S = 30.0
@@ -144,41 +145,52 @@ def output_destination(root: str, path: str) -> str:
     return os.path.join(root, *segments)
 
 
+def _final_outputs(document: dict[str, Any]) -> Any:
+    """A concurrent reader can ask for a reclaimed attempt's partial files.
+    Only use URLs for the last paid attempt, including on refresh."""
+    listing = document.get("outputs")
+    if listing is None:
+        return None
+    attempts = document.get("attempts")
+    if isinstance(attempts, list):
+        for attempt in reversed(attempts):
+            if isinstance(attempt, dict) and attempt.get("state") == "released":
+                reservation = attempt.get("reservation_id")
+                if reservation and reservation == document.get(
+                    "outputs_reservation_id"
+                ):
+                    return listing
+                break
+    return None
+
+
 class Transfers:
     """The upload and download loops of one request."""
 
     def __init__(
         self,
-        client: ServiceClient,
-        job_id: str,
+        admission: Admission,
         *,
         interval_s: float,
         now: Callable[[], datetime] = _utc_now,
         post: Callable[..., None] = post_file,
         get: Callable[..., None] = get_file,
     ) -> None:
-        self._client = client
-        self._job_id = job_id
+        self._admission = admission
         self._pause_s = min(max(interval_s, _POLL_MIN_S), _POLL_MAX_S)
         self._now = now
         self._post = post
         self._get = get
 
-    @property
-    def _route(self) -> str:
-        return f"/v1/requests/{self._job_id}"
-
     def read(self) -> dict[str, Any]:
         """The request as the service holds it now."""
-        return self._client.call("GET", self._route, what="read the request")[1]
+        return self._admission.read()
 
     # -- inputs ------------------------------------------------------------ #
 
     def ask_uploads(self, failure: dict[str, Any] | None = None) -> dict[str, Any]:
         """Ask for fresh upload URLs, reporting ``failure`` when one failed."""
-        return self._client.call(
-            "POST", f"{self._route}/uploads", failure, what="ask for upload URLs"
-        )[1]
+        return self._admission.post("uploads", failure, what="ask for upload URLs")
 
     def _fresh_uploads(
         self, path: str, document: dict[str, Any], failed: int
@@ -249,9 +261,7 @@ class Transfers:
     def ready(self, inputs: Sequence[StagedInput]) -> dict[str, Any]:
         """Tell the service every input is uploaded, with each one's digest."""
         body = {"inputs": [{"path": i.path, "sha256": i.sha256} for i in inputs]}
-        return self._client.call(
-            "POST", f"{self._route}/ready", body, what="mark the inputs uploaded"
-        )[1]
+        return self._admission.post("ready", body, what="mark the inputs uploaded")
 
     # -- outputs ----------------------------------------------------------- #
 
@@ -279,17 +289,16 @@ class Transfers:
         """Ask for output URLs and wait for the launcher's next pass to mint
         them. The ask is repeated while waiting: it is how a caller whose
         URLs expired gets new ones."""
-        ask = f"{self._route}/outputs"
-        document = self._client.call("POST", ask, what="ask for the outputs")[1]
-        for poll in range(1, URL_POLLS + 1):
-            offered = self._usable(document.get("outputs"), done, dead)
-            if offered is not None:
-                return list(offered)
-            time.sleep(self._pause_s)
+        for poll in range(URL_POLLS):
+            if poll:
+                time.sleep(self._pause_s)
             if poll % REASK_EVERY == 0:
-                document = self._client.call("POST", ask, what="ask for the outputs")[1]
+                document = self._admission.post("outputs", what="ask for the outputs")
             else:
                 document = self.read()
+            offered = self._usable(_final_outputs(document), done, dead)
+            if offered is not None:
+                return list(offered)
         raise ServiceError(
             "the launch service offered no usable output URLs",
             code=DOWNLOAD_FAILED_CODE,

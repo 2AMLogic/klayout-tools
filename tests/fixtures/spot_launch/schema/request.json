@@ -6,6 +6,7 @@
   "additionalProperties": false,
   "required": [
     "id",
+    "admission",
     "state",
     "owner",
     "repo",
@@ -29,6 +30,11 @@
   "properties": {
     "id": {
       "$ref": "#/$defs/id"
+    },
+    "admission": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "The ledger admission this body describes, sent back as If-Match on every change. 0 on a request refused for budget before any grant"
     },
     "state": {
       "type": "string",
@@ -143,12 +149,12 @@
           }
         }
       ],
-      "description": "Signed URLs for the owning sim key only. Always null for ops and operator."
+      "description": "Signed URLs for the owning sim key only. Always null for ops and operator. An empty list when the request declares no inputs."
     },
     "uploads_generation": {
       "type": "integer",
       "minimum": 1,
-      "description": "Present while uploads is not null. POST .../uploads echoes it to report a failure against that set of URLs"
+      "description": "Present while uploads is a nonempty list. POST .../uploads echoes it to report a failure against that set of URLs"
     },
     "last_upload_failure": {
       "anyOf": [
@@ -233,6 +239,10 @@
         }
       ],
       "description": "Signed URLs for the owning sim key only. Always null for ops and operator."
+    },
+    "outputs_reservation_id": {
+      "$ref": "#/$defs/reservation_id",
+      "description": "Present while outputs is not null. The one attempt whose files are listed"
     },
     "attempts": {
       "type": "array",

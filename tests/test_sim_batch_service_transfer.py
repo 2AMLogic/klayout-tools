@@ -14,6 +14,7 @@ from helpers import spot_launch_client
 from helpers.spot_launch_client import write_request
 from helpers.spot_launch_fake import KEY, URL_LIFETIME_S, fixture
 from klayout_tools import sim
+from klayout_tools.sim_batch_service_admission import Admission
 from klayout_tools.sim_batch_service_errors import ServiceError
 from klayout_tools.sim_batch_service_http import (
     ServiceClient,
@@ -64,6 +65,17 @@ def staged_request(worker, tmp_path, sizes=(1832, 412)):
     return body, inputs
 
 
+def admission(body):
+    return Admission.current(ServiceClient(load_settings()), body["job_id"])
+
+
+def finished_request(worker):
+    body = fixture("request-create-sim")
+    worker.create(body)
+    worker.requests[body["job_id"]].document = fixture("request-done-after-reclaim")
+    return admission(body)
+
+
 def test_inputs_that_take_longer_than_one_url_lives_still_upload(worker, tmp_path):
     """Each upload here takes longer than a URL's whole lifetime, so the
     second input's first URL is dead by the time it is reached: the client
@@ -79,8 +91,7 @@ def test_inputs_that_take_longer_than_one_url_lives_still_upload(worker, tmp_pat
         clock[0] += timedelta(seconds=URL_LIFETIME_S + 60)
 
     transfers = Transfers(
-        ServiceClient(load_settings()),
-        body["job_id"],
+        admission(body),
         interval_s=0.0,
         now=lambda: clock[0],
         post=slow_post,
@@ -99,7 +110,7 @@ def test_inputs_that_take_longer_than_one_url_lives_still_upload(worker, tmp_pat
 def test_an_upload_url_that_is_already_expired_is_never_posted_to(worker, tmp_path):
     worker.first_upload_lifetime_s = -1
     body, inputs = staged_request(worker, tmp_path)
-    transfers = Transfers(ServiceClient(load_settings()), body["job_id"], interval_s=0)
+    transfers = Transfers(admission(body), interval_s=0)
 
     transfers.upload_inputs(inputs, transfers.read())
 
@@ -140,8 +151,7 @@ def test_an_upload_lost_in_transit_is_reported_as_network(worker, tmp_path):
             raise ServiceError("lost", code="batch_service_upload_failed")
         post_file(url, fields, source, size)
 
-    client = ServiceClient(load_settings())
-    transfers = Transfers(client, body["job_id"], interval_s=0, post=drop_first)
+    transfers = Transfers(admission(body), interval_s=0, post=drop_first)
     transfers.upload_inputs(inputs, transfers.read())
 
     assert worker.upload_failures == [
@@ -157,7 +167,7 @@ def test_an_upload_lost_in_transit_is_reported_as_network(worker, tmp_path):
 
 def test_upload_urls_without_a_generation_are_a_bad_response(worker, tmp_path):
     body, inputs = staged_request(worker, tmp_path)
-    transfers = Transfers(ServiceClient(load_settings()), body["job_id"], interval_s=0)
+    transfers = Transfers(admission(body), interval_s=0)
     document = transfers.read()
     del document["uploads_generation"]
 
@@ -201,8 +211,7 @@ def test_an_output_url_the_store_refuses_is_replaced_by_asking_again(worker, tmp
 
 def test_outputs_are_downloaded_into_their_directories(worker, tmp_path):
     worker.outputs = {"report.json": b"{}", "artifacts/a/b.log": b"log\n"}
-    body, _ = staged_request(worker, tmp_path)
-    transfers = Transfers(ServiceClient(load_settings()), body["job_id"], interval_s=0)
+    transfers = Transfers(finished_request(worker), interval_s=0)
     target = tmp_path / "collected"
     target.mkdir()
 
@@ -212,9 +221,25 @@ def test_outputs_are_downloaded_into_their_directories(worker, tmp_path):
     assert (target / "artifacts" / "a" / "b.log").read_bytes() == b"log\n"
 
 
+def test_a_reclaimed_attempts_partial_outputs_are_never_collected(worker, tmp_path):
+    finished = finished_request(worker)
+    old = fixture("request-outputs-interrupted")["reservation_id"]
+    worker.script(
+        "outputs",
+        200,
+        {
+            **finished.document,
+            "outputs": [],
+            "outputs_reservation_id": old,
+        },
+    )
+    transfers = Transfers(finished, interval_s=0)
+    assert transfers.download_outputs(str(tmp_path)) == ["report.json"]
+    assert len(worker.called("POST", "/outputs")) == 2
+
+
 def test_a_truncated_download_is_not_kept(worker, tmp_path):
     worker.outputs = {"report.json": b"{}"}
-    body, _ = staged_request(worker, tmp_path)
     original = worker._output_entries
 
     def overstated(stored):
@@ -223,7 +248,7 @@ def test_a_truncated_download_is_not_kept(worker, tmp_path):
         return entries
 
     worker._output_entries = overstated
-    transfers = Transfers(ServiceClient(load_settings()), body["job_id"], interval_s=0)
+    transfers = Transfers(finished_request(worker), interval_s=0)
     target = tmp_path / "collected"
     target.mkdir()
 

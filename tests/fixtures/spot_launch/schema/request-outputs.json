@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://2amlogic.com/schema/spot-launch/stage1/request-outputs.json",
+  "title": "POST /v1/requests/{id}/outputs body (contract 15.3). An empty object asks for the attempt that ended the request",
+  "type": "object",
+  "properties": {
+    "reservation_id": {
+      "$ref": "#/$defs/reservation_id"
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "reservation_id": {
+      "type": "string",
+      "pattern": "^r-[0-9A-HJKMNP-TV-Z]{26}$"
+    }
+  }
+}

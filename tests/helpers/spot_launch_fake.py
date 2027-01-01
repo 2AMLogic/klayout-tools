@@ -9,9 +9,8 @@ replayed submit is compared with the stored one whole, as the contract says.
 
 The request moves on as the client reads it, the way the real one moves as
 the fleet's launcher acts: ``staging`` (upload URLs after ``mint_after``
-reads) -> ``queued`` once the inputs are marked ready -> ``active`` after
-``queue_reads`` reads -> ``end_state`` after ``active_reads`` reads. The
-attributes on :class:`FakeWorker` script the departures from that.
+reads) -> ``queued`` once ready -> ``active`` -> ``end_state``. The job status
+can be final for several reads before termination is confirmed.
 """
 
 from __future__ import annotations
@@ -85,7 +84,7 @@ def sim_report(
     )
 
 
-_REQUEST_SCHEMA = schema("request")
+_REQUEST_VALIDATOR = jsonschema.Draft202012Validator(schema("request"))
 _UPLOAD_FAILURE_SCHEMA = schema("upload-failure")
 
 
@@ -116,14 +115,12 @@ class FakeWorker:
         self.requests: dict[str, _Request] = {}
         self.calls: list[tuple[str, str, Any]] = []
         self.transfer_headers: list[dict[str, str]] = []
-        # -- the script ---------------------------------------------------- #
-        #: Answers given, in order, before a call is served normally:
-        #: ``(status, body)`` per route key (``create``, ``read``, ``config``,
-        #: ``cancel``, ``uploads``, ``ready``).
+        #: Answers given, in order, before a route is served normally.
         self.scripted: dict[str, list[tuple[int, dict[str, Any]]]] = {}
         self.mint_after = 1
         self.queue_reads = 1
         self.active_reads = 1
+        self.termination_reads = 3
         self.stay_queued = False
         self.last_refusal: dict[str, Any] | None = None
         self.end_state = "done"
@@ -144,8 +141,6 @@ class FakeWorker:
         self._server.daemon_threads = True
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
 
-    # -- lifecycle --------------------------------------------------------- #
-
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self._server.server_address[1]}"
@@ -158,8 +153,6 @@ class FakeWorker:
         self._server.server_close()
         self._thread.join(timeout=5)
 
-    # -- what tests read --------------------------------------------------- #
-
     def called(self, method: str, suffix: str = "") -> list[tuple[str, str, Any]]:
         return [c for c in self.calls if c[0] == method and c[1].endswith(suffix)]
 
@@ -169,8 +162,6 @@ class FakeWorker:
 
     def script(self, route: str, status: int, body: dict[str, Any]) -> None:
         self.scripted.setdefault(route, []).append((status, body))
-
-    # -- the service ------------------------------------------------------- #
 
     def _stamp(self, seconds: float) -> str:
         moment = self.now() + timedelta(seconds=seconds)
@@ -187,13 +178,11 @@ class FakeWorker:
         if stored is not None:
             if stored.body != body:
                 return 409, fixture("error-idempotency-conflict")
-            if stored.document["state"] == "expired":
-                # Never launched, its hold released: evaluated anew.
-                stored.document.update(state="staging", uploads=None)
-                stored.reads, stored.mint_in = 0, self.mint_after
-            return 200, self._view(stored)
+            if stored.document["state"] != "expired":
+                return 200, self._view(stored)
         document = fixture("request-accepted")
         document.update(
+            admission=stored.document["admission"] + 1 if stored else 1,
             id=body["job_id"],
             repo=body["repo"],
             issue=body["issue"],
@@ -214,11 +203,12 @@ class FakeWorker:
             document["uploads_generation"] = stored.generation
         # The one departure: these URLs are this loopback server's.
         secured = json.dumps(document).replace(self.url, "https://store.example")
-        jsonschema.validate(json.loads(secured), _REQUEST_SCHEMA)
+        _REQUEST_VALIDATOR.validate(json.loads(secured))
         return document
 
     def _upload_entries(self, stored: _Request) -> list[dict[str, Any]]:
         job_id = stored.document["id"]
+        admission = stored.document["admission"]
         first = stored.generation == 1
         lifetime = self.first_upload_lifetime_s if first else URL_LIFETIME_S
         return [
@@ -226,7 +216,7 @@ class FakeWorker:
                 "path": item["path"],
                 "url": f"{self.url}/store/upload/{job_id}/{stored.generation}",
                 "fields": {
-                    "key": f"service-uploads/1/{job_id}/{item['path']}",
+                    "key": f"service-uploads/{admission}/{job_id}/{item['path']}",
                     "policy": "cG9saWN5",
                     "x-amz-signature": f"{stored.generation:064x}",
                 },
@@ -234,6 +224,20 @@ class FakeWorker:
             }
             for item in stored.body["inputs"]
         ]
+
+    def _finish(self, stored: _Request) -> None:
+        """Mirror the guest first. Only release its reservation on termination."""
+        document = stored.document
+        if self.job_status is None:
+            document.pop("job_status", None)
+        else:
+            document["job_status"] = dict(self.job_status)
+        if stored.reads >= self.active_reads + self.termination_reads:
+            attempt = fixture("request-done-after-reclaim")["attempts"][-1]
+            attempt.update(n=1, end_reason=self.end_reason)
+            document.update(
+                state=self.end_state, end_reason=self.end_reason, attempts=[attempt]
+            )
 
     def _advance(self, stored: _Request) -> None:
         document = stored.document
@@ -256,14 +260,12 @@ class FakeWorker:
                 document.update(state="active", job_status=job_status("running"))
                 stored.reads = 0
         elif state == "active" and stored.reads >= self.active_reads:
-            document["state"] = self.end_state
-            document["end_reason"] = self.end_reason
-            if self.job_status is None:
-                document.pop("job_status", None)
-            else:
-                document["job_status"] = dict(self.job_status)
+            self._finish(stored)
         if stored.outputs_asked > stored.outputs_generation:
             stored.outputs_generation = stored.outputs_asked
+            document["outputs_reservation_id"] = document["attempts"][-1][
+                "reservation_id"
+            ]
             document["outputs"] = self._output_entries(stored)
 
     def outputs_of(self, stored: _Request) -> dict[str, bytes]:
@@ -294,8 +296,6 @@ class FakeWorker:
         return 200, self._view(stored)
 
     def ask_uploads(self, job_id: str, body: Any) -> tuple[int, dict[str, Any]]:
-        if (answer := self._scripted("uploads")) is not None:
-            return answer
         stored = self.requests[job_id]
         document = stored.document
         if document["state"] != "staging":
@@ -311,8 +311,6 @@ class FakeWorker:
         return 200, self._view(stored)
 
     def ready(self, job_id: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        if (answer := self._scripted("ready")) is not None:
-            return answer
         stored = self.requests[job_id]
         declared = {item["path"]: item["sha256"] for item in stored.body["inputs"]}
         sent = {item["path"]: item["sha256"] for item in body["inputs"]}
@@ -328,12 +326,15 @@ class FakeWorker:
 
     def ask_outputs(self, job_id: str) -> tuple[int, dict[str, Any]]:
         stored = self.requests[job_id]
+        if (
+            stored.document["state"] not in ("done", "failed", "cancelled")
+            or not stored.document["attempts"]
+        ):
+            return 409, {"error": "outputs_unavailable"}
         stored.outputs_asked += 1
         return 200, self._view(stored)
 
     def cancel(self, job_id: str) -> tuple[int, dict[str, Any]]:
-        if (answer := self._scripted("cancel")) is not None:
-            return answer
         stored = self.requests.get(job_id)
         if stored is None:
             return 404, {"error": "not_found"}
@@ -341,8 +342,6 @@ class FakeWorker:
         if stored.document["state"] in ("staging", "queued"):
             stored.document.update(state="cancelled", end_reason="cancelled")
         return 200, {**fixture("cancel-recorded"), "id": job_id}
-
-    # -- the object store behind the presigned URLs ------------------------ #
 
     def store_upload(self, job_id: str, generation: int, raw: bytes, boundary: bytes):
         stored = self.requests[job_id]
@@ -355,6 +354,7 @@ class FakeWorker:
         if (
             generation != stored.generation
             or entry is None
+            or key != entry["fields"]["key"]
             or entry["expires_at"] <= self._stamp(0)
         ):
             return 403, b"<Error><Code>AccessDenied</Code>policy expired</Error>"
@@ -448,6 +448,17 @@ class _Handler(BaseHTTPRequestHandler):
         if route is None:
             return 404, {"error": "not_found"}
         job_id, action = route.groups()
+        if method != "GET":
+            stored = worker.requests.get(job_id)
+            if stored is None:
+                return 404, {"error": "not_found"}
+            match = self.headers.get("If-Match")
+            if match is None:
+                return 428, {"error": "admission_required"}
+            if match != f'"{stored.document["admission"]}"':
+                return 412, fixture("error-admission-changed")
+            if scripted := worker._scripted(action[1:] if action else "cancel"):
+                return scripted
         served: dict[tuple[str, str | None], Callable[[], tuple[int, Any]]] = {
             ("GET", None): lambda: worker.read(job_id),
             ("DELETE", None): lambda: worker.cancel(job_id),

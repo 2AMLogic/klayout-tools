@@ -302,9 +302,11 @@ def test_a_refused_shard_rolls_back_its_sibling_as_far_as_confirmed(
 
 
 def test_cancel_needs_the_services_acknowledgement(worker, capsys):
+    body = fixture("request-create-sim")
+    worker.create(body)
     worker.script("cancel", 200, {})
 
-    code = main(["sim", "--cancel", "klt-sim-a", "--backend", "batch-service"])
+    code = main(["sim", "--cancel", body["job_id"], "--backend", "batch-service"])
 
     captured = capsys.readouterr()
     assert code == 1
@@ -395,6 +397,7 @@ def test_the_concurrency_limit_bounds_the_jobs_in_flight(worker, tmp_path):
 
     assert report["errored"] == 0 and len(worker.requests) == 2
     first, second = (body["job_id"] for body in worker.creates[:2])
+    assert worker.requests[second].document["admission"] == 2
     assert worker.creates[2:] == worker.creates[:2]
     calls = [(method, path) for method, path, _ in worker.calls]
     assert calls.index(("POST", f"/v1/requests/{first}/outputs")) < calls.index(
@@ -436,6 +439,7 @@ def test_a_refused_replay_keeps_the_id_it_says_nothing_about(worker, tmp_path):
     ("status", "body", "kept"),
     [
         (409, {"error": "uploads_closed"}, False),
+        (409, {"error": "outputs_unavailable"}, True),
         (503, fixture("error-budget-unavailable"), True),
     ],
 )

@@ -171,9 +171,9 @@ class ServiceClient:
     """JSON calls against one launch service.
 
     Every route this client uses is safe to repeat: reads, and writes the
-    service makes idempotent on the request id. So a lost response, a gateway
-    error and the service's own "retry" answers are all sent again, a bounded
-    number of times, with the same body."""
+    service makes idempotent on the request id and admission. Lost responses,
+    gateway errors and the service's own "retry" answers are retried a bounded
+    number of times, with the same body and precondition."""
 
     def __init__(
         self, settings: ServiceSettings, *, timeout: float = CALL_TIMEOUT_S
@@ -189,9 +189,11 @@ class ServiceClient:
         return "ServiceClient(<launch service>)"
 
     def _once(
-        self, method: str, path: str, body: dict[str, Any] | None
+        self, method: str, path: str, body: dict[str, Any] | None, admission: int | None
     ) -> tuple[int, Any, str | None]:
         headers = dict(self._headers)
+        if admission is not None:
+            headers["If-Match"] = f'"{admission}"'
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
@@ -221,7 +223,13 @@ class ServiceClient:
         return status, payload, header
 
     def call(
-        self, method: str, path: str, body: dict[str, Any] | None = None, *, what: str
+        self,
+        method: str,
+        path: str,
+        body: dict[str, Any] | None = None,
+        *,
+        what: str,
+        admission: int | None = None,
     ) -> tuple[int, dict[str, Any]]:
         """One service call: ``(status, body)`` of a 2xx answer, else
         :class:`ServiceError`. ``what`` names the call in messages."""
@@ -233,7 +241,7 @@ class ServiceClient:
             failure: ServiceError
             hint: float | None = None
             try:
-                status, payload, header = self._once(method, path, body)
+                status, payload, header = self._once(method, path, body, admission)
             except (OSError, http.client.HTTPException) as exc:
                 failure = ServiceError(
                     f"cannot reach the launch service to {what}: {type(exc).__name__}",
@@ -270,6 +278,9 @@ def _backoff_s(attempt: int) -> float:
 
 
 def _retryable(status: int, error: str | None) -> bool:
+    # The request may have closed before its final outputs became available.
+    if status == 409:
+        return error == "outputs_unavailable"
     return status in _RETRYABLE_STATUSES or (
         status == 503 and error in RETRYABLE_ERRORS
     )

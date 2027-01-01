@@ -13,10 +13,40 @@ from __future__ import annotations
 
 import signal
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from . import sim_batch_launch_process as launch_process
+from ._broken_pipe import print_diagnostic
+from .remote_launcher import _signal_handlers_install, _signal_handlers_restore
 from .sim_batch_contract import BatchClientInterrupted
+
+
+@contextmanager
+def interruptible_wait(job_id: str, message: str) -> Iterator[None]:
+    """Interrupt a wait with the backend's recovery instructions. Only the
+    main thread can install signal handlers, so shard workers poll unwrapped."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _handle(signum: int, _frame: Any) -> None:
+        raise BatchClientInterrupted(
+            f"client terminated by {signal.Signals(signum).name} {message}",
+            job_id=job_id,
+            signum=signum,
+        )
+
+    previous: dict[int, Any] = {}
+    _signal_handlers_install(previous, _handle)
+    try:
+        yield
+    except BatchClientInterrupted as exc:
+        print_diagnostic(f"klt sim: {exc}")
+        raise
+    finally:
+        _signal_handlers_restore(previous)
 
 
 def _client_interrupted(abort: threading.Event) -> None:

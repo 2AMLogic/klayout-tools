@@ -1,0 +1,4 @@
+{
+  "error": "admission_changed",
+  "message": "this request was admitted again after the response you hold; read it before you change it"
+}

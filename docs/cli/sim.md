@@ -9160,6 +9160,13 @@ than one URL lives still completes. Each failed upload is reported to the
 service by its status and error code only, and is retried with the next set of
 URLs, up to four times. No URL is printed or logged.
 
+The fleet can report a finished job while the service still shows an active
+request. `klt sim` waits for the service to confirm termination before it
+asks for outputs. It collects the last paid attempt's files and ignores
+partial files from earlier attempts. If the service replies
+`outputs_unavailable`, the client retries within its usual retry limit.
+If the files stay unavailable, the job ID is kept for another run.
+
 **A failing measurement is a result.** The service reports a job whose
 `klt sim` found a failing or errored corner only as `failed`. `klt sim` then
 reads the job's own report: one that covers every unit and is not a pass is
@@ -9170,8 +9177,8 @@ run not yet seen to finish is kept in `<outdir>/batch-service-requests.json`
 with its job IDs and the exact requests posted. The same request run again
 from the same output directory posts them again unchanged, whatever the
 service's rates are by then, and the service answers with the requests it
-already holds. A run stopped with Ctrl-C while its job is staged or queued
-leaves the request with the service for that reason.
+already holds. Stopping the client with Ctrl-C during staging, queueing or
+polling leaves the request with the service.
 
 - A run split into several jobs keeps every ID until the whole result is in.
   If one job is lost, the next run collects the finished ones again and does
@@ -9186,11 +9193,16 @@ leaves the request with the service for that reason.
 - A changed request is a different run. Requests the output directory still
   records for another run are named in a notice.
 
-**Cancel.** `klt sim --cancel JOB_ID --backend batch-service` records a
-cancel with the service and prints `cancel recorded`. The fleet's launcher
-stops the job on its next pass; nothing is terminated from the submitting
-host. If the service does not acknowledge the cancel of that job, the command
-fails.
+**Cancel.** `klt sim --cancel JOB_ID --backend batch-service` looks up the
+current admission for that ID and asks the service to cancel it. It prints
+`cancel recorded` only after the service acknowledges that job's cancel.
+The fleet's launcher handles stopping the job.
+
+An expired request can be admitted again under the same ID. Every change
+names the admission it applies to. If the service reports
+`admission_changed`, the client reads the request again and stops. It leaves
+the new admission alone. Run the same command again to re-attach, or repeat
+the cancel command if you want to cancel the new admission.
 
 **Retries.** Answers that mean "not now" (the service could not confirm the
 request was stored, could not verify the binding, or could not read the

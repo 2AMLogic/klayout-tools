@@ -1,30 +1,23 @@
 """How a ``batch-service`` job is watched once its request is with the launch
 service: the request read as the fleet's ``status.json``, the command-runner
 seam :func:`klayout_tools.sim_batch._poll_and_collect` polls and collects
-through, and the signal handling of the wait before the job starts.
+through.
 """
 
 from __future__ import annotations
 
-import contextlib
 import json
 import shutil
-import signal
 import subprocess
 import tempfile
-import threading
-from collections.abc import Iterator
 from typing import Any
 
-from .remote_launcher import _signal_handlers_install, _signal_handlers_restore
 from .sim_batch_contract import (
     BATCH_TERMINAL_STATES,
-    BatchClientInterrupted,
     BatchError,
 )
 from .sim_batch_failure import classify_collected_report, read_collected_report
 from .sim_batch_service_errors import (
-    BACKEND,
     SERVICE_UNAVAILABLE_CODE,
     SERVICE_UNREACHABLE_CODE,
     ServiceError,
@@ -49,6 +42,10 @@ def status_document(document: dict[str, Any]) -> dict[str, Any] | None:
     status = dict(mirrored) if isinstance(mirrored, dict) else None
     state = document.get("state")
     if state not in _REQUEST_TERMINAL:
+        # A finished guest can still be awaiting termination. The service
+        # cannot offer the final attempt's outputs until the request ends.
+        if status is not None and status.get("state") in BATCH_TERMINAL_STATES:
+            status["state"] = "running"
         return status
     if status is not None and status.get("state") in BATCH_TERMINAL_STATES:
         return status
@@ -119,7 +116,10 @@ class _ServiceRunner:
         try:
             report = read_collected_report(self._fetch())
         except ServiceError as exc:
-            if exc.code in (SERVICE_UNREACHABLE_CODE, SERVICE_UNAVAILABLE_CODE):
+            if exc.error == "admission_changed" or exc.code in (
+                SERVICE_UNREACHABLE_CODE,
+                SERVICE_UNAVAILABLE_CODE,
+            ):
                 raise  # the result may be there: a re-run can still collect it
             return status
         except BatchError:
@@ -158,30 +158,3 @@ class _ServiceRunner:
         if status.get("state") == "failed":
             status = self._with_result(status)
         return subprocess.CompletedProcess(argv, 0, json.dumps(status), "")
-
-
-@contextlib.contextmanager
-def _interruptible(job_id: str) -> Iterator[None]:
-    """Turn SIGINT/SIGTERM into :class:`BatchClientInterrupted` while a job
-    is staged and queued. The request is left with the service, as ``batch``
-    leaves a launched job: the same command run again re-attaches to it."""
-    if threading.current_thread() is not threading.main_thread():
-        yield
-        return
-
-    def _handle(signum: int, _frame: Any) -> None:
-        raise BatchClientInterrupted(
-            f"client terminated by {signal.Signals(signum).name} while job "
-            f"{job_id} was staged or queued; the request is left with the launch "
-            "service: run the same command again to re-attach to it, or withdraw "
-            f"it with `klt sim --cancel {job_id} --backend {BACKEND}`",
-            job_id=job_id,
-            signum=signum,
-        )
-
-    previous: dict[int, Any] = {}
-    _signal_handlers_install(previous, _handle)
-    try:
-        yield
-    finally:
-        _signal_handlers_restore(previous)

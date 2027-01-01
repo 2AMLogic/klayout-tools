@@ -23,9 +23,9 @@ from ._broken_pipe import print_diagnostic
 from ._jsonnum import is_int
 from .sim_batch_contract import BatchError
 from .sim_batch_estimate import format_usd
+from .sim_batch_service_admission import Admission
 from .sim_batch_service_errors import (
     BACKEND,
-    BAD_RESPONSE_CODE,
     UPLOAD_FAILED_CODE,
     ServiceError,
     service_word,
@@ -73,7 +73,7 @@ class _Job:
     spec: BatchJobSpec | None = None
     inputs: list[StagedInput] = field(default_factory=list)
     body: dict[str, Any] = field(default_factory=dict)
-    document: dict[str, Any] = field(default_factory=dict)
+    admission: Admission | None = None
     submitted_at: str = ""
     staging: Any = None
 
@@ -101,19 +101,6 @@ def _holds_nothing(refused: ServiceError, known: bool) -> bool:
     if known or refused.unsettled or refused.error == "idempotency_conflict":
         return False
     return 400 <= (refused.status or 0) < 500 or refused.error in _POOL_REFUSALS
-
-
-def record_cancel(client: ServiceClient, job_id: str) -> None:
-    """``DELETE /v1/requests/{id}``, requiring the service's acknowledgement
-    that it recorded the cancel of this very job."""
-    route = f"/v1/requests/{job_id}"
-    answer = client.call("DELETE", route, what="cancel the request")[1]
-    if answer.get("id") != job_id or answer.get("cancel") != "recorded":
-        raise ServiceError(
-            f"the launch service did not confirm that it recorded the cancel of "
-            f"job {job_id}; the job may still run and hold budget",
-            code=BAD_RESPONSE_CODE,
-        )
 
 
 def _withdrawal(job: _Job, recorded: bool) -> str:
@@ -200,7 +187,7 @@ class _Submission:
                 code=INPUT_LIMIT_CODE,
             )
 
-    def _post(self, job: _Job) -> dict[str, Any]:
+    def _post(self, job: _Job) -> Admission:
         known = job.recorded is not None or job.sent
         job.sent = True
         try:
@@ -211,36 +198,26 @@ class _Submission:
             if _holds_nothing(exc, known):
                 job.outcome = RELEASED
             raise
-        if document.get("id") != job.job_id:
-            raise ServiceError(
-                "the launch service answered for a different request",
-                code=BAD_RESPONSE_CODE,
-            )
-        return document
-
-    def _read(self, job: _Job) -> dict[str, Any]:
-        return self.client.call(
-            "GET", f"/v1/requests/{job.job_id}", what="read the request"
-        )[1]
+        return Admission(self.client, job.job_id, document)
 
     def _replace(self, job: _Job, why: str) -> None:
         """Give ``job`` a new id, once its recorded request is known to be
         over. Until then a second request would hold budget beside it."""
         try:
-            document = self._read(job)
+            job.admission = Admission.current(self.client, job.job_id)
         except ServiceError as exc:
             if exc.error != "not_found":
                 raise
             # Never seen stored, but budget may be held for it: posting the
             # same body again is how the service settles which.
             job.body = job.recorded or job.body
-            document = {"state": "refused"}
+            job.admission = None
             try:
-                document = self._post(job)
+                job.admission = self._post(job)
             except ServiceError:
                 if job.outcome != RELEASED:
                     raise
-        state = document.get("state")
+        state = job.admission.document.get("state") if job.admission else "refused"
         ending = ""
         if state in ("staging", "queued"):
             ending = f" {self.withdraw(job)}."
@@ -254,6 +231,7 @@ class _Submission:
                 code=REQUEST_OPEN_CODE,
             )
         job.job_id, job.recorded, job.sent, job.outcome = "", None, False, OPEN
+        job.admission = None
         self._build(job)
 
     def prepare(self) -> None:
@@ -301,9 +279,9 @@ class _Submission:
         job.submitted_at = sim_batch._utc_now()
         replaced = ""
         try:
-            job.document = self._post(job)
-            if job.recorded is not None and _ended_unrun(job.document):
-                if job.document.get("state") != "expired":
+            job.admission = self._post(job)
+            if job.recorded is not None and _ended_unrun(job.admission.document):
+                if job.admission.document.get("state") != "expired":
                     replaced = "it ended without running"
         except ServiceError as exc:
             if job.recorded is None or exc.error != "idempotency_conflict":
@@ -312,9 +290,11 @@ class _Submission:
         if replaced:
             self._replace(job, replaced)
             self._save()
-            job.document = self._post(job)
+            job.admission = self._post(job)
+        assert job.admission is not None
+        document = job.admission.document
         held, expected = (
-            job.document.get("hold_usd_micros"),
+            document.get("hold_usd_micros"),
             job.body["estimate_usd_micros"],
         )
         if held != expected:
@@ -327,7 +307,7 @@ class _Submission:
         verb = "accepted" if job.recorded is None else "re-attached to"
         print_diagnostic(
             f"klt sim: batch job {job.job_id} {verb} by the launch service "
-            f"(state {service_word(job.document.get('state'))}); run the same command "
+            f"(state {service_word(document.get('state'))}); run the same command "
             f"again to re-attach, or withdraw it with `klt sim --cancel {job.job_id} "
             f"--backend {BACKEND}`"
         )
@@ -355,15 +335,16 @@ class _Submission:
     def withdraw(self, job: _Job) -> str:
         """Cancel a request that will not be collected and say what is known
         of it. Only a request read back as ended, unrun, is released."""
+        assert job.admission is not None
         try:
-            record_cancel(self.client, job.job_id)
+            job.admission.cancel()
         except BatchError:
             return _withdrawal(job, recorded=False)
         try:
-            document = self._read(job)
+            document = job.admission.read()
         except BatchError:
             return _withdrawal(job, recorded=True)
-        if document.get("id") == job.job_id and _ended_unrun(document):
+        if _ended_unrun(document):
             job.outcome = RELEASED
         return _withdrawal(job, recorded=True)
 

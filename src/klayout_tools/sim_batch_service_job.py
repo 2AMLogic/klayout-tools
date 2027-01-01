@@ -20,7 +20,9 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_corner_jobs import attribute_to_job
+from .sim_batch_interrupt import interruptible_wait
 from .sim_batch_service_errors import (
+    BACKEND,
     BUDGET_EXCEEDED_CODE,
     SERVICE_REFUSED_CODE,
     UPLOAD_FAILED_CODE,
@@ -29,7 +31,6 @@ from .sim_batch_service_errors import (
 )
 from .sim_batch_service_runner import (
     _REQUEST_TERMINAL,
-    _interruptible,
     _ServiceRunner,
 )
 from .sim_batch_service_submit import (
@@ -87,7 +88,8 @@ class _Run(_Submission):
     ) -> tuple[dict[str, Any], float]:
         """Upload the inputs, then wait until the request leaves the queue.
         Returns the request and the seconds it spent queued."""
-        document = job.document
+        assert job.admission is not None
+        document = job.admission.document
         uploaded = False
         began = time.monotonic()
         queued_at: float | None = None
@@ -137,6 +139,8 @@ class _Run(_Submission):
         except ServiceError as exc:
             if exc.error == "uploads_closed":
                 return document, True
+            if exc.error == "admission_changed":
+                raise  # The new admission is not ours to withdraw.
             raise self._abandon(job, exc) from None
 
     def _refuse_unstarted(
@@ -223,13 +227,17 @@ class _Run(_Submission):
         if (self.plan.max_concurrent or len(self.jobs)) < len(self.jobs):
             # This job waited for others, perhaps past its staging limit. The
             # same body again renews an expired request and is a read otherwise.
-            job.document = self._post(job)
+            job.admission = self._post(job)
+        assert job.admission is not None
         runner: _ServiceRunner | None = None
-        transfers = Transfers(
-            self.client, job.job_id, interval_s=self.config.poll_interval_s
+        transfers = Transfers(job.admission, interval_s=self.config.poll_interval_s)
+        interrupt_message = (
+            f"while waiting on job {job.job_id}. The request is left with the launch "
+            "service. Run the same command again to re-attach to it, or withdraw "
+            f"it with `klt sim --cancel {job.job_id} --backend {BACKEND}`"
         )
         try:
-            with _interruptible(job.job_id):
+            with interruptible_wait(job.job_id, interrupt_message):
                 document, waited_s = self._await_start(job, transfers)
             self._refuse_unstarted(job, document, waited_s)
             runner = _ServiceRunner(transfers, document, len(job.points))
@@ -245,6 +253,7 @@ class _Run(_Submission):
                     request=self.request,
                     measurements_spec=self.measurements_spec,
                     runner=runner,
+                    interrupt_message=interrupt_message,
                     sleep=_sleep,
                     timestamps={
                         "client_submitted_at": job.submitted_at,
