@@ -224,7 +224,7 @@ def test_check_detects_repin_of_stored_evidence(
 
 def test_cached_failure_keeps_pins_separate_across_items_and_parts(tmp_path):
     uri = f"artifact:{_key(REPO, 'a' * 64)}"
-    first = {"file": uri, "content_hash": INPUT_HASH}
+    first = {"file": uri, "pointer": "/first", "content_hash": INPUT_HASH}
     second = {"file": uri, "content_hash": "sha256:" + "b" * 64}
     lvs = _write(tmp_path, "lvs.json", LVS_MATCH_ENVELOPE)
     evidence = {"1": first, "8": uri, "11": [lvs, second, first]}
@@ -234,12 +234,17 @@ def test_cached_failure_keeps_pins_separate_across_items_and_parts(tmp_path):
     for item_id in (1, 8, 11):
         _assert_artifact_unmet(items[item_id], uri, "no_entry")
     assert items[1]["detail"]["expected_content_hash"] == INPUT_HASH
+    assert items[1]["detail"]["pointer"] == "/first"
     assert set(items[8]["detail"]) == {"artifact", "problem"}
     assert items[11]["detail"]["expected_content_hash"] == second["content_hash"]
+    assert "pointer" not in items[11]["detail"]
     claims = items[11]["detail"]["unverifiable_pins"]
-    assert [claim["expected_content_hash"] for claim in claims] == [
-        second["content_hash"],
-        INPUT_HASH,
+    assert [
+        (claim["part_index"], claim.get("pointer"), claim["expected_content_hash"])
+        for claim in claims
+    ] == [
+        (1, None, second["content_hash"]),
+        (2, "/first", INPUT_HASH),
     ]
 
 

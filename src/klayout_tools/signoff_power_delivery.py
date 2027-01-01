@@ -583,26 +583,23 @@ def _resolve_power_delivery_parts(
     specs: list[dict[str, Any]],
     repo_root: str | Path | None = None,
 ) -> tuple[dict[str, dict[str, Any]] | None, str | None, dict[str, Any]]:
-    """Resolve every part of T1 item 11's compound citation (issue #2025) and
-    index the resolutions by :func:`~klayout_tools.signoff._classify` kind.
-    All parts are resolved before validation so item 2 can compare every
-    cited layout digest. Item 11 reports the first failure in manifest order.
-    Whatever that is, ``detail.unverifiable_pins`` lists every pinned part
-    whose stored file was unavailable, so ``--check`` sees each pin (#12460).
+    """Resolve all item 11 parts before validation so item 2 sees every layout
+    digest. Index by kind, rejecting duplicates within a group (#5597).
 
-    Each part goes through :func:`~klayout_tools.signoff._resolve_evidence`,
-    as a single-artifact citation does, then :func:`_part_refusal`.
-    Duplicate kinds within a group are ``invalid_evidence`` (issue #5597):
-    use one group per stream."""
+    Report the first failure in manifest order. Keep each unavailable pin's
+    original position so ``--check`` detects moves even within one URI (#12460).
+    """
     from .signoff import _resolve_evidence
 
     resolved: list[tuple[dict[str, Any] | None, str | None, dict[str, Any]]] = []
-    for spec in specs:
+    claims = []
+    for index, spec in enumerate(specs):
         try:
             resolved.append((*_resolve_evidence(spec, repo_root), {}))
         except ArtifactUnavailable as exc:
             resolved.append((None, "artifact_unavailable", exc.detail))
-    claims = [detail for *_, detail in resolved if "expected_content_hash" in detail]
+            if "expected_content_hash" in exc.detail:
+                claims.append({"part_index": index, **exc.detail})
     pins = {"unverifiable_pins": claims} if claims else {}
 
     by_kind: dict[str, dict[str, Any]] = {}

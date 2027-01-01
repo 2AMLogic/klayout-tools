@@ -4631,14 +4631,17 @@ def _fold_kind_inputs(resolution: dict[str, Any], repo_root: str | Path | None) 
         )
 
 
-def _materialize_evidence_file(file: str, pin: str | None) -> str:
-    """Keep the claim on this file's failure, outside the URI cache (#12460)."""
+def _materialize_evidence_file(spec: dict[str, Any]) -> str:
+    """Attach the pin and pointer to this citation's failure, outside the URI cache."""
+    file = spec["file"]
     try:
         return materialize_citation(file) or file
     except ArtifactUnavailable as exc:
-        if pin is not None:
+        if (pin := spec.get("content_hash")) is not None:
             exc.detail.update(
-                expected_content_hash=pin, content_hash_pin=PIN_UNVERIFIABLE
+                expected_content_hash=pin,
+                content_hash_pin=PIN_UNVERIFIABLE,
+                **_citation_pointer(spec),
             )
         raise
 
@@ -4723,17 +4726,15 @@ def _resolve_evidence(
         local_file: str | None = None
         source_label = command_label
     else:
-        file = spec["file"]
-        local_file = _materialize_evidence_file(file, spec.get("content_hash"))
+        local_file = _materialize_evidence_file(spec)
         try:
             envelope = _read_envelope(local_file)
         except SignoffError:
             return None, _REASON_UNREADABLE_EVIDENCE
 
-        file_label = file
+        file_label = source_label = spec["file"]
         command_label = None
         exit_status = None
-        source_label = file
 
     # The parsed bytes narrowed to the one envelope this citation names --
     # the whole document, or (issue #2342) the value a `pointer` selects out
