@@ -158,6 +158,7 @@ from . import (
     sim_values_artifact,
     sim_waveform_artifact,
     sim_waveform_opts,
+    sim_windowed,
     sim_xyce_refusals,
 )
 
@@ -1178,15 +1179,11 @@ def _resolve_analysis_and_measurements(
             )
     _validate_no_dependent_meas_cards(measurements_spec)
     sim_steps.refuse_scalar_intermediate(measurements_spec)
-    # Issue #2868: a crossings series is a transient-time quantity.
+    # Check analysis kinds and declared time windows before dispatch.
     sim_crossings.validate_crossings_context(measurements_spec, analysis)
-    # Issue #3033: an energy window is a transient-time quantity too.
     sim_energy.validate_energy_context(measurements_spec, analysis)
-    # Issue #4592: likewise a stress window.
     sim_stress.validate_stress_context(measurements_spec, analysis)
-    # Issue #2947: so is a cycle-aligned mean.
     sim_cycle_mean.validate_cycle_mean_context(measurements_spec, analysis)
-    # Issue #2923: and a transfer metric is an AC-sweep quantity.
     sim_transfer_meas.validate_transfer_context(measurements_spec, analysis)
     # Issue #3160: a tian metric combines the named passes of `analysis.passes`.
     sim_tian.validate_tian_context(measurements_spec, analysis)
@@ -2411,6 +2408,7 @@ def _prepare_sim_request(
     )
     supply_maps = [point.supply_v for point in corner_points]
     sim_crossings.validate_supply_relative_levels(measurements_spec, supply_maps)
+    sim_windowed.validate_corners(measurements_spec, corner_points)
     sim_supply_relative.validate_limits(
         measurements_spec, supply_maps, monte_carlo_spec
     )
@@ -4827,6 +4825,7 @@ def _run_corner(
             terminal_voltage=terminal_voltage,
         )
         sim_terminal_voltage.clear_stale(terminal_voltage, corner_dir)
+        sim_windowed.clear_stale(measurements_spec, corner_dir)
 
         diagnostics: list[dict[str, str]] = list(include_diagnostics)
         diagnostics.extend(_par_call_cap_preflight(deck_path, is_xyce))
@@ -4950,15 +4949,12 @@ def _run_corner(
         # `spice`-form `Vout` still harvests from `vout = ...`. The *response*
         # below still echoes the caller's original `name` spelling.
         measurement_values = _parse_engine_measurements(log_text, engine)
-        # Issue #2868: crossings series are read from this corner's own working
-        # directory now, before it is cleaned up below -- so the reduced array is
-        # what leaves the corner, on every backend, whatever `keep_artifacts` is.
+        # Reduce the corner's private rawfiles before cleanup. Only the
+        # results leave the worker, independently of keep_artifacts.
         crossings = sim_crossings.extract_corner_crossings(
             measurements_spec, corner_dir, point.supply_v, analysis.get("kind")
         )
-        # Issue #3033: same for the energy reduction.
         energy = sim_energy.extract_corner_energy(measurements_spec, corner_dir)
-        # Issue #4592: and for the windowed stress reduction.
         stress = sim_stress.extract_corner_stress(measurements_spec, corner_dir)
         cycle_means = sim_cycle_mean.extract_corner_cycle_means(
             measurements_spec, corner_dir
@@ -5004,6 +5000,9 @@ def _run_corner(
                 crossings=crossings,
                 energy=energy,
                 stress=stress,
+                windowed=sim_windowed.extract_corner(
+                    measurements_spec, corner_dir, point.supply_v
+                ),
                 cycle_means=cycle_means,
                 transfers=transfers,
                 snms=snms,
@@ -5990,6 +5989,7 @@ def _corner_deck_control_lines(
         *sim_crossings.control_lines(measurements_spec, corner_dir),
         *sim_energy.control_lines(measurements_spec, corner_dir),
         *sim_stress.control_lines(measurements_spec, corner_dir),
+        *sim_windowed.control_lines(measurements_spec, corner_dir),
         *sim_cycle_mean.control_lines(measurements_spec, corner_dir),
         *sim_transfer_meas.control_lines(measurements_spec, corner_dir),
         *sim_snm_meas.control_lines(measurements_spec, corner_dir),

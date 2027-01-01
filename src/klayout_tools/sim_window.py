@@ -121,17 +121,29 @@ def validate_window_inside_tran(
     """
     tokens = str(analysis.get("args") or "").split()
     tstop = parse_spice_number(tokens[1]) if len(tokens) > 1 else None
-    tstart = parse_spice_number(tokens[2]) if len(tokens) > 2 else 0.0
+    tstart = (
+        parse_spice_number(tokens[2])
+        if len(tokens) > 2 and tokens[2].lower() != "uic"
+        else 0.0
+    )
     if tstop is None or tstart is None:
         return
     for spec in declared:
         for key in ("from", "to"):
-            bound = window_bound(spec["name"], spec[form], key, form=form)
+            body, field = spec[form], key
+            if form == "windowed" and isinstance(body.get(key), dict):
+                # Only the event's search start is known before the solve.
+                field = f"{key}.after"
+                bound = window_bound(
+                    spec["name"], body[key], "after", form=form, field=field
+                )
+            else:
+                bound = window_bound(spec["name"], body, key, form=form)
             if bound is not None and not (
                 tstart - EDGE_TOLERANCE * tstop <= bound <= tstop * (1 + EDGE_TOLERANCE)
             ):
                 raise SimError(
-                    f"measurement '{spec['name']}': {form}.{key} ({bound!r} s)"
+                    f"measurement '{spec['name']}': {form}.{field} ({bound!r} s)"
                     f" is outside the transient analysis window "
                     f"[{tstart!r}, {tstop!r}] s (analysis.args "
                     f"{analysis.get('args')!r})"
