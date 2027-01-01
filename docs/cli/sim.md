@@ -4152,18 +4152,28 @@ cancelled one only while the fleet inventory lists no instance for it
 job ([a cancelled job can come back `running`](#cancel-can-come-back)).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
-which jobs have pending or running instances and how much of the fleet's instance
-cap and shared vCPU budget remains. Both are fleet-wide figures. A job that fits
-both budgets can still exceed its profile's vCPU slice or find no instance in
-the requested Spot pools. After a shared vCPU budget refusal, `--wait-for-capacity`
+which jobs have pending or running instances and how much fleet capacity
+remains. Launch reservations count against both the instance cap and the shared
+vCPU budget. Even a fleet with no visible instances can refuse a launch.
+
+- `instance_headroom` is the cap minus the visible count only when the fleet
+  confirms there are no reservations. A hold can cover several instances and
+  the inventory omits those quantities. With any holds, even if every row is
+  listed, remaining instance capacity is unknown.
+- `vcpu_headroom` subtracts both the vCPU in use and the vCPU reserved from
+  the shared budget. It is unknown if the budget is unavailable.
+- If the provisioner omits the reservation total or returns null, both
+  headroom fields are null. The jobs and visible counts remain available.
+  `fleet.reservation_status` and the text output explain what the provisioner
+  reported, including a timeout or read failure when it identifies one.
+
+This snapshot cannot predict admission. The launch gate evaluates a specific
+request, and the waiting split below cannot tell how many instances are in
+flight or held by launches with unconfirmed admission. A job that fits both
+budgets can still exceed its profile's vCPU slice or find no instance in the
+requested Spot pools. After a shared vCPU budget refusal, `--wait-for-capacity`
 reads the same `vcpu_headroom` to bring a waiting launch forward ("Capacity
 refusal and `batch_no_capacity`").
-
-The provisioner also counts unreleased launch reservations against both limits,
-so a fleet with no instances can still refuse a launch. `vcpu_headroom` subtracts
-the vCPU those reservations hold. `instance_headroom` does not account for them
-and can be too high. If the provisioner does not report reservations, the
-remaining vCPU is unknown and `vcpu_headroom` is null.
 
 A reservation belongs to a launch that is still waiting for admission, or to
 something else: an admitted launch whose instance is not in the inventory yet,
@@ -4277,8 +4287,9 @@ returns the same four identity fields (absent for a job without them) and
 
 | Field | Meaning |
 | --- | --- |
-| `schema_version`, `observed_at` | Version 2 and the observation time reported by the fleet. In version 1, `vcpu_headroom` ignored reservations. |
-| `fleet` (instances) | `instance_count`, `instance_cap` and their difference `instance_headroom`, which does not account for reservations. |
+| `schema_version`, `observed_at` | Version 3 and the observation time reported by the fleet. Versions 1 and 2 always subtracted only visible instances for `instance_headroom`. Version 1 also ignored reservations for `vcpu_headroom`. |
+| `fleet` (instances) | `instance_count` and `instance_cap` describe the visible instances and the fleet limit. `instance_headroom` is `instance_cap - instance_count` when `reservation_count` is zero, otherwise null. |
+| `fleet.reservation_status` | `reported` for a known `vcpus_reserved` (including zero), `omitted` when the provisioner left it out. For an explicit null, `timeout` means the provisioner ran out of time checking holds, `read_failed` means it reported a ledger read failure, and `unavailable` means it gave no recognized reason. |
 | `fleet` (reservations) | `vcpus_reserved` is the vCPU held by unreleased launch reservations whose instances are not yet in this inventory. `reservation_count` is how many there are. `oldest_reservation_at` is the time of the oldest, null when there are none or the provisioner gave no time. All three are null when the provisioner omits `vcpus_reserved` or reports it as null. |
 | `fleet` (waiting) | `vcpus_waiting` and `waiting_launch_count` are the part of `vcpus_reserved` and `reservation_count` held by launches still waiting for admission. Both are null when the provisioner omits them or reports them as null, which is what a provisioner older than the split does, and whenever `vcpus_reserved` is null. |
 | `fleet` (vCPU) | `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. The headroom is `vcpu_budget - vcpus_in_use - vcpus_reserved` and can be negative. It is null when `vcpu_budget` is null (no budget is configured) or when `vcpus_reserved` is null (reservations were not reported). |
@@ -4891,16 +4902,16 @@ when the provisioner printed no per-pool error codes. If a split deck
 `--submit-only` reports multiple failures, the structured fields describe the
 first failing shard in shard order, the same shard that supplies `error.code`.
 
-`--list-jobs` reports headroom under the instance cap and shared vCPU budget.
-Its vCPU figure subtracts launch reservations, or is null when the provisioner
-does not report them. Its instance figure never accounts for them. It also
-reports how much of the reserved vCPU is held by launches still waiting for
-admission (`fleet.vcpus_waiting`, `fleet.waiting_launch_count`; see "List jobs
-on the fleet"). `--wait-for-capacity` reads `vcpu_headroom` alone, after a
-shared vCPU budget refusal ("Capacity refusal and `batch_no_capacity`"), and
-never that split: it cannot tell a busy fleet from the room being held with
-no launch waiting, so a caller that wants to stop waiting or escalate reads
-the split from `--list-jobs`.
+`--list-jobs` reports remaining instance capacity only for a confirmed empty
+reservation ledger. With holds, it can still report remaining vCPU by subtracting
+the reserved and running vCPU from the budget. If reservations are unknown, both
+figures are null. To see how much of the reserved vCPU belongs to launches
+still waiting for admission, check `fleet.vcpus_waiting` and
+`fleet.waiting_launch_count` (see "List jobs on the fleet"). After a shared
+vCPU budget refusal, `--wait-for-capacity` reads only `vcpu_headroom`
+("Capacity refusal and `batch_no_capacity`"). It cannot tell whether any
+launches are waiting for admission. Check the split in `--list-jobs` when
+deciding whether to stop waiting or escalate.
 Spot availability and the profile's vCPU slice are assessed separately at
 launch. A `WARNING: stale image for profile=…` line alongside a refusal is a
 pin-digest advisory. At 2am revision `b9cab8d26`, the provisioner compares the
