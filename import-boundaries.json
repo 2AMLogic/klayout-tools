@@ -1841,6 +1841,7 @@
         "klayout_tools.cli.signoff_cmd",
         "klayout_tools.cli.signoff_diff_cmd",
         "klayout_tools.cli.signoff_flags",
+        "klayout_tools.cli.signoff_input_text",
         "klayout_tools.cli.signoff_migrate_cmd",
         "klayout_tools.cli.signoff_repin_cmd",
         "klayout_tools.cli.signoff_record_run_cmd",
@@ -1964,6 +1965,7 @@
         "klayout_tools.signoff_timing_margin",
         "klayout_tools.signoff_unmatched_evidence",
         "klayout_tools.signoff_unmet_reasons",
+        "klayout_tools.signoff_unverified_inputs",
         "klayout_tools.signoff_upstream_source",
         "klayout_tools.signoff_yield_disclosure"
       ]
