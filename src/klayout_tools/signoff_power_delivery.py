@@ -50,6 +50,7 @@ from .signoff_artifact import ArtifactUnavailable, report_artifact_unavailable
 from .signoff_base import SignoffError
 from .signoff_disclosed_evidence import _lookup_evidence
 from .signoff_erc import _erc_envelope_refusal
+from .signoff_malformed_coverage import erc_work_records
 from .signoff_power_delivery_port_location import _ports_touching_lef_rects
 from .signoff_power_delivery_route import (
     _pdn_branch_reason,
@@ -689,19 +690,18 @@ def _erc_missing_tie_disclosed(envelope: dict[str, Any]) -> str | None:
     does not distinguish disclosed from undisclosed here -- all three render
     an ``erc.missing_tie:`` entry in ``inapplicable`` regardless. An
     envelope with no ``erc_coverage`` block (every report before #2179)
-    discloses nothing and is graded exactly as it was.
+    discloses nothing and is graded exactly as it was, as is one whose
+    ``inapplicable`` is not a list or whose reason is not a string (#12500).
     """
-    block = envelope.get("erc_coverage")
-    if not isinstance(block, dict):
-        return None
-    for record in block.get("inapplicable") or []:
+    for record in erc_work_records(envelope, "inapplicable"):
+        record_id, reason = record.get("id"), record.get("reason")
         if (
-            isinstance(record, dict)
-            and isinstance(record.get("id"), str)
-            and record["id"].startswith("erc.missing_tie:")
-            and record.get("reason") in _DISCLOSED_TIE_REASONS
+            isinstance(record_id, str)
+            and record_id.startswith("erc.missing_tie:")
+            and isinstance(reason, str)
+            and reason in _DISCLOSED_TIE_REASONS
         ):
-            return _DISCLOSED_TIE_REASONS[record["reason"]]
+            return _DISCLOSED_TIE_REASONS[reason]
     return None
 
 
