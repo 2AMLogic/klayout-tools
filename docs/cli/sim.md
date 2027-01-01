@@ -2989,14 +2989,17 @@ same error and job ID after a bounded wait. Without a matching receipt or
 shard map, use the original job ID with `--attach` to collect the results.
 `--resume` without that record can submit a new job and pay twice.
 
-An unconfirmed shard stays `launching` in `batch-shards.json`. The attach
-command for a sharded `--submit-only` names that map, while the status and
-cancel commands and `error.job_id` name the affected job. A split deck-list
-`--submit-only` can also report `batch_launch_unknown` when it reopens a map
-left in that state. It reports that code whenever a shard launch is unknown,
-even if an earlier shard failed another way. `error.job_id` names the first
-unknown launch in shard order, and the message lists every unfinished job and
-the [recovery steps](#split-submit-unconfirmed) for the unconfirmed ones.
+An unconfirmed shard stays `launching` in `batch-shards.json`. If a split
+deck-list or corner `--submit-only` leaves any such rows after dispatch, it
+exits 1 with `batch_launch_unknown`, even if another shard was refused for
+capacity. In JSON, `error.unconfirmed_job_ids` lists those jobs in shard
+index order, including any still unconfirmed from an earlier submit.
+`error.job_id` names the first one. An interrupted submit keeps
+`batch_client_interrupted` and the list of IDs. Starting over without the
+map could launch a job twice. Keep the map and follow the
+[recovery steps](#split-submit-unconfirmed) in the message. Use the map
+for `--attach` and individual job IDs for
+`--job-status` and `--cancel`.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
@@ -4506,6 +4509,9 @@ example `mv ~/.aws/cli/cache/<key>.json ~/.aws/cli/cache/<key>.json.empty`) and
 run the command again with the same profile. `klt` leaves the file as it is.
 The code is `batch_launch_credentials` (`batch_collect_credentials` for a
 finished job's download); `--list-jobs` keeps `batch_fleet_status_unreadable`.
+If a credential error during a paid launch leaves a split `--submit-only`
+shard `launching`, the message explains the credential error and the submit
+reports [an unconfirmed launch](#split-submit-unconfirmed).
 
 If the fleet reports `done` and the download still fails, the error names the
 completed job. A credential failure at this stage has code

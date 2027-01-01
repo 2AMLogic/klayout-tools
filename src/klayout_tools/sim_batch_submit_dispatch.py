@@ -19,6 +19,7 @@ from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import BATCH_INTERRUPTED_CODE
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_refusal import (
+    LAUNCH_UNKNOWN,
     BatchLaunchUnknown,
     SplitSubmitUnconfirmed,
     unfinished_shard_cause,
@@ -187,7 +188,7 @@ def refuse_unfinished(
     holds each failed shard's error by index; ``units`` (``"corners"`` or
     ``"decks"``) words the recovery of an unconfirmed launch."""
     failures = []
-    causes = []
+    causes = {}
     unconfirmed = []
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
@@ -203,22 +204,28 @@ def refuse_unfinished(
             + (f" ({error})" if error else "")
         )
         if error is not None:
-            causes.append(error)
+            causes[entry["job_id"]] = error
     if not failures:
         return
-    # An unknown launch may still start, so it outranks a settled failure:
-    # callers branch on the code and need that job's id.
-    cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
-    code = cause.code or "batch_error"
     listed = "\n".join(failures)
     failure = f"--submit-only: {listed}\nShard map '{manifest.path}' retained."
     if unconfirmed:
+        # Even an ordinary launcher error can leave a paid job outstanding.
+        # Only an interruption of this submit takes precedence over that risk.
+        interrupt = next(
+            (e for e in causes.values() if e.code == BATCH_INTERRUPTED_CODE), None
+        )
         raise SplitSubmitUnconfirmed(
-            failure, unconfirmed, manifest.path, code=code, units=units
-        ) from cause
+            failure,
+            unconfirmed,
+            manifest.path,
+            code=BATCH_INTERRUPTED_CODE if interrupt else LAUNCH_UNKNOWN,
+            units=units,
+        ) from (interrupt or causes[unconfirmed[0]])
+    cause = min(causes.values(), key=lambda e: not isinstance(e, BatchLaunchUnknown))
     raise SimError(
         f"{failure} Re-run the same --submit-only to retry eligible shards, "
         "or use --attach with --collect-partial.",
-        code=code,
+        code=cause.code or "batch_error",
         carried=(manifest.path,),
     ) from cause
