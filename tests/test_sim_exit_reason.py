@@ -129,6 +129,7 @@ def _deck_report(errored=7, passed=3):
         for i in range(passed)
     ]
     units.append({"id": "slow", "status": "timeout", "diagnostics": "junk"})
+    units.append("not a row")  # counted nowhere, named nowhere
     return {"mode": "decks", "status": "error", "units": units}
 
 
@@ -154,6 +155,18 @@ def test_deck_report_names_a_unit_without_diagnostics():
     assert units["first_not_passed"] == [
         {"id": "slow", "status": "timeout", "code": None, "message": None}
     ]
+
+
+def test_failed_job_detail_keeps_harness_detail_beside_the_exit_code():
+    from klayout_tools.sim_exit_reason import failed_job_detail
+
+    assert failed_job_detail({"detail": "boom", "exit_code": "4"}) == (
+        "boom; job command exited 4"
+    )
+    assert failed_job_detail({"detail": "job command exited 4", "exit_code": "4"}) == (
+        "job command exited 4"
+    )
+    assert failed_job_detail({"detail": " boom ", "exit_code": ""}) == "boom"
 
 
 def test_deck_unit_summary_absent_without_units():
