@@ -4,7 +4,7 @@ place-and-route``.
 The per-port maps take ``klt sta``'s shape and its validator, every generated
 session carries them behind ``klt sta``'s own port check, a scalar stays the
 default for the ports a map leaves out, and the response echoes what was
-applied. A request without the maps generates the previous Tcl and response.
+applied. A request without the maps generates the same scalar-only Tcl.
 """
 
 from __future__ import annotations
@@ -341,6 +341,8 @@ def test_every_session_carries_the_per_port_delays(tmp_path, monkeypatch):
         # The check resolves ports and clocks the declarations before it name.
         clock = "create_clock -name clk_fast -period 10.0 $klt_root"
         assert clock in lines[: lines.index(CHECK_BEGIN)], name
+    assert report["input_delay_ns"] == 1.0
+    assert report["output_delay_ns"] == 2.0
     assert report["input_delays"] == {
         "rst_n": {"max_ns": 0.3, "clock": "clk_slow"},
         "data": {"min_ns": 0.2, "max_ns": 1.5, "clock": "clk_fast"},
@@ -353,11 +355,12 @@ def test_every_session_carries_the_per_port_delays(tmp_path, monkeypatch):
     [
         {"clocks": CLOCKS},
         {"clocks": CLOCKS, "input_delay_ns": 1, "output_delay_ns": 2},
+        {"clocks": CLOCKS, "input_delay_ns": None, "output_delay_ns": None},
         {"clocks": CLOCKS, "input_delays": {}, "output_delays": None},
     ],
-    ids=["clocks-only", "scalars", "empty-maps"],
+    ids=["clocks-only", "scalars", "null-scalars", "empty-maps"],
 )
-def test_a_request_without_maps_is_unchanged(tmp_path, monkeypatch, constraints):
+def test_no_maps_means_no_port_check_or_map_echo(tmp_path, monkeypatch, constraints):
     report = _run(tmp_path, monkeypatch, constraints)
     for tcl in _scripts(tmp_path).values():
         assert CHECK_BEGIN not in tcl
@@ -365,6 +368,8 @@ def test_a_request_without_maps_is_unchanged(tmp_path, monkeypatch, constraints)
         assert "_PORT_CHECK" not in tcl
     assert "input_delays" not in report
     assert "output_delays" not in report
+    for key in ("input_delay_ns", "output_delay_ns"):
+        assert (key in report) == (constraints.get(key) is not None)
 
 
 # --------------------------------------------------------------------------- #

@@ -1430,7 +1430,7 @@ def _run_single_corner(
     )
 
     response: dict[str, Any] = {
-        **clocks.response_inventory(last_stage),
+        **clocks.response_inventory(last_stage, input_delay_ns, output_delay_ns),
         **exclusions,
         **_multicycle.response_fields(multicycle),
         "schema_version": SCHEMA_VERSION,

@@ -170,15 +170,15 @@ the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
 #10678): the additive request fields `constraints.input_delays` and
 `constraints.output_delays`, which are `klt sta`'s per-port maps (`{port:
 {min_ns, max_ns, clock}}`, issues #2740 and #7399) validated by `klt sta`'s
-own validator, again with no `schema_version` bump. Every request without
-the keys generates byte-identical Tcl and an unchanged response; on the
-response side `input_delays` and `output_delays` appear only when the
-request gave them, echoing the applied map in the request's shape, which is
-how a caller confirms the maps reached the run and compares the request with
-the `klt sta` request it is signed off under. Unlike `klt sta`, `klt
-place-and-route` rejects unknown `constraints` keys, so an older build
-refuses the request with its usual unknown-field error (exit 1) rather than
-ignoring the maps. See `docs/cli/place-and-route.md`'s "Per-port delays".
+own validator, again with no `schema_version` bump. The response echoes
+each nonempty map under its own name in the request's shape. It also echoes
+each supplied scalar default as `input_delay_ns` or `output_delay_ns` in ns
+(issue #12512), even without a map. Explicit zero appears as `0.0` and
+omitted scalars have no key. The scalar echoes leave the generated Tcl
+unchanged and preserve the bounds on each mapped port. `klt place-and-route`
+rejects unknown `constraints` keys, so builds that predate per-port maps
+reject requests containing them with an unknown-field error (exit 1).
+See `docs/cli/place-and-route.md`'s "Per-port delays".
 
 `klt sta`'s selected paths are a fifth case (issue #10679): the additive
 request key `constraints.report_paths` (a list of path selections spelled with

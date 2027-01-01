@@ -327,19 +327,30 @@ class ClockConstraints:
             **parse_feedback_paths(stdout),
         }
 
-    def io_delay_response(self) -> dict[str, IoDelayMap]:
-        """The applied per-port maps, echoed only when the request gave
-        them (issue #10678)."""
-        maps = {
+    def io_delay_response(
+        self,
+        input_delay_ns: float | None = None,
+        output_delay_ns: float | None = None,
+    ) -> dict[str, float | IoDelayMap]:
+        """Echo the scalar defaults and per-port maps independently, keeping
+        explicit zero delays and omitting unspecified constraints."""
+        delays: dict[str, float | IoDelayMap | None] = {
+            "input_delay_ns": input_delay_ns,
+            "output_delay_ns": output_delay_ns,
             "input_delays": self.input_delays,
             "output_delays": self.output_delays,
         }
-        return {name: value for name, value in maps.items() if value is not None}
+        return {name: value for name, value in delays.items() if value is not None}
 
-    def response_inventory(self, stage: dict[str, Any]) -> dict[str, Any]:
+    def response_inventory(
+        self,
+        stage: dict[str, Any],
+        input_delay_ns: float | None = None,
+        output_delay_ns: float | None = None,
+    ) -> dict[str, Any]:
         """The top-level clock fields, read off the last completed stage's own
         entry: ``clock_mode``, ``clock_roots``, ``generated_clocks`` and
-        ``timing_coverage``, with the applied I/O delay maps and boundary
+        ``timing_coverage``, with the applied I/O delays and boundary
         fields when the request gave them, and ``clock_uncertainty`` likewise
         (issue #12204).
         The boolean states that the post-route sweep excludes the unclocked
@@ -357,7 +368,7 @@ class ClockConstraints:
                     None if unclocked is None else unclocked > 0
                 ),
             },
-            **self.io_delay_response(),
+            **self.io_delay_response(input_delay_ns, output_delay_ns),
             **(self.boundary or {}),
             **self.virtual_clock_response(),
             **self.uncertainty_response(),
