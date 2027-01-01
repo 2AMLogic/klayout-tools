@@ -1,0 +1,194 @@
+"""Run one contiguous slice of a ``klt sim`` request's units (issue #12425).
+
+An external scheduler with a per-job time limit runs one part of a request per
+job and combines the saved reports afterwards. ``--hosts N`` cannot do that: it
+schedules all N parts inside one invocation. Splitting the *request* instead
+restarts every corner's Monte Carlo samples at ``/mc0`` and changes
+``environment.request_identity``.
+
+A slice is selected on the command line, never in the request, so the request
+-- and with it the identity, the expansion and every sample's seeds -- is the
+unsplit one. The selection is applied to the expanded unit list (corners x
+Monte Carlo samples), after every seed is derived:
+
+* ``--shard INDEX/COUNT`` -- shard ``INDEX`` (zero-based) of the balanced
+  ``COUNT``-way partition ``--hosts COUNT`` uses;
+* ``--units START:COUNT`` -- ``COUNT`` units from zero-based ``START``.
+
+Both resolve to one ``(offset, count)`` run of the unit list. The report
+records it as ``environment.slice`` together with ``units_sha256``, the digest
+of the *whole* expansion: two requests can share a ``request_identity`` (which
+leaves the corner grid out) and still expand to different units, and that
+digest is what tells their slices apart. :mod:`klayout_tools.sim_slice_merge`
+recombines the saved slices.
+
+A light leaf: nothing here imports ``sim.py``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from . import sim_derive
+from ._jsonnum import is_int
+from .sim_batch_complete_identity import units_sha256
+from .sim_echo_checks import OFFHOST_BACKENDS
+from .sim_errors import SimError
+
+#: The ``environment`` key a slice run records its selection under.
+ENVIRONMENT_KEY = "slice"
+
+#: The request field whose report block reduces every unit of the request.
+_SENSITIVITY_FIELD = "mismatch_sensitivity"
+
+
+class SliceUsageError(SimError):
+    """A ``--shard``/``--units`` value that is not a selection at all."""
+
+
+@dataclass(frozen=True)
+class UnitSlice:
+    """One selection: ``shard`` is ``(index, count)``, ``units`` is
+    ``(start, count)``. Exactly one is set."""
+
+    shard: tuple[int, int] | None = None
+    units: tuple[int, int] | None = None
+
+    def __post_init__(self) -> None:
+        if (self.shard is None) == (self.units is None):
+            raise SliceUsageError(
+                "a unit slice is either a shard (--shard INDEX/COUNT) or a "
+                "range (--units START:COUNT), not both"
+            )
+        pair = self.shard if self.shard is not None else self.units
+        assert pair is not None
+        first, count = pair
+        if not (is_int(first) and is_int(count)) or first < 0 or count < 1:
+            raise SliceUsageError(
+                f"{self.spelling()} is not a unit slice: the index or start "
+                "must be an integer >= 0 and the count an integer >= 1"
+            )
+        if self.shard is not None and first >= count:
+            raise SliceUsageError(
+                f"{self.spelling()} names no shard: INDEX is zero-based, so it "
+                f"runs from 0 to {count - 1}"
+            )
+
+    def spelling(self) -> str:
+        """The flag that selects this slice, as the user wrote it."""
+        if self.shard is not None:
+            return f"--shard {self.shard[0]}/{self.shard[1]}"
+        assert self.units is not None
+        return f"--units {self.units[0]}:{self.units[1]}"
+
+    def bounds(self, total: int) -> tuple[int, int]:
+        """``(offset, count)`` of this slice in a list of ``total`` units.
+
+        A shard is the run :func:`klayout_tools.sim_remote._shard_corner_points`
+        gives it: ``total // count`` units each, the first ``total % count``
+        shards one more. Raises :class:`SimError` for a selection that reaches
+        past the list or selects nothing.
+        """
+        if self.shard is not None:
+            index, shards = self.shard
+            base, remainder = divmod(total, shards)
+            offset = index * base + min(index, remainder)
+            count = base + (1 if index < remainder else 0)
+            if count == 0:
+                raise SimError(
+                    f"{self.spelling()} selects no unit: the request expands "
+                    f"to {total} unit(s), so at most {total} shard(s) are not empty"
+                )
+            return offset, count
+        assert self.units is not None
+        offset, count = self.units
+        if offset + count > total:
+            raise SimError(
+                f"{self.spelling()} is out of bounds: the request expands to "
+                f"{total} unit(s), numbered 0 to {total - 1}"
+            )
+        return offset, count
+
+
+#: Longest decimal field read: far past any unit count, short of ``int``'s limit.
+_MAX_DIGITS = 18
+
+
+def _pair(text: str, separator: str, flag: str, form: str) -> tuple[int, int]:
+    fields = text.split(separator)
+    if len(fields) != 2 or not all(
+        field.isascii() and field.isdigit() and len(field) <= _MAX_DIGITS
+        for field in fields
+    ):
+        raise SliceUsageError(
+            f"{flag} takes {form} in non-negative decimal integers (got {text!r})"
+        )
+    return int(fields[0]), int(fields[1])
+
+
+def parse(shard: str | None, units: str | None) -> UnitSlice | None:
+    """The selection the two flag values spell (``None`` when neither is given).
+
+    Raises :class:`SliceUsageError` for text that is not ``INDEX/COUNT`` or
+    ``START:COUNT`` in plain non-negative decimal integers, and for both at once.
+    """
+    if shard is None and units is None:
+        return None
+    if shard is not None and units is not None:
+        raise SliceUsageError(
+            "--shard and --units both select one slice of the units; give one"
+        )
+    if shard is not None:
+        return UnitSlice(shard=_pair(shard, "/", "--shard", "INDEX/COUNT"))
+    assert units is not None
+    return UnitSlice(units=_pair(units, ":", "--units", "START:COUNT"))
+
+
+def _refuse_unsliceable(selection: UnitSlice, resolved: Any) -> None:
+    if resolved.backend in OFFHOST_BACKENDS:
+        raise SimError(
+            f"{selection.spelling()} runs one slice on the `local` or "
+            f"`local-parallel` backend, but this run resolved to "
+            f"`{resolved.backend}`, which splits its own jobs (--hosts, "
+            "--max-units-per-job); pass --backend local or local-parallel"
+        )
+    reduced = [
+        spec["name"]
+        for spec in resolved.measurements_spec
+        if sim_derive.is_derive(spec)
+    ]
+    if reduced:
+        raise SimError(
+            f"{selection.spelling()} cannot slice a request with a cross-corner "
+            f"derive measurement {reduced}: a reduced group needs every corner "
+            "of its grid in one run"
+        )
+    if resolved.request.get(_SENSITIVITY_FIELD) is not None:
+        raise SimError(
+            f"{selection.spelling()} cannot slice a `{_SENSITIVITY_FIELD}` "
+            "request: its budget is reduced over every probe in one run"
+        )
+
+
+def apply(
+    selection: UnitSlice | None, resolved: Any, points: list[Any]
+) -> tuple[list[Any], dict[str, Any]]:
+    """``(the selected units, the report's environment entry)``.
+
+    ``points`` is the request's whole expansion, seeds included; the selected
+    run keeps every point as it is, so a unit's ``corner_id``, sample index
+    and seeds are the ones an unsliced run gives it. Without a selection the
+    list comes back unchanged with an empty entry. Raises :class:`SimError`,
+    before anything is simulated, for a selection outside the list and for a
+    request whose report reduces all of its units at once.
+    """
+    if selection is None:
+        return points, {}
+    _refuse_unsliceable(selection, resolved)
+    offset, count = selection.bounds(len(points))
+    block: dict[str, Any] = {"offset": offset, "count": count, "total": len(points)}
+    if selection.shard is not None:
+        block["shard_index"], block["shard_count"] = selection.shard
+    block["units_sha256"] = units_sha256(points)
+    return points[offset : offset + count], {ENVIRONMENT_KEY: block}

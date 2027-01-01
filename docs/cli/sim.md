@@ -4,7 +4,7 @@ Run a SPICE process/voltage/temperature (PVT) corner matrix headlessly and
 report per-corner measurement pass/fail as structured data.
 
 ```
-klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--closure-ignored-paths] [--format text|json]
+klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--shard <index>/<count> | --units <start>:<count>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--closure-ignored-paths] [--format text|json]
 klt sim --check <report.json> [--root <dir>] [--netlist-at <index>=<path>] [--format text|json]
 klt sim --check-models <netlist.spice> --pdk <variant> [--pdk-root <dir>] [--fail-on-diagnostic <code>] [--format text|json]
 ```
@@ -159,6 +159,13 @@ this document (and the code) win.
   not submitted again; see "Decks a batch job is still running" below.
   Units that ran and ended `status: "error"` (a `timeout` included) are reused
   like any other finished unit; add `--retry-errored` to re-run each once.
+- `--shard <index>/<count>`, `--units <start>:<count>` — run **one contiguous
+  slice** of the expanded unit list on `local` or `local-parallel`, for a
+  scheduler that runs one part of the request per job
+  ([#12425](https://github.com/2AMLogic/klayout-tools/issues/12425)). Both
+  are zero-based; `--shard` picks one shard of the partition `--hosts <count>`
+  uses, `--units` an explicit range. Corner ids, sample indices and seeds are
+  those of the unsplit request. See "Running one slice per job" below.
 - `--retry-errored` — with `--resume` (or `options.resume`) on the `batch`
   backend ([#11689](https://github.com/2AMLogic/klayout-tools/issues/11689)):
   re-run each unit that ran and ended `status: "error"` (a `timeout`
@@ -6135,7 +6142,13 @@ error envelope goes to stderr as usual.
 
 ```
 klt sim-merge <manifest.json> <report.json>... [--format text|json]
+klt sim-merge --slices <request.json> <report.json>... [--pdk-root <dir>] [--format text|json]
 ```
+
+The second form merges the unit slices of one request
+([#12425](https://github.com/2AMLogic/klayout-tools/issues/12425)) and takes
+that request instead of a manifest: see "Running one slice per job" below.
+The rest of this section is the manifest form.
 
 When one corner grid cannot be a single request (for example the executing
 runner is older than the client and cannot carry per-section libraries,
@@ -6226,6 +6239,7 @@ stdout carries `{"schema_version": 1, "status": "refused", "refusal": {"code",
 | `8` | `corner_mismatch` | a report overlaps the plan but is not exactly one shard's corners |
 | `9` | `request_mismatch` | a planned request file is unreadable or not the one the plan pinned |
 | `10` | `inconsistent_shards` | shards disagree on measurement names, units, limits, `spec_row`, `case`, `checks.terminal_voltage` enablement or limits, the simulated netlist, `schema_version` or `coverage.capture_only` |
+| `11` | `overlapping_slices` | `--slices` only: two unit slices cover some of the same units |
 
 When several classes apply the exit code is the first in the order `9, 8, 7, 6,
 5, 10`; the message lists every problem. Other exits: `1` could not run, with the usual error envelope on stderr
@@ -10735,6 +10749,172 @@ not just equivalent.
   [#9725](https://github.com/2AMLogic/klayout-tools/issues/9725)); a shard whose job
   *ran* and failed reports `batch_job_failed`/`batch_job_timeout` per unit
   instead (see "Failure classification" below).
+
+## Running one slice per job (`--shard`, `--units`, [#12425](https://github.com/2AMLogic/klayout-tools/issues/12425))
+
+```
+klt sim <request.json> --backend local|local-parallel --shard <index>/<count> -o <dir>
+klt sim <request.json> --backend local|local-parallel --units <start>:<count> -o <dir>
+klt sim-merge --slices <request.json> <report.json>... [--pdk-root <dir>] [--format text|json]
+```
+
+`--hosts` shards a request inside **one** invocation. A scheduler with a
+per-job time limit needs the opposite: one part of the request per job, on a
+local backend, and the saved reports combined afterwards. Splitting the
+*request* does not give that. A smaller Monte Carlo request restarts every
+corner at `/mc0`; reusing the seed repeats the first draws of each corner,
+reseeding draws different samples, and either change to `n` or `seed` changes
+`environment.request_identity`.
+
+A slice is therefore selected on the command line and never in the request.
+The request, its identity, its expansion and every sample's seeds stay the
+unsplit ones; the selection only decides which of the expanded units this
+invocation runs.
+
+**Indexing.** Units are the expanded list every backend dispatches: corners in
+request order, and under `monte_carlo` each corner's samples `mc0..mc<n-1>`
+in turn. It is the `units[]` list of `--dry-run`, and positions are
+zero-based.
+
+- `--shard <index>/<count>` runs shard `index` (`0` to `count - 1`) of the
+  balanced partition `--hosts <count>` uses: `len(units) // count` units per
+  shard, the first `len(units) % count` shards one more.
+- `--units <start>:<count>` runs `count` units from unit `start`.
+
+Ten units (two corners, five samples each) in three shards are `4/3/3`:
+
+| Selector | Same slice as | Units |
+| --- | --- | --- |
+| `--shard 0/3` | `--units 0:4` | `tt/novdd/27C/mc0` to `mc3` |
+| `--shard 1/3` | `--units 4:3` | `tt/novdd/27C/mc4`, `tt/novdd/85C/mc0`, `tt/novdd/85C/mc1` |
+| `--shard 2/3` | `--units 7:3` | `tt/novdd/85C/mc2` to `mc4` |
+
+`--dry-run` with a selector plans the slice without running it: `units[]`
+lists only the selected units and a top-level `slice` block gives their
+position. Range slices need not be the balanced partition; any set of slices
+that covers every unit exactly once can be merged.
+
+**What a slice report is.** An ordinary `klt sim` report over the selected
+units, in unit order, plus `environment.slice`:
+
+```json
+{
+  "environment": {
+    "request_identity": "sha256:3db5...",
+    "monte_carlo": {"n": 5, "seed": 20260801, "vary": "mismatch"},
+    "slice": {
+      "offset": 4, "count": 3, "total": 10,
+      "shard_index": 1, "shard_count": 3,
+      "units_sha256": "2930fe15..."
+    }
+  }
+}
+```
+
+- `offset`, `count`, `total` — the first unit, how many ran, and the size of
+  the whole expansion. `shard_index`/`shard_count` are present for `--shard`
+  only.
+- `units_sha256` — the digest of the **whole** expansion (every unit's
+  `corner_id`, sample index and seeds, in order), the same in every slice of
+  one request. `request_identity` leaves the corner grid out, so two requests
+  that differ only in `corners` or `exclude` share it; this digest is what
+  tells their slices apart.
+- `request_identity` and `environment.monte_carlo` are the unsplit request's.
+  Each row's `corner_id`, `monte_carlo.sample_index`, `seed`, `process_seed`
+  and `mismatch_seed` are the ones the unsplit run gives that unit.
+
+A slice's own `status`, counters, rollups and exit code describe **only its
+units** (a Monte Carlo statistic over three samples is a statistic over three
+samples). The merged report is the verdict on the request: treat a slice's
+exit `3` or `4` as "this job finished and saved a report", not as a job to
+re-queue. The `--format text` rendering says so with a `slice: units 4-6 of
+10 (shard 1/3)` line.
+
+Inside a slice everything else works as usual: `--max-workers`, `--hosts`
+(which sub-shards the slice in process), `--budget-s`, `--resume`, `--plot`.
+Give each job its own `-o` (one run owns an output directory at a time); with
+`-o` the report is also saved to `<dir>/report.json`, which is what the merge
+reads.
+
+**Refused before anything is simulated:**
+
+| Exit | Case |
+| --- | --- |
+| `2` | a selector that is not `<index>/<count>` or `<start>:<count>` in non-negative decimal integers, a `--shard` index that is not below its count, a zero count, both selectors at once, or a selector with `--batch-set`, `--regrade`, `--check`, `--check-models`, `--op-lint`, `--job-status`, `--cancel`, `--list-jobs`, `--find-completed`, `--attach` or `--submit-only` |
+| `1` | a range past the last unit, or a shard that is empty because the request expands to fewer units than shards |
+| `1` | a backend other than `local`/`local-parallel`; `remote` and `batch` split their own jobs (`--hosts`, `--max-units-per-job`). On a host that defaults to `batch` through `$KLT_SIM_BACKEND`, pass `--backend` explicitly |
+| `1` | a deck-list or command-list request (they have no corner expansion), a request with a cross-corner `derive` measurement, and a `mismatch_sensitivity` request: each of the last two reduces units that a slice would not all hold |
+
+**Merging the slices.** `klt sim-merge --slices` takes the request every slice
+was cut from and the saved reports, in any order, and runs no simulation:
+
+```sh
+# one job per shard, each within the scheduler's limit (i = 0 .. N-1)
+klt sim request.json --backend local-parallel --shard "$i/$N" -o "run/shard-$i"
+
+# afterwards, where the request resolves as it did for the jobs
+klt sim-merge --slices request.json run/shard-*/report.json --format json > merged.json
+```
+
+The request is expanded exactly as a run expands it, so the unit list each
+slice is checked against, the measurement declarations and the Monte Carlo
+statistics settings are the run's own. That means the merge has to run where
+the request resolves as it did for the jobs: the same checkout, netlist, model
+library and PDK (pass `--pdk-root` if the jobs did). A set is merged only when
+it is that expansion, exactly once:
+
+- every report is a slice (`environment.slice`) with this request's
+  `request_identity`, and its `total` and `units_sha256` are this expansion's;
+- each row is the request's unit at its position: `corner_id`, sample index
+  and all three seeds;
+- the slices cover units `0` to `total - 1` with no gap, repeat or overlap;
+- the slices agree on `schema_version`, the simulated netlist and its digests
+  (`netlist_sha256`, `netlist_identity`), `engine`, `models_lib_sha256` and
+  `coverage.capture_only`.
+
+The merged report is the report one unsliced run produces: `corners[]` in
+unit order, and `corner_count`, `passed`/`failed`/`errored`/`inconclusive`,
+`status`, `metrics`, `diagnostic_counts`, `coverage` and the per-measurement
+rollup recomputed over all rows by the code `klt sim` uses. That includes each
+measurement's `monte_carlo` block (the pooled statistics, `by_corner[]`, the
+sigma window and population limits) and a `probit_sigma` grid statistic. The
+report-level `diagnostics[]` judged over all rows (`process_leg_check`,
+`mc_no_spread`, `mismatch_scale_unreached_family`) are judged again; the
+others are kept once. The exit code is `klt sim`'s for the merged `status`.
+
+`environment` and `provenance` describe the hosts that ran the slices, as in
+"Merging per-request reports" above: a field every slice agrees on stays
+scalar, a field that differs (timing, paths, `engine_version` on mixed hosts)
+becomes an array aligned with `merge.shards[]`, and `netlist_sha256`, `remote`
+and `provenance.input.content_hash` are always arrays. `environment.slice` is
+dropped: the union is no longer a slice, so a merged report cannot be merged
+again. The additive `merge` block carries `kind: "unit_slices"`, `unit_count`,
+`units_sha256` and one `shards[]` entry per slice in unit order: `id` (the
+slice's `<start>:<count>` spelling), `request` (the request's file name),
+`request_sha256`, `corner_count`, `offset`, `count` and, for shard slices,
+`shard_index`/`shard_count`. `measurements[].plot` is not carried over.
+
+**Merge refusals** use the `klt sim-merge` payload (`status: "refused"`,
+`refusal.code`) and exit codes:
+
+| Exit | `refusal.code` | Meaning for slices |
+| ---- | ------------ | ------- |
+| `5` | `missing_shard` | some units have no report (the message names the ranges) |
+| `6` | `duplicate_shard` | the same slice is given twice |
+| `8` | `corner_mismatch` | a slice of another expansion (`total` or `units_sha256` differ: another corner grid, exclusion list or seed rule), a row count that is not the slice's, or a row that is not the request's unit at its position |
+| `9` | `request_mismatch` | a slice whose `request_identity` is not this request's (another seed, sample count, netlist, analysis or measurement) |
+| `10` | `inconsistent_shards` | slices disagree on what they simulated (the list above) |
+| `11` | `overlapping_slices` | two different slices cover some of the same units |
+
+When several classes apply the exit code is the first in the order `9, 8, 6,
+11, 5, 10`; the message lists every problem. Exit `1` (error envelope on
+stderr) covers an input that cannot be a slice at all: a request that does not
+expand, an unreadable report, a deck-list report, and a report without a
+valid `environment.slice`. That last case keeps ordinary Monte Carlo reports
+ineligible: independent runs of a request, or runs of smaller requests, each
+draw their own sample sequence, and nothing in them says which units of one
+expansion they are. Without `--slices`, `klt sim-merge` still refuses every
+Monte Carlo report, sliced or not.
 
 ## Wall-clock budget, orphan safety, and resume
 

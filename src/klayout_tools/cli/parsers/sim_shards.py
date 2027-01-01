@@ -41,14 +41,44 @@ def add_sim_merge_parser(
             "whole grid would have produced. Rollups, coverage and counters are "
             "recomputed over the union; a missing, duplicate, unexpected or "
             "mismatching report is refused with a distinct exit code. See "
-            "docs/cli/sim.md 'Merging per-request reports'."
+            "docs/cli/sim.md 'Merging per-request reports'. With --slices, "
+            "merge the `klt sim --shard`/`--units` slices of one request "
+            "instead: docs/cli/sim.md 'Running one slice per job'."
         ),
     )
     merge_parser.add_argument(
-        "manifest", help="shard manifest JSON (planned requests and expected corners)"
+        "manifest",
+        help=(
+            "shard manifest JSON (planned requests and expected corners); with "
+            "--slices, the one request every slice was cut from"
+        ),
     )
     merge_parser.add_argument(
         "reports", nargs="+", metavar="report", help="per-request klt sim report JSON"
+    )
+    merge_parser.add_argument(
+        "--slices",
+        action="store_true",
+        help=(
+            "the reports are unit slices of one request (`klt sim --shard` or "
+            "`--units` runs, issue #12425), in any order, and the first "
+            "positional is that request instead of a manifest. Nothing is "
+            "simulated: the request is expanded as a run expands it, every "
+            "slice is checked against that expansion (request identity, unit "
+            "digest, each row's corner id, sample index and seeds), and the "
+            "rollups, Monte Carlo statistics included, are recomputed over "
+            "the union. A missing, repeated, overlapping or foreign slice is "
+            "refused."
+        ),
+    )
+    merge_parser.add_argument(
+        "--pdk-root",
+        dest="pdk_root",
+        default=None,
+        help=(
+            "with --slices: the `klt sim --pdk-root` the slices ran with, so "
+            "the request expands the same way here"
+        ),
     )
     _add_format_arg(merge_parser)
     merge_parser.set_defaults(func=sim_merge_cmd.run)

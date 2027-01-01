@@ -139,6 +139,7 @@ from . import (
     sim_search,
     sim_search_progress,
     sim_settled,
+    sim_slice,
     sim_slope_band_meas,
     sim_snm_meas,
     sim_spiceinit,
@@ -366,6 +367,7 @@ from .sim_monte_carlo import SUPPORTED_MC_SEED_SCOPES as SUPPORTED_MC_SEED_SCOPE
 from .sim_monte_carlo import SUPPORTED_MC_VARY as SUPPORTED_MC_VARY
 from .sim_monte_carlo import (
     _expand_monte_carlo,
+    _mc_seed_optional_echo,
     _resolve_mismatch_scale,
     _validate_mc_statistics_spec,
 )
@@ -1343,6 +1345,7 @@ def run_sim(
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
     retry_errored: bool = False,
+    unit_slice: sim_slice.UnitSlice | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
@@ -1439,6 +1442,8 @@ def run_sim(
     - ``adopt_legacy_fingerprint``: adopt an older client's corner-request shard
       map: pre-#8390 Monte Carlo, or (resume only) pre-#11270 unknown init lines.
     - ``retry_errored`` re-runs each errored batch unit once on resume (#11689).
+    - ``unit_slice`` (``--shard``/``--units``): run one contiguous slice of the
+      units on a local backend (#12425). See "Running one slice per job".
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's
@@ -1493,6 +1498,7 @@ def run_sim(
         collect_partial,
         adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         retry_errored=retry_errored,
+        unit_slice=unit_slice,
     )
     sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     warn_unknown_remote_keys(request)  # issue #12019, every mode, pre-submit
@@ -1570,6 +1576,7 @@ def run_sim(
         submit_token=submit_token,
         adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         retry_errored=retry_errored,
+        unit_slice=unit_slice,
         _ownership=_ownership,
     )
 
@@ -2607,6 +2614,7 @@ def _run_sim_corners(
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
     retry_errored: bool = False,
+    unit_slice: sim_slice.UnitSlice | None = None,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """Sweep corners using the request :func:`run_sim` loaded and expanded once.
@@ -2727,6 +2735,7 @@ def _run_sim_corners(
     corner_points, attach_evidence, hosts = narrow_to_job_units(
         resolved, attach_job_id, hosts, *shard_attach_scope(resolved, attach_job_id)
     )
+    corner_points, slice_env = sim_slice.apply(unit_slice, resolved, corner_points)
     shard_fingerprint, netlist_digests, report_netlist_digests, pdk_pin = (
         run_fingerprint(resolved, corner_points)
     )
@@ -3021,7 +3030,7 @@ def _run_sim_corners(
                 runner_out=published_runner,
                 hosts=fleet_hosts,
             )
-        return _build_dry_run_report(
+        return slice_env | _build_dry_run_report(
             request,
             prelaunch_diagnostics=prelaunch_diagnostics,
             instance_refusal=instance_refusal,
@@ -3389,7 +3398,7 @@ def _run_sim_corners(
     # Additive/optional (issue #3919): only present when the request declares
     # `netlist_overrides` -- see docs/cli/sim.md.
     environment.update(_netlist_overrides_environment(netlist_overrides_report))
-    environment.update(resolved.adapt_environment)
+    environment.update({**resolved.adapt_environment, **slice_env})  # #12425
     environment.update(sim_env_report.monte_carlo_environment(monte_carlo_info))
     # Additive/optional (issue #2973): the resolved retry policy, only when
     # `options.retry_on_convergence_error` opted in.
@@ -4697,17 +4706,6 @@ def _effective_threads_per_worker(
         else 1
     )
     return sim_spiceinit.default_threads_per_worker(min(workers, units), engine)
-
-
-def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
-    """The per-sample ``monte_carlo`` fields that are echoed only when the
-    request declared them: ``seed_scope`` (issue #2899), ``seed_mode``
-    (issue #4173) and ``mismatch_scale`` (issue #3942)."""
-    return {
-        key: mc_seed[key]
-        for key in ("seed_scope", "seed_mode", "mismatch_scale")
-        if key in mc_seed
-    }
 
 
 def _run_corner(

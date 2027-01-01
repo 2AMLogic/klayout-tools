@@ -5466,6 +5466,15 @@ refusal exit codes `5`-`10` (a set that is not exactly the planned one; stdout c
 `3`/`4` verdicts. See [`docs/cli/sim.md`](cli/sim.md) "Merging per-request
 reports" and `docs/schemas/sim-merge-report.schema.json`.
 
+`klt sim --shard`/`--units` (issue #12425) runs one contiguous slice of a
+request's expanded units on a local backend and records it as the additive
+`environment.slice` (`offset`, `count`, `total`, `units_sha256`, and
+`shard_index`/`shard_count` for `--shard`); a `--dry-run` plan carries the
+same block as top-level `slice`. `klt sim-merge --slices` recombines the saved
+slices into the unsliced report, with `merge.kind: "unit_slices"`, and adds
+the refusal exit code `11` (`overlapping_slices`). See
+[`docs/cli/sim.md`](cli/sim.md) "Running one slice per job".
+
 `klt sim-replay` (issue #11154) reads two saved `klt sim` Monte Carlo
 reports and grades whether they agree sample by sample. It exits `0`
 (`status: "pass"`), `3` (`"fail"`: a difference above tolerance), `4`
