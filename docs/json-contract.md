@@ -67,7 +67,10 @@ does not name, or a label shared by disconnected layout nets
 - Written to **stdout only**, as indented JSON with a trailing newline.
   (`klt sim --report-out PATH` additionally writes the same bytes to a file,
   gzip-compressed for a `.gz` path; stdout is unchanged. `klt drc -o/--output
-  PATH` does the same.)
+  PATH` does the same.) One report is written on a single line instead: that
+  of `klt artifact test-store`, which goes on running after it, so its reader
+  takes one line and cannot wait for the end of the file (see
+  [the test store marker](#klt-artifact-test-store-marker-issue-12467)).
 
 ### Pre-1.0 caveat: value sets within an unchanged shape can grow
 
@@ -5564,6 +5567,20 @@ refusal exit codes `5`-`10` (a set that is not exactly the planned one; stdout c
 `3`/`4` verdicts. See [`docs/cli/sim.md`](cli/sim.md) "Merging per-request
 reports" and `docs/schemas/sim-merge-report.schema.json`.
 
+`klt sim --shard`/`--units` (issue #12425) runs one contiguous slice of a
+request's expanded units on a local backend and records it as the additive
+`environment.slice` (`offset`, `count`, `total`, `expansion_sha256`,
+`netlist_closure_sha256`, `grading`, `shard_index`/`shard_count` for `--shard`, and
+`replacement_identities` with `netlist_overrides`); a `--dry-run` plan carries the
+same block as top-level `slice`. The local include digest covers nested
+netlist includes resolved under the run's PDK pin. `klt sim-merge --slices`
+requires original slice reports and rejects `reassess` reports, malformed
+rows, checks the request does not declare and unreadable include trees with
+exit `1`. It recombines the saved
+slices into the unsliced report, with `merge.kind: "unit_slices"`, and adds
+the refusal exit code `11` (`overlapping_slices`). See
+[`docs/cli/sim.md`](cli/sim.md) "Running one slice per job".
+
 `klt sim-replay` (issue #11154) reads two saved `klt sim` Monte Carlo
 reports and grades whether they agree sample by sample. It exits `0`
 (`status: "pass"`), `3` (`"fail"`: a difference above tolerance), `4`
@@ -6566,6 +6583,47 @@ existing command's JSON changes — and follows the rules above:
   (issue #9530), so stdout is one JSON document whatever the stream.
 
 See [`cli/rescale.md`](cli/rescale.md).
+
+### `klt artifact` test store marker (issue #12467)
+
+`klt artifact test-store` serves a stand-in for the artifact store that a
+repo tests its `put`/`get`/`verify` scripts against
+([`docs/cli/artifact.md`](cli/artifact.md#testing-against-a-test-store-test-store)).
+A report made against it is not evidence that the fleet store holds anything,
+so every such report says what it is. The client knows from the broker URL
+alone, whose path ends in `/klt-test-store`, so the marker does not depend on
+the store answering.
+
+- **Success reports.** `klt artifact put`, `get`, `get --all`, `verify` and
+  `delete` add `test_store: true` at the top level.
+- **`verify`.** The report also carries `mode: "test_store"`. It never
+  carries `mode: "store"`, the value that records a verification against the
+  fleet store, so a consumer that requires `mode: "store"` rejects it without
+  knowing about test stores. The standalone `artifact_verify.py` emits the
+  same report.
+- **Error envelope.** `error.test_store: true`, beside `error.code`. It is
+  set whenever the run names a test store's URL, including
+  `broker_unreachable`, where nothing answered, and the `output_exists` of a
+  `get` that stops before it sends anything. A usage error (exit `2`) is not
+  marked.
+- **Text.** A report, or an error, ends with the line `test store: not
+  evidence storage`. `get -o -` keeps stdout for the object's bytes alone and
+  writes `klt artifact get: test store: not evidence storage` to stderr.
+- **Absent otherwise.** A report from any other broker has no `test_store`
+  field, its `verify` report is unchanged, and every `schema_version` stays
+  `1`: the fields are additive and appear only against a test store.
+
+A consumer that accepts `klt artifact` reports as evidence must reject one
+with `test_store: true`. For [offline item 2](cli/signoff.md#grading-a-store-held-layout-offline),
+`klt signoff` requires both `mode: "store"` and the absence of the
+`test_store` field.
+
+`klt artifact test-store` itself prints one report, `{schema_version: 1,
+status: "serving", test_store: true, broker, dir, port, pid}`, then serves
+until interrupted. Under `--format json` that report is on **one line**, the
+exception noted under [Success shape](#success-shape). `broker` is the URL
+the commands under test are given. A store that cannot start exits `1` with
+the shared error envelope and `error.code: "test_store_failed"`.
 
 ## Static typing of the envelope
 
