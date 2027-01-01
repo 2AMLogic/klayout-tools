@@ -274,10 +274,8 @@ def test_power_audit_carries_the_blockage_counts(tmp_path):
 def test_blockage_counts_are_measured_on_the_section_the_power_audit_counts(
     tmp_path,
 ):
-    """Both audits take `COMPONENTS` from one reader (issue #12447), whose
-    patterns match within a line: a property wrapped as `WEIGHT` / `3 ;` is
-    not the next section's header, so the blockage counts are measured on
-    every record the instance counts come from."""
+    """The shared reader keeps a wrapped `WEIGHT` property inside the
+    component record, so both audits see the records that follow it."""
     lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
     wrapped = "- u0 acme_fd_sc_hd__nand2_1 + PLACED ( 20000 30000 ) N +\nWEIGHT\n3 ;"
     def_path = tmp_path / "tiny.place.def"
@@ -291,19 +289,32 @@ def test_blockage_counts_are_measured_on_the_section_the_power_audit_counts(
     assert (placed["endcaps"], placed["endcaps_in_blockage"]) == (2, 1)
 
 
-def test_blockage_counts_never_exceed_the_instance_counts(tmp_path):
-    """A record whose `-` sits on the line above its name is one the section
-    count does not see. Where a header short by one then agrees with that
-    count, the blockage audit reads the counted records and no others."""
+@pytest.mark.parametrize("broken", ["split_dash", "split_master", "split_pins"])
+def test_ambiguous_components_leave_blockage_counts_unavailable(tmp_path, broken):
+    """Skipping the only inside tap or borrowing a pin as a component
+    would satisfy the wrong count and report a false zero for overlap."""
     lef = _cell_lef(tmp_path, _TAP_SIZE, _ENDCAP_SIZE)
-    inside = _plc("t_inside", _TAP, 15000, 30000)
-    split = _plc("t_split", _TAP, 16000, 30000).replace("- ", "-\n", 1)
+    outside = [_plc("t", _TAP, 60000, 60000), _plc("e", _ENDCAP, 50000, 50000)]
+    if broken == "split_pins":
+        text = _def_text(outside, declared=3).replace(
+            "END COMPONENTS",
+            "PINS\n1 ;\n- gpio + NET p + PLACED ( 15000 30000 ) N ;\nEND PINS",
+        )
+    else:
+        inside = _plc("t_inside", _TAP, 15000, 30000)
+        split_at = "-" if broken == "split_dash" else "t_inside"
+        split = inside.replace(split_at + " ", split_at + "\n")
+        text = _def_text([*outside, split], declared=2)
     def_path = tmp_path / "tiny.place.def"
-    def_path.write_text(_def_text([inside, split], declared=1), encoding="utf-8")
+    def_path.write_text(text, encoding="utf-8")
 
     placed = _audit(str(def_path), lef, blockages=[_BLOCKAGE], cell_lef=lef)
 
-    assert (placed["tapcells"], placed["tapcells_in_blockage"]) == (1, 1)
+    assert placed["evidence"] == "unavailable"
+    assert placed["components"] is None
+    assert placed["tapcells"] is placed["endcaps"] is None
+    assert placed["tapcells_in_blockage"] is placed["endcaps_in_blockage"] is None
+    assert _counts(text, lef) == blockage_audit.IN_BLOCKAGE_UNMEASURED
 
 
 def test_power_audit_blockage_counts_are_null_on_unavailable_evidence(tmp_path):

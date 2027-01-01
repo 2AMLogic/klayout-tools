@@ -188,6 +188,8 @@ def test_counted_section_is_none_without_a_header_line(text):
         "END COMPONENTS\nEND DESIGN\n",  # the section's own `END`
         # a missing `END`: the next section's header stops the body ...
         "SPECIALNETS 1 ;\n- VPWR ( * VPWR ) ;\nEND SPECIALNETS\n",
+        "PINS\n1 ;\n- gpio + NET p ;\nEND PINS\n",
+        "PINS 1\n;\n- gpio + NET p ;\nEND PINS\n",
         "END DESIGN\n",  # ... or the `END` of anything else ...
         "",  # ... or the file does
     ],
@@ -211,6 +213,25 @@ def test_counted_section_reads_the_named_section_only():
 
     assert count == 1
     assert _statements(body) == ["- VPWR ( * VPWR ) + USE POWER ;"]
+
+
+def test_split_nets_header_cannot_supply_a_missing_special_net():
+    text = "SPECIALNETS 2 ;\n- VPWR ;\nNETS\n1 ;\n- signal ;\nEND NETS\n"
+    assert place_and_route_def_syntax.counted_section(text, "SPECIALNETS") == (
+        2,
+        "\n- VPWR ;\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "separator",
+    ["\r\n", "\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"],
+)
+def test_section_reader_preserves_splitlines_boundaries(separator):
+    text = separator.join(
+        ["DESIGN top ;", "COMPONENTS 1 ;", "- u1 TAP ;", "END COMPONENTS", "- u2 INV ;"]
+    )
+    assert place_and_route_def_syntax.components_section(text) == "\n- u1 TAP ;\n"
 
 
 def test_counted_section_sees_an_inline_end_once_the_def_is_laid_out():
@@ -244,6 +265,11 @@ def test_counted_section_sees_an_inline_end_once_the_def_is_laid_out():
         (f"COMPONENTS 3 ;\n{_TWO_RECORDS}END COMPONENTS\n", None),  # miscounted
         ("COMPONENTS 2 ;\n- u1 TAP + PLACED ( 0 0 ) N ;\n", None),  # truncated
         (f"COMPONENTS 1 ;\n{_TWO_RECORDS}END COMPONENTS\n", None),  # undercounted
+        ("COMPONENTS 0 ;\n-\nEND COMPONENTS\n", None),  # unparseable opening
+        ("COMPONENTS 1 ;\n- + UNPLACED ;\nEND COMPONENTS\n", None),
+        ("COMPONENTS 1 ;\n- u1 ;\nEND COMPONENTS\n", None),  # missing master
+        ("COMPONENTS 1 ;\n- u1 + UNPLACED ;\nEND COMPONENTS\n", None),
+        ("COMPONENTS 1 ;\n- u1 TAP + FIXED (\n-10 0 ) N ;\nEND COMPONENTS\n", 1),
         ("DESIGN top ;\nEND DESIGN\n", None),  # no section at all
     ],
 )
@@ -258,11 +284,9 @@ def test_components_section_needs_the_declared_number_of_records(text, records):
         assert [master for _name, master in found] == ["TAP", "INV"][:records]
 
 
-def test_section_patterns_match_within_one_line():
-    """A header, an `END` and a record's opening words count only when they
-    share a line. A property wrapped as `WEIGHT` / `3 ;` inside a record is
-    therefore not the next section's header, and a record whose `-` sits on
-    the line above its name is not counted, so the section is refused."""
+def test_only_the_component_opening_must_fit_on_one_line():
+    """A property can wrap inside the record. Splitting the opening
+    dash from the instance name makes the section unreadable."""
     wrapped = (
         "COMPONENTS 2 ;\n- u1 TAP + PLACED ( 0 0 ) N +\nWEIGHT\n3 ;\n"
         "- u2 INV ;\nEND COMPONENTS\n"

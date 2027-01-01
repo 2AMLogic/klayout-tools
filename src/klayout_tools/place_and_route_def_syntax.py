@@ -87,43 +87,62 @@ def read_def_statement_lines(path: str) -> str | None:
 #: (``END <SECTION>``): where a section's body stops. A section whose own
 #: ``END`` never arrives therefore cannot take the next section's records for
 #: its own -- a truncated ``COMPONENTS`` would otherwise report the ``- VPWR``
-#: and ``- VGND`` special nets after it as placed instances. ``[ \t]``, not
-#: ``\s``, here and below: a header, an ``END`` or a record's opening words
-#: count only when they share one line.
+#: and ``- VGND`` special nets after it as placed instances. A split header
+#: can still bound the previous section even though we cannot read its own
+#: count as a single line.
 _SECTION_BOUNDARY_RE = re.compile(
-    r"^[ \t]*(?:END[ \t]+\S+|[A-Z][A-Z0-9]*[ \t]+\d+[ \t]*;)[ \t]*$", re.MULTILINE
+    r"^[ \t]*(?:END[ \t\n]+\S+|[A-Z][A-Z0-9]*[ \t\n]+\d+[ \t\n]*;)[ \t]*$",
+    re.MULTILINE,
 )
 
-#: A ``COMPONENTS`` record's opening words, ``- <instName> <masterName>``.
-#: Continuation lines always start with ``+`` (LEF/DEF 5.8 section 6.4), so a
-#: leading ``-`` unambiguously opens a record.
+#: The dash alone identifies a record, even if its opening words cannot
+#: be read. A negative coordinate on a continuation line is not a dash token.
+_COMPONENT_DASH_RE = re.compile(r"^[ \t]*-(?=[ \t]|$)", re.MULTILINE)
 COMPONENT_START_RE = re.compile(r"^[ \t]*-[ \t]+(\S+)[ \t]+(\S+)", re.MULTILINE)
+
+
+def _section_end(text: str, start: int) -> int:
+    """A split header can only start between statements. A wrapped
+    ``WEIGHT`` and its value inside a record have the same shape."""
+    for boundary in _SECTION_BOUNDARY_RE.finditer(text, start):
+        if "\n" in boundary[0]:
+            pos = boundary.start()
+            while pos > start and text[pos - 1].isspace():
+                pos -= 1
+            if pos > start and text[pos - 1] != ";":
+                continue
+        return boundary.start()
+    return len(text)
 
 
 def counted_section(text: str, name: str) -> tuple[int, str] | None:
     """``(declared record count, body)`` of the DEF section ``name``, or
     ``None`` when ``text`` has no ``<name> <n> ;`` header line.
 
-    The body runs from the header to the first line that closes a section or
-    opens another, and to the end of ``text`` when there is none: ``END
-    <name>`` is not required, so a section cut off before it still yields
-    what was read. Whether the body holds the declared number of records is
-    the caller's check. Read ``text`` laid out by :func:`def_statement_lines`,
+    The body uses LF for line breaks. It ends at the first section boundary,
+    including a split header, or at the end of ``text`` when there is none.
+    The caller checks whether the records read match the declared count.
+    Read ``text`` laid out by :func:`def_statement_lines`,
     which gives an ``END`` that shares its line with a statement a line of
     its own (issue #12038).
     """
+    # MULTILINE anchors see only LF. Keep the line boundaries of the power
+    # audit's splitlines() scan, including form feeds and vertical tabs.
+    text = text.replace("\r\n", "\n")
+    for separator in "\r\v\f\x1c\x1d\x1e\x85\u2028\u2029":
+        text = text.replace(separator, "\n")
     header = re.search(
         rf"^[ \t]*{re.escape(name)}[ \t]+(\d+)[ \t]*;[ \t]*$", text, re.MULTILINE
     )
     if header is None:
         return None
-    stop = _SECTION_BOUNDARY_RE.search(text, header.end())
-    return int(header[1]), text[header.end() : stop.start() if stop else len(text)]
+    return int(header[1]), text[header.end() : _section_end(text, header.end())]
 
 
 def components_section(text: str) -> str | None:
     """The ``COMPONENTS`` body :func:`counted_section` reads, or ``None``
-    unless the header is there and declares the number of records found.
+    unless every record opens with ``- <instance> <master>`` on one line
+    and the record count agrees with the header.
 
     A section cut off mid-way, or one whose records ran into the next section,
     would otherwise read as a complete list; a caller that counts or places
@@ -134,7 +153,13 @@ def components_section(text: str) -> str | None:
     if section is None:
         return None
     declared, body = section
-    return body if len(COMPONENT_START_RE.findall(body)) == declared else None
+    records = 0
+    for dash in _COMPONENT_DASH_RE.finditer(body):
+        opening = COMPONENT_START_RE.match(body, dash.start())
+        if opening is None or opening[1] in ("+", ";") or opening[2] in ("+", ";"):
+            return None
+        records += 1
+    return body if records == declared else None
 
 
 def _scan_def_line_for_stray_terminator(
