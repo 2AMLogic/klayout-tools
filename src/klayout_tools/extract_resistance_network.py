@@ -50,6 +50,7 @@ from .extract_base import _MIN_PARASITIC_R_OHM
 from .extract_graph_budget import bounded_network_plan
 from .extract_network_mapping import (
     PAIR_RESISTANCE_REL_TOL,
+    REDUCIBLE_REASONS,
     TerminalMapping,
     _map_extracted_terminals,
     distinct_ports,
@@ -469,7 +470,7 @@ def reduced_network_plan(
         and network is None
         and isinstance(graph_report, dict)
         and graph_report.get("status") == "ok"
-        and graph_report.get("resistance_source_reason") == "terminal_count_not_two"
+        and graph_report.get("resistance_source_reason") in REDUCIBLE_REASONS
         and terminal_refs
     ):
         mapping, reason = _map_extracted_terminals(

@@ -9,7 +9,9 @@ its cards is admitted under the configured cap. Conflicting owners, and a
 card whose contacts reach separate conductors, keep every raw port.
 
 ``test_extract_resistance_graph_admission_count.py`` covers the count a
-refusal names (issue #11991).
+refusal names (issue #11991), and
+``test_extract_resistance_graph_shared_diffusion.py`` the diffusion region
+two abutting fingers share (issue #12535).
 """
 
 from __future__ import annotations
@@ -58,10 +60,11 @@ def _sky130_fingers(labels):
     return layout, rect
 
 
-def _shared_diffusion_fingers():
+def _shared_diffusion_fingers(*, island=False):
     """Two fingers on one active bar. The drain region between the gates is
-    both cards' terminal, so each of its contacts has conflicting owners;
-    the source regions belong to one card each."""
+    both cards' terminal, so both own each of its contacts; the source
+    regions belong to one card each. ``island`` leaves half the drain
+    contacts on an li1 island of their own."""
     layout, rect = _sky130_fingers(
         [(67, "S", 3000, -900), (67, "D", 3000, 2650), (66, "G", 3000, 1550)]
     )
@@ -77,7 +80,7 @@ def _shared_diffusion_fingers():
     rect(67, 20, 5400, -1050, 5600, 930)  # source stub, finger 2
     rect(67, 20, 100, -1050, 6000, -750)  # source bus
     rect(67, 20, 2400, 80, 2600, 2800)
-    rect(67, 20, 3400, 80, 3600, 2800)
+    rect(67, 20, 3400, 80, 3600, 930 if island else 2800)
     rect(67, 20, 1200, 2500, 5500, 2800)  # drain bus
     return layout
 
@@ -285,48 +288,6 @@ def test_unverified_over_cap_count_names_the_build_limit(tmp_path, limit):
         "adjusted_terminals_limits": [limit],
     }
     assert drain["network"]["fallback_reason"] == "graph_too_large"
-
-
-def test_conflicting_contact_owners_keep_the_raw_terminal_cap(tmp_path):
-    """The shared drain's contacts have two owners each, so no count can
-    replace the raw one: the cap applies to it and the adjusted count is
-    explicitly unknown. The unshared source still groups."""
-    report, path = _network_run(
-        tmp_path, "shared", _shared_diffusion_fingers(), {"max_terminals": 3}
-    )
-    drain = _net(report, "D")
-    assert drain["diagnostics"] == [
-        {
-            "code": "graph_too_large",
-            "message": "5 terminals exceed the 3 cap",
-            "detail": {
-                "terminals": 5,
-                "max_terminals": 3,
-                "raw_terminals": 5,
-                "adjusted_terminals": None,
-                "adjusted_terminals_reason": "conflicting_owners",
-            },
-        }
-    ]
-    assert drain["network"]["fallback_reason"] == "graph_too_large"
-    assert _has_star_leg(path, "D")
-    assert _net(report, "S")["terminals"] == [
-        "device@0.5000,0.2500",
-        "device@5.5000,0.2500",
-        "pin:S@3.0000,-0.9000",
-    ]
-    assert _net(report, "S")["network"]["written"] == "reduced"
-
-
-def test_conflicting_owners_still_refuse_the_reduction_at_headroom(tmp_path):
-    """Under the cap nothing is grouped and the safeguard is unchanged: a
-    contested contact keeps the legacy star with ``terminal_mismatch``."""
-    report, _ = _network_run(tmp_path, "shared", _shared_diffusion_fingers())
-    assert _net(report, "D")["network"] == {
-        "written": "legacy",
-        "resistor_count": None,
-        "fallback_reason": "terminal_mismatch",
-    }
 
 
 def test_isolated_device_face_keeps_null_pairs_and_the_legacy_star(tmp_path):

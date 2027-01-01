@@ -1000,6 +1000,16 @@ scalar was kept (the first diagnostic `code` of an `unsupported` graph, else
 candidate whose ports have the same owner or conflicting ownership. It also
 covers a grouped graph that cannot represent an external pin. The
 field is opt-in and the `schema_version` stays the same.
+Issue #12535 adds the `resistance_source_reason` (and so `fallback_reason`)
+value `shared_diffusion_region`: a solved two-port graph in which one port is
+a diffusion region that several MOS card terminals share, so the pair is not
+a resistance between two terminals and no scalar is selected. Under
+`--resistance-network` such a net is still written as a network
+(`network.written` `reduced`). Card terminals on one shared region are no
+longer conflicting owners. For a port with several owners, `terminal_mismatch`
+and `conflicting_owners` (below) now mean that its card terminals do not share
+one region: they reach it through different diffusion polygons, or they do
+not claim the same contacts. Additive; no `schema_version` bump.
 Issue #6964 likewise adds `caps` (`{max_terminals, max_cells, max_nodes,
 max_edges}`, integers) to `extraction.resistance_graph` of `klt pex
 --resistance-graph`: present only when a `--resistance-graph-max-*` flag was
@@ -1017,7 +1027,9 @@ cap, how many ports the net has before and after card-terminal ownership
 grouping (`detail.raw_terminals`, `detail.adjusted_terminals` -- the latter
 `null` when ownership or connectivity cannot be verified). Both counts appear
 on the terminal-cap diagnostic when an extracted card terminal claims at least
-one contact or face. `fallback_reason` and `network`
+one contact or face. The contacts on a diffusion region that abutting fingers
+share count once in `adjusted_terminals` (issue #12535). `fallback_reason`
+and `network`
 keep their fields and meaning. Present only with the graph flag; no
 `schema_version` bump.
 Issue #11991 adds to that terminal-cap diagnostic's `detail`, in `klt extract`
@@ -6141,7 +6153,10 @@ rule applies to the combined extraction and to each `tops[].extraction`.
 Kron-reduced terminal network of the solved graph in place of the star for
 every net whose graph solved `ok` with three or more terminals and whose
 graph ports can be mapped to its emitted terminals. Several owned faces or
-landings can share a card terminal. Other one-sided landings can remain
+landings can share a card terminal. The card terminals on one diffusion
+region shared by abutting fingers own its contacts together and are written
+on one node (issue #12535); a two-port graph with such a region is reduced as
+well. Other one-sided landings can remain
 internal to the reduction. The flag adds the following fields.
 
 - `parasitics.nets[].resistance_graph.network` (from `klt extract`, echoed

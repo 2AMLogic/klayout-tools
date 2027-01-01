@@ -597,6 +597,15 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   stripe, are written on **one shared node** (issue #10576). So is a card
   terminal 0 ohm from the pin, which then stays on the net itself. A net
   that is a single node throughout has `network.resistor_count` `0`.
+  On a deck that does not model the diffusion as a conductor (sky130), the
+  region two abutting fingers share has contacts that both cards own (issue
+  #12535). Its contacts share one potential, as one card terminal's contacts
+  do, and both cards are written on that node: two fingers on a shared drain
+  write one resistor from the pin to the node holding both, so the shared
+  path carries both fingers' current. Over the terminal cap the region counts
+  as one terminal. The sharing is verified against the extracted diffusion
+  polygons. A contact that several cards claim for any other reason, such as
+  one landing on two separate active islands, still has conflicting owners.
   A `device@` face that is alone on its conductor is left out when its card
   terminal has another face on the conductor holding all the other ports,
   for example gate poly past the channel. The connected face then represents
@@ -614,9 +623,14 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   legacy star with `terminal_mismatch` on a solved graph, on a two-terminal
   net too.
   Ambiguous ownership or pin placement keeps the legacy star with
-  `terminal_mismatch`. Unsupported and over-cap graphs and explicit
-  overrides retain their fallback reasons. Two-terminal graphs continue
-  to supply a scalar when selected.
+  `terminal_mismatch`. Card terminals on one shared diffusion region are not
+  ambiguous; a port with several owners for any other reason is. Unsupported
+  and over-cap graphs and explicit overrides retain their fallback reasons.
+  Two-terminal graphs continue to supply a scalar when selected. The one
+  exception is a two-port graph with a shared region, such as the region and
+  the pin: several card terminals sit on one port, so it reports
+  `fallback_reason` `shared_diffusion_region` beside `network.written`
+  `reduced`, and without network mode it keeps the star.
 
   **Several pin labels on one net** (issue #10720). Without network mode a
   net with two labels is written as one pin, such as `AIN|PAD`, and a
