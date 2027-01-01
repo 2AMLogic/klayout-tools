@@ -185,9 +185,9 @@ def corner_fields(
 ) -> dict[str, Any]:
     """Report each selector in request order. An unavailable listing leaves
     every selection unknown, distinct from a successful search with no hit."""
-    if expanded is None:
+    if not names:
         return {}
-    if not expanded.elements:
+    if expanded is None or not expanded.elements:
         diagnostics.append(
             {
                 "severity": "warning",
@@ -221,3 +221,12 @@ def corner_fields(
             }
         )
     return {OPTION: results}
+
+
+def finalize(corners: list[dict[str, Any]], names: tuple[str, ...]) -> None:
+    """Corners that never reached the engine have no listing to search."""
+    if not names:
+        return
+    for corner in corners:
+        if OPTION not in corner:
+            corner.update(corner_fields(names, None, corner["diagnostics"]))

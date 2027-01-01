@@ -114,6 +114,22 @@ def test_presolves_including_aborted_sweep(tmp_path, analysis, status):
     assert not list(deck_path.parent.glob("*.listing"))
 
 
+def test_unrun_corner_preserves_selection_and_skip_reason(tmp_path):
+    path = _write(tmp_path, names=["X1", "RL"], corners={"temperature_c": [27, 85]})
+    # The scheduler always starts the first corner, even with an expired budget.
+    first, skipped = sim.run_sim(path, backend="local", budget_s=1e-6)["corners"]
+    assert first["report_terminals"][0]["status"] == "matched"
+    assert skipped["status"] == "error"
+    assert skipped["report_terminals"] == [
+        {"instance": name, "status": "listing_unavailable", "elements": None}
+        for name in ("X1", "RL")
+    ]
+    assert [d["code"] for d in skipped["diagnostics"]] == [
+        "budget_exceeded",
+        "terminal_listing_unavailable",
+    ]
+
+
 def test_combined_voltage_check_shares_one_listing(tmp_path):
     limits = dict.fromkeys(("vgs", "vgd", "vds", "vgb", "vdb", "vsb"), 2)
     path = _write(

@@ -16542,8 +16542,9 @@ to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
   nodes such as `x1.xr.dt` are included too.
 - An unmatched path has `status: "unmatched"`, `elements: []` and a
   `terminal_instance_unmatched` warning naming the path. If ngspice produces
-  no readable listing, every path has `status: "listing_unavailable"` and
-  `elements: null`. The corner emits a `terminal_listing_unavailable` warning.
+  no readable listing or the corner never ran, every path has
+  `status: "listing_unavailable"` and `elements: null`. The corner emits a
+  `terminal_listing_unavailable` warning.
 
 The report observes connectivity without grading the tie. Compare the
 returned nodes with the expected ones. The example has no graded checks,

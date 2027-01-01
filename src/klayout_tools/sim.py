@@ -3170,6 +3170,7 @@ def _run_sim_corners(
     )
     require_on_absent_grade(per_corner_specs, corners, backend)
     sim_terminal_voltage.finalize(corners, resolved.terminal_voltage)
+    sim_report_terminals.finalize(corners, resolved.report_terminals)
     _attach_meas_lint(corners, analysis, per_corner_specs)
     engine_version = (
         backend_engine_version
