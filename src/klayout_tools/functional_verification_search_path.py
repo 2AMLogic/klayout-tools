@@ -19,6 +19,16 @@ from typing import Any
 def resolve_testbench_search_dirs(
     search_path: Any, request_dir: str, module: str, *, require_module: bool = True
 ) -> list[str]:
+    """Return just the ordered import directories for callers of the original API."""
+    dirs, _ = _resolve_testbench_module(
+        search_path, request_dir, module, require_module=require_module
+    )
+    return dirs
+
+
+def _resolve_testbench_module(
+    search_path: Any, request_dir: str, module: str, *, require_module: bool
+) -> tuple[list[str], str | None]:
     """Validate ``testbench.search_path`` -- a string, or a non-empty array
     of non-empty strings -- resolve every entry
     absolute-or-relative-to-``request_dir`` (the same convention
@@ -26,12 +36,9 @@ def resolve_testbench_search_dirs(
     collapse resolved duplicates to their first occurrence (order-stable),
     and require ``<module>.py`` to exist in at least one entry.
 
-    Returns every resolved directory, absolute, in list order -- just
-    ``[abspath(request_dir)]`` when ``search_path`` is omitted. ``module``
-    is *found* in the first entry that contains it, but every entry belongs
-    on the bench's import path (see ``functional_verification._run_test``),
-    because the testbench module's own imports may reach helper modules
-    living in later entries.
+    Return all directories for the import path (helpers can live in later
+    entries) and the first matching module file. A legacy report without a
+    module pin only needs shape validation, so skip expansion and lookup.
     """
     if search_path is not None:
         shape_error = _fv.FunctionalVerificationError(
@@ -46,7 +53,7 @@ def resolve_testbench_search_dirs(
         ):
             raise shape_error
         if not require_module:
-            return list(dict.fromkeys(entries))
+            return list(dict.fromkeys(entries)), None
         search_dirs = [
             os.path.abspath(_fv._rpath(e, request_dir, "request.testbench.search_path"))
             for e in entries
@@ -56,23 +63,23 @@ def resolve_testbench_search_dirs(
     # Collapse resolved duplicates to their first occurrence (order-stable).
     search_dirs = list(dict.fromkeys(search_dirs))
 
-    if require_module and not any(
-        os.path.isfile(os.path.join(d, f"{module}.py")) for d in search_dirs
-    ):
-        location = (
-            "request.testbench.search_path"
-            if search_path is not None
-            else "next to the request"
-        )
-        expected = ", ".join(
-            f"'{os.path.join(d, f'{module}.py')}'" for d in search_dirs
-        )
-        raise _fv.FunctionalVerificationError(
-            f"testbench module not found: expected {expected} "
-            f"(request.testbench.module names a Python module resolved via {location})",
-            carried=(module,),
-        )
-    return search_dirs
+    if not require_module:
+        return search_dirs, None
+    candidates = [os.path.join(d, f"{module}.py") for d in search_dirs]
+    for path in candidates:
+        if os.path.isfile(path):
+            return search_dirs, path
+    location = (
+        "request.testbench.search_path"
+        if search_path is not None
+        else "next to the request"
+    )
+    expected = ", ".join(f"'{path}'" for path in candidates)
+    raise _fv.FunctionalVerificationError(
+        f"testbench module not found: expected {expected} "
+        f"(request.testbench.module names a Python module resolved via {location})",
+        carried=(module,),
+    )
 
 
 def _reject_env_pythonpath(env: dict[str, str], where: str = "request.env") -> None:

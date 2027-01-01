@@ -32,16 +32,21 @@ def test_testbench_search_path_list_first_hit_wins_and_returns_all(tmp_path):
     a.mkdir()
     b.mkdir()
     _write(b / "test_gcd.py", _TESTBENCH)
-    module, module_dirs, _tc = fv._resolve_testbench(
+    target = fv._resolve_testbench(
         {"module": "test_gcd", "search_path": ["a", str(b), "a", "./a"]},
         str(tmp_path),
     )
-    assert module == "test_gcd"
+    assert target.module == "test_gcd"
+    assert target.module_path == str(b.resolve() / "test_gcd.py")
     # duplicates collapse to first occurrence; order preserved
-    assert module_dirs == [str(a.resolve()), str(b.resolve())]
+    assert target.module_dirs == [str(a.resolve()), str(b.resolve())]
+    assert (
+        fv.resolve_testbench_search_dirs(["a", "b"], str(tmp_path), "test_gcd")
+        == target.module_dirs
+    )
 
 
-def test_search_path_entries_expand_when_running_and_stay_offline_when_checking(
+def test_search_path_entries_expand_unless_checking_a_legacy_report(
     tmp_path, monkeypatch
 ):
     shared = tmp_path / "shared"
@@ -49,16 +54,15 @@ def test_search_path_entries_expand_when_running_and_stay_offline_when_checking(
     _write(shared / "test_gcd.py", _TESTBENCH)
     monkeypatch.setenv("KLT_BENCH_DIR", str(shared))
     bench = {"module": "test_gcd", "search_path": ["$KLT_BENCH_DIR", "helpers"]}
-    assert fv._resolve_testbench(bench, str(tmp_path))[1] == [
+    assert fv._resolve_testbench(bench, str(tmp_path)).module_dirs == [
         str(shared),
         str(tmp_path / "helpers"),
     ]
 
     monkeypatch.delenv("KLT_BENCH_DIR")
-    assert fv._resolve_testbench(bench, str(tmp_path), require_module=False)[1] == [
-        "$KLT_BENCH_DIR",
-        "helpers",
-    ]
+    target = fv._resolve_testbench(bench, str(tmp_path), require_module=False)
+    assert target.module_dirs == ["$KLT_BENCH_DIR", "helpers"]
+    assert target.module_path is None
     with pytest.raises(FunctionalVerificationError, match="KLT_BENCH_DIR"):
         fv._resolve_testbench(bench, str(tmp_path))
 

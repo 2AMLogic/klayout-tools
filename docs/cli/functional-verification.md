@@ -84,6 +84,7 @@ run artifacts.
 | --- | --- |
 | `provenance.request_sha256` | SHA-256 of the complete parsed request serialized as compact JSON with sorted object keys. Formatting and object key order can change. Array order is significant. |
 | `environment.sources[i].sha256` | Bytes of each resolved source in build order, including any resolved PDK cell models. |
+| `environment.testbench_module.sha256` | Bytes of the cocotb entry module selected by the current request, when the report carries this field. |
 | `environment.command.inputs[i].sha256` | Bytes of each declared scoring-command input, in request order. The check runs entirely offline. |
 | `provenance.input.content_hash` | The shared source-role hash for an RTL run. For multiple sources, the check also accepts the digest recorded through 0.10.0 when the bytes and relative path sort order are preserved. `actual` holds the current digest. |
 | `from_synthesize.netlist_sha256` | Bytes of the current synthesized netlist against the digest captured by the FV run, even if synthesis has since produced a new report. |
@@ -96,18 +97,31 @@ Malformed requests or reports, unreadable inputs, and legacy reports missing
 a required hash exit **1**. Regenerate a legacy report to record the pins.
 Text output names each changed field and shows both values.
 
-This check covers input freshness. Tool binaries, cocotb module contents,
-transitive includes, mutation proposals, seed replay, and simulation outputs
-are outside its scope. The request document itself is validated offline with
+New passing and failing cocotb reports record `environment.testbench_module`.
+The check finds `<module>.py` next to the request by default, or in the first
+`testbench.search_path` directory that contains it. It applies `--base-dir`
+just as a run does and reads the file without importing it. Moving the project
+or editing a shadowed copy leaves the check unchanged. If another copy becomes
+the first match, its bytes must match the recorded digest. A missing or
+unreadable module, or a present envelope with a missing or invalid digest,
+exits **1**.
+
+Older reports without the envelope still check their other inputs even when
+the module is absent. Regenerate them to include the module. Verilog-top and
+command reports omit this field. Imported Python helpers, transitive HDL
+includes, tool binaries, mutation proposals, seed replay, and simulation
+outputs remain outside the check.
+
+The request document itself is validated offline with
 the same shape rules a run applies — including `testbench.plusargs` and its
 `klt_init_seed` reservation (issue #6906) and every `testbench.runs[]` entry
 with its refused combinations (issue #11696) — so a malformed field is exit 1
 here too, and any edit to the plusargs or the run list (like any request
 edit) surfaces as `provenance.request_sha256` drift.
 
-`klt signoff --manifest` makes the per-source comparison itself when it grades
-a cited report (issue #10460): an `environment.sources[]` file that no longer
-matches its recorded `sha256` makes the citation `unmet` with
+`klt signoff --manifest` checks design sources when it grades a cited report
+(issue #10460). It does not check the cocotb module digest. If a file in
+`environment.sources[]` no longer matches its `sha256`, the citation is `unmet` with
 `stale_evidence`. The report records the request's digest but not its path,
 so signoff compares the request only when the manifest entry names it with
 `request`; for an entry that does not, this command is the request check. See
@@ -590,6 +604,11 @@ the caller's declared sources.
 ([`docs/json-contract.md`](../json-contract.md)): a source outside the repo
 reads `{"path": null, "scope": "external", "sha256": "…"}` — the absolute host
 path is never emitted.
+
+For cocotb, `testbench` remains the module name and
+`environment.testbench_module` records the selected Python file in the same
+`{path, scope, sha256}` form. The module is separate from `environment.sources`
+and the design hash in `provenance.input`.
 
 To classify sources and artifacts, `klt` uses the repo containing the directory
 used to resolve relative paths in the request (issue #6762). A request file
@@ -3178,8 +3197,8 @@ per-mutant builds do not resolve the block's models) — the same posture as
 | `sources` | array\<string\> | RTL source file paths, resolved relative to the request. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable, so a committed request naming `$PDK_ROOT/...` runs as-is. Required, non-empty. May point at original RTL. Pointing it at `klt synthesize`'s `netlist_path` **by hand** is the *unverified* route — nothing ties the file to the run that produced it, so a stale netlist left in the build tree re-simulates cleanly; use `options.from_synthesize` instead. May be empty or omitted **only** when `options.from_synthesize` is present; otherwise required and non-empty. |
 | `hdl_toplevel` | string | The DUT module name. Required. |
 | `testbench.command` | object | Caller-run regression with a structured per-test summary. See [Caller-scored regressions](#caller-scored-regressions-with-testbenchcommand). |
-| `testbench.module` | string | The Python test module **name** (`"test_gcd"`, not `"test_gcd.py"`), resolved as `<module>.py` in the first `testbench.search_path` entry (in list order) that contains it, else the request's own directory. Required for the cocotb form. This verb does not synthesize testbenches; the module is human- or generator-authored. |
-| `testbench.search_path` | string \| array of strings | Optional. Directory (or ordered list of directories) to resolve `testbench.module` against, instead of the request's own directory — each entry absolute, or relative to the request, with `~` and `$VAR` expanded when running (the same convention `sources` entries already use). With a list, the first entry containing `<module>.py` supplies the module, and **every** entry goes on the bench's Python import path in list order (so a helper module the testbench imports can live in a later entry); resolved duplicates collapse to their first occurrence. `[]`, empty or non-string entries are exit 1 naming `request.testbench.search_path`. Lets one unmodified testbench module be shared by several requests (e.g. RTL, gate-level netlist, and layout-extracted views of the same design) that live in different directories. Omitted: unchanged default behavior — the module is resolved next to the request. |
+| `testbench.module` | string | The Python test module **name** (`"test_gcd"`, not `"test_gcd.py"`), resolved as `<module>.py` in the first `testbench.search_path` entry that contains it. With no search path, the default is the request directory. Required for the cocotb form. This verb does not synthesize testbenches; the module is human- or generator-authored. |
+| `testbench.search_path` | string \| array of strings | Optional. Directory (or ordered list of directories) to resolve `testbench.module` against, instead of the request's own directory — each entry absolute, or relative to the request, with `~` and `$VAR` expanded on a run or when checking a report that pins the module. With a list, the first entry containing `<module>.py` supplies the module, and **every** entry goes on the bench's Python import path in list order (so a helper module the testbench imports can live in a later entry); resolved duplicates collapse to their first occurrence. `[]`, empty or non-string entries are exit 1 naming `request.testbench.search_path`. Lets one unmodified testbench module be shared by several requests (e.g. RTL, gate-level netlist, and layout-extracted views of the same design) that live in different directories. Omitted: unchanged default behavior — the module is resolved next to the request. |
 | `testbench.testcase` | string \| array\<string\> \| null | Optional testcase-name filter; `null`/omitted runs every `@cocotb.test()` in the module. Under cocotb ≥ 2.1 (the pinned line, issue #2583) filtered-out tests are **deselected, not skipped** — the runner compiles the names into a `COCOTB_TEST_FILTER` regex, and a deselected test does not appear in the report at all (`test_count` counts only selected tests). Cocotb 2.0.x instead recorded each filtered-out test as a `skipped` entry; `skipped_count` remains live for tests that *ran* and skipped themselves. |
 | `testbench.plusargs` | array\<string\> | Optional (issue #6906), default `[]`. Plusargs forwarded to the simulator run (`Runner.test(plusargs=...)`; for Icarus they land after the `.vvp` path on the `vvp` argv), so a DUT reading `$value$plusargs` / `$test$plusargs` runs unedited — the cocotb counterpart of the Verilog-bench field added in #5006. Non-empty strings each starting with `+`, one argv element per entry (no shell: values may contain `=` or spaces); a bad shape is exit 1 with the same messages the Verilog-bench path reports. A plusarg whose *name* (text after `+`, up to the first `=`) is `klt_init_seed` is exit 1 naming the entry on the cocotb path, whether or not `initial_state` is set: that name belongs to `options.initial_state`'s own `+klt_init_seed=<n>`. With `initial_state.mode: "random"`, each per-seed run receives the user entries followed by its own seed plusarg. **File arguments:** entries are not path-rewritten, and the simulator's cwd is the output directory (`<request_dir>/.klt/functional-verification` by default; `-o/--outdir` moves it) — use an absolute path or one relative to that directory (e.g. `+lut=../../rom.hex` for a file next to the request), and remember `-o` moves the relative anchor. Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. Works with `options.sdf` (a run-time argument composes with any elaboration root) and applies to `--mutations` baseline and variants alike. The echo is the plusargs' only footprint in the report: `provenance.input.content_hash` stays RTL-sources-only, and a file a plusarg points at is **not** hashed — a different `+lut=` file is a different run only insofar as the request document (and its `request_sha256`) differs. `--check` validates the field offline like every other request field. With `testbench.runs`, this list is the default each run inherits when its entry omits `plusargs` (see "Several runs on one build"). |
 | `testbench.runs` | array\<object\> | Optional (issue #11696), default none. An ordered, non-empty list of simulator runs that share the **one** build, each in a fresh process: `{"testcase"?, "plusargs"?, "env"?}`, the three keys taking the same shapes and rules as `testbench.testcase`, `testbench.plusargs` and `request.env`. An N tests × M runtime seeds matrix is N × M entries and one build instead of N × M requests. The request-level `testbench.testcase` / `testbench.plusargs` are the defaults a run inherits when its entry omits the key; a key present replaces them for that run alone (`null` = every test / no plusargs); an entry's `env` is laid over `request.env`. A malformed list or entry is exit 1 naming the entry before any build. Report: `environment.runs` (one entry per run) and `tests[].run_index`. Cocotb path only — exit 1 with `testbench.verilog_top`, `testbench.command`, `options.initial_state`, `options.trace`, `options.coverage` or `--mutations`. See "Several runs on one build". |
@@ -3250,6 +3269,11 @@ absolute one would embed a host path in committed evidence.
     "engine_version": "13.0",
     "tools": [],
     "cocotb_version": "2.1.0",
+    "testbench_module": {
+      "path": "test_gcd.py",
+      "scope": "repo",
+      "sha256": "e97ce4b5e8de76776cc0eda4a33ac1819d9fc79d6e4f394465cbc47a3c5bf1eb"
+    },
     "results_xml": {"path": ".klt/functional-verification/results_icarus.xml", "scope": "repo"},
     "test_log": {"path": ".klt/functional-verification/test_icarus.log", "scope": "repo"},
     "build_log": {"path": ".klt/functional-verification/build_icarus.log", "scope": "repo"},

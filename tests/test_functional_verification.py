@@ -376,11 +376,12 @@ def test_testbench_search_path_relative_resolves_against_request_dir(tmp_path):
     shared = tmp_path / "shared-testbenches"
     shared.mkdir()
     _write(shared / "test_gcd.py", _TESTBENCH)
-    module, module_dirs, _testcase = fv._resolve_testbench(
+    target = fv._resolve_testbench(
         {"module": "test_gcd", "search_path": "shared-testbenches"}, str(tmp_path)
     )
-    assert module == "test_gcd"
-    assert module_dirs == [str(shared.resolve())]
+    assert target.module == "test_gcd"
+    assert target.module_dirs == [str(shared.resolve())]
+    assert target.module_path == str(shared.resolve() / "test_gcd.py")
 
 
 def test_testbench_search_path_absolute(tmp_path):
@@ -388,11 +389,12 @@ def test_testbench_search_path_absolute(tmp_path):
     shared = tmp_path / "elsewhere"
     shared.mkdir()
     _write(shared / "test_gcd.py", _TESTBENCH)
-    module, module_dirs, _testcase = fv._resolve_testbench(
+    target = fv._resolve_testbench(
         {"module": "test_gcd", "search_path": str(shared)}, str(tmp_path)
     )
-    assert module == "test_gcd"
-    assert module_dirs == [str(shared.resolve())]
+    assert target.module == "test_gcd"
+    assert target.module_dirs == [str(shared.resolve())]
+    assert target.module_path == str(shared.resolve() / "test_gcd.py")
 
 
 def test_testbench_search_path_missing_module_names_resolved_location(tmp_path):
@@ -418,11 +420,10 @@ def test_testbench_search_path_omitted_resolves_next_to_request(tmp_path):
     """Omitting `search_path` is fully additive -- behavior is byte-for-byte
     unchanged from before this key existed."""
     _setup_inputs(tmp_path)
-    module, module_dirs, _testcase = fv._resolve_testbench(
-        {"module": "test_gcd"}, str(tmp_path)
-    )
-    assert module == "test_gcd"
-    assert module_dirs == [str(tmp_path.resolve())]
+    target = fv._resolve_testbench({"module": "test_gcd"}, str(tmp_path))
+    assert target.module == "test_gcd"
+    assert target.module_dirs == [str(tmp_path.resolve())]
+    assert target.module_path == str(tmp_path.resolve() / "test_gcd.py")
 
 
 @pytest.mark.parametrize("testcase", [7, [], [""], ""])
@@ -1280,6 +1281,7 @@ def test_stubbed_run_reports_the_full_contract_shape(tmp_path, monkeypatch):
         "initial_state": None,  # additive (#2998): null without initial_state
         "runs": None,  # additive (#11696): null without testbench.runs
         "sources": [_envelope(None, "external")],  # additive (#5771)
+        "testbench_module": _envelope(None, "external"),
     }
     results_xml = report.local_paths["results_xml"]
     assert os.path.isabs(results_xml) and os.path.isfile(results_xml)
