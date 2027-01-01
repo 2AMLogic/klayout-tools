@@ -84,7 +84,6 @@ from ._drc_batch_job import (
     build_job_spec,
 )
 from ._drc_batch_runner_floor import submit_refusal
-from .sim_errors import SimError
 
 SUPPORTED_BACKENDS = ("local", "batch")
 
@@ -136,23 +135,7 @@ def resolve_backend(flag: str | None) -> str:
 def resolve_capacity_wait_s(flag: float | None, batch_spec: Any) -> float:
     """``--wait-for-capacity`` > the request's ``batch.capacity_wait_s`` >
     ``0``, validated by ``klt sim``'s own knob parser."""
-    if batch_spec is not None and not isinstance(batch_spec, dict):
-        raise DrcBatchError("`klt drc` request field 'batch' must be a JSON object")
-    spec = dict(batch_spec or {})
-    unknown = sorted(set(spec) - {"capacity_wait_s"})
-    if unknown:
-        raise DrcBatchError(
-            f"`klt drc` request field 'batch' has unknown key(s) {', '.join(unknown)}"
-            " (only capacity_wait_s is supported)"
-        )
-    if flag is not None:
-        spec["capacity_wait_s"] = flag
-    try:
-        return sim_batch.resolve_capacity_wait_s(spec)
-    except SimError as exc:
-        raise DrcBatchError(
-            str(exc).replace("request.batch", "--wait-for-capacity / batch")
-        ) from exc
+    return _batch_common.resolve_capacity_wait_s(flag, batch_spec, "drc", DrcBatchError)
 
 
 def derived_deck_timeout_s(batch_timeout_s: float) -> float:
