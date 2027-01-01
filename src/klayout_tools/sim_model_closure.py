@@ -216,14 +216,23 @@ class _Deck:
             self.expand(param_calls[None], param_file, set())
 
 
+def _override_roots(points: Sequence[CornerPoint]) -> dict[str, str]:
+    """Each per-section library ref's root name, numbered in the order of
+    ``resolve_corner_section_libs`` over the request's whole expansion. A run
+    that dispatches only some units (a unit slice, #12425) still names the
+    positions of its own ``environment.corner_section_libs``."""
+    refs = dict.fromkeys(
+        ref for point in points for ref in point.process_section_libs or () if ref
+    )
+    return {ref: f"corner_section_libs[{index}]" for index, ref in enumerate(refs)}
+
+
 def _selections(
     points: Sequence[CornerPoint],
     default: str | None,
+    overrides: dict[str, str],
 ) -> Iterator[tuple[tuple[str, str, str], ...]]:
     seen: set[tuple[tuple[str, str, str], ...]] = set()
-    overrides: dict[
-        str, str
-    ] = {}  # same declared-ref order as resolve_corner_section_libs
     for point in points:
         sections = point.process_sections or ([point.process] if point.process else [])
         cards = []
@@ -235,11 +244,7 @@ def _selections(
             if not _safe_word(section) or re.search(r"""[\s"']""", path):
                 raise _IncompleteScan
             explicit = point.process_section_libs and point.process_section_libs[index]
-            root = "models.lib"
-            if explicit:
-                root = overrides.setdefault(
-                    explicit, f"corner_section_libs[{len(overrides)}]"
-                )
+            root = overrides[explicit] if explicit else "models.lib"
             cards.append((root, path, section))
         key = tuple(cards)
         if key and key not in seen:
@@ -299,7 +304,8 @@ def capture(
     try:
         if not _ordinary_init(init):
             return None
-        for selection in _selections(points, resolved.models_lib):
+        overrides = _override_roots(resolved.corner_points)
+        for selection in _selections(points, resolved.models_lib, overrides):
             walk = _Deck(sources)
             walk.prime(resolved.param_file, resolved.dispatch_netlist_path)
             group = []
