@@ -804,6 +804,39 @@ a PDK runset's own SPICE reader takes it literally (as an extra net, losing
 cap with `a`/`b` labels on met3 (70/5) and met4 (71/5): with the `0` the compare
 was `mismatch` (`device.property`, net `0` unmatched); without it, `match`.
 
+**Converted resistor cards (issue #12562).** A resistor call is converted too,
+and whether its card keeps the positional `0` depends on the runset, because
+the runsets' readers treat the token differently:
+
+| Runset | Converted card | Why |
+|---|---|---|
+| `sky130.lvs` | `R1 a b <class> L= W=`, no value | Its reader appends `R=0` to every `R` card, so the value is already given and a `0` before the class is read as a third net. |
+| `gf180mcu.lvs`, and any runset not listed here | `R1 a b <bulk> 0 <class> L= W=`, value kept | gf180mcu's reader tries the standard parse first. Without the value, `R1 a b 0 ppolyf_u` (bulk on node `0`) would be read as a value and no bulk. |
+| `sg13g2.lvs`, `sg13cmos5l.lvs` | the runset's native card, unchanged | "IHP `cap_cmim` and poly-resistor calls" below. |
+
+Only a card the conversion writes is changed. A native `R` card already in the
+reference is passed through as written, so `R2 c d 0 <class> L= W=` keeps node
+`0` as its bulk even beside a converted call of the same class. Before this
+change the sky130 card carried the `0`, and a correct design with a
+two-terminal `sky130_fd_pr__res_generic_po` reported `mismatch` with an extra
+reference net `0`; three-terminal classes such as
+`sky130_fd_pr__res_xhigh_po_1p41` were not affected. A worked request is in
+[sky130 runset recipe: `subckt-call` for MOS, resistors and MIM capacitors](#sky130-runset-recipe-subckt-call-for-mos-resistors-and-mim-capacitors-issue-12562).
+
+For `sky130.lvs`, `device_census.reference_source` and the unresolved-call scan
+read the converted reference with a reader that supplies the value of a
+valueless `R`/`C`/`L` card the way the runset's own reader does. The plain
+reader raised on the first such card, which left `reference_source` `null` and
+hid an unresolved `X` call elsewhere in the file: a reference with a converted
+MIM capacitor and a call to a subcircuit nothing defines reported `match`. It
+now reports `reference.unresolved_subckt_call` and `mismatch`. Every other
+non-IHP runset is still read with the plain reader.
+Regression tests: `tests/test_netlist_value_slot.py` and
+`tests/test_lvs_runset_value_slots.py` (hermetic), and
+`tests/test_lvs_runset_value_slots_pdk.py` (the real `sky130.lvs` and
+`gf180mcu.lvs`; skipped where the `klayout` application or the pinned runset
+is absent).
+
 **Gate-level Verilog reference (issue #11284).** `reference.form:
 "gate-level-verilog"` converts `reference.netlist` -- a `klt place-and-route`
 `verilog_path` netlist, or any structural gate-level Verilog -- exactly as the
@@ -1584,7 +1617,9 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   `sg13g2.lvs` and `sg13cmos5l.lvs` the variant that also keeps their
   valueless `R`/`C`/`L` cards, issues #7855 and #9437, and the three-terminal
   `D` cards whose model name contains `diodev`, `schottky` or `isolbox`,
-  issues #9814 and #9821),
+  issues #9814 and #9821; for `sky130.lvs` the variant that supplies the
+  value of a valueless `R`/`C`/`L` card as that runset's reader does, issue
+  #12562),
   one count per card per circuit definition. In scope are exactly the cards the runset's
   reader delegate is responsible for keeping: subcircuit calls whose callee
   is in the deck's `DEVICE_LIST` (the ones the delegate converts to devices,
@@ -1932,6 +1967,96 @@ be topologically identical is the cue to check these two variables first. With
 both set, the reporter's pair came back `match` (11/11 devices, 10/10 nets);
 this is the reporter's observation, not something CI re-runs (the standalone
 `klayout` application and the sky130 runset are not available there).
+
+This recipe leaves the conversion to the runset, which converts only the
+subcircuits in its own `DEVICE_LIST`. That covers MOS devices and the poly
+resistors, but not an xschem MIM capacitor: `X... sky130_fd_pr__cap_mim_m3_1`
+stays an unresolved call, because the runset knows the device only as
+`sky130_fd_pr__model__cap_mim`. For a schematic with MIM capacitors use the
+next recipe instead.
+
+#### sky130 runset recipe: `subckt-call` for MOS, resistors and MIM capacitors (issue #12562)
+
+With `reference.form: "subckt-call"`, `klt lvs` converts the device calls
+itself before the runset reads the file, so a MIM capacitor can be mapped to
+the class the runset extracts. Do not set `convert_subckts` or `scale` with
+it: the calls are already devices and the sizes already carry their unit.
+
+```json
+{
+  "engine": "klayout-runset",
+  "deck_file": "<pdk-root>/sky130A/libs.tech/klayout/lvs/sky130.lvs",
+  "layout": {"file": "block.gds", "top": "block"},
+  "reference": {
+    "netlist": "block.spice",
+    "form": "subckt-call",
+    "deck": "sky130",
+    "device_map": {
+      "sky130_fd_pr__nfet_01v8": "sky130_fd_pr__nfet_01v8",
+      "sky130_fd_pr__pfet_01v8": "sky130_fd_pr__pfet_01v8",
+      "sky130_fd_pr__res_generic_po": {
+        "kind": "resistor", "class": "sky130_fd_pr__res_generic_po"
+      },
+      "sky130_fd_pr__res_xhigh_po_1p41": {
+        "kind": "resistor", "class": "sky130_fd_pr__res_xhigh_po_1p41",
+        "width_um": 1.41
+      },
+      "sky130_fd_pr__cap_mim_m3_1": {
+        "kind": "capacitor", "class": "sky130_fd_pr__model__cap_mim"
+      }
+    }
+  },
+  "deck_vars": {"schematic_simplify": "true"}
+}
+```
+
+What the runset is given for each xschem call:
+
+| Call in `block.spice` | Card the runset reads |
+|---|---|
+| `XM1 d g s b sky130_fd_pr__nfet_01v8 L=0.5 W=1 nf=1` | `M1 d g s b sky130_fd_pr__nfet_01v8 L=0.5U W=1U` |
+| `XR1 a b sky130_fd_pr__res_generic_po L=10.8 W=2` | `R1 a b sky130_fd_pr__res_generic_po L=10.8U W=2U` |
+| `XR2 c d sub sky130_fd_pr__res_xhigh_po_1p41 L=10` | `R2 c d sub sky130_fd_pr__res_xhigh_po_1p41 L=10U W=1.41U` |
+| `XC1 a b sky130_fd_pr__cap_mim_m3_1 W=10 L=5` | `C1 b a sky130_fd_pr__model__cap_mim A=50P P=30U` |
+
+Three things the request depends on:
+
+- **A `device_map` to the runset's class names.** `deck: "sky130"` alone
+  converts to klt's own class names (`nfet`, `pfet`, `res_generic_po`), which
+  the runset does not extract, so every device comes back unmatched (for
+  example layout class `sky130_fd_pr__res_generic_po` against reference class
+  `RES_GENERIC_PO`). Map each model in the schematic to the class the runset
+  extracts. For the MOS devices and the poly resistors that is the model name
+  itself; for the MIM capacitor it is `sky130_fd_pr__model__cap_mim`. A
+  fixed-width resistor call carries no `W=`, so give the width as `width_um`.
+- **`schematic_simplify: "true"` when a call has `m > 1`.** `m=2` on a
+  capacitor call is written as two parallel cards (`C1_m0`, `C1_m1`), while the
+  runset extracts the strapped units as one device. Without the variable the
+  compare is `mismatch` (two reference devices against one); with it the
+  runset combines the reference cards and the compare is `match`. The report
+  then shows the fold: `device_census.reference` counts the combined device
+  (1) and `reference_source` the cards as written (2). `klt signoff` requires
+  the reference to account for every source card and does not model this fold
+  for sky130, so it refuses such a report.
+- **The substrate's name.** A bulk that lands on the unconnected substrate
+  (the third node of a `res_xhigh_po` or `res_high_po` call, the body of an
+  NFET with no labelled tap) is on the net the runset names `sky130_gnd`,
+  unless `--deck-var lvs_sub=<name>` gives it another name. The compare pairs
+  nets by connection, so the reference may call the node anything (`sub`, `0`,
+  `VSS`); the runset's name is the one that appears under `layout` in
+  `net_correspondence` and in findings.
+
+Live-verified with KLayout 0.30.12 and the open_pdks `sky130A` `sky130.lvs`
+(`f6eeac7dad08`) on `klt gen` cells with one label per port: a 1.8 V NFET
+(`mos_array`), a 10.8 x 2 um `res_generic_po` and a 10 x 1.41 um
+`res_xhigh_po_1p41` (`res_array`), and a 10 x 5 um MIM capacitor (`cap_array`).
+Each reported `match` with the `device_map` above. A wrong `L` on either
+resistor reported `mismatch`. The MOS and `res_generic_po` cells reported
+`mismatch` with `deck: "sky130"` alone. A two-unit parallel MIM against
+`m=2` reported `mismatch` without `schematic_simplify` and `match` with it.
+The resistor and capacitor cases are kept as tests in
+`tests/test_lvs_runset_value_slots_pdk.py`, which CI skips (neither the
+`klayout` application nor the PDK is available there).
 
 ### FinFET decks: ASAP7 (issues #2761, #2813)
 

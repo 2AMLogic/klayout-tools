@@ -149,6 +149,7 @@ from .netlist_plain_r_cards import (
     deck_two_terminal_resistor_classes,
     is_r_value_token,
 )
+from .netlist_value_slot import resistor_placeholder
 from .pdk_models import (
     GEOMETRY_STYLE_BARE_UM,
     DeviceLookup,
@@ -1134,7 +1135,8 @@ def _convert_geometry_card(
     standard SPICE resistor shape); this module has no PDK sheet-resistance
     data to compute that value from geometry (that lives in
     ``klayout_tools.decks``, deliberately not a dependency of this module --
-    see the module docstring), so it writes a placeholder ``0`` there and
+    see the module docstring), so it writes a placeholder ``0`` there (none
+    under :func:`~klayout_tools.netlist_value_slot.resistor_value_omitted`) and
     carries the call's own length/width geometry onto ``L=``/``W=`` instead
     -- ``DeviceClassResistor`` natively accepts both (confirmed against the
     installed ``klayout.db`` module), the same way the MOS path carries
@@ -1164,13 +1166,11 @@ def _convert_geometry_card(
         extra = ""
     else:
         extra = f" L={format_um(resolved[0])} W={format_um(resolved[1])}"
-    value = "0"
-    is_placeholder = True
+    value, is_placeholder = resistor_placeholder(), True
     if resistor_value is not None and resolved is not None and resolved[1] > 0:
-        value = repr(float(resistor_value(*resolved)))
-        is_placeholder = False
+        value, is_placeholder = f" {float(resistor_value(*resolved))!r}", False
     return (
-        f"{instance} {' '.join(nodes)} {value} {lookup.device_class}{extra}",
+        f"{instance} {' '.join(nodes)}{value} {lookup.device_class}{extra}",
         is_placeholder,
     )
 
