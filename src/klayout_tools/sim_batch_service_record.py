@@ -55,6 +55,8 @@ def _read_job(entry: Any) -> RecordedJob:
         return RecordedJob(units)
     if not isinstance(body, dict) or not job_id or body.get("job_id") != job_id:
         raise ValueError("a job entry does not match its request")
+    if not is_int(body["shape"]["max_seconds"]) or "estimate_usd_micros" not in body:
+        raise ValueError("a recorded request is incomplete")
     return RecordedJob(units, job_id, body)
 
 

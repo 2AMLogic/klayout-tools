@@ -186,7 +186,12 @@ def test_repo_must_be_owner_slash_name(monkeypatch, tmp_path):
 
 
 def recorded_job(job_id: str, units: int = 1) -> RecordedJob:
-    return RecordedJob(units, job_id, {"job_id": job_id})
+    body = {
+        "job_id": job_id,
+        "shape": {"max_seconds": 240},
+        "estimate_usd_micros": 904400,
+    }
+    return RecordedJob(units, job_id, body)
 
 
 @pytest.mark.parametrize("directory", ["out", None])
@@ -217,6 +222,8 @@ def test_open_requests_keep_a_run_until_it_is_forgotten(tmp_path, directory):
         '{"schema_version": 1, "open": [1]}',
         '{"schema_version": 1, "open": {"a": [{"units": 1, "job_id": "x"}]}}',
         '{"schema_version": 1, "open": {"a": [{"job_id": null}]}}',
+        '{"schema_version": 1, "open": {"a": [{"units": 1, "job_id": "x", "body": '
+        '{"job_id": "x"}}]}}',
         '{"schema_version": 1, "open": {"a": [{"units": 2}]}}',
     ],
 )

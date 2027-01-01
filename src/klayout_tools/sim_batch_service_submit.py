@@ -106,9 +106,8 @@ def _holds_nothing(refused: ServiceError, known: bool) -> bool:
 def record_cancel(client: ServiceClient, job_id: str) -> None:
     """``DELETE /v1/requests/{id}``, requiring the service's acknowledgement
     that it recorded the cancel of this very job."""
-    answer = client.call("DELETE", f"/v1/requests/{job_id}", what="cancel the request")[
-        1
-    ]
+    route = f"/v1/requests/{job_id}"
+    answer = client.call("DELETE", route, what="cancel the request")[1]
     if answer.get("id") != job_id or answer.get("cancel") != "recorded":
         raise ServiceError(
             f"the launch service did not confirm that it recorded the cancel of "
@@ -192,7 +191,6 @@ class _Submission:
             hold=job.plan.hold,
             wait_seconds=self.plan.wait_seconds,
         )
-
         ceiling = self.limits.get("max_body_bytes")
         size = len(json.dumps(job.body).encode("utf-8"))
         if is_int(ceiling) and size > ceiling:
