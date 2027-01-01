@@ -496,9 +496,8 @@ from .extract_substrate_nets import (
 # Top-level pin promotion reconciliation (`--top-cell-pins`, issues #291 and
 # #8236) lives in its own module, like the other splits of this one. The
 # `X as X` re-exports keep `klayout_tools.extract.<name>` resolving for the
-# three names that were defined here before (docstrings elsewhere cite them
+# two names that were defined here before (docstrings elsewhere cite them
 # by this path).
-from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
 from .extract_top_cell_pins import _reconcile_below_top_pins
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins

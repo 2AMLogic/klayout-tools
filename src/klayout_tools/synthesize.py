@@ -360,10 +360,6 @@ from .synthesize_latch_map import (
 from .synthesize_latch_map import (
     _validate_latch_map_against_liberty as _validate_latch_map_against_liberty,
 )
-from .synthesize_liberty_facts import (
-    _LEAKAGE_POWER_UNIT_RE as _LEAKAGE_POWER_UNIT_RE,
-)
-from .synthesize_liberty_facts import _LEAKAGE_UNIT_TO_NW as _LEAKAGE_UNIT_TO_NW
 from .synthesize_liberty_facts import _cells_without_area as _cells_without_area
 from .synthesize_liberty_facts import _compute_leakage as _compute_leakage
 from .synthesize_liberty_facts import (
