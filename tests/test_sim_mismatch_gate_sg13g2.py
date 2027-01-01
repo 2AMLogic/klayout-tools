@@ -5,6 +5,7 @@ mechanisms. The wrapper mode (sky130/gf180mcu) is covered in
 
 import pytest
 
+from helpers.mismatch_declarations import declared_by_section, declared_in
 from klayout_tools import sim
 from klayout_tools import sim_mismatch_declarations as decl
 from klayout_tools import sim_mismatch_gate as gate
@@ -44,7 +45,7 @@ SG13_NETLIST = (
     ".end\n"
 )
 
-SG13_DECLARED = decl.scan_declared_params(SG13_LIB, {})
+SG13_DECLARED = declared_in(SG13_LIB)
 
 
 def test_sg13g2_rewrites_the_instance_line_without_a_wrapper():
@@ -185,13 +186,9 @@ def test_declaration_scan_ignores_parameters_named_only_in_a_comment():
     # Reading comment prose as a declaration would re-open the hazard from the
     # other end: klt would write mm_ok=0 onto a subcircuit that never declared
     # it and report `randomised: false` for a still-randomised instance.
-    header = decl.scan_declared_params(
-        ".subckt userblk a b foo=1 $ mm_ok=1 is the default\n.ends\n", {}
-    )
+    header = declared_in(".subckt userblk a b foo=1 $ mm_ok=1 is the default\n.ends\n")
     assert header == {"userblk": {"foo"}}
-    body = decl.scan_declared_params(
-        ".subckt userblk a b\n.param foo=1 ; mm_ok=1 here\n.ends\n", {}
-    )
+    body = declared_in(".subckt userblk a b\n.param foo=1 ; mm_ok=1 here\n.ends\n")
     assert body == {"userblk": {"foo"}}
 
 
@@ -204,9 +201,7 @@ def test_declaration_scan_reads_spaced_and_parenthesised_assignments():
         ".param pd=(2 * 1u) ; tail\n"
         ".ends\n"
     )
-    assert decl.scan_declared_params(text, {}) == {
-        "blk": {"w", "l", "mm_ok", "nf", "pd"}
-    }
+    assert declared_in(text) == {"blk": {"w", "l", "mm_ok", "nf", "pd"}}
 
 
 def test_declaration_scan_still_counts_a_trailing_bare_equals():
@@ -215,9 +210,7 @@ def test_declaration_scan_still_counts_a_trailing_bare_equals():
     # Pins the one input where the two differ, which is why `merge_equals`
     # was kept when `split_tokens` was removed (issue #5912).
     assert decl.merge_equals(["w", "="]) == ["w="]
-    assert decl.scan_declared_params(".subckt blk a b w =\n.ends\n", {}) == {
-        "blk": {"w"}
-    }
+    assert declared_in(".subckt blk a b w =\n.ends\n") == {"blk": {"w"}}
 
 
 def test_sg13g2_gates_a_subcircuit_declaring_mm_ok_in_a_body_param():
@@ -247,7 +240,7 @@ def test_sg13g2_all_excluded_is_a_negative_control():
 
 def test_sg13g2_refuses_a_user_subcircuit_with_no_parameters():
     # ngspice aborts outright here ("0 formal but 1 actual params").
-    declared = decl.scan_declared_params(".subckt userdio a c\n.ends\n", {})
+    declared = declared_in(".subckt userdio a c\n.ends\n")
     with pytest.raises(gate.GateError, match="declares no such parameter"):
         gate.gate_netlist(
             "XU1 a c userdio\n.end\n",
@@ -263,7 +256,7 @@ def test_sg13g2_refuses_a_user_subcircuit_declaring_some_other_parameter():
     # subcircuit that declares any other parameter and leaves the devices
     # inside it randomised, so klt would report `randomised: false` for an
     # instance that is still randomised (measured, ngspice-47, 2026-11-13).
-    declared = decl.scan_declared_params(".subckt userdio a c foo=1\n.ends\n", {})
+    declared = declared_in(".subckt userdio a c foo=1\n.ends\n")
     with pytest.raises(gate.GateError, match="declares no such parameter"):
         gate.gate_netlist(
             "XU1 a c userdio\n.end\n",
@@ -305,16 +298,25 @@ def test_gate_netlist_needs_exactly_one_mode():
         )
 
 
-def test_scan_declared_params_skips_lib_section_definitions():
+def test_declaration_scan_skips_lib_section_definitions():
     text = (
         ".subckt visible a b p=1\n.ends\n"
         ".lib some_section\n.subckt hidden a b q=1\n.ends\n.endl some_section\n"
     )
 
-    assert decl.scan_declared_params(text, {}) == {"visible": {"p"}}
+    assert declared_in(text) == {"visible": {"p"}}
 
 
-def test_scan_library_declared_params_reads_only_the_named_section(tmp_path):
+@pytest.mark.parametrize("card", [".lib", ".lib $X/foo tt"])
+def test_declaration_scan_keeps_subckts_after_bare_or_unresolved_lib(card, monkeypatch):
+    # The old scanner treated both cards as section openers and skipped the
+    # rest of the netlist, even when the card named an unresolved file.
+    monkeypatch.delenv("X", raising=False)
+    text = f"{card}\n.subckt w a b mm_ok=1\n.ends\n"
+    assert declared_in(text) == {"w": {"mm_ok"}}
+
+
+def test_declaration_scan_reads_only_the_named_section(tmp_path):
     (tmp_path / "devices_mm.lib").write_text(
         ".subckt sg13_lv_nmos d g s b\n+ w=1u mm_ok=1\n.ends\n"
     )
@@ -327,28 +329,22 @@ def test_scan_library_declared_params_reads_only_the_named_section(tmp_path):
     )
 
     lib = str(tmp_path / "corner.lib")
-    assert (
-        "mm_ok"
-        in decl.scan_library_declared_params(lib, "mos_tt_mismatch", {})["sg13_lv_nmos"]
-    )
-    assert (
-        "mm_ok"
-        not in decl.scan_library_declared_params(lib, "mos_tt", {})["sg13_lv_nmos"]
-    )
+    assert "mm_ok" in declared_by_section(lib, "mos_tt_mismatch")["sg13_lv_nmos"]
+    assert "mm_ok" not in declared_by_section(lib, "mos_tt")["sg13_lv_nmos"]
 
 
-def test_scan_library_declared_params_follows_a_file_bearing_lib_reference(tmp_path):
+def test_declaration_scan_follows_a_file_bearing_lib_reference(tmp_path):
     (tmp_path / "inner.lib").write_text(
         ".LIB res_mm\n.subckt rsil a b bn\n.param w=1u mm_ok=1\n.ends\n.ENDL res_mm\n"
     )
     (tmp_path / "outer.lib").write_text(".LIB top\n.lib inner.lib res_mm\n.ENDL top\n")
 
-    declared = decl.scan_library_declared_params(str(tmp_path / "outer.lib"), "top", {})
+    declared = declared_by_section(tmp_path / "outer.lib", "top")
     assert "mm_ok" in declared["rsil"]
 
 
-def test_scan_library_declared_params_ignores_a_missing_file(tmp_path):
-    assert decl.scan_library_declared_params(str(tmp_path / "nope.lib"), "tt", {}) == {}
+def test_declaration_scan_ignores_a_missing_file(tmp_path):
+    assert declared_by_section(tmp_path / "nope.lib", "tt") == {}
 
 
 def _sg13g2_pdk(tmp_path):

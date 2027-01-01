@@ -14,6 +14,7 @@ The ``$`` / ``;`` end-of-line cases live in
 ngspice drops before it folds continuations.
 """
 
+from helpers.mismatch_declarations import declared_in
 from klayout_tools import sim_mismatch_declarations as decl
 from klayout_tools import sim_mismatch_gate as gate
 
@@ -80,8 +81,8 @@ def test_declaration_scan_ignores_a_parameter_named_only_after_a_slash():
     # The mirror-image defect: reading comment prose as a declaration would let
     # the gate write mm_ok=0 onto a subcircuit that never declares it -- the
     # silent case `_require_declared` exists to refuse.
-    assert decl.scan_declared_params(
-        ".subckt u a b foo=1 // mm_ok=1 default\nR1 a b 1k\n.ends\n", {}
+    assert declared_in(
+        ".subckt u a b foo=1 // mm_ok=1 default\nR1 a b 1k\n.ends\n"
     ) == {"u": {"foo"}}
 
 
@@ -89,12 +90,7 @@ def test_a_lib_section_definition_with_a_slash_comment_is_not_a_reference():
     # `.lib <section> // note` reaches three tokens, so a comment-blind reader
     # mistakes a section *definition* for a file-bearing `.lib <file>
     # <section>` reference and never scans the section's content.
-    assert (
-        decl.scan_declared_params(
-            ".lib typ // note\n.subckt w a b mm_ok=1\n.ends\n.endl\n", {}
-        )
-        == {}
-    )
+    assert declared_in(".lib typ // note\n.subckt w a b mm_ok=1\n.ends\n.endl\n") == {}
 
 
 # --- lines ngspice drops before folding `+` continuations -------------------
@@ -143,13 +139,13 @@ def test_a_semicolon_only_line_ends_the_instance_as_ngspice_ends_it():
 def test_declaration_scan_reads_a_continuation_after_a_dropped_line():
     # Same folding gap from the other end: dropping the declaration only ever
     # refuses, so it is the safe direction, but it has the same cause.
-    assert decl.scan_declared_params(
-        ".subckt v a b foo=1\n* x\n+ mm_ok=1\nR1 a b 1k\n.ends\n", {}
-    ) == {"v": {"foo", "mm_ok"}}
+    assert declared_in(".subckt v a b foo=1\n* x\n+ mm_ok=1\nR1 a b 1k\n.ends\n") == {
+        "v": {"foo", "mm_ok"}
+    }
     # ...and stops at a `;` line, which ngspice does not fold across.
-    assert decl.scan_declared_params(
-        ".subckt v a b foo=1\n; x\n+ mm_ok=1\nR1 a b 1k\n.ends\n", {}
-    ) == {"v": {"foo"}}
+    assert declared_in(".subckt v a b foo=1\n; x\n+ mm_ok=1\nR1 a b 1k\n.ends\n") == {
+        "v": {"foo"}
+    }
 
 
 def test_wrapper_mode_keeps_a_dropped_line_inside_a_continuation():
