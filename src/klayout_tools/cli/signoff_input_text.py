@@ -12,6 +12,7 @@ from __future__ import annotations
 from ..signoff_evidence_pin import INPUT_VERIFIED_NOTE_GLOSSES
 from ..signoff_text_line import print_report_line
 from ..signoff_unverified_inputs import unverified_input_lines
+from ._stdout_encoding import encodable_on_stdout
 from .signoff_tier_text import input_verified_statement
 
 
@@ -41,8 +42,8 @@ def print_unverified_inputs(item: dict) -> None:
     Prints nothing for an item with no ``unverified_inputs``. Disclosure
     only: no grade reads this.
 
-    The lines carry the manifest's and the cited report's own text;
-    :func:`~..signoff_text_line.print_report_line` escapes it.
+    Fit paths, reasons and labels to stdout. The report printer also
+    escapes control characters in these values.
     """
     for line in unverified_input_lines(item):
-        print_report_line(f"        {line}")
+        print_report_line(encodable_on_stdout(f"        {line}"))

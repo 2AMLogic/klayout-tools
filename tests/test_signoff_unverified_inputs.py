@@ -23,10 +23,11 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.cli import main
-from test_signoff import _hash_of
+from test_output import _stdout_of
+from test_signoff import _full_t1_evidence, _hash_of, _manifest, _write
 from test_signoff_input_index_basis import _git, _git_checkout
 from test_signoff_pex_layout_verified import _pex, _sha
-from test_signoff_sim_closure import SUB, _circuit, _sim_report
+from test_signoff_sim_closure import DECK, SUB, _circuit, _entry, _sim_report
 
 HEADER = "        unverified inputs: "
 CHANGED = "CHANGED"
@@ -117,6 +118,28 @@ def test_fully_verified_pex_item_has_no_summary(repo, capsys):
     assert item["citation"]["input_verified"] is True
     assert "unverified_inputs" not in item
     assert _summary_lines(_block(repo, evidence, 7, capsys)) == []
+
+
+def test_non_string_pex_path_is_null_only_in_the_summary(repo, capsys):
+    pex, files = _pex(repo / "a")
+    envelope = json.loads(Path(pex).read_text())
+    envelope["testbenches"][0]["request"] = 7
+    Path(pex).write_text(json.dumps(envelope))
+    _track(repo)
+
+    item = _met(repo, {"7": _pex_pin(pex, files)}, 7, capsys)
+
+    role = "testbenches[0].request"
+    assert item["citation"]["pex_inputs"][0] == {
+        "role": role,
+        "path": 7,
+        "sha256": _sha(files["req.json"]),
+        "status": "unverifiable",
+    }
+    summary = item["unverified_inputs"]
+    assert (summary["stale"], summary["unverifiable"]) == (0, 1)
+    assert _rows(item) == [(1, role, "unverifiable", None)]
+    assert summary["inputs"][0]["path"] is None
 
 
 def test_changed_dut_is_stale_and_does_not_imply_layout_drift(repo, capsys):
@@ -283,6 +306,58 @@ def test_fully_verified_sim_item_has_no_summary(repo, capsys):
     assert item["citation"]["sim_closure"]["status"] == "verified"
     assert "unverified_inputs" not in item
     assert _summary_lines(_block(repo, evidence, 5, capsys)) == []
+
+
+def test_non_string_include_path_and_reason_are_null_only_in_the_summary(repo, capsys):
+    _circuit(repo)
+    target, reason = ["sub.spice"], {"why": "not available"}
+    include = {"target": target, "sha256": None, "unhashed_reason": reason}
+    report = _sim_report(repo, closure=[_entry(repo, "deck.spice"), include])
+    _track(repo)
+
+    item = _met(repo, {"5": report}, 5, capsys)
+
+    assert item["citation"]["sim_closure"]["unverifiable"] == [
+        {"path": target, "reason": reason}
+    ]
+    summary = item["unverified_inputs"]
+    assert (summary["stale"], summary["unverifiable"]) == (0, 1)
+    assert _rows(item) == [(1, "include", "unverifiable", None)]
+    assert summary["inputs"][0]["path"] is None
+
+
+def test_missing_unicode_include_preserves_passing_exit_and_full_text(
+    repo, monkeypatch
+):
+    evidence = _full_t1_evidence(repo)
+    name = "sub-Ω.spice"
+    (repo / name).write_text(SUB)
+    deck = repo / "deck.spice"
+    deck.write_text(DECK.replace("sub.spice", name), encoding="utf-8")
+    report = _sim_report(repo, closure=[_entry(repo, deck.name), _entry(repo, name)])
+    evidence["5"] = {"file": report, "content_hash": _hash_of(deck)}
+    manifest = _write(repo, "manifest.json", _manifest(evidence=evidence))
+    _track(repo)
+    (repo / name).rename(repo / "moved.spice")
+    argv = [
+        "signoff",
+        "--manifest",
+        manifest,
+        "--repo-root",
+        str(repo),
+        "--format",
+        "text",
+    ]
+
+    utf8 = _stdout_of(monkeypatch, "utf-8", "surrogateescape")
+    assert main(argv) == 0
+    reference = utf8.getvalue().decode("utf-8")
+    assert f"NOT COMPARED include {name} -- not_found" in reference
+    assert reference.splitlines()[-1].startswith("build: klt ")
+
+    legacy = _stdout_of(monkeypatch, "cp1252", "surrogateescape")
+    assert main(argv) == 0
+    assert legacy.getvalue() == reference.encode("cp1252", "backslashreplace")
 
 
 def test_missing_include_is_not_compared_and_never_changed(repo, capsys):

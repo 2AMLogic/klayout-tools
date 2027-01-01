@@ -32,8 +32,8 @@ One row per input, two statuses, never merged:
 an item with one ``citation``), so a list's primary -- which is both
 ``citation`` and ``citations[0]`` -- is read once. ``role`` is ``layout`` or
 ``netlist`` for the input the report itself names, a ``pex_inputs[].role``,
-or ``include``; ``path`` and ``reason`` are the citation's own, ``null``
-where it records none.
+or ``include``. The summary uses the citation's ``path`` and ``reason`` strings
+and reports ``null`` for missing or non-string values.
 
 **What is not listed.** An input with no recorded digest (``content_hash:
 null``): nothing was recorded to compare. A ``sim_closure`` that is
@@ -88,8 +88,13 @@ _STATEMENTS = {
 }
 
 
-def _row(role: str, path: Any, status: str, reason: Any = None) -> dict[str, Any]:
-    return {"role": role, "path": path, "status": status, "reason": reason}
+def _row(role: str, path: object, status: str, reason: object = None) -> dict[str, Any]:
+    return {
+        "role": role,
+        "path": path if isinstance(path, str) else None,
+        "status": status,
+        "reason": reason if isinstance(reason, str) else None,
+    }
 
 
 def _named_input_status(citation: Mapping[str, Any]) -> str | None:

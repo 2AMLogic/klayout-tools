@@ -5739,9 +5739,9 @@ its `pex` or `sim` citations records an input that did not verify:
 | `inputs[].citation` | string | That member's `file`, or its `command` for a command-backed entry. |
 | `inputs[].kind` | string | `"pex"` or `"sim"`. |
 | `inputs[].role` | string | `"layout"` (`pex`) or `"netlist"` (`sim`) for the input the cited report names; a `pex_inputs[].role`; or `"include"` for a `sim_closure` entry. |
-| `inputs[].path` | string \| null | The path the citation records for that input; `null` for the `layout`/`netlist` row and for an input recorded without one. |
+| `inputs[].path` | string \| null | The recorded path when it is a string, otherwise `null`. The `layout` and `netlist` rows always use `null`. |
 | `inputs[].status` | string | `"stale"`: the file was read and differs from its recorded digest. `"unverifiable"`: nothing was compared. A missing file is never `"stale"`. |
-| `inputs[].reason` | string \| null | The `sim_closure.unverifiable[].reason` of an include; `null` elsewhere. |
+| `inputs[].reason` | string \| null | The `sim_closure.unverifiable[].reason` of an include when it is a string, otherwise `null`. |
 
 The object restates `citation.input_verified`, `pex_layout_verified`,
 `pex_inputs` and `sim_closure` at the item and adds no result of its own. Not
