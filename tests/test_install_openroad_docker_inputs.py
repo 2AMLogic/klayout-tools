@@ -238,3 +238,133 @@ def test_input_file_adds_no_directory_mount(tmp_path, off_tmp, layout):
     # On macOS /etc is itself a symlink. The file at each spelling is needed.
     expected = dict.fromkeys((entry, target, target.resolve()))
     assert _file_mounts(argv) == [_bind(file) for file in expected]
+
+
+def _linked_tmpdir(root: Path, target: Path | None = None) -> tuple[Path, Path]:
+    """A temp directory and a symlink ``link`` naming it, for ``$TMPDIR``."""
+    real = target or root / "real"
+    real.mkdir(exist_ok=True)
+    link = root / "link"
+    link.symlink_to(real)
+    return real, link
+
+
+def _access(argv, path):
+    """How the container sees *path*: the mode of the deepest bind covering
+    it, or ``None`` when it lies outside every destination."""
+    binds = [
+        (mount.split(":")[1], "ro" if mount.endswith(":ro") else "rw")
+        for mount in _mounts(argv)
+    ]
+    binds += [(bind[2].removeprefix("target="), "ro") for bind in _file_mounts(argv)]
+    covering = [
+        (len(dest), mode) for dest, mode in binds if Path(path).is_relative_to(dest)
+    ]
+    return max(covering, default=(0, None))[1]
+
+
+def test_symlinked_tmpdir_is_writable_under_both_names(tmp_path, off_tmp):
+    """Issue #12430: a path the caller resolved opens like the link's."""
+    real, link = _linked_tmpdir(off_tmp)
+    (real / "probe.tcl").touch()
+    _install_wrapper(tmp_path)
+    cwd, cache = tmp_path / "cwd", tmp_path / ".cache/klt"
+    argv = _run_wrapper(tmp_path, cwd, _wrapper_env(tmp_path, {"TMPDIR": str(link)}))
+    assert _mounts(argv) == [
+        f"{cwd}:{cwd}",
+        f"{link}:{link}",
+        f"{real}:{real}",
+        "/tmp:/tmp",
+        f"{cache}:{cache}:ro",
+    ]
+    assert _access(argv, link / "probe.tcl") == "rw"
+    assert _access(argv, real / "probe.tcl") == "rw"
+    assert _file_mounts(argv) == []
+    # The directory itself, not its parent: nothing beside it is exposed.
+    assert _access(argv, off_tmp / "sibling") is None
+    assert f"HOME={link}" in argv
+
+
+@pytest.mark.parametrize(
+    "same_as", ["tmp", "cwd", "{}/real//", "{}//real", "{}/./real", "/{}/real/"]
+)
+def test_symlinked_tmpdir_adds_no_duplicate_destination(tmp_path, off_tmp, same_as):
+    """Docker refuses a destination named twice, so the resolved path gets no
+    second mount where /tmp, the working directory or the cache (in any
+    spelling) names it."""
+    target = Path("/tmp") if same_as == "tmp" else None
+    real, link = _linked_tmpdir(off_tmp, target)
+    _install_wrapper(tmp_path)
+    cwd = real if same_as == "cwd" else tmp_path / "cwd"
+    cache_is_real = "{}" in same_as
+    cache = same_as.format(off_tmp) if cache_is_real else f"{tmp_path}/.cache/klt"
+    env = _wrapper_env(tmp_path, {"TMPDIR": str(link), "KLT_CACHE_DIR": cache})
+    argv = _run_wrapper(tmp_path, cwd, env)
+    # Where /tmp is itself a symlink (macOS) its resolved path is the mount.
+    resolved = os.path.realpath(real)
+    expected = dict.fromkeys(
+        [f"{cwd}:{cwd}", f"{link}:{link}", f"{resolved}:{resolved}", "/tmp:/tmp"]
+    )
+    if not cache_is_real:
+        expected[f"{cache}:{cache}:ro"] = None
+    assert _mounts(argv) == list(expected)
+
+
+@pytest.mark.parametrize("name", ["co:lon", "/"])
+def test_unmountable_resolved_tmpdir_is_left_out(tmp_path, off_tmp, name):
+    """``-v`` cannot express these paths, and the link's own mount works
+    without them, so the run goes on with that mount alone."""
+    _real, link = _linked_tmpdir(off_tmp, off_tmp / name)
+    _install_wrapper(tmp_path)
+    cwd, cache = tmp_path / "cwd", tmp_path / ".cache/klt"
+    env = {
+        "TMPDIR": str(link),
+        # Without these the wrapper needs a writable $TMPDIR for its cid file.
+        "KLT_OPENROAD_CIDFILE": str(tmp_path / "container.cid"),
+        "KLT_OPENROAD_INVOCATION_ID": "this-invocation",
+    }
+    argv = _run_wrapper(tmp_path, cwd, _wrapper_env(tmp_path, env))
+    assert _mounts(argv) == [
+        f"{cwd}:{cwd}",
+        f"{link}:{link}",
+        "/tmp:/tmp",
+        f"{cache}:{cache}:ro",
+    ]
+
+
+@pytest.mark.parametrize(
+    "spelling", ["{}//real", "{}/./real/", "{}/real/../real", "/{}/real/"]
+)
+def test_unlinked_tmpdir_spelling_adds_no_second_mount(tmp_path, off_tmp, spelling):
+    """Docker cleans ``//``, ``.`` and ``..`` out of a destination before it
+    compares, so another spelling of a plain directory stays its only mount.
+    Bash's ``pwd -P`` keeps a leading ``//``, which Docker does not."""
+    (off_tmp / "real").mkdir()
+    tmpdir = spelling.format(off_tmp)
+    _install_wrapper(tmp_path)
+    cwd, cache = tmp_path / "cwd", tmp_path / ".cache/klt"
+    argv = _run_wrapper(tmp_path, cwd, _wrapper_env(tmp_path, {"TMPDIR": tmpdir}))
+    assert _mounts(argv) == [
+        f"{cwd}:{cwd}",
+        f"{tmpdir}:{tmpdir}",
+        "/tmp:/tmp",
+        f"{cache}:{cache}:ro",
+    ]
+
+
+def test_input_under_resolved_tmpdir_needs_no_file_bind(tmp_path, off_tmp):
+    """A listed file keeps the resolved directory's writable mount, while an
+    input outside every mount is still bound read-only."""
+    views, _route = _sibling_layout(off_tmp)
+    real, link = _linked_tmpdir(off_tmp)
+    probe, lef = real / "probe.tcl", views / "macro.lef"
+    probe.touch()
+    _install_wrapper(tmp_path)
+    listed = input_files_env_value(map(str, [link / "probe.tcl", probe, lef]))
+    env = _wrapper_env(
+        tmp_path, {"TMPDIR": str(link), "KLT_OPENROAD_INPUT_FILES": listed}
+    )
+    argv = _run_wrapper(tmp_path, tmp_path / "cwd", env)
+    assert _file_mounts(argv) == [_bind(lef)]
+    assert _access(argv, probe) == "rw"
+    assert _access(argv, lef) == "ro"

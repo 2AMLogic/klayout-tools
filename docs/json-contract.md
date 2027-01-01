@@ -5146,9 +5146,12 @@ and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
 as does the `klt sim: notice:` line naming a runner-resolved
 `options.osdi_preload` entry, which has to reach the submitter before the
-result (issue #11825), and so do the batch recovery hints (`warn_unlaunched`,
-`apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
-stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
+result (issue #11825). The ngspice batch client also prints its
+`par_call_cap` warning before the first upload so the submitter sees it
+before waiting for capacity (issue #12419). A dry run carries that warning
+in the report's `diagnostics[]` instead. The batch recovery hints
+(`warn_unlaunched`, `apply_unrun_signal`) also print immediately.
+So does a `klt pex --measure-command` harness's own stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (overlong lines are split into
 side-prefixed pieces, and klt keeps the exact bytes as

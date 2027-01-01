@@ -164,6 +164,9 @@ def antenna_statements(block: dict[str, Any] | None) -> list[str]:
             statements.extend(_antenna_statement(keyword, entry))
     for entry in block["partial_metal_area_um2"]:
         statements.extend(_antenna_statement("ANTENNAPARTIALMETALAREA", entry))
+    for entry in block.get("partial_metal_side_area_um2", []):
+        if entry["area_um2"] is not None:
+            statements.extend(_antenna_statement("ANTENNAPARTIALMETALSIDEAREA", entry))
     return statements
 
 

@@ -576,6 +576,14 @@ from the record's raw samples — that re-establishment needs the store, and
 stays with the broker-backed `verify` (on the batch fleet or another
 credentialed job).
 
+For the same reason a local verify is not the store verification that T1
+item 2 asks of a layout stream kept in the store
+([`design-evidence-tiers.md`](../design-evidence-tiers.md), item 2). Run
+without a selector it exits `0` with the layout `absent` when a committed
+summary matches, and it reports `ok` for a matching local copy that was
+never uploaded. Only the broker-backed `klt artifact verify MANIFEST` shows
+that the store supplied the entry's bytes.
+
 #### The committed-summary convention
 
 `klt` cannot compute a chip's published statistics: per-point worst cases,

@@ -130,6 +130,7 @@ from . import (
     sim_noise_spectrum,
     sim_op_args,
     sim_outdir,
+    sim_par_call_cap,
     sim_passes,
     sim_pdk_option_check,
     sim_plot,
@@ -3009,6 +3010,16 @@ def _run_sim_corners(
     osdi_notices = disclose_runner_resolved_osdi(
         osdi_runner_environment, stage_model_inputs, dry_run
     )
+    if (
+        backend == "batch"
+        and engine == "ngspice"
+        and dispatch_points
+        and attach_job_id is None
+        and not collecting_matches
+    ):
+        report_warnings += sim_par_call_cap.batch_preflight(
+            per_corner_specs, dry_run=dry_run
+        )
     if dry_run:
         published_runner: dict[str, Any] = {}
         prelaunch_diagnostics: list[dict[str, Any]] = []
@@ -3559,10 +3570,10 @@ def _build_dry_run_report(
     ``prelaunch_diagnostics`` are batch warnings (#2901, #11264).
     ``job_ceiling`` is the submit assessment (#5674), reported under
     ``environment.remote.job_ceiling`` when present. ``report_warnings`` carries
-    the report-level advisories a real run emits: ``supply_v_near_miss`` (#9463)
-    and ``model_option_excluded`` (#10314). ``instance_refusal`` is the
-    ``monte_carlo_instances_offhost`` entry (#11404) for a dry-run request
-    the resolved backend would refuse on submission.
+    the advisories a real run emits, including ``supply_v_near_miss`` (#9463),
+    ``model_option_excluded`` (#10314) and ``par_call_cap`` (#12419).
+    ``instance_refusal`` is the ``monte_carlo_instances_offhost`` entry (#11404)
+    for a dry-run request the resolved backend would refuse on submission.
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -6578,41 +6589,11 @@ def _timestep_too_small_diagnostic(
     }
 
 
-#: ngspice's per-file ceiling on `par()` calls (issue #4084).
-_PAR_CALL_CAP = 99
-_PAR_CALL_RE = re.compile(r"\bpar\s*\(", re.IGNORECASE)
-
-_PAR_CALL_CAP_WORKAROUND = (
-    "expose the quantity as a node voltage (e.g. a 1 ohm CCVS) and measure "
-    "`v(node)`, or capture the sweep with `options.waveforms` (+ "
-    "`capture_only`) instead of one `.meas` card per point"
-)
-_PAR_CALL_CAP_MESSAGE = (
-    "ngspice aborted at its limit of " + str(_PAR_CALL_CAP) + " par() calls per "
-    "input file ({raw}); every measurement then reports no value. To stay "
-    "under the cap, " + _PAR_CALL_CAP_WORKAROUND
-)
-
-
 def _par_call_cap_preflight(deck_path: str, is_xyce: bool) -> list[dict[str, str]]:
-    """A one-item ``warning`` diagnostic list when the emitted deck holds more
-    than :data:`_PAR_CALL_CAP` ``par(`` calls (issue #4084), else ``[]`` (always
-    ``[]`` for Xyce, which has no such cap). Counts on the already-written deck
-    text; no extra netlist pass."""
+    """Check the emitted ngspice deck, including any generated cards (#4084)."""
     if is_xyce:
         return []
-    count = len(_PAR_CALL_RE.findall(_read_log_file(deck_path)))
-    if count <= _PAR_CALL_CAP:
-        return []
-    return [
-        {
-            "severity": "warning",
-            "code": "par_call_cap",
-            "message": f"the corner deck contains {count} par() calls; ngspice "
-            f"allows at most {_PAR_CALL_CAP} per input file and aborts the run "
-            "beyond that. To stay under the cap, " + _PAR_CALL_CAP_WORKAROUND,
-        }
-    ]
+    return sim_par_call_cap.deck_preflight(_read_log_file(deck_path))
 
 
 def classify_diagnostics(
@@ -6644,7 +6625,7 @@ def classify_diagnostics(
                 log_text, match.end() - 1
             )
         elif code == "par_call_cap":
-            message = _PAR_CALL_CAP_MESSAGE.format(raw=message.strip())
+            message = sim_par_call_cap.LOG_MESSAGE.format(raw=message.strip())
         elif code in _PREREQUISITE_MESSAGES:
             message = _PREREQUISITE_MESSAGES[code].format(raw=message.strip())
         if code == "ngspice_fatal":

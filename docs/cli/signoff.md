@@ -2972,7 +2972,7 @@ What each item binds:
 | Item | Bind to (the artifact `provenance.input.path` names) |
 | ---- | ---------------------------------------------------- |
 | **1** Design sources | The schematic/RTL sources **and** the derived netlist, as a [set](#binding-a-set-of-artifacts-provenanceinputpaths) — or, for a single file, the netlist itself or a committed inventory of the sources. |
-| **2** Layout | The GDS/OASIS stream, tracked or [verified in the store](#grading-a-store-held-layout-offline). |
+| **2** Layout | The GDS/OASIS stream, tracked in git or [verified in the store](#grading-a-store-held-layout-offline). See [What counts as a committed stream](#what-counts-as-a-committed-stream). |
 | **9** Testbenches shipped | The testbench files themselves as a [set](#binding-a-set-of-artifacts-provenanceinputpaths) — or, for a single file, a committed inventory of every claimed measurement's testbench and its cold-start invocation. |
 | **10** Repo hygiene | The hygiene files as a [set](#binding-a-set-of-artifacts-provenanceinputpaths) (CI workflow, README, spec table, license) — or, for a single file, the CI workflow or a committed checklist covering them. |
 
@@ -4434,6 +4434,10 @@ klt signoff --attest 2 --input layout/top.gds -o evidence/item2.json \
 ```
 
 The stream must be a regular file (not a symlink) inside a git repository.
+`--input` always reads a local file; which streams the checklist counts as
+committed, and what a stream kept in the artifact store needs, is under
+[What counts as a committed stream](#what-counts-as-a-committed-stream)
+below.
 The envelope pins it as `provenance.input` (`{"path": ..., "scope": "repo"}`
 plus the raw-byte SHA-256) and records the producing KLayout version in
 `provenance.klayout_version`. `attestation.checks[]` lists, in order:
@@ -4493,6 +4497,56 @@ digest recorded in the committed envelope. Either mismatch exits `1` (#9285).
 If the recorded claim was valid and an input has since changed, the flag-less
 check reports the changed fields in `drift` and exits `3`. See
 [Item 2 declared checks](#item-2-declared-checks-optional---inventory-issue-4767).
+
+##### What counts as a committed stream
+
+[`docs/design-evidence-tiers.md`](../design-evidence-tiers.md) item 2 defines
+"committed" once, for an analog layout, a routed digital layout and a
+full-custom digital layout alike. A stream counts when it is:
+
+- **tracked in git**; or
+- **held in the artifact store** ([`artifact.md`](artifact.md)) and named by
+  an entry of a git-tracked artifact manifest, **with evidence that a
+  store-backed `klt artifact verify MANIFEST` run reported `ok` for that same
+  entry and SHA-256**. Store-backed means run without `--local`: the run
+  fetched the entry and re-hashed it, so the store supplied those bytes at
+  verification time.
+
+For a stored stream, none of these is that evidence:
+
+| Not evidence | Why |
+| ------------ | --- |
+| The manifest entry on its own, or a manifest that parses or passes schema validation | It names a digest. It does not show that the store holds the bytes. |
+| A result for another entry or another SHA-256, a status other than `ok` (`missing`, `size_mismatch`, `hash_mismatch`, `key_mismatch`), a run that ended before it checked the entry, or no result at all | The store was not shown to supply this entry's bytes. |
+| `klt artifact verify --local MANIFEST` with the layout absent from the checkout | It exits `0` with `status: "ok"` when another listed file (a committed summary, say) matches. The layout's own row is `absent`. |
+| `klt artifact verify --local MANIFEST` with a matching layout that was regenerated or copied locally and never uploaded | It exits `0` with the layout's row `ok`. It hashed the local file and never contacted the store. |
+| A regenerated file whose SHA-256 matches the entry, on its own | That is the reproducibility check below, which says nothing about the store. |
+| A copy published elsewhere, such as a release asset | It is outside the artifact store, so no store verification covers it. |
+
+**Reproducibility is a separate check.** The item's other requirements apply
+to a stored stream unchanged: an analog layout is reproducibly generated or
+has documented provenance, a routed layout is reproducibly placed and routed
+from the gate-level netlist with the P&R script or flow committed, and a
+full-custom digital layout is hand-drawn, never P&R output. For a stored
+stream, reproducible generation is checked offline: regenerate the file and
+compare its SHA-256 with the manifest entry's `sha256`. That is a
+byte-for-byte comparison, so a regeneration that differs only in its write
+timestamp or record order does not match (see
+[`json-contract.md`](../json-contract.md#stream-stability-contract-layout-stream-bytes-are-not-stable-across-klt-versions)).
+A match does not show that the store holds the bytes, and a store
+verification does not show that the stream can be regenerated.
+
+**How signoff attests and grades each kind of stream**
+
+| Stream | `--attest 2 --input` | `--manifest` grading |
+| ------ | -------------------- | -------------------- |
+| Tracked in git | Mints from the file. | Re-hashes the file the git index tracks: `met` with `input_verified: true`, or `stale_evidence` once the file is edited. |
+| Single stream held in the store | Mints from a local copy and records its repo-relative path. | With [committed store verification](#grading-a-store-held-layout-offline), grades offline with `input_verified: null`. Passing the cited manifest via `--artifact-manifest` requests a fresh fetch. An untracked copy alone earns no credit. |
+| Named by its `artifact:<key>` URI | Not accepted: `--input` takes a local file, so the URI is `stream not found`, and `--artifact-manifest` is a grading flag. `--attest 2` never writes that URI into an envelope. | An envelope whose `provenance.input.path` is the URI is fetched through the broker and re-hashed in that run (see [`--artifact-manifest`](#citing-stored-evidence---artifact-manifest)). Without the flag, or with no broker reachable, the row is `unmet`/`artifact_unavailable`. |
+
+For offline grading, `klt signoff` reads the committed `klt artifact verify`
+result and identifies it in the citation. Reviewers should check the
+report's provenance. Only a fresh fetch can confirm current availability.
 
 ##### Item 2 over several streams (repeat `--input`, issue #4935)
 
@@ -6636,6 +6690,10 @@ the broker. For item 2 the grader also refuses conflicting digests for
 the entry name in the supplied manifests or at that tracked path. For
 [offline layout grading](#grading-a-store-held-layout-offline), keep the
 repo path in the envelope and cite the verification report in the block.
+
+The fetch checks the store during grading. To record evidence for future
+offline grades, run `klt artifact verify` and commit the result. See
+[What counts as a committed stream](#what-counts-as-a-committed-stream).
 
 ### An overridden doc can outrun the build: `graded_by_build`
 
