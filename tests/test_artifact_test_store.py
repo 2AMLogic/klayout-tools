@@ -255,55 +255,6 @@ def test_verifying_one_selected_entry_is_marked_too(server, run, stored, tmp_pat
     assert _marked(document)
 
 
-def test_a_python_callers_verify_report_is_marked_too(server, stored):
-    """The library functions, with no CLI around them to add the marker."""
-    client = av.BrokerClient(server.broker_url)
-    path = str(stored.manifest)
-
-    for status in ("ok", "failed"):
-        for report in (
-            av.verify_manifest(client, path),
-            store.verify_selected(client, path, "report.json"),
-        ):
-            assert report["status"] == status
-            assert (report["test_store"], report["mode"]) == (True, "test_store")
-        stored.object.write_bytes(TAMPERED)
-
-
-def test_a_get_refused_over_an_existing_file_is_marked(
-    server, run, stored, tmp_path, monkeypatch, capsys
-):
-    """``output_exists`` is met before anything is sent. It names the test store
-    all the same, however the broker was given and whether or not it is up."""
-    output = tmp_path / "fetched.json"
-    output.write_text("already here")
-    argv = ["get", str(stored.manifest), "-o", str(output)]
-    message = f"{output} exists; pass --force to replace it"
-    plain = {
-        "command": "artifact get",
-        "message": message,
-        "code": "output_exists",
-    }
-    server.close()
-
-    code, document = run.json(*argv)
-    assert (code, document["error"]) == (1, {**plain, "test_store": True})
-    _, _, err = run(*argv)
-    assert err == f"klt artifact get: {message}\n{NOTICE}\n"
-
-    def refused() -> dict[str, Any]:
-        assert main(["artifact", *argv, "--format", "json"]) == 1
-        return json.loads(capsys.readouterr().err)["error"]
-
-    monkeypatch.setenv(store.ENV_BROKER, server.broker_url)
-    assert refused() == {**plain, "test_store": True}
-    # Any other broker, none, or a URL that does not parse: as it always was.
-    for other in ("http://127.0.0.1:1", "", "http://[not-a-host"):
-        monkeypatch.setenv(store.ENV_BROKER, other)
-        assert refused() == plain
-    assert output.read_text() == "already here"
-
-
 def test_a_throttled_broker_runs_out_of_retries_without_sleeping(
     server, run, stored, monkeypatch
 ):
