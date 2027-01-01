@@ -8496,8 +8496,9 @@ each corner's `artifacts.deck` and leaves both replay decks untouched.
 It looks for the one `.include` whose argument is this report's top netlist:
 `environment.netlist_closure[0]` under the Git checkout that holds the
 report. Other includes can come first, such as that of `models.param_file`.
-There it compares the repository-relative path, which
-accounts for the checkout prefix and any quotes added for spaces. All other
+The checkout prefix may be a symlink that still points to that checkout.
+The path below the root must match the recorded path exactly, even when
+another path leads to the same file. Quotes added for spaces can differ. All other
 bytes count, including `.temp`, library paths and includes of generated
 siblings. An argument with an unclosed quote counts as written.
 
@@ -8520,15 +8521,24 @@ are identical. The command compares these digests:
   `models.lib`, `models.param_file`, per-section libraries, staged model files
   and OSDI objects.
 - from the worker: its netlist closure, `models.lib`, per-section libraries,
-  OSDI objects and `runner_model_library_closure`, which covers the files the
-  libraries include.
+  OSDI objects, staged model files and `runner_model_library_closure`, which
+  covers the files the libraries include. For a local run the comparison
+  reads `environment.model_library_closure` for those dependencies.
+
+For staged models, the worker's `worker_environment.model_inputs_closure`
+covers the complete set. The comparison also checks `runner_model_inputs`,
+the sample of up to 64 files. An older capture may have only the sample.
 
 The worker's digests are those of the job in `corners[].job_id`. For a corner
 that a `--resume` reused, that job can be in `environment.remote.run.jobs[]`.
 If its record was not kept, the command uses the library in
-`environment.resume.models_lib_reuse`. With neither, it exits 1. Libraries that
-only other corners loaded are left out when the report says which ones this
-corner used.
+`environment.resume.models_lib_reuse`. With neither, it exits 1.
+
+Two process bundles can both select `tt` from different libraries. The
+comparison uses the ordered sections and library digests for the selected
+corner to identify its dependencies within each job. It retains the client's
+digests even when they differ from the worker's. If the report leaves several
+libraries as possible matches, the comparison includes all those candidates.
 
 A digest that only one report recorded is a difference. A file that neither
 report recorded is not compared, and neither are `.spiceinit` settings or

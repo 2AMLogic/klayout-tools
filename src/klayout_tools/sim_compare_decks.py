@@ -104,25 +104,111 @@ def _rows(entries: Any, *keys: str) -> list[list[Any]] | None:
     return [[entry.get(key) for key in keys] for entry in report_entries(entries)]
 
 
-def _section_libs(entries: Any, used: Any) -> list[list[Any]] | None:
-    """The per-section libraries this corner loaded, or all of them if the
-    worker did not record which. Other corners' can differ with the split."""
-    rows = _rows(entries, "name", "sha256")
-    if not rows or not isinstance(used, list) or not any(used):
+_Libraries = list[list[Any]] | None
+
+
+def _selected_libs(
+    host: _Libraries, used: Any, default: str | None, *, client: _Libraries = None
+) -> tuple[_Libraries, _Libraries]:
+    """Select by digest on the executing host only. Keep both lists intact
+    if that host cannot account for every section."""
+    if not host or not isinstance(used, list) or not used:
+        return host, client
+    known = [digest for _, digest in host]
+    known.append(default)
+    if not all(digest and digest in known for digest in used):
+        return host, client
+    selected = sorted(row for row in host if row[1] in used)
+    return selected or None, _client_libs(client, selected)
+
+
+def _client_libs(rows: _Libraries, selected: list[list[Any]]) -> _Libraries:
+    """An attach can see different bytes for the worker's libraries. Keep
+    every client candidate with a selected name, or all if names changed."""
+    if not rows:
         return rows
-    return sorted(row for row in rows if row[1] in used)
+    names = [name for name, _ in selected]
+    available = [name for name, _ in rows]
+    if not all(name in available for name in names):
+        return rows
+    return [row for row in rows if row[0] in names] or None
 
 
-def _model_closure(job: dict[str, Any], corner: dict[str, Any]) -> Any:
-    """The worker's nested model files for this corner's sections, or for the
-    whole job if none match. ``library`` numbers the job's own section
-    libraries, so it can differ with the split. ``name`` does not."""
-    groups = job.get("runner_model_library_closure")
+def _model_closure(
+    groups: Any,
+    libraries: _Libraries,
+    default: str | None,
+    corner: dict[str, Any],
+) -> list[list[dict[str, Any]]] | None:
+    """Resolve library references before comparing ordered .lib selections.
+
+    Each host numbers its own overrides in first-use order. Two bundles can
+    request the same sections from different libraries, and a shard can
+    assign a different index to the same library.
+    """
     if not isinstance(groups, list):
         return None
+    digests = {"models.lib": default}
+    for index, (_, digest) in enumerate(libraries or []):
+        digests[f"corner_section_libs[{index}]"] = digest
+    rows = []
+    for group in groups:
+        cards = []
+        for root in report_entries(group):
+            ref = root.get("library")
+            digest = digests.get(ref) if isinstance(ref, str) else None
+            cards.append({**root, "library": digest})
+        rows.append(cards)
     sections = corner.get("process_sections") or [corner.get("process")]
-    rows = [_rows(group, "section", "name", "files") or [] for group in groups]
-    return [row for row in rows if [root[0] for root in row] == sections] or rows
+    candidates = [
+        row for row in rows if [root.get("section") for root in row] == sections
+    ]
+    used = corner.get("process_section_lib_sha256")
+    exact = [row for row in candidates if [root["library"] for root in row] == used]
+    return exact or candidates or rows
+
+
+def _model_inputs(
+    env: dict[str, Any],
+    job: dict[str, Any] | None,
+    library: str | None,
+    corner: dict[str, Any],
+) -> dict[str, Any]:
+    """Keep client and worker observations separate, including the worker's
+    full staged digest and the bounded sample available in older captures."""
+    used = corner.get("process_section_lib_sha256")
+    record = job or {}
+    client = _rows(env.get("corner_section_libs"), "name", "sha256")
+    worker = _rows(record.get("runner_corner_section_libs"), "name", "sha256")
+    default = env.get("models_lib_sha256")
+    if job == {}:
+        selected_client, _ = _selected_libs(client, used, default)
+        selected_worker = None
+    else:
+        selected_worker, selected_client = _selected_libs(
+            worker, used, library, client=client
+        )
+    capture = record.get("worker_environment")
+    sample = record.get("runner_model_inputs") or get_path(capture, ("model_inputs",))
+    return {
+        "models_lib_sha256": default,
+        "models_param_file_sha256": env.get("models_param_file_sha256"),
+        "staged_model_inputs": _rows(
+            env.get("staged_model_inputs"), "name", "sha256", "source_sha256"
+        ),
+        "corner_section_libs": selected_client,
+        "model_library_closure": _model_closure(
+            env.get("model_library_closure"), client, default, corner
+        ),
+        "process_section_lib_sha256": used,
+        "runner_models_lib_sha256": library,
+        "runner_corner_section_libs": selected_worker,
+        "runner_model_library_closure": _model_closure(
+            record.get("runner_model_library_closure"), worker, library, corner
+        ),
+        "runner_model_inputs": _rows(sample, "name", "sha256"),
+        "model_inputs_closure": get_path(capture, ("model_inputs_closure",)),
+    }
 
 
 def _netlist_closure(
@@ -176,7 +262,6 @@ def _inputs(
                 f"{path}: no worker digest for options.osdi_preload"
                 f"[{entry.get('index')}] of corner {corner_id!r}"
             )
-    used = corner.get("process_section_lib_sha256")
     return {
         "netlist_closure": closure,
         "netlist_overrides": _rows(
@@ -185,20 +270,9 @@ def _inputs(
             "original_sha256",
             "replacement_sha256",
         ),
-        "models_lib_sha256": env.get("models_lib_sha256"),
-        "models_param_file_sha256": env.get("models_param_file_sha256"),
-        "staged_model_inputs": _rows(
-            env.get("staged_model_inputs"), "name", "sha256", "source_sha256"
-        ),
-        "corner_section_libs": _section_libs(env.get("corner_section_libs"), used),
+        **_model_inputs(env, job, library, corner),
         "osdi_preload": _rows(env.get("osdi_preload"), "name", "sha256"),
-        "process_section_lib_sha256": used,
         "runner_netlist_closure": record.get(RUNNER_CLOSURE),
-        "runner_models_lib_sha256": library,
-        "runner_model_library_closure": _model_closure(record, corner),
-        "runner_corner_section_libs": _section_libs(
-            record.get("runner_corner_section_libs"), used
-        ),
         "runner_osdi_preload": _rows(preload, "name", "sha256"),
     }
 
@@ -214,15 +288,38 @@ def _around_netlist(
     """
     top = inputs["netlist_closure"][0]
     netlist = entry_path(top, report_path=path, root=None)
+    if netlist is None:
+        return None
     found = [
         match
         for match in _INCLUDE.finditer(text)
-        if _balanced(match["arg"]) and _include_path(match) == netlist
+        if _balanced(match["arg"])
+        and _names_netlist(_include_path(match), netlist, top["path"])
     ]
     if len(found) != 1:
         return None
     start, end = found[0].span("arg")
     return text[:start], top["path"], text[end:]
+
+
+def _names_netlist(target: str, netlist: str, relative: str) -> bool:
+    """The installer preserves symlinks in the checkout prefix. Verify only
+    that prefix so an alias *inside* the checkout cannot change the target."""
+    if target == netlist:
+        return True
+    suffix = os.sep + relative
+    if (
+        not os.path.isabs(target)
+        or not target.endswith(suffix)
+        or os.path.normpath(target) != target
+    ):
+        return False
+    try:
+        return os.path.samefile(
+            target.removesuffix(suffix), netlist.removesuffix(suffix)
+        )
+    except (OSError, ValueError):
+        return False
 
 
 def _balanced(arg: str) -> bool:

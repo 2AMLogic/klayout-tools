@@ -35,9 +35,11 @@ def _edit(report, change):
     report.write_text(json.dumps(data))
 
 
-@pytest.mark.parametrize("param_file", [False, True])
+@pytest.mark.parametrize(
+    ("param_file", "alias"), [(False, False), (True, False), (True, True)]
+)
 def test_attach_same_finished_job_from_two_checkouts(
-    tmp_path, monkeypatch, capsys, param_file
+    tmp_path, monkeypatch, capsys, param_file, alias
 ):
     # The generator writes the models.param_file include ahead of the netlist.
     lead = ".include /pdk/design.ngspice\n" if param_file else ""
@@ -79,7 +81,13 @@ def test_attach_same_finished_job_from_two_checkouts(
         return report, deck
 
     left, a = collect(tmp_path / "A")
-    right, b = collect(tmp_path / "B checkout")
+    checkout = tmp_path / "B checkout"
+    if alias:
+        checkout.mkdir()
+        link = tmp_path / "B alias"
+        link.symlink_to(checkout, target_is_directory=True)
+        checkout = link
+    right, b = collect(checkout)
     assert a.read_bytes() != b.read_bytes()
     before = a.read_bytes(), b.read_bytes()
     capsys.readouterr()
@@ -93,6 +101,8 @@ def test_attach_same_finished_job_from_two_checkouts(
         "inputs_match": True,
     }
     assert (a.read_bytes(), b.read_bytes()) == before
+    if alias:
+        assert _compare(left, right.resolve()) == 0
     assert len(runner.argvs_matching("outputs/", "--recursive")) == 2
     assert not runner.argvs_matching("launch", "--apply")
 
@@ -146,6 +156,35 @@ def test_a_change_beyond_the_checkout_is_different(tmp_path, capsys, original, c
     assert (
         capsys.readouterr().out == "different (deck differs, recorded inputs match)\n"
     )
+
+
+def test_only_the_checkout_root_can_be_aliased(tmp_path):
+    left, _ = _kept(tmp_path / "A")
+    root = tmp_path / "B"
+    right, deck = _kept(root)
+    (root / "bench").mkdir()
+    (root / "bench/tb.spice").touch()
+    (root / "alias").symlink_to(root / "bench", target_is_directory=True)
+    deck.write_text(_deck(f'"{root}/alias/tb.spice"'))
+    assert _compare(left, right) == 3
+    deck.write_text(_deck(f'"{root}/bench/../bench/tb.spice"'))
+    assert _compare(left, right) == 3
+    for other in (tmp_path / "missing", tmp_path):
+        deck.write_text(_deck(f'"{other}/bench/tb.spice"'))
+        assert _compare(left, right) == 3
+
+
+def test_an_external_netlist_has_no_checkout_prefix_to_ignore(tmp_path):
+    left, _ = _kept(tmp_path / "A")
+    right, _ = _kept(tmp_path / "B")
+    for report in (left, right):
+        _edit(
+            report,
+            lambda d: d["environment"]["netlist_closure"][0].update(
+                scope="external", path=None
+            ),
+        )
+    assert _compare(left, right) == 3
 
 
 @pytest.mark.parametrize("portable", [False, True])
