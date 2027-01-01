@@ -15,6 +15,7 @@ from .equiv_aux import ProofInputs
 from .equiv_coverage import committed_stage1_coverage
 from .equiv_elaboration import paired_design_lines, stage1_failure_report
 from .equiv_errors import EquivError
+from .equiv_fsm_clock import clocked_model_lines, pair_export_lines
 from .equiv_fsm_encoding import FsmEncodingInput, _equiv_make_options, yosys_signal_name
 from .equiv_fsm_reset import run_reset_check
 from .equiv_pdk import _PdkLiberty
@@ -73,7 +74,8 @@ def _write_sequential_stage1_script(
     value, and without undef modelling the solver may resolve that to a
     valid code -- evaluating the gate's own logic on a state it is not in
     and proving a wrong netlist. So with a map, and only then, both proof
-    passes run with ``-undef``.
+    passes run with ``-undef``, on a model in which an undefined clock
+    leaves its flip-flop undefined (:mod:`klayout_tools.equiv_fsm_clock`).
 
     Also writes ``netlist_path`` (the plain, flattened, still-really-clocked
     gold/gate netlist, *before* ``equiv_make``/``clk2fflogic`` run) --
@@ -84,14 +86,14 @@ def _write_sequential_stage1_script(
     :func:`_write_script` already uses for the combinational engine.
     """
     lines = paired_design_lines(gold, gate, port_map, elaborated_path)
+    lines += pair_export_lines(netlist_path, encfile)
     lines.append(f"write_verilog -noattr {yosys_path_token(netlist_path)}")
     options = _equiv_make_options(blacklist_path, encfile)
     lines.append(f"equiv_make{options} gold gate equiv")
     lines.append("hierarchy -top equiv")
-    # `clk2fflogic` (not `async2sync`): handles single- and multi-clock,
-    # sync- and async-reset designs uniformly via Yosys's own formal-
-    # verification `$ff` model -- see module docstring.
-    lines.append("clk2fflogic")
+    # `clk2fflogic` (not `async2sync`) handles single- and multi-clock, sync-
+    # and async-reset designs uniformly via Yosys's formal `$ff` model.
+    lines += clocked_model_lines(encfile)
     undef = " -undef" if encfile else ""
     lines.append(f"equiv_simple{undef}")
     lines.append(f"equiv_induct{undef} -seq {induction_depth}")
@@ -452,7 +454,7 @@ def _resume_report_from_committed_stage1(
     assert resume_block is not None  # a record is only ever loaded under resume
     resume_block["resumed_stage"] = 1
     refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
-        refinements, blacklisted
+        refinements, blacklisted, report_ctx.encfile
     )
 
     if stage1_record["classification"] != STAGE1_ALL_PROVEN:
