@@ -1,0 +1,1 @@
+- `klt pex --resistance-graph --resistance-network` writes a net from the graph when its contacts sit on a source/drain region shared by two abutting MOS fingers. Both cards are written on the node of the region's contacts, and over the terminal cap a region counts as one terminal. A port that several cards claim for any other reason still keeps the legacy star (#12535).

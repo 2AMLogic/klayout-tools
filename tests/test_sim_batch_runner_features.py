@@ -414,6 +414,7 @@ def test_crossings_preflight_checks_the_worker_parser(
         "crossings_pulse_width",
         "eye_step_or_phase",
         "transition",
+        "windowed_event",
         "osdi_pdk_relative",
     ],
 )
@@ -447,6 +448,9 @@ if feature == "crossings_value_from":
     assert crossings["value_from"] == "period.mean"
 elif feature == "crossings_pulse_width":
     assert crossings["value_from"] == "pulse_width.max"
+elif feature == "windowed_event":
+    event = doc["measurements"][0]["windowed"]["to"]
+    assert event == {"when": "v(out)", "crosses": 0.5}
 elif feature == "transition":
     assert doc["measurements"][0]["transition"]["edge"] == "rise"
 elif feature == "eye_step_or_phase":
@@ -468,9 +472,11 @@ sys.exit(int(os.environ["PROBE_EXIT"]))
     log = tmp_path / "validated"
     # Each feature is probed at its own floor: an older `rv` is refused on
     # version alone and never reaches the probe.
-    rv = {"crossings_pulse_width": "0.10.1.dev10", "transition": "0.10.11.dev1"}.get(
-        feature, "0.9.3.dev10"
-    )
+    rv = {
+        "crossings_pulse_width": "0.10.1.dev10",
+        "transition": "0.10.11.dev1",
+        "windowed_event": "0.10.19.dev1",
+    }.get(feature, "0.9.3.dev10")
     shell = f"rv={rv}; " + _mandatory_feature_probe_shell((feature,))
     proc = subprocess.run(
         ["bash", "-c", shell + 'printf "%s" "$mmiss"'],

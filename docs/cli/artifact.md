@@ -11,6 +11,7 @@ klt artifact put FILE... [--manifest PATH [--keep-existing-producer]]
     [--repo OWNER/NAME] [--name N | --name-prefix PREFIX [--name-root DIR]]
     [--media-type T] [--producer-tool T] [--producer-version V] [--commit SHA]
     [--broker URL] [--format text|json]
+klt artifact preflight [--repo OWNER/NAME] [--broker URL] [--format text|json]
 klt artifact get REF -o OUT|- [--repo OWNER/NAME] [--force] [--broker URL]
     [--format text|json]
 klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force] [--broker URL]
@@ -34,6 +35,13 @@ stand-in for the store that ships with `klt`. It is not evidence storage.
 |---|---|---|---|
 | Broker base URL | `--broker` | `KLT_ARTIFACT_BROKER` | none: required |
 | Repo the objects belong to | `--repo` | `KLT_ARTIFACT_REPO` | the `origin` remote of the current directory |
+
+With neither `--repo` nor `KLT_ARTIFACT_REPO`, the repo is the last two path
+segments of the `origin` remote's URL, whatever that URL is: a clone whose
+`origin` is the local path `/tmp/acme/local.git` stores under `acme/local`.
+[`klt artifact preflight`](#preflight) reports the repo a `put` from the
+current directory would use, which of the three named it, and whether the
+broker accepts a put for it.
 
 Use an HTTP or HTTPS broker URL without credentials, a query or a fragment.
 Presigned URLs from the broker can include a query, which the client sends
@@ -81,7 +89,9 @@ and costs nothing else (2AMLogic/2am `infra/artifact-store/README.md` §
   `x-amz-checksum-sha256` that is not the file's digest, `klt` refuses before
   sending a byte. If the object already exists, the answer is
   `{key, exists: true}`. Objects are immutable and named by their digest, so
-  that is a success and nothing is re-sent.
+  that is a success and nothing is re-sent. [`preflight`](#preflight) sends
+  this request for a fixed probe digest and uploads nothing, whichever of the
+  two answers comes back.
 - **get** answers a presigned GET URL, or a 404 `not_found`.
 - **stat** answers `{key, exists, size}`.
 - **delete** answers any 200 JSON object. The broker owns authorization and
@@ -335,6 +345,128 @@ The same run without the flag, on the same starting manifest, reports
 `2 appended, 1 re-stamped`. Repeating either command reports
 `0 appended, 0 re-stamped`. The file is rewritten each time in `put`'s own
 formatting, so a manifest that `put` wrote comes out byte for byte the same.
+
+## `preflight`
+
+```
+klt artifact preflight [--repo OWNER/NAME] [--broker URL] [--format text|json]
+```
+
+`put` finds out that the broker refuses its repo only when it has a file to
+hash, and for a harness that is after the run that produced the file: an hour
+of simulation, then `403 repo_unknown` on the first of 500 objects (issue
+#12545). `preflight` asks the broker the same question with nothing to store,
+so a harness can run it before it submits the job:
+
+```
+$ klt artifact preflight --repo acme/widgets
+accepted: the broker takes evidence puts for acme/widgets (repo from --repo)
+$ ./run-the-long-job.sh
+$ klt artifact put out/* --repo acme/widgets --manifest evidence/artifacts.manifest.json
+```
+
+Run it where, and as, the `put` will run: from the same directory, with the
+same `--repo`, `--broker` and environment, on the same host. The broker
+identifies the caller by its network identity, so an answer obtained on
+another machine says nothing about this one. It takes no `FILE` and no
+`--manifest`; either is a usage error (exit `2`).
+
+What it does:
+
+- It resolves the broker and the repo as `put` does: `--broker`, then
+  `KLT_ARTIFACT_BROKER`; `--repo`, then `KLT_ARTIFACT_REPO`, then the `origin`
+  remote of the current directory.
+- It sends one `POST <broker>/v1/put`, the request `put` sends, with `kind`
+  `evidence`, the resolved `repo`, and the digest and size of a fixed 23-byte
+  probe document: sha256
+  `998c3debb7bce6a71279cb3c36b20823afb8467c132c4a210266de1013d5da8c`. It asks
+  `put` and not `stat` or `get` because a broker can let a caller read a repo
+  it may not write to.
+- It holds the answer to what `put` holds it to before sending a byte: the
+  `key` names the digest and can be written as an `artifact:<key>` `uri`, and,
+  unless the broker reports the probe already stored, the answer carries a
+  well-formed presigned `PUT` URL that is bound to no other checksum.
+- Then it stops. The probe is never uploaded: no connection to the store is
+  opened, no object is created, and no manifest is read or written. A
+  presigned URL in the answer is discarded unused and, like every other, is
+  never printed, logged or put in an error.
+
+It exits `0` only when the broker accepts. `--format json`:
+`{schema_version: 1, status: "accepted", repo, repo_source, kind}`. `repo` is
+the repo the broker was asked about, `kind` is `evidence`, and `repo_source`
+says what named the repo: `flag` (`--repo`), `env` (`KLT_ARTIFACT_REPO`) or
+`origin` (the git remote). An `origin` repo is an inference, so check that it
+is the one you meant, and pass `--repo` or set `KLT_ARTIFACT_REPO` if not.
+
+Before submitting a job, check for the
+[test store marker](#every-report-says-it-came-from-a-test-store).
+If `test_store` is `true`, only the loopback store accepted the probe.
+Run `preflight` again with the fleet broker URL to confirm fleet access.
+
+### A refusal names the repo that was refused
+
+A broker refusal exits `1`. The message is the resolved repo, what named it,
+and the broker's own code and message:
+
+```
+$ klt artifact preflight
+klt artifact preflight: acme/local (repo from the git origin remote): artifact broker refused put (HTTP 403): repo_unknown: this repo is not in the fleet manifest
+```
+
+In `--format json` the `error` keeps `code: "broker_refused"` with
+`broker_status`, `broker_error` and `broker_message`, as from any other
+subcommand, and adds `repo` and `repo_source`:
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "artifact preflight",
+    "message": "acme/local (repo from the git origin remote): artifact broker refused put (HTTP 403): repo_unknown: this repo is not in the fleet manifest",
+    "code": "broker_refused",
+    "broker_status": 403,
+    "broker_error": "repo_unknown",
+    "broker_message": "this repo is not in the fleet manifest",
+    "repo": "acme/local",
+    "repo_source": "origin"
+  }
+}
+```
+
+Nothing but an accepting answer is success. Each of these also exits `1`:
+
+| `error.code` | When | `repo`, `repo_source` |
+|---|---|---|
+| `broker_unconfigured` | no `--broker` and no `KLT_ARTIFACT_BROKER` | absent: the broker is resolved first |
+| `bad_url` | the broker URL is malformed | absent |
+| `repo_unconfigured` | no `--repo`, no `KLT_ARTIFACT_REPO` and no usable `origin` | absent: there is no repo |
+| `bad_repo` | the repo is not a storable `owner/name` | absent |
+| `broker_refused` | the broker refuses the put (`repo_unknown`, `not_granted`, `repo_firewalled`, `fleet_unavailable`, …) | present |
+| `broker_rate_limited` | the broker still answers 429 after the [retries](#rate-limiting) every broker call gets | present |
+| `broker_unreachable` | the broker cannot be reached | present |
+| `broker_bad_response` | the answer is not a JSON object, names no `key` or a `key` no `uri` can carry, has malformed `headers`, or offers no presigned `PUT` for a probe it does not hold | present |
+| `key_mismatch` | the `key` does not name the probe's digest, or the upload is bound to another checksum | present |
+| `bad_url` | the presigned URL is malformed (it is not printed) | present |
+
+The first four fail before the broker is asked anything.
+
+### What `accepted` does not promise
+
+`accepted` is the broker's answer at the moment it was asked, for this
+caller, this repo and kind `evidence`. It confirms current broker access
+only, and reserves nothing. The `put` that follows the run can still fail:
+
+- the broker can refuse then what it accepted before (a grant withdrawn, a
+  repo firewalled), or be unreachable or rate-limiting;
+- the store can reject or drop the upload (`transfer_failed`), which only a
+  real upload finds out;
+- the files themselves can be refused: unreadable (`unreadable_input`) or
+  outside the store's 1 byte to 5 GiB (`bad_size`);
+- the manifest can be unwritable (`write_failed`).
+
+So keep handling `put`'s exit code. `preflight` moves the common failures, a
+wrong or unknown repo and a caller with no grant, to before the run; it does
+not make them impossible after it.
 
 ## `get`
 
@@ -780,8 +912,8 @@ print anything `fetch_into` is handed if your fake mints URLs.
 
 ## Testing against a test store (`test-store`)
 
-A repo whose scripts call `klt artifact put`, `get` and `verify` needs tests
-of what those scripts do when the store refuses, loses or corrupts something.
+Scripts that call `klt artifact put`, `preflight`, `get`, `verify` or `delete`
+need tests for when the store refuses, loses or corrupts something.
 The shared store cannot produce any of that on demand, and a test must not
 upload to it or depend on reaching it. `klt artifact test-store` (issue
 #12467) is a stand-in that ships with `klt`: one process that plays the broker
@@ -834,7 +966,7 @@ before it sends anything, that it is talking to a test store:
 
 | Output | How it is marked |
 |---|---|
-| `put`, `get`, `get --all`, `verify` and `delete` reports (`--format json`) | `test_store: true` |
+| `put`, `preflight`, `get`, `get --all`, `verify` and `delete` reports (`--format json`) | `test_store: true` |
 | `verify` report | also `mode: "test_store"`, never `mode: "store"` |
 | error envelope (`--format json`) | `error.test_store: true` |
 | text report or text error | a last line `test store: not evidence storage` |
@@ -854,8 +986,8 @@ without it (HTTP 400, `broker_error: "test_store_undeclared"`). An older
 without the `/klt-test-store` path therefore cannot make an unmarked report
 against a test store. The [standalone verifier](#standalone-verifier-no-klt-install)
 marks its report and its error the same way as `klt artifact verify`. In
-Python, `restore_manifest`, `verify_manifest` and `verify_selected` return
-reports with `test_store: true` when given a test store's `BrokerClient`.
+Python, `preflight_put`, `restore_manifest`, `verify_manifest` and `verify_selected`
+return reports with `test_store: true` when given a test store's `BrokerClient`.
 Both verification functions also set `mode: "test_store"`.
 
 ### Forcing a failure
@@ -891,7 +1023,7 @@ from the store at all. The results are what the real client gives:
 | Broker returns another key | `{"wrong_key": true}` | `3`, entry `key_mismatch` | `1`, `key_mismatch` |
 | Store answers 500 | `{"download_status": 500}` | `1`, `transfer_failed` | `1`, `transfer_failed` |
 | Store cuts the download short | `{"download_short": true}` | `1`, `transfer_failed` | `1`, `transfer_failed` |
-| `put` refused | `{"refuse": {"status": 403, "ops": ["put"]}}` (or `503`) | — | `put`: `1`, `broker_refused` |
+| `put` refused | `{"refuse": {"status": 403, "ops": ["put"]}}` (or `503`) | — | `put` and `preflight` both exit `1` with `broker_refused` |
 
 A failed `get` writes no output file. The 429 case does not wait out the
 [retry backoff](#rate-limiting): the test store sends `Retry-After: 0` with
@@ -1059,8 +1191,8 @@ Campaign outputs are cited the same way.
 
 | Code | Meaning |
 |---|---|
-| `0` | Done: stored, fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
-| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, a `500` or `503` that outlived its 3 attempts, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`; `attempts` is present when the attempts ran out), a `put --manifest` that cannot be written (`write_failed`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify` with a `#SELECTOR` — a selector matching no entry or entries of different digests (`entry_not_found`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), or an entry of a kind the client cannot fetch (`bad_kind`), or — a single-object `get` and `get --all` alike — an output path that cannot be written (`write_failed`) |
+| `0` | Done: stored, a put accepted by the broker (`preflight`), fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
+| `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, a `500` or `503` that outlived its 3 attempts, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`; `attempts` is present when the attempts ran out), a `put --manifest` that cannot be written (`write_failed`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify` with a `#SELECTOR` — a selector matching no entry or entries of different digests (`entry_not_found`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), or an entry of a kind the client cannot fetch (`bad_kind`), or — a single-object `get` and `get --all` alike — an output path that cannot be written (`write_failed`). [`preflight`](#a-refusal-names-the-repo-that-was-refused) reports broker, configuration and response errors with `repo` and `repo_source` once the repo is known |
 | `2` | Usage error |
 | `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`; with a `#SELECTOR`, the one selected entry) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
 
@@ -1072,7 +1204,8 @@ store.
 The library behind the verb is `klayout_tools.artifact_verify` (the verify
 path, vendorable standalone as above), `klayout_tools.artifact_objects`
 (put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`),
-`klayout_tools.artifact_manifest_write` (its manifest write),
+`klayout_tools.artifact_preflight` (`preflight`),
+`klayout_tools.artifact_manifest_write` (`put`'s manifest write),
 `klayout_tools.artifact_fetch` (the download step of `get`) and
 `klayout_tools.artifact_restore` (`get --all`, built on
 `artifact_objects.fetch_to`); `artifact_verify` and `artifact_fetch.fetch_to`

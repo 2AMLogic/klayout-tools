@@ -51,8 +51,9 @@ _STAGE1_CLASSIFICATIONS = (STAGE1_ALL_PROVEN, STAGE1_UNPROVEN_CELLS)
 # Version 2 requires stable input files before committing the proof.
 # Version 3 imports Liberty clear/preset flip-flops faithfully (issue #12114),
 # version 4 the latches too (issue #12155). Version 5 stops at blackbox
-# instances the request did not declare (#10911).
-_STAGE1_PROOF_VERSION = 5
+# instances the request did not declare (#10911). Version 6 leaves a
+# flip-flop undefined while its clock is, under an FSM encoding map (#12502).
+_STAGE1_PROOF_VERSION = 6
 
 
 def stage_record_path(output_dir: str, stage: int) -> str:
@@ -411,15 +412,17 @@ def load_committed_stage1(
 
 
 def stage1_refinement_diagnostics(
-    refinements: int, blacklisted: set[str]
+    refinements: int, blacklisted: set[str], mapped: object = None
 ) -> list[dict[str, str]]:
     """The ``equiv_cutpoint_refinement`` info diagnostic, factored out of
     :func:`_run_sequential` so a resumed run can reconstruct it
     byte-identically from the committed stage record's ``refinements``/
     ``blacklist`` fields instead of re-deriving them from a Yosys run that
-    (by definition of the resume) did not happen again."""
+    (by definition of the resume) did not happen again. A ``mapped`` run
+    also drops nets that pass an ``x`` to a gate clock (issue #12502)."""
     if not blacklisted:
         return []
+    clocked = ", or that can pass an undefined value to a gate clock," if mapped else ""
     return [
         {
             "severity": "info",
@@ -428,7 +431,7 @@ def stage1_refinement_diagnostics(
                 f"stage 1 re-ran equiv_make {refinements}x with "
                 f"{len(blacklisted)} internal wire(s) blacklisted -- "
                 "same-named gold/gate wires that could not be proven "
-                "equivalent and so were dropped as cut points (no "
+                f"equivalent{clocked} and so were dropped as cut points (no "
                 "top-level port is ever dropped; see "
                 "artifacts.stage1_blacklist_path for the exact list)"
             ),

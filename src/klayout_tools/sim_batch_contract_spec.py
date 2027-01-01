@@ -31,6 +31,7 @@ from . import (
     sim_transfer_meas,
     sim_transition,
     sim_twoport,
+    sim_windowed,
 )
 from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
 from .sim_corner_axes import declares_params, points_set_axis
@@ -241,10 +242,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     "_regrade": ((0, 9, 3), lambda r: r.get("_regrade") is not None),  # also CLI-probed
     "transfer": ((0, 7, 1), _declared(sim_transfer_meas.transfer_measurements)),
     "snm": ((0, 7, 1), _declared(sim_snm_meas.snm_measurements)),
-    "slope_band": (
-        (0, 9, 3),
-        _declared(sim_slope_band_meas.slope_band_measurements),
-    ),
+    "slope_band": ((0, 9, 3), _declared(sim_slope_band_meas.slope_band_measurements)),
     "eye": ((0, 8, 1), _declared(sim_eye.eye_measurements)),
     "eye_step_or_phase": ((0, 9, 3), _uses_extended_eye),
     "osdi_pdk_relative": ((0, 9, 3), _uses_pdk_relative_osdi),
@@ -253,6 +251,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     "transition": ((0, 10, 11), _declared(sim_transition.transition_measurements)),
     "settled": ((0, 8, 1), _declared(sim_settled.settled_measurements)),
     "stress": ((0, 8, 1), _declared(sim_stress.stress_measurements)),
+    "windowed_event": ((0, 10, 19), sim_windowed.uses_event_bounds),
     "search": ((0, 7, 1), _declared(sim_search.search_measurements)),
     "search_param": (
         (0, 9, 2),
@@ -352,6 +351,7 @@ _MANDATORY_RUNNER_FEATURES = frozenset(
         "step_on_unreached",
         "settled",
         "stress",
+        "windowed_event",
         "stimulus",
         "dual_injection",
         "complex_vectors",
