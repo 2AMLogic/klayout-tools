@@ -1,0 +1,244 @@
+"""Estimated instance time and cost on a ``klt sim`` batch report (issue
+#12524).
+
+``elapsed_seconds`` is the worker's own clock: it starts when the harness
+starts, so it misses the boot the account pays for. The ``client_*``
+timestamps include upload, polling and the wait for collection. Neither
+bounds what a job occupied an instance for. The fleet's ledger of launch and
+completion records does better (:mod:`klayout_tools.sim_batch_instance_records`),
+and this module reads it for every job a report names and writes the result
+as ``instance_time``.
+
+- **An estimate, and labelled as one.** The span is the fleet's, not a
+  bill: nothing here is an instance launch time, a termination time or a
+  billed second.
+- **Read, never accumulated.** Every report is computed from the ledger as
+  it stands, so re-reading a job on ``--attach`` or ``--resume`` counts no
+  attempt twice, and a later ``--attach`` reports records written since.
+- **Bounded and best effort.** One read per job, no retry, a short timeout,
+  one budget for the whole report; a failure changes no verdict and no exit
+  code, and leaves the time unknown.
+"""
+
+from __future__ import annotations
+
+import copy
+import subprocess
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any
+
+from ._batch_common import is_job_id
+from .sim_batch_instance_records import (
+    FIELD,
+    ledger_attempts,
+    summarize_job,
+    summarize_jobs,
+    unknown_job,
+)
+from .sim_batch_knobs import _read_fleet_config
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from . import remote_transport
+    from .sim_batch import BatchConfig
+
+#: ``batch-fleet.env``'s key for the ledger prefix, and the fleet's default.
+FLEET_RECORDS_PREFIX_KEY = "BATCH_RECORDS_PREFIX"
+DEFAULT_RECORDS_PREFIX = "_records"
+
+#: One job's ledger read, and every read of one report together.
+_READ_TIMEOUT_S = 30.0
+_READ_BUDGET_S = 120.0
+_READ_WORKERS = 8
+#: The read's arguments after source and destination: the launch records and
+#: the completion record each one names, and nothing else under the prefix.
+_FILTER = (
+    "--recursive",
+    "--exclude",
+    "*",
+    "--include",
+    "start-*.json",
+    "--include",
+    "end-start-*.json",
+    "--only-show-errors",
+)
+
+
+def records_uri(config: BatchConfig, job_id: str) -> str:
+    """Where the fleet keeps ``job_id``'s launch and completion records."""
+    fleet = _read_fleet_config(config.provision_script)
+    prefix = (fleet.get(FLEET_RECORDS_PREFIX_KEY) or DEFAULT_RECORDS_PREFIX).strip("/")
+    return f"s3://{config.bucket}/{prefix}/{job_id}/"
+
+
+class _Reader:
+    """Reads each job's ledger once, inside one budget. A read that times out
+    or cannot start stops the rest: the ledger is not available."""
+
+    def __init__(self, run: remote_transport.CommandRunner | None) -> None:
+        self.run = run
+        self.deadline = time.monotonic() + _READ_BUDGET_S
+        self.unavailable = threading.Event()
+
+    def read(self, config: BatchConfig | None, job_id: str, state: Any) -> dict:
+        if config is None or not is_job_id(job_id):
+            return unknown_job("ledger_not_located")
+        if self.unavailable.is_set() or time.monotonic() >= self.deadline:
+            return unknown_job("ledger_read_skipped")
+        try:
+            attempts = self._attempts(config, job_id)
+        except Exception:  # accounting never decides a run
+            attempts = None
+        if attempts is None:
+            return unknown_job("ledger_unreadable")
+        return summarize_job(attempts, state)
+
+    def _attempts(self, config: BatchConfig, job_id: str) -> list | None:
+        from . import sim_batch  # deferred: its own imports reach this module
+
+        run = self.run if self.run is not None else sim_batch._run_subprocess
+        with tempfile.TemporaryDirectory(prefix="klt-batch-records-") as directory:
+            argv = sim_batch._aws_argv(
+                config, "s3", "cp", records_uri(config, job_id), directory, *_FILTER
+            )
+            try:
+                result = run(argv, _READ_TIMEOUT_S)
+            except (subprocess.TimeoutExpired, OSError):
+                self.unavailable.set()
+                return None
+            if result.returncode != 0:
+                return None
+            return ledger_attempts(job_id, directory)
+
+
+def _job_id(block: Any) -> str | None:
+    job_id = block.get("job_id") if isinstance(block, dict) else None
+    return job_id if isinstance(job_id, str) and job_id else None
+
+
+_Target = tuple[dict[str, Any] | None, list[Any], list[Any]]
+
+
+def _targets(remote: dict[str, Any]) -> list[_Target]:
+    """``(holder, positions, blocks)`` for each list of jobs ``remote``
+    names: where the roll-up goes, the job each position names (none for a
+    lost one) and the block each job's own ``instance_time`` goes on."""
+    targets: list[_Target] = []
+    fleet, shards = remote.get("fleet"), remote.get("shards")
+    if isinstance(fleet, list):
+        targets.append((remote, fleet, fleet))
+    elif isinstance(shards, list):
+        # A split deck run: the shard summary names the job, and its
+        # ``remote`` is that job's block.
+        blocks = [s.get("remote") if isinstance(s, dict) else None for s in shards]
+        targets.append((remote, shards, blocks))
+    run = remote.get("run")
+    listed = run.get("jobs") if isinstance(run, dict) else None
+    if isinstance(run, dict) and isinstance(listed, list):
+        targets.append((run, listed, listed))
+    return targets
+
+
+def _job_states(targets: list[_Target]) -> dict[str, Any]:
+    """The last observed state of each job ``targets`` name, by job id."""
+    states: dict[str, Any] = {}
+    for _, positions, blocks in targets:
+        for position, block in zip(positions, blocks, strict=True):
+            job_id = _job_id(position)
+            if job_id is not None:
+                # The job's own state: a deck shard's summary has another.
+                state = block.get("state") if isinstance(block, dict) else None
+                states[job_id] = states.get(job_id) or state
+    return states
+
+
+def attach(
+    remote: Any,
+    *,
+    resolve: Callable[[], BatchConfig] | None = None,
+    runner: remote_transport.CommandRunner | None = None,
+) -> None:
+    """Write ``instance_time`` onto a batch report's ``environment.remote``,
+    in place: on the one job's block, or on every ``fleet[]`` /
+    ``shards[].remote`` / ``run.jobs[]`` block with a roll-up beside each
+    list. Each job's ledger is read once, where the configuration
+    ``resolve`` returns says the fleet keeps it; without one no ledger is
+    located. Never raises; a block that names no batch job is left alone."""
+    if not isinstance(remote, dict):
+        return
+    targets = _targets(remote)
+    if not any(holder is remote for holder, *_ in targets):
+        # Unsplit: the block is the one job's own.
+        targets.append((None, [remote], [remote]))
+    states = _job_states(targets)
+    try:
+        read = _read_all(states, resolve, runner)
+    except Exception:  # accounting never decides a run
+        read = {job_id: unknown_job("ledger_unreadable") for job_id in states}
+    for holder, positions, blocks in targets:
+        jobs: list[tuple[str, dict[str, Any]] | None] = []
+        for position, block in zip(positions, blocks, strict=True):
+            job_id = _job_id(position)
+            jobs.append(None if job_id is None else (job_id, read[job_id]))
+            if job_id is not None and isinstance(block, dict):
+                block[FIELD] = copy.deepcopy(read[job_id])
+        if holder is not None:
+            holder[FIELD] = copy.deepcopy(summarize_jobs(jobs))
+
+
+def _read_all(
+    states: dict[str, Any],
+    resolve: Callable[[], BatchConfig] | None,
+    runner: remote_transport.CommandRunner | None,
+) -> dict[str, dict[str, Any]]:
+    config: BatchConfig | None = None
+    if states and resolve is not None:
+        try:
+            config = resolve()
+        except Exception:  # an unresolvable ledger is an unknown time
+            config = None
+    reader = _Reader(runner)
+
+    def one(job_id: str) -> dict[str, Any]:
+        return reader.read(config, job_id, states[job_id])
+
+    ids = list(states)
+    if len(ids) <= 1:
+        return {job_id: one(job_id) for job_id in ids}
+    with ThreadPoolExecutor(max_workers=min(_READ_WORKERS, len(ids))) as pool:
+        return dict(zip(ids, pool.map(one, ids), strict=True))
+
+
+def attach_remote(remote: Any, request: dict[str, Any], backend: Any) -> None:
+    """:func:`attach` for the ``environment.remote`` of a finished ``batch``
+    report; any other backend is left alone. The ledger is read where
+    ``request`` says the fleet is -- the location every job of the request
+    was submitted to and followed at, this round or an earlier one."""
+    if backend != "batch":
+        return
+
+    def resolve() -> BatchConfig:
+        from . import sim_batch  # deferred: its own imports reach this module
+
+        return sim_batch.resolve_batch_config(
+            request,
+            corner_count=1,
+            timeout_s=1.0,
+            check_runner=False,
+            check_budget_ceiling=False,
+        )
+
+    attach(remote, resolve=resolve)
+
+
+def attached(
+    report: dict[str, Any], request: dict[str, Any], backend: Any
+) -> dict[str, Any]:
+    """``report`` after :func:`attach_remote` on its ``environment.remote``."""
+    environment = report.get("environment")
+    if isinstance(environment, dict):
+        attach_remote(environment.get("remote"), request, backend)
+    return report

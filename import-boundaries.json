@@ -2221,6 +2221,8 @@
         "klayout_tools.sim_include_env",
         "klayout_tools.sim_include_digest",
         "klayout_tools.sim_batch_fleet_rollups",
+        "klayout_tools.sim_batch_instance_records",
+        "klayout_tools.sim_batch_instance_time",
         "klayout_tools.sim_checkpoint_keys",
         "klayout_tools.sim_corner_coverage",
         "klayout_tools.sim_injected",
