@@ -21,7 +21,7 @@ rewrite is temporary: once connectivity is extracted,
 ``dead_metal[]`` reports the dropped shapes as before.
 
 The full routing is traced for a cell type placed once, without a complete LEF
-interface, with a non-orthogonal placement, or when the walk does not settle.
+interface, with a placement that changes the grid, or when the walk does not settle.
 Unmodelled geometry (e.g. a drawing layer preserved as a label purpose), an
 ambiguous probe, whole-geometry readers, annotations and decks that recognise
 devices from routing alone also require the full trace.
@@ -35,7 +35,6 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from . import extract_abstract_trace as walk
 from .extract_abstract import _abstract_cell_mask_layers, _resolve_abstract_cell_pins
 from .extract_abstract_trace import cover_bridges as cover_bridges
-from .extract_abstract_trace import poly_cut_pairs as poly_cut_pairs
 from .extract_dead_metal import skipped
 
 if TYPE_CHECKING:
@@ -177,12 +176,9 @@ def prune_abstract_interiors(
     ):
         return UNPRUNED
 
-    # Where pin binding will probe, drawn on a scratch layer of the top cell,
-    # one box per placement around the *transformed* point -- the point pin
-    # binding actually probes. A cell-local box would be placed by the
-    # hierarchy, but a scaled placement can round it to nothing (#12398). A
-    # point can land on a neighbouring instance, so every matched type
-    # contributes, prunable or not.
+    # Box the transformed point in the top cell. Scaling a local box can
+    # round it to nothing. Every matched type contributes, since its pins
+    # can land on a neighbour's routing even if it keeps all its own.
     probes = layout.layer()
     interiors: dict[int, _Interior] = {}
     for cell_index, transforms in placed.items():
@@ -199,21 +195,25 @@ def prune_abstract_interiors(
 
     # Everything is read before anything is moved: an instance's surroundings
     # include its neighbours' complete interiors.
-    if not interiors or walk.ambiguous_probe(layout, top_cell, deck, layers, probes):
+    links = walk.links(layout, top_cell, deck)
+    if not interiors or walk.ambiguous_probe(
+        layout, top_cell, deck, layers, probes, links
+    ):
         layout.delete_layer(probes)
         return UNPRUNED
+    partners = walk.partners(deck, links)
     outside = _surroundings(
-        layout, top_cell, deck, layers, interiors, placed.keys(), probes
+        layout, top_cell, deck, layers, interiors, placed.keys(), probes, partners
     )
     layout.delete_layer(probes)
     covers = [
         (pair, cover) for cover, pairs in bridges if cover is not None for pair in pairs
     ]
     covers += [(deck.vias[i], region) for i, region in (via_bridges or {}).items()]
-    links = walk.links(deck)
+    covers.extend(walk.bottom_plate_seeds(layout, top_cell, deck))
     retained: dict[int, dict[Pair, kdb.Region]] = {}
     for cell_index, interior in interiors.items():
-        seeds = _seeds(deck, interior, outside[cell_index], covers)
+        seeds = _seeds(deck, interior, outside[cell_index], covers, partners)
         kept = walk.trace(interior.merged, seeds, links)
         if kept is not None:
             retained[cell_index] = kept
@@ -231,9 +231,7 @@ def _worth_pruning(
     pins = lef_macros.get(cell.name, ("", {}))[1]
     if len(transforms) < walk.MIN_PLACEMENTS or not pins or not all(pins.values()):
         return False
-    if any(abs(t.mag - 1.0) >= 1e-9 or abs(t.angle % 90.0) >= 1e-9 for t in transforms):
-        return False
-    if not walk.rigid_subtree(cell):
+    if not walk.preserves_grid(cell, transforms):
         return False
     import klayout.db as kdb
 
@@ -264,6 +262,7 @@ def _surroundings(
     interiors: dict[int, _Interior],
     abstracted: Iterable[int],
     probes: int,
+    partners: dict[Pair, set[Pair]],
 ) -> dict[int, dict[Any, kdb.Region]]:
     """What reaches into each cell type's footprint, over all of its
     placements, in the cell's own frame. Keys are layer pairs for outside
@@ -271,7 +270,6 @@ def _surroundings(
     and ``"probe"`` for any instance's pin probe points."""
     import klayout.db as kdb
 
-    partners = walk.partners(deck)
     wanted = {
         pair: index
         for found in partners.values()
@@ -387,11 +385,11 @@ def _seeds(
     interior: _Interior,
     outside: dict[Any, kdb.Region],
     covers: list[tuple[Pair, kdb.Region]],
+    partners: dict[Pair, set[Pair]],
 ) -> dict[Pair, kdb.Region]:
     """Per layer, what marks a cluster of ``interior`` as observable."""
     import klayout.db as kdb
 
-    partners = walk.partners(deck)
     seeds: dict[Pair, kdb.Region] = {}
     for pair in interior.merged:
         seed = outside["probe"].dup()

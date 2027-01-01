@@ -2424,24 +2424,31 @@ connectivity extraction (`klt extract` and `klt lvs`) now leaves out the
 conductor clusters nothing can observe. A cluster is traced when, on any
 instance of the cell, it carries a pin access point, meets parent or
 neighbouring-instance geometry or a label, or meets a restored well-tie,
-terminal-poly or capacitor-via bridge. A capacitor's metal pin geometry can
-also reach routing beyond the device recognition marker. Routing beyond the
-LEF `PORT` boxes is included: a parent wire landing on it keeps the whole
-connected cluster.
+terminal-poly or capacitor-via bridge. Device terminal layers also count,
+including bipolar diffusions and capacitor ports beyond a recognition marker.
+When a MiM top plate is present, even a distant bottom-plate polygon can
+enable the top plate's via connections. Extraction keeps one such polygon.
+A parent wire landing beyond the LEF `PORT` boxes keeps the whole connected
+cluster.
+
 The dropped shapes are put back before dead-metal detection, so `dead_metal[]`
 reports them as before. Supply rails and any other routing joined to a pin are
 still traced in full, once per instance.
 
-The whole routing is traced, with no message, when any of these holds:
+Extraction silently retains all routing in the following cases.
 
-- the cell type is placed only once (tracing it once costs no more than
-  choosing what to keep), it has no LEF `MACRO`, the `MACRO` has a `PIN` with no readable
-  `PORT` geometry, an instance is scaled or rotated off a 90-degree step, or
-  the cell holds fewer than 1000 routing shapes (counted flattened);
-- the run asks for parasitics, probes, DEF net names or pin-source cells, or
-  the layout draws reserved annotation layers;
-- a pin access point sits between two cuts with no metal joining them there;
-- the deck is FinFET, can recognise a device from routing layers alone, or
+- The cell type is placed only once, has fewer than 1000 routing shapes
+  (counted flattened), lacks a LEF `MACRO`, or has a `PIN` with no readable
+  `PORT` geometry.
+- A placement of the macro or a cell inside it changes the database grid
+  through scaling, rotation off a 90-degree step or fractional displacement.
+- The run asks for parasitics, probes, DEF net names or pin-source cells, or
+  the layout draws reserved annotation layers.
+- Multiple connections can answer a pin probe without a conductor joining
+  them at the point. This includes a via that doubles as a capacitor terminal.
+  A nearby marker that can remove metal during device recognition also
+  triggers the full trace.
+- The deck is FinFET, uses a routing layer for an unmodelled device role, or
   preserves polygons on a non-routing physical layer used as a label purpose
   (for example, `--label-layer poly=66/20` on sky130).
 

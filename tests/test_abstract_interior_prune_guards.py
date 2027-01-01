@@ -5,6 +5,8 @@ Companion to ``test_abstract_interior_prune``, whose synthetic macro it reuses.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import klayout.db as kdb
 import pytest
 
@@ -180,6 +182,12 @@ def test_reserved_annotation_geometry_keeps_every_shape(
 @pytest.mark.parametrize("name", ["sky130", "gf180mcu", "sg13g2", "sg13cmos5l"])
 def test_planar_decks_are_traceable(name):
     assert traceable_deck(get_extraction_deck(name))
+
+
+def test_device_terminal_that_doubles_as_routing_requires_the_full_trace():
+    deck = get_extraction_deck("sky130")
+    bipolar = replace(deck.bipolars[0], emitter=deck.metals[0])
+    assert not traceable_deck(replace(deck, bipolars=(bipolar,)))
 
 
 def test_finfet_deck_is_not_traceable():

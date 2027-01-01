@@ -182,23 +182,24 @@ def poly_cut_pairs(deck: ExtractionDeck) -> list[Pair]:
     ]
 
 
-def rigid_subtree(cell: kdb.Cell) -> bool:
-    """Whether every placement inside ``cell``'s subtree is rigid and on-axis.
+def preserves_grid(cell: kdb.Cell, transforms: Sequence[kdb.ICplxTrans]) -> bool:
+    """Can we freely map geometry between the macro and top-cell grids?
 
-    Retained shapes are read in the cell's own frame and re-inserted flat, so
-    a descendant's geometry passes through one extra rounding to the integer
-    database grid. Under a scaled or off-axis descendant placement that can
-    land an edge a DBU away from where the hierarchy puts it, which shorts or
-    opens parent wiring that abuts the macro. Only the macro's own placements
-    are checked by the caller; this covers the placements *inside* it.
+    Compare with an integer orthogonal transform. Even with unit scale a
+    composed placement can have fractional displacement (which ICplxTrans.disp
+    rounds). Inverting it can then move an abutting edge by a database unit.
+    Descendants also need this check because we flatten them in the macro.
     """
-    layout = cell.layout()
-    for index in (cell.cell_index(), *cell.called_cells()):
-        for inst in layout.cell(index).each_inst():
-            trans = inst.cell_inst.cplx_trans
-            if abs(trans.mag - 1.0) >= 1e-9 or abs(trans.angle % 90.0) >= 1e-9:
-                return False
-    return True
+    import klayout.db as kdb
+
+    def exact(t: kdb.ICplxTrans) -> bool:
+        return t == kdb.ICplxTrans(t.s_trans())
+
+    return all(map(exact, transforms)) and all(
+        exact(inst.cell_inst.cplx_trans)
+        for index in (cell.cell_index(), *cell.called_cells())
+        for inst in cell.layout().cell(index).each_inst()
+    )
 
 
 def flat(region: kdb.Region) -> kdb.Region:
@@ -225,64 +226,89 @@ def cover_bridges(
     )
 
 
-def partners(deck: ExtractionDeck) -> dict[Pair, set[Pair]]:
-    """For each routing layer, the layers whose outside geometry can join it,
-    directly or as the other terminal of a device read off it."""
-    metals, vias, subs = deck.metals, deck.vias, set(sub_pairs(deck))
-    routing = {deck.contact, *deck.merge_layers}
-    # Devices recognised on metal: plates, markers and their own vias.
-    overlays: set[Any] = {m.marker for m in deck.mom_capacitors}
-    for capacitor in deck.capacitors:
-        overlays |= {capacitor.top_plate, capacitor.top_plate_via}
-    overlays |= {r.marker for r in deck.resistors if r.body in routing}
-    for inductor in deck.inductors:
-        overlays |= set(inductor.recognition_layers)
-    overlays -= routing | {None}
+def _drawn(layout: kdb.Layout, top_cell: kdb.Cell, layer: Pair) -> bool:
+    """Whether geometry on this layer could participate in extraction."""
+    index = layout.find_layer(*layer)
+    return index is not None and not top_cell.bbox(index).empty()
 
-    found: dict[Pair, set[Any]] = defaultdict(set)
-    found[deck.contact] |= {deck.contact, deck.poly, deck.active, deck.tap} | subs
-    found[deck.contact] |= _contact_terminals(deck)
-    for i, metal in enumerate(metals):
-        found[metal] |= {metal, *vias[max(i - 1, 0) : i + 1]} | overlays | subs
-        if i == 0:
-            found[metal].add(deck.contact)
-            found[deck.contact].add(metal)
-    for i, via in enumerate(vias):
-        found[via] |= {via, *metals[i : i + 2]} | overlays
-    for pair in subs:
-        found[pair] |= routing | {deck.poly, deck.active}
-    # MoM port polygons connect to their corresponding metal even when they
-    # extend beyond the recognition marker. Both can make routing observable.
-    for mom_capacitor in deck.mom_capacitors:
-        for metal, pin in zip(metals, mom_capacitor.metal_pins, strict=False):
-            found[metal].add(pin)
-    for layers in found.values():
-        layers.discard(None)
+
+def bottom_plate_seeds(
+    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
+) -> Iterable[tuple[Pair, kdb.Region]]:
+    """Keep the extractor's nonempty-plate test invariant.
+
+    Even a remote bottom polygon enables the top plate and its vias. One
+    existing polygon suffices for that decision. The top-plate marker already
+    seeds every bottom polygon that can participate in the device itself.
+    """
+    import klayout.db as kdb
+
+    from .extract_cap_top_plate import capacitor_plate_regions
+
+    # Unselected variants also use this test for the wrong-option warning.
+    for cap in (*deck.capacitors, *(c for _, c in deck.unselected_capacitors)):
+        if not _drawn(layout, top_cell, cap.top_plate):
+            continue
+        if cap.bottom_plate not in deck.merge_layers:
+            continue
+        top, bottom = capacitor_plate_regions(layout, top_cell, cap)
+        if not top.is_empty() and not bottom.is_empty():
+            yield cap.bottom_plate, kdb.Region(next(bottom.each()))
+
+
+def partners(
+    deck: ExtractionDeck, joined: Sequence[tuple[Pair, Pair]]
+) -> dict[Pair, set[Pair]]:
+    """Layers whose outside geometry can make a routing cluster observable."""
+    routing = {deck.contact, *deck.merge_layers}
+    found = {pair: {pair} for pair in routing}
+    for a, b in joined:
+        if a in routing:
+            found[a].add(b)
+        if b in routing:
+            found[b].add(a)
+
+    # A device contact can land on a declared terminal (including bipolar
+    # emitters, collectors and substrate taps) distinct from active. Use the
+    # deck's full recognition inventory as a conservative cover of these.
+    found[deck.contact].update(deck.device_recognition_layers - routing)
+    found[deck.contact].update((deck.active, deck.poly))
+    if deck.tap is not None:
+        found[deck.contact].add(deck.tap)
+    for pair in sub_pairs(deck):
+        found[pair].update((deck.active, deck.poly))
+
+    # Recognition can also cut conductors or read device geometry from them.
+    overlays = {m.marker for m in deck.mom_capacitors}
+    overlays.update(c.top_plate for c in deck.capacitors)
+    overlays.update(r.marker for r in deck.resistors if r.body in routing)
+    for inductor in deck.inductors:
+        overlays.update(inductor.recognition_layers)
+    overlays -= routing
+    for pair in (*deck.metals, *deck.vias):
+        found[pair].update(overlays)
     return found
 
 
-def _contact_terminals(deck: ExtractionDeck) -> set[Any]:
-    """Declared device-terminal layers the extractor joins to ``deck.contact``.
-
-    A junction device may declare a terminal on a layer of its own rather than
-    on ``deck.active``; ``extract_passive_regions`` connects such a terminal to
-    the ordinary contact, so outside terminal geometry can reach a macro's
-    contact-level routing. Terminals resolved against a well or the substrate
-    instead are already covered by the substrate pairs.
-    """
-    wired: set[Any] = set()
-    for diode in deck.diodes:
-        for layer, well in (
-            (diode.anode, None),
-            (diode.cathode, diode.cathode_well),
-        ):
-            if well is None and layer is not None and layer != deck.nwell:
-                wired.add(layer)
-    return wired
+def _metal_ports(deck: ExtractionDeck) -> Iterable[tuple[Pair, Pair, Pair]]:
+    """(Recognition marker, metal, port) for each potential device link."""
+    for mom in deck.mom_capacitors:
+        for metal, pin in zip(deck.metals, mom.metal_pins, strict=False):
+            if pin is not None:
+                yield mom.marker, metal, pin
+    for cap in deck.capacitors:
+        if cap.top_plate_via_metal is not None and cap.top_plate_via is not None:
+            yield cap.top_plate, cap.top_plate_via_metal, cap.top_plate_via
+    for coil in deck.inductors:
+        for metal in coil.windings:
+            yield coil.marker, metal, coil.pin
 
 
-def links(deck: ExtractionDeck) -> list[tuple[Pair, Pair]]:
-    """The layer pairs that connect inside an erased cell."""
+def links(
+    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
+) -> list[tuple[Pair, Pair]]:
+    """Possible connections for the trace, outside seeds and probe guard.
+    Only pairs present in the erased cell participate in the trace."""
     metals, vias = deck.metals, deck.vias
     joined = [(deck.contact, metals[0])] if metals else []
     for i, via in enumerate(vias):
@@ -296,23 +322,65 @@ def links(deck: ExtractionDeck) -> list[tuple[Pair, Pair]]:
                     joined.append((cut.layer, metals[cut.joins]))
             elif cut.joins in conductors:
                 joined.append((cut.layer, conductors[cut.joins]))
+    joined.extend(
+        (metal, port)
+        for marker, metal, port in _metal_ports(deck)
+        if _drawn(layout, top_cell, marker)
+    )
     return joined
 
 
 def traceable_deck(deck: ExtractionDeck) -> bool:
     """Whether erasing the non-routing layers rules out any device inside a
     black box, so its routing only ever carries connectivity."""
+    from .decks.extraction_resistor_well import resistor_well_layers
     from .extract_finfet import is_finfet_deck
 
     if is_finfet_deck(deck):
         return False
+    # Only the metal resistor body and the MiM bottom plate and top via
+    # have modelled dual roles. In particular a device terminal aliased to
+    # routing survives erasure and cannot be treated as an outside seed.
     routing = {deck.contact, *deck.merge_layers}
-    markers = [c.top_plate for c in deck.capacitors]
-    markers += [m.marker for m in deck.mom_capacitors]
-    markers += [r.marker for r in deck.resistors]
-    return not any(marker in routing for marker in markers) and not any(
-        set(inductor.recognition_layers) <= routing for inductor in deck.inductors
-    )
+    other = replace(deck, capacitors=(), resistors=())
+    masks = {
+        *other.device_recognition_layers,
+        deck.active,
+        deck.poly,
+        deck.nwell,
+        deck.tap,
+        deck.tap_nplus,
+        deck.tap_pplus,
+        deck.tap_nplus_complement,
+        deck.dummy,
+        deck.substrate_isolation,
+    }
+    for cap in (*deck.capacitors, *(c for _, c in deck.unselected_capacitors)):
+        masks.update(
+            (
+                cap.top_plate,
+                *cap.top_plate_requires,
+                *cap.top_plate_excludes,
+                *cap.bottom_plate_requires,
+                *cap.bottom_plate_excludes,
+            )
+        )
+        if cap.bottom_plate not in deck.metals:
+            masks.add(cap.bottom_plate)
+    for r in deck.resistors:
+        masks.update(
+            (
+                r.marker,
+                *r.requires,
+                *r.excludes,
+                r.terminal,
+                r.anode_marker,
+                *resistor_well_layers(r),
+            )
+        )
+        if r.body not in deck.metals or r.terminal_enclosure_um or r.anode_marker:
+            masks.add(r.body)
+    return routing.isdisjoint(masks)
 
 
 def has_surviving_nonrouting_geometry(
@@ -362,82 +430,47 @@ def ambiguous_probe(
     deck: ExtractionDeck,
     layers: dict[Pair, int],
     probes: int,
+    joined: Sequence[tuple[Pair, Pair]],
 ) -> bool:
-    """Whether a pin probe point sits between two cuts with no metal joining
-    them *at the point*. ``probe_net`` then picks one of two nets by internal
-    cluster order, which dropping geometry anywhere can change."""
+    """Can two neighbours answer a probe without metal joining them?
+
+    In that case native probe_net can pick a different net when pruning
+    changes cluster order, even if both candidates survive.
+    """
     import klayout.db as kdb
 
-    joined = links(deck)
-    cuts = {
-        metal: {b if a == metal else a for a, b in joined if metal in (a, b)}
+    # Count registered connections, even on the same drawn layer. A MiM
+    # top via and an ordinary via can be independent nodes on one GDS pair.
+    neighbors = {
+        metal: [b if a == metal else a for a, b in joined if metal in (a, b)]
         for metal in deck.metals
     }
-    # Only cut layers are read per point; a metal only where two of its meet.
+    neighbors[deck.poly] = [deck.contact, *poly_cut_pairs(deck)]
+    # A resistor or inductor can remove drawn metal before the probe runs.
+    markers = {r.marker for r in deck.resistors if r.body in deck.metals}
+    markers.update(coil.marker for coil in deck.inductors)
+    # Device ports can be on dedicated layers outside the routing stack.
     pair_of = {
-        layers[pair]: pair
-        for found in cuts.values()
-        for pair in found
-        if pair in layers and not top_cell.bbox(layers[pair]).empty()
+        index: pair
+        for pair in markers.union(*neighbors.values())
+        if (index := layout.find_layer(*pair)) is not None
+        and not top_cell.bbox(index).empty()
     }
-    # Device recognition runs after pruning and subtracts a resistor body from
-    # its own conductor, so metal drawn at the point is not necessarily metal
-    # the connectivity pass sees there.
-    cut_out = {
-        metal: {
-            spec.marker
-            for spec in deck.resistors
-            if spec.body == metal and spec.marker is not None
-        }
-        for metal in deck.metals
-    }
-    points = top_cell.begin_shapes_rec(probes)
-    while not points.at_end():
-        box = points.shape().bbox().transformed(points.trans())
-        found = set()
+    for shape in top_cell.shapes(probes).each():
+        box = shape.bbox()
         near = kdb.RecursiveShapeIterator(layout, top_cell, list(pair_of), box)
         near.shape_flags = kdb.Shapes.SRegions
-        while not near.at_end():
-            found.add(pair_of[near.layer()])
-            near.next()
-        for metal, linked in cuts.items():
-            if len(found) < 2 or len(linked & found) < 2:
+        found = {pair_of[it.layer()] for it in near.each()}
+        if found & markers:
+            return True
+        for metal, linked in neighbors.items():
+            if sum(pair in found for pair in linked) < 2:
                 continue
             at = kdb.Box(box.center(), box.center())
             if metal not in layers or not _reaches(
                 kdb.RecursiveShapeIterator(layout, top_cell, layers[metal], box), at
             ):
                 return True
-            if _recognised_away(layout, top_cell, layers, cut_out[metal], at):
-                return True
-        points.next()
-    return False
-
-
-def _recognised_away(
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    layers: dict[Pair, int],
-    markers: set[Any],
-    at: kdb.Box,
-) -> bool:
-    """Whether a device-recognition marker covers the probe point ``at``.
-
-    The metal that joins two cuts at the point is then taken out of the
-    connectivity metal by device recognition, leaving the cuts on independent
-    nets again -- the ambiguity the caller guards against.
-    """
-    import klayout.db as kdb
-
-    for marker in markers:
-        index = layers.get(marker)
-        if index is None:
-            index = layout.find_layer(*marker)
-        if index is None:
-            continue
-        shapes = kdb.RecursiveShapeIterator(layout, top_cell, index, at)
-        if _reaches(shapes, at):
-            return True
     return False
 
 
