@@ -1,7 +1,7 @@
-"""``klt sim --check <report>`` dispatch (issue #5821).
+"""Dispatch ``klt sim --check`` and ``--compare-decks`` (issues #5821, #12435).
 
 Kept out of :mod:`klayout_tools.cli.sim_cmd` (at its size ceiling): the parser
-points ``func`` here, which handles ``--check`` and defers everything else.
+points ``func`` here to handle offline comparisons before dispatching a run.
 
 It also owns ``--closure-ignored-paths`` (issue #10246), the writer-side
 opt-in ``--check`` reads back: the flag is bound around the run it defers
@@ -15,6 +15,7 @@ import argparse
 import re
 
 from .. import sim_closure_paths
+from ..sim_compare_decks import compare_decks
 from ..sim_errors import SimError
 from ..sim_report_check import SimCheckUsageError, check_sim_report
 from . import sim_cmd, sim_regrade_cmd
@@ -127,7 +128,35 @@ def _render(result: dict) -> None:
         print(f"note: {escaped(result['note'])}")
 
 
+def _compare_decks(args: argparse.Namespace) -> int:
+    if args.request is not None:
+        return _emit_usage("--compare-decks takes no positional request", args)
+    for dest, (flag, default) in args.request_argv_flags.items():
+        if getattr(args, dest, default) != default:
+            return _emit_usage(f"--compare-decks cannot be combined with {flag}", args)
+    if len(args.corners or []) != 1:
+        return _emit_usage("--compare-decks requires exactly one --corner ID", args)
+    try:
+        result = compare_decks(*args.compare_decks, corner_id=args.corners[0])
+    except SimError as exc:
+        return emit_error("sim", str(exc), args.format)
+
+    def render(row: dict) -> None:
+        deck = {
+            "identical": "identical deck bytes",
+            "checkout_path_only": "only the checkout path differs",
+            "different": "deck differs",
+        }[row["deck"]]
+        inputs = "match" if row["inputs_match"] else "differ"
+        print(f"{row['status']} ({deck}, recorded inputs {inputs})")
+
+    emit_success(result, args.format, render)
+    return EXIT_MATCH if result["status"] == "match" else EXIT_DRIFTED
+
+
 def run(args: argparse.Namespace) -> int:
+    if getattr(args, "compare_decks", None) is not None:
+        return _compare_decks(args)
     misuse = (
         closure_ignored_paths_misuse(args)
         or submit_token_misuse(args)

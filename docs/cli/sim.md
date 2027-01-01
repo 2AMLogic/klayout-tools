@@ -6,6 +6,7 @@ report per-corner measurement pass/fail as structured data.
 ```
 klt sim <request.json> [-o|--outdir <dir>] [--report-out <path>] [--backend <name>] [--max-workers <n>] [--hosts <n>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--budget-s <seconds>] [--timeout-s <seconds>] [--resume] [--require-pdk-match] [--fail-fast-probe] [--fail-on-diagnostic <code>] [--dry-run] [--plot <dir>] [--op-lint [--op-lint-corner <corner_id>|all]] [--closure-ignored-paths] [--format text|json]
 klt sim --check <report.json> [--root <dir>] [--netlist-at <index>=<path>] [--format text|json]
+klt sim --compare-decks <left-report.json> <right-report.json> --corner <corner_id> [--format text|json]
 klt sim --check-models <netlist.spice> --pdk <variant> [--pdk-root <dir>] [--fail-on-diagnostic <code>] [--format text|json]
 ```
 
@@ -437,9 +438,12 @@ this document (and the code) win.
   sandbox copy and how `--check` and `klt signoff` read the entry. The flag
   governs the closure this invocation captures for its own report and is
   not sent to a `remote`/`batch` worker. It is a usage error (exit `2`) with
-  `--check`, `--regrade`, `--batch-set`, `--op-lint`, `--job-status`,
+  `--check`, `--compare-decks`, `--regrade`, `--batch-set`, `--op-lint`, `--job-status`,
   `--cancel`, `--list-jobs`, `--find-completed` or `--check-models`, and a deck-list or command-list request
   refuses it (exit `1`): those reports record no closure.
+- `--compare-decks LEFT RIGHT --corner ID` compares the kept deck and recorded
+  inputs for one corner in two reports offline. See
+  [Comparing a completed batch corner](#comparing-a-completed-batch-corner).
 - `--check <report.json>` (issue #5821) — **re-verify a finished report's
   netlist evidence without simulating** (no engine, network or PDK). Compares
   each `environment.netlist_closure` entry's recorded raw `sha256` against the
@@ -8394,8 +8398,9 @@ symlink-resolved form is replaced too. The same substitution is applied to
 The persisted `corner.cir` is **a record, not a re-runnable input**: ngspice
 expands only a `$NAME` that starts an include path, from its own environment,
 where most of these tokens are not set. So klt executes the real-path deck
-and rewrites it only after the engine has exited. With the option off, deck
-and log bytes are unchanged.
+and rewrites it only after the engine has exited. With the option off, the
+worker leaves both files unchanged. The batch client can still rewrite the
+deck's netlist include when it collects the output for local replay.
 
 `environment.portable_artifacts.substitutions` lists each token and what it
 stood for (normalised like every other path in the report, never a host
@@ -8426,12 +8431,14 @@ engine log (`ngspice.log` / `xyce.log`) and, when the request needs them,
 with measurements, `values.json` (see "Values artifact"). Two things are made usable on
 the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)):
 
-- **The deck's netlist include.** A kept `corner.cir` points to the submitted
-  netlist, or to the installed `netlist.expanded.cir` or
-  `netlist.supply_waveforms.cir` when the worker generated that copy for the
-  corner. These copies preserve the worker's include expansion and the
-  corner's swept supply levels. Includes of staged DUT files point back to
-  their original files on the submitting host, even when staging renamed
+- **The deck's netlist include.** During collection (including `--attach`),
+  the batch client replaces the staged netlist path in `corner.cir` with the
+  absolute path of the netlist in the collecting checkout. If the worker
+  generated a copy, the client points the deck to the installed
+  `netlist.expanded.cir` or `netlist.supply_waveforms.cir`. These copies
+  preserve the worker's include expansion and the corner's swept supply
+  levels. Includes of staged DUT files point back to
+  their original files on the collecting host, even when staging renamed
   two files with the same basename. On a receiptless attach to a legacy job
   that reported no input digests, a missing local include prevents klt from
   mapping those paths. The report and any retained log are still collected,
@@ -8469,6 +8476,46 @@ case the diagnostic and `environment.remote` give `job_id` and `region`;
 the remaining evidence (`status.json`, `harness.log`, `outputs/`) lives at
 `s3://<bucket>/<jobs prefix>/<job_id>/` (the bucket is your configured
 `batch.bucket`; reports never print it, see "Reports omit the bucket" below).
+
+### Comparing a completed batch corner
+
+Two checkouts can collect the same job and keep different absolute
+`.include` paths. With `options.keep_artifacts: true` in the request, keep
+each report in its collecting checkout. If you already have the reports and
+decks, run just the last command. The example uses two checkouts named
+`A` and `B` and the same finished job ID in `$JOB`.
+
+```sh
+klt sim A/request.json --backend batch --attach "$JOB" -o A/kept
+klt sim B/request.json --backend batch --attach "$JOB" -o B/kept
+klt sim --compare-decks A/kept/report.json B/kept/report.json --corner tt_1.800_27 --format json
+```
+
+Use the exact `corners[].corner_id` from the reports. The comparison reads
+each corner's `artifacts.deck` and leaves both replay decks untouched.
+For the first `.include`, it compares the repository-relative path in
+`environment.netlist_closure[0]` only if the argument names that exact
+netlist under the report's Git checkout. This accounts for the checkout
+prefix and any quotes added for spaces. All other bytes count, including
+`.temp`, library paths and includes of generated siblings.
+
+Portable tokens compare literally.
+Set `options.portable_artifacts` at submission to get tokens from the worker.
+Changing it at attach leaves the worker's saved output unchanged.
+`--portable-paths` changes paths in the report only.
+
+The JSON result (`schema_version: 1`, `mode: "compare_decks"`) gives the
+selected `corner_id`, `deck` (`identical`, `checkout_path_only` or `different`)
+and `inputs_match`. The command compares the ordered netlist closure with
+its recorded digests, the model library digest and the selected worker's
+closure and library digest when present. A changed digest counts even if the filename
+and deck bytes are identical. A match describes the saved evidence. For a
+legacy attach the digests may describe the client's files at collection time.
+Use `klt sim --check` to check the current files.
+
+The command exits 0 (`status: "match"`) when the decks and inputs match, 3
+(`status: "different"`) for a difference, 1 for unusable evidence such as a
+missing deck or a closure entry without a digest, and 2 for usage errors.
 
 ### Reports omit the bucket
 
