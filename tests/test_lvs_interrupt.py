@@ -197,11 +197,11 @@ def test_sigint_without_an_output_file_reports_on_stderr_alone(
     assert handled == [signal.SIGINT]
 
 
+@pytest.mark.parametrize("stop_worker", [False, True], ids=["cli", "cli-and-worker"])
 def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
-    request_path, tmp_path
+    request_path, tmp_path, stop_worker
 ):
-    """The whole of it, as a caller's `timeout` sees it: no handler of the
-    caller's own, so `SIGTERM` keeps its default action."""
+    """A caller may terminate just the CLI or the whole job."""
     out = tmp_path / "report.json"
     out.write_text('{"schema_version": 1, "status": "match", "mismatches": []}')
     ready = tmp_path / "in-cleanup"
@@ -241,6 +241,8 @@ def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
                 time.sleep(0.02)
             worker = int(ready.read_text())
             cli.send_signal(signal.SIGTERM)
+            if stop_worker:
+                os.kill(worker, signal.SIGTERM)
             stdout, stderr = cli.communicate(timeout=30)
         finally:
             if cli.poll() is None:
@@ -256,6 +258,29 @@ def test_the_klt_process_writes_the_report_and_still_ends_by_the_signal(
     assert state["counts"]["stage"] == "netlist_cleanup"
     assert state["counts"]["devices"] == 2
     assert _gone(worker)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_ignored_signal_leaves_the_run_to_finish(
+    handled, request_path, tmp_path, capfd, monkeypatch, signum
+):
+    """A background job can inherit SIG_IGN from its shell."""
+    signal.signal(signum, signal.SIG_IGN)
+    receive = lvs_interrupt.receive
+
+    def signal_at_first_wait(channel):
+        monkeypatch.setattr(lvs_interrupt, "receive", receive)
+        assert signal.getsignal(signum) is signal.SIG_IGN
+        signal.raise_signal(signum)
+        return receive(channel)
+
+    monkeypatch.setattr(lvs_interrupt, "receive", signal_at_first_wait)
+    out = tmp_path / "report.json"
+    code = main(["lvs", str(request_path), "-o", str(out), "--format", "json"])
+
+    assert signal.getsignal(signum) is signal.SIG_IGN
+    assert code == 0, capfd.readouterr().err
+    assert json.loads(out.read_text())["status"] == "match"
 
 
 def test_neither_check_nor_signoff_takes_the_partial_report_for_a_match(
@@ -304,7 +329,8 @@ def test_an_unwritable_output_path_is_named_in_the_error(handled, tmp_path, capf
     )
 
 
-def test_what_the_worker_sent_before_the_signal_is_read_first(handled):
+@pytest.mark.parametrize("truncated", [False, True], ids=["silent", "partial-message"])
+def test_what_the_worker_sent_before_the_signal_is_read_first(handled, truncated):
     reader, writer = multiprocessing.Pipe(duplex=False)
     with reader, writer, lvs_interrupt.armed(), lvs_interrupt.signals():
         started = time.monotonic()
@@ -312,6 +338,11 @@ def test_what_the_worker_sent_before_the_signal_is_read_first(handled):
         writer.send(StepCounts("device_combination", {"devices": 4, "nets": 9}))
         writer.send(StageChange("netlist_cleanup", started))
         os.kill(os.getpid(), signal.SIGTERM)
+        if truncated:
+            # A worker killed partway through the next header leaves recv()
+            # raising OSError instead of EOFError.
+            os.write(writer.fileno(), b"\0")
+            writer.close()
         with pytest.raises(Interrupted) as caught:
             while lvs_interrupt.record(lvs_interrupt.receive(reader)):
                 pass
@@ -326,6 +357,27 @@ def test_what_the_worker_sent_before_the_signal_is_read_first(handled):
         "devices": 4,
         "nets": 9,
     }
+
+
+def test_worker_eof_just_before_the_cli_gets_its_signal(handled, monkeypatch):
+    reader, writer = multiprocessing.Pipe(duplex=False)
+    with reader, lvs_interrupt.armed(), lvs_interrupt.signals():
+        writer.close()
+        # Deliver the CLI's signal during the grace period, after a real EOF.
+        monkeypatch.setattr(
+            time, "sleep", lambda _: signal.raise_signal(signal.SIGTERM)
+        )
+        with pytest.raises(Interrupted) as caught:
+            lvs_interrupt.receive(reader)
+    assert caught.value.details["signal"] == "SIGTERM"
+
+
+def test_worker_eof_without_a_cli_signal_still_reaches_the_supervisor(handled):
+    reader, writer = multiprocessing.Pipe(duplex=False)
+    with reader, lvs_interrupt.armed(), lvs_interrupt.signals():
+        writer.close()
+        with pytest.raises(EOFError):
+            lvs_interrupt.receive(reader)
 
 
 def test_a_report_that_is_already_complete_is_still_returned(handled):

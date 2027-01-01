@@ -6373,9 +6373,9 @@ place, so `PATH`'s parent directory must be writable; a failed write
 preserves the previous file. Rejected with `--check`, which emits no run
 report. Mirrors `klt drc -o` (#4393).
 
-**A run ended by a signal (issue #12536).** A `klt lvs` run of the `klayout`
-engine that receives `SIGTERM` (what `timeout` sends) or `SIGINT` first
-writes the error envelope to stderr, `error.code: "interrupted"`:
+**A run ended by a signal (issue #12536).** If `SIGTERM` (what `timeout`
+sends) or `SIGINT` interrupts a `klt lvs` run of the `klayout` engine, the
+CLI writes an error envelope with `error.code: "interrupted"` to stderr.
 
 ```json
 {
@@ -6425,14 +6425,18 @@ read. For `SIGINT`, Python's `KeyboardInterrupt` traceback follows the
 envelope on stderr, as it has always followed a Ctrl-C; the file at `PATH` is
 the envelope alone. A program that calls the CLI in its own process with its
 own handler for the signal gets the signal after the report, and exit code
-`1` if it survives it.
+`1` if it survives it. Signals the caller set to be ignored stay ignored.
+For example, a background job that inherits an ignored `SIGINT` keeps running
+after Ctrl-C.
 
 The KLayout worker can be inside a single native call for an hour and cannot
 react to a signal itself. The `klt` process that waits for it can: it notes
 the signal, reads what the worker had already reported, writes the envelope
 and ends the worker and every process it started. It looks for the signal
-five times a second. A report that was already complete when the signal
-arrived is still emitted with its own exit code.
+five times a second. If a caller stops the whole job and the worker exits
+first without a result, the CLI waits up to 0.2 seconds for its own signal
+before reporting a worker failure. A report that was already complete when
+the signal arrived is still emitted with its own exit code.
 
 Not covered:
 

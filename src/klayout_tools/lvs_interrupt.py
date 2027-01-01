@@ -163,8 +163,8 @@ def signals() -> Iterator[None]:
     """Have ``SIGTERM``/``SIGINT`` end :func:`receive` inside the block.
 
     A plain block when the run is not :func:`armed` or this is not the main
-    thread, the only one that may install a handler. The handlers in place
-    before the block are back when it exits.
+    thread, the only one that may install a handler. Signals the caller
+    ignores stay ignored. Other handlers are restored when the block exits.
     """
     watch = _watch.get()
     if watch is None or threading.current_thread() is not threading.main_thread():
@@ -175,8 +175,12 @@ def signals() -> Iterator[None]:
         if watch.signalled is None:
             watch.signalled = (signum, time.monotonic())
 
-    previous = {signum: signal.signal(signum, handle) for signum in _SIGNALS}
-    watch.handling = True
+    previous = {
+        signum: signal.signal(signum, handle)
+        for signum in _SIGNALS
+        if signal.getsignal(signum) != signal.SIG_IGN
+    }
+    watch.handling = bool(previous)
     try:
         yield
     finally:
@@ -194,11 +198,21 @@ def receive(channel: Connection) -> Any:
     and a report that is already complete is still returned.
     """
     watch = _watch.get()
-    if watch is not None and watch.handling:
+    if watch is None or not watch.handling:
+        return channel.recv()
+    try:
         while not channel.poll(0 if watch.signalled is not None else _POLL_S):
             if watch.signalled is not None:
                 raise watch.interrupted()
-    return channel.recv()
+        return channel.recv()
+    except (EOFError, OSError):
+        # poll() also reports EOF. A caller stopping the whole job can
+        # close the worker's pipe just before the CLI gets its own signal.
+        if watch.signalled is None:
+            time.sleep(_POLL_S)
+        if watch.signalled is not None:
+            raise watch.interrupted() from None
+        raise
 
 
 def pass_on(signum: int) -> None:
