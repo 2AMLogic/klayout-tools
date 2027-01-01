@@ -2249,6 +2249,7 @@
         "klayout_tools.sim_noise_spectrum",
         "klayout_tools.sim_on_absent",
         "klayout_tools.sim_op_args",
+        "klayout_tools.sim_par_call_cap",
         "klayout_tools.sim_param_file",
         "klayout_tools.sim_passes",
         "klayout_tools.sim_op_check",
