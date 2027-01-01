@@ -8547,6 +8547,11 @@ value, for example through `$num_threads`. For a file from the home directory
 the report has only the digest, so that must match. The command does not check
 files that the init loads with `source`.
 
+For a corner that used `corners.supply_waveforms`, the recorded
+`corners[].supply_waveforms` must match too. klt writes those levels into the
+corner's netlist copy, and portable decks include every such copy under the
+same name.
+
 The worker's digests are those of the job in `corners[].job_id`. For a corner
 that a `--resume` reused, that job can be in `environment.remote.run.jobs[]`.
 If its record was not kept, the command uses the library in

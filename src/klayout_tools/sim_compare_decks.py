@@ -268,7 +268,10 @@ def _inputs(
     report: dict[str, Any], corner: dict[str, Any], path: str
 ) -> dict[str, Any]:
     """Every recorded digest of a file this corner's simulation read. The
-    client's and the worker's are separate evidence, so both are kept."""
+    client's and the worker's are separate evidence, so both are kept.
+
+    The rescaled sources have no digest. Their levels are in the corner's
+    netlist copy, which portable decks include by the same name."""
     env = report.get("environment")
     if not isinstance(env, dict):
         raise SimError(f"{path}: missing environment.netlist_closure")
@@ -284,6 +287,8 @@ def _inputs(
                 f"{path}: no record of the batch job that ran corner {corner_id!r}"
             )
     preload = record.get("runner_osdi_preload")
+    if not isinstance(preload, list):
+        preload = None
     for entry in report_entries(env.get("osdi_preload_runner_resolved")):
         if _joined_osdi_sha256(entry, preload) is None:
             raise SimError(
@@ -303,6 +308,7 @@ def _inputs(
         "runner_netlist_closure": record.get(RUNNER_CLOSURE),
         "runner_osdi_preload": _rows(preload, "name", "sha256"),
         "ngspice_init": _init_block(env, job),
+        "supply_waveforms": corner.get("supply_waveforms"),
     }
 
 

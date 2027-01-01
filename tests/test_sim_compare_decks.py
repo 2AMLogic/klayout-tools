@@ -433,6 +433,22 @@ def test_two_reports_cannot_share_one_deck_file(tmp_path, capsys):
     assert "name the same deck file" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("preload", [5, {"name": "m.osdi", "sha256": LIB}])
+def test_malformed_worker_osdi_digests_are_unusable(tmp_path, capsys, preload):
+    left, _ = _kept(tmp_path / "A")
+    right, _ = _kept(tmp_path / "B")
+
+    def change(data):
+        _with_models(data)
+        data["environment"]["remote"]["runner_osdi_preload"] = preload
+
+    for report in (left, right):
+        _edit(report, change)
+    assert _compare(left, right, "--format", "json") == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "no worker digest for options.osdi_preload[0]" in error["message"]
+
+
 @pytest.mark.parametrize(
     "missing",
     ["deck", "path", "environment", "closure", "digest", "top", "osdi", "corner"],
