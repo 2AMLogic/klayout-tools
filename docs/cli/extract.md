@@ -7,7 +7,7 @@ first-order lumped RC interconnect parasitics (see "Parasitic (RC)
 extraction" below).
 
 ```
-klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--resistance-temperature-c <c> --resistance-tempco-file <tempco.json>] [--load-solve <case.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
+klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--resistance-temperature-c <c> --resistance-tempco-file <tempco.json>] [--load-solve <case.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--omit-nets] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
 klt extract <request.json>|-|'{...}' [--backend local|batch] [--timeout-s <s>] [--format text|json]
 klt extract [<file>] --check <report.json> [--netlist <file> | --rerun] [--format text|json]
 ```
@@ -314,6 +314,16 @@ two disagree, this document (and the code) win.
   and only the per-cluster rows are dropped. When omitted, `dead_metal[]` and
   `warnings[]` are byte-for-byte what they were before the flag existed. See
   "Committing the report: `--omit-dead-metal`" below.
+- `--omit-nets` — optional, off by default. Emit the JSON response's
+  top-level `nets` as an empty list and set `nets_omitted: true` (issue
+  #12481). Use this when the report is committed as a provenance record: on
+  an `--abstract-cells` run over a routed block nearly every row is an
+  anonymous `$N` net with no device, and the written netlist, which the
+  report pins with `netlist_sha256`, carries the same connectivity. Every
+  row is dropped, named nets and pins included. `net_count` and `pin_count`
+  keep the real counts, and nothing else in the report, the netlist or the
+  exit code changes. When omitted, `nets[]` is complete and `nets_omitted`
+  is `false`. See "Committing the report: `--omit-nets`" below.
 - `--abstract-cells` — optional, unset by default, repeatable. An `fnmatch`
   glob (e.g. `'sky130_fd_sc_hd__*'`) naming instantiated cell types to
   extract as opaque, pinned black boxes instead of flattening them to their
@@ -559,6 +569,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `probes` | array\<object\|string\> | repeatable `--probe` (issue #2986): each entry is `{"name", "layer", "x", "y"}` or the flag's own `name=…,layer=…,x=…,y=…` string. Validated exactly like the flag. |
 | `defer_resistor_fixed_offset` | bool | `--defer-resistor-fixed-offset` |
 | `omit_dead_metal` | bool | `--omit-dead-metal` (issue #5545) |
+| `omit_nets` | bool | `--omit-nets` (issue #12481). Like every bool field, a non-boolean value such as the string `"true"` is rejected (exit 1). |
 | `abstract_cells` | array\<string\> \| string | repeatable `--abstract-cells` |
 | `abstract_cell_lef` | array\<string\> \| string | repeatable `--abstract-cell-lef` |
 | `matched_groups` | object\<string, array\<string\>\> | repeatable `--matched-group NAME=A,B`. A group name containing `=`, or a member containing `,`, is rejected. |
@@ -10468,6 +10479,82 @@ This is additive and opt-in: no `schema_version` bump, and a run without the
 flag emits exactly the `dead_metal[]` and `warnings[]` it did before — the
 same contract `klt erc --omit-antenna-tables` set.
 
+### Committing the report: `--omit-nets` (issue #12481)
+
+`nets[]` is one row per extracted net. On an `--abstract-cells` run over a
+routed standard-cell block every device sits inside an abstracted cell, so
+nearly every row is an anonymous `$N` net with `device_count: 0`, and once
+`--omit-dead-metal` has dropped `dead_metal[]` the rows are most of what is
+left. `$N` numbers move whenever the layout does, so a report committed as
+a provenance record re-diffs every row each time it is regenerated. The
+written netlist carries the same connectivity, and the report pins it with
+`netlist_sha256` and `netlist_normalized_sha256`.
+
+`--omit-nets` (request field `omit_nets`) is the opt-in compaction, shaped
+like `--omit-dead-metal`:
+
+```bash
+klt extract block.gds --deck sky130 --abstract-cells 'sky130_fd_sc_hd__*' \
+    --omit-dead-metal --omit-nets --format json -o block.spice
+```
+
+- `nets` is `[]` — still a list, never `null`: `klt signoff` recognises an
+  extract report by `device_count` plus a `nets` list, and a reader
+  iterating the rows needs no new branch. **Every** row is dropped, named
+  nets and pins included.
+- `nets_omitted` is `true`.
+- `net_count` and `pin_count` keep the real counts. This is the one
+  exception to `net_count == len(nets)`: read the counts, and check
+  `nets_omitted` before concluding from an empty `nets` that a layout has
+  no nets.
+- Everything else is identical to the unflagged run: the written netlist,
+  `netlist_sha256`, `netlist_normalized_sha256`, `devices[]` with their
+  terminal-to-net maps, `warnings[]`, `metrics`, `parasitics.nets[]` under
+  `--parasitics`, every other field, and the exit code. The rows are dropped
+  last, after everything computed from them.
+
+`nets_omitted` is **always present** on a default-engine report, `false`
+unless the flag was given. A report written before the field existed, or by
+`--engine klayout-runset`, has no such key, which means the same as `false`.
+
+What goes with the rows is the per-net detail only they carry: `pin`,
+`pin_index`, `device_count`, `net_id`, `structural_id`,
+`label_positions_um` and, under `--safe-spice-names`, `spice_name`
+(`safe_spice_names.nets` still lists every renamed net). A flow that reads
+the pin list or probes a net by `structural_id` should keep the rows; the
+port order is also in the written `.SUBCKT` header.
+
+The flag has the restrictions `--omit-dead-metal` has. `--engine
+klayout-runset` builds its own report and refuses it by name (exit 1).
+`--backend batch` forwards it from a request document, and refuses the
+command-line form like every flag outside the forwarded set.
+
+Both `--check` modes handle a flagged report:
+
+- Cheap mode compares the layout, deck and netlist hashes, none of which
+  reads the rows. `--check <report> --netlist <file>` verifies the netlist
+  byte for byte.
+- `--check <report> --rerun` replays the flag from the committed
+  `nets_omitted` (a JSON `true`; anything else reruns with the rows), so
+  the fresh report is compact too and `fresh.nets_omitted` is `true`.
+- The `--rerun` comparison renames each anonymous net by its device
+  attachments before diffing (see "Field classes" below). It normally
+  reads the names to rename from `nets[]`. In a compact report it reads
+  them from `devices[].nets` instead, and under `--safe-spice-names` the
+  `spice_name` pairs from `safe_spice_names.nets`. The result is the same:
+  a net attached to a device that is only renumbered in `devices[]`,
+  `single_terminal_nets[]` or `unbiased_pmos_body_nets[]` is not drift,
+  while a terminal moved to another net, or a changed `net_count`, is.
+- A full report that predates `nets_omitted` still reruns as `match`: the
+  comparison treats a missing key and `false` alike.
+
+`--abstract-cells` itself is not replayed by `--rerun` (see "Full mode"
+below), so a report made with it drifts there with or without the rows. Use
+cheap mode for those.
+
+This is additive and opt-in: no `schema_version` bump, and a run without the
+flag emits exactly the `nets[]` it did before, plus `nets_omitted: false`.
+
 ### Nets joined to the substrate (`nets[].substrate_globals`, issue #11145)
 
 A net that reaches a drawn substrate tap (a p+ tap outside every n-well) is
@@ -13505,6 +13592,7 @@ numbering described in
     }
   ],
   "nets": [{ "name": "A", "pin": true, "device_count": 2 }],
+  "nets_omitted": false,
   "warnings": [
     "1 layer (55/0) carrying 12 shapes is outside 'sky130' deck's connectivity graph -- this geometry is invisible to extraction, so a net routed only through it extracts as multiple disconnected nets instead of one, which will silently mismatch a downstream `klt lvs` reference netlist -- see ignored_layers[] for the full per-layer shape counts. See docs/cli/extract.md's 'ignored_layers' field documentation."
   ],
@@ -13555,8 +13643,8 @@ numbering described in
 | `device_count_scope` | string (optional) | `"selected_circuit"` for a curated ASAP7 circuit with child instances. |
 | `instantiated_device_count` | integer (optional) | Total direct and descendant devices for that ASAP7 circuit, weighted by its placements. |
 | `instantiated_device_counts` | object (optional) | Per-class instantiated counts for that ASAP7 circuit. The runset engine also emits its per-class census. |
-| `net_count`        | integer                    | `len(nets)`.                                                                                           |
-| `pin_count`        | integer                    | Number of `nets[]` entries with `pin: true`.                                                           |
+| `net_count`        | integer                    | The number of extracted nets: `len(nets)`, except under `--omit-nets` (issue #12481), where `nets` is `[]` and this is still the real count. |
+| `pin_count`        | integer                    | Number of `nets[]` entries with `pin: true`, counted before `--omit-nets` drops the rows.            |
 | `device_counts`    | object\<string, int\>      | Per-device-class counts, keyed by `devices[].class`, keys sorted for determinism (`"nfet"`/`"pfet"`, and, on decks/layouts that have one, a bipolar class like `"pnp"`/`"bjt"`, a MiM-capacitor class like `"sky130_fd_pr__model__cap_mim"`/`"cap_mim_2f0_m4m5_noshield"`, and/or a drawn-resistor class like `"res_generic_po"`/`"ppolyf_u"`). What was actually **found**.  |
 | `metrics`          | object                     | Declared-namespace re-keying of `device_count`/`net_count`/`pin_count`, plus `parasitics.*` when `--parasitics` was given (issue #1848). See below. |
 | `dummy_devices_dropped` | integer               | Number of devices suppressed by the deck's optional `dummy` marker layer — MOS gates (issue #295), drawn resistors and bipolars (both issue #462), and junction diodes (issue #542) alike — deliberately non-functional dummy devices excluded from `devices[]`/`device_counts` before recognition. `0` when the deck declares no `dummy` layer or the layout draws none. See "Dummy devices: the `dummy` marker layer". |
@@ -13564,7 +13652,8 @@ numbering described in
 | `device_recognition_only_layers` | array\<object\> | `(layer, datatype)` pairs carrying shapes in the input stream that this `--deck` **does** read (so they never appear in `ignored_layers` above) but only for a bipolar/capacitor/resistor/diode device-recognition role, never as a `metals`/`vias` connectivity level and never one of the deck's own MOS-core layers either (issue #619 — see "Device-recognition-only layers" below), each `{ "layer": int, "datatype": int, "shapes": int }` with its stream shape count, sorted by `(layer, datatype)`. Two nets joined only through such a layer will not merge, and — unlike a layer the deck never reads at all — this gap is invisible to `ignored_layers`, which can only tell "read" from "not read," not "read for connectivity" from "read for device recognition only." This is diagnostic context, not a warning: unlike `ignored_layers`, a non-empty list does **not** append to `warnings[]` (a deck's own marker/mask geometry is expected to be device-recognition-only by PDK design, not a coverage gap). Empty when every device-recognition layer is also a `metals`/`vias` level or one of the deck's own MOS-core layers, or the deck declares no `bipolars`/`capacitors`/`mom_capacitors`/`resistors`/`diodes` entries at all. |
 | `device_classes`   | array\<string\>            | The device-class roles this `--deck` is structurally capable of recognising (`["nfet", "pfet"]` for a MOS-only deck; a deck that also declares a bipolar entry appends its class name, e.g. sky130's `[..., "pnp", ...]` or gf180mcu's `[..., "bjt", ...]` — see "Bipolar (BJT) device recognition" above; a deck that declares one or more MiM-capacitor entries likewise appends each one's class name, e.g. sky130's two `"sky130_fd_pr__model__cap_mim"`/`"sky130_fd_pr__model__cap_mim_m4"` or gf180mcu's one `"cap_mim_2f0_m4m5_noshield"` — see "MiM capacitor device recognition" above; a deck that declares one or more drawn resistors appends the single `"resistor"` role after those — see "Drawn resistors" above; and a deck that declares one or more junction diodes appends each one's class name last, e.g. gf180mcu's `"diode_nd2ps_06v0"`/`"diode_pd2nw_06v0"` — see "Junction diodes" above), independent of what this layout happens to contain. sky130 currently reports `["nfet", "pfet", <bipolar>, <capacitor…>, "resistor", <diode…>]` and gf180mcu `["nfet", "pfet", <bipolar>, <capacitor>, "resistor", <diode…>]`. Note the `"resistor"` role token is not a `devices[].class` label string (a deck's resistor class is named after the PDK device it models). What the deck **can find**, not what it found — see `device_counts` for that. A consumer that needs to know ahead of time whether a deck supports a given device class (e.g. before pairing it with a reference netlist for `klt lvs`) reads this instead of inferring "unsupported" from a zero count. It says what the deck can recognise, **not** what a layout must draw for one to be recognised — a minority of classes additionally need a device-recognition marker layer and/or per-terminal implant predicates; `klt deck devices` reports that set per class, and a layout one layer short of it now earns a `warnings[]` entry naming what is missing (see "Marker-gated and predicate-gated device classes" above). |
 | `devices`          | array\<object\>            | One entry per extracted device, see below.                                                             |
-| `nets`             | array\<object\>            | One entry per extracted net, see below.                                                                |
+| `nets`             | array\<object\>            | One entry per extracted net, see below. `[]` under `--omit-nets` (issue #12481) whatever the layout draws — see `nets_omitted`. |
+| `nets_omitted`     | boolean                    | (issue #12481) Whether `--omit-nets` (request field `omit_nets`) was passed: `nets` above is `[]`, while `net_count` and `pin_count` keep the real counts. `false` for every other run, where `nets[]` is complete. Always present on a default-engine report; a report that predates the field, or a `--engine klayout-runset` one, has no key, which means `false`. `klt extract --check <report> --rerun` replays the flag from this field. See "Committing the report: `--omit-nets`". |
 | `warnings`         | array\<string\>            | Non-fatal extraction notes (e.g. a gate shape touching no diffusion, the unmodelled-device-geometry heuristic below, a top-level pin promoted from a label found below the top cell — see "Top-cell-only pin promotion" — or a `--label-layer` override for a `metal<i>` role whose conductor the layout never draws, which names the role, the override and the absent conductor, issue #11715). Always present, empty when clean. |
 | `black_box_regions` | array\<object\>           | One entry per black-box/abstract region excluded from connectivity (issue #293 — see "Black-box / abstract regions" above), each `{ "bbox_um": {"left", "bottom", "right", "top"}, "shapes_excluded": int }`. Always present, empty when the layout draws no reserved-annotation-layer (990-999) geometry — see "Reserved annotation layer" above. |
 | `abstracted_cells` | array\<object\>            | One entry per distinct cell type matched by `--abstract-cells` (issue #620 — see "Cell-level (black-box + pins) abstraction" above), each `{ "cell": string, "instance_count": int, "pin_count": int, "resolution_source": "in_cell_labels" \| "request" \| "in_cell_labels+request" \| "lef_abstract", "lef_path": object \| null }`. `resolution_source` is `in_cell_labels` for pins read off labels the cell draws and `lef_abstract` for pins read off a `--abstract-cell-lef` `MACRO`; `request` (the request drew every label the cell resolves) and `in_cell_labels+request` (the file draws some too) belong to `klt lvs`'s `layout.abstract_cell_pins` (issue #9145, disclosed by issue #9929) and are never emitted here, as `klt extract` takes no declared pins. `lef_path` names the specific `--abstract-cell-lef` file for `"lef_abstract"` — or, for an `"in_cell_labels"` cell, the LEF a pin was merged from ("LEF merge", issue #3749) — as a `{"path", "scope"}` envelope since `schema_version` 6 (issue #9595; a plain string in <= 5 reports), anchored on the checkout containing the input layout and `{"path": null, "scope": "external"}` outside it; `null` when no LEF supplied the cell's pins. Always present, empty unless `--abstract-cells` matched at least one instantiated cell. |
@@ -13680,6 +13769,9 @@ scope (see [`../design/metric-namespace.md`](../design/metric-namespace.md)'s
 | `pin_index`    | integer \| `null` | Additive field (issue #1540). Zero-based position of the promoted pin in `Circuit.each_pin()`, the order KLayout's `NetlistSpiceWriter` uses. An explicit `--pins` order can change the final top-level `.SUBCKT` header. Internal nets have `null`. |
 | `label_positions_um` | array\<object\> | Additive field (issue #1540). Every drawn text-label shape naming this net, `[{"text": str, "x_um": number, "y_um": number}, ...]`, sorted by `(text, x_um, y_um)`; `[]` for a net with no drawn label. `(x_um, y_um)` is each label's anchor point in the top cell's own local coordinate frame — the mechanism a caller with independent floorplan knowledge (e.g. a known physical pin location from `klt place-and-route`'s DEF, or its own generator's placement record) uses to positively identify *which* of several identically-named entries it means, without guessing from `name` alone. |
 
+Under `--omit-nets` (issue #12481) the list is empty and `nets_omitted` is
+`true`; `net_count` and `pin_count` still count the rows that were dropped.
+
 `nets` is sorted by `name` for deterministic output. Use `net_id` to identify a circuit net and `pin_index` to recover KLayout's original port order. If `--pins` supplies an explicit order, read the written top-level `.SUBCKT` header for its final port positions. See "Net-name collisions from internally-repeated sub-cells" below for the worked example these three fields exist for.
 
 ### Field classes: content, bookkeeping, tool metadata (issue #1559)
@@ -13704,7 +13796,10 @@ fresh spelling are resolved to the same net by that net's own sorted
 "resolve by structural identity, not the raw counter" convention this
 module's own `net_id`-keyed lookups already follow internally) and every
 **tool metadata** path is excluded outright, so `status: "drifted"` is
-reserved for genuine **content** drift. A hand-rolled comparison outside
+reserved for genuine **content** drift. An `--omit-nets` report (issue
+#12481) has no `nets[]` to list its anonymous nets, so their names are read
+from `devices[].nets` instead; the attachment lists, and so the result, are
+the same. A hand-rolled comparison outside
 `--rerun` (e.g. `klt lvs` for connectivity-only equivalence, or a
 consumer's own diff over two committed reports) should apply the same three
 classes rather than rediscovering them field by field.
@@ -13932,7 +14027,8 @@ echoes record; a block without the separate echoes — an earlier build of
 this unreleased feature, or a hand-edited report — replays its
 `pin_renames.declared` union as `--pins` alone) are reconstructed from the
 committed report, and so are `--omit-dead-metal` (issue #5545), replayed from
-the report's own `dead_metal_omitted` echo, `--safe-spice-names`
+the report's own `dead_metal_omitted` echo, `--omit-nets` (issue #12481),
+replayed from `nets_omitted`, `--safe-spice-names`
 (issue #9207), replayed from the presence of the `safe_spice_names` block, and
 the PDK selection with `--device-model` (issue #10892, next paragraph). Every other optional flag
 (`--parasitics`, `--mom-net`, `--spef`, `--critical-net`,

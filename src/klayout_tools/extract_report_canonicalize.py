@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from .extract_label_scope import strip_dangling_label_override_warnings
@@ -94,6 +94,11 @@ def _anonymous_net_name_map(report: Mapping[str, Any]) -> dict[str, str]:
     non-empty maps to a name derived from that list; every other net (named
     or unresolvably anonymous) is absent from the map, i.e. left unchanged
     by :func:`_rewrite_net_name`.
+
+    An ``--omit-nets`` report (issue #12481, ``nets_omitted: true``) has no
+    rows to read the names from, so they come from ``devices[]`` instead.
+    That is the same map: a net enters it only with a non-empty attachment
+    list, and every such net is named on a ``devices[].nets`` terminal.
     """
     nets = report.get("nets")
     devices = report.get("devices")
@@ -101,10 +106,12 @@ def _anonymous_net_name_map(report: Mapping[str, Any]) -> dict[str, str]:
         return {}
     name_map: dict[str, str] = {}
     index = _net_attachment_index(devices)
-    for entry in nets:
-        if not isinstance(entry, dict):
-            continue
-        name = entry.get("name")
+    names: Iterable[Any] = (
+        index
+        if report.get("nets_omitted") is True
+        else (entry.get("name") for entry in nets if isinstance(entry, dict))
+    )
+    for name in names:
         if not isinstance(name, str) or not _ANONYMOUS_NET_NAME_RE.match(name):
             continue
         canonical = structural_net_name(name, _net_attachment_key(name, devices, index))
@@ -120,10 +127,24 @@ def _spice_name_map(
     ``name_map`` (issue #9207): a ``--safe-spice-names`` report spells an
     anonymous net twice, ``\\$3`` in ``name`` and ``n_3`` in ``spice_name``,
     and both carry the same unstable counter. Empty for an unflagged report,
-    which has no ``spice_name``."""
+    which has no ``spice_name``.
+
+    An ``--omit-nets`` report (issue #12481) has no rows, so the pairs come
+    from its ``safe_spice_names.nets`` rename map, which spells every
+    anonymous net the same two ways."""
     nets = report.get("nets")
     if not isinstance(nets, list):
         return {}
+    if report.get("nets_omitted") is True:
+        block = report.get("safe_spice_names")
+        renames = block.get("nets") if isinstance(block, dict) else None
+        if not isinstance(renames, dict):
+            return {}
+        return {
+            spice_name: name_map[name]
+            for name, spice_name in renames.items()
+            if name in name_map and isinstance(spice_name, str)
+        }
     return {
         entry["spice_name"]: name_map[entry["name"]]
         for entry in nets
@@ -272,6 +293,10 @@ def _canonicalize_extract_report_for_rerun_diff(
     _canonicalize_safe_spice_names(
         normalized.get("safe_spice_names"), name_map, spice_map
     )
+    # Issue #12481: `nets_omitted: false` says what a report predating the
+    # key says by not carrying it, so the two compare equal. `true` stays.
+    if normalized.get("nets_omitted") is False:
+        del normalized["nets_omitted"]
 
     nets = normalized.get("nets")
     if isinstance(nets, list):
