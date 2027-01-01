@@ -370,7 +370,9 @@ class TestDeckPdkMatch:
             ("{nope", "malformed", "worker_stamp_unavailable"),  # unparseable
             (_capture(stamp=_PDK_SHA + "0"), "ok", "worker_stamp_unavailable"),
             (_capture(variant="gf180mcuD"), "ok", "variant_differs"),
-            (_capture(stamp_scheme="store-version-sha256"), "ok", "scheme_differs"),
+            # A scheme no klt worker reports; either of theirs takes a pin
+            # (issue #12455, ``test_sim_decks_pdk_match.py``).
+            (_capture(stamp_scheme="other"), "ok", "scheme_differs"),
         ],
         ids=["absent", "malformed", "short-digest", "variant", "scheme"],
     )
@@ -397,13 +399,17 @@ class TestDeckPdkMatch:
         )
         assert f"worker stamp_sha256: {observed}" in diagnostic["message"]
 
-    def test_image_only_stamp_cannot_pass_a_required_check(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("scheme", ["sources-sha256", "store-version-sha256"])
+    def test_image_only_stamp_cannot_pass_a_required_check(
+        self, tmp_path, monkeypatch, scheme
+    ):
         # Issue #7981: the deck executes one of its declared inputs, so the
         # image stamp -- equal though it is -- does not describe what ran.
         request = _pinned_deck_request(tmp_path, "* pinned deck\n.include model.lib\n")
         request["models"]["pdk_expect"] = {"stamp_sha256": _PDK_SHA}
         request["options"]["require_pdk_match"] = True
-        report, _ = _run_gated(tmp_path, monkeypatch, request)
+        capture = _capture(stamp_scheme=scheme)
+        report, _ = _run_gated(tmp_path, monkeypatch, request, capture)
 
         assert _comparison(report) == {
             "required": True,

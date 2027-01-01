@@ -139,6 +139,28 @@ def test_a_gated_resume_is_accepted_and_reuses_matching_units(
     assert _resumed(json.loads(capsys.readouterr().out)) == [True, True]
 
 
+def test_a_pin_reuses_the_units_of_a_store_version_worker(tmp_path, fleet):
+    # Issue #12455: the record keeps the worker's own scheme, and the pin --
+    # a bare digest -- is compared under it.
+    fleet.capture = _capture(stamp_scheme="store-version-sha256")
+    request = _deck_request(tmp_path)
+    assert _run(tmp_path, request)["status"] == "pass"
+    assert fleet.take() == ["d0", "d1"]
+    kept = {**_STAMP, "stamp_scheme": "store-version-sha256"}
+    assert _record(tmp_path)["worker_pdk"] == kept
+
+    report = _run(tmp_path, request, resume=True)
+
+    assert fleet.take() == []
+    assert _resumed(report) == [True, True]
+    # Another digest under that scheme is not the pinned revision.
+    _rewrite_stamps(
+        tmp_path, lambda record: record["worker_pdk"].update(stamp_sha256=_OTHER_SHA)
+    )
+    _run(tmp_path, request, resume=True)
+    assert fleet.take() == ["d0", "d1"]
+
+
 def test_resume_submits_only_the_units_of_a_lost_shard(tmp_path, monkeypatch):
     scrub_pdk_search_space(monkeypatch)
     # The real launch path, so that the fleet can refuse one shard capacity.

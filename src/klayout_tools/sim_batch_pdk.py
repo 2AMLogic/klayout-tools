@@ -21,6 +21,10 @@ PDK_EXPECT_KEYS = ("stamp_sha256",)
 _REQUIREMENT_TEXT_KEYS = ("variant", "scheme", "stamp_sha256")
 #: The worker ``pdk`` fields a deck unit record keeps (issue #11978).
 STAMP_KEYS = ("variant", "stamp_scheme", "stamp_sha256")
+#: The stamp schemes a klt worker reports. A ``models.pdk_expect`` pin is a
+#: bare digest read off a worker's ``pdk.stamp_sha256`` and names no scheme,
+#: so it is compared under whichever of these the worker reports (#12455).
+WORKER_STAMP_SCHEMES = ("sources-sha256", "store-version-sha256")
 _SHA256_HEX = re.compile(r"[0-9a-fA-F]{64}")
 
 
@@ -165,11 +169,18 @@ def _compare_pdk_stamps(
     """Compare worker and client PDK stamps -- only when both provide the
     same variant under the same stamp scheme. Anything else is
     ``not_comparable``, never a proven mismatch. A match is not model-closure
-    equality (see docs/cli/sim.md)."""
+    equality (see docs/cli/sim.md).
+
+    An ``expected`` pin takes the worker's scheme when that is one klt workers
+    report (issue #12455), so only the variant and the digest decide; under
+    any other scheme it stays ``scheme_differs``, whatever the digests."""
     if expected is not None:
+        scheme = worker_pdk.get("stamp_scheme")
         pinned_client = {
             "variant": expected_variant or worker_pdk.get("variant"),
-            "stamp_scheme": "sources-sha256",
+            "stamp_scheme": (
+                scheme if scheme in WORKER_STAMP_SCHEMES else "sources-sha256"
+            ),
             "stamp_sha256": expected["stamp_sha256"],
         }
         observed = {
