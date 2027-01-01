@@ -278,8 +278,8 @@ endmodule""",
     ids=["right", "wrong"],
 )
 def test_a_gate_clock_gated_by_a_gold_dont_care(tmp_path, gating, enable, correct):
-    """The gold's ``en`` is x in the reset state, where q holds. Stage 1 clocks
-    the gate's q from that x, so it sees no edge there. The wrong gate loads q."""
+    """The gold's en is x in the reset state, where q holds. The wrong gate
+    loads q there, leaving both bits unproven before the reset check."""
 
     def with_q(rtl: str, body: str) -> str:
         return rtl.replace(
@@ -301,10 +301,37 @@ def test_a_gate_clock_gated_by_a_gold_dont_care(tmp_path, gating, enable, correc
 
     if correct:
         assert report["status"] == "equivalent", report["diagnostics"]
+        assert report["reset_check"]["status"] == "proven"
     else:
-        assert report["coverage"]["equiv_cells"]["unproven"] == 0
+        assert report["coverage"]["equiv_cells"] == {
+            "total": 5,
+            "proven": 3,
+            "unproven": 2,
+        }
         assert report["status"] == "inconclusive"
-        assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_mismatch"]
+        assert report["reset_check"] is None
+
+
+def test_reset_compares_a_paired_clock_enable_even_when_gold_is_x(tmp_path):
+    """Both sides clock q from the same paired en, so the induction succeeds.
+    The reset check must still compare en exactly because it drives a clock."""
+
+    def with_clock(rtl: str, enable: str) -> str:
+        return rtl.replace("output done", "output done, input d, output reg q").replace(
+            "endmodule",
+            f"  wire en = {enable};\n"
+            "  always @(posedge (clk & en) or posedge rst)\n"
+            "    if (rst) q <= 0; else q <= d;\nendmodule",
+        )
+
+    gold = with_clock(_COUNTER_RTL, "state == 2'd0 ? 1'bx : state == 2'd1")
+    gate = with_clock(_RING_RTL, "state[1] | state[0]")
+    report = _prove(tmp_path, gold, gate)
+
+    assert report["coverage"]["equiv_cells"] == {"total": 5, "proven": 5, "unproven": 0}
+    assert report["status"] == "inconclusive"
+    assert report["reset_check"]["status"] == "failed"
+    assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_mismatch"]
 
 
 def test_a_driven_bit_beside_an_undriven_one_is_still_compared_at_reset(tmp_path):

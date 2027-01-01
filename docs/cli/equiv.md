@@ -1010,27 +1010,30 @@ was reported `"equivalent"`. With a map, stage 1 therefore does two things:
   value. This holds on both sides and for a memory's write port, and an `===`
   written in a design keeps its meaning. It is what makes the verdict sound,
   whatever is paired and however the `x` reaches the clock.
-- **A pass that leaves cells unproven stops pairing the gate's clock logic.**
-  Cut-point refinement (below) then also drops the paired nets that reach
-  the clock of a gate flip-flop through logic and latches alone. The clock
-  gate then reads the gate's own enable, so a correct gate whose enable the
-  gold leaves undefined proves on the retry, with `equiv_cutpoint_refinement`
-  and the nets in `artifacts.stage1_blacklist_path`. A wrong gate does not.
-  A pair that proves on its first pass keeps every pair. The clock logic is
-  read from `equiv_seq_gate.json`, the gate module as stage 1 pairs it, which
-  every pass writes beside its script.
+- **A retry lets the gate read its own enable.** If any cells remain
+  unproven, cut-point refinement also drops paired combinational nets that
+  feed a gate clock. The search follows a latch's data and enable inputs
+  because a transparent latch can pass an `x` to the clock. It stops at
+  flip-flops. Each mapped pass writes the gate module it searched to
+  `equiv_seq_gate.json` beside its script. The `equiv_cutpoint_refinement`
+  diagnostic reports a retry and `artifacts.stage1_blacklist_path` lists
+  the nets it unpaired. A first-pass proof keeps every pair.
 
-Three kinds of net **stay paired** although they reach a gate clock: a
-register on the way (the induction needs its correspondence), a mapped state
-register, and an **output port**, whose comparison is part of the verdict. A
-don't-care that reaches a gate clock through one of them leaves the clocked
-register unproven, and the run is `"inconclusive"` even for a correct gate;
-it is never `"counterexample"`. For an output port the `warning`
-`fsm_clock_reads_output_port` names the ports that reach a gate clock
-whenever a mapped stage 1 ends with unproven cells. It states a limit to
-check, not a finding: a port the gold never leaves undefined is not why the
-pair is unproven. A port that is only another name for a register bit
-(`assign en = state[1];`) is not clock logic, and such a pair proves.
+**Latch and flip-flop outputs stay paired** during this search. Induction
+needs their values to agree while they hold, even when an unrelated wire
+caused the retry. For example, if a clock gate latches `en & cfg` and
+`cfg` is a configuration latch, refinement can unpair the logic driving
+`en` while keeping `cfg` and the clock gate's latch paired. The ordinary
+refinement rule still applies to an internal wire whose own comparison
+failed. Mapped state registers and top-level ports are always protected.
+
+If a paired register or output port still passes the gold's `x` to a gate
+clock, even a correct gate can remain `"inconclusive"`. This alone never
+produces a `"counterexample"`. When a mapped stage 1 ends with unproven
+cells, the warning `fsm_clock_reads_output_port` names output ports in the
+clock logic. Check whether the gold leaves the port undefined. A port that
+simply aliases a register bit (`assign en = state[1];`) falls outside the
+clock logic, and such a pair proves.
 
 The register-transition check (issue #8185) reads the map only when the
 request also gives `register_map` (issue #12355, "A re-encoded state machine
@@ -1065,13 +1068,14 @@ and encoded again* in place of the register itself. So every map-based
    defined value. The check therefore compares a bit that the gate does not
    hold constant even while the gold is `x` in two cases: the gate contains a
    cell that detects an `x` (`===` or `!==`), or the bit reaches the clock of a
-   gate flip-flop, for example as the enable of a clock gate. Stage 1 sees no
-   clock edge where the clock is `x`. A correct clock gate can then report
-   `fsm_reset_mismatch` if its enable is a don't-care in the reset state of the
-   gold. Every output bit and the whole mapped register are always compared
-   exactly. From the export the check reads the decoder and encoder, every
-   flip-flop's
-   **asynchronous** reset net with its active level, its clock, the primary
+   gate flip-flop, even through latches or other flip-flops. The reset proof
+   uses the original `clk2fflogic` edge detector, which sees no edge when
+   the clock is `x`. A correct clock gate can therefore report
+   `fsm_reset_mismatch` if its paired enable is a don't-care in the gold's
+   reset state. The check always compares every output bit and the whole
+   mapped register exactly. From the export the check reads the decoder and
+   encoder, every flip-flop's **asynchronous** reset net with its active
+   level, its clock, the primary
    inputs that reach the re-encoded registers' next-state logic, and whether
    any register declares an initial value.
 2. *The re-encoding is faithful.* For every value of the gate register, each
@@ -1799,9 +1803,10 @@ refinement ran, `diagnostics` carries an `equiv_cutpoint_refinement` info
 entry with the count and `artifacts.stage1_blacklist_path` records the
 exact list, so the weakened obligation set can be audited rather than
 taken on trust. With an FSM encoding map, a pass that leaves cells unproven
-also feeds back the paired nets of the gate's clock logic, unproven or not
-(issue #12502, "FSM encoding map" above); ports and mapped state registers
-are left out of that list as well.
+also feeds back paired combinational nets in the gate's clock logic, even
+when their comparisons succeeded (issue #12502, "FSM encoding map" above).
+This extra step preserves latch and flip-flop outputs. Ports and mapped
+state registers are always excluded from the blacklist.
 
 "Minus any top-level port" includes ports whose names are Verilog
 **escaped identifiers** — the leading-`\` spelling a synthesis/P&R flow

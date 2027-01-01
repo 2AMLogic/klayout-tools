@@ -15,13 +15,12 @@ Two changes, for map-based runs only:
   unless holding and loading agree, and a defined gold bit never equals an
   undefined gate bit. This is what makes the proof sound, whatever is paired
   and however the ``x`` reaches the clock.
-- :func:`paired_clock_nets` names the paired gate nets that reach a
-  flip-flop's clock through logic and latches alone. A pass that leaves cells
-  unproven stops pairing them, so the gate's clock logic reads the gate's own
-  values and a correct gate still proves. A register in the path stays
-  paired, since the induction needs its correspondence, and so does an
-  output port, whose comparison is part of the verdict:
-  :func:`clock_port_diagnostics` names such a port when stage 1 ends unproven.
+- :func:`paired_clock_nets` finds combinational logic on the way to a gate
+  clock. On a retry the gate can then read its own enable. The search
+  crosses latches and stops at flip-flops. Both kinds of storage keep their
+  pairing because induction needs their values to agree while they hold.
+  Output ports also stay paired. :func:`clock_port_diagnostics` names those
+  in the clock path when stage 1 ends unproven.
 """
 
 from __future__ import annotations
@@ -85,38 +84,52 @@ def _gate_module(netlist_path: str) -> dict[str, Any]:
     return module if isinstance(module, dict) else {}
 
 
-def _driven_cone(cells: dict[str, Any]) -> set[Any]:
-    """The bits that logic or a latch drives on the way to the clock of a
-    flip-flop or memory. A clocked cell's own output ends the path."""
+def clock_fanin(clocks: list[Any], sources: dict[Any, list[Any]]) -> set[Any]:
+    """Follow the drivers of clock bits, visiting each bit once even in a loop.
+
+    The reset check supplies drivers through flip-flops too. Stage 1 stops
+    there to preserve the induction's register correspondences.
+    """
+
+    pending = clocks.copy()
+    cone: set[Any] = set()
+    while pending:
+        bit = pending.pop()
+        if bit not in cone:
+            cone.add(bit)
+            pending.extend(sources.get(bit, ()))
+    return cone
+
+
+def _clock_nets(module: dict[str, Any], *, include_latches: bool = False) -> set[str]:
+    """Named nets driven by logic on a gate clock path. Include latch
+    outputs for port diagnostics only, never to unpair them as clock logic."""
 
     sources: dict[Any, list[Any]] = {}
-    pending: list[Any] = []
-    for cell in cells.values():
+    clock_bits: list[Any] = []
+    held: set[Any] = set()
+    for cell in module.get("cells", {}).values():
         ports = cell.get("connections", {})
         ways = cell.get("port_directions", {})
         # Elsewhere ``C`` is a data input, as on ``$_AOI3_``.
         clocks = [port for port in ("CLK", "C") if "Q" in ports and port in ports]
         clocks += [port for port in ("WR_CLK", "RD_CLK") if port in ports]
         if clocks:
-            pending += [bit for port in clocks for bit in ports[port]]
+            clock_bits.extend(bit for port in clocks for bit in ports[port])
             continue
+        # A latch can pass an undefined enable while transparent, but its
+        # Q is state while closed. Follow its inputs even when keeping Q.
+        if not include_latches:
+            held.update(ports.get("Q", ()))
         inputs = [
             bit for port in ports if ways.get(port) == "input" for bit in ports[port]
         ]
         for port in ports:
             if ways.get(port) == "output":
                 sources.update(dict.fromkeys(ports[port], inputs))
-    cone: set[Any] = set()
-    while pending:
-        bit = pending.pop()
-        if bit in sources and bit not in cone:
-            cone.add(bit)
-            pending += sources[bit]
-    return cone
-
-
-def _clock_nets(module: dict[str, Any]) -> set[str]:
-    cone = _driven_cone(module.get("cells", {}))
+    cone = clock_fanin(clock_bits, sources)
+    cone.intersection_update(sources)
+    cone.difference_update(held)
     return {
         name
         for name, net in module.get("netnames", {}).items()
@@ -125,9 +138,8 @@ def _clock_nets(module: dict[str, Any]) -> set[str]:
 
 
 def paired_clock_nets(netlist_path: str, stdout: str) -> set[str]:
-    """The nets of the stage-1 pass with log ``stdout`` that ``equiv_make``
-    paired and that reach a gate clock without passing a register, ports and
-    mapped registers included: the caller keeps those paired."""
+    """Paired combinational nets that feed a clock, even through a latch.
+    The caller protects ports and mapped registers from refinement."""
 
     return _clock_nets(_gate_module(netlist_path)) & set(_PAIRED_RE.findall(stdout))
 
@@ -139,7 +151,9 @@ def clock_port_diagnostics(
     that left cells unproven: they stay paired, so the limit may be the cause."""
 
     module = {} if not encfile else _gate_module(netlist_path)
-    ports = sorted(_clock_nets(module) & module.get("ports", {}).keys())
+    ports = sorted(
+        _clock_nets(module, include_latches=True) & module.get("ports", {}).keys()
+    )
     if not ports:
         return []
     return [

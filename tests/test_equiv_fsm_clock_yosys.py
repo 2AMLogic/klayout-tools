@@ -17,6 +17,7 @@ import pytest
 
 from klayout_tools import equiv_seq_stage1, equiv_stage
 from klayout_tools.equiv import run_equiv
+from test_equiv_fsm_encoding import _COUNTER_RTL, _RING_RTL
 
 pytestmark = pytest.mark.skipif(
     shutil.which("yosys") is None, reason="yosys is not installed on this machine"
@@ -30,6 +31,8 @@ _TOG = (
 )
 _LATCH = "  reg lat;\n  always @* if (!clk) lat = {net};\n  wire gclk = clk & lat;\n"
 _OR = "  wire gclk = clk | ~{net};\n"
+_CFG_PORTS = ", input cwe, input ci"
+_CFG = "  reg cfg; always @* if (cwe) cfg = ci;\n"
 
 
 def _gold(declare: str, condition: str = "en", ports: str = "") -> str:
@@ -223,6 +226,58 @@ def test_a_wrong_enable_without_a_dont_care_is_still_inconclusive(tmp_path, name
     report = _report(tmp_path, gold, gate)
 
     assert report["status"] == "inconclusive"
+
+
+def test_unrelated_refinement_keeps_both_clock_latches_paired(tmp_path):
+    """Both sides gate q identically. Only the unrelated wire n differs."""
+
+    def with_clock(rtl: str, enable: str, logic: str) -> str:
+        return rtl.replace(
+            "output done",
+            f"output done{_CFG_PORTS}, output z, input [1:0] d, output reg [1:0] q",
+        ).replace(
+            "endmodule",
+            f"{_CFG}  wire en = {enable};\n"
+            f"{_LATCH.format(net='en & cfg')}"
+            "  always @(posedge gclk or posedge rst) if (rst) q <= 0; else q <= d;\n"
+            "  reg r; always @(posedge clk or posedge rst)\n"
+            "    if (rst) r <= 0; else r <= d[0];\n"
+            f"  {logic}\nendmodule",
+        )
+
+    gold = with_clock(_COUNTER_RTL, "state == 2'd1", "wire n = r & d[1]; assign z = n;")
+    gate = with_clock(_RING_RTL, _RIGHT, "wire n = r | d[1]; assign z = n & r & d[1];")
+    report = _report(tmp_path, gold, gate)
+
+    assert report["status"] == "equivalent"
+    assert _unpaired(report) == ["gclk", "n"]
+    assert _cells(report) == (10, 10)
+    assert report["reset_check"]["status"] == "proven"
+
+
+@pytest.mark.parametrize("enable", [_RIGHT, _WRONG], ids=["right", "wrong"])
+def test_dont_care_refinement_keeps_the_configuration_latch_paired(tmp_path, enable):
+    """Induction needs cfg to agree even while cwe stays low indefinitely."""
+
+    gold = _gold(
+        f"{_CFG}{_TOG}  wire en = {_DONT_CARE}(state == 2'd1 && tog);\n",
+        "en && cfg",
+        _CFG_PORTS,
+    )
+    gate = _gate(
+        f"{_CFG}{_TOG}  wire en = ({enable}) & tog;\n",
+        net="en & cfg",
+        ports=_CFG_PORTS,
+    )
+    report = _report(tmp_path, gold, gate)
+
+    assert _unpaired(report) == ["en"]
+    if enable == _RIGHT:
+        assert report["status"] == "equivalent"
+        assert report["reset_check"]["status"] == "proven"
+    else:
+        assert report["status"] == "inconclusive"
+        assert report["coverage"]["equiv_cells"]["unproven"] == 2
 
 
 # --------------------------------------------------------------------------- #

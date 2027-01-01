@@ -1,11 +1,11 @@
 - `klt equiv` (`yosys-sequential` engine with an `fsm_encoding` map) no longer
-  reports `equivalent` for a gate whose clock gate loads a register in a state
-  where the RTL leaves the enable a don't-care (`x`) and holds it (#12502).
-  In a map-based proof a flip-flop whose clock is undefined is now undefined
-  instead of holding its value, and a pass that leaves cells unproven stops
-  pairing the nets of the gate's clock logic, so a correct gate still proves.
-  An output port that reaches a gate clock stays paired: where the RTL leaves
-  it undefined the run is `inconclusive`, with the new `warning`
-  `fsm_clock_reads_output_port` naming the port. Each mapped pass also writes
+  reports `equivalent` when a gated clock loads a register in a state where
+  the RTL holds the register and leaves the enable undefined (`x`) (#12502).
+  Stage 1 propagates an undefined clock when loading and holding could
+  differ. A retry unpairs combinational clock logic so the gate can read its
+  own enable. It follows latch inputs while keeping latch and flip-flop
+  outputs paired for induction. Output ports stay paired too. If the RTL
+  leaves such a port undefined, the run can be `inconclusive` with the new
+  warning `fsm_clock_reads_output_port`. Each mapped pass also writes
   `equiv_seq_gate.json`. The stage-1 proof version is now 6, so `--resume`
   does not adopt a stage-1 record an earlier build committed.

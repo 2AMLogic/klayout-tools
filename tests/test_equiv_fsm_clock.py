@@ -165,16 +165,16 @@ def test_stage1_without_a_map_runs_plain_clk2fflogic(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_paired_clock_logic_stops_at_registers_and_skips_unnamed_nets(tmp_path):
+def test_clock_logic_crosses_latches_but_keeps_their_outputs_paired(tmp_path):
     netlist = _export(tmp_path)
 
-    # Not the registers `state` and `tog`, nor the hidden `$and` between.
+    # Reach both D (en) and EN (nclk) through lat. Keep the state in lat,
+    # state and tog, and skip the hidden `$and` between the registers and en.
     assert paired_clock_nets(netlist, _log()) == {"en", "wide"}
     assert paired_clock_nets(netlist, _log((*_PAIRED, "gclk", "lat", "nclk"))) == {
         "en",
         "wide",
         "gclk",
-        "lat",
         "nclk",
     }
     assert paired_clock_nets(netlist, "") == set()
@@ -255,12 +255,12 @@ def test_a_port_or_a_mapped_register_in_the_clock_logic_stays_paired(tmp_path):
 
 
 def test_an_output_port_in_the_clock_logic_is_named(tmp_path):
-    netlist = _export(tmp_path, ports=("en", "gclk"))
+    netlist = _export(tmp_path, ports=("en", "gclk", "lat"))
 
     [limit] = clock_port_diagnostics(netlist, "map.enc")
     assert limit["severity"] == "warning"
     assert limit["code"] == "fsm_clock_reads_output_port"
-    assert limit["message"].startswith("output port(s) en, gclk reach the clock")
+    assert limit["message"].startswith("output port(s) en, gclk, lat reach the clock")
     assert clock_port_diagnostics(netlist, None) == []
     # `q` is a port that a flip-flop drives, and inputs are driven by nothing.
     assert clock_port_diagnostics(_export(tmp_path), "map.enc") == []
