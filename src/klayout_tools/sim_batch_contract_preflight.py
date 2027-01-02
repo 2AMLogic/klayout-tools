@@ -34,6 +34,8 @@ from .sim_decks_reduce import WORKER_PROBE as _REDUCE_PROBE
 from .sim_errors import SimError
 from .sim_model_closure_requirement import FEATURE as _CLOSURE
 from .sim_model_closure_requirement import WORKER_PROBE as _CLOSURE_PROBE
+from .sim_report_terminals import FEATURE as _TERMINALS
+from .sim_report_terminals import WORKER_PROBE as _TERMINALS_PROBE
 from .sim_staging_data import WORKER_PROBE
 from .sim_terminal_voltage import WORKER_PROBE as _TERMINAL_VOLTAGE_PROBE
 from .sim_windowed import WORKER_PROBE as _WINDOWED_PROBE
@@ -406,6 +408,7 @@ def _mandatory_feature_probe_shell(features: tuple[str, ...]) -> str:
         ("osdi_pdk_relative", _OSDI_PDK_PROBE),
         ("filesource_data", WORKER_PROBE),
         ("checks.terminal_voltage", _TERMINAL_VOLTAGE_PROBE),
+        (_TERMINALS, _TERMINALS_PROBE),
         ("decks[].reduce", _REDUCE_PROBE),
         (_CLOSURE, _CLOSURE_PROBE),
     ):

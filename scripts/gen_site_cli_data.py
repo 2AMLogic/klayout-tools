@@ -60,6 +60,7 @@ GROUPS: list[tuple[str, str, list[str]]] = [
             "clip",
             "cut",
             "rescale",
+            "restore-cells",
             "components",
             "render",
             "economy",

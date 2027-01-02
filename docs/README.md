@@ -79,6 +79,7 @@ docs/
     report.md
     reset-coverage.md
     rescale.md
+    restore-cells.md
     chip.md
     ring-check.md
     seam-check.md

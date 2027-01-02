@@ -333,6 +333,15 @@ def _run_cross_check_replay(
     )
 
 
+def _searched_divergence(trace: dict[str, Any], reset_cycles: int) -> set[str]:
+    """Outputs that diverge after ``trace``'s leading ``reset_cycles`` cycles,
+    which hold ``request.reset`` and which the search does not prove."""
+    if not reset_cycles:
+        return set(trace["diverging_outputs"])
+    searched = (cycle for cycle in trace["cycles"] if cycle["time"] > reset_cycles)
+    return {name for cycle in searched for name in cycle["diverging_outputs"]}
+
+
 def run_counterexample_confirmation(
     *,
     counterexample: dict[str, Any],
@@ -354,6 +363,7 @@ def run_counterexample_confirmation(
     outputs by time. ``sequential`` selects the stem, block shape, cycle key,
     verdict rule and wording for the two wrapper functions."""
     stem = "equiv_seq_tb" if sequential else "equiv_tb"
+    reset_cycles = counterexample.get("reset_cycles", 0)
     tb_path = os.path.join(output_dir, f"{stem}.v")
     if sequential:  # asynchronous controls act as levels, as they do in the proof
         netlist_path = level_async_replay_netlist(netlist_path, output_dir)
@@ -373,10 +383,10 @@ def run_counterexample_confirmation(
         )
 
     def _confirms(fields: dict[str, Any]) -> bool:
-        diverging = set(fields["diverging_outputs"])
-        if sequential:
-            return bool(diverging & set(counterexample["diverging_outputs"]))
-        return bool(diverging)
+        if not sequential:
+            return bool(fields["diverging_outputs"])
+        solver = _searched_divergence(counterexample, reset_cycles)
+        return bool(solver & _searched_divergence(fields, reset_cycles))
 
     try:
         with open(tb_path, "w", encoding="utf-8") as handle:
@@ -406,6 +416,7 @@ def run_counterexample_confirmation(
     counterexample["confirmed_by_simulation"] = confirmed
     if not confirmed:
         scope, reach = (" trace", " on any replayed cycle") if sequential else ("", "")
+        reach += " after the reset" if reset_cycles else ""
         _warn(
             "counterexample_not_reproduced",
             f"re-running the solver's counterexample{scope} through the flattened "

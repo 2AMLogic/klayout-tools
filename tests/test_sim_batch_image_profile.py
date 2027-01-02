@@ -24,7 +24,8 @@ from test_sim_batch import (
     _write_request,
 )
 from test_sim_batch_resume_attach_map import UNITS, _fleet, _shard_units
-from test_sim_decks import TestBatchAsync, write_request
+from test_sim_decks import TestBatchAsync as _TestBatchAsync
+from test_sim_decks import write_request
 from test_sim_decks_batch_split import _MultiFleet, _run
 from test_sim_decks_batch_split import _request as _deck_request
 
@@ -35,6 +36,7 @@ def request_on_fleet(tmp_path, monkeypatch):
     script.touch(mode=0o755)
     (tmp_path / "batch-fleet.env").write_text(
         "BATCH_MAX_JOB_SECONDS=3600\nBATCH_SIMLONG_MAX_JOB_SECONDS=7200\n"
+        "BATCH_SIMXLONG_MAX_JOB_SECONDS=14400\n"
     )
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     return {"batch": {"provision_script_path": str(script), "bucket": "example-bucket"}}
@@ -109,6 +111,8 @@ def test_opt_in_controls_the_uploaded_job_and_ceiling(request_on_fleet):
         "other",
         "SIMLONG",
         " simlong ",
+        "SIMXLONG",
+        "simxxlong",
         [],
         False,
         None,
@@ -129,6 +133,7 @@ def test_invalid_profile_fails_on_submit_and_request_only_preflight(
 PROFILE_CEILINGS = [
     ("sim", 3600, "BATCH_MAX_JOB_SECONDS"),
     ("simlong", 7200, "BATCH_SIMLONG_MAX_JOB_SECONDS"),
+    ("simxlong", 14400, "BATCH_SIMXLONG_MAX_JOB_SECONDS"),
 ]
 
 #: The two sources a caller can state a budget in, and how an error names each.
@@ -452,7 +457,7 @@ def test_deck_collection_ignores_the_ceiling_and_a_deck_launch_does_not(
 ):
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     fleet = _MultiFleet()
-    TestBatchAsync.install(monkeypatch, fleet)
+    _TestBatchAsync.install(monkeypatch, fleet)
     request = _deck_request(tmp_path, count=4)
     write_ceiling(tmp_path)
     split = {} if cap is None else {"max_units_per_job": cap}

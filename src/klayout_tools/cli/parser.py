@@ -16,6 +16,7 @@ from . import (
     fill_cmd,
     keepout_check_cmd,
     lef_abstract_cmd,
+    restore_cells_cmd,
     route_cmd,
     wave_cmd,
     yield_csv_cmd,
@@ -198,9 +199,7 @@ def create_parser() -> argparse.ArgumentParser:
     add_layers_parser(subparsers, _add_format_arg)
     add_stats_parser(subparsers, _add_format_arg)
     add_diff_parser(subparsers, _add_format_arg)
-
     add_economy_parser(subparsers, _add_format_arg)
-
     add_cells_parser(subparsers, _add_format_arg)
     cell_hash_cmd.add_parser(subparsers, _add_format_arg)
     add_clip_parser(subparsers, _add_format_arg)
@@ -209,6 +208,7 @@ def create_parser() -> argparse.ArgumentParser:
     add_components_parser(subparsers, _add_format_arg)
     add_cut_parser(subparsers, _add_format_arg)
     add_rescale_parser(subparsers, _add_format_arg)
+    restore_cells_cmd.add_parser(subparsers, _add_format_arg)
 
     add_drc_parser(
         subparsers,

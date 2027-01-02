@@ -28,6 +28,8 @@ from klayout_tools.functional_verification_sdf import (
     _resolve_sdf_scope_module,
 )
 from klayout_tools.functional_verification_sdf_input_race import prepare_sdf_monitors
+from klayout_tools.functional_verification_sdf_instance import _find_gate_level_module
+from klayout_tools.functional_verification_sdf_module_index import _ModuleSources
 from klayout_tools.functional_verification_sdf_timing_monitors import (
     _module_ports,
     prepare_timing_checks,
@@ -418,3 +420,44 @@ def test_live_run_reports_the_violation_past_a_continued_string(
     block = _timing(report)
     assert report["status"] == "fail"
     assert (block["evaluated"], block["violation_count"]) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("texts", "expected"),
+    [
+        pytest.param(["module m (a); // 1\nendmodule"], 0, id="plain"),
+        pytest.param(["module n; endmodule", "module m; endmodule"], 1, id="second"),
+        pytest.param(
+            ["module m; endmodule", "module m; wire w; endmodule"], 0, id="2x"
+        ),
+        pytest.param(["// module m;\nendmodule", "module m; endmodule"], 1, id="line"),
+        pytest.param(['"module m; endmodule"', "module m; endmodule"], 1, id="string"),
+        pytest.param(["/* module // x */ module m; endmodule"], 0, id="after-comment"),
+        pytest.param(["module /* m */ // n\n m; endmodule"], 0, id="in-the-gap"),
+        pytest.param(["module m; /* endmodule */ wire w; endmodule"], 0, id="end"),
+        pytest.param(
+            ["macromodule m; endmodule", "module mm; endmodule"], None, id="no"
+        ),
+        pytest.param(["module m;", "module m; endmodule"], 1, id="never-closed"),
+        pytest.param(["module m$0; endmodule module m; endmodule"], 0, id="m$0-first"),
+        pytest.param(["module m$0; endmodule", "module m; endmodule"], 1, id="m$0"),
+        pytest.param(["module m$0; endmodule"], None, id="only-m$0"),
+        pytest.param([], None, id="no-source"),
+    ],
+)
+def test_declaration_lookup_agrees_with_the_single_module_one(texts, expected):
+    """``_ModuleSources`` finds what ``_find_gate_level_module`` does, for many
+    modules (issue #12559): the first declaration that is code, as written."""
+    read: list[str] = []
+    _find_gate_level_module(
+        texts, "m", parse_module=lambda chunk: read.append(chunk) or []
+    )
+    found = _ModuleSources(texts).declaration("m")
+
+    assert [found] == (read or [None])
+    if expected is None:
+        assert found is None
+    else:
+        assert found is not None
+        assert found in texts[expected]
+        assert found.startswith("module") and found.endswith("endmodule")

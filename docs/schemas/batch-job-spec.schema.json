@@ -18,8 +18,8 @@
       "description": "REQUIRED. The shell command the harness runs under `bash -c` in the job directory. For `klt sim` this is always a `klt sim \"$EDA_INPUT_DIR/request.json\" --backend local-parallel --format json` invocation whose stdout is redirected to \"$EDA_OUTPUT_DIR/report.json\" -- the redirect is load-bearing, not cosmetic: the harness merges its own log lines and the job command's into one harness.log, so stdout is not a clean channel back to the submitter (only outputs/** and status.json are). Stderr is additionally teed into \"$EDA_OUTPUT_DIR/stderr.log\" (still forwarded to harness.log) because klt writes its --format json error envelope to stderr; the command ends with `; rc=$?; wait $! 2>/dev/null; exit $rc` so the job keeps klt's own exit code. When options.keep_artifacts is set, `--outdir \"$EDA_OUTPUT_DIR/artifacts\"` is appended so per-corner logs/rawfiles land inside the collected tree too."
     },
     "image_profile": {
-      "enum": ["simlong", "heavy", "heavylong"],
-      "description": "The launcher reads this profile from job.json and uses it in place of the profile derived from pdk_variant. The default sim path omits the field. klt sim can select simlong for a longer whole-job ceiling. klt place-and-route selects heavy by default or heavylong on request. Both use the OpenROAD image. The heavylong profile uses larger instances and the ceiling configured by BATCH_HEAVYLONG_MAX_JOB_SECONDS."
+      "enum": ["simlong", "simxlong", "heavy", "heavylong"],
+      "description": "The launcher reads this profile from job.json and uses it in place of the profile derived from pdk_variant. The default sim path omits the field. klt sim can select simlong or simxlong for a longer whole-job ceiling: both run on the sim image, under the ceilings configured by BATCH_SIMLONG_MAX_JOB_SECONDS and BATCH_SIMXLONG_MAX_JOB_SECONDS. klt place-and-route selects heavy by default or heavylong on request. Both use the OpenROAD image. The heavylong profile uses larger instances and the ceiling configured by BATCH_HEAVYLONG_MAX_JOB_SECONDS."
     },
     "capacity": {
       "enum": ["spot", "on-demand"],

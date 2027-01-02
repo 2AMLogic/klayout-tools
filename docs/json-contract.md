@@ -5248,7 +5248,8 @@ forwarded native KLayout diagnostics (issue #10414).
 Progress is never waited for either: while stderr is a pipe that is full and
 not being read, the `klt erc`, `klt extract` and `klt lvs` heartbeats, the
 `klt sim` batch job lines and heartbeat, the `klt drc` slow-rule and
-checkpoint lines, `klt signoff --attest` item 9 progress and a `klt: warning:`
+checkpoint lines, `klt signoff --attest` item 9 progress, the
+`klt functional-verification` slow-annotation warning and a `klt: warning:`
 held back until the report is due are skipped until there is room again, and
 stdout and the exit code stay those of a run whose stderr is read (issues
 #10747, #10881). A line longer than the room left in the pipe can be cut short
@@ -5315,6 +5316,12 @@ result (issue #11825). The ngspice batch client also prints its
 before waiting for capacity (issue #12419). A dry run carries that warning
 in the report's `diagnostics[]` instead. The batch recovery hints
 (`warn_unlaunched`, `apply_unrun_signal`) also print immediately.
+`klt functional-verification`'s slow-annotation warning (issue #12559, see
+[`klt functional-verification`](cli/functional-verification.md#runtime-of-a-large-annotated-run-and-splitting-it-per-test))
+prints before the build too: the `$sdf_annotate` it announces can outlast the
+caller's time budget, and a run that is stopped writes no report to carry a
+deferred warning. A run that prints it and then fails leaves that one line
+ahead of the envelope.
 So does a `klt pex --measure-command` harness's own stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (overlong lines are split into
@@ -5482,6 +5489,8 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   | `sim` | `find_completed_store_unreadable` | `klt sim --find-completed` could not list or read the batch job store, and the failure had no more specific code (issue #12097). Never reported as "no match". See [docs/cli/sim.md](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097). |
   | `sim` | `batch_launch_unknown` | The paid launch may still start. The job status and fleet inventory could not confirm the launch after a client timeout or while resuming a receipt or shard map entry with an unknown outcome. A deck-list `--resume` also reports it when the inputs of an unconfirmed job's decks have changed. A split deck-list or corner submit also reports this code for unconfirmed launches in its shard map, unless the fleet refused all of them at the job's launch limit (`batch_launch_attempts_exhausted`). Use the recovery commands in the message before considering a new submission. |
   | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb refused with "nothing to cancel" -- an unknown job id, or an unfinished job with no pending or running instance -- and wrote nothing (issue #4351). A finished job (`done` / `failed` / `timeout`) is refused in other words: that error has no `error.code`, and the refusal may report that it released the job's stranded launch reservation (issue #11897). An already cancelled job is not refused. Not an infrastructure failure. A shard-map cancel (`--cancel <dir>/batch-shards.json`, #12375) reports this per job as `jobs[].outcome: "nothing_to_cancel"` in a stdout report. Only a terminal `jobs[].status_state` resolves the refusal. A pending or inconclusive status leaves the report incomplete (exit `4`). See [docs/cli/sim.md](cli/sim.md#cancel-shard-map). The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
+  | `sim` | `batch_set_manifest_invalid` | `klt sim --cancel <dir>/set-manifest.json` found a missing or malformed manifest, duplicate JSON keys, non-finite numbers, an unsupported `schema_version` or inconsistent members. Each member must be in position and list valid `job_ids` including its non-null `job_id` and every ID in its saved `cancel` records. Refused before any cancel or manifest write (issue #12616). See [docs/cli/sim.md](cli/sim.md#cancel-set-manifest). |
+  | `sim` | `batch_set_destination_unverified` | `klt sim --cancel <dir>/set-manifest.json` could not verify one fleet for all jobs. A member's records (including archived deck locations), request or inherited fleet settings conflict, a required file is unreadable, the region is unknown, or a read-only check for a job whose bucket or prefix is uncertain failed or found no `job.json`. Refused before any cancel or manifest write (issue #12616). See [docs/cli/sim.md](cli/sim.md#cancel-set-manifest). |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_runner_version_mismatch` | `--backend batch` under `batch.runner_version_check: "enforce"` (the default): the AMI manifest publishes a runner `klt` whose major.minor differs from this client's, for every image the request could boot. Refused once, before any upload or launch, so no report and no per-corner diagnostics exist (issue #2851). Not retryable without a matching runner image or client. A mismatch found only on the runner (refused with exit `87`) keeps reporting through per-corner `batch_job_failed` diagnostics with `runner_code` and, additively, one top-level `diagnostics[]` entry with this code (severity `error`, `accepted_client_release`, remedy in `message`; issue #5061). See [docs/cli/sim.md](cli/sim.md) "Pre-launch check from the AMI manifest". |
   | `netlist` | `batch_no_capacity` | `--backend batch`: the fleet launcher refused the job for a temporary capacity limit, including Spot availability, the shared vCPU budget, or a profile’s vCPU slice. Usually transient; retrying later is reasonable. Nothing ran locally. See [docs/cli/netlist.md](cli/netlist.md#batch-backend). |
@@ -5575,7 +5584,9 @@ or a deck-list `--submit-only` beside its own earlier shard map (or one it
 cannot read). A run refused on a directory it chose with `-o`, or on an
 ancestor or descendant of another run's, also keeps the first sentence;
 `error.code` and the exit code are the same in every case, and no other
-command appends a remedy.
+command appends a remedy. A `--batch-set` refused because another set owns the
+same `set-manifest.json` appends `, or when starting a different set, pass a
+distinct -o/--outdir` (issue #12616).
 
 - **Exit code and streams.** Contention is an application error without a
   report: exit `1`, stdout empty, the envelope above on stderr (`--format
@@ -5595,7 +5606,9 @@ command appends a remedy.
   `sim`: `--outdir`/default `.klt/sim/` beside the request, but only
   for runs that write there (`options.keep_artifacts`, `--resume`, `--plot`
   (the plot directory), or the `remote`/`batch` backends that collect results
-  locally); a temporary-only run takes no lock. `place-and-route`: the
+  locally); a temporary-only run takes no lock. A `--batch-set` also owns its
+  `set-manifest.json` path from before it is first written until the set ends,
+  and `--cancel` of that file owns its directory. `place-and-route`: the
   existing `.klt/place-and-route/` beside the request (no new flag).
   `sta`: `--work-dir DIR` (default `.klt/sta/` beside the request), taken
   before the directory is created (issue #10330). Every session's script,
@@ -6422,6 +6435,25 @@ existing diagnostics list is additive, so there is **no `schema_version`
 bump**. See [`cli/sim.md`](cli/sim.md), "Gate-level decks beside an analog
 partition".
 
+### `klt sim` `environment.remote.unconfirmed_launches` (issue #12626)
+
+**An additive field, so no `schema_version` bump.** A blocking sharded `batch`
+run, of corners or of a deck list, that ends with a shard whose paid launch
+is unconfirmed lists each such job in
+`environment.remote.unconfirmed_launches`: an array of `{"index", "job_id"}`
+objects in shard order, taken from the `batch-shards.json` rows that read
+`state: "launching"` with `launch_outcome_unknown: true` (the launch command
+timed out, or an earlier client stopped before recording its outcome, and
+nothing has confirmed the job since). A `--resume` or shard-map `--attach`
+that still cannot confirm a job lists it again. `index` is the row's index in the
+map as that run left it, and a corner `--resume` can renumber it, so match a job
+by `job_id`. The field is absent otherwise. Exit codes, `status`, the units'
+diagnostics and the map are unchanged. The CLI prints the `--job-status` and
+`--cancel` command of each listed job on stderr after the report; a
+`--batch-set` member's report carries the field without that notice. See
+[`cli/sim.md`](cli/sim.md), "A blocking sharded run names its unconfirmed
+jobs".
+
 ### `klt sim` `environment.remote.recovery_action` (issue #12042)
 
 **An additive field, so no `schema_version` bump.** An incomplete sharded
@@ -6684,6 +6716,13 @@ JSON changes — and follows the rules above:
   (issue #9530), so stdout is one JSON document whatever the stream.
 
 See [`cli/cut.md`](cli/cut.md).
+
+### `klt restore-cells` (issue #12614)
+
+[`klt restore-cells`](cli/restore-cells.md) returns a version 1 report with
+the merged `file`, original `source` and verified `output` paths, and `cells`
+in first-requested order. A failed check exits `1` without publishing a
+copy. The merge and DRC reports are unchanged.
 
 ### `klt rescale` (issue #10340)
 
