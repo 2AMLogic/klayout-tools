@@ -4,14 +4,16 @@ import json
 import shutil
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
 
-from klayout_tools import sim, sim_set, sim_set_runtime
+from klayout_tools import sim, sim_batch_capacity_retry, sim_set, sim_set_runtime
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_observer import current_job_observer
+from klayout_tools.sim_errors import ShardDispatchClosed
 from klayout_tools.sim_set_stall import reconcile_stall
 from test_sim_batch import _fake_report, _write_set
 from test_sim_batch_set_forwarding import _patch_set_run
@@ -115,6 +117,22 @@ def test_late_mixed_shards_keep_the_refusal_and_the_queued_job(
     cause = "batch_no_capacity" if budget_s == BUDGET_S else None
     assert refused["diagnostics"][0].get("cause_code") == cause
     assert "capacity retry pass 1" not in capsys.readouterr().err
+
+
+def test_shard_barred_during_a_retry_pass_keeps_its_refusal():
+    """A relaunched shard can stall while the next one waits its turn."""
+
+    def relaunch(points):
+        if points == ["barred"]:
+            raise ShardDispatchClosed("closed")
+        if points == ["lost"]:
+            raise sb.BatchError("transport")
+        return "collected"
+
+    fleet = SimpleNamespace(retry_shard_points=relaunch)
+    shards = [["recovered"], ["barred"], ["lost"]]
+    outcomes = sim_batch_capacity_retry._run_pass(fleet, shards, [0, 1, 2], 1)
+    assert outcomes == {0: ("collected", None), 2: (None, "transport")}
 
 
 def test_resume_barred_as_it_starts_keeps_the_interrupted_report(tmp_path, monkeypatch):
