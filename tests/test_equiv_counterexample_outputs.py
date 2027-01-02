@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import equiv_sequential
+from klayout_tools import equiv_replay, equiv_sequential
 from klayout_tools.cli import main
 from klayout_tools.equiv_counterexample import _only_internal_difference
 from klayout_tools.equiv_reset_start import RESET_CYCLES
@@ -75,6 +75,23 @@ module top(input clk, rst, input [7:0] d, output y);
 endmodule
 module helper(input d, output o);
   assign o = 1'b1;
+endmodule
+"""
+#: ``z`` can differ only before the first reset edge. ``y`` differs after the
+#: reset in the search, but no reset defines ``q``, so its replay stays ``x``.
+_RESET_ONLY = """\
+module top(input clk, rst, d, output y, z, extra);
+  wire [1:0] n;
+  assign n[0] = rst;
+  TIE
+  reg seen = 0, w, q;
+  always @(posedge clk) begin
+    if (rst && !seen) begin seen <= 1; w <= d; end
+    q <= q ^ d;
+  end
+  assign extra = seen ^ w;
+  assign y = q ^ FAULT;
+  assign z = EARLY;
 endmodule
 """
 
@@ -175,6 +192,86 @@ def test_the_second_search_starts_from_the_named_reset(tmp_path, capsys, monkeyp
     # A difference in the cycles the search proves, not only while it resets.
     searched = counterexample["cycles"][RESET_CYCLES:]
     assert any("y" in cycle["diverging_outputs"] for cycle in searched)
+
+
+def test_a_difference_during_the_reset_does_not_confirm_the_trace(tmp_path, capsys):
+    gold = _RESET_ONLY.replace("TIE", "").replace("FAULT", "1'b0")
+    gate = _RESET_ONLY.replace("TIE", "assign n[1] = 1'b1;")
+    gate = gate.replace("FAULT", "(w && !rst)").replace("EARLY", "!seen && d")
+    reset = {"input": "rst", "active_level": 1}
+
+    code, report = _equiv(
+        tmp_path, capsys, gold.replace("EARLY", "1'b0"), gate, reset=reset
+    )
+
+    assert (code, report["status"]) == (4, "inconclusive")
+    counterexample = report["counterexample"]
+    assert counterexample["confirmed_by_simulation"] is False
+    assert "counterexample_not_reproduced" in _codes(report)
+    # The full trace is still reported, and both sides differ on ``z`` in it.
+    assert counterexample["cycles"][0]["diverging_outputs"] == ["z"]
+    assert counterexample["simulation"]["diverging_outputs"] == ["z"]
+    searched = counterexample["cycles"][RESET_CYCLES:]
+    assert {name for cycle in searched for name in cycle["diverging_outputs"]} == {"y"}
+
+
+@pytest.mark.parametrize(
+    "solver, replay, reset_cycles, confirmed",
+    [
+        ({1: "z", 7: "y"}, {1: "z"}, 3, False),
+        ({1: "z", 7: "y"}, {2: "y"}, 3, False),
+        ({2: "y", 7: "z"}, {5: "y"}, 3, False),
+        ({7: "y"}, {5: "y"}, 3, True),
+        ({1: "z"}, {2: "z"}, None, True),
+    ],
+)
+@pytest.mark.parametrize("sim_backend", ["iverilog", "both"])
+def test_only_cycles_after_the_reset_confirm(
+    tmp_path, monkeypatch, sim_backend, solver, replay, reset_cycles, confirmed
+):
+    def _trace(differing: dict[int, str]) -> dict:
+        cycles = [
+            {"time": time, "diverging_outputs": sorted({differing.get(time)} - {None})}
+            for time in range(1, 8)
+        ]
+        names = sorted(set(differing.values()))
+        return {"cycles": cycles, "diverging_outputs": names}
+
+    monkeypatch.setattr(
+        equiv_replay, "run_replay_backend", lambda **kwargs: ("", None, {})
+    )
+    monkeypatch.setattr(
+        equiv_replay, "sim_backend_version", lambda backend, binary=None: "0.0"
+    )
+    monkeypatch.setattr(
+        equiv_replay, "level_async_replay_netlist", lambda path, out: path
+    )
+    counterexample = _trace(solver)
+    if reset_cycles is not None:
+        counterexample["reset_cycles"] = reset_cycles
+    diagnostics: list[dict[str, str]] = []
+
+    equiv_replay.run_counterexample_confirmation(
+        counterexample=counterexample,
+        netlist_path=str(tmp_path / "flat.v"),
+        output_dir=str(tmp_path),
+        diagnostics=diagnostics,
+        tb_source="",
+        sequential=True,
+        parse_outputs=lambda stdout: (_trace(replay), {}),
+        sim_backend=sim_backend,
+        request_doc={},
+        request_dir=str(tmp_path),
+    )
+
+    assert counterexample["confirmed_by_simulation"] is confirmed
+    assert [diag["code"] for diag in diagnostics] == (
+        [] if confirmed else ["counterexample_not_reproduced"]
+    )
+    if sim_backend == "both":
+        cross_check = counterexample["simulation_cross_check"]
+        assert cross_check["confirmed_by_simulation"] is confirmed
+        assert cross_check["agreement"] == "agree"
 
 
 @pytest.mark.parametrize(
