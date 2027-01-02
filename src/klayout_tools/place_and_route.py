@@ -157,6 +157,7 @@ from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
 from .place_and_route_layers import layer_has_rc as _layer_has_rc
+from .place_and_route_macro_echo import lib_content_hashes, macros_echo
 from .place_and_route_macro_gap_probe import macro_gap_fields
 from .place_and_route_macro_halo import _macro_blockage_regions
 from .place_and_route_macro_pin_tracks import pin_track_fields
@@ -873,6 +874,7 @@ def _run_single_corner(
     macro_liberty_paths, corners, repair_corners = resolve_run_decks(
         checks, pdk_info, corner, liberty_path, io_views
     )
+    macro_lib_hashes = lib_content_hashes(macros, dict(repair_corners.digests))
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
@@ -1453,20 +1455,7 @@ def _run_single_corner(
         "interconnect_corner": interconnect_corner,
         **top_metrics,
         "stages": stages,
-        "macros": [
-            {
-                "instance": macro["instance"],
-                "lef": macro.get("source_lef", macro["lef"]),
-                "x_um": macro["x_um"],
-                "y_um": macro["y_um"],
-                "orientation": macro["orientation"],
-                "cell": macro["cell_name"],
-                "lib": macro["lib"],
-                "halo": macro["halo"],
-                "keepout": macro.get("keepout"),
-            }
-            for macro in macros
-        ],
+        "macros": macros_echo(macros, macro_lib_hashes),  # issue #12660
         "def_path": def_path,
         # Additive fields (issue #11872): the routed ODB and its digest.
         **routed_odb_fields(checkpoint_path, target_stage),

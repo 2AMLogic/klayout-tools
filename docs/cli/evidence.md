@@ -306,7 +306,7 @@ Guarantees:
   the static exclusion set plus per-report normalization alone — so a
   whole-file diff of canonical views is the *stricter* check. The three
   exceptions are documented below: committed-only provenance, DRC's version
-  boundary, and the `lvs`/`equiv` caveat.
+  boundary, and the `lvs`/`equiv`/`place-and-route` caveat.
 - **One definition.** `src/klayout_tools/evidence_canonicalize.py` is the
   single place a kind is paired with its exclusion set and canonicalizer,
   and every verb's own `--rerun` assembles its payload through it — so a key
@@ -329,8 +329,8 @@ canonical view keeps the field on the report that carries it, so the two
 documents differ while `--rerun` reports `match`. In the other direction —
 a leaf the *fresh* report grew and the committed one never had — the same
 two canonical views differ and `--rerun` reports `drifted`, except for the
-handful of fields the `lvs`/`equiv` caveat below names; whole-file equality
-cannot express that directionality. Diffing two canonical views
+handful of fields the `lvs`/`equiv`/`place-and-route` caveat below names;
+whole-file equality cannot express that directionality. Diffing two canonical views
 flags committed-only provenance that `--rerun` tolerates: compare documents
 that both came from `klt evidence canonicalize`, not a hand-edited report.
 
@@ -341,14 +341,17 @@ boundary `klt drc --check … --rerun` drops the flag from the fresh view
 each canonical view keeps its own report's flag, so the two canonical
 documents differ.
 
-**`lvs` and `equiv` caveat.** `klt lvs --check … --rerun` additionally
-tolerates fields the *committed* report never carried (issues #1952/#2692 —
+**`lvs`, `equiv` and `place-and-route` caveat.** `klt lvs --check … --rerun`
+additionally tolerates fields the *committed* report never carried (issues #1952/#2692 —
 e.g. an `options` key a newer build added), and so does `klt equiv --check …
 --rerun` for the `coverage` block and `provenance.input.source_hashes` a
 report committed before #11252 lacks, and for the
-`provenance.input.aux_hashes` one committed before #12330 lacks. That tolerance is a property of the
-*pair* of reports and cannot be expressed on one, so the canonical `lvs` and
-`equiv` views apply only the static exclusion set. Consequence: two
+`provenance.input.aux_hashes` one committed before #12330 lacks.
+`klt place-and-route --check … --rerun` does so for the
+`macros[].lib_content_hashes` a report committed before #12660 lacks. That
+tolerance is a property of the *pair* of reports and cannot be expressed on
+one, so the canonical `lvs`, `equiv` and `place-and-route` views apply only the
+static exclusion set. Consequence: two
 canonical views produced by the same build compare exactly, but across a
 build that added such a key `--rerun` tolerates the addition and a
 whole-file diff of two canonical views does not.

@@ -7864,7 +7864,7 @@ uncapped.
 | `power_basis` | object | Additive field (issue #4914). What `estimated_power_mw` was computed under, same shape as `klt sta`'s (see [`sta.md`](sta.md)): `activity_source` (`"global"` when `constraints.power_activity` was given, else `"engine_default"`), `activity` and `duty` (`null` when not given), `parasitics` (`"estimate_only"`). |
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree TritonCTS built. `null` before the `"cts"` stage — no clock tree exists yet, so there is nothing to measure skew across (issue #783). |
 | `stages` | array\<object\> | One entry per completed stage through `stage_reached`, each with whatever subset of the top-level metric fields that stage's own OpenROAD reports populate. The top-level fields above are always the **last** entry in `stages`, restated at top level. Each entry also carries its own `clock_mode`, `clock_roots`, `generated_clocks` and `unclocked_registers`, and the `cts` entry alone carries `feedback_paths` (issue #10098, see "The divider's own feedback path"), which a `--resume`d stage keeps from its record. The `floorplan` entry alone carries `macro_pin_gaps` (issue #10486, additive, no `schema_version` bump): each macro pin edge's pins against the routing tracks of the gap it faces, `null` when no macro signal pin sits on a footprint edge. See "Macro pin gaps". It alone also carries `macro_pin_tracks` (issue #10922, additive, no `schema_version` bump): per macro the checked pins no routing track crosses and the nearest origin with every one of them on a track, `null` when the request has no `macros`. See "Macro pins on routing tracks". |
-| `macros` | array\<object\> | Echo of the request's `macros[]` (`instance`/`lef`/`x_um`/`y_um`/`orientation`; `lef` resolved to an absolute path), plus the additive `cell`/`lib`/`halo` fields (issue #2635) and `keepout` (issue #5313, same shape as `halo`, `null` when omitted) — `cell` is the resolved master name (shared with `klt synthesize`/`klt sta`'s own `macros[].cell`), `lib` is the per-corner liberty map resolved to absolute paths (`null` when omitted), `halo` is `{left, bottom, right, top}` in micrometres as actually honored (`null` when omitted). `[]` when the request declared none. |
+| `macros` | array\<object\> | Echo of the request's `macros[]` (`instance`/`lef`/`x_um`/`y_um`/`orientation`; `lef` resolved to an absolute path), plus the additive `cell`/`lib`/`halo` fields (issue #2635) and `keepout` (issue #5313, same shape as `halo`, `null` when omitted) — `cell` is the resolved master name (shared with `klt synthesize`/`klt sta`'s own `macros[].cell`), `lib` is the per-corner liberty map resolved to absolute paths (`null` when omitted), `lib_content_hashes` (additive, issue #12660; present only when `lib` is not `null`) maps the same corner names to the `sha256:` digest of each file, taken before the first stage — the file's own digest, or one digest over it and the files it names when it has `include_file` statements; `null` for a file that could not be read — `halo` is `{left, bottom, right, top}` in micrometres as actually honored (`null` when omitted). `[]` when the request declared none. |
 | `odb_path` | string \| null | Additive field (issue #11872); no `schema_version` bump. The routed database, `<hdl_toplevel>_route.odb`: the `route` stage's checkpoint, whether this run wrote it or [`--resume`](#resuming-an-interrupted-run---resume-issue-4411) reused it. It is the file [`--eco`](#incremental-post-route-repair---eco-issue-11364) takes as `odb`. `null` unless `stage_reached` is `"route"` — a `floorplan`, `place` or `cts` checkpoint is not a routed database. |
 | `odb_content_hash` | string \| null | Additive field (issue #11872). `sha256:<lowercase hex>` over the exact bytes of the file at `odb_path`, the same form as `--eco`'s `eco.input.content_hash`, so the two reports alone show that a repair ran on this run's database (or a byte-identical copy). `portable_paths` rewrites `odb_path`, never the digest. `null` whenever `odb_path` is, and if no file is there to hash. |
 | `def_path` | string \| null | Populated once `write_def` has run (i.e. `stage_reached` is `"route"`); `null` otherwise. |
@@ -11130,6 +11130,24 @@ one going `null` ↔ path (missing or newly appearing), still reports
 `warnings[]` that quote them) use its file name only (issue #6146), so a
 lint-clean report is not made to drift by prose.
 
+**Macro Liberty files (issue #12660).** `macros[].lib` maps corner names to
+paths, and each path is compared by file name under its own corner, at the top
+level and in every `corner_runs[]` entry. Moving the request and its inputs to
+another directory is therefore not drift; a renamed file, or a corner added to
+or removed from the map, is. The contents are compared through
+`macros[].lib_content_hashes`, the digests the run recorded before its first
+stage, so the original files need not exist any more. A file edited under the
+same name drifts as `macros.<n>.lib_content_hashes.<corner>` (prefixed
+`corner_runs.<n>.` for a multi-corner request) even when no routed metric
+moved. Every declared file is covered, including one for a corner the run does
+not read.
+
+A report written before these digests existed has no baseline for the
+contents: it is compared by file name per corner only, the digests the fresh
+run adds are not drift, and **an edit to a macro Liberty file goes undetected**
+unless it moves another compared field. Regenerate the report to record the
+digests. Cheap mode does not re-hash macro Liberty files at all.
+
 A [batch](#single-unit-batch-run-issue-5799) report also carries values that
 differ from one fleet job to the next. These are excluded too (issue #11718):
 
@@ -11181,7 +11199,9 @@ reported as unavailable and the newer one populates, and an added
   are never release noise.
 - **A fresh-only key drifts on purpose.** It may carry a failing value the
   committed report never vouched for (a populated
-  `partially_routed_net_count`), so it is compared, not excused — the mirror
+  `partially_routed_net_count`), so it is compared, not excused (the one
+  exception is `macros[].lib_content_hashes`, an input digest; see
+  "Macro Liberty files" above) — the mirror
   of the provenance-only `not_compared` rule documented under
   [`klt drc` full mode](drc.md#full-mode---rerun).
 - **Cheap `--check` still verifies across releases** when the re-resolved
