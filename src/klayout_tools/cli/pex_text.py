@@ -33,16 +33,19 @@ def _errored_rows_summary(report: dict) -> str | None:
     """One stderr line for a run that exited 4 on errored ``delta[]`` rows
     (issue #3062): the count, the first distinct cause and its stage -- so
     the cause is visible without opening the JSON. ``None`` when no row
-    carries an ``error`` object."""
+    carries an ``error`` object. The message is engine text shown through
+    ``escaped()`` (issue #10805), so an escape code in it reaches the
+    terminal as ``\\x1b``, never raw."""
     errored = [row for row in report.get("delta", []) if row.get("error")]
     if not errored:
         return None
     first = errored[0]["error"]
+    text = " ".join(str(first["message"]).split())
     return (
         f"klt pex: {len(errored)} of {len(report['delta'])} delta rows errored; "
         f"first cause ({first['side']} side, stage {first['stage']}"
         + (f", {first['code']}" if first.get("code") else "")
-        + f"): {' '.join(str(first['message']).split())}"
+        + f"): {escaped(text)}"
     )
 
 
@@ -81,7 +84,14 @@ def _device_only_failure_summary(report: dict) -> str | None:
     ``backend_failure`` record when the leg raised, else the first diagnostic
     of an errored corner in ``testbenches[].sides.device_only``. ``None`` when
     no row's ``device_only_status`` is ``"error"`` (every row without the leg,
-    and a leg that produced its values), so those runs print nothing extra."""
+    and a leg that produced its values), so those runs print nothing extra.
+
+    The testbench name, the corner id and the message are each shown through
+    ``escaped()`` (issue #10805): a caller's path or the engine's log shapes
+    them, and written raw a line break in one forges an output line and an
+    escape code drives the terminal. A message keeps its whitespace collapsed
+    first, so its line break reads as a space; ``_error_stage`` is still given
+    the message as it was, so the stage it reports does not move."""
     rows = [
         row
         for row in report.get("delta") or ()
@@ -97,8 +107,9 @@ def _device_only_failure_summary(report: dict) -> str | None:
     if failure is not None and failure.get("side") == "device-only":
         text = " ".join(str(failure["message"]).split())
         return (
-            f"{head}; the device-only leg of testbench '{failure['testbench']}' "
-            f"raised ({_stage_and_code(failure.get('code'), text)}): {text}"
+            f"{head}; the device-only leg of testbench "
+            f"'{escaped(failure['testbench'])}' raised "
+            f"({_stage_and_code(failure.get('code'), text)}): {escaped(text)}"
         )
     found = _first_device_only_diagnostic(report)
     if found is None:
@@ -107,8 +118,8 @@ def _device_only_failure_summary(report: dict) -> str | None:
     text = " ".join(str(diagnostic.get("message") or diagnostic.get("code")).split())
     return (
         f"{head}; first cause (device-only side, "
-        f"{_stage_and_code(diagnostic.get('code'), text)}) at corner {corner_id} "
-        f"of testbench {testbench}: {text}"
+        f"{_stage_and_code(diagnostic.get('code'), text)}) at corner "
+        f"{escaped(corner_id)} of testbench {escaped(testbench)}: {escaped(text)}"
     )
 
 

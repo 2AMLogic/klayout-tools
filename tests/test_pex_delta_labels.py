@@ -1,4 +1,5 @@
-"""`klt pex` ``delta[]`` row-label fields (issue #5681).
+"""`klt pex` ``delta[]`` row-label fields (issue #5681), and the stderr lines
+that name a row's or a device-only leg's cause (issues #3062, #10787, #10805).
 
 ``spec_row`` is a display label whose form depends on how many testbenches the
 run was given; ``testbench`` and ``measurement`` do not. Split out of
@@ -10,13 +11,22 @@ run was given; ``testbench`` and ``measurement`` do not. Split out of
 
 from __future__ import annotations
 
+import json
+import os
+
 import pytest
 
 import klayout_tools.pex as pex_module
-from klayout_tools.cli.pex_text import _errored_rows_summary
+from klayout_tools.cli import main
+from klayout_tools.cli.pex_cmd import EXIT_ROW_ERRORED
+from klayout_tools.cli.pex_text import (
+    _device_only_failure_summary,
+    _errored_rows_summary,
+)
 from klayout_tools.pex import _build_delta_rows, _unextracted_delta_rows, run_pex
 from klayout_tools.sim import SimError
 from test_pex import (
+    _leg_report,
     _measurement,
     _sim_report,
     _two_corner_schematic_report,
@@ -222,3 +232,154 @@ def test_static_mismatch_names_every_row_and_the_cli_cause(
     summary = _errored_rows_summary(report)
     assert f"stage execute, {code}" in summary
     assert " ".join(detail.split()) in summary
+
+
+# --------------------------------------------------------------------------- #
+# Control characters in the cause lines (issue #10805)
+# --------------------------------------------------------------------------- #
+
+_FORGED = "x\x1b[31m\nklt pex: ok forged"
+_FORGED_SHOWN = "x\\x1b[31m\\nklt pex: ok forged"
+_ENGINE_MESSAGE = "batch job failed\x1b[0m\non the runner"
+_ENGINE_MESSAGE_SHOWN = "batch job failed\\x1b[0m on the runner"
+_UNPARSEABLE = "could not parse\x1b[0m\nthe log"
+_UNPARSEABLE_SHOWN = "could not parse\\x1b[0m the log"
+
+
+def test_errored_rows_summary_shows_an_escape_code_in_the_message():
+    """The first cause's message is engine text. An escape code in it shows
+    as `\\x1b` and its line break still collapses to a space, so the cause can
+    neither drive the terminal nor start a second line."""
+    report = {
+        "delta": [
+            {
+                "error": {
+                    "side": "extracted",
+                    "stage": "execute",
+                    "code": "batch_job_failed",
+                    "message": _ENGINE_MESSAGE,
+                }
+            }
+        ]
+    }
+
+    summary = _errored_rows_summary(report)
+
+    assert summary == (
+        "klt pex: 1 of 1 delta rows errored; first cause (extracted side, "
+        f"stage execute, batch_job_failed): {_ENGINE_MESSAGE_SHOWN}"
+    )
+
+
+@pytest.mark.parametrize("raised", [True, False], ids=["leg-raised", "first-cause"])
+def test_device_only_failure_summary_shows_control_characters_as_escapes(raised):
+    """The testbench name, the corner id and the message are a caller's path
+    and the engine's log. Each is shown through `escaped()`: an escape code as
+    `\\x1b`, a line break in a name or corner id as `\\n`, and a line break in
+    a message as the space the summary always collapsed it to -- so a name
+    holding `klt pex: ok` cannot forge a line of its own. The first-cause form
+    carries no code, so its stage comes from the message's own words, read as
+    they were."""
+    if raised:
+        report = {
+            "delta": [{"device_only_status": "error"}],
+            "backend_failure": {
+                "testbench": _FORGED,
+                "side": "device-only",
+                "message": _ENGINE_MESSAGE,
+                "code": "batch_job_failed",
+            },
+        }
+        expected = (
+            "klt pex: no trustworthy device-only value for 1 of 1 delta rows; "
+            f"the device-only leg of testbench '{_FORGED_SHOWN}' raised "
+            f"(stage execute, batch_job_failed): {_ENGINE_MESSAGE_SHOWN}"
+        )
+    else:
+        report = {
+            "delta": [{"device_only_status": "error"}],
+            "testbenches": [
+                {
+                    "request": _FORGED,
+                    "sides": {
+                        "device_only": {
+                            "corners": [
+                                {
+                                    "corner_id": "tt\x1b[31m\n/27C",
+                                    "status": "error",
+                                    "produced_value": False,
+                                    "diagnostics": [
+                                        {
+                                            "severity": "error",
+                                            "message": _UNPARSEABLE,
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    },
+                }
+            ],
+        }
+        expected = (
+            "klt pex: no trustworthy device-only value for 1 of 1 delta rows; "
+            "first cause (device-only side, stage parse) "
+            f"at corner tt\\x1b[31m\\n/27C of testbench {_FORGED_SHOWN}: "
+            f"{_UNPARSEABLE_SHOWN}"
+        )
+
+    summary = _device_only_failure_summary(report)
+
+    assert summary == expected
+    assert "\n" not in summary
+    assert "\x1b" not in summary
+
+
+def test_cli_device_only_failure_line_stays_one_line_and_json_keeps_the_values(
+    tmp_path, resistor_layout, monkeypatch, capsys
+):
+    """The acceptance checks end to end: a request file named with an escape
+    code and a line break, and a device-only leg whose `SimError` carries them
+    too. The stderr line shows both as escapes on its one line; the JSON
+    envelope, the contract, carries each as it was; and the exit code is the
+    one a device-only failure already had."""
+    dut = _write_schematic_dut(tmp_path / "schematic_dut.spice")
+    tb = _write_testbench(tmp_path / "testbench.spice", dut)
+    request = str(_write_request(tmp_path / f"{_FORGED}.json", tb))
+
+    def _fake_run_sim(request_path, **kwargs):
+        side = os.path.basename(kwargs["artifacts_dir"])
+        if side == "device-only":
+            raise SimError(_ENGINE_MESSAGE, code="batch_job_failed")
+        return _leg_report({"schematic": 1.0, "extracted": 2.0}[side])
+
+    monkeypatch.setattr(pex_module, "run_sim", _fake_run_sim)
+
+    code = main(
+        [
+            "pex",
+            str(resistor_layout),
+            request,
+            "--device-only-leg",
+            "--deck",
+            "sky130",
+            "--format",
+            "json",
+        ]
+    )
+
+    assert code == EXIT_ROW_ERRORED
+    captured = capsys.readouterr()
+    (line,) = captured.err.strip().splitlines()
+    assert line == (
+        "klt pex: no trustworthy device-only value for 1 of 1 delta rows; "
+        "the device-only leg of testbench "
+        f"'{tmp_path}/{_FORGED_SHOWN}.json' raised "
+        f"(stage execute, batch_job_failed): {_ENGINE_MESSAGE_SHOWN}"
+    )
+    assert json.loads(captured.out)["backend_failure"] == {
+        "testbench": request,
+        "side": "device-only",
+        "message": _ENGINE_MESSAGE,
+        "code": "batch_job_failed",
+    }
