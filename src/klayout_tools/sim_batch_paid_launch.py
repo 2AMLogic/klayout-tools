@@ -10,10 +10,15 @@ from typing import TYPE_CHECKING
 
 from . import sim_batch_observer
 from ._broken_pipe import print_best_effort
-from .sim_batch_contract import SIM_IMAGE_PROFILES, BatchError
+from .sim_batch_contract import (
+    BATCH_TERMINAL_STATES,
+    BATCH_WAITING_STATES,
+    SIM_IMAGE_PROFILES,
+    BatchError,
+)
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
 from .sim_batch_launch_process import LaunchCleanupTimeout
-from .sim_batch_refusal import LAUNCH_UNKNOWN, BatchLaunchUnknown
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
 from .sim_errors import SimError
 
@@ -28,7 +33,8 @@ def _launch_evidence(
     """Check each independent source once, including when the other is unreadable.
 
     The inventory is transient and the status object persists, so it is read
-    first: a job that finishes in between is then seen by its status.
+    first: a job that finishes in between is then seen by its status. A batch
+    set learns that state at once, since the next read can block (#12638).
     """
     from .sim_batch_fleet_status import read_fleet_inventory
 
@@ -41,6 +47,9 @@ def _launch_evidence(
         status = _read_status(config, job_id, run)
     except (BatchError, UnicodeError):
         status = None
+    state = (status or {}).get("state")
+    if state in (*BATCH_TERMINAL_STATES, *BATCH_WAITING_STATES):
+        sim_batch_observer.report_launch_timeout(job_id, state)
     return listed or status is not None
 
 
@@ -113,7 +122,7 @@ def run_paid_launch(
             raise
         # Record the doubt first: the reads below can be interrupted, or still
         # be blocked when a batch set reports this job (#12638).
-        sim_batch_observer.report_launch_error(job_id, LAUNCH_UNKNOWN)
+        sim_batch_observer.report_launch_timeout(job_id)
         on_phase(_timeout_phase(job_id, exc))
         if _launch_evidence(config, job_id, run):
             return True

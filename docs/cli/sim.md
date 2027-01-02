@@ -6559,11 +6559,13 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `--job-status`. Check the current state before cancelling. If the job may
   have started (a confirmed allocation, an acknowledged launch, a launch that
   timed out or an observed non-pending state), every `not_launched` message
-  naming that job recommends only the status check. This includes unstarted
-  members waiting for its slot. While a job is still queued, `--attach`
-  only waits on it. To retry a queued job, run `klt sim --cancel <job id>`
-  and submit the request again. The fleet marks the job `cancelled`, so
-  no later launch of it can create an instance. With
+  naming that job recommends only the status check. An instance that another
+  member of the set saw on the same fleet counts as a confirmed allocation.
+  The same advice appears for unstarted members waiting for that job's slot.
+  While a job is still queued, `--attach` only waits on it. To retry a queued
+  job, run `klt sim --cancel <job id>` and submit the request again. The fleet
+  marks the job `cancelled`, so no later launch of it can create an instance.
+  With
   `--capacity-retries N` and a provisioner supporting queued-only withdrawal
   (above), the set does both itself up to `N` times:
   the stalled member is handed back to its own worker, which cancels the job
@@ -6607,9 +6609,14 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   ([#6324](https://github.com/2AMLogic/klayout-tools/issues/6324)). Once
   that window expires, a live member can still drain the queue at reduced
   concurrency. A paid launch with an unknown outcome keeps its slot even
-  after the window expires. When no live member remains and every slot is
-  still held, the unstarted members become `not_launched` entries naming
-  the held job, with no job IDs of their own
+  after the window expires. The launch budget keeps running while the client
+  reads the fleet to settle a launch that timed out, and a job state found by
+  those reads appears in `shards`. If they find nothing, the member ends with
+  `batch_launch_unknown` or a partial report, `job_ids` names its current
+  jobs, and the slot stays charged as above. Without `--wait-for-capacity`
+  nothing would bound that wait, so the slot is released. When no live member
+  remains and every slot is still held, the unstarted members become
+  `not_launched` entries naming the held job, with no job IDs of their own
   ([#6278](https://github.com/2AMLogic/klayout-tools/issues/6278)).
   An interrupt
   (`KeyboardInterrupt`/`SystemExit`) turns every unfinished member into a

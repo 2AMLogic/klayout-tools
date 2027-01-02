@@ -9,3 +9,6 @@
   If a job may have started, every `not_launched` entry naming it recommends
   only a status check. Once no live member remains, the queue's grace
   window also bounds the wait for a refused or unconfirmed launch.
+  A timed-out paid launch no longer escapes the launch budget while the client
+  checks the fleet. With `--wait-for-capacity`, an unconfirmed launch keeps its
+  job ID and its slot, so no other request launches in its place.

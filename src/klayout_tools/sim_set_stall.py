@@ -100,12 +100,64 @@ class ShardSnapshot(NamedTuple):
 
 
 def _unallocated_pending(job: dict[str, Any]) -> bool:
-    """A timed-out paid launch can still start despite a missing status."""
+    """Whether a retry may replace this job. A timed-out paid launch can still
+    start despite a missing status."""
+    return _awaiting_launch(job) and not job.get("launch_timed_out")
+
+
+def _awaiting_launch(job: dict[str, Any]) -> bool:
+    """Whether the launch budget applies to this job. It still does while the
+    reads that settle a timed-out launch are blocked (#12638)."""
     return (
         job["last_state"] == "pending"
         and not job.get("allocation_confirmed")
         and job.get("launch_error") != LAUNCH_UNKNOWN
     )
+
+
+def first_stalled(
+    jobs: Iterable[tuple[str, dict[str, Any]]],
+    now: float,
+    budget_s: float,
+    *,
+    acknowledged: bool = False,
+) -> str | None:
+    """First active job past its launch budget. With ``acknowledged``, also one
+    whose launch the fleet accepted without confirming an instance."""
+    for job_id, job in jobs:
+        if (
+            _awaiting_launch(job)
+            and not job.get("awaiting_retry")
+            and not job.get("launch_queued")
+            and (acknowledged or not job.get("defer_unconfirmed"))
+            and now - job["since"] > budget_s
+        ):
+            return job_id
+    return None
+
+
+def replaceable(jobs: Iterable[dict[str, Any]]) -> bool:
+    """Whether a retry may replace every unfinished job of a member."""
+    return all(
+        job["last_state"] in ("cancelled", "done") or _unallocated_pending(job)
+        for job in jobs
+    )
+
+
+def launch_unconfirmed(job: dict[str, Any]) -> bool:
+    """Whether this job's paid launch timed out and no read has settled it."""
+    return job["last_state"] == "pending" and job.get("launch_error") == LAUNCH_UNKNOWN
+
+
+def first_failed(
+    jobs: Iterable[tuple[str, dict[str, Any]]],
+) -> tuple[str, dict[str, Any]] | None:
+    """First failed active job, preferring one with a structured error."""
+    failed = [(key, job) for key, job in jobs if job["last_state"] == "failed"]
+    for job_id, job in failed:
+        if job.get("error"):
+            return job_id, job["error"]
+    return (failed[0][0], {}) if failed else None
 
 
 def _pending_job_advice(job_id: str) -> str:

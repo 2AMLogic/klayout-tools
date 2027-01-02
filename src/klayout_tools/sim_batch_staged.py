@@ -83,7 +83,7 @@ def launch_evidence(job: dict[str, Any], code: str | None) -> str | None:
         return f"the last observed state was {_escaped(job['last_state'])}"
     if job.get("launch_acknowledged"):
         return "the launch was acknowledged but allocation is unconfirmed"
-    if code == LAUNCH_UNKNOWN:
+    if code == LAUNCH_UNKNOWN or job.get("launch_timed_out"):
         return "the paid launch timed out and the job may still start"
     return None
 
