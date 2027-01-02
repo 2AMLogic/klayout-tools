@@ -5369,21 +5369,6 @@ def _extract_netlist(
         _region(layout, top_cell, deck.substrate_isolation_wells)
         + cover.isolation_wells,
     )
-    straddling_warnings = add_straddling_gates(
-        isolation_islands,
-        (nfet_active, *flavour_active),
-        nwell,
-        poly,
-        deck.substrate_net,
-    )
-    # These pairs feed only the device-recognition ("W" terminal) split
-    # below -- `nfet_gate`/`nfet_sd` above stay the full (unpartitioned)
-    # region for every *other* purpose (ordinary gate/SD net connectivity,
-    # the `_compute_parasitics` poly-role gate exclusion), so a transistor's
-    # signal terminals route normally regardless of its body-identity group.
-    (nfet_gate_outside, nfet_sd_outside), *nfet_isolated = partition_mos_by_islands(
-        nfet_active, poly, isolation_islands
-    )
 
     # Same NMOS/PMOS + gate/SD split, per declared flavour (index-aligned
     # with `deck.mos_flavours`/`flavour_active` above).
@@ -5495,6 +5480,15 @@ def _extract_netlist(
         pfet_gate = pfet_gate - dummy
         flavour_nfet_gate = [gate - dummy for gate in flavour_nfet_gate]
         flavour_pfet_gate = [gate - dummy for gate in flavour_pfet_gate]
+
+    # Classify only surviving channels, for both the warning and the body
+    # passes. Signal connectivity still uses the full gate and SD layers.
+    straddling_warnings = add_straddling_gates(
+        isolation_islands, (nfet_gate, *flavour_nfet_gate), deck.substrate_net
+    )
+    (nfet_gate_outside, nfet_sd_outside), *nfet_isolated = partition_mos_by_islands(
+        nfet_active, nfet_gate, nfet_sd, isolation_islands
+    )
 
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
     # `register` returns the layer index `polygons_of_net(net, index)` needs
@@ -5639,7 +5633,7 @@ def _extract_netlist(
         l2n.register(island_body, f"nfet_body_iso{index}")
         nfet_body_isolated.append(island_body)
     tap_substrate_outside, tap_substrate_isolated = partition_substrate_taps(
-        tap_substrate, isolation_islands
+        tap_substrate, isolation_islands, joins=contact
     )
     substrate_tap_layers = {deck.substrate_net: layer_index["tap_substrate"]}
     if isolation_islands:
@@ -6252,10 +6246,16 @@ def _extract_netlist(
     netlist = l2n.netlist()
     advance("netlist_postprocess")
 
-    # Asymmetric-MOS orientation (issue #4570): KLayout's MOS4 extractor orders
-    # S/D by geometry and ignores `tS`/`tD` (as the PDK's own `gf180mcu.lvs`
-    # does), so re-point each LDMOS's S/D onto the marked diffusion it touches.
     top_circuit = netlist.circuit_by_name(top_cell.name)
+    # Scale shared junctions while MOS4's terminal shapes still correspond
+    # to their original parameters, before LDMOS orientation can swap them.
+    apportion_shared_sd(
+        l2n,
+        top_circuit,
+        [*nfet_passes, (pfet_gate, pfet_sd)]
+        + list(zip(flavour_pfet_gate, flavour_pfet_sd, strict=True)),
+    )
+    # Re-point each LDMOS's S/D onto the marked diffusion it touches (#4570).
     orient_asymmetric_mos(
         l2n,
         top_circuit,
@@ -6264,13 +6264,6 @@ def _extract_netlist(
         (flavour_nfet_gate, flavour_pfet_gate),
     )
     _split_terminal.orient_terminals(l2n, top_circuit, resistors, contact)  # #4312
-    # #5311: re-divide S/D shared across the flavour and per-well splits.
-    apportion_shared_sd(
-        l2n,
-        top_circuit,
-        [*nfet_passes, (pfet_gate, pfet_sd)]
-        + list(zip(flavour_pfet_gate, flavour_pfet_sd, strict=True)),
-    )
     drop_ignored_cell_devices(
         layout,
         top_cell,

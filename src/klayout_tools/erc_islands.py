@@ -131,9 +131,7 @@ def split_islands_by_wells(
 
 def add_straddling_gates(
     islands: list[kdb.Region],
-    actives: Iterable[kdb.Region],
-    nwell: kdb.Region,
-    poly: kdb.Region,
+    channels: Iterable[kdb.Region],
     substrate_net: str,
 ) -> list[str]:
     """Give channels that lie in two or more split wells a body of their own.
@@ -141,16 +139,17 @@ def add_straddling_gates(
     Such a channel has no one body, and choosing a well by drawing order would
     let a mirrored copy of the layout change the LVS verdict (#12617). Append
     one entry holding those channels: no tap reaches it, so the devices keep an
-    untied ``<substrate_net>_iso<n>`` net. ``actives`` is the default and
-    flavoured MOS active. Returns one warning naming that net and the channels;
-    with no such channel, ``islands`` is left alone.
+    untied ``<substrate_net>_iso<n>`` net. Use the same NMOS channels as device
+    recognition, after flavour exclusions and dummy suppression.
+    Returns one warning naming that net and the channels. With no such
+    channel, ``islands`` is left alone.
     """
     wells = [island for island in islands if isinstance(island, _SplitWell)]
     if not wells:
         return []
     gates = kdb.Region()
-    for active in actives:
-        gates += (active - nwell) & poly
+    for channel in channels:
+        gates += channel
     gates.merge()
     seen, straddling = kdb.Region(), _StraddlingGates()
     for well in wells:
@@ -205,19 +204,25 @@ def partition_gates_by_islands(
 
 
 def partition_mos_by_islands(
-    active: kdb.Region, poly: kdb.Region, islands: list[kdb.Region]
+    active: kdb.Region,
+    gates: kdb.Region,
+    diffusion: kdb.Region,
+    islands: list[kdb.Region],
 ) -> list[tuple[kdb.Region, kdb.Region]]:
     """``(gate, source/drain)`` of each NMOS extraction pass: the devices
     outside every island, then one pair per island.
 
     Without a split island an active component goes to one pass as a whole.
     With one, a diffusion shared by channels in two wells is in both passes.
+    Use the surviving gates throughout. Recomputing them from active and poly
+    would restore dummy channels (#12648).
     """
+    if not islands:
+        return [(gates, diffusion)]
     if not any(isinstance(island, _SplitPiece) for island in islands):
         outside, parts = partition_region_by_islands(active, islands)
-        return [(part & poly, part - poly) for part in (outside, *parts)]
-    diffusion = active - poly
-    outside, parts = partition_gates_by_islands(active & poly, active, islands)
+        return [(part & gates, part & diffusion) for part in (outside, *parts)]
+    outside, parts = partition_gates_by_islands(gates, active, islands)
     return [(gate, diffusion.interacting(gate)) for gate in (outside, *parts)]
 
 
@@ -273,28 +278,41 @@ def partition_substrate_taps(
 
     Only the diffusion inside a split well can tie it (gf180mcu ``ptap_dw``),
     and a tap crossing several pieces can tie each of them, so every slice is
-    judged on its own. Extraction connects contacts to these slices. ERC
-    already wired the full tap in its tie graph, so check the same contact
-    cuts (``joins``, or the direct conductor) against each slice here. Taps
-    clear of every split island keep the :func:`partition_region_by_islands`
-    rule.
+    judged on its own. Both extraction and ERC supply the contact cuts
+    (``joins``, or the direct conductor). A cut reaching any well slice
+    cannot also tie the synthetic remainder, even when it straddles the
+    edge. With no joins supplied, return the unfiltered geometry.
+    Taps clear of every split island keep the original partition rule.
     """
-    pieces = kdb.Region()
-    for island in islands:
-        if isinstance(island, _SplitPiece):
-            pieces += island
-    if pieces.is_empty():
+    pieces = [
+        (i, island)
+        for i, island in enumerate(islands)
+        if isinstance(island, _SplitPiece) and not isinstance(island, _StraddlingGates)
+    ]
+    if not pieces:
         return partition_region_by_islands(taps, islands)
+    area, wells = kdb.Region(), kdb.Region()
+    for _, piece in pieces:
+        area += piece
+        if isinstance(piece, _SplitWell):
+            wells += piece
     taps = taps.merged()
-    cut = taps.overlapping(pieces)
-    beyond = cut - pieces
+    cut = taps.overlapping(area)
+    beyond = cut - area
+    other_joins = None
     if joins is not None:
-        beyond = beyond.interacting(joins)
+        # A direct ERC conductor can span several independent taps. Keep
+        # its landings on taps that have no contacted well slice of their own.
+        well_sites = (cut & wells).interacting(joins)
+        other_joins = joins.not_interacting(well_sites) + (
+            joins & cut.not_overlapping(well_sites)
+        )
+        beyond = beyond.interacting(other_joins)
     outside, parts = partition_region_by_islands(
-        taps.not_overlapping(pieces) + beyond, _whole_islands(islands)
+        taps.not_overlapping(area) + beyond, _whole_islands(islands)
     )
-    for index, island in enumerate(islands):
-        if isinstance(island, _SplitPiece):
-            inside = cut & island
-            parts[index] = inside if joins is None else inside.interacting(joins)
+    for index, piece in pieces:
+        inside = cut & piece
+        eligible = joins if isinstance(piece, _SplitWell) else other_joins
+        parts[index] = inside if eligible is None else inside.interacting(eligible)
     return outside, parts

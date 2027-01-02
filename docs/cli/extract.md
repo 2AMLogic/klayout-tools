@@ -1618,13 +1618,21 @@ even if its source or drain reaches another well. A channel partly outside
 one well still belongs to that well. A channel lying in two or more wells has
 no single body: it is bound to an extra, untied `vsubs_iso<n>` net numbered
 after every island, and `warnings[]` names that net and the channel. A
-reference that ties the body therefore cannot match.
+reference that ties the body therefore cannot match. Body assignment and
+this warning use the NMOS channels left after flavour exclusions and dummy
+suppression.
 
 A P+ tap must overlap the well by a positive area. If the tap crosses a well
 edge, only the part inside the well can connect its body to a contact cut. A
-tap crossing several wells is judged in each one separately. A tap outside
-the wells belongs to the island's remainder, even if it touches a well along
-an edge or at a corner.
+cut can reach tap diffusion in several wells. Once it reaches a well, it
+cannot also tie the same tap to the island's remainder, even if the cut
+crosses the well edge. A separate cut entirely on the remainder can tie it.
+A tap outside the wells belongs to the remainder, even if it touches a well
+along an edge or at a corner.
+
+Two channels in different wells can share a source/drain diffusion. They
+share its area and perimeter even when metal connects both terminals of
+one transistor to the same net. The outer junction keeps its own dimensions.
 
 If just one of two wells has a contacted tap, the other well's NMOS keeps
 its own `vsubs_iso<n>` net. Inline `klt lvs` reports `mismatch` against a

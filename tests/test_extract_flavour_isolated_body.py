@@ -325,6 +325,33 @@ def test_excluded_isolation_layer_skips_the_island_split(tmp_path, monkeypatch):
 GF180_DUMMY = (100, 50)
 
 
+@pytest.mark.parametrize("dummy_index", [0, 2], ids=["inside", "outside"])
+def test_default_dummy_stays_suppressed_in_isolation_passes(tmp_path, dummy_index):
+    layout = _three_unit_layout((False, False, False))
+    x = 20000 * dummy_index
+    _draw(layout.top_cell(), GF180_DUMMY, kdb.Box(x + 700, -300, x + 1300, 1300))
+    report = _extract(layout, tmp_path, "dummy")
+    assert report["dummy_devices_dropped"] == 1
+    bodies = {d["nets"]["d"]: d["nets"]["b"] for d in report["devices"]}
+    expected = {"D0": "TIE0", "D1": "TIE1", "D2": "vsubs"}
+    del expected[f"D{dummy_index}"]
+    assert bodies == expected
+
+
+@pytest.mark.parametrize("island", [True, False], ids=["in-island", "no-island"])
+def test_partial_dummy_cuts_the_default_gate_once(tmp_path, island):
+    layout = _three_unit_layout((False, False, False))
+    if not island:
+        layout.top_cell().shapes(layout.layer(12, 0)).clear()
+    _draw(layout.top_cell(), GF180_DUMMY, kdb.Box(700, 600, 1300, 1300))
+    report = _extract(layout, tmp_path, "partial")
+    assert report["dummy_devices_dropped"] == 0
+    assert report["device_counts"] == {"nfet": 3}
+    device = _nfet_by_drain(report["devices"], "D0")
+    assert device["params"]["w_um"] == pytest.approx(0.6)
+    assert device["nets"]["b"] == ("TIE0" if island else "TIE0|TIE1")
+
+
 @pytest.mark.parametrize("island", [True, False], ids=["in-island", "no-island"])
 def test_dummy_marked_flavoured_nmos_in_island_stays_suppressed(tmp_path, island):
     """A `dummy` marker over only D0's 6 V gate drops D0 alone, whether or

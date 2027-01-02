@@ -384,13 +384,11 @@ def apportion_shared_sd(
         if found is None:
             continue
         owner, gate = found
-        defs = {td.name: td.id() for td in device.device_class().terminal_definitions()}
-        if "S" not in defs or "D" not in defs:
+        cls = device.device_class()
+        if not (cls.has_terminal("S") and cls.has_terminal("D")):
             continue
         for polygon in polygons:
-            _rescale_for_polygon(
-                l2n, device, defs, polygon, gate, pass_gates, passes[owner][1], owner
-            )
+            _rescale_for_polygon(l2n, device, polygon, gate, pass_gates, owner)
 
 
 def _mixed_sd_region(passes: list[tuple[kdb.Region, kdb.Region]]) -> kdb.Region:
@@ -427,17 +425,14 @@ def _owning_pass(
 def _rescale_for_polygon(
     l2n: kdb.LayoutToNetlist,
     device: kdb.Device,
-    defs: dict[str, int],
     polygon: kdb.Polygon,
     gate: kdb.Region,
     pass_gates: list[kdb.Region],
-    owner_sd: kdb.Region,
     owner: int,
 ) -> None:
     """Scale the terminal params of ``device`` for one shared S/D polygon."""
     import klayout.db as kdb
 
-    dbu = l2n.internal_layout().dbu
     region = kdb.Region(polygon)
     if region.interacting(gate).is_empty():
         return
@@ -445,14 +440,12 @@ def _rescale_for_polygon(
     total = sum(counts)
     if total <= counts[owner] or counts[owner] == 0:
         return
-    vertex = next(iter(polygon.each_point_hull()))
-    net = l2n.probe_net(owner_sd, kdb.DPoint(vertex.x * dbu, vertex.y * dbu))
-    if net is None:
-        return
+    # Metal can short S and D onto the same cluster. MOS4's two terminal
+    # shapes still identify which physical junction owns this polygon.
     factor = counts[owner] / total
     for term, params in (("S", ("AS", "PS")), ("D", ("AD", "PD"))):
-        t_net = device.net_for_terminal(defs[term])
-        if t_net is not None and t_net.cluster_id == net.cluster_id:
+        shapes = l2n.shapes_of_terminal(device.terminal_ref(term))
+        if any(not shape.overlapping(region).is_empty() for shape in shapes.values()):
             for name in params:
                 device.set_parameter(name, device.parameter(name) * factor)
             return

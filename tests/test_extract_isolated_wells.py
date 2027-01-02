@@ -69,6 +69,7 @@ def _two_well_layout(
     strap: bool = True,
     tie_labels: tuple[str | None, str | None] = (None, None),
     six_volt: tuple[bool, bool] = (False, False),
+    first_well_left: int = X0[0] - 900,
     second_well_left: int = X0[1] - 900,
 ) -> kdb.Layout:
     """Two NMOS, each in its own LVPWELL with its own P+ tap, in one DNWELL.
@@ -77,14 +78,14 @@ def _two_well_layout(
     `joined` bridges the two LVPWELLs with overlapping LVPWELL geometry.
     `strap` wires both tap landings to `S0` in Metal1; without it the taps
     carry `tie_labels`.
-    `second_well_left` moves the well edge while keeping the tap fixed.
+    `first_well_left` and `second_well_left` move well edges with taps fixed.
     """
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
     _draw(top, (12, 0), kdb.Box(-1500, -1500, 23500, 2500))  # one DNWELL
     for index, x0 in enumerate(X0):
-        left = second_well_left if index == 1 else x0 - 900
+        left = second_well_left if index == 1 else first_well_left
         _draw(top, LVPWELL, kdb.Box(left, -900, x0 + 2900, 1900))
         _contacted_nmos(top, x0, index, six_volt[index])
         _tie(top, x0, tie_labels[index])
