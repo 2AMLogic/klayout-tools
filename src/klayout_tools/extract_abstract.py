@@ -56,6 +56,7 @@ from .extract_abstract_pin_join import (
 )
 from .extract_abstract_pin_source import CellLabels, FileLabels, resolution_source
 from .extract_abstract_substrate import substrate_pin_names
+from .extract_abstract_trace import labelled_conductors
 from .extract_progress import advance, stage_count
 from .extract_spef import ExtractError
 from .extract_warnings import (
@@ -835,21 +836,13 @@ def indexed_pin_candidate_points(
     when the external via lands only on that second pad.
 
     This computes a *local*, cell-scoped ``LayoutToNetlist`` connectivity
-    pass -- deliberately narrower than :func:`_extract_netlist`'s full
-    connectivity graph -- restricted to ordinary-conductor connectivity only:
-    ``active``/``poly`` split into gate (``active & poly``) and source/drain
-    (``active - poly``) regions exactly as :func:`_extract_netlist` computes
-    its own default (unflavoured) split, then ``contact``/``metals``/
-    ``vias``, using the same per-level connect chain. Deliberately omits
-    ``nwell``/``tap``/``mos_flavours``/``substrate_isolation``/dummy-marker
-    handling -- none of those affect *signal*-pin metal connectivity (they
-    scope device recognition and well/substrate-tie nets, which this
-    function is not concerned with), so skipping them only ever
-    *under*-connects relative to :func:`_extract_netlist`'s full graph, never
-    over-connects: every extra candidate point this discovers is reachable
-    through a connectivity subset :func:`_extract_netlist` itself already
-    honours, so it can never introduce a false merge that the real
-    extraction pass would not also recognise.
+    pass over ordinary conductors only: ``active``/``poly`` split into gate
+    and source/drain regions as :func:`_extract_netlist` splits them by
+    default, then ``contact``/``metals``/``vias`` with the same connect chain.
+    It omits ``nwell``/``tap``/``mos_flavours``/``substrate_isolation``/dummy
+    handling, which do not affect *signal*-pin metal connectivity, so it only
+    ever *under*-connects relative to the full graph: every candidate point is
+    reachable through connectivity the real extraction honours too.
 
     Returns ``{<pin label text>: [(<extra local dbu point>, <probe-layer
     role>), ...]}`` -- each candidate carries the conductor it was actually
@@ -917,6 +910,10 @@ def indexed_pin_candidate_points(
 
     gate = active & poly
     source_drain = active - poly
+    # Issue #12398: only clusters that carry a label can contribute a point.
+    source_drain, gate, poly, contact, metals, vias = labelled_conductors(
+        layout, cell, deck, source_drain, gate, poly, contact, metals, vias
+    )
 
     l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, cell, []))
     l2n.connect(source_drain)

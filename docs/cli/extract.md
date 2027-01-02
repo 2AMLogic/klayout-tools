@@ -2525,6 +2525,65 @@ cannot safely dismiss their body-pin findings merely from a pin name.
 The practical contract remains: **abstracting one cell type must preserve
 the net identities of physically unrelated geometry elsewhere in the design.**
 
+**A LEF-backed macro's isolated routing is not traced (issue #12398).**
+Erasure keeps an abstracted cell's `contact`/`metals`/`vias`, and in a large
+macro (a pad, an SRAM) most of that routing joins nothing once the devices are
+gone. For a matched cell type with a `--abstract-cell-lef` `MACRO`,
+connectivity extraction (`klt extract` and `klt lvs`) now leaves out the
+conductor clusters nothing can observe. A cluster is traced when, on any
+instance of the cell, it carries a pin access point, meets parent or
+neighbouring-instance geometry or a label, or meets a restored well-tie,
+terminal-poly or capacitor-via bridge. Device terminal layers also count,
+including bipolar diffusions and capacitor ports beyond a recognition marker.
+When a MiM top plate is present, even a distant bottom-plate polygon can
+enable the top plate's via connections. Extraction keeps one such polygon.
+A parent wire landing beyond the LEF `PORT` boxes keeps the whole connected
+cluster. To decide what is in contact, every shape with a slanted or curved
+edge counts as its bounding box, so a tip narrower than a database unit or a
+corner touching a diagonal edge is never missed. Extraction itself still sees
+the drawn shapes. A macro with long diagonal or ring-shaped octagonal routing
+therefore keeps more than strictly needed.
+
+The dropped shapes are put back before dead-metal detection, so `dead_metal[]`
+reports them as before. Supply rails and any other routing joined to a pin are
+still traced in full, once per instance.
+
+Extraction silently retains all routing in the following cases.
+
+- The cell type is placed only once, has fewer than 1000 routing shapes
+  (counted flattened), lacks a LEF `MACRO`, or has a `PIN` with no readable
+  `PORT` geometry.
+- A placement of the macro or a cell inside it changes the database grid
+  through scaling, rotation off a 90-degree step or fractional displacement.
+- The padded search or probe boxes would exceed KLayout's coordinate or span
+  limits in the macro or top cell. The label pass also checks its local bounds.
+- The run asks for parasitics, probes, DEF net names or pin-source cells, or
+  the layout draws reserved annotation layers.
+- Multiple connections can answer a pin probe and no solid metal rectangle
+  covers the probe and its one-database-unit margin. A narrow tip can vanish
+  during device recognition. Competing connections can include a via that
+  doubles as a capacitor terminal or two cuts drawn on the same layer.
+  A nearby marker that can remove metal also triggers the full trace.
+- The deck is FinFET, uses a routing layer for an unmodelled device role, or
+  preserves polygons on a non-routing physical layer used as a label purpose
+  (for example, `--label-layer poly=66/20` on sky130).
+
+For a large labelled macro, the pre-erasure label-candidate pass traces only
+clusters carrying labels seated on their own conductor. If a label is on or
+near a conductor edge or off its layer, the full candidate pass preserves the
+native point probe's choice of net.
+
+A cell that qualifies on the LEF side but whose walk from those seeds does not
+settle within a fixed number of layer steps also keeps all of its routing.
+
+Nets, devices, subcircuit pin bindings and LVS verdicts are the same either
+way. What follows KLayout's internal cluster numbering is not: anonymous
+`$<n>` net names, `net_id`, and, without `--pins`, the order of the top-level
+`.SUBCKT` ports can differ from a full trace (see "Top-level `.SUBCKT` port
+order without `--pins` is NOT a cross-build contract" above). When several
+unconnected nets share a label, which of them gets the bare name and which the
+suffixed one (`T1`, `T1$1`) can differ too.
+
 **Output.** Every distinct matched cell type becomes its own
 `.SUBCKT <cell type> <pins...> ... .ENDS` block in the written SPICE (empty
 body — a black box declares no devices), and every matched instance becomes

@@ -216,6 +216,12 @@ from .extract_abstract import _sanitize_instance_name as _sanitize_instance_name
 from .extract_abstract_pin_source import CellLabels, FileLabels
 from .extract_abstract_pins import DeclaredPins, apply_declared_pin_labels
 from .extract_abstract_poly import connect_terminal_poly, terminal_poly
+from .extract_abstract_prune import (
+    UNPRUNED,
+    PrunedInteriors,
+    cover_bridges,
+    prune_abstract_interiors,
+)
 
 # Final report assembly moved out of `run_extract` (issue #5196).
 from .extract_assemble import assemble_extract_report, finfet_device_census
@@ -3495,15 +3501,9 @@ def extract_netlist_from_layout(
             matched_cell_indices = dict.fromkeys(
                 cell_index for cell_index, _trans in abstract_instances
             )
-            # Computed *before* erasure (issue #1183): once
-            # `_erase_abstracted_cell_geometry` clears each matched cell
-            # type's own device-recognition geometry below, the
-            # poly/diffusion/contact connectivity that could tie a
-            # disjoint-but-electrically-equivalent metal fragment to an
-            # in-cell pin label is gone for good -- see
-            # `_local_pin_candidate_points`'s docstring for the full
-            # derivation (confirmed against the real gf180-trng `clkload13`
-            # case this issue reports).
+            # Computed *before* erasure (issue #1183): the poly/diffusion
+            # connectivity it walks is gone afterwards. See
+            # `_local_pin_candidate_points`.
             abstract_cell_local_candidates = {
                 cell_index: _local_pin_candidate_points(
                     layout, layout.cell(cell_index), deck
@@ -3515,14 +3515,8 @@ def extract_netlist_from_layout(
             abstract_body_identity_cover = _abstract_cell_body_identity_cover(
                 layout, deck, abstract_instances
             )
-            # Same pre-erasure window, same reason (issue #2398): the
-            # well-tie slice of the matched instances' own tap geometry is
-            # the only drawn conductor joining the well cover above to the
-            # contact/metal stack abstraction leaves intact, so without it
-            # the restored well is an island the parent cannot reach. See
-            # `_abstract_cell_well_tie_cover` for why only the well-tie
-            # (never the substrate-tie) half is restored, and why it is kept
-            # off `tap` itself.
+            # Issue #2398: the tie geometry that joins that restored well to
+            # the surviving contact/metal stack. See the function's docstring.
             abstract_well_tie_cover = _abstract_cell_well_tie_cover(
                 layout, deck, abstract_instances
             )
@@ -3532,18 +3526,8 @@ def extract_netlist_from_layout(
                 )
                 for cell_index in matched_cell_indices
             }
-            # And computed *before* erasure for the same reason (issue
-            # #2396): a capacitor's `top_plate` is a device-recognition
-            # layer, so `_erase_abstracted_cell_geometry` clears it -- but
-            # its `top_plate_via` is *routing*, deliberately kept so a
-            # parent's connection to a black-boxed cell's pin can still
-            # reach through the cell's own local interconnect. Derived
-            # against the post-erasure layout, the #364/#1388 top-plate-via
-            # exclusion would therefore find no top plate to explain that
-            # via's DRM-required overlap with the bottom plate, go empty,
-            # and let the generic `vias[]` connectivity short every MiM cap
-            # in the black box plate-to-plate. See
-            # `_capacitor_top_via_exclusions`' own docstring.
+            # Issue #2396: also before erasure, which clears the `top_plate`
+            # explaining a `top_plate_via`. See `_capacitor_top_via_exclusions`.
             abstract_capacitor_top_via_exclusions = _capacitor_top_via_exclusions(
                 layout, top_cell, deck
             )
@@ -3557,6 +3541,19 @@ def extract_netlist_from_layout(
             # dict (no `--pdk`, or a PDK shipping no KLayout `.map` file)
             # leaves every LEF point role-free, exactly as before.
             abstract_cell_lef_layer_roles = lef_layer_probe_roles(deck, pdk_info)
+    # Issue #12398: set aside LEF-backed macro routing nothing can observe.
+    abstract_pruned = prune_abstract_interiors(
+        layout,
+        top_cell,
+        deck,
+        abstract_instances,
+        lef_macros,
+        candidates=abstract_cell_local_candidates,
+        lef_layer_roles=abstract_cell_lef_layer_roles,
+        bridges=cover_bridges(deck, terminal_poly_cover, abstract_well_tie_cover),
+        via_bridges=abstract_capacitor_top_via_exclusions,
+        readers=(parasitics_deck, def_net_names, probes, pin_source_cells),
+    )
 
     (
         netlist,
@@ -3598,6 +3595,7 @@ def extract_netlist_from_layout(
         abstract_capacitor_top_via_exclusions=abstract_capacitor_top_via_exclusions,
         abstract_well_tie_cover=abstract_well_tie_cover,
         terminal_poly_cover=terminal_poly_cover,
+        abstract_pruned=abstract_pruned,
         mom_net=mom_net,
         mom_background_permittivity=mom_background_permittivity,
         def_net_names=def_net_names,
@@ -4788,6 +4786,7 @@ def _extract_netlist(
     abstract_capacitor_top_via_exclusions: dict[int, kdb.Region] | None = None,
     abstract_well_tie_cover: kdb.Region | None = None,
     terminal_poly_cover: kdb.Region | None = None,
+    abstract_pruned: PrunedInteriors = UNPRUNED,
     mom_net: str | None = None,
     mom_background_permittivity: float = MOM_CROSSCHECK_BACKGROUND_PERMITTIVITY,
     def_net_names: bool = False,
@@ -6805,6 +6804,7 @@ def _extract_netlist(
 
     # Dead metal (#676): after the purge; `klt lvs` skips it as unused (#8453).
     detect = _detect_dead_metal if detect_dead_metal else _dead_metal.skipped
+    detect = abstract_pruned.restoring(detect)  # #12398
     dead_metal = detect(
         l2n,
         netlist.circuit_by_name(top_cell.name),
