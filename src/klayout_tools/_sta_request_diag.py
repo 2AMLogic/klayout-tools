@@ -37,6 +37,7 @@ KNOWN_REQUEST_FIELDS = (
     "sdf_time_unit",
     "sdf_preset_clear_arcs",
     "spef_annotation_full_lists",
+    "min_pulse_width_census",
     "geometry_source",
     "macros",
     "sdc_check",
@@ -367,6 +368,14 @@ def parse_spef_missing_nets(stdout: str) -> list[str]:
     block. Returns ``[]`` when the markers aren't found (defensive; should not
     happen for a successful run) or the block is empty (nothing missing)."""
     return (_missing_net_names(stdout) or [])[:SPEF_MISSING_NETS_SAMPLE_LIMIT]
+
+
+def validate_min_pulse_width_census(request: dict[str, Any]) -> bool:
+    """Keep the complete pulse-width census unless explicitly disabled (#12641)."""
+    value = request.get("min_pulse_width_census", True)
+    if not isinstance(value, bool):
+        raise PostRouteStaError("request.min_pulse_width_census must be a boolean")
+    return value
 
 
 def validate_full_lists(request: dict[str, Any], *, has_spef: bool) -> bool:
