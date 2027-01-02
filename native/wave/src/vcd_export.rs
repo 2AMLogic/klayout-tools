@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Cursor, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Seek, Write};
 use std::path::Path;
 
 use fst_reader::{
@@ -75,14 +75,9 @@ pub fn export(path: &Path, out: &mut impl Write) -> Result<(), ExportError> {
         File::open(path)
     };
     let mut file = BufReader::new(opened.map_err(|e| trace_error("cannot open the trace", e))?);
-    let scan = fst_blocks::scan(&mut file).map_err(ExportError::Trace)?;
-    match scan.unwrapped {
-        Some(inner) => {
-            let mut inner = Cursor::new(inner);
-            let scan = fst_blocks::scan(&mut inner).map_err(ExportError::Trace)?;
-            export_from(inner, scan.blackouts, out)
-        }
-        None => export_from(file, scan.blackouts, out),
+    match fst_blocks::unwrap_gzip(&mut file).map_err(ExportError::Trace)? {
+        Some(inner) => export_from(Cursor::new(inner), out),
+        None => export_from(file, out),
     }
 }
 
@@ -95,13 +90,11 @@ fn stdin_file() -> io::Result<File> {
     Ok(File::from(owned))
 }
 
-fn export_from<R: BufRead + Seek>(
-    mut input: R,
-    blackouts: Vec<(u64, bool)>,
-    out: &mut impl Write,
-) -> Result<(), ExportError> {
-    let rewound = input.seek(SeekFrom::Start(0));
-    rewound.map_err(|e| trace_error("cannot read the trace", e))?;
+fn export_from<R: BufRead + Seek>(mut input: R, out: &mut impl Write) -> Result<(), ExportError> {
+    let blackouts = fst_blocks::scan(&mut input).map_err(ExportError::Trace)?;
+    input
+        .rewind()
+        .map_err(|e| trace_error("cannot read the trace", e))?;
     let mut reader = FstReader::open(input).map_err(reader_error)?;
     let header = reader.get_header();
     if !(-15..=2).contains(&header.timescale_exponent) {

@@ -395,6 +395,26 @@ fn a_trace_must_hold_the_value_change_blocks_its_header_counts() {
 }
 
 #[test]
+fn each_signal_index_must_cover_exactly_its_blocks_handles() {
+    // Each block declares one handle with data. The second block stores
+    // that count at 446, the offset at 450 and the index length at 451..459.
+    for (offset, value, message) in [
+        (381, 0, "signal index handle count is 0, expected 1"),
+        (458, 0, "signal index handle count is 0, expected 1"),
+        (446, 2, "signal index handle count is 1, expected 2"),
+        (450, 4, "signal index handle count is 2, expected 1"),
+        (373, 2, "signal index disagrees"),
+        (450, 2, "signal index disagrees"),
+        (450, 0x80, "malformed signal index"),
+        (458, 0xff, "signal index does not fit"),
+        (443, 20, "initial frame overlaps"),
+    ] {
+        let error = rejected_before_export(&flushed(|bytes| bytes[offset] = value));
+        assert!(error.contains(message), "{offset}: {error}");
+    }
+}
+
+#[test]
 fn every_changed_time_delta_is_a_trace_error() {
     for offset in 459..462 {
         for bit in 0..7 {

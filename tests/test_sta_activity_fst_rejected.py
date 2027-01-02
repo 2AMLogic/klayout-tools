@@ -32,7 +32,9 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 @pytest.fixture
 def klt_wave(monkeypatch) -> str:
-    return use_checkout_klt_wave(monkeypatch)
+    # fst-reader checks some malformed indexes only in debug builds. Exercise
+    # the same rejection path as the binary shipped in the wheel.
+    return use_checkout_klt_wave(monkeypatch, release=True)
 
 
 def _truncated(data: bytes) -> bytes:
@@ -52,6 +54,30 @@ def _gzip_wrapped(data: bytes) -> bytes:
 
 
 @needs_cargo
+def test_one_gzip_wrapper_preserves_the_blackout_window(klt_wave, tmp_path):
+    data = (FIXTURES / "activity_dumpoff.fst").read_bytes()
+    (tmp_path / "sim.fst").write_bytes(_gzip_wrapped(data))
+    activity = load(tmp_path, scope="tb/dut").activity
+    assert activity.duration_ns == 102
+    assert activity.signals["d[0]"][0] == 5 / 102
+
+
+@needs_cargo
+def test_a_block_with_no_changes_still_counts_toward_duration(klt_wave, tmp_path):
+    # The second block covers 8 to 20 ns. Remove the one edge at 10 ns
+    # together with its stream, leaving the timestamps and one quiet handle.
+    data = bytearray((FIXTURES / "activity_flush.fst").read_bytes())
+    data[417] -= 2  # block length
+    data[441] = 0  # uncompressed value data size
+    data[450] = 2  # index run of one unchanged handle
+    del data[448:450]
+    (tmp_path / "sim.fst").write_bytes(data)
+    activity = load(tmp_path, scope="tb").activity
+    assert activity.duration_ns == 20
+    assert activity.signals == {"d": (2 / 20, 3 / 20)}
+
+
+@needs_cargo
 @pytest.mark.parametrize(
     ("fixture", "damage", "match"),
     [
@@ -64,11 +90,27 @@ def _gzip_wrapped(data: bytes) -> bytes:
             lambda data: _flip(data, -8, 1),
             "corrupt gzip-wrapped FST file: gzip checksum mismatch",
         ),
+        (
+            "activity_dumpoff.fst",
+            lambda data: _gzip_wrapped(_gzip_wrapped(data)),
+            "nested gzip wrappers",
+        ),
+        (
+            "activity_flush.fst",
+            lambda data: _gzip_wrapped(_gzip_wrapped(data[:409] + data[486:])),
+            "nested gzip wrappers",
+        ),
         # The header ends at 33464 ps but the value-change block ends at 99000.
         (
             "activity.fst",
             lambda data: _flip(data, 22, 1),
             "corrupt FST value-change block",
+        ),
+        # An invalid flag in place of $dumpoff must not become $dumpon.
+        (
+            "activity_dumpoff.fst",
+            lambda data: _gzip_wrapped(_flip(data, 613, 2)),
+            "corrupt FST blackout block",
         ),
         # The second blackout delta puts $dumpon at 154536 ps, past 136000.
         (
@@ -81,6 +123,24 @@ def _gzip_wrapped(data: bytes) -> bytes:
             "activity_flush.fst",
             lambda data: data[:409] + data[486:],
             "corrupt FST file: 1 value-change block(s) where its header counts 2",
+        ),
+        # Zero the length of either signal index. Both blocks declare one
+        # handle and the other block still gives enough edges for a result.
+        (
+            "activity_flush.fst",
+            lambda data: _flip(data, 381, 1),
+            "corrupt FST value-change block: signal index handle count is 0",
+        ),
+        (
+            "activity_flush.fst",
+            lambda data: _flip(data, 458, 1),
+            "corrupt FST value-change block: signal index handle count is 0",
+        ),
+        # The index now claims one unchanged handle but still has value data.
+        (
+            "activity_flush.fst",
+            lambda data: _gzip_wrapped(_flip(data, 450, 1)),
+            "corrupt FST value-change block: signal index disagrees",
         ),
         # The second block's steps are 8, 2 and 10 ns. With 6 for the 2 they
         # end at 24 ns, where nothing changes, past the block's 20.
@@ -99,8 +159,11 @@ def _gzip_wrapped(data: bytes) -> bytes:
 def test_damaged_fst_is_exit_1_naming_the_file_before_the_engine_runs(
     klt_wave, tmp_path, monkeypatch, capsys, fixture, damage, match
 ):
+    scope = "tb" if fixture == "activity_flush.fst" else "tb/dut"
     request_path = _setup_success_env(
-        tmp_path, monkeypatch, constraints=_propagated_constraints(**_field())
+        tmp_path,
+        monkeypatch,
+        constraints=_propagated_constraints(clock_period_ns=10, **_field(scope=scope)),
     )
     (tmp_path / "sim.fst").write_bytes(damage((FIXTURES / fixture).read_bytes()))
     scripts = _stub_engine(monkeypatch)

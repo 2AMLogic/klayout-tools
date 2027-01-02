@@ -587,12 +587,15 @@ vector ranges, escaped names and aliased nets are named as in that VCD, and a
 block holds times only. A value recorded at the time of a `$dumpoff` is placed
 before or after it by the `x` values Icarus writes at the `$dumpoff`. Where
 the order cannot be told (no such `x` values, or more than one `$dumpoff` or
-`$dumpon` at one time) the request is exit 1, never a different rate. A
-gzip-wrapped FST (`vvp -fst-space`) is accepted. An FST
-whose simulation has not finished, or that is truncated or corrupt, is exit 1.
-That includes a value-change block that is missing and times that contradict
-each other. An FST has no checksum over its values, though, so damage that
-leaves the file consistent cannot be told.
+`$dumpon` at one time) the request is exit 1, never a different rate.
+
+`klt sta` accepts a single gzip wrapper (`vvp -fst-space`). Nested wrappers,
+unfinished simulations and truncated or corrupt traces give exit 1. The
+converter checks for missing value-change blocks, contradictory times and
+signal indexes that disagree with their block's handle count. An FST has no
+checksum over its values, so damage that leaves the file consistent can go
+undetected.
+
 An indexed store written by `klt wave build` is not a substitute for the
 simulator's FST: it joins scope and signal names with `.`, so `scope` is not
 found in it.

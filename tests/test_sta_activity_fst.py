@@ -50,14 +50,14 @@ posix_only = pytest.mark.skipif(os.name != "posix", reason="uses a /bin/sh scrip
 
 
 @functools.cache
-def _checkout_klt_wave() -> str:
-    return build_cargo_binary(wave._WAVE_CRATE_DIR, "klt-wave")
+def _checkout_klt_wave(release: bool) -> str:
+    return build_cargo_binary(wave._WAVE_CRATE_DIR, "klt-wave", release=release)
 
 
-def use_checkout_klt_wave(monkeypatch) -> str:
+def use_checkout_klt_wave(monkeypatch, *, release: bool = False) -> str:
     """Make the checkout's ``klt-wave``, built if need be, the converter.
     ``_binary_path`` itself prefers a release build, which may be stale."""
-    binary = _checkout_klt_wave()
+    binary = _checkout_klt_wave(release)
     monkeypatch.setattr(wave, "_binary_path", lambda command="klt wave": binary)
     return binary
 
