@@ -5489,6 +5489,14 @@ def _extract_netlist(
     (nfet_gate_outside, nfet_sd_outside), *nfet_isolated = partition_mos_by_islands(
         nfet_active, nfet_gate, nfet_sd, isolation_islands
     )
+    # `nwell_body_cover`, not `nwell` (issue #1911): a tie on the wrong side
+    # of an erased `--abstract-cells` well feeds the wrong `connect_global`.
+    tap_substrate = tap - nwell_body_cover
+    tap_bodies = partition_substrate_taps(
+        tap_substrate, isolation_islands, joins=contact
+    )
+    # `tap` is now the conductor: no slice that must avoid some cuts (#12617).
+    drawn_tap, tap = tap, tap_bodies.conductor(tap)
 
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
     # `register` returns the layer index `polygons_of_net(net, index)` needs
@@ -5605,12 +5613,6 @@ def _extract_netlist(
     # identity as before this fix.
     nfet_body = kdb.Region()
     l2n.register(nfet_body, "nfet_body")
-    # `nwell_body_cover`, not `nwell` (issue #1911): "which side of the well
-    # is this tie on" is a body-identity classification, and getting it
-    # wrong here is the single most damaging way `--abstract-cells` erasure
-    # can leak, because the answer feeds `connect_global` -- see
-    # `nwell_body_cover`'s own comment above for the full derivation.
-    tap_substrate = tap - nwell_body_cover
     # Captured into `layer_index` (issue #2561), unlike the other
     # `connect_global`-only registrations around it: `klt extract
     # --substrate-spreading <net>` reads this net's own substrate-tie
@@ -5632,9 +5634,7 @@ def _extract_netlist(
         island_body = kdb.Region()
         l2n.register(island_body, f"nfet_body_iso{index}")
         nfet_body_isolated.append(island_body)
-    tap_substrate_outside, tap_substrate_isolated = partition_substrate_taps(
-        tap_substrate, isolation_islands, joins=contact
-    )
+    tap_substrate_outside, tap_substrate_isolated = tap_bodies[:2]
     substrate_tap_layers = {deck.substrate_net: layer_index["tap_substrate"]}
     if isolation_islands:
         substrate_tap_layers[deck.substrate_net] = l2n.register(
@@ -5674,7 +5674,7 @@ def _extract_netlist(
             poly,
             nwell,
             nfet_body,
-            tap,
+            drawn_tap,
             contact,
             metals[0],
             layout,
@@ -5888,7 +5888,7 @@ def _extract_netlist(
     # filters recognised junctions and diffusion resistor heads (#9427)
     # before comparing candidates.
     diode_near_miss_warnings = _collect_diode_near_miss_warnings(
-        layout, top_cell, deck, diode_terminals, poly, tap, dummy, resistors
+        layout, top_cell, deck, diode_terminals, poly, drawn_tap, dummy, resistors
     )
 
     # MiM capacitor device recognition (issue #225): each of the deck's
@@ -6123,7 +6123,7 @@ def _extract_netlist(
             nwell,
             tap,
             contact,
-            (tap_substrate_outside, *tap_substrate_isolated),
+            tap_bodies.ties(isolation_islands, contact),
         )
     # Re-join an abstracted macro's own well to the contact/metal stack its
     # tie was contacted up through (issue #2398) -- the `tap`/`nwell`/

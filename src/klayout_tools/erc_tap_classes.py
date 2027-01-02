@@ -32,6 +32,7 @@ from typing import Any, TypeVar
 
 from ._layout import region as _region
 from .coverage import work_id
+from .erc_tie_join import net_tap_polygons
 from .erc_ties import _declared_same_net_pairs, _same_net_group_ids
 
 #: The stable ``erc_coverage.tap_class_coverage[].reason`` for a well whose
@@ -303,7 +304,7 @@ def _net_disclosures(
     tie_id: str,
     wells: Any,
     l2n: Any,
-    tap_index: int,
+    tie: dict[str, Any],
     labelled: list[tuple[Any, set[str]]],
     groups: dict[str, int],
 ) -> list[dict[str, Any]]:
@@ -311,7 +312,7 @@ def _net_disclosures(
 
     reached: dict[Any, set[str]] = {}
     for net, names in labelled:
-        polygons = l2n.polygons_of_net(net, tap_index).merged()
+        polygons = net_tap_polygons(l2n, net, tie).merged()
         for well in _overlapping_wells(wells, polygons):
             reached.setdefault(well, set()).update(names)
     return [
@@ -400,14 +401,13 @@ def _tap_class_coverage(
         wells = kdb.Shapes()
         wells.insert(tie["well_region"].merged())
         tie_id = work_id("erc.missing_tie", tie["name"])
-        tap_index = tie["tap_index"]
         if classes is not None:
             # Registered tap sites already exclude drawn wells from substrate boxes.
-            sites = l2n.polygons_by_index(tap_index)
+            sites = kdb.Region()
+            for index in tie["tap_indices"]:
+                sites += l2n.polygons_by_index(index)
             entries.extend(_class_disclosures(tie_id, wells, sites, classes))
-        entries.extend(
-            _net_disclosures(tie_id, wells, l2n, tap_index, labelled, groups)
-        )
+        entries.extend(_net_disclosures(tie_id, wells, l2n, tie, labelled, groups))
     return sorted(
         entries,
         key=lambda item: (

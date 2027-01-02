@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .erc_tie_join import net_tap_polygons
+
 #: The stable ``erc_coverage`` skip reason for a ``ties[]`` entry whose
 #: declared tap region is indistinguishable from ordinary source/drain
 #: contacts (issue #2199). See :func:`_degenerate_tie_reasons` for exactly
@@ -115,36 +117,6 @@ def _tie_skip_record(identity: str, reason: str, tie: dict[str, Any]) -> dict[st
     ):
         record["missing"] = [f"tap-site contact with connect_to {tie['connect_to']!r}"]
     return record
-
-
-def _register_tie_join(
-    l2n: Any, regions: dict[str, Any], tie: dict[str, Any], tap_sites: Any
-) -> tuple[int, bool, Any]:
-    """Wire the tap sites to the declared ``connect_to`` role.
-
-    Return the tap layer index, a disjointness flag and the geometry
-    joining the taps to the role (qualified cuts or the conductor itself).
-    The substrate pass needs that geometry when a well clips a tap.
-
-    The flag tells :func:`_degenerate_tie_reasons` whether a direct tie
-    misses its target everywhere (#7419). Measure it on the declared
-    ``tap_region`` before any substrate assertion narrows the sites (#9659).
-    A contact-qualified tie always returns ``False`` for this flag.
-    """
-    tap_index = l2n.register(tap_sites, f"{tie['name']}__tap")
-    l2n.connect(tap_sites)
-    target = regions[tie["connect_to"]]
-    if tie["through"] is None:
-        disjoint = tie["tap_region"].interacting(target).is_empty()
-        l2n.connect(tap_sites, target)
-        return tap_index, disjoint, target
-    # Keep each whole cut that lands on both sides. A cut landing only
-    # on the other endpoint of the declared via cannot tie this role.
-    contacts = regions[tie["through"]].overlapping(target).overlapping(tap_sites)
-    l2n.register(contacts)
-    l2n.connect(tap_sites, contacts)
-    l2n.connect(contacts, target)
-    return tap_index, False, contacts
 
 
 def match_net_clusters(circuit: Any, name: str) -> list[Any]:
@@ -309,7 +281,7 @@ def _tie_findings(
     for tie in tie_layers:
         tied_taps = kdb.Region()
         for net in _tie_nets(circuit, tie):
-            tied_taps += l2n.polygons_of_net(net, tie["tap_index"])
+            tied_taps += net_tap_polygons(l2n, net, tie)
         tied_taps = tied_taps.merged()
 
         for well_poly in tie["well_region"].merged().each():

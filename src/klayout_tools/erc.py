@@ -130,6 +130,7 @@ from .erc_spec import (
 from .erc_substrate import (
     NO_TIES_MISSING,
     SubstrateOutcome,
+    deck_isolation_islands,
     run_substrate_pass,
     substrate_coverage_work,
 )
@@ -1511,6 +1512,7 @@ def _extract_connectivity(
     verb: str | None,
     label_layers: list[dict[str, Any]] | None = None,
     allow_empty: bool = False,
+    islands: list[Any] | None = None,
 ) -> tuple[Any, Any, dict[str, int], list[dict[str, Any]]]:
     """Build, extract, and return one ``LayoutToNetlist`` connectivity graph
     over the declared ``stackup``/``vias`` -- plus, when ``ties`` is
@@ -1539,10 +1541,9 @@ def _extract_connectivity(
     between the two supplies it spans. With no ``devices[]`` and no
     ``--deck``, every region below is the raw drawn layer, as before.
 
-    Each tie registers the full derived tap conductor (tap diffusion narrowed
-    by its markers and boxes, clipped to its well). The well itself supplies
-    only a boundary. A contact-qualified tie reaches its stackup role at cuts
-    overlapping both conductors. A tie with no named via connects by overlap.
+    Each tie registers its derived tap conductor (tap diffusion narrowed by its
+    markers and boxes, clipped to its well, cut by ``islands``). A tie with
+    ``through`` reaches its role at cuts overlapping both, others by overlap.
 
     **A well need not be drawn at all (issue #2255).** A tie declaring
     ``well_layer: null`` + ``well_boxes`` -- a native-substrate block, whose
@@ -1714,11 +1715,9 @@ def _extract_connectivity(
             }
         )
 
-    # Issue #9659: registered only now, once every tie's well region exists, so
-    # a `well_boxes` assertion keeps the diffusion inside a drawn well out of
-    # the tie graph whatever order the spec declares the ties in. Sets each
-    # entry's `tap_index` and `connect_target_disjoint` (issue #7419).
-    _register_tie_graph(l2n, regions, tie_layers)
+    # Only now does every tie's well region exist, so a `well_boxes` assertion
+    # can leave out diffusion inside a drawn well in any tie order (#9659).
+    _register_tie_graph(l2n, regions, tie_layers, islands or [])
 
     try:
         with stage("l2n_extract_netlist", note="no further output until it returns"):
@@ -2007,9 +2006,10 @@ def _run_tie_substrate_step(
     tap_class_coverage: list[dict[str, Any]] = []
     if ties:
         with stage("tie_extraction"):
+            tubs = deck_isolation_islands(layout, top_cell, deck_obj)
             tie_l2n, tie_circuit, _, tie_layers = _extract_connectivity(
-                layout, top_cell, stackup, vias, ties, device_cuts, verb=None
-            )
+                layout, top_cell, stackup, vias, ties, device_cuts, None, islands=tubs
+            )  # fmt: skip
         erc_findings.extend(_tie_findings(tie_l2n, tie_circuit, tie_layers))
         degenerate_ties = _degenerate_tie_reasons(tie_layers)
         tap_class_coverage = _tap_class_coverage(
@@ -2020,7 +2020,7 @@ def _run_tie_substrate_step(
             substrate_outcome = run_substrate_pass(
                 layout=layout, top_cell=top_cell, deck=deck_obj, deck_name=deck,
                 common_native_substrate=spec.get("common_native_substrate", False),
-                tie_l2n=tie_l2n,
+                islands=tubs, tie_l2n=tie_l2n,
                 tie_circuit=tie_circuit, tie_layers=tie_layers, nets_decl=nets_decl,
                 degenerate_ties=degenerate_ties, erc_findings=erc_findings,
             )  # fmt: skip

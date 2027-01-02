@@ -1627,12 +1627,15 @@ edge, only the part inside the well can connect its body to a contact cut. A
 cut can reach tap diffusion in several wells. Once it reaches a well, it
 cannot also tie the same tap to the island's remainder, even if the cut
 crosses the well edge. A separate cut entirely on the remainder can tie it.
-A tap outside the wells belongs to the remainder, even if it touches a well
-along an edge or at a corner.
+The parts of a crossing tap are separate conductors, so cuts on two parts
+share a net only if metal joins them. The foundry runset treats the tap the
+same way. A tap outside the wells belongs to the remainder, even if it
+touches a well along an edge or at a corner.
 
 Two channels in different wells can share a source/drain diffusion. They
-share its area and perimeter even when metal connects both terminals of
-one transistor to the same net. The outer junction keeps its own dimensions.
+share its area and perimeter whatever the shape of their gates, and even when
+metal connects both terminals of one transistor to the same net. The outer
+junction keeps its own dimensions.
 
 If just one of two wells has a contacted tap, the other well's NMOS keeps
 its own `vsubs_iso<n>` net. Inline `klt lvs` reports `mismatch` against a

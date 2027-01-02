@@ -312,6 +312,22 @@ def _assertion_echo(
     return echo
 
 
+def deck_isolation_islands(layout: Any, top_cell: Any, deck: Any) -> list[Any]:
+    """The isolation islands ``deck`` derives from the layout, or ``[]``."""
+    if deck is None or deck.substrate_isolation is None:
+        return []
+    from ._layout import region as _region
+    from .erc_islands import sorted_islands
+
+    return sorted_islands(
+        _region(layout, top_cell, deck.substrate_isolation),
+        _region(layout, top_cell, deck.nwell)
+        if deck.substrate_isolation_needs_nwell_ring
+        else None,
+        _region(layout, top_cell, deck.substrate_isolation_wells),
+    )
+
+
 def run_substrate_pass(
     *,
     layout: Any,
@@ -319,6 +335,7 @@ def run_substrate_pass(
     deck: Any,
     deck_name: str | None = None,
     common_native_substrate: bool = False,
+    islands: list[Any],
     tie_l2n: Any,
     tie_circuit: Any,
     tie_layers: list[dict[str, Any]],
@@ -341,33 +358,20 @@ def run_substrate_pass(
     )
     if missing:
         return SubstrateOutcome(missing=missing)
-    from ._layout import region as _region
     from .erc import _declared_same_net_pairs, _same_net_group_ids
-    from .erc_islands import sorted_islands
 
     metal_pairs = {
         (f["net"], f["other_net"])
         for f in erc_findings
         if f["rule"] == "erc.supply_short"
     }
-    declared_islands = (
-        sorted_islands(
-            _region(layout, top_cell, deck.substrate_isolation),
-            _region(layout, top_cell, deck.nwell)
-            if deck.substrate_isolation_needs_nwell_ring
-            else None,
-            _region(layout, top_cell, deck.substrate_isolation_wells),
-        )
-        if deck_derives_isolation
-        else []
-    )
     findings, bodies, joined = substrate_supply_shorts(
         box_region=_isolation_box_region(layout, tie_layers, degenerate_ties),
         tie_l2n=tie_l2n,
         tie_circuit=tie_circuit,
         tie_layers=tie_layers,
         degenerate_ties=degenerate_ties,
-        islands=declared_islands,
+        islands=islands,
         nets_decl=nets_decl,
         group_by_name=_same_net_group_ids(
             nets_decl, _declared_same_net_pairs(nets_decl)

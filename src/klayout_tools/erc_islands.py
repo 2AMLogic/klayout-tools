@@ -9,6 +9,7 @@ dependency.
 from __future__ import annotations
 
 from collections.abc import Iterable
+from typing import NamedTuple
 
 import klayout.db as kdb
 
@@ -271,9 +272,45 @@ def partition_region_by_islands(
     return outside, per_island
 
 
+class TapPartition(NamedTuple):
+    """Substrate-tap diffusion by body, and how each part may be contacted.
+
+    A connectivity graph must keep the slices of a crossing tap apart
+    (#12617). Registering the tap whole joins the cuts on its slices, and
+    connecting a remainder slice to every cut ties it through one that only
+    touches its edge. Use :meth:`conductor` and :meth:`ties`.
+    """
+
+    outside: kdb.Region
+    per_island: list[kdb.Region]
+    #: The parts of taps crossing a split-island edge that lie outside every
+    #: well: on the island's remainder, and beyond the island. They may meet
+    #: only ``loose_joins``.
+    loose: tuple[kdb.Region, kdb.Region]
+    #: ``joins`` less the cuts reaching a well slice of the same tap. It is
+    #: ``joins`` itself when no island is split.
+    loose_joins: kdb.Region | None
+
+    def conductor(self, taps: kdb.Region) -> kdb.Region:
+        """``taps`` less the loose parts: geometry that may meet every cut."""
+        if all(part.is_empty() for part in self.loose):
+            return taps
+        return taps - self.loose[0] - self.loose[1]
+
+    def ties(
+        self, islands: list[kdb.Region], joins: kdb.Region
+    ) -> list[tuple[kdb.Region, kdb.Region]]:
+        """``(tap slice, cuts that may tie it)``: outside, then per island."""
+        rest = joins if self.loose_joins is None else self.loose_joins
+        return [(self.outside, rest)] + [
+            (part, joins if isinstance(island, _SplitWell) else rest)
+            for island, part in zip(islands, self.per_island, strict=True)
+        ]
+
+
 def partition_substrate_taps(
     taps: kdb.Region, islands: list[kdb.Region], *, joins: kdb.Region | None = None
-) -> tuple[kdb.Region, list[kdb.Region]]:
+) -> TapPartition:
     """Assign tap diffusion to bodies, cutting taps at split-island edges.
 
     Only the diffusion inside a split well can tie it (gf180mcu ``ptap_dw``),
@@ -290,29 +327,35 @@ def partition_substrate_taps(
         if isinstance(island, _SplitPiece) and not isinstance(island, _StraddlingGates)
     ]
     if not pieces:
-        return partition_region_by_islands(taps, islands)
-    area, wells = kdb.Region(), kdb.Region()
+        outside, parts = partition_region_by_islands(taps, islands)
+        return TapPartition(outside, parts, (kdb.Region(), kdb.Region()), joins)
+    wells, remainder = kdb.Region(), kdb.Region()
     for _, piece in pieces:
-        area += piece
         if isinstance(piece, _SplitWell):
             wells += piece
+        else:
+            remainder += piece
+    area = wells + remainder
     taps = taps.merged()
     cut = taps.overlapping(area)
     beyond = cut - area
-    other_joins = None
+    crossing = cut.not_inside(wells).not_inside(remainder) - wells
+    loose_joins = None
     if joins is not None:
         # A direct ERC conductor can span several independent taps. Keep
         # its landings on taps that have no contacted well slice of their own.
         well_sites = (cut & wells).interacting(joins)
-        other_joins = joins.not_interacting(well_sites) + (
-            joins & cut.not_overlapping(well_sites)
+        loose_joins = joins.not_interacting(well_sites) + (
+            joins & taps.not_overlapping(well_sites)
         )
-        beyond = beyond.interacting(other_joins)
+        beyond = beyond.interacting(loose_joins)
     outside, parts = partition_region_by_islands(
         taps.not_overlapping(area) + beyond, _whole_islands(islands)
     )
     for index, piece in pieces:
         inside = cut & piece
-        eligible = joins if isinstance(piece, _SplitWell) else other_joins
+        eligible = joins if isinstance(piece, _SplitWell) else loose_joins
         parts[index] = inside if eligible is None else inside.interacting(eligible)
-    return outside, parts
+    return TapPartition(
+        outside, parts, (crossing & remainder, crossing - area), loose_joins
+    )

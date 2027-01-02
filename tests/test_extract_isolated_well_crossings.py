@@ -315,7 +315,7 @@ def test_channel_location_picks_the_piece(channel, active, owner):
 def test_each_slice_of_a_crossing_tap_needs_its_own_contact():
     islands = _split_and_whole_islands()
     taps = _boxes((60, 40, 220, 60), (290, 40, 310, 60))
-    outside, parts = partition_substrate_taps(taps, islands)
+    outside, parts = partition_substrate_taps(taps, islands)[:2]
     assert _bboxes([outside, parts[0], parts[1], parts[3]]) == [
         (200, 40, 220, 60),
         (60, 40, 90, 60),
@@ -325,7 +325,7 @@ def test_each_slice_of_a_crossing_tap_needs_its_own_contact():
     assert parts[2].area() == (20 + 10) * 20  # 90-110 and 190-200
 
     cuts = _boxes((120, 45, 130, 55))
-    outside, parts = partition_substrate_taps(taps, islands, joins=cuts)
+    outside, parts = partition_substrate_taps(taps, islands, joins=cuts)[:2]
     assert outside.is_empty() and parts[0].is_empty() and parts[2].is_empty()
     assert _bboxes([parts[1]]) == [(110, 40, 190, 60)]
 
@@ -333,7 +333,8 @@ def test_each_slice_of_a_crossing_tap_needs_its_own_contact():
 def test_one_cut_can_reach_both_wells_without_tying_the_remainder():
     taps = _boxes((60, 40, 140, 60))
     cuts = _boxes((80, 45, 120, 55))
-    _, parts = partition_substrate_taps(taps, _split_and_whole_islands(), joins=cuts)
+    islands = _split_and_whole_islands()
+    parts = partition_substrate_taps(taps, islands, joins=cuts).per_island
     assert _bboxes(parts[:2]) == [(60, 40, 90, 60), (110, 40, 140, 60)]
     assert parts[2].is_empty()
 
@@ -341,7 +342,8 @@ def test_one_cut_can_reach_both_wells_without_tying_the_remainder():
 def test_a_separate_cut_can_still_tie_the_remainder_of_a_crossing_tap():
     taps = _boxes((60, 40, 140, 60))
     cuts = _boxes((80, 45, 91, 55), (95, 45, 105, 55))
-    _, parts = partition_substrate_taps(taps, _split_and_whole_islands(), joins=cuts)
+    islands = _split_and_whole_islands()
+    parts = partition_substrate_taps(taps, islands, joins=cuts).per_island
     assert _bboxes([parts[0], parts[2]]) == [(60, 40, 90, 60), (90, 40, 110, 60)]
     assert parts[1].is_empty()
 

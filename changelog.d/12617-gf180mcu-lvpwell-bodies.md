@@ -11,7 +11,8 @@
   subsequent `vsubs_iso<n>` numbers. Each well needs its own tap. A tap
   touching only the well edge stays on the remainder. A tap crossing the
   edge needs a contact reaching the part inside the well. That contact
-  cannot also join the tap to the remainder. An NMOS takes the
+  cannot also join the tap to the remainder, and separate cuts on the two
+  parts share a net only through metal. An NMOS takes the
   well its channel lies in, even if its source or drain reaches another. A
   channel lying in two wells keeps an untied body net and adds a warning.
   Body assignment is unchanged for islands with at most one connected
@@ -21,5 +22,6 @@
   `ExtractionDeck.substrate_isolation_wells`. Inside any `DNWELL`, a default
   and a `Dualgate` NMOS sharing an uncontacted diffusion now extract it
   as one net. Shared diffusion area and perimeter follow
-  the physical junction even when metal shorts source to drain. Dummy
+  the physical junction even when metal shorts source to drain or the gate
+  is bent or a ring. Dummy
   markers suppress default NMOS in the isolation passes too (#12648).

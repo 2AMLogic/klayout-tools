@@ -376,17 +376,16 @@ def apportion_shared_sd(
     mixed = _mixed_sd_region(passes)
     if mixed.is_empty():
         return
-    dbu = l2n.internal_layout().dbu
     polygons = list(mixed.each())
     pass_gates = [(g.merged() & g.merged().interacting(mixed)) for g, _sd in passes]
     for device in circuit.each_device():
-        found = _owning_pass(pass_gates, device, dbu)
+        cls = device.device_class()
+        if not all(cls.has_terminal(name) for name in ("S", "G", "D")):
+            continue
+        found = _owning_pass(l2n, pass_gates, device)
         if found is None:
             continue
         owner, gate = found
-        cls = device.device_class()
-        if not (cls.has_terminal("S") and cls.has_terminal("D")):
-            continue
         for polygon in polygons:
             _rescale_for_polygon(l2n, device, polygon, gate, pass_gates, owner)
 
@@ -408,17 +407,22 @@ def _mixed_sd_region(passes: list[tuple[kdb.Region, kdb.Region]]) -> kdb.Region:
 
 
 def _owning_pass(
-    pass_gates: list[kdb.Region], device: kdb.Device, dbu: float
+    l2n: kdb.LayoutToNetlist, pass_gates: list[kdb.Region], device: kdb.Device
 ) -> tuple[int, kdb.Region] | None:
-    """Index of the pass whose gate sits at the device centre, plus that gate."""
+    """Index of the pass that extracted ``device``, plus its gate polygon.
+
+    Read the gate terminal's own shape. The device centre is the centre of
+    the channel's bounding box, which a bent or ring gate need not cover.
+    """
     import klayout.db as kdb
 
-    centre = device.trans.disp
-    cx, cy = round(centre.x / dbu), round(centre.y / dbu)
-    probe = kdb.Region(kdb.Box(cx - 1, cy - 1, cx + 1, cy + 1))
+    channel = kdb.Region()
+    for shape in l2n.shapes_of_terminal(device.terminal_ref("G")).values():
+        channel += shape
     for k, g in enumerate(pass_gates):
-        if not g.interacting(probe).is_empty():
-            return k, g.interacting(probe)
+        gate = g.overlapping(channel)
+        if not gate.is_empty():
+            return k, gate
     return None
 
 
