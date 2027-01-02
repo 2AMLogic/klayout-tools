@@ -3179,6 +3179,7 @@ class _BatchFleetRun:
             interrupted=self.abort.is_set(),
         )
         environment = _batch_common.resumable(environment, self.manifest)
+        environment = capacity_retry.with_refusals(environment, self)
         if self.unfinished:
             environment = sim_batch_shards.with_unfinished(
                 environment, self.unfinished, self.manifest

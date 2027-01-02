@@ -20,6 +20,7 @@ from test_sim_batch import (
 from test_sim_batch_capacity_provenance import _on_clock
 from test_sim_batch_capacity_retry import _fleet, _LaunchAwareRunner, _lost
 from test_sim_batch_refusal import _POOL_ROWS
+from test_sim_batch_resume_submitted_shard import _sharded_request
 
 
 def _budget(in_flight):
@@ -179,6 +180,29 @@ def test_retry_recovers_the_same_job_without_a_stale_refusal(
     assert row["state"] == "collected" and not row.get("last_capacity_refusal")
     assert len(runner.argvs_matching("launch", row["job_id"])) == 2
     assert remote["fleet"][0]["job_id"] == row["job_id"]
+
+
+def test_blocking_attach_updates_the_same_jobs_without_retry_passes(
+    tmp_path, monkeypatch, capsys
+):
+    args, manifest, fleet = _sharded_request(
+        tmp_path, monkeypatch, hosts=2, temperatures=[27, 125]
+    )
+    fleet.launch_outcomes = [fake_completed(returncode=75, stderr=_budget(800))] * 2
+    assert main(args) == EXIT_CORNER_ERRORED
+    capsys.readouterr()
+    jobs = [row["job_id"] for row in _rows(manifest.parent)]
+
+    fleet.launch_outcomes = [fake_completed(returncode=75, stderr=_budget(900))] * 2
+    assert main([*args, "--attach", str(manifest)]) == EXIT_CORNER_ERRORED
+    captured = capsys.readouterr()
+    assert captured.err.count(_budget(900)) == 2
+    remote = json.loads(captured.out)["environment"]["remote"]
+    rows = _rows(manifest.parent)
+    assert [row["job_id"] for row in rows] == jobs
+    assert all(_budget(900) in row["last_capacity_refusal"] for row in rows)
+    assert remote["capacity_refusals"] == [_refusal(row) for row in rows]
+    assert "capacity_retry_passes" not in remote
 
 
 def test_provisioner_text_stays_redacted_and_terminal_safe(
