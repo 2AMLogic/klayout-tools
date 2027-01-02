@@ -1598,6 +1598,7 @@
         "klayout_tools.place_and_route_script",
         "klayout_tools.place_and_route_spef_extract",
         "klayout_tools.place_and_route_spef_macros",
+        "klayout_tools.place_and_route_spef_openrcx",
         "klayout_tools.place_and_route_supply_profiles",
         "klayout_tools.place_and_route_split_cuts",
         "klayout_tools.place_and_route_sta",
@@ -3647,6 +3648,12 @@
       "exporter": "klayout_tools.gen_layer_params",
       "symbol": "_gate_pad_clearance_um",
       "reason": "Issue #11296: the same strip gap reserves the gate landing pad clearance; retire if promoted to a public name."
+    },
+    {
+      "consumer": "klayout_tools.place_and_route_spef_openrcx",
+      "exporter": "klayout_tools._sta_spef_net_names",
+      "symbol": "_spef_net_names",
+      "reason": "Issue #12654: an OpenRCX SPEF is name-mapped, so place-and-route recovers its net names with the reader `klt sta` uses for the same correlation check, rather than a second *NAME_MAP parser."
     }
   ]
 }

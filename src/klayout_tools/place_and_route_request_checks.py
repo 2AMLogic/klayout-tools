@@ -29,6 +29,7 @@ from ._power_activity import validate_power_activity
 from .pdk_io_library import IoLibrary, io_library
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_antenna import check_ratio_margin_repair, validate_ratio_margin
+from .place_and_route_base import _require_extract_deck_for_cell_library
 from .place_and_route_clock import _UNIT_PIN_LINE, ClockConstraints
 from .place_and_route_detailed_route import DetailedRouteSettings
 from .place_and_route_dont_touch import DontTouch, validate_dont_touch
@@ -68,6 +69,7 @@ from .place_and_route_request import (
     _validate_target_stage,
 )
 from .place_and_route_script import _antenna_diode_absent
+from .place_and_route_spef_openrcx import SpefEngine, validate_spef_engine
 from .place_and_route_threads import resolve_threads
 from .place_and_route_timing_repair import TimingRepairMargins, validate_margins
 from .place_and_route_wire_rc import stage_wire_rc_fields
@@ -108,6 +110,8 @@ _ALLOWED_REQUEST_KEYS = (
     "fail_on_skipped_lef_rule",
     "library",
     "post_route_spef",
+    "post_route_spef_engine",
+    "post_route_spef_rules",
     "post_route_sdf",
     "post_route_sdf_time_unit",
     "post_route_sdf_preset_clear_arcs",
@@ -182,6 +186,7 @@ class _RequestLevelChecks(NamedTuple):
     antenna_repair_ratio_margin: int
     fail_on_skipped_lef_rule: bool
     post_route_spef: bool
+    spef_engine: SpefEngine
     portable_paths: bool
     merge_options: dict[str, Any]
     post_route_sdf: bool
@@ -248,13 +253,9 @@ def _validate_request_level(
     does; the rebuild path passes none, where ``pdk.corner`` is already
     ``None`` by the ``rebuild_corners`` exclusivity check.
     """
-    # Deferred: these three live in `place_and_route.py`, which imports this
+    # Deferred: these two live in `place_and_route.py`, which imports this
     # module at its own module scope (same pattern as `_validate_target_stage`).
-    from .place_and_route import (
-        _TECH_LEF_CORNERS,
-        SUPPORTED_ENGINES,
-        _require_extract_deck_for_cell_library,
-    )
+    from .place_and_route import _TECH_LEF_CORNERS, SUPPORTED_ENGINES
 
     threads = resolve_threads(request.get("threads", 1))
     engine = request.get("engine", "openroad")
@@ -409,7 +410,10 @@ def _validate_request_level(
     post_route_sdf_options = _sdf_export.validate_options(
         request, "request.post_route_sdf", post_route_sdf, PlaceAndRouteError
     )
-    if post_route_spef:
+    spef_engine = validate_spef_engine(
+        request, request_dir, post_route_spef, interconnect_corner, threads
+    )
+    if post_route_spef and not spef_engine.openrcx:
         _require_extract_deck_for_cell_library(cell_library, library)
     check_extract_deck_family(
         library, cell_library, requested_corner, variant=pdk_variant, root=pdk_root
@@ -450,6 +454,7 @@ def _validate_request_level(
         antenna_repair_ratio_margin=antenna_repair_ratio_margin,
         fail_on_skipped_lef_rule=fail_on_skipped_lef_rule,
         post_route_spef=post_route_spef,
+        spef_engine=spef_engine,
         portable_paths=portable_paths,
         merge_options=merge_options,
         post_route_sdf=post_route_sdf,

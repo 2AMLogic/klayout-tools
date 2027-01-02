@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.openrcx_pnr_fakes import openrcx_env, pdk_rules, write_rules
 from klayout_tools import place_and_route as flow
 from klayout_tools import place_and_route_threads as threads
 from klayout_tools.cli import main
@@ -67,6 +68,32 @@ def test_every_invocation_and_actual_count(
     } <= set(scripts)
     assert report["environment"]["threads"] == actual
     assert report["stages"][-1]["threads"] == actual
+
+
+@pytest.mark.parametrize("requested", [1, 2])
+def test_openrcx_gets_the_same_count_as_the_stages(tmp_path, monkeypatch, requested):
+    """`post_route_spef_engine: "openrcx"` (issue #12654) launches OpenROAD
+    through `klt extract`'s runner, not a stage's."""
+    request, _ = openrcx_env(tmp_path, monkeypatch, threads=requested)
+    write_rules(pdk_rules(tmp_path, "nom"), 0.25)
+    base = flow.subprocess.run
+    counts = {}
+
+    def run(cmd, **kwargs):
+        result = base(cmd, **kwargs)
+        if "-metrics" in cmd:
+            assert "-threads" in cmd, cmd
+            counts[Path(cmd[-1]).stem] = cmd[cmd.index("-threads") + 1]
+            result.stdout = (
+                f"[INFO ORD-0030] Using {requested} thread(s).\n" + result.stdout
+            )
+        return result
+
+    monkeypatch.setattr(flow.subprocess, "run", run)
+    flow.run_place_and_route(request)
+
+    assert {"openrcx_gcd_route_nom", "pnr_gcd_route_spef"} <= set(counts)
+    assert set(counts.values()) == {str(requested)}
 
 
 def test_legacy_resume_hash():

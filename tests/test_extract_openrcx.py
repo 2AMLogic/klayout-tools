@@ -82,7 +82,8 @@ def _stub_engine(monkeypatch, *, nets=2, stdout=_BANNER, fail=None, during=None)
     corner whose run exits 1; ``nets=None`` writes no SPEF."""
     scripts: dict[str, list[str]] = {}
 
-    def fake(script_path, metrics_path, *, error_cls, repo_root):
+    def fake(script_path, metrics_path, *, error_cls, threads, repo_root):
+        assert threads is None  # a `klt extract` request names no count
         corner = Path(script_path).stem.rsplit("_", 1)[1]
         lines = Path(script_path).read_text(encoding="utf-8").splitlines()
         scripts[corner] = lines

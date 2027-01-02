@@ -52,8 +52,9 @@ def refuse_input_overwrite(outputs: Iterable[str], inputs: Iterable[str]) -> Non
             with contextlib.suppress(OSError):
                 if os.path.samefile(output, source):
                     raise ExtractError(
-                        f"`klt extract` would overwrite its own input '{source}' "
-                        f"when writing '{output}'; choose another 'output_dir'"
+                        f"the OpenRCX run would overwrite its own input '{source}' "
+                        f"when writing '{output}'; move that file, or write to "
+                        "another directory"
                     )
 
 

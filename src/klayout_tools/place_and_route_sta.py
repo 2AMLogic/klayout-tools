@@ -54,7 +54,6 @@ from .place_and_route_base import (
     _SPEF_NET_CHECK_END,
     _SPEF_NET_CHECK_RE,
     PlaceAndRouteError,
-    _require_extract_deck_for_cell_library,
     reported_violation_count,
 )
 from .place_and_route_clock import ClockConstraints
@@ -71,7 +70,8 @@ from .place_and_route_script import (
     _violation_count_lines,
     _wire_rc_lines,
 )
-from .place_and_route_spef_extract import extract_routed_spef
+from .place_and_route_spef_extract import write_routed_spef
+from .place_and_route_spef_openrcx import OpenRcxPass
 from .place_and_route_stage_output import _check_request_errors, _engine_error_message
 from .sdf_time_unit import deliver_for_spef_sta as _deliver_sdf_unit
 
@@ -487,6 +487,7 @@ def _post_route_spef_metrics(
     cell_lef: str | None = None,
     io_lefs: tuple[str, ...] = (),
     library: dict[str, Any] | None = None,
+    openrcx: OpenRcxPass | None = None,
 ) -> dict[str, Any]:
     """``request.post_route_spef``'s own pipeline (issue #948, Epic #700
     Phase 3): extract real per-net R/C from the just-merged routed GDS via
@@ -602,9 +603,8 @@ def _post_route_spef_metrics(
     #961 landed and live later: `docs/cli/place-and-route.md`, "*CONN
     device-terminal pin correlation").
 
-    ``abstract_cell_kwargs`` abstracts macros with resolvable pins (#9312) and
-    the core and I/O library cells (#9324, #12387). Macro and I/O LEF pins use
-    the resolved PDK (#9323). FinFET decks extract flat (#10309).
+    With ``openrcx`` (issue #12654) OpenRCX writes the SPEF from ``def_path``
+    instead: no deck, GDS or ``klt extract`` argument above applies.
 
     Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` when no
     `klt extract --deck` is known (no ``library["extract_deck"]``, #11834, and no
@@ -614,16 +614,16 @@ def _post_route_spef_metrics(
     `openroad` invocation -- the "fail loud, never silently skip" posture of
     `place_and_route`'s per-cell-library tables.
     """
-    extract_deck = _require_extract_deck_for_cell_library(cell_library, library)
-
-    spice_path = os.path.join(output_dir, f"{hdl_toplevel}_route_parasitics.spice")
     spef_path = os.path.join(output_dir, f"{hdl_toplevel}_route.spef")
-    extraction = extract_routed_spef(
+    net_names, engine_fields = write_routed_spef(
+        openrcx,
+        engine_logs,
         gds_path,
-        extract_deck,
+        cell_library,
+        library,
         def_path=def_path,
         top=hdl_toplevel,
-        spice_path=spice_path,
+        spice_path=os.path.join(output_dir, f"{hdl_toplevel}_route_parasitics.spice"),
         spef_path=spef_path,
         declared_pins_of=_def_pin_net_names,
         macros=macros,
@@ -631,9 +631,6 @@ def _post_route_spef_metrics(
         cell_lef=cell_lef,
         io_lefs=io_lefs,
     )
-
-    parasitics = extraction["parasitics"]
-    net_names = sorted({entry["net"] for entry in parasitics["nets"]})
 
     script_path = stage_script_path(output_dir, hdl_toplevel, "route_spef")
     metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_route_spef_metrics.json")
@@ -739,6 +736,7 @@ def _post_route_spef_metrics(
         # Additive (issue #1002): `None` unless `request.post_route_sdf` was
         # `true`, mirroring `spef_path`'s own shape.
         "sdf_path": sdf_path,
+        **engine_fields,  # issue #12654: only when OpenRCX wrote the SPEF
         **unit_fields,
         "worst_slack_ns": round(worst_slack, 5) if worst_slack is not None else None,
         "total_negative_slack_ns": round(tns, 5) if tns is not None else None,

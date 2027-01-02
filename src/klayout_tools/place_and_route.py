@@ -892,6 +892,7 @@ def _run_single_corner(
 
         netlist = engine_netlist(netlist_path, output_dir, error_cls=PlaceAndRouteError)
         cell_lefs = [cell_lef, *io_lefs, *(macro["lef"] for macro in macros)]
+        openrcx = checks.spef_engine.openrcx_pass(pdk_info, tech_lef, cell_lefs)
         _validate_pdn_core_fit(
             floorplan=floorplan,
             power=power,
@@ -1274,9 +1275,9 @@ def _run_single_corner(
         layer_map_info = {key: merge_info[key] for key in ("path", "resolution")}
         model_corners = corners if views.requested else []
         with repair_corners.post_route_sessions(model_corners, macros):
-            # Extract SPEF from the merged GDS and read it in a fresh timing session.
+            # Extract SPEF from the merged GDS, or from the DEF with OpenRCX (#12654).
             if post_route_spef:
-                with explain_spef_layer_map(layer_map_info):
+                with explain_spef_layer_map(None if openrcx else layer_map_info):
                     spef_sta = _post_route_spef_metrics(
                         threads=threads,
                         engine_logs=engine_logs,
@@ -1300,6 +1301,7 @@ def _run_single_corner(
                         pdk_info=pdk_info,
                         cell_lef=cell_lef,
                         io_lefs=io_lefs,
+                        openrcx=openrcx,
                         # Issues #1002/#8332/#12089: that session's `write_sdf`.
                         write_sdf=checks.post_route_sdf,
                         **checks.post_route_sdf_options._asdict(),
@@ -1533,10 +1535,8 @@ def _run_single_corner(
         **_fence_audit.response_fields(
             groups, output_dir, hdl_toplevel, target_stage, PlaceAndRouteError
         ),
-        # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
-        # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the
-        # top-level timing fields; opt-in: `sdf_path` (#1002), `sdf_time_unit` (#8332).
-        # The extraction abstracts `macros` (#9312) and the standard cells (#9324).
+        # Additive field (issue #948): the real-parasitics A/B counterpart to the
+        # top-level timing fields; `null` without `post_route_spef` at `"route"`.
         "spef_sta": spef_sta,
         # Additive field (issue #1091) -- see the construction comment above.
         "power": power_info,
