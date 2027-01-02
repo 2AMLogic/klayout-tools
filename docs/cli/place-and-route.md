@@ -1692,8 +1692,9 @@ plain `global_route` call runs. The after session is a fresh `read_db` of
 the repaired ODB with the same constraints, the global-routing estimate and
 a second `check_antennas`:
 after an incremental session the router's own route state under-reports
-the pins its routes reach (`EST-0026`, which the route stage's own log
-carries after `repair_antennas`), and a fresh process never does.
+the pins its routes reach (`EST-0026`), and a fresh process loads the saved
+guides instead. The route stage avoids the same problem by [reloading the saved
+guides](#nominal-route-timing-and-the-sweep-issue-12633) before its estimate.
 
 **Artifacts.** Everything the repair writes takes the `<hdl_toplevel>_eco`
 stem under the stage root (`outputs.dir` honored, a populated directory
@@ -4288,8 +4289,9 @@ corner names define the sweep. A list of Liberty members forms one merged
 deck for that corner, including when the members live outside the library's
 `lib/` directory. Other libraries use the conventional filename discovery.
 The session loads each selected corner's deck into that corner and re-estimates
-parasitics (`estimate_parasitics -global_routing`, the same estimate the
-single-corner `worst_slack_ns` is already based on) before calling
+parasitics (`estimate_parasitics -global_routing`, on the
+[same basis](#nominal-route-timing-and-the-sweep-issue-12633) as the
+single-corner `worst_slack_ns`) before calling
 `report_worst_slack_metric -setup`/`-hold`. Its clocks are in the `route`
 stage's own [clock mode](#clock-mode-clock_mode-issue-10681). Along with each
 corner's deck it loads every `request.macros[].lib` resolved for that corner
@@ -4395,6 +4397,51 @@ aggregates come from" below).
   sessions alone, over hand-written DEFs — the full flow was not run. The
   one-arc form of both is the `live_openroad` test in
   `tests/test_place_and_route_corner_sweep_macro_lib_live.py`.
+
+### Nominal route timing and the sweep (issue #12633)
+
+The `route` stage's own timing and the sweep use one wire estimate: the route
+guides saved in the stage's checkpoint, timed by `estimate_parasitics
+-global_routing`. So with the nominal corner (`pdk.corner`) swept alone,
+`worst_slack_ns` equals `worst_setup_slack_ns` and `nominal_hold_slack_ns`
+equals `worst_hold_slack_ns`, to the reported 1e-5 ns. `fmax_mhz` is the
+engine's Fmax on that same basis. The stage's total negative slack,
+setup/hold violation counts, clock skew and power use it too. All of them describe `pdk.corner`
+whatever `pdk.sweep_corners` names, including `[]`.
+
+Before this fix the route session estimated from the router's in-memory routes.
+After `repair_antennas` those no longer match the positions of some pins.
+OpenROAD warns `EST-0026 Missing route to pin` and times the net without all of
+its wire, so a path could read as if it had no parasitics. The script now
+empties the in-memory routes first (`read_global_route_segments /dev/null`), and
+OpenROAD loads the saved guides, as it does in every later session. The DEF,
+netlist and guides do not change.
+
+Measured on 2027-01-02 with OpenROAD `26Q3-1510-g6cb3f2b704`. Each design is
+one routed checkpoint. The first is sky130A with 60 flops and a timed hard macro
+(3 diodes inserted), and is the `live_openroad` test in
+`tests/test_place_and_route_nominal_timing_live.py`. The other two are a
+120-flop sky130A ring. The last was forced onto the CUGR detour that `klt`
+falls back to when the first global route uses a fully blocked GCell. On the
+first design `fmax_mhz` moved from 889.186 to 872.555, the value the engine
+reports in the sweep's session:
+
+| Design | Setup / hold WNS (ns) | Route, before | Route, now | Nominal-only sweep | No parasitics |
+|---|---|---:|---:|---:|---:|
+| With a macro, antenna repair | setup | 3.87538 | 3.85394 | 3.85394 | 3.88202 |
+| | hold | 0.44006 | 0.43500 | 0.43500 | 0.42454 |
+| Ring, no repair | setup | 4.23246 | 4.23259 | 4.23259 | 4.33967 |
+| | hold | 0.43206 | 0.43206 | 0.43206 | 0.42701 |
+| Ring, CUGR detour | setup | 4.23814 | 4.25934 | 4.25934 | 4.33967 |
+| | hold | 0.43286 | 0.43218 | 0.43218 | 0.42701 |
+
+On OpenROAD `26Q4-4490-g51b519df38` the first design's route went from 3.86030
+and 0.43613 to 3.85826 and 0.42757, again equal to the sweep's session.
+
+The CUGR row is a limit of the shared basis. OpenROAD does not recover every pin
+from CUGR's saved guides (47 drivers were only partly annotated), so after a
+detour the route stage and the sweep agree but both miss some wire. Use
+`post_route_spef` for timing on the real wires.
 
 ### Per-corner breakdown (`corners`) and request-scoped sweeping (`pdk.sweep_corners`, issue #1092)
 

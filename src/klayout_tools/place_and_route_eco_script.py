@@ -11,8 +11,8 @@ Two OpenROAD sessions, both generated here as plain ``*_lines`` emitters:
 * the **after** session reads that ODB back in a fresh process and measures
   the repaired design against the global-routing estimate -- fresh because
   the router's own route state after an incremental session under-reports
-  the pins its routes reach (``EST-0026``, which the route stage's own log
-  carries too), and a separate ``read_db`` never does.
+  the pins its routes reach (``EST-0026``), and a separate ``read_db`` loads
+  the saved guides instead.
 
 Each session ends its measurements with ``check_antennas`` (issue #11829):
 the repair session on the unedited design, the after session on the repaired
