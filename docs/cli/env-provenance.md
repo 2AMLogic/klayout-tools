@@ -190,7 +190,8 @@ leaked: 1 leak(s) in 1 file(s)
   `"C:/Users\tom\test.gds"`, JSON would read each `\t` as a tab, but the scan
   reports the whole path because it may be an unescaped Windows path. A JSON
   string where a line break directly follows `C:/Users` is therefore reported
-  too.
+  too. A doubled backslash is always a separator, so `project\\t` is a directory
+  named `t`, not a tab.
 - Punctuation such as `,`, `;`, `:`, `=` or a single quote stays part of a path
   unless another home path follows it. The second path is then a separate
   finding.

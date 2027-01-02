@@ -117,6 +117,47 @@ def test_find_leaks_never_drops_a_path_to_a_json_escape(text, matches):
     assert [leak["match"] for leak in ep.find_leaks(text)] == matches
 
 
+@pytest.mark.parametrize(
+    ("log", "matches"),
+    [
+        # JSON doubles the separator before "t", which must not read as a tab.
+        (
+            r"C:\Users\alice\project\t/home/runner/a.gds",
+            [r"C:\\Users\\alice\\project\\t/home/runner/a.gds"],
+        ),
+        (r"project\t/home/runner/a.gds", []),
+        (r"project\u0020/home/runner/a.gds", []),
+        # A real tab still separates two paths, even after a trailing separator.
+        (
+            "C:\\Users\\alice\\project\t/home/runner/a.gds",
+            [r"C:\\Users\\alice\\project", "/home/runner/a.gds"],
+        ),
+        (
+            "C:\\Users\\alice\\project\\\t/home/runner/a.gds",
+            [r"C:\\Users\\alice\\project\\", "/home/runner/a.gds"],
+        ),
+    ],
+)
+@pytest.mark.parametrize("ending", ["", '"}'], ids=["complete", "cut off"])
+def test_cli_scan_pairs_backslashes_before_reading_an_escape(
+    tmp_path, capsys, log, matches, ending
+):
+    record = tmp_path / "record.json"
+    record.write_text(json.dumps({"log": log}).removesuffix(ending))
+    command = ["env-provenance", "scan", str(record)]
+    status = 3 if matches else 0
+
+    assert main(command) == status
+    assert capsys.readouterr().out.splitlines()[: len(matches)] == [
+        f"{record}:1: home-path: {match}" for match in matches
+    ]
+
+    assert main([*command, "--format", "json"]) == status
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["leak_count"] == len(matches)
+    assert [leak["match"] for leak in payload["files"][0]["leaks"]] == matches
+
+
 def test_find_leaks_preserves_trailing_backslashes_and_verbatim_identifiers():
     record = json.dumps({"log": "C:\\Users\\alice\\\nfinished"})
     assert ep.find_leaks(record, extra_identifiers=[r"alice\\\nfinished"]) == [

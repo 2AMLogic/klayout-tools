@@ -7,6 +7,9 @@ settle it, because a plain log line can quote a path too.
 
 Detection therefore never depends on that choice. Every path is found in the
 text as written, and the JSON reading can only end a match sooner.
+
+Both readings pair backslashes from the left. The ``\\\\t`` that JSON writes for
+a directory named ``t`` is a separator and a letter, never a tab.
 """
 
 from __future__ import annotations
@@ -21,7 +24,6 @@ _SPACE_HEX = (
     r"|20(?:0[0-9aA]|2[89fF]|5[fF])|3000)"
 )
 _SPACE_ESCAPE = rf"\\(?:[bfnrt]|u{_SPACE_HEX})"
-_AFTER_SPACE_ESCAPE = rf"(?<=\\[bfnrt])|(?<=\\u{_SPACE_HEX})"
 
 # A placeholder such as /Users/<author> is not a plausible user name.
 _NAME = r"[A-Za-z0-9._-]+"
@@ -37,12 +39,16 @@ _NEXT_HOME = (
     rf"(?:[^\w\s.\\/~-]{_POSIX_HOME}|[^\w\s.\\/-]{_WINDOWS_HOME}"
     rf"|{_SPACE_ESCAPE}{_ANY_HOME})"
 )
-_TAIL = rf'[^\s"]*?(?=$|[\s"]|{_NEXT_HOME})'
+# Backslash pairs are taken whole, so no escape starts at the second of a pair.
+_TAIL = rf'(?:[^\s"\\]|\\{{1,2}}+)*?(?=$|[\s"]|{_NEXT_HOME})'
 # One pattern for both styles, so C:/Users/tom is not also found as /Users/tom.
-_HOME_PATH_RE = re.compile(
-    rf"(?:(?<![\w.-])|{_AFTER_SPACE_ESCAPE}){_WINDOWS_HOME}(?:(?=[\\/]){_TAIL})?"
-    rf"|(?:(?<![\w./~-])|{_AFTER_SPACE_ESCAPE}){_POSIX_HOME}(?:(?=/){_TAIL})?"
+_HOME_PATH = (
+    rf"(?:{_WINDOWS_HOME}(?:(?=[\\/]){_TAIL})?"
+    rf"|(?<![/~]){_POSIX_HOME}(?:(?=/){_TAIL})?)"
 )
+_HOME_PATH_RE = re.compile(_HOME_PATH)
+# The first branch skips a backslash pair outside a path and leaves group 1 unset.
+_SCAN_RE = re.compile(rf"\\\\|(?:(?<![\w.-])|{_SPACE_ESCAPE})({_HOME_PATH})")
 
 _JSON_ESCAPE = r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})'
 _JSON_ESCAPE_RE = re.compile(_JSON_ESCAPE)
@@ -67,7 +73,9 @@ def _blank_space_escapes(string: re.Match[str]) -> str:
 def find_home_paths(line: str) -> list[str]:
     """Return each home path in ``line`` once, in order and as spelled there."""
     as_json = _JSON_STRING_RE.sub(_blank_space_escapes, line) if "\\" in line else line
-    return [
-        (_HOME_PATH_RE.match(as_json, path.start()) or path)[0]
-        for path in _HOME_PATH_RE.finditer(line)
-    ]
+    paths = []
+    for found in _SCAN_RE.finditer(line):
+        if found[1]:
+            json_path = _HOME_PATH_RE.match(as_json, found.start(1))
+            paths.append(json_path[0] if json_path else found[1])
+    return paths
