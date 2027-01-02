@@ -288,8 +288,14 @@ def test_a_stopped_sibling_keeps_its_slot_without_a_status_read(
     def read(argv, timeout_s):
         if scenario.reads_sibling(argv) and scenario.gave_up:
             late.append(argv)
-        refused = any(index == 0 for index, *_ in scenario.attempts)
-        if signalled or not refused or not any(a.endswith(target) for a in argv):
+        refused = [job for index, job, *_ in scenario.attempts if index == 0]
+        if (
+            signalled
+            or not refused
+            or not scenario.running.is_set()
+            or not any(a.endswith(target) for a in argv)
+            or not (target == "--json" or refused[0] in " ".join(argv))
+        ):
             return None
         signalled.append(argv)
         return _interrupt_client(scenario, subprocess_run, marker, timeout_s)
