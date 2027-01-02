@@ -11,7 +11,9 @@ from pathlib import Path
 import pytest
 
 from helpers.spot_launch_fake import running_worker, write_key
+from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_service_record import OPEN_REQUESTS_FILENAME
 
 REPO = "example-org/example-oscillator"
 ISSUE = "412"
@@ -60,3 +62,21 @@ def write_request(tmp_path: Path, **overrides) -> Path:
     path = tmp_path / "request.json"
     path.write_text(json.dumps(request))
     return path
+
+
+def refused(path, outdir, **kwargs) -> sim.SimError:
+    """The error a run into ``outdir`` ends with."""
+    with pytest.raises(sim.SimError) as caught:
+        sim.run_sim(str(path), artifacts_dir=str(outdir), **kwargs)
+    return caught.value
+
+
+def open_ids(outdir) -> list[str | None]:
+    """The job ids ``outdir`` still records, one per job of each open run."""
+    runs = json.loads((outdir / OPEN_REQUESTS_FILENAME).read_text())["open"]
+    return [job["job_id"] for jobs in runs.values() for job in jobs]
+
+
+def readied(worker) -> list[str]:
+    """The job ids whose inputs were marked uploaded: what may be launched."""
+    return [path.split("/")[3] for _, path, _ in worker.called("POST", "/ready")]
