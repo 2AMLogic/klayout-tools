@@ -34,13 +34,13 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import replace
 from functools import partial
 from typing import Any
 
 from . import _warn
-from .output_lock import OutputLockError, owns_run
+from .output_lock import OutputLockError, hold_output_dir, owns_run
 from .sim import SimError, run_sim
 from .sim_batch_errored_retry import refuse_set_member
 from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
@@ -86,6 +86,18 @@ MANIFEST_FILENAME = "set-manifest.json"
 
 #: Seconds between the set's checks for a stalled / interrupted member.
 SET_POLL_INTERVAL_S = 1.0
+
+
+def _manifest_lock(path: str) -> AbstractContextManager[str]:
+    # The lock follows symlinks, but the first flush replaces the link itself.
+    if os.path.islink(path):
+        raise SimError(
+            f"--batch-set cannot replace a symbolic link at {path}. "
+            "Pass a distinct -o/--outdir",
+            carried=(path,),
+        )
+    hint = "when starting a different set, pass a distinct -o/--outdir"
+    return hold_output_dir(os.path.realpath(path), hint=hint)
 
 
 def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
@@ -432,34 +444,35 @@ def run_sim_set(
         if aggregate_path
         else manifest_dir
     )
-    manifest = _Manifest(
-        os.path.join(manifest_dir, MANIFEST_FILENAME), request_paths, dirs
-    )
     workers = min(max_in_flight, len(request_paths))
     launch_budget = _launch_budget(run_kwargs.get("capacity_wait_s"))
-    requests = _execute_members(
-        request_paths,
-        manifest,
-        workers,
-        launch_budget,
-        lambda i, tracker: _run_one(
-            i,
-            request_paths[i],
-            dirs[i],
-            run,
-            run_kwargs,
+    manifest_path = os.path.join(manifest_dir, MANIFEST_FILENAME)
+    # Members can live outside this directory, so their locks do not suffice.
+    with _manifest_lock(manifest_path):
+        manifest = _Manifest(manifest_path, request_paths, dirs)
+        requests = _execute_members(
+            request_paths,
             manifest,
+            workers,
+            launch_budget,
+            lambda i, tracker: _run_one(
+                i,
+                request_paths[i],
+                dirs[i],
+                run,
+                run_kwargs,
+                manifest,
+                capacity_retries,
+                sleep,
+                attaches[i],
+                tracker,
+                reference_dir if portable_paths else None,
+                retry_interrupted,
+                launch_budget_s=launch_budget,
+                cancel=cancel,
+            ),
             capacity_retries,
-            sleep,
-            attaches[i],
-            tracker,
-            reference_dir if portable_paths else None,
-            retry_interrupted,
-            launch_budget_s=launch_budget,
-            cancel=cancel,
-        ),
-        capacity_retries,
-    )
+        )
 
     # A previously absent file can now resolve through a filesystem case alias.
     _check_aggregate_destination(aggregate_path, dirs, reports=portable_paths)
