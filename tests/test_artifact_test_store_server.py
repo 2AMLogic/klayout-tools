@@ -181,7 +181,7 @@ def test_a_malformed_broker_call_is_a_bad_request(server, op, body):
     assert (status, answer["error"]) == (400, "bad_request")
 
 
-@pytest.mark.parametrize("path", ["/v1/stat", "/klt-test-store/v1/list", "/"])
+@pytest.mark.parametrize("path", ["/v1/stat", "/klt-test-store/v1/rename", "/"])
 def test_an_unknown_route_is_not_found(server, path):
     status, answer = _request(server, "POST", path, b"{}", DECLARED)
 
@@ -246,7 +246,7 @@ FULL = {
         ({"refuse": {"status": 403, "message": 1}}, "refuse.message must be a string"),
         ({"refuse": {"status": 403, "ops": []}}, "refuse.ops must list one or more"),
         ({"refuse": {"status": 403, "ops": "put"}}, "refuse.ops must list one or more"),
-        ({"refuse": {"status": 403, "ops": ["list"]}}, "refuse.ops must list one"),
+        ({"refuse": {"status": 403, "ops": ["rename"]}}, "refuse.ops must list one"),
         ({"refuse": {"status": 403, "ops": [{}]}}, "refuse.ops must list one"),
         ({"refuse": {"status": 403, "ops": ["put", []]}}, "refuse.ops must list"),
         ({"refuse": {"status": 403, "ops": [None]}}, "refuse.ops must list one"),

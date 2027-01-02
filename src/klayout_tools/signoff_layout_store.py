@@ -34,6 +34,8 @@ from .signoff_records import _valid_local_path
 from .signoff_store_pin import _graded_checkout_root
 
 _VERDICTS = ("ok", "missing", "hash_mismatch", "size_mismatch", "key_mismatch")
+#: Top-level keys of a presence report and of a stopped run's partial results.
+_WEAKER_CHECK_MARKERS = ("rehashed", "incomplete", "partial", "checked_count")
 _LAYOUT_CHECKS = ["stream_readable", "top_cell_non_empty", "dbu_on_grid"]
 
 
@@ -85,9 +87,15 @@ def _recorded_ok(report: Any, manifest: str, entry: dict[str, Any]) -> bool:
     """A completed store run with one unambiguous ok for this exact member.
 
     Other objects can have failed. Validate the summary against the rows,
-    then consult only the layout's result.
+    then consult only the layout's result. Only ``mode: "store"`` records
+    re-hashed bytes: a presence check (``mode: "presence"``) compared keys
+    and sizes alone, and a run that stopped early wrote an error, whose
+    ``partial`` results are marked ``incomplete`` (#12599). A document that
+    carries either marker is refused whatever its ``mode`` says.
     """
     if not isinstance(report, dict) or report.get("mode") != "store":
+        return False
+    if any(marker in report for marker in _WEAKER_CHECK_MARKERS):
         return False
     rows = report.get("entries")
     if (

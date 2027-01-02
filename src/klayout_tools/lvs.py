@@ -356,6 +356,7 @@ from .lvs_pin_options import (  # noqa: F401 -- _parse_layout_rename_declared_pi
     _layout_pin_options_replay,
     _parse_layout_rename_declared_pins,
     parse_layout_pin_options,
+    pin_report_fields,
 )
 from .lvs_pin_order_check import pin_order_source_checks
 from .lvs_placeholder_values import (  # noqa: F401 -- re-exported for lvs callers
@@ -2115,6 +2116,7 @@ def rerun_lvs_report(
             "ignored_layers",
             "warnings",
             "pin_set_difference",
+            "def_pin_promotion",  # Issue #12590
             "top_cell_pins",  # Legacy Netgen requests replay with an explicit opt-out.
             "mismatches_omitted",
             "sg13g2_passive_pairing",
@@ -2218,10 +2220,9 @@ def _resolve_layout(
     ``abstracted_cells`` (issue #2853) is inline extraction's
     ``--abstract-cells`` report (always ``[]`` for the ``layout.netlist``
     shape, and whenever ``abstraction`` carries no patterns).
-    ``pin_options_echo`` (issue #8203) records the pin restrictions inline
-    extraction applied -- see
-    :func:`klayout_tools.lvs_pin_options._layout_pin_options_echo`; ``{}``
-    for the ``layout.netlist`` shape, where none run.
+    ``pin_options_echo`` is the report's layout pin fields
+    (:func:`klayout_tools.lvs_pin_options.pin_report_fields`, issues #8203
+    and #12590); ``{}`` for the ``layout.netlist`` shape, where none run.
     ``placeholder_value_classes`` (issue #9361) is the ``layout.form:
     "subckt-call"`` conversion's placeholder-value report, which
     :func:`~klayout_tools.lvs_placeholder_values._apply_layout_placeholder_values`
@@ -2381,7 +2382,7 @@ def _resolve_layout(
                     {},
                     state.get("pin_renames"),
                     state.get("abstracted_cells") or [],
-                    pin_options.echo,
+                    pin_report_fields(pin_options.echo, state.get("def_pin_promotion")),
                     {},
                 )
             if checkpoint_out is not None:
@@ -2507,6 +2508,7 @@ def _resolve_layout(
                 state={
                     "abstracted_cells": list(_abstracted_cells),
                     "pin_renames": _pin_renames,
+                    "def_pin_promotion": _def_pin_promotion,  # issue #12590
                     "coverage": dict(coverage or {}),
                 },
                 port_labels=port_labels,
@@ -2520,7 +2522,7 @@ def _resolve_layout(
             _net_label_positions,
             _pin_renames,
             _abstracted_cells,
-            pin_options.echo,
+            pin_report_fields(pin_options.echo, _def_pin_promotion),
             {},
         )
 
@@ -3865,11 +3867,9 @@ def _parse_layout_def_pins(
     layout_spec: Mapping[str, Any], request_dir: str
 ) -> tuple[frozenset[str] | None, str | None]:
     """``request.layout.def_pins`` (issue #4347), the counterpart of ``klt
-    extract --def-pins``: a DEF path (resolved against the request
-    document's directory) whose ``PINS`` section yields the declared
-    top-level port net names. Returns ``(names, path as given)``, or
-    ``(None, None)`` when absent. Inline extraction only; a DEF without a
-    parseable ``PINS`` section is an error, as for ``klt extract``."""
+    extract --def-pins``: a DEF path (relative to the request document) whose
+    ``PINS`` section yields the declared ports. Returns ``(names, path as
+    given)`` or ``(None, None)``. Inline only; no parseable ``PINS`` is an error."""
     raw = layout_spec.get("def_pins")
     if raw is None:
         return None, None
@@ -3892,7 +3892,7 @@ def _parse_layout_def_pins(
             "section -- pass the routed DEF `klt place-and-route` wrote for "
             "this layout (its own response.def_path)"
         )
-    return frozenset(names), raw
+    return names, raw  # the set itself: it carries the record names (#12590)
 
 
 def _is_reader_placeholder_circuit(circuit: Any) -> bool:
