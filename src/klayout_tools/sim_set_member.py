@@ -373,7 +373,10 @@ def _raise_exhausted_stall(
         return
     job_id = tracker.expired_pending_job(budget_s)
     if job_id is not None and _withdrawal_probe(path, tracker)(job_id) == "pending":
-        raise SimError(not_launched_message(job_id, budget_s), code=NOT_LAUNCHED_CODE)
+        message = tracker.snapshot().uncollected_message(job_id)
+        raise SimError(
+            message or not_launched_message(job_id, budget_s), code=NOT_LAUNCHED_CODE
+        )
 
 
 def _require_pending(state: str | None) -> None:

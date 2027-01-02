@@ -2,7 +2,9 @@
 
 import json
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import jsonschema
 import pytest
@@ -13,7 +15,7 @@ from klayout_tools.sim_batch_observer import current_job_observer
 from test_sim_batch import _fake_report, _write_set
 from test_sim_batch_set_forwarding import _patch_set_run
 from test_sim_set_interrupted_retry import _interrupted, _report
-from test_sim_set_shard_grace import _FakeClock
+from test_sim_set_shard_grace import _FakeClock, _scheduler
 from test_sim_set_stall_retry import SET_SCHEMA_PATH, _fast_scan, _shards
 
 #: Evidence that the stalled job may have an instance, before its first poll.
@@ -188,6 +190,75 @@ def test_job_launched_after_the_stall_gets_no_cancel_advice(
     assert _shards(entry) == {"late": "pending"}
     assert "--job-status late" in text
     assert "--cancel" not in text and "still pending" not in text
+
+
+def _stall_first_member(tmp_path, monkeypatch, members):
+    """Drive one occupied slot through abandonment without a wall-clock wait."""
+    clock = _FakeClock()
+    monkeypatch.setattr(sim_set_runtime, "time", SimpleNamespace(monotonic=clock))
+    scheduler = _scheduler(tmp_path, clock, members=members)
+    tracker = scheduler.trackers[0]
+    with scheduler.cond:
+        assert scheduler._next_index() == 0
+        tracker.on_job("late")
+        clock.now += 11
+        scheduler._scan_stalled()
+    assert scheduler.abandoned == {0}
+    return scheduler, tracker, clock
+
+
+def test_confirmed_job_finishes_as_the_set_reads_its_final_state(tmp_path, monkeypatch):
+    """A terminal update just after the snapshot must not erase the evidence
+    that was already present when the shard was still pending."""
+    scheduler, tracker, _ = _stall_first_member(tmp_path, monkeypatch, 1)
+    tracker.on_launched("late", True)
+    lock = tracker._lock
+
+    @contextmanager
+    def finish_after_first_read():
+        with lock:
+            yield
+        tracker._lock = lock
+        tracker.on_state("late", "done")
+
+    tracker._lock = finish_after_first_read()
+    scheduler._finalize_stalls()
+    (entry,) = scheduler.results
+    assert tracker.summary(None)[0]["last_state"] == "done"
+    assert _shards(entry) == {"late": "pending"}
+    message = entry["error"]["message"]
+    assert "confirmed an allocation" in message and "--job-status late" in message
+    assert "still pending" not in message and "--cancel" not in message
+
+
+@pytest.mark.parametrize("launch", [*_LAUNCHES, "at_exit"])
+def test_one_held_slot_uses_the_same_launch_evidence_for_every_member(
+    tmp_path, monkeypatch, launch
+):
+    """An uncertain launch still holds the only slot. The grace window limits
+    the wait for that slot, even when the fleet never reports another state."""
+    scheduler, tracker, clock = _stall_first_member(tmp_path, monkeypatch, 3)
+    observer = tracker.observer("request", tracker.on_job, 0, 10)
+    if launch != "at_exit":
+        _LAUNCHES[launch](observer)
+    with scheduler.cond:
+        clock.now += 9
+        scheduler._scan_stalled()
+        assert scheduler.pending == [1, 2]
+        clock.now += 2
+        scheduler._scan_stalled()
+    assert scheduler.started == {0} and scheduler.pending == []
+    assert tracker.held_job() == "late"
+    if launch == "at_exit":
+        # The acknowledgement can also land after the admission decision.
+        observer.on_launched("late", False)
+    scheduler._finalize_stalls()
+    for index, entry in enumerate(scheduler.results):
+        assert entry["job_ids"] == (["late"] if index == 0 else [])
+        assert entry["error"]["code"] == "not_launched"
+        message = entry["error"]["message"]
+        assert "--job-status late" in message
+        assert "--cancel" not in message and "still pending" not in message
 
 
 def test_dispatch_stopped_by_the_stall_keeps_the_refusal(tmp_path, monkeypatch, capsys):

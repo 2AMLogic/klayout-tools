@@ -22,7 +22,7 @@ from .sim_portable import portable_report
 from .sim_set_slot_watch import watch_held_slot
 from .sim_set_stall import (
     NOT_LAUNCHED_CODE,
-    held_slot_message,
+    HeldSlot,
     not_launched_message,
     reconcile_stall,
 )
@@ -140,16 +140,12 @@ class _Manifest:
     def finalize(
         self, index: int, *, extra_job_ids: Iterable[str] = (), **fields: Any
     ) -> dict[str, Any]:
-        """Freeze a member against worker writes and return the recorded state.
-        The scheduler alone can replace a provisional stall at set exit (#12638).
-        ``extra_job_ids`` -- ids seen elsewhere (the shard tracker) but not
-        yet recorded -- are appended before the freeze (issue #8567), to a new
-        list: the recorded one may be a worker's own (issue #12160).
-        Issue #8585: the scalar ``job_id`` is then derived from the final id
-        list, as ``_unfinished_entry`` does for the envelope -- ``_record_job``
-        writes the list and the scalar in two flushed steps, so a freeze
-        between them would otherwise keep a scalar that contradicts
-        ``job_ids``."""
+        """Freeze worker writes. Only the scheduler can revise a stall (#12638).
+
+        Merge tracker-only IDs into a new list so the worker's own list stays
+        intact (#8567, #12160). Derive the scalar again because the freeze can
+        land between the two writes in ``_record_job`` (#8585).
+        """
         with self._lock:
             entry = self._entries[index]
             entry.update(fields)
@@ -284,6 +280,7 @@ class _MemberScheduler:
         # A stall frees the worker slot subject to the admission gate. Its
         # result stays provisional until the final snapshot (#12638).
         self._stalls: dict[int, str] = {}  # member index -> stalled job ID
+        self._blocked_by: HeldSlot | None = None
         self._returned: dict[int, dict[str, Any]] = {}
         self._publication = threading.Lock()
         #: Abandoned members whose vacated slot is not re-filled yet (#11334).
@@ -386,16 +383,15 @@ class _MemberScheduler:
                 break
             self.owed.discard(index)
             self._spawn()
+        if not self.pending or any(self.results[i] is None for i in self.started):
+            return  # a live worker can still drain the queue (#6278)
         for index, abandoned_at in sorted(self.abandoned_at.items()):
             tracker = self.trackers[index]
             job_id = tracker.held_job(budget, since_floor=abandoned_at)
             if job_id is None:
                 continue  # every held job is still inside its grace window
-            if any(self.results[i] is None for i in self.started):
-                return  # a live worker is still draining self.pending (#6278)
-            message = held_slot_message(
-                job_id, index, budget, outstanding=bool(tracker.outstanding_jobs)
-            )
+            self._blocked_by = HeldSlot(index, job_id, budget, tuple(self.pending))
+            message = self._blocked_by.reason()
             while self.pending:
                 self._finish(self.pending.pop(0), NOT_LAUNCHED_CODE, message)
             self.owed.clear()
@@ -439,13 +435,17 @@ class _MemberScheduler:
     def _finalize_stalls(self) -> None:
         """Take the final snapshot without waiting for any abandoned worker."""
         with self.cond, self._publication:
+            indices = set(self._stalls)
+            if hold := self._blocked_by:
+                indices.add(hold.holder)
+            snapshots = {i: self.trackers[i].snapshot() for i in indices}
+            if hold:
+                hold.finalize(self.results, snapshots[hold.holder])
             for index, job_id in self._stalls.items():
-                stalled, tracker = self.results[index], self.trackers[index]
+                stalled = self.results[index]
                 assert stalled is not None
-                shards = tracker.summary(None)
-                _, unfinished = tracker.unfinished_snapshot()
                 entry = reconcile_stall(
-                    job_id, stalled, self._returned.get(index), shards, unfinished
+                    job_id, stalled, self._returned.get(index), snapshots[index]
                 )
                 if entry == stalled:
                     continue

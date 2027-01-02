@@ -18,7 +18,7 @@ from .sim_batch_observer import (
     JobObserver,
 )
 from .sim_errors import ShardDispatchClosed
-from .sim_set_stall import RetrySignal, _Stall, _unallocated_pending
+from .sim_set_stall import RetrySignal, ShardSnapshot, _Stall, _unallocated_pending
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -234,32 +234,24 @@ class _ShardTracker:
         self,
         now: float,
         budget_s: float,
-        since_floor: float | None = None,
         *,
         include_acknowledged: bool = False,
     ) -> str | None:
-        """First pending job past its budget in this snapshot (lock held). A
-        closed member has no retry left to await (#12638)."""
+        """First job eligible for a stall or retry in a live member (lock held)."""
         for job_id, job in self._active_jobs():
-            since = job["since"]
-            if since_floor is not None:
-                since = max(since, since_floor)
             if (
                 _unallocated_pending(job)
-                and not (job.get("awaiting_retry") and not self._closed)
+                and not job.get("awaiting_retry")
                 and not job.get("launch_queued")
                 and (include_acknowledged or not job.get("defer_unconfirmed"))
-                and now - since > budget_s
+                and now - job["since"] > budget_s
             ):
                 return job_id
         return None
 
-    def stalled_job(
-        self, budget_s: float, since_floor: float | None = None
-    ) -> str | None:
-        """For the admission gate, age held jobs from at least the abandonment."""
+    def stalled_job(self, budget_s: float) -> str | None:
         with self._lock:
-            return self._stalled_job(self._clock(), budget_s, since_floor)
+            return self._stalled_job(self._clock(), budget_s)
 
     def expired_pending_job(self, budget_s: float) -> str | None:
         """A worker can verify a pending job after an unconfirmed launch."""
@@ -374,19 +366,26 @@ class _ShardTracker:
     def held_job(
         self, budget_s: float | None = None, since_floor: float = 0.0
     ) -> str | None:
-        """A job still holding an abandoned member's slot, optionally past grace."""
+        """A job holding this slot, optionally past the queue's grace window.
+
+        The same holds count for both checks. Even a paid launch with an
+        unknown outcome can outlast grace. That ends the wait for the slot
+        without authorizing a replacement or a retry (#12638).
+        """
         with self._lock:
-            if self._outstanding:
-                for job_id, job in self._active_jobs():
-                    if job["last_state"] not in BATCH_TERMINAL_STATES and (
-                        budget_s is None
-                        or self._clock() - max(since_floor, job["since"]) > budget_s
-                    ):
-                        return job_id
-                return None
-        if budget_s is None:
-            return self.pending_job()
-        return self.stalled_job(budget_s, since_floor=since_floor)
+            for job_id, job in self._active_jobs():
+                state = job["last_state"]
+                held = (
+                    state not in BATCH_TERMINAL_STATES
+                    if self._outstanding
+                    else state == "pending"
+                )
+                if held and (
+                    budget_s is None
+                    or self._clock() - max(since_floor, job["since"]) > budget_s
+                ):
+                    return job_id
+        return None
 
     def admit_dispatch(self) -> None:
         """A queued shard may submit or launch only while its member is open."""
@@ -473,26 +472,14 @@ class _ShardTracker:
                 if job["last_state"] not in BATCH_TERMINAL_STATES
             }
 
-    def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
-        """Per-shard rows (job id order of first sight); shards a
-        ``--collect-partial`` read left unfinished carry the state it read."""
+    def snapshot(self) -> ShardSnapshot:
+        """Copy the observations and retry history under one lock (#12638)."""
         with self._lock:
-            jobs = {
-                k: {
-                    x: y
-                    for x, y in v.items()
-                    if x in ("last_state", "interrupted_observations", "error")
-                }
-                for k, v in self._jobs.items()
-            }
-        remote = ((report or {}).get("environment") or {}).get("remote") or {}
-        for shard in remote.get("unfinished_shards") or ():
-            if isinstance(shard, dict) and shard.get("job_id"):
-                jobs.setdefault(
-                    str(shard["job_id"]),
-                    {
-                        "last_state": str(shard.get("state") or "unknown"),
-                        "interrupted_observations": 0,
-                    },
-                )
-        return [{"job_id": job_id, **row} for job_id, row in jobs.items()]
+            return ShardSnapshot(
+                {key: job.copy() for key, job in self._jobs.items()},
+                self._retired_jobs | self._historical_jobs,
+                bool(self._outstanding),
+            )
+
+    def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
+        return self.snapshot().summary(report)

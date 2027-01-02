@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any, Literal, NamedTuple
 
+from .sim_batch_contract import BATCH_TERMINAL_STATES
 from .sim_batch_refusal import LAUNCH_UNKNOWN, RETRYABLE_LAUNCH_CODES
 from .sim_batch_staged import launch_evidence
 
@@ -19,6 +20,58 @@ class _Stall(NamedTuple):
     job_id: str
     held: bool
     failure: tuple[str, dict[str, Any]] | None
+
+
+class ShardSnapshot(NamedTuple):
+    """One member's shard history, including evidence omitted from public rows."""
+
+    jobs: dict[str, dict[str, Any]]
+    superseded: set[str]
+    outstanding: bool
+
+    def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Public rows in first-seen order, including unfinished partial reads."""
+        jobs: dict[str, dict[str, Any]] = {
+            job_id: {
+                key: job[key]
+                for key in ("last_state", "interrupted_observations", "error")
+                if key in job
+            }
+            for job_id, job in self.jobs.items()
+        }
+        remote = ((report or {}).get("environment") or {}).get("remote") or {}
+        for shard in remote.get("unfinished_shards") or ():
+            if isinstance(shard, dict) and shard.get("job_id"):
+                jobs.setdefault(
+                    str(shard["job_id"]),
+                    {
+                        "last_state": str(shard.get("state") or "unknown"),
+                        "interrupted_observations": 0,
+                    },
+                )
+        return [{"job_id": job_id, **row} for job_id, row in jobs.items()]
+
+    def evidence(self, job_id: str) -> str | None:
+        job = self.jobs[job_id]
+        return launch_evidence(job, job.get("launch_error"))
+
+    def uncollected_message(self, job_id: str) -> str | None:
+        """A job that may have launched needs a status check before any action."""
+        if evidence := self.evidence(job_id):
+            return (
+                f"batch job {job_id} exceeded the launch wait budget and its report "
+                f"has not been collected ({evidence}) -- "
+                f"check it with klt sim --job-status {job_id}"
+            )
+        return None
+
+    def unfinished(self) -> dict[str, dict[str, Any]]:
+        return {
+            job_id: job
+            for job_id, job in self.jobs.items()
+            if job_id not in self.superseded
+            and job["last_state"] not in BATCH_TERMINAL_STATES
+        }
 
 
 def _unallocated_pending(job: dict[str, Any]) -> bool:
@@ -56,25 +109,46 @@ def not_launched_message(job_id: str, budget_s: float) -> str:
     )
 
 
-def held_slot_message(
-    job_id: str, index: int, budget: float | None, *, outstanding: bool
-) -> str:
-    """Explain why the set could not submit the remaining members."""
-    grace = f" past its {budget:g}s grace window" if budget is not None else ""
-    state = "still pending"
-    advice = _pending_job_advice(job_id)
-    if outstanding:
-        state = "still outstanding"
-        advice = (
-            f"check it with klt sim --job-status {job_id}. If it is still "
-            f"pending, cancel it with klt sim --cancel {job_id}, then "
-            "submit the request again"
+class HeldSlot(NamedTuple):
+    """The one job cited by all members left in the queue at set exit."""
+
+    holder: int
+    job_id: str
+    budget: float | None
+    blocked: tuple[int, ...]
+
+    def reason(self) -> str:
+        grace = (
+            f" past its {self.budget:g}s grace window"
+            if self.budget is not None
+            else ""
         )
-    return (
-        f"batch job {job_id} of abandoned member {index} is {state}{grace}; "
-        "not submitting the remaining members while it holds fleet "
-        f"capacity -- {advice}"
-    )
+        return (
+            f"batch job {self.job_id} of abandoned member {self.holder} held fleet "
+            f"capacity{grace}. The remaining members were not submitted"
+        )
+
+    def finalize(
+        self, results: list[dict[str, Any] | None], snapshot: ShardSnapshot
+    ) -> None:
+        """Use the stalled member's final evidence for every blocked row."""
+        message = f"{self.reason()} -- {self._advice(snapshot)}"
+        for index in self.blocked:
+            row = results[index]
+            if row and row["error"]["code"] == NOT_LAUNCHED_CODE:
+                row["error"]["message"] = message
+
+    def _advice(self, snapshot: ShardSnapshot) -> str:
+        job_id = self.job_id
+        if evidence := snapshot.evidence(job_id):
+            return f"{evidence} -- check it with klt sim --job-status {job_id}"
+        if snapshot.outstanding:
+            return (
+                f"check it with klt sim --job-status {job_id}. If it is still "
+                f"pending, cancel it with klt sim --cancel {job_id}, then "
+                "submit the request again"
+            )
+        return _pending_job_advice(job_id)
 
 
 def _job_fields(ids: Iterable[str]) -> dict[str, Any]:
@@ -86,41 +160,35 @@ def reconcile_stall(
     job_id: str,
     stalled: dict[str, Any],
     returned: dict[str, Any] | None,
-    shards: list[dict[str, Any]],
-    unfinished: dict[str, dict[str, Any]],
+    snapshot: ShardSnapshot,
 ) -> dict[str, Any]:
     """Prefer the worker's own result, never a file left by another run.
 
     A dispatch stopped by this very stall is still a refusal. A report can omit
     the job of a shard it lost, so each ``unfinished`` job (active, with its
     launch evidence) stays named; cancelled and superseded ones are not in it.
-    For a worker that raised without naming outstanding jobs, keep every ID.
+    An error without explicit recovery IDs keeps the current attempts, even
+    failed jobs. Replaced attempts belong only in the shard history (#12160).
     """
-    states = {shard["job_id"]: shard["last_state"] for shard in shards}
-    seen = [*stalled["job_ids"], *states]
-    if (
-        returned is not None
-        and (returned["error"] or {}).get("code") != NOT_LAUNCHED_CODE
-    ):
-        entry = dict(returned)
-        if returned["report"] is not None or returned["job_ids"]:
-            seen = [*returned["job_ids"], *unfinished]
-        if returned["report"] is not None:
-            # The closure can replace the refusal as the reason a shard was lost.
-            refused = RETRYABLE_LAUNCH_CODES & {
-                job.get("launch_error") for job in unfinished.values()
-            }
-            if codes := sorted(refused.union(returned.get("refused_codes", ()))):
-                entry["refused_codes"] = codes
-        return {**entry, **_job_fields(seen)}
+    seen = [*stalled["job_ids"], *snapshot.jobs]
+    if returned is None or (returned["error"] or {}).get("code") == NOT_LAUNCHED_CODE:
+        entry = {**stalled, **_job_fields(seen), "shards": snapshot.summary(None)}
+        if message := snapshot.uncollected_message(job_id):
+            entry["error"] = {"code": NOT_LAUNCHED_CODE, "message": message}
+        return entry
 
-    entry = {**stalled, **_job_fields(seen), "shards": shards}
-    job = unfinished.get(job_id, {"last_state": states[job_id]})
-    if evidence := launch_evidence(job, job.get("launch_error")):
-        message = (
-            f"batch job {job_id} exceeded the launch wait budget and its report "
-            f"has not been collected ({evidence}) -- "
-            f"check it with klt sim --job-status {job_id}"
-        )
-        entry["error"] = {"code": NOT_LAUNCHED_CODE, "message": message}
+    unfinished = snapshot.unfinished()
+    ids = [*returned["job_ids"], *unfinished]
+    if returned["report"] is None:
+        recovery = ids if returned["job_ids"] else seen
+        current = (key for key in recovery if key not in snapshot.superseded)
+        return {**returned, **_job_fields(current)}
+
+    entry = {**returned, **_job_fields(ids)}
+    # The closure can replace the refusal as the reason a shard was lost.
+    refused = RETRYABLE_LAUNCH_CODES & {
+        job.get("launch_error") for job in unfinished.values()
+    }
+    if codes := sorted(refused.union(returned.get("refused_codes", ()))):
+        entry["refused_codes"] = codes
     return entry

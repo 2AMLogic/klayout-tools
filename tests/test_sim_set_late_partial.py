@@ -20,7 +20,15 @@ from test_sim_batch_set_forwarding import _patch_set_run
 from test_sim_set_interrupted_retry import _interrupted, _report
 from test_sim_set_partial_capacity_retry import _corner_fleet
 from test_sim_set_shard_grace import _FakeClock
-from test_sim_set_stall_retry import BUDGET_S, SET_SCHEMA_PATH, _fast_scan, _shards
+from test_sim_set_stall_retry import (
+    BUDGET_S,
+    SET_SCHEMA_PATH,
+    _Cancel,
+    _fast_scan,
+    _shards,
+    queued_probe,  # noqa: F401 (pytest fixture)
+)
+from test_sim_set_unsupported_withdrawal import _UnsupportedCancel
 
 
 class _LateSet:
@@ -173,12 +181,48 @@ def test_late_report_omits_cancelled_and_superseded_jobs():
     tracker.retire_for_retry(["withdrawn"])
     tracker.retire_for_retry(["superseded"], queued=True)
     tracker.on_state("done", "done")
-    _, unfinished = tracker.unfinished_snapshot()
     returned = {"error": None, "report": "r.json", "job_ids": ["done"]}
-    entry = reconcile_stall(
-        "queued", {"job_ids": jobs}, returned, tracker.summary(None), unfinished
-    )
+    entry = reconcile_stall("queued", {"job_ids": jobs}, returned, tracker.snapshot())
     assert entry["job_ids"] == ["done", "queued"] and entry["job_id"] is None
+
+
+@pytest.mark.usefixtures("queued_probe")
+@pytest.mark.parametrize(
+    ("withdraw", "original_state"),
+    [(_Cancel, "cancelled"), (_UnsupportedCancel, "pending")],
+)
+@pytest.mark.parametrize(
+    ("code", "state"),
+    [("batch_no_capacity", "pending"), ("batch_job_failed", "failed")],
+)
+def test_late_raised_error_keeps_only_the_replacement_job(
+    tmp_path, monkeypatch, code, state, withdraw, original_state
+):
+    """The first job was withdrawn or superseded. Only its replacement belongs
+    in recovery IDs if the scan closed the member before it raised (#12160)."""
+    jobs = iter(["original", "replacement"])
+    cancel = withdraw()
+
+    def member(path, **kwargs):
+        job_id = next(jobs)
+        observer = current_job_observer()
+        observer.on_job(job_id)
+        if job_id == "original":
+            raise sim.SimError("full", code="batch_no_capacity")
+        late.stall()
+        observer.on_state(job_id, state)
+        raise sim.SimError("second attempt failed", code=code)
+
+    paths = _write_set(tmp_path, 2)
+    late = _LateSet(tmp_path, monkeypatch, paths, member)
+    monkeypatch.setitem(sim_set.run_sim_set.__kwdefaults__, "cancel", cancel)
+    monkeypatch.setitem(sim_set.run_sim_set.__kwdefaults__, "sleep", lambda _: None)
+    envelope, entry, row = late.run("--capacity-retries", "1")
+    assert cancel.calls == [(paths[0], "original")]
+    assert entry["error"]["code"] == row["error_code"] == code
+    assert envelope["refused_codes"] == [code]
+    assert _shards(entry) == {"original": original_state, "replacement": state}
+    assert entry["job_ids"] == ["replacement"] and entry["job_id"] == "replacement"
 
 
 def test_refusal_after_the_stall_still_ends_the_unstarted_members(
