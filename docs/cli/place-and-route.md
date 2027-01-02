@@ -10129,6 +10129,11 @@ klt place-and-route request.json --job-status klt-par-21e626e21a04 --format json
 # 3. Wait for the job, install its artifacts, report as a blocking run would.
 klt place-and-route request.json --backend batch \
     --attach .klt/place-and-route/par-submit.json
+
+# 3b. The same from another checkout or host, which has no manifest: the job
+#     id and the `request_sha256` that step 1 printed.
+klt place-and-route request.json --backend batch \
+    --attach klt-par-21e626e21a04 --request-sha256 REQUEST_SHA256
 ```
 
 | Flag | Does | Never |
@@ -10136,6 +10141,7 @@ klt place-and-route request.json --backend batch \
 | `--submit-only` | The blocking run's preflight, upload and launch (and `--wait-for-capacity`), then writes `.klt/place-and-route/par-submit.json` and exits `0`. | Poll, collect or install anything. |
 | `--job-status JOB_ID` | One status read, the one `klt sim --job-status` makes. The payload is `klt sim --job-status`'s (`state`, `terminal`, `instance`, `running_seconds`, `stale`, ...). Exit `0` whenever the read succeeded, whatever state the *job* is in. | Submit, launch or collect. |
 | `--attach MANIFEST` | Waits for the manifest's job (bounded by `request.batch.poll_timeout_s`), installs its artifacts into `.klt/place-and-route/` — a failed job's partial stage tree into `failed-<job_id>/` there, see below — and emits the report a blocking run emits, `environment.remote` included; the exit code is the blocking run's (`0` ok, `1` failed or a confirmed open). | Launch a job, or run OpenROAD here. |
+| `--attach JOB_ID --request-sha256 DIGEST` | The same collection where the manifest is not available: the job is named by its id, and the request must hash to the digest the submit printed (issue #12597; see "Collecting without the manifest" below). | Launch a job, run OpenROAD here, or write a manifest. |
 
 `--submit-only` and `--attach` take the **same request** and `--backend batch`
 (`--pdk` too, when the submit used it); `--job-status` takes the request for
@@ -10150,12 +10156,16 @@ the bucket, region and profile it resolves.
 | `job_id`, `job_uri` | The fleet job; read it with `--job-status`. |
 | `bucket`, `region`, `jobs_prefix` | Where it was submitted. |
 | `launched_at` | UTC launch time. |
-| `request_sha256` | Digest of the flow-defining request (below). |
+| `request_sha256` | Digest of the flow-defining request (below). Save it with `job_id` to collect from another checkout. |
 | `manifest_path` | The `par-submit.json` to pass to `--attach`. |
 | `target_stage` | The stage the job runs through. |
 
-**The manifest** is the only state the two sessions share, so a new session
-needs nothing but it and the request file. It holds `schema_version`, `job_id`,
+The text output prints the same `job_id` and `request_sha256`, and both
+collect commands.
+
+**The manifest** holds everything a later session in the same checkout needs
+besides the request file. A session that cannot reach it collects with the job
+id and the digest instead ("Collecting without the manifest" below). It holds `schema_version`, `job_id`,
 `bucket`, `region`, `jobs_prefix`, `launched_at`, `request` (the request's file
 name), `request_sha256`, `deck_content_hash`, `repair_deck_hashes`, `hdl_toplevel`, `target_stage`,
 `image_profile` and the requested `job_timeout_s` (`null` for the default).
@@ -10189,15 +10199,80 @@ the bucket, region and jobs prefix must match the submitted job.
 
 | `error.code` | When |
 | --- | --- |
-| `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
-| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, `repair_deck_hashes`, `image_profile` or `job_timeout_s`, or names a job id outside `[A-Za-z0-9._-]`. |
-| `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. |
+| `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; `--request-sha256` without `--attach`, or with `--submit-only` or `--job-status`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
+| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, `repair_deck_hashes`, `image_profile` or `job_timeout_s`, or names a job id outside `[A-Za-z0-9._-]`. Also a `--request-sha256` value that is not 64 lowercase hex digits. |
+| `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. With `--request-sha256`: the request does not hash to the digest, it names another image profile than the job was submitted with, or the job's own record is not a place-and-route submit of this request. |
+| `batch_job_id_invalid` | `--job-status`, or `--attach` with `--request-sha256`, was given an id outside `[A-Za-z0-9._-]` (a manifest path, for one). |
+| `batch_unknown_job` | `--attach` with `--request-sha256`: the resolved bucket and jobs prefix hold no `job.json` for the id (never submitted, another bucket, profile or region, or expired). |
 | `par_manifest_write_failed` | The job launched but its manifest could not be written. |
 | `batch_poll_timeout` | `--attach` waited out `request.batch.poll_timeout_s`; the job may still finish and the manifest stays valid, so attach again later. |
 
 Every other batch failure (`batch_job_failed`, `batch_deck_mismatch`,
 `batch_no_capacity`, ...) carries its usual code, from `--submit-only` or
 `--attach` alike, and nothing ever falls back to a local OpenROAD run.
+
+##### Collecting without the manifest (`--attach JOB_ID --request-sha256 DIGEST`, issue #12597)
+
+`par-submit.json` is written under the submitting checkout's
+`.klt/place-and-route/`, which is neither uploaded nor committed. A job that
+runs for hours is often collected somewhere else: on another host, or in a
+fresh worktree that has the request and fleet access but not that file.
+Collect it there with two values from the submit:
+
+```bash
+# Session 1, checkout A: submit, and save `job_id` and `request_sha256`.
+klt place-and-route request.json --backend batch --submit-only --format json
+
+# Session 2, checkout B: the same request and fleet settings, no `.klt/`.
+klt place-and-route request.json --job-status klt-par-21e626e21a04
+klt place-and-route request.json --backend batch --format json \
+    --attach klt-par-21e626e21a04 --request-sha256 REQUEST_SHA256
+```
+
+**Save at submit:** `job_id` and `request_sha256`. Nothing else is needed: not
+the bucket, region, jobs prefix or `job_uri`, and no hand-written manifest.
+
+**Session 2 needs** the request document, the fleet settings the submit used
+(`request.batch`, `KLT_BATCH_*` or `batch-fleet.env`, as for `--job-status`),
+and `--pdk` when the submit passed it. The request's input files are not
+read. Artifacts are installed under checkout B's `.klt/place-and-route/`, the
+report, `environment.remote` and exit code are those of the manifest form,
+and no manifest is written. Without `--request-sha256`, `--attach` still
+takes a manifest path and nothing else; an id is not guessed at.
+
+Every check below runs before the job is polled or anything is installed:
+
+1. **The request against the digest.** The request's digest, computed as
+   described above, must equal `DIGEST`. That value comes from the submitting
+   session and is not recomputed from the job, so a changed `seed` or another
+   submit's digest fails with `par_manifest_mismatch` before the fleet is
+   read. `threads`, the poll interval and the other `batch` fields may differ.
+2. **The job exists.** The bucket, region and jobs prefix resolve from the
+   request and the environment. An id they do not hold fails at once with
+   `batch_unknown_job`, instead of being polled until the budget runs out.
+3. **Profile and timeout.** The digest leaves `batch` out, so the image
+   profile and the job timeout are read from the job's own `job.json`
+   (`image_profile`, `timeout_seconds`). They apply where the request omits
+   them, as a manifest's saved values do: the report names the profile the
+   job ran on, and the default poll budget covers the submitted timeout. A
+   request that names another `batch.image_profile` fails with
+   `par_manifest_mismatch`. A `batch.job_timeout_s` it names is used as
+   given, as with a manifest.
+4. **The job is this request's.** The request the runner answered (the job's
+   uploaded `inputs/request.json`) must agree with this one on every
+   flow-defining field. `batch` and `threads` are left out as in the digest,
+   and so are each macro's `lef`, `gds`, `lib` and `liberty` paths, which the
+   upload rewrites to archive members. A job id paired with another submit's
+   digest, or an id that names another verb's job, fails with
+   `par_manifest_mismatch` naming what differs.
+5. **Liberty decks.** There is no saved `deck_content_hash` or
+   `repair_deck_hashes`, so both are resolved on the collecting host with
+   `--pdk-root` or normal PDK discovery, as for a blocking run and for an
+   older manifest without those fields. A host that cannot resolve a deck
+   skips that comparison. A host whose PDK install differs from the fleet
+   image's fails with `batch_deck_mismatch` after the job ends: point
+   `--pdk-root` at the matching install, or collect with the manifest. The
+   runner's confirmation of `pdk.repair_corners` is checked either way.
 
 #### What a failed job recovers (issue #11572)
 

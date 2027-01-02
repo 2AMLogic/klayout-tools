@@ -52,6 +52,7 @@ from ._report_verify import get_path
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_cells import default_variant_shipping
 from .place_and_route import PlaceAndRouteError
+from .place_and_route_batch_job import resolve_fleet_config
 from .place_and_route_corner_decks import (
     reaches_repair_stage,
     repair_corner_names,
@@ -213,6 +214,28 @@ def unit_deck_hashes(
         else _local_repair_deck_hashes(unit, variant, root)
     )
     return nominal, repair
+
+
+def submitted_config(
+    request: dict[str, Any],
+    pdk_variant: str | None,
+    image_profile: str,
+    job_timeout_s: float | None,
+) -> tuple[dict[str, Any], sim_batch.BatchConfig]:
+    """The request and fleet config for collecting a job submitted on
+    ``image_profile`` with ``job_timeout_s``. Each applies only where the
+    request's own ``batch`` names none, so a collecting session may omit them."""
+    batch: dict[str, Any] = {"image_profile": image_profile}
+    if job_timeout_s is not None:
+        batch["job_timeout_s"] = job_timeout_s
+    request = {**request, "batch": {**batch, **(request.get("batch") or {})}}
+    config = resolve_fleet_config(
+        request,
+        pdk_variant,
+        _par_batch._job_timeout_s(request),
+        _par_batch._NO_FALLBACK,
+    )
+    return request, config
 
 
 @dataclasses.dataclass(frozen=True)
@@ -417,4 +440,5 @@ __all__ = [
     "single_unit_request",
     "stage_dir",
     "submit_single",
+    "submitted_config",
 ]

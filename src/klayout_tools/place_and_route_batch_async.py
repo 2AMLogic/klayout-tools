@@ -30,7 +30,6 @@ from .place_and_route import (
 )
 from .place_and_route_batch_job import (
     PAR_IMAGE_PROFILES,
-    resolve_fleet_config,
     with_capacity_wait_override,
 )
 from .sim_errors import SimError
@@ -331,20 +330,12 @@ def attach(
 ) -> dict[str, Any]:
     """Wait for the manifest's job, install its artifacts and return its report."""
     # Deferred for the same reason as in `submit_only`.
-    from . import place_and_route_batch as _par_batch
     from . import place_and_route_batch_single as _single
 
     manifest = read_manifest(manifest_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    batch = {"image_profile": manifest["image_profile"]}
-    if manifest.get("job_timeout_s") is not None:
-        batch["job_timeout_s"] = manifest["job_timeout_s"]
-    request = {**request, "batch": {**batch, **(request.get("batch") or {})}}
-    config = resolve_fleet_config(
-        request,
-        pdk_variant,
-        _par_batch._job_timeout_s(request),
-        _par_batch._NO_FALLBACK,
+    request, config = _single.submitted_config(
+        request, pdk_variant, manifest["image_profile"], manifest.get("job_timeout_s")
     )
     unit = _single.single_unit_request(request, corner, request_dir)
     _check_manifest_matches(manifest, manifest_path, unit, config)
@@ -406,13 +397,18 @@ def run_async(
     capacity_wait_s: float | None,
     pdk_variant: str | None,
     pdk_root: str | None = None,
+    request_sha256: str | None = None,
 ) -> dict[str, Any]:
     """The ``--submit-only`` / ``--attach`` branch of ``run_place_and_route``:
     resolve the backend, refuse what the async forms cannot represent, then
-    submit or collect the one job."""
+    submit or collect the one job. With ``request_sha256``, ``attach_manifest``
+    is the job id and there is no manifest (issue #12597)."""
     # Deferred for the same reason as in `submit_only`.
     from . import place_and_route_batch as _par_batch
+    from . import place_and_route_batch_attach_job as _by_id
 
+    if request_sha256 is not None and attach_manifest is None:
+        raise _refuse("--request-sha256", "requires --attach JOB_ID")
     selected = _par_batch.resolve_backend(
         backend, request, units=len(rebuild_corners) if rebuild_corners else 1
     )
@@ -428,7 +424,8 @@ def run_async(
     request = with_capacity_wait_override(request, capacity_wait_s, selected)
     corner = rebuild_corners[0] if rebuild_corners else None
     if attach_manifest is not None:
-        return attach(
+        collect = attach if request_sha256 is None else _by_id.collector(request_sha256)
+        return collect(
             request_path,
             request,
             corner,
@@ -453,12 +450,14 @@ def run_place_and_route_async(
     threads: int | str | None = None,
     resume: bool = False,
     capacity_wait_s: float | None = None,
+    request_sha256: str | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """``run_place_and_route`` for ``--submit-only`` / ``--attach``.
 
     Returns the ``status: "submitted"`` payload for ``submit_only`` and, for
-    ``attach`` (a manifest path), the report a blocking run would. Like
+    ``attach`` (a manifest path, or the job id beside the submit's
+    ``request_sha256``), the report a blocking run would. Like
     ``run_place_and_route`` it owns ``.klt/place-and-route/`` for the whole
     call (:func:`klayout_tools.output_lock.hold_output_dir`), so it cannot
     interleave with a competing run on the same request directory. Raises
@@ -480,6 +479,7 @@ def run_place_and_route_async(
         capacity_wait_s=capacity_wait_s,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
+        request_sha256=request_sha256,
     )
 
 
