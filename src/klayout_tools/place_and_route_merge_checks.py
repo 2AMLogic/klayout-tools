@@ -106,11 +106,13 @@ def check_empty_and_orphan_cells(
     macros: list[dict[str, Any]],
     placed: frozenset[str],
     library: LibraryMergeInfo,
-) -> None:
+) -> list[str]:
+    """Validate the hierarchy and return placed LEF-only macro masters."""
     # A shared master has a physical view if any placement declares one.
     declared = {macro["cell_name"] for macro in macros}
     physical = {macro["cell_name"] for macro in macros if macro["gds"] is not None}
-    allowed_empty = (declared - physical) | (library.empty_macro_leaves - placed)
+    lef_only = declared - physical
+    allowed_empty = lef_only | (library.empty_macro_leaves - placed)
     # Another view's same-named cell does not stand in for a declared view.
     undefined: dict[str, str] = {}
     for name, path in library.undefined_masters:
@@ -141,6 +143,7 @@ def check_empty_and_orphan_cells(
         raise PlaceAndRouteError(
             "DEF/GDS merge produced orphan cells: " + ", ".join(orphans[:10])
         )
+    return sorted(placed & lef_only)
 
 
 def check_die_area_bounds(
