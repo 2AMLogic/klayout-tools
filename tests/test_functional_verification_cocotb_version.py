@@ -17,6 +17,7 @@ from test_functional_verification import (
     _base_request,
     _sdf_request,
     _setup_inputs,
+    _write_proposals,
     _write_request,
 )
 
@@ -38,6 +39,7 @@ def runner(monkeypatch):
 
     monkeypatch.setattr(fv, "_check_icarus_python_runtime", unexpected)
     monkeypatch.setattr(fv, "_engine_version", unexpected)
+    monkeypatch.setattr(fv, "_check_required_tool", unexpected)
     return fake
 
 
@@ -52,6 +54,29 @@ def test_unsupported_version_precedes_even_sdf_probes(
     assert exc.value.code == "missing_optional_dependency"
     assert version in str(exc.value)
     assert runner.build_kwargs is None and runner.test_kwargs is None
+
+
+def test_mutations_reject_unsupported_cocotb_before_tool_probe(
+    tmp_path, monkeypatch, runner
+):
+    _setup_inputs(tmp_path)
+    request = _write_request(
+        tmp_path / "request.json",
+        _base_request(requires_tools=[{"name": "iverilog", "version": "13.0"}]),
+    )
+    proposals = _write_proposals(
+        tmp_path / "proposals.json", {"scope": ["gcd.v"], "proposals": []}
+    )
+    monkeypatch.setitem(sys.modules, "cocotb", SimpleNamespace(__version__="2.0.1"))
+    output = tmp_path / "out"
+
+    with pytest.raises(fv.FunctionalVerificationError) as exc:
+        fv.run_functional_verification_with_mutations(request, proposals, str(output))
+
+    assert exc.value.code == "missing_optional_dependency"
+    assert "2.0.1" in str(exc.value)
+    assert runner.build_kwargs is None and runner.test_kwargs is None
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("fmt", ["json", "text"])
