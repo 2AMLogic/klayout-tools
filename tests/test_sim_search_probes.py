@@ -9,7 +9,8 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from helpers.tool_probes import SKIP_NO_NGSPICE
-from klayout_tools import sim
+from klayout_tools import sim, sim_search_progress
+from klayout_tools.sim_reassess import reassess_report
 from test_sim_batch import (
     _batch_request,
     _FakeRunner,
@@ -118,6 +119,85 @@ def test_matching_init_output_is_not_a_probe(tmp_path):
     assert corner["status"] == "pass", corner["diagnostics"]
     log = Path(corner["artifacts"]["log"]).read_text()
     assert log.index("klt_s0_probe 42 0.875 1") < log.index("klt_s0_begin")
+    (trip,) = corner["measurements"]
+    assert trip["value"] == 0.3125
+    _replay(trip["search"])
+
+
+_TRAN = {"kind": "tran", "args": "1n 10n"}
+
+
+@pytest.mark.parametrize("probe", [{"kind": "op"}, _TRAN], ids=["op", "tran"])
+@pytest.mark.parametrize("target", [{"param": "drive"}, {"source": "Ib"}])
+@pytest.mark.parametrize("name", ["const.klt_s0_x", "bias"])
+def test_search_output_cannot_replace_a_measurement(tmp_path, name, target, probe):
+    bias = {
+        "name": name,
+        "spice": f".meas tran {name} find v(x) at=5n",
+        "limits": {"min": 0.1},
+    }
+    trip = {"name": "trip", "search": {**_SEARCH, **target, "analysis": probe}}
+    request = _request(tmp_path, [bias, trip], body=_BODY, analysis=_TRAN)
+
+    (corner,) = sim.run_sim(str(request))["corners"]
+
+    bias, trip = corner["measurements"]
+    assert bias["value"] == 0
+    assert bias["status"] == corner["status"] == "fail"
+    assert trip["value"] == 0.3125 and trip["status"] == "pass"
+    _replay(trip["search"])
+
+
+_RAMP = ".param top=1\nV1 x 0 PWL(0 0 10n {top})\nR1 x 0 1\n"
+_HALF = {"name": "half", "spice": ".meas tran half when v(x)=0.5 rise=1"}
+_TOP = {
+    "name": "top",
+    "search": {
+        **_SEARCH,
+        "param": "top",
+        "analysis": _TRAN,
+        "predicate": {"expr": "v(x) > 0.3"},
+    },
+}
+
+
+def test_probe_miss_is_not_a_measurement_miss(tmp_path, monkeypatch):
+    options = {"keep_artifacts": True}
+    request = _request(
+        tmp_path, [_HALF, _TOP], body=_RAMP, analysis=_TRAN, options=options
+    )
+
+    report = sim.run_sim(str(request))
+
+    (corner,) = report["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    half, top = corner["measurements"]
+    assert half["value"] == pytest.approx(5e-9)
+    _replay(top["search"])
+    log = Path(corner["artifacts"]["log"]).read_text()
+    assert "measure  half  when(WHEN) : out of interval" in log
+
+    # Older reports lost this value to a probe's miss. The retained log does not
+    # show that the main analysis missed its target.
+    with monkeypatch.context() as patch:
+        patch.setattr(sim_search_progress, "log_before_searches", lambda _, log: log)
+        report = sim.run_sim(str(request))
+    assert report["corners"][0]["measurements"][0]["value"] is None
+    archive = tmp_path / "report.json"
+    archive.write_text(json.dumps(report))
+    (row,) = reassess_report(str(request), str(archive), ["half"])["reassess"][
+        "candidates"
+    ]
+    assert (row["outcome"], row["reason"]) == ("retained", "not_a_window_miss")
+
+
+def test_oversized_begin_marker_is_ordinary_output(tmp_path):
+    options = {"ngspice_init": ["echo klt_s" + "1" * 4301 + "_begin"]}
+    request = _request(tmp_path, [_TRIP], body=_BODY, options=options)
+
+    (corner,) = sim.run_sim(str(request))["corners"]
+
+    assert corner["status"] == "pass", corner["diagnostics"]
     (trip,) = corner["measurements"]
     assert trip["value"] == 0.3125
     _replay(trip["search"])

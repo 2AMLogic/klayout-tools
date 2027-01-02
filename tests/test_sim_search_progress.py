@@ -142,6 +142,37 @@ def test_clause_ignores_a_probe_outside_its_own_search(log):
     assert "search 'first' started" in clause
 
 
+@pytest.mark.parametrize("index", ["1" * 4301, "00", "\u0661"])
+def test_malformed_marker_does_not_start_a_section(index):
+    stray = f"klt_s{index}_begin\n"
+    log = f"{stray}v = 1\nklt_s0_begin\n{stray}klt_s0_probe 0 0 0\n" + _state(0)
+
+    outcome = sim_search.extract_corner_searches(ONE, log)[1]
+
+    assert outcome.value is not None
+    assert outcome.probes == [{"round": 0, "input": 0, "predicate": False}]
+    assert sim_search_progress.killed_clause(ONE, log).startswith(FINISHED)
+    assert sim_search_progress.log_before_searches(ONE, log) == f"{stray}v = 1\n"
+    # With only malformed markers there are no sections at all.
+    assert sim_search_progress.search_logs(stray) == ({}, {}, {})
+
+
+@pytest.mark.parametrize(
+    "spec, log, before",
+    [
+        (TWO, "v = 1\nklt_s0_begin\nv = 2\nklt_s1_begin\nv = 3\n", "v = 1\n"),
+        # A matching line printed by options.ngspice_init hides nothing.
+        (ONE, "klt_s0_begin\nv = 1\nklt_s0_begin\n", "klt_s0_begin\nv = 1\n"),
+        (ONE, "klt_s7_begin\nv = 1\n", "klt_s7_begin\nv = 1\n"),
+        # No search declared, so no section is a search's.
+        (ONE[:1], "klt_s0_begin\nv = 1\n", "klt_s0_begin\nv = 1\n"),
+    ],
+    ids=["two-searches", "preamble", "undeclared", "no-search"],
+)
+def test_ordinary_output_ends_at_the_first_search(spec, log, before):
+    assert sim_search_progress.log_before_searches(spec, log) == before
+
+
 def test_log_without_begin_markers_is_read_whole():
     log = "klt_s0_probe 0 0 0\n" + _state(0) + "klt_s1_probe 0 0 1\n"
 

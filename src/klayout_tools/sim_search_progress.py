@@ -16,18 +16,23 @@ import re
 from typing import Any, TypedDict
 
 _STATE_FIELDS = ("lo", "hi", "n", "st", "x")
+# A search index exactly as the deck writes it. Anything else, such as a run of
+# digits too long for int(), is ordinary output and does not end a section.
+_INDEX = "(?:0|[1-9][0-9]{0,8})"
 # Match one contiguous print, including the newline after x. At EOF even a
 # valid number like "3" can be the start of "3.750000000000000e-01".
 _STATE_RE = re.compile(
-    r"^[ \t]*(?P<prefix>(?:const\.)?klt_s(?P<k>\d+))"
+    r"^[ \t]*(?P<prefix>(?:const\.)?klt_s(?P<k>"
+    + _INDEX
+    + "))"
     + r"[ \t]*(?P=prefix)".join(
         rf"_{field}[ \t]*=[ \t]*(?P<{field}>\S+)[ \t]*\r?\n" for field in _STATE_FIELDS
     ),
     re.MULTILINE,
 )
-_BEGIN_RE = re.compile(r"^[ \t]*klt_s(\d+)_begin[ \t]*\r?$", re.MULTILINE)
+_BEGIN_RE = re.compile(rf"^[ \t]*klt_s({_INDEX})_begin[ \t]*\r?$", re.MULTILINE)
 _PROBE_RE = re.compile(
-    r"^[ \t]*klt_s(\d+)_probe[ \t]+(\d+)[ \t]+(\S+)[ \t]+(-1|0|1)[ \t]*$",
+    rf"^[ \t]*klt_s({_INDEX})_probe[ \t]+(\d+)[ \t]+(\S+)[ \t]+(-1|0|1)[ \t]*$",
     re.MULTILINE,
 )
 
@@ -106,6 +111,19 @@ def search_logs(
         if (observed := parse_probes(section).get(k)) is not None:
             probes[k] = observed
     return logs, states, probes
+
+
+def log_before_searches(measurements_spec: list[dict[str, Any]], log_text: str) -> str:
+    """What the engine printed before the first search, which the deck runs last.
+
+    Ordinary measurements are read from this part only. ngspice repeats every
+    ``.meas`` card in a probe of the same analysis kind, and the final state can
+    share a ``.meas`` name. The last marker wins, as in :func:`search_logs`, so
+    a matching line in the preamble hides nothing."""
+    if all(spec.get("search") is None for spec in measurements_spec):
+        return log_text
+    starts = [m.start() for m in _BEGIN_RE.finditer(log_text) if int(m[1]) == 0]
+    return log_text[: starts[-1]] if starts else log_text
 
 
 def killed_clause(measurements_spec: list[dict[str, Any]], log_text: str) -> str:

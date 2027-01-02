@@ -4919,10 +4919,10 @@ def _run_corner(
         # their own report output (Xyce upper-cases, but
         # `_parse_xyce_measurements` lower-cases its keys to normalize that).
         # `_harvest_measurement_value` folds the requested `name` to lower-case
-        # on a miss for both engines and both measurement forms (#2546), so a
-        # `spice`-form `Vout` still harvests from `vout = ...`. The *response*
-        # below still echoes the caller's original `name` spelling.
-        measurement_values = _parse_engine_measurements(log_text, engine)
+        # on a miss for both engines and both forms (#2546); the *response* still
+        # echoes the caller's spelling. Output of a search is not harvested.
+        main_log = sim_search_progress.log_before_searches(measurements_spec, log_text)
+        measurement_values = _parse_engine_measurements(main_log, engine)
         # Reduce the corner's private rawfiles before cleanup. Only the
         # results leave the worker, independently of keep_artifacts.
         crossings = sim_crossings.extract_corner_crossings(
@@ -4968,7 +4968,7 @@ def _run_corner(
                 measurement_values,
                 measurements_spec,
                 analysis=analysis,
-                log_text=log_text,
+                log_text=main_log,
                 is_xyce=is_xyce,
                 save_mode=_effective_save_mode(save_mode, diagnostics),
                 crossings=crossings,

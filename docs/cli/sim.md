@@ -16254,7 +16254,8 @@ statistics and `klt yield` consume it like any measurement:
   graded against `limits` like any scalar. Computing it takes no extra probe.
   The `search` object reports the target, `direction`, `iterations`, `lo`, `hi`,
   `converged` and `probes`. The search runs after the corner's own `analysis`
-  and its other measurements.
+  and its other measurements. Those keep the values of that analysis, even
+  though ngspice repeats each `.meas` card in every probe of the same kind.
 - **Probe history.** Read `corners[].measurements[].search.probes` in order
   for each named search, even with `options.keep_artifacts: false`. Round 0
   checks the original `lo` then `hi`. Midpoint attempts start at round 1.
