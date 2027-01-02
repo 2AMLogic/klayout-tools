@@ -14,3 +14,13 @@ modules, the test command and the result in the PR test plan or review
 evidence, or why it could not be run. PR CI collects no coverage, so a floor
 breach otherwise surfaces only when the merge queue ejects the PR. Builders,
 Doctors and Judges all apply this.
+
+<!-- BEGIN REPO-SKILLS -->
+This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.31.16 installed —
+general repository hygiene and environment workflows invoked as `/repo-<command>` in
+Antigravity CLI (`agy`) or `$repo-<command>` in Codex CLI. Run `/repo-help` (`$repo-help`
+in Codex) for the command list, or see `.agents/skills/repo/SKILL.md` for the full guide.
+Hygiene commands apply safe, reversible fixes by default and report each change; run with
+`--ask` to review first, and `--prune` to allow irreversible removals. Managed by
+`install.sh` — edit outside the markers only.
+<!-- END REPO-SKILLS -->

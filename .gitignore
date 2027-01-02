@@ -74,6 +74,9 @@ native/*/target/
 .claude/worktrees/
 .claude/settings.local.json
 
+# Repo Skills session handoff context
+/.claude/handoff.md
+
 # Repo Skills machine-local install metadata (absolute source path + timestamp)
 .claude/skills/repo/.install-local.json
 .claude/skills/repo/logs/

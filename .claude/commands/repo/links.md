@@ -85,10 +85,16 @@ broken. This third base applies only when the repo declares the mapping — see
 **Install-template trees** below for the declaration file, the resolution order,
 and what the report must say about it.
 
-### 2. CLAUDE.md File References
+### 2. Instruction-File References (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`)
 CLAUDE.md files typically list key file paths (reference tables, "see X"
 pointers). Verify every path mentioned resolves. This is **critical**
 severity — these are the primary navigation paths for agents.
+
+The same check, at the same **critical** severity, applies to the other
+instruction files a repo may carry — `AGENTS.md` and `GEMINI.md` at the root or
+in a subdirectory, and `.agents/rules/*.md`. Each is loaded into an agent's
+context the way a `CLAUDE.md` is, so a path that does not resolve in one is
+the same defect.
 
 Critical severity is exactly why the two-base rule above matters most here. **A
 CLAUDE.md is loaded into an agent's context and its paths are read from the repo
@@ -109,19 +115,29 @@ If the repo has `.claude/skills/` and `.claude/commands/`:
 - If a `.claude/skill-graph.json` exists: every node references a file that
   exists, and every edge connects two valid nodes
 
-### 4. Nested CLAUDE.md References
-Subdirectory CLAUDE.md files often list key files relative to their own
+The `.agents/` surface gets the same treatment: every command path named in
+`.agents/hooks.json` must point at a file that exists, and file references
+inside `.agents/skills/*/SKILL.md` and `.agents/rules/*.md` resolve against the
+same two bases as any other file.
+
+### 4. Nested Instruction-File References
+Subdirectory `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` files — and the rule
+files under `.agents/rules/*.md` — often list key files relative to their own
 directory. Verify those paths resolve — against that directory **and** the repo
 root, per the two-base rule, plus the install-mapping base when the file sits
 inside a declared template tree. Both conventions appear in nested files, and
 which one a given file uses is not knowable from its location.
 
 ### 5. Vendored and installer-managed files
-A file under a tool's dot-directory (`.loom/CLAUDE.md`, `.anvil/CLAUDE.md`, and
+A file under a tool's dot-directory (`.loom/CLAUDE.md`, `.loom/AGENTS.md`,
+`.anvil/CLAUDE.md`, and
 anything else written by an installer) is **reported but never edited in
 place**, even when the fix is unambiguous and `--ask` is not in play. The next
 install overwrites the edit, so a fix there is silently temporary and the
-finding returns.
+finding returns. The same goes for a skill an installer generates into the
+shared `.agents/skills/` namespace — `.agents/skills/repo*/SKILL.md`,
+`.agents/skills/loom-*/SKILL.md`: each is a rendered copy of a command file,
+so a fix there is overwritten by the next install or resync too.
 
 Report these in their own group, name the upstream repo that owns the file, and
 say the fix belongs there. Same reasoning as [[scrub]]'s handling of findings

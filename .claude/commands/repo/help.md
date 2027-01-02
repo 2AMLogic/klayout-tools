@@ -23,23 +23,50 @@ commands.
 
 ### 1. Read the actual install
 
+Work from the consumer repository root. In Claude Code, list the readable
+`.claude/commands/repo/*.md` files. In Antigravity CLI (`/repo-<verb>`), in
+Codex (`$repo-<verb>`), or when the Claude command directory is absent, fall
+back to the `.agents/skills/` surface and list only the skill files that carry
+the installer's ownership marker — `.agents/skills/` is a shared namespace a
+user may keep their own skills in:
+
 ```bash
-ls .claude/commands/repo/*.md
-cat .claude/skills/repo/install-metadata.json
-cat .claude/skills/repo/.install-local.json 2>/dev/null   # machine-local, gitignored
+skill_root=.agents/skills
+receipt=.repo/install-metadata.json
+if [ "$(jq -r '.mode' "$receipt" 2>/dev/null)" = linked ]; then
+  skill_root=.agents/skills/repo
+fi
+for file in "$skill_root"/repo-*/SKILL.md; do
+  if [ -f "$file" ] && [ -r "$file" ] && grep -qF '<!-- repo-skills:codex-managed -->' "$file"; then
+    printf '%s\n' "$file"
+  fi
+done
 ```
 
-Build the command list from the files present. For each, pull the one-line
-`description:` from its frontmatter. Do not list commands that are not
-installed here.
+For Claude, drop the `.md` extension to get the verb. For a skill, use the
+parent directory name without the `repo-` prefix. Read its frontmatter
+`description:`. Use this same list for named-command help.
 
-`install-metadata.json` (tracked) carries `version`, `commands`, and `dev`. The
-install date lives in the gitignored `.install-local.json` sidecar
-(`installed_at`), so it is present only on the machine that ran the install;
-older installs still keep `installed_at` inline in `install-metadata.json`. Use
-whichever is present for the date below, and simply omit "(installed <date>)"
-when neither has it (e.g. a fresh clone on another machine) — its absence is
-expected, not an error.
+**Linked version.** When `.repo/install-metadata.json` has `mode: linked`,
+read the active version for either runtime from the channel:
+
+```bash
+version_file=$(jq -er '.link_root + "/repo/" + .channel + "/VERSION"' .repo/install-metadata.json)
+cat "$version_file"
+```
+
+The receipt records the minimum compatible version. A linked install has no
+install date. If the channel is unreadable, report its path as unavailable.
+
+**Copy version and date.** `install-metadata.json` (tracked) carries `version`,
+`commands`, and `dev`; read it from `.claude/skills/repo/install-metadata.json`,
+falling back to the tracked `.agents/skills/repo/install-metadata.json` mirror.
+The install date lives in the gitignored
+`.claude/skills/repo/.install-local.json` sidecar (`installed_at`), so it is
+present only on the machine that ran the install; older installs still keep
+`installed_at` inline in `install-metadata.json`. Use whichever is present for
+the date below, and simply omit "(installed <date>)" when neither has it (e.g.
+a fresh clone on another machine) — its absence is expected, not an error.
 
 ### 2. Present the overview
 
@@ -98,18 +125,20 @@ their frontmatter descriptions.
 - Most commands take an optional path to limit scope. Safe fixes apply by
   default; add `--ask` to review first, or `--prune` to also remove
   confirmed-safe branches/worktrees (after a permanent-loss check)
-- Full details per command: `/repo:help <command>` or the files in
-  `.claude/commands/repo/`
+- Full details per command: `/repo:help <command>` (`/repo-help <command>` in
+  Antigravity CLI), or open the file listed for that verb in step 1
 - Updating: `/repo:update-tools` for installed tool packages (source:
   https://github.com/2AMLogic/repo); `/repo:deps` for third-party dependencies
   (organization policy + updater setup + bot-PR triage)
 
 ## Steps — with a command argument
 
-Read `.claude/commands/repo/<name>.md` and summarize it for a user (not a
-reimplementation): what it does, the usage lines, what it will and won't do
-without confirmation, and one concrete example invocation. If the file isn't
-installed, say so and list what is.
+Run the same discovery as in overview step 1. Match the requested verb exactly
+and open the file from that list — `.claude/commands/repo/<name>.md`, or its
+`.agents/skills/repo-<name>/SKILL.md` copy when running from `.agents/`.
+Summarize what it does, its usage, which actions need confirmation, and one
+concrete invocation. If the verb is missing, say so and list the installed
+commands.
 
 ## Notes
 

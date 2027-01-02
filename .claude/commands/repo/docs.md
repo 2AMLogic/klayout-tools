@@ -44,9 +44,9 @@ fine and links that resolve fine, but describes behavior that has since
 changed. Read the docs against the actual repo state and flag drift:
 
 - **Feature / command tables** that list capabilities the repo no longer has,
-  or omit ones it gained. For a repo with `.claude/commands/`, cross-check
-  every documented command against the files that actually exist, in both
-  directions.
+  or omit ones it gained. For a repo with `.claude/commands/` or
+  `.agents/skills/`, cross-check every documented command or skill against the
+  files that actually exist, in both directions.
 - **CHANGELOG currency** — recent commits (features, breaking changes, renames)
   that landed with no corresponding CHANGELOG entry. Compare the top entry's
   date/version against `git log` since then.
@@ -71,10 +71,12 @@ report rather than emitting a separate one.
 
 ### 3. Cross-References (see [[links]])
 
-Run the full [[links]] check: markdown links, CLAUDE.md path references,
-skill/command wikilinks, and nested CLAUDE.md paths. Fold its findings in the
-same way. Broken CLAUDE.md paths remain **critical** — they're the primary
-navigation paths for agents.
+Run the full [[links]] check: markdown links, `CLAUDE.md` / `AGENTS.md` /
+`GEMINI.md` / `.agents/rules/*.md` path references, skill/command wikilinks
+(`.claude/` and `.agents/skills/`), `.agents/hooks.json` command paths, and
+nested instruction files. Fold its findings in the same way. Broken
+`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `.agents/rules/*.md` paths remain
+**critical** — they're the primary navigation paths for agents.
 
 That includes [[links]]' resolution rules, not just its finding list: where the
 repo declares an install-template mapping in `.repo/link-roots.json`, fold in

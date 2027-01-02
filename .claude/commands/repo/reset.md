@@ -51,7 +51,7 @@ than a picture up to three steps stale:
 
 ```bash
 git fetch --all --prune
-git status --porcelain
+git status --porcelain --untracked-files=all
 ```
 
 The fetch is read-only: it updates remote-tracking refs and drops the ones that
@@ -62,9 +62,11 @@ here, instead of at step 4 — which also means the branch & worktree review in
 step 3 sees already-pruned remote-tracking refs rather than pruning them
 afterwards.
 
-If `git status --porcelain` **exits non-zero**, stop and report the error. A
-failed status prints nothing, which is neither clean nor dirty — do not go on to
-step 2 on the strength of empty output. Check the exit code, not just the text.
+Use the explicit untracked mode even when local Git settings hide new files.
+If `git status --porcelain --untracked-files=all` **exits non-zero**, stop and
+report the error. A failed status prints nothing, which is neither clean nor
+dirty — do not go on to step 2 on the strength of empty output. Check the exit
+code, not just the text.
 
 If the tree is clean (exit 0, empty output), this step is a no-op — go on to
 step 2.
@@ -99,7 +101,8 @@ fi
 
 Show the changes **and** that upstream context, then ask:
 - **Commit** them (offer to draft the commit)
-- **Stash** them with a descriptive message (`git stash push -m "..."`)
+- **Stash** them with a descriptive message — the recipe below, which covers
+  the whole dirty set
 - **Abort** the reset and leave everything as is
 
 Report it like this, so the state that should drive the choice is on screen
@@ -124,16 +127,133 @@ Incoming commits touching your dirty paths:
   that there is nothing to compare against, and omit the ahead/behind and
   overlap lines entirely.
 
+**If the operator chose Stash**, the stash has to hold the whole dirty set the
+inventory reported — staged, unstaged **and** untracked — and the reset goes on
+only once that is proven. A plain `git stash push` does neither. It leaves
+untracked files where they are, and on a tree whose only changes are untracked
+it prints `No local changes to save`, **exits 0 and creates no stash**, so the
+command's exit code alone cannot tell a saved tree from an untouched one:
+
+```bash
+# Stash restores paths from HEAD and the index. Before the push, inspect
+# paths removed from HEAD, on-disk obstructions, and assume-unchanged flags.
+if ! (
+  root=$(git rev-parse --show-toplevel) || exit 1
+  cd -- "$root" || exit 1
+  set -o pipefail
+  path_match=literal
+  ignore_case=$(git config --bool --default false core.ignoreCase) || exit 1
+  if [[ $ignore_case == true ]]; then path_match=literal,icase; fi
+  { git diff --cached --no-renames --name-only --diff-filter=DT -z HEAD -- &&
+    git ls-files --killed --directory -z; } |
+  while IFS= read -r -d '' tracked_path; do
+    # A file or symlink can also be in the way of a tracked descendant.
+    obstruction=${tracked_path%/}
+    parent=$obstruction
+    while [[ $parent == */* ]]; do
+      parent=${parent%/*}
+      if [[ ! -d $parent || -L $parent ]]; then obstruction=$parent; fi
+    done
+    [[ -e $obstruction || -L $obstruction ]] || continue
+    ignored=$(git --no-literal-pathspecs ls-files --others --ignored --exclude-standard \
+      -- ":($path_match)$obstruction") || exit 1
+    if [[ -n $ignored ]]; then
+      printf 'ERROR: stash could overwrite ignored work:\n%s\n' "$ignored" >&2
+      exit 1
+    fi
+    # Git does not enumerate the contents of an embedded repository.
+    if [[ -d $obstruction && ! -L $obstruction ]]; then
+      nested=$(find "./$obstruction" -name .git -prune -print) || exit 1
+      if [[ -n $nested ]]; then
+        printf 'ERROR: stash could replace a directory containing a repository:\n%s\n' "$nested" >&2
+        exit 1
+      fi
+    fi
+  done || exit 1
+
+  # Lowercase tags from ls-files -v indicate assume-unchanged. Git can
+  # restore these files from HEAD without recording their local contents.
+  git ls-files -v -z |
+  while IFS= read -r -d '' index_entry; do
+    case "$index_entry" in
+      [abcdefghijklmnopqrstuvwxyz]\ *)
+        printf 'ERROR: cannot verify stash safety for assumed-unchanged path:\n%s\n' "${index_entry:2}" >&2
+        exit 1
+        ;;
+    esac
+  done
+); then
+  echo "ERROR: cannot safely stash this tree; stopping before the stash push." >&2
+  exit 1
+fi
+
+# --include-untracked adds the untracked files to the stash. Never -a / --all:
+# ignored files are not in the dirty inventory and stay where they are.
+if ! git stash push --include-untracked -m "<descriptive message>"; then
+  echo "ERROR: git stash push failed — the dirty set may not be saved; stopping before steps 2-4." >&2
+  exit 1
+fi
+
+# Prove the tree is clean before going on. Check the exit code, not just the
+# text: a failed status prints nothing, which is neither clean nor dirty.
+rc=0; wt_status=$(git status --porcelain --untracked-files=all 2>/dev/null) || rc=$?
+if [ "$rc" -ne 0 ]; then
+  echo "ERROR: git status exited $rc after the stash — tree state unknown; stopping before steps 2-4." >&2
+  exit 1
+fi
+if [ -n "$wt_status" ]; then
+  echo "ERROR: stash incomplete — still dirty, stopping before steps 2-4:" >&2
+  printf '%s\n' "$wt_status" >&2
+  exit 1
+fi
+```
+
+An `ERROR:` line from this block **stops the reset here**: no stash review, no
+branch or worktree pruning, no branch switch. Report the message along with the
+paths it names, leave the tree exactly as it is, and hand the choice back to
+the operator — commit the changes, resolve what git would not stash (an
+untracked nested repository, say), or abort. Never work around it with
+`git stash -a`, `git clean`, `git checkout --` or `git reset --hard`. No
+`ERROR:` line is the proof: every path in the inventory is now in the new
+`stash@{0}`, which step 2 reviews like any other, and the ignored files are
+still on disk. If a tracked path would overwrite ignored work, the preflight
+reports the collision before creating a stash. It also refuses to stash when
+a tracked path has the assume-unchanged flag: Git's status and stash may omit
+local edits to that path, and restoring HEAD can overwrite those edits.
+Ask the operator to inspect the named path and decide how to proceed.
+
 NEVER discard changes. `git checkout --`, `git reset --hard`, and `git clean`
 on tracked modifications are off the table unless the user explicitly asks.
 
 ### 2. Stash review
 
 ```bash
-git stash list --format='%gd %cr %gs'
+git stash list --format='%gd %cr %gs' || exit 1
 ```
 
-For each stash, show what's in it (`git stash show --stat <ref>`) and its age.
+For each stash, report its age and run the preview below with its listed
+reference in place of `<ref>`. The first two parents hold the original HEAD and
+the saved index. The stash commit records the working tree. A third parent,
+when present, holds the untracked files. Show each part separately so a path
+can appear in more than one part.
+
+```bash
+parents=$(git rev-list --parents --no-walk '<ref>' --) || exit 1
+read -r stash base index untracked <<< "$parents" || exit 1
+
+printf '%s\n' 'Saved index:'
+git diff --stat --no-relative "$base" "$index" -- || exit 1
+printf '%s\n' 'Working-tree changes since staging:'
+git diff --stat --no-relative "$index" "$stash" -- || exit 1
+if [ -n "$untracked" ]; then
+  printf '%s\n' 'Untracked files:'
+  git ls-tree -r --full-tree --name-only "$untracked" || exit 1
+fi
+```
+
+If listing or inspecting a stash fails, keep the stash, report the error,
+and stop the reset before offering Drop or proceeding to pruning.
+
 A stash is unique work and dropping it is irreversible, so **keep every stash
 by default** — just report them (flagging any older than 30 days as likely
 droppable). Only under `--ask` ask per stash whether to **apply**, **drop**,
