@@ -354,7 +354,11 @@ def test_rerun_replays_openrcx_and_names_a_changed_rules_file(
     request_path, engine = openrcx_env(tmp_path, monkeypatch, post_route_sdf=True)
     rules = write_rules(pdk_rules(tmp_path, "nom"), 0.25)
     committed = tmp_path / "gcd.pnr.json"
-    committed.write_text(json.dumps(run_place_and_route(request_path)))
+    report = run_place_and_route(request_path)
+    # A committed report can scrub the host's PDK root, as --rerun promises.
+    relative = rules.relative_to(tmp_path / "install")
+    report["spef_sta"]["rules_path"] = f"$PDK_ROOT/{relative}"
+    committed.write_text(json.dumps(report))
 
     code, result = _rerun(request_path, committed, capsys)
     assert (code, result["status"]) == (0, "match")
