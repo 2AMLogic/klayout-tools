@@ -3171,7 +3171,7 @@ class _BatchFleetRun:
     ) -> dict[str, Any] | None:
         """The merged ``environment`` plus what holds for the whole run: the
         launch block, resumability, unfinished shards and a legacy adoption."""
-        from . import sim_batch_shards
+        from . import sim_batch_shards, sim_batch_unconfirmed
 
         environment = fleet_launch_environment(
             config,
@@ -3181,7 +3181,7 @@ class _BatchFleetRun:
             attach_only=self.attach_only,
             interrupted=self.abort.is_set(),
         )
-        environment = _batch_common.resumable(environment, self.manifest)
+        environment = sim_batch_unconfirmed.resumable(environment, self.manifest)
         if self.unfinished:
             environment = sim_batch_shards.with_unfinished(
                 environment, self.unfinished, self.manifest

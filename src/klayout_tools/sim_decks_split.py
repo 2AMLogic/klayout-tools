@@ -33,6 +33,7 @@ from .output_lock import hold_output_dir
 from .sim_batch_capacity_retry import CapacityRetryPasses
 from .sim_batch_launch_record import RECEIPT_UNWRITABLE_CODE
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES
+from .sim_batch_unconfirmed import unconfirmed_fields
 from .sim_decks_shard_map import (
     SLICES_KEY,
     DeckShardManifest,
@@ -333,6 +334,7 @@ def _merge_outcomes(
             else {}
         ),
         **({"interrupted": True} if interrupted.is_set() else stopped),
+        **unconfirmed_fields(manifest),
     }
     if manifest.hosts == 1 and results[0][1]["state"] == "collected":
         # A split-to-single replacement still has a single-job report.
