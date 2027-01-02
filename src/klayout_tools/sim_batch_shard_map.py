@@ -28,6 +28,7 @@ from .sim_checkpoint_file import FINGERPRINT_SCHEME, FINGERPRINT_SCHEME_KEY
 #: follows needs the difference; the next manifest write drops it.
 PROBED_KEY = "probed"
 REPLACEMENT_JOBS_KEY = "replacement_jobs"
+LAST_REFUSAL = "last_capacity_refusal"
 
 
 def replacement_job_ids(document: dict[str, Any]) -> frozenset[str]:
@@ -187,7 +188,7 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     if phase == "allocated" and entry.get("allocation_confirmed") is not True:
         evidence["allocation_confirmed"] = True
     if state == "launched":
-        stale = (LEGACY_UNSTARTED_WAITED_FIELD, OUTCOME_UNKNOWN)
+        stale = (LEGACY_UNSTARTED_WAITED_FIELD, OUTCOME_UNKNOWN, LAST_REFUSAL)
         evidence.update({f: None for f in stale if entry.get(f) is not None})
     again = phase == "launching" and current == "launching"
     if not again and current in order and order.index(current) >= order.index(state):

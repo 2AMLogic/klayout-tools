@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ._tcl import tcl_literal
-from .lef_blocks import lef_statements
+from .lef_blocks import lef_statements, macro_statements
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_macro_pg_contact import contact_report
 
@@ -28,38 +28,16 @@ _WARNING = "macro P/G pin (issue #11122): "
 _WARNING_PINS = 10
 
 
-def _block_name(keyword: str, tokens: Iterator[str]) -> str | None:
-    """What ``END`` repeats to close this block; ``None`` for a bare ``END``."""
-    if keyword == "PIN":
-        return next(tokens, "")
-    return keyword if keyword == "TIMING" else None
-
-
 def _lef_pin_statements(
     tokens: Iterator[str], cell: str
 ) -> Iterator[tuple[str, str, list[str]]]:
-    """``(pin, keyword, arguments)`` for each statement inside a ``PIN`` of
-    ``MACRO cell``, its ``PORT`` blocks included."""
+    """Statements inside the pins of ``MACRO cell``, their PORT blocks included."""
     for word in tokens:
         if word.upper() == "MACRO" and next(tokens, None) == cell:
             break
-    #: The open blocks, by the name that closes each.
-    blocks: list[str | None] = [cell]
-    for word in tokens:
-        keyword = word.upper()
-        if keyword == "END":
-            if blocks.pop() is not None:
-                next(tokens, None)
-            if not blocks:
-                return
-        elif keyword in ("PIN", "PORT", "OBS", "DENSITY", "TIMING"):
-            blocks.append(_block_name(keyword, tokens))
-        elif keyword != ";":
-            # A statement: its arguments run to the next ``;``.
-            args = list(iter(lambda: next(tokens, ";"), ";"))
-            pin = blocks[1] if len(blocks) > 1 else None
-            if pin is not None and args:
-                yield pin, keyword, args
+    for pin, keyword, args in macro_statements(tokens):
+        if pin is not None:
+            yield pin, keyword, args
 
 
 def _lef_supply_pins(lef_path: str, cell: str) -> dict[str, list[str]]:

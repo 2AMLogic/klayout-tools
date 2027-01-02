@@ -161,6 +161,30 @@ def test_limit_adds_the_listed_bytes_of_this_job(tmp_path):
     assert argv[argv.index("--prefix") + 1] == "jobs/job-1/outputs/"
 
 
+def test_download_that_skips_reused_files_gets_the_scaled_limit(tmp_path):
+    """Files `--resume` already holds (#12551) are excluded from the copy but
+    still counted in its limit, which can only make the limit longer."""
+    copies: list[tuple[list[str], float]] = []
+
+    def run(argv, timeout_s):
+        if "list-objects-v2" in argv:
+            return fake_completed(json.dumps([_OUTPUTS_BYTES]))
+        copies.append((argv, timeout_s))
+        return fake_completed()
+
+    sb.collect_outputs(
+        _config(tmp_path),
+        "job-1",
+        str(tmp_path / "o"),
+        runner=run,
+        reused=[Path("tt_27c/out/measure.raw")],
+    )
+
+    ((argv, limit),) = copies
+    assert argv[argv.index("--exclude") + 1].endswith("/tt_27c/out/measure.raw")
+    assert limit == _FIXED_S + _OUTPUTS_BYTES // MIN_COLLECT_BYTES_PER_S
+
+
 @pytest.mark.parametrize(
     "answer",
     [

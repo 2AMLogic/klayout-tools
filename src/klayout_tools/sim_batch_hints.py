@@ -284,6 +284,31 @@ def engine_log_not_retained(job_id: str | None) -> dict[str, Any]:
     return diagnostic
 
 
+#: A reported file other than the engine log that the collection neither
+#: downloaded nor verified in place (issue #12551); a ``warning`` emitted after
+#: grading, so not selectable either.
+ARTIFACT_NOT_RETAINED_CODE = "artifact_not_retained"
+
+
+def artifact_not_retained(job_id: str | None, fields: list[str]) -> dict[str, Any]:
+    """Name the report fields cleared because their files did not come back."""
+    where = f"batch job {job_id}" if job_id else "the batch job"
+    diagnostic: dict[str, Any] = {
+        "severity": "warning",
+        "code": ARTIFACT_NOT_RETAINED_CODE,
+        "message": (
+            f"{', '.join(fields)} set to null: {where} reported these files but "
+            "the collection returned none of them. A file already in the output "
+            "directory was not shown to be this job's and was left unchanged. "
+            "Re-run the corner to get them."
+        ),
+        "fields": fields,
+    }
+    if job_id:
+        diagnostic["job_id"] = job_id
+    return diagnostic
+
+
 # --- run-level hint: no batch unit converged (issue #6720) --------------------
 
 CONVERGENCE_ALL_FAILED_CODE = "batch_convergence_all_failed"

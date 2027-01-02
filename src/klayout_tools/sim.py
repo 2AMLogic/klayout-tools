@@ -726,8 +726,7 @@ WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 #: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
 CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
 
-#: Grading markers and other emitted codes outside options.fail_on_diagnostic
-#: (issue #8552). See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
+#: Emitted codes options.fail_on_diagnostic cannot name (#8552); guard: test_sim.py.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
         INCONCLUSIVE_DIAGNOSTIC_CODE,
@@ -740,6 +739,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
+        "artifact_not_retained",  # sim_batch_kept_artifacts (#12551)
         sim_values_artifact.WRITE_FAILED_CODE,  # issue #11324
         sim_batch_launch_fields.BATCH_CAPACITY_NOT_HONOURED_CODE,
         *sim_batch_reuse.REUSE_CODES,

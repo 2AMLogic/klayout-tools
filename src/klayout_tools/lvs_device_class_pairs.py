@@ -22,6 +22,11 @@ cell) honours the declared pair too (:func:`equivalent_class_names`), so that
 comparison and ``options.parameter_tolerance`` reach it as they do for
 same-named classes.
 
+``reference.device_bulk`` honours the declared pair too (issue #12622): the
+bulk terminal it adds to a reference class is the one the class's *paired*
+layout class declares (:func:`bulk_layout_class`), so an unedited
+two-terminal ``R1 a b 800k`` card can match a three-terminal deck resistor.
+
 Split out of :mod:`klayout_tools.lvs`, which is size-ratcheted. Every
 dependency is a sibling ``lvs_*.py`` leaf module, so this module imports
 nothing from ``lvs.py`` at load time. ``"engine": "klayout"`` only.
@@ -33,7 +38,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .lvs_base import CATEGORY_DEVICE_CLASS_PAIRED, LvsError, find_device_class
-from .lvs_mismatch import _mismatch
+from .lvs_mismatch import _mismatch, _terminal_names
 
 
 def parse_device_class_pairs(
@@ -146,6 +151,53 @@ def equivalent_class_names(
         (layout_class.name.lower(), reference_class.name.lower())
         for layout_class, reference_class in pairs or ()
     )
+
+
+def bulk_layout_class(
+    pairs: Sequence[tuple[Any, Any]],
+    reference_class: Any,
+    layout_netlist: Any,
+    model: str,
+) -> Any | None:
+    """The layout device class ``reference.device_bulk`` takes
+    ``reference_class``'s terminal list from (issue #12622): the class a
+    resolved ``pairs`` entry pairs it with, else the layout class named
+    ``model`` -- the request's own spelling of the reference class, resolved
+    as before this issue -- else ``None``.
+
+    A declared pair wins over a same-named layout class because that is the
+    class ``NetlistComparer`` will compare the reference class's devices
+    with: ``same_device_classes`` takes the reference class out of pairing
+    by name.
+
+    Several layout classes may be paired with one reference class
+    (``{"ppolyf_u": "RES", "npolyf_u": "RES"}``). ``device_bulk`` adds one
+    terminal to the reference class, so that is only reconcilable when they
+    all declare the same terminal list; otherwise no single reference class
+    can match them all and the request is an :class:`LvsError` naming each
+    class -- decided on the whole set, so the order the pairs are written in
+    cannot change the outcome.
+    """
+    paired = {
+        layout_class.name: layout_class
+        for layout_class, paired_reference in pairs or ()
+        if paired_reference is reference_class
+    }
+    if not paired:
+        return find_device_class(layout_netlist, model)
+    terminals = {name: _terminal_names(paired[name]) for name in sorted(paired)}
+    first, *others = terminals.values()
+    if any(other != first for other in others):
+        listed = "; ".join(f"'{name}': {names}" for name, names in terminals.items())
+        raise LvsError(
+            "request.reference.device_bulk: options.device_class_pairs pairs "
+            f"reference device class '{reference_class.name}' with layout "
+            f"device classes that declare different terminal lists ({listed}) "
+            "-- the one terminal this hook adds to the reference class cannot "
+            "reconcile it with all of them. Give layout classes of different "
+            "terminal counts their own reference class, or drop a pair"
+        )
+    return next(iter(paired.values()))
 
 
 def apply_device_class_pairs(comparer: Any, pairs: Sequence[tuple[Any, Any]]) -> None:

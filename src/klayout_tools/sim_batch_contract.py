@@ -421,10 +421,9 @@ FLEET_CONFIG_FILENAME = "batch-fleet.env"
 
 
 class BatchError(Exception):
-    """Transport, remote status or collection failure.
-
-    The sim error envelope carries the code and any capacity refusal fields.
-    The message includes manual recovery hints. Automatic recovery uses ``detail``.
+    """Transport, remote status or collection failure. Automatic recovery uses
+    ``detail`` without manual recovery hints. A capacity ``provisioner_reason``
+    excludes the client's limit and wait summaries.
     """
 
     def __init__(
@@ -434,11 +433,13 @@ class BatchError(Exception):
         code: str | None = None,
         recovery_hint: str | None = None,
         refusal: dict[str, Any] | None = None,
+        provisioner_reason: str | None = None,
     ) -> None:
         super().__init__(f"{message} {recovery_hint}" if recovery_hint else message)
         self.detail = message
         self.recovery_hint = recovery_hint
         self.refusal = refusal
+        self.provisioner_reason = provisioner_reason
         self.code = code
 
 
