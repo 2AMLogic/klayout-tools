@@ -3314,8 +3314,10 @@ timed at all.
 
 ### Constrain the boundary: `input_delay_ns` / `output_delay_ns`
 
-Each optional delay is a non-negative number relative to the primary clock. Input
-delay applies to every data input and output delay applies to every output. Given
+Each optional delay is a non-negative number of nanoseconds relative to the
+primary clock or the period-only virtual clock. The input delay applies to
+data inputs and the output delay to outputs. A per-port map overrides the
+default for the ports it names. Given
 
 ```json
 "constraints": {
@@ -3352,6 +3354,18 @@ Two details are deliberate:
 
 Omitting both fields emits neither line and leaves the generated Tcl
 byte-identical to before this field existed.
+
+The report echoes each supplied scalar at top level as `input_delay_ns` or
+`output_delay_ns` (issue #12512). An explicit `0` appears as `0.0`. If you
+omit a scalar or set it to `null`, its key is absent. The same rule applies
+when `--resume` reuses stages and in each completed `corner_runs[]` entry
+with `pdk.rebuild_corners`. The scalar stays separate from the per-port map,
+so a mapped port with only a maximum delay still has no minimum delay.
+
+Older reports omitted both scalars even when the run used them. For a
+request with either scalar, `--check --rerun` reports `drifted` until you
+regenerate the report. Requests with neither scalar, including those with
+only per-port delays, see no drift from this change.
 
 Full caller-supplied SDC remains follow-on work to issue #1865. For per-port
 delays, see the next section; for multicycle exceptions, use
@@ -3436,9 +3450,8 @@ The output side follows the same shape. Details that are deliberate:
   `output_delays` appear only when the request gave them, each port with the
   bounds and `clock` its entry gave, so a caller can compare this request
   with the `klt sta` request it is signed off under.
-- **A request without the maps is unchanged.** With both fields omitted or
-  `{}`, the generated Tcl is byte-identical to the scalar-only Tcl above and
-  the response carries neither echo.
+- **Omitted or empty maps** add no Tcl or response keys. The report still
+  shows any scalar delays you supplied.
 
 ### Boundary data constraints (input transition, driving cell, output load, issue #11785)
 
@@ -7746,6 +7759,7 @@ uncapped.
 | `clock_uncertainty` | object | Additive field (issue #12204), present only when the request gave `constraints.clock_uncertainty_ns`: `{applied, setup_ns, hold_ns, clocks}`, `klt sta`'s block. A side not given is `null`. See [Clock uncertainty](#clock-uncertainty-clock_uncertainty_ns-issue-12204). |
 | `generated_clocks` | array of objects | Additive field (issue #10034). The request's `constraints.generated_clocks` at the last completed stage, each with its `index`, generated `name`, `source`, `pin`, `divide_by` or `edges`, measured `period_ns` and number of sequential cells clocked by it (`clocked_registers`) — the same evidence `klt sta` reports for a generated clock. Each `stages[]` entry carries its own inventory; `[]` when none were declared. |
 | `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
+| `input_delay_ns` / `output_delay_ns` | number | Applied input and output delay defaults in ns (issue #12512). Each key appears only when the request supplies that scalar, including `0.0`. See [Constrain the boundary](#constrain-the-boundary-input_delay_ns--output_delay_ns). |
 | `input_delays` | object | Additive field (issue #10678), present only when the request gave `constraints.input_delays`: the applied map in the request's shape, each port with the bounds and `clock` its entry gave and an omitted bound still omitted. Absent for a request without the map or with `{}`, which then also generates the previous Tcl byte for byte. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
 | `output_delays` | object | Additive field (issue #10678): the same echo of `constraints.output_delays`, under the same rule. |
 | `input_transition_ns` / `input_transitions` | number / object | Additive fields (issue #11785), each present only when the request gave it: the applied value in the request's shape. See [Boundary data constraints](#boundary-data-constraints-input-transition-driving-cell-output-load-issue-11785). |
