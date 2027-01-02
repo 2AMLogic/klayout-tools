@@ -123,7 +123,6 @@ from . import (
     sim_mismatch_scale,
     sim_mismatch_sensitivity,
     sim_model_bins,
-    sim_model_closure,
     sim_model_warnings,
     sim_noise,
     sim_noise_mechanism,
@@ -140,6 +139,8 @@ from . import (
     sim_search,
     sim_search_progress,
     sim_settled,
+    sim_slice,
+    sim_slice_launch,
     sim_slope_band_meas,
     sim_snm_meas,
     sim_spiceinit,
@@ -157,6 +158,7 @@ from . import (
     sim_values_artifact,
     sim_waveform_artifact,
     sim_waveform_opts,
+    sim_windowed,
     sim_xyce_refusals,
 )
 
@@ -175,12 +177,14 @@ from . import remote_transport as remote_transport
 from . import sim_adapt as sim_adapt
 from . import sim_alter_rejection as sim_alter_rejection
 from . import sim_analysis_overrides as _sao
+from . import sim_batch_attach_staged as sim_batch_attach_staged
 from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_bin_range as sim_bin_range
 from . import sim_cause as sim_cause
 from . import sim_environment_report as sim_env_report
 from . import sim_memory_cap as sim_memory_cap
 from . import sim_memory_kill as sim_memory_kill
+from . import sim_model_closure as sim_model_closure
 from . import sim_netlist_identity as sim_netlist_identity
 from . import sim_on_absent as sim_on_absent
 from . import sim_op_check as sim_op_check
@@ -364,6 +368,7 @@ from .sim_monte_carlo import SUPPORTED_MC_SEED_SCOPES as SUPPORTED_MC_SEED_SCOPE
 from .sim_monte_carlo import SUPPORTED_MC_VARY as SUPPORTED_MC_VARY
 from .sim_monte_carlo import (
     _expand_monte_carlo,
+    _mc_seed_optional_echo,
     _resolve_mismatch_scale,
     _validate_mc_statistics_spec,
 )
@@ -1060,14 +1065,17 @@ def _resolve_ngspice_binary(options: dict[str, Any], request_dir: str) -> str:
 def load_request(request_path: str) -> dict[str, Any]:
     """Read and minimally validate a ``klt sim`` request JSON file.
 
-    Raises :class:`SimError` if the file is missing/unreadable, invalid JSON,
-    not an object, or missing a required top-level field (``netlist``, one of
-    ``analysis`` or -- #2482 -- ``analysis_steps``; which one, and that not
-    both are declared, is validated in :func:`run_sim`). ``models`` is
-    validated in :func:`run_sim`, only for a ``corners.process`` axis (see
-    ``resolve_models_lib``). No ``schema`` field is required.
+    Raises :class:`SimError` for an unreadable file, invalid JSON, a non-object
+    or a missing ``netlist`` or ``analysis``/``analysis_steps`` (#2482).
+    :func:`run_sim` validates the rest, including that not both are declared and
+    ``models`` for a ``corners.process`` axis. No ``schema`` field is required.
     """
-    request = sim_errors.note_request(load_request_json(request_path, SimError))
+    return check_loaded_request(load_request_json(request_path, SimError))
+
+
+def check_loaded_request(document: Any) -> dict[str, Any]:
+    """:func:`load_request` for a ``document`` its caller has already decoded."""
+    request = sim_errors.note_request(document)
     if not isinstance(request, dict):  # #7720: guard before membership tests
         raise SimError("request file must contain a JSON object")
     if sim_commands.COMMANDS_FIELD in request or "decks" in request:
@@ -1166,15 +1174,11 @@ def _resolve_analysis_and_measurements(
             )
     _validate_no_dependent_meas_cards(measurements_spec)
     sim_steps.refuse_scalar_intermediate(measurements_spec)
-    # Issue #2868: a crossings series is a transient-time quantity.
+    # Check analysis kinds and declared time windows before dispatch.
     sim_crossings.validate_crossings_context(measurements_spec, analysis)
-    # Issue #3033: an energy window is a transient-time quantity too.
     sim_energy.validate_energy_context(measurements_spec, analysis)
-    # Issue #4592: likewise a stress window.
     sim_stress.validate_stress_context(measurements_spec, analysis)
-    # Issue #2947: so is a cycle-aligned mean.
     sim_cycle_mean.validate_cycle_mean_context(measurements_spec, analysis)
-    # Issue #2923: and a transfer metric is an AC-sweep quantity.
     sim_transfer_meas.validate_transfer_context(measurements_spec, analysis)
     # Issue #3160: a tian metric combines the named passes of `analysis.passes`.
     sim_tian.validate_tian_context(measurements_spec, analysis)
@@ -1337,6 +1341,7 @@ def run_sim(
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
     retry_errored: bool = False,
+    unit_slice: sim_slice.UnitSlice | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run the request at ``request_path`` and return its report.
@@ -1433,6 +1438,8 @@ def run_sim(
     - ``adopt_legacy_fingerprint``: adopt an older client's corner-request shard
       map: pre-#8390 Monte Carlo, or (resume only) pre-#11270 unknown init lines.
     - ``retry_errored`` re-runs each errored batch unit once on resume (#11689).
+    - ``unit_slice`` (``--shard``/``--units``): run one contiguous slice of the
+      units on a local backend (#12425). See "Running one slice per job".
     - ``dry_run`` (``--dry-run``): plan units without locking the output
       directory or dispatching them. Corner plans skip the fail-fast probe
       and include seeds for Monte Carlo samples. Deck plans list each unit's
@@ -1487,6 +1494,7 @@ def run_sim(
         collect_partial,
         adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         retry_errored=retry_errored,
+        unit_slice=unit_slice,
     )
     sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
     warn_unknown_remote_keys(request)  # issue #12019, every mode, pre-submit
@@ -1564,6 +1572,7 @@ def run_sim(
         submit_token=submit_token,
         adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         retry_errored=retry_errored,
+        unit_slice=unit_slice,
         _ownership=_ownership,
     )
 
@@ -2383,6 +2392,7 @@ def _prepare_sim_request(
     )
     supply_maps = [point.supply_v for point in corner_points]
     sim_crossings.validate_supply_relative_levels(measurements_spec, supply_maps)
+    sim_windowed.validate_corners(measurements_spec, corner_points)
     sim_supply_relative.validate_limits(
         measurements_spec, supply_maps, monte_carlo_spec
     )
@@ -2423,8 +2433,11 @@ def _prepare_sim_request(
     # -- never joined onto the image's PDK directory. `models.pdk` stays in
     # the request for image identity/provenance; only *resolution* ignores it.
     resolution_models = _model_resolution_models(request, models)
+    on_absent = sim_batch_attach_staged.absent_library_policy(
+        request, backend, attach_job_id
+    )
     corner_section_libs = resolve_corner_section_libs(
-        corner_points, resolution_models, request_dir
+        corner_points, resolution_models, request_dir, on_absent
     )
     param_file = resolve_param_file(corner_points, resolution_models, request_dir)
 
@@ -2602,6 +2615,7 @@ def _run_sim_corners(
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
     retry_errored: bool = False,
+    unit_slice: sim_slice.UnitSlice | None = None,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
     """Sweep corners using the request :func:`run_sim` loaded and expanded once.
@@ -2698,7 +2712,6 @@ def _run_sim_corners(
     summarise_coverage = resolved.summarise_coverage
     sweep_started = resolved.sweep_started
     report_warnings = resolved.report_warnings
-    threads_per_worker = resolved.threads_per_worker
     timeout_s = resolved.timeout_s
     want_waveforms = resolved.want_waveforms
     waveform_max_bytes = resolved.waveform_max_bytes
@@ -2722,8 +2735,14 @@ def _run_sim_corners(
     corner_points, attach_evidence, hosts = narrow_to_job_units(
         resolved, attach_job_id, hosts, *shard_attach_scope(resolved, attach_job_id)
     )
+    corner_points, slice_env = sim_slice.apply(unit_slice, resolved, corner_points)
+    param_env = param_file_environment(
+        param_file, lambda p: env_provenance.repo_relative_path(p, repo_root=repo_root)
+    )
+    launch = sim_slice_launch.settle(slice_env, resolved, corner_points)
+    slice_key = sim_slice.checkpoint_key(resolved, slice_env, param_env, launch)
     shard_fingerprint, netlist_digests, report_netlist_digests, pdk_pin = (
-        run_fingerprint(resolved, corner_points)
+        run_fingerprint(resolved, corner_points, slice_key)
     )
     reuse_plan = sim_batch_matching.plan_reuse(
         reuse_matching, resolved, shard_fingerprint, netlist_digests
@@ -2832,13 +2851,14 @@ def _run_sim_corners(
     # Off-host runner feature gates cover transfer/dual injection (#2924, #3159).
 
     # Hoisted above the probe (issue #6047): it takes the corners' pinned init.
-    effective_threads = _effective_threads_per_worker(
-        threads_per_worker, backend, max_workers, len(dispatch_points), engine
+    effective_threads = sim_slice_launch.threads_per_worker(
+        launch, resolved, backend, len(dispatch_points)
     )
     ngspice_init_env = sim_spiceinit.record(  # Issue #5648
         ngspice_init_lines, effective_threads, engine, backend in OFFHOST_BACKENDS
     )
-    model_library_closure = sim_model_closure.capture(
+    model_library_closure = sim_slice_launch.model_library_closure(
+        launch,
         resolved,
         backend,
         dispatch_points,
@@ -2976,13 +2996,8 @@ def _run_sim_corners(
 
     # Issue #2668: stage the complete job closure once, before any backend
     # runs; see `_preflight_staged_model_inputs` for the rationale.
-    staged_model_environment = _preflight_staged_model_inputs(
-        request,
-        netlist_path,
-        request_dir=request_dir,
-        backend=backend,
-        enabled=stage_model_inputs,
-        dry_run=dry_run,
+    staged_model_environment = sim_batch_attach_staged.preflight(
+        resolved, backend, attach_job_id=attach_job_id, dry_run=dry_run
     )
 
     # Issue #12097: the jobs staged below are found again by their content.
@@ -3026,7 +3041,7 @@ def _run_sim_corners(
                 runner_out=published_runner,
                 hosts=fleet_hosts,
             )
-        return _build_dry_run_report(
+        return slice_env | _build_dry_run_report(
             request,
             prelaunch_diagnostics=prelaunch_diagnostics,
             instance_refusal=instance_refusal,
@@ -3322,12 +3337,7 @@ def _run_sim_corners(
         ),
         **reuse_plan.environment,
     }
-    environment.update(
-        param_file_environment(
-            param_file,
-            lambda p: env_provenance.repo_relative_path(p, repo_root=repo_root),
-        )
-    )
+    environment.update(param_env)
     environment.update(_threads_environment(effective_threads))
     environment.update(resolved.pool_environment)  # Issue #8348.
     environment.update(_corner_coverage_environment(request, corner_points))
@@ -3395,7 +3405,7 @@ def _run_sim_corners(
     # Additive/optional (issue #3919): only present when the request declares
     # `netlist_overrides` -- see docs/cli/sim.md.
     environment.update(_netlist_overrides_environment(netlist_overrides_report))
-    environment.update(resolved.adapt_environment)
+    environment.update({**resolved.adapt_environment, **slice_env})  # #12425
     environment.update(sim_env_report.monte_carlo_environment(monte_carlo_info))
     # Additive/optional (issue #2973): the resolved retry policy, only when
     # `options.retry_on_convergence_error` opted in.
@@ -3722,7 +3732,10 @@ def resolve_models_lib(models: dict[str, Any], request_dir: str) -> str:
 
 
 def resolve_corner_section_libs(
-    points: list[CornerPoint], models: dict[str, Any], request_dir: str
+    points: list[CornerPoint],
+    models: dict[str, Any],
+    request_dir: str,
+    on_missing: Callable[[str, str], object] = sim_errors.refuse_missing,
 ) -> tuple[str, ...]:
     """Resolve every per-section corner library declared by a
     ``corners.process`` bundle (issue #2522) and record the absolute paths on
@@ -3730,12 +3743,10 @@ def resolve_corner_section_libs(
     first-appearance order (for ``environment.corner_section_libs`` and the
     resume checkpoint's fingerprint).
 
-    Resolution is the same rule as ``models.lib``'s
-    (:func:`_resolve_lib_ref`), and every ref is existence-checked **here**,
-    before any corner is dispatched -- the same posture as
-    :func:`resolve_models_lib`'s ``model library not found`` and
-    :func:`resolve_request_osdi`, rather than left to surface as a
-    per-corner ngspice parse error deep inside the run.
+    Resolution is the same rule as ``models.lib``'s (:func:`_resolve_lib_ref`),
+    and every ref is existence-checked **here**, before any corner is
+    dispatched, rather than left to surface as a per-corner ngspice parse
+    error. ``on_missing`` decides what a missing file means (issue #12558).
 
     Fills each point's ``process_section_libs_resolved`` in place rather than
     rebuilding the point: a copy would have to enumerate every
@@ -3757,7 +3768,7 @@ def resolve_corner_section_libs(
             if ref not in resolved_by_ref:
                 path = _resolve_lib_ref(ref, models, request_dir)
                 if not os.path.isfile(path):
-                    sim_errors.refuse_missing("corner section library", path)
+                    on_missing("corner section library", path)
                 resolved_by_ref[ref] = path
             resolved.append(resolved_by_ref[ref])
         point.process_section_libs_resolved = resolved
@@ -4689,33 +4700,6 @@ def _validate_threads_per_worker(value: Any) -> int | None:
     return value
 
 
-def _effective_threads_per_worker(
-    explicit: int | None, backend: str, max_workers: int | None, units: int, engine: str
-) -> int | None:
-    """Resolve the pin once on the executing host, before probing or dispatch."""
-    if backend in OFFHOST_BACKENDS:
-        return None
-    if explicit is not None:
-        return explicit
-    workers = (
-        sim_memory_cap.resolve_max_workers(max_workers)
-        if backend == "local-parallel"
-        else 1
-    )
-    return sim_spiceinit.default_threads_per_worker(min(workers, units), engine)
-
-
-def _mc_seed_optional_echo(mc_seed: dict[str, Any]) -> dict[str, Any]:
-    """The per-sample ``monte_carlo`` fields that are echoed only when the
-    request declared them: ``seed_scope`` (issue #2899), ``seed_mode``
-    (issue #4173) and ``mismatch_scale`` (issue #3942)."""
-    return {
-        key: mc_seed[key]
-        for key in ("seed_scope", "seed_mode", "mismatch_scale")
-        if key in mc_seed
-    }
-
-
 def _run_corner(
     *,
     extra_options_card: str | None = None,
@@ -4815,6 +4799,7 @@ def _run_corner(
             terminal_voltage=terminal_voltage,
         )
         sim_terminal_voltage.clear_stale(terminal_voltage, corner_dir)
+        sim_windowed.clear_stale(measurements_spec, corner_dir)
 
         diagnostics: list[dict[str, str]] = list(include_diagnostics)
         diagnostics.extend(_par_call_cap_preflight(deck_path, is_xyce))
@@ -4938,15 +4923,12 @@ def _run_corner(
         # `spice`-form `Vout` still harvests from `vout = ...`. The *response*
         # below still echoes the caller's original `name` spelling.
         measurement_values = _parse_engine_measurements(log_text, engine)
-        # Issue #2868: crossings series are read from this corner's own working
-        # directory now, before it is cleaned up below -- so the reduced array is
-        # what leaves the corner, on every backend, whatever `keep_artifacts` is.
+        # Reduce the corner's private rawfiles before cleanup. Only the
+        # results leave the worker, independently of keep_artifacts.
         crossings = sim_crossings.extract_corner_crossings(
             measurements_spec, corner_dir, point.supply_v, analysis.get("kind")
         )
-        # Issue #3033: same for the energy reduction.
         energy = sim_energy.extract_corner_energy(measurements_spec, corner_dir)
-        # Issue #4592: and for the windowed stress reduction.
         stress = sim_stress.extract_corner_stress(measurements_spec, corner_dir)
         cycle_means = sim_cycle_mean.extract_corner_cycle_means(
             measurements_spec, corner_dir
@@ -4992,6 +4974,9 @@ def _run_corner(
                 crossings=crossings,
                 energy=energy,
                 stress=stress,
+                windowed=sim_windowed.extract_corner(
+                    measurements_spec, corner_dir, point.supply_v
+                ),
                 cycle_means=cycle_means,
                 transfers=transfers,
                 snms=snms,
@@ -5992,6 +5977,7 @@ def _corner_deck_control_lines(
         *sim_crossings.control_lines(measurements_spec, corner_dir),
         *sim_energy.control_lines(measurements_spec, corner_dir),
         *sim_stress.control_lines(measurements_spec, corner_dir),
+        *sim_windowed.control_lines(measurements_spec, corner_dir),
         *sim_cycle_mean.control_lines(measurements_spec, corner_dir),
         *sim_transfer_meas.control_lines(measurements_spec, corner_dir),
         *sim_snm_meas.control_lines(measurements_spec, corner_dir),

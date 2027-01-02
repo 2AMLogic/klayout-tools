@@ -66,7 +66,7 @@ from typing import Any
 from . import build_identity
 from .artifact_fetch import fetch_to as fetch_to  # re-exported: `store.fetch_to`
 from .artifact_manifest_write import write_manifest
-from .artifact_put import upload
+from .artifact_put import presign_put, upload
 from .artifact_verify import (
     _CHUNK,
     _SHA256_RE,
@@ -152,18 +152,23 @@ def _git(cwd: str | None, *args: str) -> str | None:
 
 def resolve_repo(explicit: str | None, cwd: str | None = None) -> str:
     """``--repo``, else ``$KLT_ARTIFACT_REPO``, else the git ``origin`` remote."""
-    repo = explicit or os.environ.get(ENV_REPO)
-    if not repo:
-        remote = _git(cwd, "remote", "get-url", "origin")
-        match = _REMOTE_RE.search(remote or "")
-        if match is None:
-            raise ArtifactError(
-                "cannot tell which repo to store under: pass --repo or set "
-                f"${ENV_REPO}",
-                "repo_unconfigured",
-            )
-        repo = f"{match.group(1)}/{match.group(2)}"
-    return check_repo(repo)
+    return locate_repo(explicit, cwd)[0]
+
+
+def locate_repo(explicit: str | None, cwd: str | None = None) -> tuple[str, str]:
+    """:func:`resolve_repo`'s repo and which of the three named it: ``flag``,
+    ``env`` or ``origin`` (reported by ``klt artifact preflight``)."""
+    for source, repo in (("flag", explicit), ("env", os.environ.get(ENV_REPO))):
+        if repo:
+            return check_repo(repo), source
+    remote = _git(cwd, "remote", "get-url", "origin")
+    match = _REMOTE_RE.search(remote or "")
+    if match is None:
+        raise ArtifactError(
+            f"cannot tell which repo to store under: pass --repo or set ${ENV_REPO}",
+            "repo_unconfigured",
+        )
+    return check_repo(f"{match.group(1)}/{match.group(2)}"), "origin"
 
 
 def target_for_uri(uri: str, repo: str | None) -> FetchTarget:
@@ -355,7 +360,7 @@ def put_file(
             f"{path} is {size} bytes; the store takes 1 to {MAX_PUT_SIZE}", "bad_size"
         )
     name = name if name is not None else default_name(path)
-    answer = client.presign("put", kind, repo, sha256, size)
+    answer = presign_put(client, kind, repo, sha256, size, name=name, path=path)
     _check_key(answer.key, sha256)
     uri = uri_for_key(answer.key)
     uploaded = upload(

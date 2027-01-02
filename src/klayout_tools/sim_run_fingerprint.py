@@ -21,10 +21,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
 
 def run_fingerprint(
-    resolved: _ResolvedSimRequest, corner_points: list[CornerPoint]
+    resolved: _ResolvedSimRequest,
+    corner_points: list[CornerPoint],
+    slice_key: dict[str, Any] | None = None,
 ) -> tuple[Callable[[], str], NetlistDigests, NetlistDigests, str | None]:
     """``(resume fingerprint, dispatch netlist digests, report netlist digests,
-    deck PDK-root pin)`` of a prepared request over ``corner_points``."""
+    deck PDK-root pin)`` of a prepared request over ``corner_points``.
+    ``slice_key`` pins a unit slice to its full request (issue #12425)."""
     request = resolved.request
     fingerprint_inputs: dict[str, Any] = {
         "pdk_requirement": sim_batch_pdk.checkpoint_requirement(request),
@@ -47,6 +50,7 @@ def run_fingerprint(
         "transient_noise_seed": resolved.transient_noise_seed,
         "stimulus_lines": resolved.stimulus_lines,
         "terminal_voltage": resolved.terminal_voltage,
+        "unit_slice": slice_key,
     }
     # Ship the gated closure and cite the original request (#10175).
     netlist_digests, report_netlist_digests = capture_digests(

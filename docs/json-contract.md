@@ -389,6 +389,17 @@ one) — the "new optional member, absent when not applicable" rule above.
 No `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s
 "Threshold-crossing time series (`measurements[].crossings`)".
 
+`measurements[].windowed` (issue #12534) accepts a first-crossing event
+in `from`, `to` or both for a single ngspice transient. A successful
+reduction with an event adds `corners[].measurements[].windowed` with
+numeric `from` and `to` in seconds. The scalar `value` still feeds limits,
+plausibility checks, spec rows and Monte Carlo statistics. Two literal
+bounds retain the original card and report shape. A missing event yields
+`value: null`, `margin: null` and no resolved window. Its status defaults to
+`error`. With `on_unreached: "null"`, a completed solve uses the existing
+`not_reached` status, diagnostic, count and skipped-limit coverage.
+See [Event bounds](cli/sim.md#event-bounds).
+
 `measurements[].noise.top_n` (issue #5558) follows the same shape for a noise
 measurement's largest contributors. `value` stays the scalar the entry would
 return without `top_n` (graded, `monte_carlo`-aggregated and `limits`-checked
@@ -513,6 +524,31 @@ bound with. `code:
 engine_killed` is unchanged; neither basis names a victim unit or an RSS. A
 kill that matches no basis carries no `memory_kill`. No `schema_version`
 bump. See [`docs/cli/sim.md`](cli/sim.md)'s "Memory-kill classification".
+
+`klt sim` deck-list reports gain the same evidence, additively (issue
+#12541). A unit whose engine was ended by a signal klt did not send keeps
+`status: "error"`, its negative `exit_code` and its `engine_exit`
+diagnostic, and gains an `engine_killed` diagnostic after `engine_exit`
+whose message names the signal, the pool width and the host memory. On
+`SIGKILL` with a basis, the row gains `units[].memory_kill`, the object
+above with the same keys and `basis` values; it is absent on any other
+signal, an exit code, a unit timeout and a launch failure.
+`units[].peak_rss_bytes` (integer, optional) is the peak resident memory of
+the unit's own engine process, reported per unit also when units ran at the
+same time and for a killed or timed-out engine. It is present on Linux only,
+and only for an engine whose peak is above the peak memory of the `klt`
+process that ran it (not of whatever launched `klt`): below that the kernel's
+figure for the child is the runner's memory, and the key is absent. The fields are recorded in
+`unit.json` and survive `--resume`; a record without them is still accepted.
+A `remote` or `batch` report carries them only when the worker's `klt`
+includes this change (a runner released at `0.10.18` or earlier reports
+none). A deck-list job that ended with exit 4 reports
+`environment.remote.exit_reason` when collected, as a corner job does, and a
+split run reports one per shard under
+`environment.remote.shards[].remote.exit_reason`. Its `units` is
+built from the report's `units[]`, each `first_not_passed` entry named by
+`id` where a corner entry has `corner_id`. No `schema_version` bump. See
+[`docs/cli/sim.md`](cli/sim.md#deck-kill-evidence).
 
 On `backend: batch`, a request that sets `options.mem_per_worker_mb` also
 gains an additive `environment.remote.job_ceiling.instance_memory` object
@@ -1003,6 +1039,15 @@ scalar was kept (the first diagnostic `code` of an `unsupported` graph, else
 candidate whose ports have the same owner or conflicting ownership. It also
 covers a grouped graph that cannot represent an external pin. The
 field is opt-in and the `schema_version` stays the same.
+Issue #12535 adds the `resistance_source_reason` (and so `fallback_reason`)
+value `shared_diffusion_region` for a solved two-port graph where several
+MOS card terminals share a diffusion region at one or both ports. No
+scalar is selected. With `--resistance-network` the net can still be reduced
+(`network.written` `reduced`). Card terminals on one shared region are no
+longer conflicting owners. For a port with several owners, `terminal_mismatch`
+and `conflicting_owners` (below) now mean that its card terminals do not share
+one region: they reach it through different diffusion polygons, or they do
+not claim the same contacts. Additive; no `schema_version` bump.
 Issue #6964 likewise adds `caps` (`{max_terminals, max_cells, max_nodes,
 max_edges}`, integers) to `extraction.resistance_graph` of `klt pex
 --resistance-graph`: present only when a `--resistance-graph-max-*` flag was
@@ -1020,7 +1065,9 @@ cap, how many ports the net has before and after card-terminal ownership
 grouping (`detail.raw_terminals`, `detail.adjusted_terminals` -- the latter
 `null` when ownership or connectivity cannot be verified). Both counts appear
 on the terminal-cap diagnostic when an extracted card terminal claims at least
-one contact or face. `fallback_reason` and `network`
+one contact or face. The contacts on a diffusion region that abutting fingers
+share count once in `adjusted_terminals` (issue #12535). `fallback_reason`
+and `network`
 keep their fields and meaning. Present only with the graph flag; no
 `schema_version` bump.
 Issue #11991 adds to that terminal-cap diagnostic's `detail`, in `klt extract`
@@ -1958,6 +2005,18 @@ a reason string must treat the reason set as open. Additive fields and a new
 enum member on an existing optional field; no `schema_version` bump (issue
 #5457). Field-level record: [`docs/cli/sim.md`](cli/sim.md) "Worker-observed
 environment".
+
+**Model inputs a collection could not read (#12558).** `klt sim --attach
+<job_id>` from a host that does not hold a staged corner section library adds
+`environment.unverified_model_inputs`: an array of `{field, kind, name, local,
+sha256, job_staged_name, job_evidence}`, with `sha256` always `null`. The key
+is present only on such a collection, and the report then omits
+`environment.staged_model_inputs` and carries an
+`attach_model_inputs_unverified` warning in `diagnostics[]`.
+`corner_section_libs_comparison` gains the `not_comparable` reason
+`client_libs_incomplete`. Additive fields and a new member of an open reason
+set; no `schema_version` bump. Field-level record:
+[`docs/cli/sim.md`](cli/sim.md) "Collecting a staged job from another host".
 
 **Nested model library files (#12250).** In a local ngspice corner report,
 `environment.model_library_closure` is an array of distinct model selections.
@@ -5282,6 +5341,15 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   each printed Spot error code to a positive integer count for the final
   launch call. It is `{}` for other limits or when no pool rows were printed.
   See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
+- When a split deck-list or corner `--submit-only` exits 1 with
+  `batch_no_capacity` or `batch_concurrency_cap`, check `error.launched_job_ids`
+  before retrying. This array lists the string job IDs of all `launched` shards
+  in shard index order, including launches from earlier attempts. It excludes
+  `pending`, `submitted`, `launching` and `collected` rows and is absent when
+  no shard is `launched`. The IDs confirm launch only, regardless of current
+  job status. Eligible `--report-out` and implicit `report.json` copies carry
+  the same evidence. Keep the shard map and retry in the same `-o` directory
+  to avoid duplicate jobs.
 - When a single-job corner or deck-list `--submit-only` launch ends with
   `batch_no_capacity` or `batch_concurrency_cap`, `error.job_id` is the
   string ID of the uploaded job. `error.jobs_prefix` is its resolved jobs
@@ -5623,6 +5691,20 @@ refusal exit codes `5`-`10` (a set that is not exactly the planned one; stdout c
 `status: "refused"` payload whose `refusal.code` names the class) alongside `klt sim`'s
 `3`/`4` verdicts. See [`docs/cli/sim.md`](cli/sim.md) "Merging per-request
 reports" and `docs/schemas/sim-merge-report.schema.json`.
+
+`klt sim --shard`/`--units` (issue #12425) runs one contiguous slice of a
+request's expanded units on a local backend and records it as the additive
+`environment.slice` (`offset`, `count`, `total`, `expansion_sha256`,
+`netlist_closure_sha256`, `grading`, `shard_index`/`shard_count` for `--shard`, and
+`replacement_identities` with `netlist_overrides`); a `--dry-run` plan carries the
+same block as top-level `slice`. The local include digest covers nested
+netlist includes resolved under the run's PDK pin. `klt sim-merge --slices`
+requires original slice reports and rejects `reassess` reports, malformed
+rows, checks the request does not declare and unreadable include trees with
+exit `1`. It recombines the saved
+slices into the unsliced report, with `merge.kind: "unit_slices"`, and adds
+the refusal exit code `11` (`overlapping_slices`). See
+[`docs/cli/sim.md`](cli/sim.md) "Running one slice per job".
 
 `klt sim-replay` (issue #11154) reads two saved `klt sim` Monte Carlo
 reports and grades whether they agree sample by sample. It exits `0`
@@ -6204,8 +6286,12 @@ rule applies to the combined extraction and to each `tops[].extraction`.
 Kron-reduced terminal network of the solved graph in place of the star for
 every net whose graph solved `ok` with three or more terminals and whose
 graph ports can be mapped to its emitted terminals. Several owned faces or
-landings can share a card terminal. Other one-sided landings can remain
-internal to the reduction. The flag adds the following fields.
+landings can share a card terminal. The card terminals on one diffusion
+region shared by abutting fingers own its contacts together and are written
+on one node (issue #12535). A two-port graph with such a region is reduced
+as well, with zero resistors if both contacts belong to the same region.
+Other one-sided landings can remain internal to the reduction. The flag
+adds the following fields.
 
 - `parasitics.nets[].resistance_graph.network` (from `klt extract`, echoed
   verbatim into `extraction.resistance_graph.nets[].network`):
@@ -6630,15 +6716,16 @@ See [`cli/rescale.md`](cli/rescale.md).
 ### `klt artifact` test store marker (issue #12467)
 
 `klt artifact test-store` serves a stand-in for the artifact store that a
-repo tests its `put`/`get`/`verify` scripts against
+repo tests its artifact scripts against
 ([`docs/cli/artifact.md`](cli/artifact.md#testing-against-a-test-store-test-store)).
 A report made against it is not evidence that the fleet store holds anything,
 so every such report says what it is. The client knows from the broker URL
 alone, whose path ends in `/klt-test-store`, so the marker does not depend on
 the store answering.
 
-- **Success reports.** `klt artifact put`, `get`, `get --all`, `verify` and
-  `delete` add `test_store: true` at the top level.
+- **Success reports.** `klt artifact put`, `preflight`, `get`, `get --all`,
+  `verify` and `delete` add `test_store: true` at the top level. A marked
+  `preflight` confirms access only to the test store.
 - **`verify`.** The report also carries `mode: "test_store"`. It never
   carries `mode: "store"`, the value that records a verification against the
   fleet store, so a consumer that requires `mode: "store"` rejects it without

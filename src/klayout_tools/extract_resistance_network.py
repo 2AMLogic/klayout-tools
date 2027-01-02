@@ -50,6 +50,7 @@ from .extract_base import _MIN_PARASITIC_R_OHM
 from .extract_graph_budget import bounded_network_plan
 from .extract_network_mapping import (
     PAIR_RESISTANCE_REL_TOL,
+    REDUCIBLE_REASONS,
     TerminalMapping,
     _map_extracted_terminals,
     distinct_ports,
@@ -79,11 +80,11 @@ _NEGATIVE_CONDUCTANCE_REL = 1e-6
 #: so an ``extraction.model`` citation (e.g. ``klt signoff --manifest``)
 #: can tell a graph-derived network extraction from a series-sum one.
 RESISTANCE_NETWORK_MODEL_NOTE = (
-    "opt-in (klt pex --resistance-network): every net whose resistance "
-    "graph solved ok with 3+ terminals and whose graph ports map to "
-    "its emitted terminals carries the Kron-reduced terminal "
-    "network in place of the star (per net: resistance_graph.network); all "
-    "other nets keep the model this block describes"
+    "opt-in (klt pex --resistance-network) replaces the star with a "
+    "Kron-reduced network for solved graphs whose ports map to the emitted "
+    "terminals. This covers graphs with 3+ ports and two-port graphs with "
+    "shared diffusion. Other nets keep their existing model. See "
+    "resistance_graph.network for each net."
 )
 
 
@@ -469,7 +470,7 @@ def reduced_network_plan(
         and network is None
         and isinstance(graph_report, dict)
         and graph_report.get("status") == "ok"
-        and graph_report.get("resistance_source_reason") == "terminal_count_not_two"
+        and graph_report.get("resistance_source_reason") in REDUCIBLE_REASONS
         and terminal_refs
     ):
         mapping, reason = _map_extracted_terminals(

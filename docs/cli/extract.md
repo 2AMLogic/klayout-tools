@@ -11773,9 +11773,12 @@ default. The selected value is reported only in the additive
   and the reason one of `graph_status_unsupported`, `graph_status_skipped`
   (fewer than two terminals), `terminal_count_not_two` (three or more terminals:
   keep the full `pair_resistance_ohm` matrix rather than a unique scalar),
-  `terminal_mismatch` (both ports belong to the same card terminal, a port
+  `terminal_mismatch` (both ports belong to a single unshared card terminal, a port
   has conflicting owners, or a MiM capacitor plate has no identified
-  attachment to a modelled conductor), `pair_resistance_unavailable`
+  attachment to a modelled conductor), `shared_diffusion_region` (one or both
+  ports belong to a diffusion region that several card terminals share, so
+  the star has no scalar to take, as described below under "Shared diffusion
+  regions"), `pair_resistance_unavailable`
   (disconnected pair), or `declared_ports` (a net measured between
   `--resistance-port` ports, below). The graph's own
   `diagnostics` still say why the graph was unsupported or disconnected.
@@ -11832,6 +11835,33 @@ Two cases are resolved before the reduction (issue #10576):
   pairs and `diagnostics` keeps `terminals_disconnected`. A disconnected
   group with a whole card terminal, several ports, an unowned port, a pin or
   a `via@` contact keeps the star with `pair_resistance_unavailable`.
+
+**Shared diffusion regions (issue #12535).** Fingers drawn on one active
+bar share the diffusion between two gates: that region is the drain of one
+card and the source of the next, and the extractor gives both terminals the
+same polygon. On a deck without curated diffusion contacts (sky130) each
+contact on the region is a port, and both cards own it. The region is
+treated as one card terminal's contacts are: its contacts share one
+potential, and every card terminal on the region is written on that node, so
+their `terminals[]` entries report the same `leg_net` and the same
+`graph_terminals`. Two fingers sharing a drain region therefore write one
+resistor from the pin to the node holding both cards, and the shared path
+carries both fingers' current. A net with a shared region always gets its pin
+as a port of its own, however few contacts it has; a pin that cannot be
+located keeps the star with `terminal_mismatch`. A region whose contacts
+reach separate conductors keeps the `null` pairs between them and the star
+(`pair_resistance_unavailable`). A solved two-port graph, such as one region
+and the pin, reports `resistance_source_reason` `shared_diffusion_region`
+and is written as a network all the same. If the two ports are the only
+contacts on an internal shared region, both cards share one node and
+`resistor_count` is `0`.
+
+To verify sharing, the extractor checks that every terminal claiming a
+contact has the same diffusion polygon, polarity and set of contacts.
+A threshold marker can put the two gates in different extraction passes
+without changing their common diffusion. A port with several owners for
+any other reason has conflicting owners. Examples are a contact that lands
+on two separate active islands and a gate face that two gates claim.
 
 Conflicting owners, an unmatched face, a tied placement or a placement
 beyond the graph's span keep the star with `terminal_mismatch`.
@@ -11966,18 +11996,23 @@ netlist has a few cards, and the terminal cap refused it before the
 card-terminal grouping of `--resistance-network` could reduce it. When the
 raw count exceeds the cap, one-sided contacts and device faces with the same
 unambiguous card-terminal owner share one `device@x,y` port. Its patches
-retain all the attachment locations. Pins and unowned landings count
-individually. An external pin that cannot be located still keeps the legacy
-star, including when grouping leaves only two graph terminals.
+retain all the attachment locations. The contacts on a diffusion region that
+abutting fingers share (issue #12535) are one port too, owned by every card
+terminal on the region: a region counts once, however many cards it serves.
+Pins and unowned landings count individually. An external pin that cannot be
+located still keeps the legacy star, including when grouping leaves only two
+graph terminals.
 
 - The adjusted count meets the cap: the net is built and solved with that
   many terminals, so neither the pair matrix nor the solve is sized to the
   raw count, and the other three caps apply to the grouped graph as before.
 - The adjusted count is still over the cap: the net is `graph_too_large` as
   before, and the configured cap is what a caller must raise.
-- Conflicting owners (for example, two cards sharing a diffusion region)
-  keep the raw count. A card whose contacts reach separate conductors keeps
-  those contacts separate, preserving the disconnected pairs.
+- Conflicting owners (for example, one contact landing on two separate
+  active islands) keep the raw count. Card terminals on one shared diffusion
+  region are not conflicting owners. A card or a shared region whose contacts
+  reach separate conductors keeps those contacts separate, preserving the
+  disconnected pairs.
 - If the candidate count already exceeds the cap, extraction still checks the
   proposed ties against conductor connectivity, so that the refusal names the
   count a raised cap must meet, however far over it is (issue #11991). The
@@ -12002,7 +12037,7 @@ the cap nothing is grouped and the report is unchanged.
 
 | `adjusted_terminals_reason` | Meaning | What to do |
 |---|---|---|
-| `conflicting_owners` | A contact or face is claimed by several card terminals. Nothing is grouped. | The terminal cap applies to `raw_terminals`. |
+| `conflicting_owners` | A contact or face is claimed by several card terminals that do not share one diffusion region: they reach it through different diffusion polygons, or they do not claim the same contacts. Nothing is grouped. | The terminal cap applies to `raw_terminals`. |
 | `build_limit` | The connectivity check was over a build cap, named in `adjusted_terminals_limits` (`max_cells`, `max_nodes`, `max_edges`). | Raise the named cap and run again. |
 | `unsupported_geometry` | A conductor polygon has no exact decomposition into rectangles. | The net has no graph at any cap. |
 
@@ -12010,7 +12045,10 @@ the cap nothing is grouped and the report is unchanged.
 grows with the net. To have such a net reduced:
 
 1. Run once at the defaults with `--resistance-graph`. Take the largest
-   `adjusted_terminals` of the nets you want.
+   `adjusted_terminals` of the nets you want. Abutting fingers count one
+   terminal per diffusion region, not per card: 100 gates on one active bar
+   with four contacts per region have 201 and 205 raw ports on their drain and
+   source nets and need 51 and 52 terminals, which the default cap admits.
 2. Set `--resistance-graph-max-terminals` to that number, not to
    `raw_terminals`.
 3. Raise the other three caps in the same run. The terminal cap is checked
