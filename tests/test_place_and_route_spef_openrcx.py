@@ -243,7 +243,7 @@ def test_io_lefs_reach_openrcx_and_repeats_are_read_once(tmp_path):
 
     write_rules(tmp_path / "rules", 1.0)
     request = {"post_route_spef_engine": "openrcx", "post_route_spef_rules": "rules"}
-    engine = validate_spef_engine(request, str(tmp_path), True, "nom")
+    engine = validate_spef_engine(request, str(tmp_path), True, "nom", 1)
     lefs = ["/p/core.lef", "/p/io.lef", "/p/macro.lef", "/p/macro.lef"]
     run = engine.openrcx_pass({"root": "/p", "variant": "v"}, "/p/t.tlef", lefs)
     assert run is not None

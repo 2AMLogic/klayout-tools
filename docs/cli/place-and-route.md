@@ -5497,9 +5497,11 @@ to the other:
   unreadable; a variant that ships none of the three files for the corner, such
   as gf180mcuA, gf180mcuB or any PDK that names its rules differently. The
   message names the file that was looked for;
-- at `spef_extraction`, after routing: an OpenRCX failure, no SPEF, or a SPEF
-  with no nets. The timing session does not run, so an older SPEF in the output
-  directory is never timed. Fix the request and use `--resume`.
+- at `spef_extraction`, after routing: an OpenRCX failure, no SPEF, a SPEF with
+  no nets, or an input (the rules file, say) that is itself the
+  `<top>_route.spef` this run would write. The timing session does not run, so an
+  older SPEF in the output directory is never timed. Fix the request and use
+  `--resume`.
 
 **Response.** `spef_sta` has the same fields, and four more that are present
 only with this engine:
@@ -5507,11 +5509,12 @@ only with this engine:
 | Field | Meaning |
 | --- | --- |
 | `engine` | `"openrcx"`. |
-| `rules_path` | The rules file used. |
+| `rules_path` | The rules file used, with symbolic links resolved. |
 | `rules_content_hash` | `sha256:` digest of the bytes OpenRCX read. |
 | `extraction_warnings` | OpenRCX's own `[WARNING RCX-...]` lines, and a line when the SPEF has fewer nets than the DEF. `[]` when there are none. |
 
-The SPEF is `<top>_route.spef`, whichever engine wrote it. Every net it names
+The SPEF is `<top>_route.spef`, whichever engine wrote it. A symbolic link
+already under that name is replaced, not followed. Every net it names
 is a design net, so `nets_annotated` normally equals `nets_total`; the
 design-side pair is still the one to check. `--check --rerun` runs OpenRCX
 again. It compares `rules_path` by file name and `rules_content_hash` exactly,
@@ -10380,7 +10383,9 @@ A difference fails the unit with `batch_deck_mismatch`.
 Set the top-level request field `"threads": 2`, or pass
 `klt place-and-route request.json --threads 2` to override it. The default
 is one thread. A positive integer requests that many threads per OpenROAD
-process, including detailed routing and timing sweeps. A shared engine launcher
+process, including detailed routing, timing sweeps and the
+[OpenRCX](#extracting-with-openrcx-post_route_spef_engine-issue-12654)
+extraction. A shared engine launcher
 passes `-threads N` before any stage Tcl runs. OpenROAD can clamp N to its
 hardware limit. Every successful stage records the effective count from its
 `ORD-0030` startup message in `stages[].threads`. The unit's

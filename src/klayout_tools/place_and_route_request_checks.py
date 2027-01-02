@@ -411,7 +411,7 @@ def _validate_request_level(
         request, "request.post_route_sdf", post_route_sdf, PlaceAndRouteError
     )
     spef_engine = validate_spef_engine(
-        request, request_dir, post_route_spef, interconnect_corner
+        request, request_dir, post_route_spef, interconnect_corner, threads
     )
     if post_route_spef and not spef_engine.openrcx:
         _require_extract_deck_for_cell_library(cell_library, library)

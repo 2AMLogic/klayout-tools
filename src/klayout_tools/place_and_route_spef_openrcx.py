@@ -45,9 +45,13 @@ _RULES_FIELD = "request.post_route_spef_rules"
 
 
 def _readable(path: str, where: str) -> str:
-    """``path``, or a request error naming the rules file that is unusable."""
+    """The file ``path`` names, fully resolved so that the one checked here is
+    the one extracted with and reported; or a request error naming it."""
+    # Tested as written: resolution would fold `missing/..` away.
     if not os.path.isfile(path):
         raise PlaceAndRouteError(f"{where}: OpenRCX rules file not found: '{path}'")
+    # The filesystem's reading: `abspath` would fold `..` after a symlink.
+    path = os.path.realpath(path)
     try:
         with open(path, "rb") as handle:
             handle.read(1)
@@ -82,12 +86,14 @@ def _pdk_rules_file(pdk_info: dict[str, Any], corner: str) -> str:
 class OpenRcxPass:
     """One run's OpenRCX extraction: the inputs, resolved before routing."""
 
+    #: Fully resolved, like the LEFs below.
     rules: str
     corner: str
     tech_lef: str
     #: Cell, I/O and macro LEFs, as the flow's own stages read them.
     lefs: tuple[str, ...]
     request_dir: str
+    threads: int
 
     @post_route_step("spef_extraction")
     def extract(
@@ -99,29 +105,24 @@ class OpenRcxPass:
     ) -> tuple[list[str], dict[str, Any]]:
         """Write ``def_path``'s SPEF to ``spef_path``. Returns the nets it
         names and the fields it adds to ``spef_sta``."""
-        output_dir, name = os.path.split(os.path.realpath(spef_path))
-        stem = os.path.splitext(name)[0]
+        # The directory only: a link at `spef_path` itself is replaced, never
+        # followed to the file it names.
+        directory, name = os.path.split(spef_path)
+        output_dir = os.path.realpath(directory)
         request = OpenRcxRequest(
             def_path=os.path.realpath(def_path),
-            def_stem=stem,
+            def_stem=os.path.splitext(name)[0],
             lefs=self.lefs,
-            # Resolved once: what is hashed and what is read are one file.
-            corners={
-                self.corner: {
-                    "rules": os.path.realpath(self.rules),
-                    "tech_lef": self.tech_lef,
-                }
-            },
+            corners={self.corner: {"rules": self.rules, "tech_lef": self.tech_lef}},
             output_dir=output_dir,
+            # One name whichever engine wrote it, so that no SPEF of the other
+            # engine is left where a reader looks for this run's.
+            spefs={self.corner: os.path.join(output_dir, name)},
             merge_via_res=True,
+            threads=self.threads,
         )
         try:
             report = run_resolved_openrcx(request, self.request_dir)
-            # One name whichever engine wrote it, so that no SPEF of the other
-            # engine is left where a reader looks for this run's.
-            os.replace(
-                os.path.join(output_dir, f"{stem}.{self.corner}.spef"), spef_path
-            )
             net_names = _spef_net_names(spef_path)
         except (ExtractError, PostRouteStaError, OSError) as exc:
             raise PlaceAndRouteError(
@@ -150,6 +151,8 @@ class SpefEngine:
     request_dir: str
     #: ``request.pdk.interconnect_corner``.
     corner: str
+    #: ``request.threads``, resolved.
+    threads: int
 
     def openrcx_pass(
         self, pdk_info: dict[str, Any], tech_lef: str, lefs: Sequence[str] = ()
@@ -163,11 +166,12 @@ class SpefEngine:
         else:
             rules = _named_rules_file(self.rules, self.request_dir, pdk_info["root"])
         return OpenRcxPass(
-            rules=os.path.abspath(rules),
+            rules=rules,
             corner=self.corner,
             tech_lef=os.path.realpath(tech_lef),
             lefs=tuple(dict.fromkeys(os.path.realpath(lef) for lef in lefs)),
             request_dir=self.request_dir,
+            threads=self.threads,
         )
 
 
@@ -181,7 +185,7 @@ def _named_rules_file(rules: str, request_dir: str, pdk_root: str) -> str:
 
 
 def validate_spef_engine(
-    request: dict[str, Any], request_dir: str, enabled: bool, corner: str
+    request: dict[str, Any], request_dir: str, enabled: bool, corner: str, threads: int
 ) -> SpefEngine:
     """``request.post_route_spef_engine`` and ``.post_route_spef_rules``. When
     the pass is ``enabled`` a named rules file must be readable; one the PDK
@@ -206,5 +210,9 @@ def validate_spef_engine(
     if openrcx and rules is not None and canonical_pdk_root_token(rules) is None:
         _named_rules_file(rules, request_dir, "")
     return SpefEngine(
-        openrcx=openrcx, rules=rules, request_dir=request_dir, corner=corner
+        openrcx=openrcx,
+        rules=rules,
+        request_dir=request_dir,
+        corner=corner,
+        threads=threads,
     )

@@ -52,6 +52,7 @@ from .place_and_route_search_request import (
     round_pct,
     trial_name,
 )
+from .place_and_route_spef_openrcx import OpenRcxPass
 from .place_and_route_stage_root import _stage_root
 
 #: Stages whose failure is monotone in requested utilization (the core only
@@ -327,9 +328,10 @@ def _search_warnings(block: dict[str, Any]) -> list[str]:
 
 def _preflight_request(
     checks: Any, liberty_path: str, corner: str, pdk_info: dict[str, Any]
-) -> None:
+) -> OpenRcxPass | None:
     """The density-independent pre-flights of a single run, so a request
-    error raises before an earlier run is cleared or any trial starts."""
+    error raises before an earlier run is cleared or any trial starts. Returns
+    the OpenRCX pass, whose resolved rules file the clearing must spare."""
     from .place_and_route import (
         _resolve_lef,
         cell_exclusion_fields,
@@ -348,7 +350,7 @@ def _preflight_request(
     io_views = physical_views(checks.io_library, pdk_info, PlaceAndRouteError)
     resolve_run_decks(checks, pdk_info, corner, liberty_path, io_views)
     validate_tech_lef_track_offsets(checks.floorplan, tech_lef)
-    checks.spef_engine.openrcx_pass(pdk_info, tech_lef)
+    return checks.spef_engine.openrcx_pass(pdk_info, tech_lef)
 
 
 def run_search(
@@ -384,11 +386,12 @@ def run_search(
     search = _Search(
         request_path, request, spec, pdk_variant=pdk_variant, pdk_root=pdk_root
     )
-    _preflight_request(checks, liberty_path, corner, pdk_info)
+    openrcx = _preflight_request(checks, liberty_path, corner, pdk_info)
     outputs.clear_previous_run(
         search.stage_root,
         search.hdl_toplevel,
         [checks.netlist_path]
+        + ([openrcx.rules] if openrcx else [])
         + [v for m in checks.macros for v in m.values() if isinstance(v, str)],
     )
     grid = grid_points(spec)

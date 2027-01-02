@@ -74,8 +74,8 @@ _OWN_DEPRECATION = "[WARNING RCX-0514]"
 @dataclass(frozen=True)
 class OpenRcxRequest:
     """A validated request: every path absolute, readable and hashed later.
-    Input paths are fully resolved; ``def_stem`` names the SPEFs, as the
-    request spells it."""
+    Input paths are fully resolved; ``def_stem`` names the engine's files, as
+    the request spells it."""
 
     def_path: str
     def_stem: str
@@ -83,7 +83,11 @@ class OpenRcxRequest:
     #: ``{corner: {"tech_lef": path, "rules": path}}`` in :data:`CORNERS` order.
     corners: dict[str, dict[str, str]]
     output_dir: str
+    #: ``{corner: path}`` of the SPEFs to write, each directly in ``output_dir``.
+    spefs: dict[str, str]
     merge_via_res: bool
+    #: OpenROAD's ``-threads``; ``None`` leaves the option out.
+    threads: int | None = None
 
 
 def _fail(field: str, problem: str) -> ExtractError:
@@ -152,15 +156,22 @@ def _parse_request(request: dict[str, Any], base_dir: str) -> OpenRcxRequest:
     def_path = _input_file(request.get("file"), "file", base_dir)
     # Named after the file as the request spells it, not a link's target.
     def_name = os.path.basename(resolve_relative(request["file"], base_dir))
+    def_stem = os.path.splitext(def_name)[0]
+    corners = _corners(request.get("corners"), base_dir)
+    output_dir = os.path.realpath(resolve_relative(output_dir, base_dir))
     return OpenRcxRequest(
         def_path=def_path,
-        def_stem=os.path.splitext(def_name)[0],
+        def_stem=def_stem,
         lefs=tuple(
             _input_file(lef, f"lefs[{index}]", base_dir)
             for index, lef in enumerate(lefs)
         ),
-        corners=_corners(request.get("corners"), base_dir),
-        output_dir=os.path.realpath(resolve_relative(output_dir, base_dir)),
+        corners=corners,
+        output_dir=output_dir,
+        spefs={
+            corner: os.path.join(output_dir, f"{def_stem}.{corner}.spef")
+            for corner in corners
+        },
         merge_via_res=merge_via_res,
     )
 
@@ -232,7 +243,11 @@ def _run_corner(
         error_cls=ExtractError,
     )
     completed = run_openroad(
-        script, metrics, error_cls=ExtractError, repo_root=output_root(checkout)
+        script,
+        metrics,
+        error_cls=ExtractError,
+        threads=req.threads,
+        repo_root=output_root(checkout),
     )
     with completed.diagnostics(ExtractError):
         if completed.returncode != 0:
@@ -342,10 +357,7 @@ def run_resolved_openrcx(req: OpenRcxRequest, base_dir: str) -> dict[str, Any]:
         path: {**path_envelope(path, repo_root=checkout), "sha256": digest}
         for path, digest in digests.items()
     }
-    finals = {
-        corner: os.path.join(req.output_dir, f"{req.def_stem}.{corner}.spef")
-        for corner in req.corners
-    }
+    finals = req.spefs
     engine_files = [f for corner in req.corners for f in _engine_files(req, corner)]
     refuse_input_overwrite((*finals.values(), *engine_files), inputs)
 
