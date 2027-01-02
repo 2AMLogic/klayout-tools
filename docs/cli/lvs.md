@@ -2114,8 +2114,13 @@ below).
   not connect (`VDD`, `VSS`, `VNW`, `VPW`, `GND`) is tied to the
   module-level net of that name; any other unconnected pin gets its own
   unconnected net.
-- `options.flatten_reference` defaults to **true** on this route (the
-  FinFET layout is extracted flat); it is echoed and can be set `false`. A
+- `options.flatten_reference` defaults to **true** on this route, so the
+  expanded cells are inlined and the reference is one flat circuit, which is
+  what a single-cell FinFET layout extracts to. A stream of several cells
+  keeps one circuit per cell (see
+  [Extraction steps on a large block](#extraction-steps-on-a-large-block-issue-12536))
+  and needs `options.flatten_layout: true` to be compared at the same
+  level. The option is echoed and can be set `false`. A
   request that supplies its own hierarchical `layout.netlist` under this
   default gets a `topology.hierarchy_mismatch` advisory naming
   `options.flatten_layout: true` (see below).
@@ -2729,6 +2734,113 @@ too and the block-level warning names them. Whether that slice reaches
 `match` with the current array is not measured. `status: match` was reached
 by the worked example, a fixture that instantiates none of the eleven and,
 with the recipe applied, none of the 17 either.
+
+#### Extraction steps on a large block (issue #12536)
+
+**The report.** `klt lvs` 0.10.15, KLayout 0.30.14, one core of a shared
+32-core host, on a routed standard-cell block written at 0.00025 um per
+database unit: 189 cell definitions, 658,955 standard-cell placements, about
+24.3 M flattened polygons, against the block's gate-level Verilog with
+`flatten_layout`, `flatten_reference`, `normalize_stacks`, `finfet_bulk` and
+`power_connectivity`. The heartbeat named `l2n_extract_netlist` from 192 s to
+593 s and then `device_extraction` alone from 684 s until the caller's
+`timeout` ended the run at 3,600 s. No report was written, and nothing said
+which operation the last 48 minutes went to.
+
+**The extraction is hierarchical, not flat.** The FinFET extractor hands the
+stream to KLayout's `LayoutToNetlist` as drawn. Each cell of the layout
+becomes one circuit, extracted once however often it is placed, and each
+placement becomes a subcircuit call in its parent. `options.flatten_layout:
+true` does not change that: it inlines those circuits in the extracted
+**netlist**, after the extraction has returned and before the compare, so
+that the layout side sits at the level of a flattened reference. It does
+nothing to the extraction, and a run that is still extracting has not
+reached it.
+
+**The steps.** The extraction now reports, inside `device_extraction`, the
+steps `device_recognition`, `l2n_extract_netlist`, `device_combination`,
+`pin_promotion` and `netlist_cleanup`, each with its own seconds under
+`timing.extract_layout.stages`
+([`extract.md`](extract.md#progress-and-timing-issue-3181) says what runs in
+each). The three after the connectivity call carry the size of the netlist
+they started with on their heartbeat, in the default heartbeat-only mode too.
+Two consecutive lines of `klt extract --deck asap7 --no-netlist` at its
+default settings, on a 64,000-cell block of the recipe below:
+
+```text
+klt extract: l2n_extract_netlist still running (383s in stage, 424s total)
+klt extract: netlist_cleanup still running (90s in stage, 515s total) -- 664 devices, 76859 nets, 66 circuits, 353717 subcircuits
+```
+
+Device recognition runs **before** `l2n_extract_netlist`, so it was not in
+the silent 48 minutes of the report. What follows the connectivity call is
+the device combine, the pin promotion and the cleanup.
+
+**Measured step times.** One run per size of `run_extract` (what `klt extract
+--deck asap7 --no-netlist` calls, and the extractor `klt lvs` runs inline) on
+a seeded synthetic block: rows of abutted cells drawn from 60 masters of the
+pinned ASAP7 RVT library (lambdapdk v0.2.17, `asap7sc7p5t_28_R.gds.gz`,
+SHA-256 `75a7f40e…6777a6`) with 15 % filler and tap cells, one via cell per
+signal pin with an M2 stub, and M3 supply straps with a via cell where a
+strap crosses its own rail. klt at `1ee51eeb4` plus this change, KLayout 0.30.14, Python
+3.13.18, one thread, on a 16-vCPU Intel Xeon Platinum 8488C host (KVM, 31 GiB)
+shared with other jobs at a load average of about 8, 2027-01-01. Seconds are
+`timing.stages`, so each is exclusive of the others:
+
+| Standard cells | Top-level subcircuits | Nets | `device_recognition` | `l2n_extract_netlist` | `device_combination` | `pin_promotion` | `netlist_cleanup` | Rest of `device_extraction` | Whole extraction |
+| --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| 4,000 | 22,062 | 6,100 | 0.46 | 1.09 | 0.01 | 0.00 | 0.18 | 1.73 | 3.8 |
+| 8,000 | 44,579 | 10,987 | 0.75 | 3.31 | 0.01 | 0.01 | 0.96 | 3.48 | 9.0 |
+| 16,000 | 88,472 | 20,377 | 1.22 | 11.57 | 0.01 | 0.01 | 7.99 | 6.52 | 28.1 |
+| 32,000 | 176,421 | 39,076 | 2.33 | 54.98 | 0.01 | 0.02 | 43.65 | 13.01 | 115.3 |
+
+Every size has 66 circuits and 664 devices after the combine (949 before):
+the masters are extracted once each. Peak resident memory of the process that
+built and extracted the block was 149 MiB at 4,000 cells and 391 MiB at
+32,000.
+
+The 64,000-cell block whose heartbeat is quoted above was run once, through
+the `klt extract` CLI, while the host's load average was about 40. It spent
+383 s in `l2n_extract_netlist` and 332 s in `netlist_cleanup` of 763 s in
+all, with 353,717 top-level subcircuits. The load makes those seconds no
+fifth row of the table.
+
+**`netlist_cleanup` grows fastest.** Each doubling of the block multiplied it
+by 5.3, 8.3 and 5.5, against 3.0, 3.5 and 4.8 for `l2n_extract_netlist` and
+about 2 or less for everything else. At 32,000 cells the two are 86 % of the
+extraction. The step is one call of KLayout's `Netlist.purge()` around the
+named nets it must keep. The table locates the time; it does not establish
+the cause inside KLayout, and it describes this recipe only: the reported
+block's heartbeat named `l2n_extract_netlist` for about 400 s at 658,955
+placements, far less than these rows extrapolate to, so they must not be
+scaled up to another stream. A stopped run's own heartbeat is the evidence
+for that stream: it names the step and the counts it started with.
+
+**What can and cannot avoid it.** No request option avoids either step on a
+FinFET deck today:
+
+- `options.flatten_layout`, `flatten_reference`, `normalize_stacks`,
+  `finfet_bulk` and `power_connectivity` all act on the extracted netlist,
+  after the extraction. None of them changes its cost.
+- `layout.hierarchical` is refused on a FinFET deck (an application error):
+  it is the planar decks' opt-in, and the FinFET extraction is already
+  hierarchical.
+- `layout.abstract_cells` is refused on a FinFET deck, so a block cannot
+  black-box its standard cells the way a planar gate-level compare does.
+  Whether it would suit them is untested; #12082 tracks it for hard macros.
+- `options.compare_timeout_s` bounds the compare only, which such a run has
+  not reached.
+- `options.keep_extracted` with `options.resume_extract` (see
+  [Large flat designs](#large-flat-designs-deadline-heartbeat-and-manual-hierarchy-issue-4165))
+  saves a **finished** extraction from being repeated. It does not help one
+  that never finishes.
+- `--backend batch` runs the same steps on another host.
+
+What does work is a smaller input or a longer limit, chosen from the log: the
+step a stopped run names, its counts and the seconds it had been open say
+whether the limit was short by minutes or by a multiple. A run ended by
+`SIGTERM` also leaves them as JSON at `-o PATH` before it ends (see
+[Output file](#output-file--o-issue-4984)).
 
 ## Scope: schematic-equivalent, topological compare only
 
@@ -5853,7 +5965,12 @@ for tens of minutes with no output, which looks identical to a hang.
   `-- done/total instances` across every matched cell type (issue #10075).
   The passes after the last instance -- `abstract_cell_pin_joins` and
   `abstract_cell_tied_pin_check` -- are stages of their own, so the heartbeat
-  never shows the full count while they run (issue #11432).
+  never shows the full count while they run (issue #11432). On a FinFET deck
+  the stage is split into `device_recognition`, `l2n_extract_netlist`,
+  `device_combination`, `pin_promotion` and `netlist_cleanup`, and the last
+  three carry the netlist's device, net, circuit and subcircuit counts on
+  their heartbeat (issue #12536; see
+  [Extraction steps on a large block](#extraction-steps-on-a-large-block-issue-12536)).
   For measured sky130 stage times on repeated cells, see the
   [hierarchical extraction benchmark](extract.md#hierarchical-sky130-extraction-benchmark).
 - **Deadline.** Set `options.compare_timeout_s` to bound the compare. On
@@ -5901,13 +6018,16 @@ for tens of minutes with no output, which looks identical to a hang.
   before grading the current rail expectations. `--check --rerun` takes
   fresh evidence for both extractions.
 - **Bounding the problem by hand.** `flatten_reference: true` forces the worst
-  case for large regular designs. KLayout extraction is flat, so there is no
-  built-in cell-by-cell mode; to approximate one, compare each repeated cell
-  as its own request (extract or abstract that cell, and compare it against
-  the matching reference subcircuit), then compare the top level with those
-  cells black-boxed on both sides (`layout.abstract_cells` and a reference
-  that instantiates the cells as subcircuit calls). Each request is small and
-  gets its own verdict.
+  case for large regular designs. Inline extraction with a planar deck hands
+  the comparer one flat circuit, so there is no built-in cell-by-cell mode; to
+  approximate one, compare each repeated cell as its own request (extract or
+  abstract that cell, and compare it against the matching reference
+  subcircuit), then compare the top level with those cells black-boxed on both
+  sides (`layout.abstract_cells` and a reference that instantiates the cells as
+  subcircuit calls). Each request is small and gets its own verdict. This does
+  not apply to a FinFET (`asap7`) deck: its extraction keeps the layout's
+  hierarchy, and it refuses `layout.abstract_cells` (see
+  [Extraction steps on a large block](#extraction-steps-on-a-large-block-issue-12536)).
 - **Not provided.** Net-ambiguity or symmetric-backtracking statistics:
   KLayout's comparer is not known to expose them, so a slow match cannot be
   told apart from a mismatch beyond the deadline.
@@ -6380,6 +6500,91 @@ exit codes are unchanged. An unwritable `PATH` is the standard error envelope
 place, so `PATH`'s parent directory must be writable; a failed write
 preserves the previous file. Rejected with `--check`, which emits no run
 report. Mirrors `klt drc -o` (#4393).
+
+**A run ended by a signal (issue #12536).** If `SIGTERM` (what `timeout`
+sends) or `SIGINT` interrupts a `klt lvs` run of the `klayout` engine, the
+CLI writes an error envelope with `error.code: "interrupted"` to stderr.
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "lvs",
+    "message": "interrupted by SIGTERM during netlist_cleanup (5.9s in that stage) after 82.0s; no LVS verdict was reached",
+    "code": "interrupted",
+    "interrupted": {
+      "signal": "SIGTERM",
+      "stage": "netlist_cleanup",
+      "stage_seconds": 5.91,
+      "elapsed_seconds": 82.001,
+      "counts": {
+        "stage": "netlist_cleanup",
+        "devices": 664,
+        "nets": 39076,
+        "circuits": 66,
+        "subcircuits": 176421
+      }
+    }
+  }
+}
+```
+
+That envelope is a recorded one: `SIGTERM` sent 5.9 s into `netlist_cleanup`
+of the 32,000-cell block of
+[Extraction steps on a large block](#extraction-steps-on-a-large-block-issue-12536).
+
+With `-o PATH` the same envelope is written to `PATH`, **replacing** whatever
+an earlier run left there, so a stale `match` cannot be read as this run's
+result. `error.interrupted` names the innermost stage that was open, the
+seconds it had been open, the seconds since the run started, and the last
+counts the extraction reported with the step that took them (`null` where
+there is none; field by field in
+[`docs/json-contract.md`](../json-contract.md#error-shape)). The file is an
+error envelope, not a report: it has no `status` and no `mismatches`, `klt lvs
+--check` answers `drifted` (exit `3`) for it and `klt signoff` grades it
+`kind: "error"`, not passed. stdout stays empty.
+
+**The process still ends by the signal.** Handling it is for the report
+alone: once the envelope is written, `klt` sends itself the signal again, so
+the run ends as it did before: a shell reports status `143` for `SIGTERM` and
+`130` for `SIGINT`, `timeout` reports `124`, and a caller that checks for
+death by the signal still sees it. There is no exit code of `klt`'s own to
+read. For `SIGINT`, Python's `KeyboardInterrupt` traceback follows the
+envelope on stderr, as it has always followed a Ctrl-C; the file at `PATH` is
+the envelope alone. A program that calls the CLI in its own process with its
+own handler for the signal gets the signal after the report, and exit code
+`1` if it survives it. Signals the caller set to be ignored stay ignored.
+For example, a background job that inherits an ignored `SIGINT` keeps running
+after Ctrl-C.
+
+The KLayout worker can be inside a single native call for an hour and cannot
+react to a signal itself. The `klt` process that waits for it can: it notes
+the signal, reads what the worker had already reported, writes the envelope
+and ends the worker and every process it started. It looks for the signal
+five times a second. The worker runs on until then, so the time of the signal
+is the cutoff: a stage it opened, or a verdict or error it reached, after the
+signal is not used. If a caller stops the whole job and the worker exits
+first without a result, the CLI waits up to 0.2 seconds for its own signal
+before reporting a worker failure. A report the worker had already sent when
+the signal arrived is still emitted with its own exit code.
+
+Writing the envelope never keeps the process from ending. If stderr is a pipe
+that is full because nobody reads it, `klt` waits up to one second for room and
+then drops the envelope there; a stderr that fails the write is skipped too. A
+regular file at `PATH` is replaced as usual. A FIFO or device at `PATH` gets
+the envelope only if it can take it at once, and the message on stderr says so
+when it could not.
+
+Not covered:
+
+- **`SIGKILL`** cannot be handled. The run ends at once, writes nothing, and
+  `PATH` keeps what it held; the worker is still ended with the `klt`
+  process. A caller that escalates (`timeout -k 10 3600 klt lvs ...`) gets
+  the envelope from the `SIGTERM` that comes first.
+- `--check` and `--check --rerun`, `--backend batch`, and the `netgen` and
+  `klayout-runset` engines keep the signal's default action. Those engines
+  run in the `klt` process itself, where a handler could only act after the
+  native call returned.
 
 ## Deck-pin assertion (`--expect-deck-hash`)
 
@@ -6921,7 +7126,7 @@ are unknown fields like any other.
 | `options.resume_extract` | boolean | Issue #11647. Default `false`. `true` reads the netlist an earlier run of this request retained with `options.keep_extracted: true` (`<request-dir>/.klt/lvs/<top>.spice`, found by the layout's SHA-256 in the `<top>.spice.checkpoint.json` beside it) **instead of extracting again**, through the deck's reader as the pre-extracted `layout.netlist` shape reads one -- for a compare that outlived a job cap and is run again. Used only when the checkpoint's layout and retained-netlist digests, deck name and content hash, extraction inputs (every `layout.*` key that shapes the extraction) and KLayout version match this run's; otherwise the run extracts as before and `layout_checkpoint.reason` says why, with `klt lvs: extract_layout runs again: <reason>` on stderr under any progress mode but `--no-progress` (the resume itself is `extract_layout resumed from <path>`). The resumed report's verdict, `counts` and `abstracted_cells` are the first run's; its other disclosures are the pre-extracted shape's (upper-case circuit names, no `net.merged`/`net.split` locations, no classes-extracted-none advisories, no `extract_layout` entry in `timing.stages` since the read-back is no extraction) -- see "Resuming without extracting again" under "Large flat designs". Inline `layout.file` + `layout.deck` under `engine: "klayout"` only: an application error with `layout.netlist` (already a saved extraction) or another engine. Not echoed in `options`, and `--check --rerun` never resumes (it re-extracts), so `layout_checkpoint` is excluded from that mode's drift diff. |
 | `options.combine_devices` | boolean \| array\<string\> | When `true`, calls `klayout.db.Netlist.combine_devices()` on **both** the layout and reference netlists before comparing — merging devices a device class recognises as combinable (e.g. parallel/series MOSFETs sharing gate/source/drain/body connectivity). This is what makes folded/multi-finger devices (a wide transistor drawn as N parallel fingers of width `W/N`) and split/interleaved matched-pair segments (common-centroid, interdigitated layout) comparable against a single lumped schematic device — without it, each finger/segment reports as its own unmatched device. Default `false` (today's per-drawn-device matching, unchanged) because unconditional merging would also collapse genuinely-distinct parallel devices (e.g. a DAC array's intentionally-separate legs) that some callers want reported individually — opt in only when the layout actually uses folded/split constructions. Applied identically for both engines. After combining, `klt lvs` purges the interior nets `combine_devices()` empties — the N-1 interior nodes of a collapsed series string, left with zero terminals and zero pins once their devices are folded — so `counts.nets.*` and `mismatches[]` reflect the post-combine, post-purge netlist rather than the raw post-combine one (otherwise those disconnected nodes would inflate `counts.nets.layout` and surface as spurious `net.unmatched` findings no caller could act on). The purge is scoped to genuinely-empty nets (no terminals, no pins, no subcircuit pins), so a genuinely-unused top-level pin's net is never dropped and `counts.pins.*` is unaffected; it runs only when combining actually ran (`false` leaves counts exactly as before). On a **partial-match device group** — N real (matching-relevant) instances plus M dummy instances that all share two of three terminals, but only the N real instances also share the third (e.g. a matched bipolar/MOS array's flanking dummies) — `klayout.db`'s own `combine_devices()` can raise an internal-consistency `RuntimeError` rather than combining just the maximal matching subset; `klt lvs` catches that specific error per netlist instead of letting it abort the run, keeps whatever it had already combined, leaves the rest of that netlist's devices individual, and records a `severity: "warning"`, `category: "device.combine_incomplete"` entry in `mismatches[]` — see "`device.combine_incomplete`" below. **Whether this error fires is not fully deterministic across otherwise-identical runs (issue #1185)** — the same layout GDS + reference netlist can combine cleanly on one invocation and hit the error on the next, because KLayout's own `combine_devices()` groups candidates using an ordering that depends on process heap addresses, not on netlist content, and that ordering is not controllable from Python. `klt lvs` runs the **first** attempt against the netlist itself — the ordering that combines correctly, see the `dup()`-copy note below — and retries per side against independent netlist copies of a pre-combine snapshot to cut the observed flake rate sharply (not to zero — it cannot be, per the above); the number of attempts is `options.combine_devices_max_attempts` (default `25`, see its own field-table row below); see "`device.combine_incomplete`" below for the full explanation, the retry budget, and a reported exhaustion-rate observation against a much larger netlist than this budget was originally tuned against. **Fixed-offset resistor correction (issue #559):** for a deck row that sets `ResistorDevice.fixed_offset_ohm` (see `klt extract`'s docs, "Drawn resistors" — currently only sky130's `res_high_po`), inline extraction (`layout.file` + `layout.deck`) normally applies that fixed per-instance correction to `R` at extraction time, once per drawn primitive. When `combine_devices: true`, `klt lvs` instead defers that correction and applies it once, after combining — so N series-connected drawn primitives folded into one logical device get the fixed offset exactly once (`total_L/W*sheet_rho + 1*fixed_offset_ohm`), not once per primitive (`total_L/W*sheet_rho + N*fixed_offset_ohm`), which is what KLayout's own `combine_devices()` would otherwise produce by summing each primitive's already-corrected `R`. Only the layout side is affected (the correction is a layout-deck geometric property, not a schematic one). This deferred correction also applies to the **pre-extracted `layout.netlist` shape when a `layout.deck` is supplied alongside it** (issue #585): `layout.deck` there does not trigger extraction, but it does name the deck whose `fixed_offset_ohm` `klt lvs` applies once per post-combine device, exactly as for inline extraction. For that to produce the correct result the pre-extracted SPICE must have been written with the correction *deferred* — extract it with `klt extract --defer-resistor-fixed-offset` (the CLI, issue #588) or `run_extract(..., apply_resistor_fixed_offset=False)` (the Python API, the same switch), which omits the per-primitive offset from the written `R` so this option can add it once after the series fold. Those two are the extraction-time half of this contract, reachable from a subprocess-only flow and from an importing one respectively; see `docs/cli/extract.md`'s "Deferring the fixed resistor offset". A `layout.netlist` extracted the default way already has the offset baked into each primitive; feeding that through `combine_devices: true` with a `layout.deck` applies any deck width scaling to the entire folded sum, including the embedded head terms, and then adds one head term (see `device.series_fold_offset_absorbed` below). Two pairings are therefore legitimate and reach different references: a deferred extraction (written `R` body-only, compared against a one-element reference), or a default extraction with `options.apply_resistor_fixed_offset: false` (below, issue #9923), which keeps the deck's device-class recovery and compares the written `R` values as they stand — the route to a reference that states a series chain's chained per-primitive resistance. Omitting `layout.deck` entirely (the bare `{"netlist": ..., "top": ...}` shape) attempts no correction either, but since issue #1157 it cannot read a bulk-bearing resistor's `X` card back as a device at all (see `device.deck_missing` below); use `options.apply_resistor_fixed_offset: false` instead. **Parallel resistor folds (issue #12413):** N identical parallel resistors fold into one device of N times the unit width, and the same correction then applies the deck row's `width_offset_um` once at that combined width instead of once per unit. The compared `R` is therefore not the resistance of N separately modeled units; each such fold is disclosed as a `device.parallel_fold_offset_absorbed` warning carrying both values (see the section of that name below). **Restricting which device classes are combined (issue #1370):** this field also accepts an **array of device-class name strings** (e.g. `["nfet_01v8"]`) instead of a boolean, in which case only the named classes are combined and every other class is left as drawn. That is the escape hatch for a netlist where KLayout's own `combine_devices()` trips the internal-consistency error above *deterministically* rather than intermittently — the retry budget below then has nothing to resample, so scoping the combine to the class that actually needs folding (and away from the one whose partial-match group trips the error) is the only way to get the compare the caller wanted to run at all. Names are matched case-insensitively against both netlists' registered device classes, so the SpiceReader-uppercased (`RES_HIGH_PO`) and deck-declared (`res_high_po`) spellings are interchangeable. An empty array, a non-string entry, or a bare string is a request error (exit `1`) — use `false` to disable combining. Naming a class that exists in **neither** netlist is likewise a request error rather than a silent no-op (a typo would otherwise restrict combining to nothing and surface as a full `device.unmatched` cascade that looks exactly like a real design error); a class present on only one side is accepted, since a layout-only parasitic flavour or a reference-only lumped model is legitimate. The resolved value is echoed back verbatim under `options.combine_devices` in the response — a boolean for the boolean shape, the normalised array for the array shape — so `--check --rerun` reproduces the *restricted* compare rather than an unrestricted one whose difference it would then report as drift. **Symmetric degrade and `status: "inconclusive"` (issue #1370):** when the retry budget below is exhausted on either side, `klt lvs` no longer ships the resulting lopsided state to the comparer. Both netlists are rolled back to snapshots taken *before* any combining ran, so the compare that does run is apples-to-apples (exactly the state `combine_devices: false` would have produced on both sides) rather than a partially-folded layout against a fully-folded reference — and this holds for an asymmetric failure too, where one side combined cleanly and the other did not. Because the compare the caller asked for never ran, a resulting `"mismatch"` is reported as `status: "inconclusive"` (exit `4`) instead — see "`device.combine_incomplete`" and "Exit codes" below. A `"match"` is *not* downgraded: an uncombined compare that still matched is strictly stronger evidence than a combined one, and this command never re-derives a verdict the engine did not reach. **Post-combine parameter-conservation check (issues #1497, #2374):** independent of the `RuntimeError` case above, KLayout's own `combine_devices()` can also return **normally** with a combined device's parameters inconsistent with the parallel group it folded — no exception, no `device.combine_incomplete` warning, so the retry budget above has no signal to act on. Two shapes have been reported: a capacitor's `C` left at a single pre-combine instance's own value instead of the group's summed total (issue #1497, while the same group's `A`/`P` parameters combine correctly), and a parallel `DeviceClassBJT3Transistor` array's accumulation *inverted* (issue #2374) — the emitter parameters the fold should sum (`AE`, `NE`) left at one instance's value, and the shared base/collector region parameters it should leave alone (`AB`/`PB`/`AC`/`PC`) summed instead. **The `dup()`-copy exposure (issue #2374):** the #2374 shape was measured on ~24% of `Netlist.dup()` copies of the same array and on 0/1000 runs against the netlist itself — KLayout groups combination candidates by raw heap address, and a freshly allocated copy walks them in an order unrelated to the order they were built in. Since issue #2374 the *adopted* combine therefore always runs against the netlist itself and only the retries (reached solely when the first attempt raised) resample against copies, so the exposed ordering is no longer on the common path. `klt lvs` checks and corrects both shapes in place after every successful combine, whichever attempt produced it, and records a `severity: "warning"`, `category: "device.combine_parameter_corrected"` entry when it fires — see "`device.combine_parameter_corrected`" below. **Tracing a finding back to the drawn devices (issue #9208):** the device id a `device.unmatched` / `device.property` entry names is **post-combine**; when a fold stands behind it, the entry's `details.constituents` / `details.combined_parameters` name every device the fold absorbed — see the section of that name below. |
 | `options.combine_devices_max_attempts` | integer | Issue #1412. The retry budget behind `options.combine_devices`'s run-to-run nondeterminism mitigation (issue #1185, see "`device.combine_incomplete`" below): how many independent `Netlist.dup()` attempts `klt lvs` makes per side before falling back to a `device.combine_incomplete` warning and (if it fires on either side) `status: "inconclusive"`. Default `25` (issue #8977: raised from `5`, which exhausted on 6 of 9 fresh-process runs of one reported ~3,600-device block that combined on 6 of 6 runs at 25 — the value that worked on one input, not a derived threshold). The budget is spent only when an attempt raises, so a combine that succeeds on its first attempt pays nothing for it. Must be a positive integer (`>= 1`); anything else is an application error (exit 1), not a silent fallback to the default. Ignored (but still validated) when `options.combine_devices` is falsy. Raising it trades runtime (each attempt is its own full `combine_devices()` pass over a netlist copy) for a lower observed exhaustion rate on a large/complex netlist that still exhausts the default — see "Run-to-run nondeterminism" under "`device.combine_incomplete`" below for reported observations at that scale and why no single value can be recommended generically; lowering it trades the reverse, useful for fast iteration against a small netlist where an occasional degrade is cheap to re-run. Echoed in the response's `options` block as the **resolved** integer (issue #2682) -- the default `25` when omitted -- even when `options.combine_devices` is falsy; it records the configured budget, not how many attempts were consumed. `--check --rerun` replays the echoed value exactly, and a recorded malformed value is rejected by the same validation rather than replaced. A report committed before this echo existed cannot recover a previously unrecorded non-default budget: it replays at the default, and the newly introduced echo alone is not reported as drift for it. |
-| `options.combine_devices_per_circuit` | object\<string, boolean\> | Issue #1552. A per-macro alternative to the single, whole-request `options.combine_devices` above, for a **composed** design whose own macros were each already independently verified under their own — possibly *opposite* — `combine_devices` setting: `{ "<circuit-name-glob>": <boolean> }`, applied via `klayout.db.Circuit.combine_devices()` (not the whole-netlist `Netlist.combine_devices()`) to each side's own matching circuits, **before** `options.flatten_layout`/`options.flatten_reference` run — see "Composing macros with opposing `combine_devices` needs" below for the full worked example and why the whole-request boolean cannot satisfy two such macros at once. Keys are `fnmatch`-style glob patterns matched **case-sensitively** against each side's own circuit names — `NetlistSpiceReader` upper-cases circuit names read back from SPICE (a `.subckt macroa` declaration reads back as circuit `"MACROA"`), so a pattern written in the source SPICE's own case will not match; a pattern matching zero circuits on a side is a `severity: "warning"`, `category: "combine_devices_per_circuit.unmatched"` entry (not an application error — a pattern legitimately naming a circuit that exists on only one side, e.g. a reference-only lumped macro, is not itself a mistake) — see "`combine_devices_per_circuit.unmatched`" below. Applied in **declaration order**: the first pattern that matches a given circuit name wins, so listing specific circuit names ahead of a catch-all `"*"` gets "combine everything except these", while listing only the circuits that need combining gets "combine nothing except these" (every unmatched circuit's own default). Mutually exclusive with a truthy `options.combine_devices` (a clean application error, exit 1) — an explicit `combine_devices: false` alongside it is a harmless no-op. Meaningful only for circuits that already exist as separate circuits on that side: a `layout.file` inline extraction is always a single flat circuit (no subcircuit boundary yet — see `options.flatten_layout` below), so it is a no-op there — **and the same is true for a pre-extracted `layout.netlist`, whenever that netlist was itself produced by `klt extract` against a `klt gen-compose`d, multi-macro GDS.** `klt extract` has no hierarchical extraction mode (issue #1085 was closed without adding one — see `klt extract`'s own "flat, not hierarchical" limitation note), so its written/returned netlist is always exactly **one flat `.SUBCKT`** regardless of how many macros the source GDS composed or which of `layout.file`/`layout.netlist` reads it back — there is no per-macro subcircuit boundary on the layout side for this option's glob patterns to match against in that shape either. A hierarchical, pre-extracted `layout.netlist` is only useful here when it comes from somewhere *other* than `klt extract` (hand-written, or produced by a tool that preserves per-macro subcircuit boundaries) — each macro its own subcircuit is where this option has something real to scope against. A composed-macro caller who hits this — exactly the `klt gen-compose` + top-level `klt lvs` workflow this option was filed to help (issue #1552) — should reach for issue #1552's option 3 instead: extract the layout side with `klt extract --abstract-cells` (see "Digital gate-level LVS" above for the full worked sequence) so each macro becomes its own black-box circuit, paired with a matching hand-authored reference at the same per-macro granularity. See also "Composing macros with opposing `combine_devices` needs" below, which notes this same limitation where it first arises. Each named circuit gets its own independent `options.combine_devices_max_attempts`-bounded retry (issue #1185's nondeterminism mitigation, scoped per circuit) and its own `device.combine_incomplete` warning on exhaustion — but, unlike the whole-request `options.combine_devices`'s symmetric degrade (issue #1370), an exhausted circuit is simply left uncombined and reported, never rolled back alongside every other circuit's already-successful combine, since each circuit's own combine choice is already an independent, caller-declared decision. **Carries the same post-combine corrections as `options.combine_devices` (issue #1557):** the fixed-offset resistor correction (issue #559/#585, above) and the capacitor `C` sum-conservation check (issue #1497, above) both apply here too, scoped to just the circuit(s) that combined *cleanly* on that side (an exhausted circuit's devices are left untouched, so neither correction runs against a fold that never completed) — see those two sections above for the mechanism; only the scoping differs. Not echoed as `null`\|`{}` interchangeably — `null` when the option was omitted, the resolved mapping otherwise, both in the response's `options` block and (when non-empty) reconstructed verbatim by `--check --rerun`. |
+| `options.combine_devices_per_circuit` | object\<string, boolean\> | Issue #1552. A per-macro alternative to the single, whole-request `options.combine_devices` above, for a **composed** design whose own macros were each already independently verified under their own — possibly *opposite* — `combine_devices` setting: `{ "<circuit-name-glob>": <boolean> }`, applied via `klayout.db.Circuit.combine_devices()` (not the whole-netlist `Netlist.combine_devices()`) to each side's own matching circuits, **before** `options.flatten_layout`/`options.flatten_reference` run — see "Composing macros with opposing `combine_devices` needs" below for the full worked example and why the whole-request boolean cannot satisfy two such macros at once. Keys are `fnmatch`-style glob patterns matched **case-sensitively** against each side's own circuit names — `NetlistSpiceReader` upper-cases circuit names read back from SPICE (a `.subckt macroa` declaration reads back as circuit `"MACROA"`), so a pattern written in the source SPICE's own case will not match; a pattern matching zero circuits on a side is a `severity: "warning"`, `category: "combine_devices_per_circuit.unmatched"` entry (not an application error — a pattern legitimately naming a circuit that exists on only one side, e.g. a reference-only lumped macro, is not itself a mistake) — see "`combine_devices_per_circuit.unmatched`" below. Applied in **declaration order**: the first pattern that matches a given circuit name wins, so listing specific circuit names ahead of a catch-all `"*"` gets "combine everything except these", while listing only the circuits that need combining gets "combine nothing except these" (every unmatched circuit's own default). Mutually exclusive with a truthy `options.combine_devices` (a clean application error, exit 1) — an explicit `combine_devices: false` alongside it is a harmless no-op. Meaningful only for circuits that already exist as separate circuits on that side: a `layout.file` inline extraction with a planar deck is a single flat circuit (no subcircuit boundary yet — see `options.flatten_layout` below), so it is a no-op there (a FinFET deck, whose inline extraction does keep the layout's hierarchy, refuses this option: its extractor always merges fingers) — **and the same is true for a pre-extracted `layout.netlist`, whenever that netlist was itself produced by `klt extract` against a `klt gen-compose`d, multi-macro GDS.** `klt extract` has no hierarchical extraction mode (issue #1085 was closed without adding one — see `klt extract`'s own "flat, not hierarchical" limitation note), so its written/returned netlist is always exactly **one flat `.SUBCKT`** regardless of how many macros the source GDS composed or which of `layout.file`/`layout.netlist` reads it back — there is no per-macro subcircuit boundary on the layout side for this option's glob patterns to match against in that shape either. A hierarchical, pre-extracted `layout.netlist` is only useful here when it comes from somewhere *other* than `klt extract` (hand-written, or produced by a tool that preserves per-macro subcircuit boundaries) — each macro its own subcircuit is where this option has something real to scope against. A composed-macro caller who hits this — exactly the `klt gen-compose` + top-level `klt lvs` workflow this option was filed to help (issue #1552) — should reach for issue #1552's option 3 instead: extract the layout side with `klt extract --abstract-cells` (see "Digital gate-level LVS" above for the full worked sequence) so each macro becomes its own black-box circuit, paired with a matching hand-authored reference at the same per-macro granularity. See also "Composing macros with opposing `combine_devices` needs" below, which notes this same limitation where it first arises. Each named circuit gets its own independent `options.combine_devices_max_attempts`-bounded retry (issue #1185's nondeterminism mitigation, scoped per circuit) and its own `device.combine_incomplete` warning on exhaustion — but, unlike the whole-request `options.combine_devices`'s symmetric degrade (issue #1370), an exhausted circuit is simply left uncombined and reported, never rolled back alongside every other circuit's already-successful combine, since each circuit's own combine choice is already an independent, caller-declared decision. **Carries the same post-combine corrections as `options.combine_devices` (issue #1557):** the fixed-offset resistor correction (issue #559/#585, above) and the capacitor `C` sum-conservation check (issue #1497, above) both apply here too, scoped to just the circuit(s) that combined *cleanly* on that side (an exhausted circuit's devices are left untouched, so neither correction runs against a fold that never completed) — see those two sections above for the mechanism; only the scoping differs. Not echoed as `null`\|`{}` interchangeably — `null` when the option was omitted, the resolved mapping otherwise, both in the response's `options` block and (when non-empty) reconstructed verbatim by `--check --rerun`. |
 | `options.parameter_tolerance` | number | Optional relative tolerance for numeric device parameters, expressed as a **fraction** (`0.001` is 0.1%), applied to every parameter of every device class (issue #589). `"engine": "klayout"` only. Omit (or `null`) for today's exact compare — the default is unchanged and no existing verdict moves unless a caller opts in. When given, a device pair whose *every* differing *primary* parameter — the ones `klayout.db.NetlistComparer` compares — is within the tolerance is compared as if those values agreed, so a physically-clean design whose extracted value is a deck's 5–6-significant-figure model fit can reach `status: "match"` against a schematic reference rounded to 2–3 figures. A *secondary* parameter (`is_primary == false`) that differs by more than the tolerance does not veto the snap (issue #11239): the engine does not compare it either, so an inline extraction whose reference `M` card omits `AS`/`AD`/`PS`/`PD` no longer reports a false `mismatch` on a `W` inside the tolerance. Such a value is not snapped or disclosed as tolerated; one inside the tolerance still is. Each absorbed difference is disclosed as a `severity: "warning"`, `category: "device.parameter_tolerated"` entry carrying both original values — see "`device.parameter_tolerated`" below, which also documents the mechanism and its limits. A structure-less cell with 2+ off-value devices (e.g. parallel passives) needs `options.anchor_top_level_pins: true` as well — see the known limit under "`device.parameter_tolerated`". A device the comparer never paired because an off-value device is the only route to its net (issue #11339) needs nothing else: once no other snap is left, `klt lvs` proposes the pairs behind the `device.unmatched`/`net.unmatched` cascade from a connectivity refinement and keeps only those the re-run compare confirms — see "`device.parameter_tolerated`". Must be a number in `[0, 1)`; anything else (a string, a per-parameter object, a negative value, `1.0` or above) is an application error (exit 1), not a silent fallback to the default. |
 | `options.compare_parameters` | object\<string, array\<string\>\> | Issue #1928. Scopes *which* device-class parameters take part in the compare at all: `{ "<device-class name>": [<parameter name>, ...] }`. Every numeric parameter a device class declares is compared by default (`klayout.db.NetlistComparer` reads each `DeviceClass`'s own primary-parameter set), with no request-level way to narrow that — so a single always-compared parameter neither side can state identically (e.g. a geometry-derived layout-side value a reference netlist's own device cards never carry at all) makes `status: "match"` unreachable, and `options.parameter_tolerance` cannot help: it is a *relative* tolerance and can never call a zero-vs-nonzero structural difference equal (`_relative_delta()` returns `1.0` whenever exactly one side is zero). An empty list (issue #9361) scopes the class to **no** parameters at all — topology only — and every parameter of it that was being compared is disclosed as excluded (`details.compared_parameters: []`); that is the route to `match` for a deck-typed layout passive against a schematic's ideal card, whose geometry-derived parameters no named subset can state identically. A class one side of an `options.device_class_pairs` pair (below) names is scoped on **both** sides of that pair, so `{"<deck cap class>": []}` also scopes the schematic's generic `CAP`. For each named class, `klt lvs` enables exactly the listed parameters and disables every other parameter that class declares via `klayout.db.DeviceClass.enable_parameter(name, false)`, on **both** sides' own class object (`NetlistComparer` consults each device's own class, not a single shared one — the same reason `reference.device_bulk`/the `subckt-call` placeholder-value exclusion also touch both sides), before the comparer runs. `"engine": "klayout"` only — the `netgen` engine has no equivalent per-parameter compare-scoping hook, so a `netgen` request with this option set is an application error (exit 1), same boundary as `options.parameter_tolerance`/`hints`/`reference.device_bulk` above. Class names are matched case-insensitively against both netlists' registered device classes (`NetlistSpiceReader` upper-cases class names read back from SPICE while a deck-declared class keeps its own casing), and parameter names are matched case-insensitively against that class's own declared parameters. **Validation, never a silent no-op:** a device-class name present in **neither** netlist, or a parameter name not declared by that class on either side it resolves on, is a clean application error (exit 1) naming the typo and what is actually available — the same "typo must be visible" discipline `hints.same_nets` and `options.combine_devices`'s array form already apply (a silently-ignored typo here would look exactly like a device class whose every parameter happens to agree, which is far more dangerous than a typo that simply does nothing). A class named here but present on only one side is legitimate (mirrors `options.combine_devices`'s own "present on just one side is not an error" rule) and is scoped on that side alone. Every parameter this option *narrows away* — one that was primary, and therefore actually being compared, immediately before the option ran — is disclosed as its own `severity: "warning"`, `category: "device.parameter_excluded"` entry — see "`device.parameter_excluded`" below — so a `"match"` reached this way is never silently indistinguishable from a full parameter compare. Because the option can only narrow, naming one parameter also disables every sibling the class declares; a sibling the device class itself declares **secondary** (`is_primary == false`: a resistor's `L`/`W`/`A`/`P`, a MOS class's `AS`/`AD`/`PS`/`PD`) was never in any default compare either, so since issue #2654 it gets no `device.parameter_excluded` entry and reads `reason: "secondary"` in `device_parameter_coverage` rather than attributing its exclusion to this option — scoping a resistor to `["R", "L", "W"]` to *add* geometry coverage no longer answers with two warnings claiming the caller dropped the derived `A`/`P`. It is still disabled for the run either way. A parameter this option disables also takes no further part in the report: since issue #2461 it can no longer produce a `device.property` error finding in the same run that discloses it as excluded (before that fix, scoping a `subckt-call` resistor class to `["L", "W"]` emitted error-severity `device.property` entries on the very `R`/`A`/`P` the same report listed as `device.parameter_excluded`), nor veto an `options.parameter_tolerance` snap for the rest of its device pair. What each class's compare did and did not cover is summarised in the response's `device_parameter_coverage` block. This option does not compute or reconcile a value for the excluded parameter on either side (unlike `reference.device_bulk`'s terminal reconciliation) — it only removes that parameter from the compare; teaching one side to state the missing parameter correctly is explicitly out of scope, narrower, and not what this option does. The resolved mapping is echoed back verbatim under `options.compare_parameters` in the response (`null` when the option was omitted) and reconstructed verbatim by `--check --rerun`, the same always-present-but-nullable convention `options.combine_devices_per_circuit` already follows. |
 | `options.device_class_pairs` | object\<string, string\> | Issue #9361. Declares that a layout device class and a reference device class are **the same device**: `{ "<layout device class>": "<reference device class>" }`, e.g. `{"sky130_fd_pr__cap_mim_m3_1": "CAP"}`. `klayout.db.NetlistComparer` pairs device classes by name and nothing else, so an ideal schematic passive — a plain `R1 a b 300k` or `C1 a vss 100f` card, which KLayout's reader files under its generic `RES`/`CAP` class — could never reach `match` against a deck-typed layout passive whose extracted class is the PDK's own name, whatever else the request reconciled. Each pair is applied through `NetlistComparer.same_device_classes(layout, reference)` before every `compare()` pass. The pairing is a caller assertion, so every pair emits its own `severity: "warning"`, `category: "device.class_paired"` entry (see "`device.class_paired`" below): a `"match"` on the pair does not confirm the two netlists name the device alike. The pair's parameters are still compared — a reference carrying a real value still has it checked (a genuine difference is a `device.property` error, a small one within `options.parameter_tolerance` a `device.parameter_tolerated` snap) — and `options.compare_parameters` follows the pair: naming either class scopes both sides of it. The declaration cannot force a match; it only lets the comparer consider the two classes. Both names must resolve on their own side (the key on the layout netlist, the value on the reference netlist), matched case-insensitively as every class-naming option is; a name that does not is an application error (exit 1) naming every missing class and what each side actually registers, never a silent no-op. A wrong-shaped value (anything but a non-empty JSON object of non-empty strings) is an application error too. `"engine": "klayout"` only — a `netgen` request carrying it is an application error, the same boundary `options.compare_parameters` draws, and the `klayout-runset` engine refuses every option it does not understand. Echoed under `options.device_class_pairs` (present only when the option was given, so every other report is byte-identical to before) and replayed verbatim by `--check --rerun`. |
@@ -12544,6 +12749,10 @@ stored `report_status: "match"`.
 | `2` | Usage error (missing argument, bad `--format` value, or combining `<request>` with `--check`) — from argparse. |
 | `3` | Ran successfully; mismatches found (`status: "mismatch"`); the documented payload is on stdout. Under `--check`: drifted (`status: "drifted"`) — see "`--check` / `--rerun`" above. |
 | `4` | Ran, but the compare the request asked for could not be performed, so no verdict about the design was reached (`status: "inconclusive"`, issue #1370). Under cheap `--check`, recorded inputs are unavailable and every comparable hash matches (`status: "unverifiable"`). The documented payload is on stdout. |
+
+A run that `SIGTERM` or `SIGINT` ends has none of these codes: it writes the
+`error.code: "interrupted"` envelope and then ends by the signal (issue
+#12536; see [Output file](#output-file--o-issue-4984)).
 
 `0`/`1`/`2`/`3` are `klt lvs`'s direct analogue of `klt drc`'s split — LVS is
 a clean/dirty verdict like DRC, so a normal run has the same two success

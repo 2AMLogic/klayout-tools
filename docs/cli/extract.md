@@ -1847,7 +1847,11 @@ two things let a caller tell a slow run from a hang and budget the step:
   `netlist_hash` (raw-file SHA-256, or temporary deck cleanup), and
   `netlist_normalized_hash` (the numbering-independent
   `netlist_normalized_sha256` canonicalization, issue #3408; present only when a
-  netlist is kept, absent under `--no-netlist`). `--progress` heartbeats name
+  netlist is kept, absent under `--no-netlist`). On a FinFET deck (`asap7`)
+  the stages inside `device_extraction` are `device_recognition`,
+  `l2n_extract_netlist`, `device_combination`, `pin_promotion` and
+  `netlist_cleanup` in place of the planar `region_preparation` and
+  `netlist_postprocess` (issue #12536, see below). `--progress` heartbeats name
   whichever of these is open, so the parasitics phases are no longer silent.
   `--check --rerun` ignores `timing` (a measurement, not evidence).
 
@@ -1919,8 +1923,8 @@ either way); `abstract_cell_wiring` only when cells were abstracted. Under
 exclusive accounting the planar `device_extraction` value is now the remainder
 outside these stages, so the scaling table below predates the split. `klt
 lvs`'s inline extraction narrates the same lines under its own `extract_layout`
-stage; the FinFET (`asap7`) extractor keeps the single `device_extraction`
-stage.
+stage; the FinFET (`asap7`) extractor names steps of its own (issue #12536,
+below).
 
 **The passes after the last instance are their own stages** (issue #11432).
 Once every instance is wired, two more passes run before the wiring stage
@@ -1938,6 +1942,51 @@ binding alone. On the generated block of `benchmarks/abstract-cells/README.md`
 both passes are a small, linear share of the run (measured there, 2026-12-27);
 the time after the count fills on a real block is attributable from these two
 stages and the enclosing `netlist_postprocess` one.
+
+**FinFET steps and the counts on their heartbeats** (issue #12536). The FinFET
+(`asap7`) extractor used to report everything but `l2n_extract_netlist` as
+`device_extraction`. A `klt lvs` run on a 24 M-polygon standard-cell block
+spent 48 minutes there before its caller's time limit, and its log could not
+say in which operation. The stage now opens one step for each, in this order:
+
+| Step | What runs in it | Counts on its heartbeat |
+| --- | --- | --- |
+| `device_recognition` | The transistor recognisers (`LayoutToNetlist.extract_devices()` per polarity and VT flavour) and the resistor and capacitor recognisers. | — (no netlist exists yet) |
+| `l2n_extract_netlist` | KLayout's connectivity extraction, as on the planar path (issue #8469, above). | — |
+| `device_combination` | `Netlist.combine_devices()`: parallel fingers merged, `NFIN` summed. | yes |
+| `pin_promotion` | `Netlist.make_top_level_pins()`, the labelled nets it skips (issue #539) and the `--pins` set. | yes |
+| `netlist_cleanup` | `Netlist.purge()`, with the named nets it would drop put back (issue #539). | yes |
+
+Each has its own exclusive seconds in `timing.stages`. What runs between the
+steps stays in `device_extraction`: deriving the layers and checking them,
+the `connect` declarations, dropping the devices of ignored cells (`klt lvs`'s
+`layout.ignore_devices_in_cells`), `--def-net-names`, taking the counts
+below, `--probe`, and the `--parasitics` compute.
+
+Most of a step after the connectivity call is one native call that holds the
+interpreter lock, so nothing can count while it runs. Each of those three
+steps therefore takes the size of the netlist before it starts, and its
+heartbeat carries it (recorded on a 64,000-cell ASAP7 block at the default
+settings):
+
+```
+klt extract: netlist_cleanup still running (90s in stage, 515s total) -- 664 devices, 76859 nets, 66 circuits, 353717 subcircuits
+```
+
+`devices`, `nets` and `subcircuits` (subcircuit instances) are summed over
+every circuit of the extracted netlist and `circuits` is the number of
+circuits: the layout's hierarchy is kept, so a cell placed many times is one
+circuit whose devices count once, and each placement is one subcircuit. They
+are the numbers **the step started with** and do not change while it runs;
+the next step counts again. The counts are on the heartbeat alone, in either
+progress mode, and the forked heartbeat of issue #11647 carries them through
+the native call: the default heartbeat-only mode names the step and its counts
+from 90 s into it. Narrated `started` and `finished` lines are as for any
+stage, `--no-progress` writes nothing, and the extracted netlist and every
+other `timing.stages` key are unchanged. `klt lvs`'s inline extraction
+reports the same steps under `timing.extract_layout`; measured per-step times
+on blocks of four sizes are in
+[`lvs.md`](lvs.md#extraction-steps-on-a-large-block-issue-12536).
 
 #### Phases inside `parasitics_compute` (issue #12168)
 
