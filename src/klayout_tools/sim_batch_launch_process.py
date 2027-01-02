@@ -58,7 +58,7 @@ class _StopScope:
 _scope: contextvars.ContextVar[_StopScope | None] = contextvars.ContextVar(
     "klt_sim_batch_stop_scope", default=None
 )
-#: The job whose upload this thread is making under :func:`stoppable_transfers`.
+#: The job this thread runs commands for under :func:`stoppable_transfers`.
 _transfer_job: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "klt_sim_batch_transfer_job", default=None
 )
@@ -126,10 +126,10 @@ def scoped(target: Callable[_P, _R]) -> Callable[_P, _R]:
 
 
 @contextlib.contextmanager
-def stoppable_transfers(job_id: str) -> Iterator[None]:
-    """Supervise this thread's transfer commands for ``job_id`` like a launcher
-    (on POSIX), so that a stopped run ends an upload part-way through instead of
-    waiting for it (issue #12300)."""
+def stoppable_transfers(job_id: str | None) -> Iterator[None]:
+    """Supervise this thread's commands for ``job_id`` like a launcher (on POSIX),
+    so that a stopped run ends an upload (issue #12300) or a read part-way
+    through instead of waiting for it. ``None`` supervises launchers only."""
     token = _transfer_job.set(job_id)
     try:
         yield

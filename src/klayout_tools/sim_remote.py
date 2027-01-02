@@ -37,8 +37,8 @@ import json
 import os
 import time
 import uuid
-from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Callable, Iterable
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from typing import TYPE_CHECKING, Any
 
 from . import remote_fleet, remote_transport, sim_derive, sim_staging, sim_steps
@@ -81,6 +81,9 @@ ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
 #: no separate "request document" to slice) and is why `hosts > 1` already
 #: works end to end for those two backends without any new AWS-facing code.
 ShardRunner = Callable[[list["CornerPoint"]], ShardResult]
+ShardCompletions = Callable[
+    [ThreadPoolExecutor, dict[Future[Any], int]], Iterable[Future[Any]]
+]
 
 
 def _shard_corner_points(
@@ -257,6 +260,7 @@ def _await_shards(
     results: list[Any],
     lost_reasons: list[str | None],
     on_interrupt: Callable[[BaseException], str | None] | None = None,
+    completions: ShardCompletions | None = None,
 ) -> None:
     """Collect shard futures into ``results`` / ``lost_reasons`` as they finish.
 
@@ -271,7 +275,12 @@ def _await_shards(
     Returning ``None`` re-raises, as without a hook.
     """
     try:
-        for future in as_completed(future_to_index):
+        completed = (
+            as_completed(future_to_index)
+            if completions is None
+            else completions(pool, future_to_index)
+        )
+        for future in completed:
             _collect_shard(future, future_to_index[future], results, lost_reasons)
     except BaseException as exc:
         pool.shutdown(wait=False, cancel_futures=True)
@@ -313,29 +322,14 @@ def _run_sharded(
     max_concurrent: int | None = None,
     on_interrupt: Callable[[BaseException], str | None] | None = None,
     shards: list[list[CornerPoint]] | None = None,
+    completions: ShardCompletions | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """The fleet shard/merge engine: slice ``corner_points`` into ``hosts``
-    contiguous shards (:func:`_shard_corner_points`), run each shard through
-    ``shard_runner`` -- concurrently, one shard meant to be one host -- and
-    deterministically merge the per-shard reports back into **global unit
-    order**, independent of which shard finishes first. This is the same
-    ordering contract ``local-parallel`` already honors for individual
-    corners (:func:`_run_local_parallel`), one level up: shards are
-    dispatched to a thread pool and reassembled by shard index once every
-    future completes, never by completion order.
+    """Run contiguous shards concurrently and merge in global unit order.
 
-    A shard whose ``shard_runner`` call raises is a **lost shard**: every
-    unit in that shard is reported with ``status: "error"`` and a
-    ``lost_shard`` diagnostic carrying the exception text
-    (:func:`_lost_shard_corner`), and the run continues -- a lost shard
-    never aborts a sibling shard, mirroring `local-parallel`'s per-corner
-    failure isolation one level up. An empty shard (``hosts`` exceeds the
-    unit count) is never handed to ``shard_runner`` at all.
-
-    ``max_concurrent`` (issue #3914) bounds how many shards are in flight at
-    once -- the pool size becomes ``min(hosts, max_concurrent)`` and the
-    remaining shards start as earlier ones finish; ``None`` runs every shard
-    at once, as before.
+    Each nonempty shard goes to ``shard_runner``. At most ``max_concurrent``
+    run at once (#3914), or all at once by default. A runner exception
+    leaves every unit of its shard with a ``lost_shard`` diagnostic and
+    ``status: "error"`` without aborting its siblings.
 
     ``on_interrupt`` (issue #4018) is :func:`_await_shards`' hook: an
     interrupt it absorbs yields the partial merge, every unfinished shard
@@ -343,6 +337,9 @@ def _run_sharded(
 
     ``shards`` (issue #8440) replaces the ``hosts``-way slicing with a grouping
     the caller holds (an ``--attach`` shard map's); the merge follows its order.
+
+    ``completions`` lets a backend replace a refused shard's future in the
+    same pool while other shards run. Its latest result wins at that index.
 
     ``engine_version`` is derived the same "last non-``None`` wins, in
     corner-list order" way every backend already computes it -- shards are
@@ -378,7 +375,7 @@ def _run_sharded(
             pool.submit(_run_one, shard): index for index, shard in enumerate(shards)
         }
         _await_shards(
-            pool, future_to_index, results, lost_reasons, on_interrupt=on_interrupt
+            pool, future_to_index, results, lost_reasons, on_interrupt, completions
         )
 
     corners: list[dict[str, Any]] = []

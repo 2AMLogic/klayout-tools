@@ -45,9 +45,7 @@ def _heartbeat_interval_s() -> float:
 
 
 def refusal_reason(exc: BatchError, capacity_wait_s: float) -> str:
-    """Why a capacity refusal ended a shard's launch with no retry to follow
-    (issue #8558): the budget ran out after waiting, the run's run-wide
-    deadline was already spent when the shard started, or no wait was set."""
+    """Why this shard stopped waiting within its current budget (#8558)."""
     if capacity_wait_s <= 0:
         return "no capacity wait budget (one attempt)"
     if "exhausted" in str(exc):
@@ -93,7 +91,8 @@ class _CapacityWatch:
         emit: Callable[[str], None] | None = None,
     ) -> None:
         self.passes: CapacityRetryPasses | None = None
-        self._history = CapacityWaitLedger()
+        self.history = CapacityWaitLedger()
+        self._running: set[int] = set()
         self._total = total
         self._monotonic = monotonic
         self._emit = emit if emit is not None else _progress
@@ -265,6 +264,7 @@ class _CapacityWatch:
         *,
         on_phase: Callable[[str], None],
         attached: _ShardManifest | None = None,
+        early: bool = False,
     ) -> tuple[str | None, CapacityWaitObserved | None]:
         """Track capacity and return the launch time and wait. A retained job
         with status or allocation evidence needs neither."""
@@ -276,7 +276,7 @@ class _CapacityWatch:
             )
 
         try:
-            kwargs: dict[str, Any] = dict(on_refusal=on_refusal, history=self._history)
+            kwargs: dict[str, Any] = dict(on_refusal=on_refusal, history=self.history)
             if self.sleep is not None:
                 kwargs["sleep"] = self.sleep
             if attached is not None:
@@ -297,7 +297,9 @@ class _CapacityWatch:
                 launched_at = sim_batch._utc_now()
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
-                self.launch_abandoned(index, job_id, exc, config)
+                if self.passes is not None:
+                    self.passes.refused[index] = job_id, exc, config
+                self.launch_abandoned(index, job_id, exc, config, early=early)
             raise
         self.launched(index)
         return launched_at, observed
@@ -309,23 +311,17 @@ class _CapacityWatch:
         exc: BatchError,
         config: BatchConfig,
         *,
+        early: bool = False,
         detail: str | None = None,
     ) -> None:
-        """Name a shard whose launch ended in a capacity refusal (issue
-        #8558), so it is never lost silently.
-
-        :meth:`refused` only reports a refusal being waited out; one raised
-        with no budget left to wait -- a run that set no ``capacity_wait_s``,
-        or a shard reached after the run-wide deadline -- never reaches it.
-        Every refusal that ends a shard's launch prints here, unthrottled:
-        the shard, its job id, the refusal code, the limit the refusal
-        carries when it has one (:func:`_refusal_evidence`, issue #10848),
-        and why nothing was waited for (:func:`refusal_reason`, read off the
-        run's ``config``). The shard stays ``submitted`` in the shard map, so
-        a later ``--resume`` launches it, and is no longer waiting: a
-        heartbeat printed after this line does not count it. A blocking corner
-        or sample run also supplies the final provisioner detail for this pass."""
-        reason = refusal_reason(exc, config.capacity_wait_s)
+        """Report every refusal that ends an attempt (#8558). An early retry
+        has already waited and its internal zero budget says nothing about
+        the configured wait. The shard stays submitted for retry or resume."""
+        reason = (
+            "early retry after backoff"
+            if early
+            else refusal_reason(exc, config.capacity_wait_s)
+        )
         evidence = _refusal_evidence(exc)
         with self._lock:
             self._forget_waiting(index)
@@ -372,19 +368,27 @@ class _CapacityWatch:
     def launched(self, index: int) -> None:
         with self._lock:
             self._forget_waiting(index)
+            self._running.add(index)
+
+    def running(self) -> bool:
+        with self._lock:
+            return bool(self._running)
+
+    def reoffer(self, reserve: Callable[[], bool]) -> bool:
+        """Undo one refused attempt's finished count without resetting siblings."""
+        with self._lock:
+            if not self._running or not reserve():
+                return False
+            self._finished -= 1
+            return True
 
     def start_retry_pass(self, refused: Collection[int]) -> None:
         """Re-base the pending count for a ``--capacity-retries`` pass (#6535).
 
-        :meth:`finished` runs once per shard *attempt*, so a shard re-run by a
-        retry pass would be counted done a second time and the ``K of M
-        shards pending`` line would drift to 0 and then below. Only the
-        ``refused`` shards are outstanding in the new pass (every other shard
-        already reached its terminal outcome), so ``_finished`` restarts at
-        ``_total - len(refused)`` and each retry attempt's ``finished`` then
-        counts it down once. Lifecycle states, launch-rate history and
-        emission throttling are run-wide and left alone; waiting membership
-        is rebuilt by the pass's own refusals."""
+        The previous pass has drained. Count only the shards queued for
+        this pass, retaining lifecycle states and heartbeat history. Early
+        offers instead undo one :meth:`finished` count via :meth:`reoffer`.
+        """
         with self._lock:
             self._finished = self._total - len(set(refused))
             self._waiting.clear()
@@ -398,6 +402,7 @@ class _CapacityWatch:
 
     def finished(self, index: int) -> None:
         with self._lock:
+            self._running.discard(index)
             self._forget_waiting(index)
             self._finished += 1
             if self._states.get(index) == "launched":

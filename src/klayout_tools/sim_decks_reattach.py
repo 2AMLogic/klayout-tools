@@ -16,8 +16,6 @@ lazily, inside the functions that use it.
 
 from __future__ import annotations
 
-import math
-import threading
 from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any
@@ -34,6 +32,7 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
+from .sim_batch_job_slots import job_keeps_slot
 from .sim_batch_launch_record import shard_launch_unconfirmed, wait_for_unknown_launch
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_decks_jobs import RecordedJob, settle_receipt
@@ -41,7 +40,6 @@ from .sim_decks_liveness import (
     NEVER_LAUNCHED,
     confirm_launch,
     listed,
-    may_still_run,
     never_started,
     occupies_slot,
     outlast_interruption,
@@ -68,49 +66,14 @@ CONCURRENCY_HELD_CODE = "batch_concurrency_held"
 _REPLACE_INTERRUPTED = "replace-interrupted"
 
 
-class JobSlots:
-    """``batch.max_concurrent_jobs`` over a split run. A followed job holds a
-    slot from the start. It, like a job this run launches, keeps its slot when
-    the client stops waiting while the job may still be running. ``occupied``
-    counts earlier jobs this run does not collect (:func:`occupied_slots`)."""
-
-    def __init__(self, cap: int | None, followed: int, occupied: int = 0) -> None:
-        self._free = math.inf if cap is None else cap - followed - occupied
-        self._releasable = followed
-        self._changed = threading.Condition()
-
-    def acquire(self) -> bool:
-        """Wait for a slot. ``False`` when every slot is held by a job that
-        will not release it in this run."""
-        with self._changed:
-            while self._free <= 0:
-                if not self._releasable:
-                    return False
-                self._changed.wait()
-            self._free -= 1
-            self._releasable += 1
-            return True
-
-    def release(self, keep: Callable[[], bool] = lambda: False) -> None:
-        """Give the slot back unless ``keep()`` says its job may still run. A
-        ``keep`` that raises holds it, and never leaves a waiter blocked."""
-        held = True
-        try:
-            held = keep()
-        finally:
-            with self._changed:
-                self._releasable -= 1
-                if not held:
-                    self._free += 1
-                self._changed.notify_all()
-
-
 def cap_held_report(
-    worker: dict[str, Any], config: sim_batch.BatchConfig, outdir: str
+    worker: dict[str, Any], config: sim_batch.BatchConfig, outdir: str, submitted: bool
 ) -> dict[str, Any]:
-    """The report of a slice :class:`JobSlots` had no slot for."""
+    """The report of a slice :class:`~.sim_batch_job_slots.JobSlots` had no
+    slot for. A ``submitted`` job was refused before and only lacks a launch."""
+    held = "submitted but not launched" if submitted else "not submitted"
     message = (
-        f"not submitted: batch.max_concurrent_jobs = {config.max_concurrent_jobs} "
+        f"{held}: batch.max_concurrent_jobs = {config.max_concurrent_jobs} "
         "is taken by job(s) that may still be running; run --resume again "
         "once they have ended"
     )
@@ -142,7 +105,7 @@ def keeps_slot(
         unstarted = isinstance(getattr(error, "__cause__", None), OSError)
         if state in NEVER_LAUNCHED or (state == "launching" and unstarted):
             return False
-    return may_still_run(config, entry["job_id"])
+    return job_keeps_slot(config, entry["job_id"])
 
 
 def is_settled(report: dict[str, Any], state: str) -> bool:

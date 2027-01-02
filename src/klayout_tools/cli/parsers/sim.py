@@ -72,10 +72,10 @@ def add_sim_parser(
             "with --batch-set, re-submit a request refused for fleet capacity "
             "(batch_no_capacity / batch_concurrency_cap) up to N more times "
             "with doubling backoff (default: 0, off); on a sharded request "
-            "(each sharded corner --batch-set member too), re-run the shards "
-            "lost to a capacity refusal in up to N more passes once the other "
-            "shards finish, each with a fresh --wait-for-capacity budget "
-            "(default: 3; 0 turns it off). A split deck-list --batch-set "
+            "(each sharded corner --batch-set member too), retry refused "
+            "shards while siblings run and in up to N extra passes with a "
+            "fresh --wait-for-capacity budget each (default 3, 0 disables "
+            "both). A split deck-list --batch-set "
             "member has no passes of its own, only the re-submit above. "
             "Re-submitting a member whose returned report carries the refusal "
             "(as a split deck list's does), with --resume too, needs a fleet "
@@ -102,9 +102,9 @@ def add_sim_parser(
     add_submit_only_args(sim_parser)
     add_wait_for_capacity_arg(
         sim_parser,
-        "Also applies with --submit-only (issue #3564). With --batch-set, "
-        "applies to each member. Ignored with a notice with --attach and "
-        "--find-completed. See docs/cli/sim.md.",
+        "For one attempt per shard, also pass --capacity-retries 0. Applies "
+        "with --submit-only (issue #3564) and to each --batch-set member. "
+        "Ignored with a notice with --attach and --find-completed.",
     )
     sim_parser.add_argument(
         "--job-status",
