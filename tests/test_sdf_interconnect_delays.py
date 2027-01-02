@@ -177,7 +177,9 @@ def test_commented_zero_delay_tie_alias_is_still_dropped(tmp_path):
         "  ))))\n",
         encoding="utf-8",
     )
-    result = _drop_sdf_zero_delay_alias_port_interconnects(str(sdf), {"uio_oe[0]"})
+    result = _drop_sdf_zero_delay_alias_port_interconnects(
+        str(sdf), {"uio_oe[0]": "assign uio_oe[0] = net0"}
+    )
     assert result is not None
     assert result[1] == 1
     assert "INTERCONNECT" not in result[0]

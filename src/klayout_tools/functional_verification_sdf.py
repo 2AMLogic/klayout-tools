@@ -69,7 +69,7 @@ from .functional_verification_sdf_instance import (
     _ANSI_PORT_TOKEN_RE,
     _describe_sdf_unresolvable_endpoints,
     _find_gate_level_module,
-    _non_ansi_gate_level_chunk,
+    _gate_level_output_aliases,
 )
 from .functional_verification_sdf_module_index import (
     _find_toplevel_header,
@@ -592,11 +592,11 @@ def _split_sdf_bus_port_interconnects(
     syntax = _sdf_syntax(text)
 
     def _touches_bus_port(entry_text: str) -> bool:
-        match = re.match(r"\(INTERCONNECT\s+(\S+)\s+(\S+)", entry_text)
-        return match is not None and any(
+        fields = _sdf_interconnect_fields(entry_text)
+        return fields is not None and any(
             (bus := _SDF_BUS_PORT_TOKEN_RE.match(token)) is not None
             and bus[1] in vector_ports
-            for token in match.groups()
+            for token in fields[:2]
         )
 
     # Group deferred entries by the (celltype, instance) of the CELL block
@@ -694,9 +694,7 @@ def _split_sdf_bus_port_interconnects(
 # which is what keeps it from ever masking a real annotation failure: an
 # entry is dropped only when *every* delay value it carries (all three
 # `min:typ:max` members of every rvalue, not just the `-T`-selected one) is
-# zero, so dropping it cannot change any simulated timing at any corner. A
-# nonzero delay on a separately assigned output bit raises before simulation.
-
+# zero, so dropping it cannot change any simulated timing at any corner.
 #
 # Keying on the *entry's* delay value rather than on the diagnostic line is
 # also the only workable shape: Icarus's `SDF ERROR: <file>:<line>:` locator
@@ -716,46 +714,31 @@ def _split_sdf_bus_port_interconnects(
 # `INSTANCE` and no `DELAY` annotates cleanly).
 # --------------------------------------------------------------------------- #
 
-#: The head of an ``INTERCONNECT`` entry: the keyword plus its two endpoint
-#: tokens (source, destination). Everything past the match is the entry's
-#: delay value list, which :func:`_sdf_interconnect_is_zero_delay` hands to
-#: :func:`~klayout_tools.sdf_syntax.delay_is_zero` -- never the endpoint
-#: tokens, whose bit selects carry digits of their own.
-_SDF_INTERCONNECT_HEAD_RE = re.compile(r"\(INTERCONNECT\s+(\S+)\s+(\S+)")
+#: The head of an ``INTERCONNECT`` entry, in any spelling Icarus reads: the
+#: keyword plus its two endpoints, which end at whitespace or at the value
+#: list's paren. Match it against comment-masked text, as
+#: :func:`_sdf_interconnect_fields` does.
+_SDF_INTERCONNECT_HEAD_RE = re.compile(
+    r"\(\s*INTERCONNECT\s+((?:\\.|[^\s()\\])+)\s+((?:\\.|[^\s()\\])+)",
+    re.IGNORECASE,
+)
 
 
-def _gate_level_output_aliases(chunk: str, module: str) -> set[str]:
-    """Find explicit bit aliases in a gate-level module."""
-    from .verilog_netlist import VerilogNetlistError, collect_gate_level_port_aliases
+def _sdf_interconnect_fields(entry_text: str) -> tuple[str, str, str] | None:
+    """The source, destination and delay values of an ``INTERCONNECT`` entry.
 
-    body = chunk.partition(";")[2]
-    normalized = _non_ansi_gate_level_chunk(chunk, module)
-    if normalized is None:
-        return set()
-    chunk, is_ansi = normalized
-    try:
-        aliases = collect_gate_level_port_aliases(chunk).get(module, {})
-    except VerilogNetlistError:
-        return set()
-    # A vector concat can also produce bit aliases in the connectivity map,
-    # but Icarus can annotate that join. Only separately assigned bits qualify.
-    output_buses = _verilog_bus_output_names(chunk)
-    bits = {
-        f"{bus}[{int(index)}]"
-        for bus, index in re.findall(
-            r"\bassign\s+([A-Za-z_$][\w$]*)\s*\[\s*(\d+)\s*\]\s*=", body
-        )
-        if bus in output_buses
-    }
-    return {
-        port for port in aliases if port in bits or (not is_ansi and "[" not in port)
-    }
+    ``None`` for any other entry. Comments are masked first, so their words
+    never read as an endpoint and their digits never read as a delay.
+    """
+    masked = mask_comments(entry_text)
+    head = _SDF_INTERCONNECT_HEAD_RE.match(masked)
+    return None if head is None else (head[1], head[2], masked[head.end() :])
 
 
 def _collect_sdf_alias_port_bits(
     source_paths: list[str], hdl_toplevel: str
-) -> set[str]:
-    """Find assign-driven port bits in the specified top module."""
+) -> dict[str, str | None]:
+    """Find the assign-driven outputs of the annotation scope module."""
     chunk_re = re.compile(
         r"\bmodule\s+" + re.escape(hdl_toplevel) + r"(?![\w$]).*?\bendmodule\b",
         re.DOTALL,
@@ -769,54 +752,41 @@ def _collect_sdf_alias_port_bits(
         match = chunk_re.search(text)
         if match:
             return _gate_level_output_aliases(match.group(), hdl_toplevel)
-    return set()
+    return {}
 
 
 def _sdf_interconnect_is_zero_delay(entry_text: str) -> bool:
-    """``True`` when every delay value in the ``INTERCONNECT`` entry
-    ``entry_text`` is zero -- all three ``min:typ:max`` members of every
-    rvalue, not just the one ``iverilog -T <corner>`` selects.
+    """True for an INTERCONNECT with no nonzero value in any delay tuple.
 
-    Requiring *all* members (rather than only the requested corner's) is
-    deliberately conservative: it is what lets
-    :func:`_drop_sdf_zero_delay_alias_port_interconnects`'s exemption be
-    stated as "dropping this entry cannot change simulated timing at any
-    corner", with no dependence on which corner this particular run asked
-    for. An entry carrying no delay value at all is zero-delay by the same
-    reasoning (it annotates nothing).
-
-    ``False`` for text that is not an ``INTERCONNECT`` entry at all, so a
-    caller can never widen the exemption by mis-classifying an
-    ``IOPATH``/``PORT``/``DEVICE`` entry as zero-delay.
+    Check every min:typ:max member, including corners this run did not select.
+    An empty list annotates no delay. Other entry types never qualify.
     """
-    head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
-    if head is None:
-        return False
-    # Masked whole, so a comment's words and digits never read as delays.
-    return delay_is_zero(mask_comments(entry_text)[head.end() :])
+    fields = _sdf_interconnect_fields(entry_text)
+    return fields is not None and delay_is_zero(fields[2])
 
 
-def _sdf_interconnect_is_droppable(entry_text: str, alias_port_bits: set[str]) -> bool:
-    """``True`` when ``entry_text`` is an ``INTERCONNECT`` entry whose
-    *destination* endpoint is one of ``alias_port_bits`` **and** whose every
-    delay value is zero -- the sole condition
-    :func:`_drop_sdf_zero_delay_alias_port_interconnects` removes an entry
-    on (issue #2285). Both halves are load-bearing: the destination match
-    narrows the pass to the one shape Icarus structurally cannot annotate,
-    and the zero-delay test is what makes removing it provably unable to
-    change simulated timing.
-    """
-    head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
-    if head is None or head.group(2) not in alias_port_bits:
+def _sdf_interconnect_is_droppable(
+    entry_text: str, alias_port_bits: dict[str, str | None]
+) -> bool:
+    """Drop all-zero alias arcs and reject nonzero ones on unsupported joins."""
+    fields = _sdf_interconnect_fields(entry_text)
+    if fields is None or fields[1] not in alias_port_bits:
         return False
-    if _sdf_interconnect_is_zero_delay(entry_text):
+    source, port, delays = fields
+    if delay_is_zero(delays):
         return True
-    if _SDF_BUS_PORT_TOKEN_RE.fullmatch(head.group(2)):
-        raise FunctionalVerificationError(
-            f"Icarus cannot annotate nonzero INTERCONNECT delay from {head[1]} "
-            f"to separately assigned output bit {head[2]}"
-        )
-    return False
+    assignment = alias_port_bits[port]
+    if assignment is None:
+        # Icarus can annotate this one. Its transcript reports a failure.
+        return False
+    if _SDF_BUS_PORT_TOKEN_RE.fullmatch(port):
+        destination = f"separately assigned output bit {port}"
+    else:
+        destination = f"scalar output {port} driven by the alias '{assignment};'"
+    raise FunctionalVerificationError(
+        f"Icarus cannot annotate nonzero INTERCONNECT delay from {source} "
+        f"to {destination}"
+    )
 
 
 def _sdf_cell_delay_spans(
@@ -1061,17 +1031,14 @@ def _drop_sdf_non_interconnect_entries(sdf_path: str) -> tuple[str, int] | None:
 
 
 def _drop_sdf_zero_delay_alias_port_interconnects(
-    sdf_path: str, alias_port_bits: set[str]
+    sdf_path: str, alias_port_bits: dict[str, str | None]
 ) -> tuple[str, int] | None:
-    """Remove every zero-delay ``INTERCONNECT`` entry in ``sdf_path`` whose
-    *destination* is one of ``alias_port_bits``, returning ``(text with
-    those entries removed, how many were removed)`` -- or ``None`` when
-    there is nothing to remove, in which case the caller keeps handing
-    ``sdf_path`` itself to ``$sdf_annotate`` unchanged.
+    """Remove all-zero INTERCONNECT entries targeting an output alias.
 
-    Only the design's own CELL can reference the top-level aliases. Refuse a
-    nonzero delay on a separately assigned bit before compiling the simulator.
-    The source-side Icarus limitations have independent handling (#2363, #2984).
+    Return the updated SDF text and drop count, or None if unchanged.
+
+    Only the design's own CELL can reference the top-level aliases.
+    Source-side Icarus limitations have independent handling (#2363, #2984).
     """
     if not alias_port_bits:
         return None
@@ -1297,16 +1264,17 @@ def _sdf_interconnect_is_physical_only_droppable(
     destination matches: a deeper hierarchical path names an instance that
     is not in ``hdl_toplevel``'s own instance list, so it is left alone.
     """
-    head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
-    if head is None:
+    fields = _sdf_interconnect_fields(entry_text)
+    if fields is None:
         return False
-    source_match = _SDF_BUS_PORT_TOKEN_RE.match(head.group(1))
+    source, destination, delays = fields
+    source_match = _SDF_BUS_PORT_TOKEN_RE.match(source)
     if source_match is None or source_match.group(1) not in bus_input_ports:
         return False
-    instance, separator, _pin = head.group(2).rpartition(divider)
+    instance, separator, _pin = destination.rpartition(divider)
     if not separator or instance not in physical_only_instances:
         return False
-    return _sdf_interconnect_is_zero_delay(entry_text)
+    return delay_is_zero(delays)
 
 
 def _drop_sdf_zero_delay_physical_only_interconnects(
@@ -1379,13 +1347,13 @@ def _sdf_interconnect_is_zero_delay_bus_port_source(
     :func:`_drop_sdf_zero_delay_bus_port_source_interconnects` removes an
     entry on (issue #2984). The destination is unconstrained: it is the
     #2363 predicate minus its physical-only destination test."""
-    head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
-    if head is None:
+    fields = _sdf_interconnect_fields(entry_text)
+    if fields is None:
         return False
-    source_match = _SDF_BUS_PORT_TOKEN_RE.match(head.group(1))
+    source_match = _SDF_BUS_PORT_TOKEN_RE.match(fields[0])
     if source_match is None or source_match.group(1) not in bus_input_ports:
         return False
-    return _sdf_interconnect_is_zero_delay(entry_text)
+    return delay_is_zero(fields[2])
 
 
 def _drop_sdf_zero_delay_bus_port_source_interconnects(

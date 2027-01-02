@@ -1847,6 +1847,21 @@ failure:
 - An entry is dropped only when *every* `min:typ:max` member of *every*
   rvalue it carries is zero, so dropping it cannot change simulated timing at
   any corner, not just the one `options.sdf.corner` selected.
+- When the right-hand side of a scalar output assignment is a net name on its
+  own, as in `assign cell_alias_o = n_cell;`, klt refuses any nonzero
+  `INTERCONNECT` **before the simulator build** (#12642). The net can be
+  an input or the output of a cell, including a tie cell. The same applies if
+  the output is written as `\cell_alias_o ` or `{cell_alias_o}`. The error
+  names the SDF source, destination and assignment.
+- For a bit-select or a concatenation driving a scalar output, klt leaves
+  nonzero delays in the SDF. Icarus 13.0 can apply them to `assign y = ib[1];`
+  for a two-bit input `ib`, and to `assign y = b[1];` for a fully driven
+  two-bit internal wire `b`. It cannot apply them to `assign y = {i};` for a
+  scalar input `i`. If Icarus reports that it could not apply a delay, klt
+  fails the run.
+- All-zero arcs onto a scalar output driven by any of these assignments count
+  toward `zero_delay_alias_port_interconnect` with either ANSI or non-ANSI
+  declarations.
 - When an output is connected by separate bit assignments such as
   `assign y[0] = b0;`, an arc with any nonzero rise, fall, min, typ or max
   value is first rewritten to the annotatable whole-vector spelling (see the
@@ -1859,10 +1874,18 @@ failure:
 - Only `INTERCONNECT` entries are eligible; an `IOPATH` or any other delay
   entry is never dropped, however its endpoints are spelled.
 
-The gate-level alias parser inspects the requested top module. It accepts
-both Yosys-style declarations in the module body and simple ANSI declarations
-in the header, such as `output wire [1:0] y`. Klt keeps the original arcs
-when it cannot establish the top-level connectivity.
+The gate-level alias parser inspects the module selected by
+`options.sdf.scope`, defaulting to `hdl_toplevel`. An alias in a wrapping
+bench leaves a same-named direct connection in the scoped DUT intact. The
+parser accepts Yosys-style declarations in the module body and simple ANSI
+declarations in the header, such as `output wire [1:0] y`. Klt keeps the
+original arcs when it cannot establish the connectivity.
+
+Klt does not rewrite scalar assignments. For a one-bit net, Icarus 13.0
+can annotate the single-element concatenation `assign cell_alias_o = {n_cell};`.
+With that spelling, `(INTERCONNECT u_cell.Y cell_alias_o (5:5:5))` delays
+both edges by 5 ps at a 1 ps SDF timescale. Direct cell-to-port connections
+also retain their delays.
 
 The normalized copy is written as a build artifact,
 `.klt/functional-verification/klt_sdf_alias_dropped.sdf`, and is what the
@@ -2623,9 +2646,9 @@ The other classes describe SDF module-path delay detail omitted from the run.
 | Class | Source | Meaning |
 |---|---|---|
 | `timingcheck` | SDF text (issue #10257; a transcript count before, issue #1102) | Icarus implements SDF delays but not SDF `TIMINGCHECK`; every `TIMINGCHECK` section in the SDF was dropped by the simulator. `count` is the number of `TIMINGCHECK` sections in the files `$sdf_annotate` reads: one section counts once however many `SETUP`/`HOLD`/`WIDTH` checks it holds, because Icarus warns once per section. The count comes from those files and not from the captured transcript, so it is the same whatever the absolute project and run paths are and however many seeds ran. The transcripts' own warning count only raises it. |
-| `zero_delay_alias_port_interconnect` | SDF-text normalization (issue #2285) | An `INTERCONNECT` entry whose destination is a top-level port bit the netlist drives through an `assign` alias, carrying zero delay at every corner, was removed before annotation because Icarus cannot insert an intermodpath across that join. |
+| `zero_delay_alias_port_interconnect` | SDF-text normalization (issue #2285) | klt removed an `INTERCONNECT` onto a scalar output or separately assigned output bit driven through an `assign` alias. The entry carried zero delay at every corner. |
 | `zero_delay_physical_only_interconnect` | SDF-text normalization (issue #2363) | An `INTERCONNECT` entry from a bit-selected top-level input port onto a physical-only instance was removed before annotation. Icarus can annotate only the last-declared load on the port bit's net. Zero delay at every corner makes the removal timing-neutral even when the physical-only instance is that load. |
-| `zero_delay_bus_port_source_interconnect` | SDF-text normalization (issue #2984) | An `INTERCONNECT` entry whose source is a bit-selected top-level **input** port (`ui_in[3] u1.A`), whatever its destination, carrying zero delay at every corner, was removed before annotation because Icarus can fail to insert an intermodpath from such a source (`Could not find intermodpath!`). Entries the `zero_delay_physical_only_interconnect` pass already removed are not counted again. A non-zero entry of the same shape is left in place and still fails the run. |
+| `zero_delay_bus_port_source_interconnect` | SDF-text normalization (issue #2984) | klt removed an all-zero `INTERCONNECT` from a bit-selected top-level **input** port (`ui_in[3] u1.A`) because Icarus can fail to insert an intermodpath from such a source (`Could not find intermodpath!`). Earlier alias-port and physical-only drops keep their own counts. This pass leaves nonzero entries in place. |
 | `zero_delay_internal_bus_net_interconnect` | SDF-text normalization (issue #6075) | An `INTERCONNECT` entry running across a bit-select of an **internal** wire — both endpoints ordinary instance pins whose parsed netlist connections resolve to the same bit-select of a wire that is not a top-level port — carrying zero delay at every corner, was removed before annotation. Measured live on Icarus 13.0: Icarus inserts **no** intermodpath for *every* entry on such a net (0-of-N at any fanout, unlike a port bit's last-declared-survivor rule), and the entry text is byte-identical to an entry on a scalar net that annotates cleanly, so the decision is made from the same gate-level parse the run already compiles, not from the SDF text. A non-zero entry on the identical net is never dropped: the run is refused before the build (issue #11977, above). |
 | `iopath_interconnect_only` | Requested mode (issue #2364) | The request selected `options.sdf.entries: "interconnect"`, so every non-`INTERCONNECT` delay entry — on a real `write_sdf` output, the `IOPATH` module-path delays — was removed before annotation and counted here. Only ever present on a run that selected the mode. The cell models' own `specify` delays then apply unless `options.build_args` carries `-gno-specify`; see `model_path_delays_in_force` (issue #11383). |
 | `iopath_overwritten` | SDF and model inspection (issue #12090) | Earlier unconditional delays for the same plain path were overwritten at the selected corner. `count` is the number of affected `CELL` arcs. `arcs` lists the distinct cell types and pin pairs. |

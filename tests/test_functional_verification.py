@@ -3818,8 +3818,7 @@ def test_integration_real_icarus_sdf_resolves_a_toplevel_port_interconnect(tmp_p
 # though every failing entry was zero-delay and therefore modelled no delay.
 # `_drop_sdf_zero_delay_alias_port_interconnects` removes exactly those
 # entries before annotation and reports the count as an
-# `environment.sdf.dropped` class; a **non**-zero-delay entry on the
-# identical destination is left in place and still fails loudly.
+# `environment.sdf.dropped` class. Unsupported nonzero arcs fail before build.
 # --------------------------------------------------------------------------- #
 
 #: Gate-level netlist in the shape a real post-route `write_verilog` emits:
@@ -3828,6 +3827,7 @@ def test_integration_real_icarus_sdf_resolves_a_toplevel_port_interconnect(tmp_p
 #: gate-level grammar models), a tie cell driving `net0`, and `net0` joined
 #: to the `uio_oe[0]` output bit by an `assign` alias rather than a
 #: structural port connection.
+_TIE_ALIASES = {"uio_oe[0]": "assign uio_oe[0] = net0"}
 _TIE_ALIAS_PORT_DUT_V = """\
 module klt_inv (input wire in, output wire out);
   assign out = ~in;
@@ -3919,14 +3919,10 @@ def _tie_alias_port_sdf_text(tie_delay: str = "0.000:0.000:0.000") -> str:
 
 
 def test_collect_sdf_alias_port_bits_finds_a_tie_cell_aliased_output_bit(tmp_path):
-    """The alias map issue #2285's normalization keys on, read straight out
-    of `verilog_netlist`'s own `collect_gate_level_port_aliases` (issue
-    #2021) rather than by re-parsing `assign` statements a third time: only
-    the `assign`-driven bit is listed, never the structurally connected
-    sibling bit on the same vector port."""
+    """Only the assigned bit has an alias. Its sibling is cell-driven."""
     source = _write(tmp_path / "tie_alias_top.v", _TIE_ALIAS_PORT_DUT_V)
 
-    assert fv._collect_sdf_alias_port_bits([source], "tie_alias_top") == {"uio_oe[0]"}
+    assert fv._collect_sdf_alias_port_bits([source], "tie_alias_top") == _TIE_ALIASES
 
 
 def test_collect_sdf_alias_port_bits_in_ansi_gate_level_module(tmp_path):
@@ -3940,13 +3936,16 @@ def test_collect_sdf_alias_port_bits_in_ansi_gate_level_module(tmp_path):
         "endmodule\n",
     )
 
-    assert fv._collect_sdf_alias_port_bits([source], "ansi_top") == {"y[0]", "y[1]"}
+    assert fv._collect_sdf_alias_port_bits([source], "ansi_top") == {
+        "y[0]": "assign y[0] = net0",
+        "y[1]": "assign y[1] = a",
+    }
 
 
 def test_collect_sdf_alias_port_bits_is_empty_when_the_module_is_absent(tmp_path):
     source = _write(tmp_path / "other.v", _TIE_ALIAS_PORT_DUT_V)
 
-    assert fv._collect_sdf_alias_port_bits([source], "not_this_module") == set()
+    assert fv._collect_sdf_alias_port_bits([source], "not_this_module") == {}
 
 
 def test_drop_sdf_zero_delay_alias_port_interconnects_drops_only_that_entry(tmp_path):
@@ -3956,7 +3955,7 @@ def test_drop_sdf_zero_delay_alias_port_interconnects_drops_only_that_entry(tmp_
     their originals."""
     sdf_path = _write(tmp_path / "route.sdf", _tie_alias_port_sdf_text())
 
-    result = fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, {"uio_oe[0]"})
+    result = fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, _TIE_ALIASES)
 
     assert result is not None
     text, dropped = result
@@ -3972,7 +3971,7 @@ def test_alias_port_refuses_any_nonzero_corner(tmp_path, delay):
     with pytest.raises(
         FunctionalVerificationError, match=r"const_drive_0\.L_LO.*uio_oe\[0\]"
     ):
-        fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, {"uio_oe[0]"})
+        fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, _TIE_ALIASES)
 
 
 def test_drop_sdf_zero_delay_alias_port_interconnects_is_a_noop_without_aliases(
@@ -3983,7 +3982,7 @@ def test_drop_sdf_zero_delay_alias_port_interconnects_is_a_noop_without_aliases(
     case."""
     sdf_path = str(tmp_path / "does-not-exist.sdf")
 
-    assert fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, set()) is None
+    assert fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, {}) is None
 
 
 def test_drop_sdf_zero_delay_alias_port_interconnects_removes_an_emptied_delay(
@@ -4012,7 +4011,7 @@ def test_drop_sdf_zero_delay_alias_port_interconnects_removes_an_emptied_delay(
         ")\n",
     )
 
-    result = fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, {"uio_oe[0]"})
+    result = fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, _TIE_ALIASES)
 
     assert result is not None
     text, dropped = result
@@ -4047,8 +4046,7 @@ def test_drop_sdf_zero_delay_alias_port_interconnects_ignores_an_iopath(tmp_path
     )
 
     assert (
-        fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, {"uio_oe[0]"})
-        is None
+        fv._drop_sdf_zero_delay_alias_port_interconnects(sdf_path, _TIE_ALIASES) is None
     )
 
 

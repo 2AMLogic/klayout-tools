@@ -25,7 +25,7 @@ import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from ._verilog_text import mask_verilog_comments_and_strings
+from ._verilog_text import mask_verilog_comments_and_strings, split_top_level
 from .functional_verification_base import (
     FunctionalVerificationError,
 )
@@ -77,6 +77,53 @@ def _non_ansi_gate_level_chunk(chunk: str, module: str) -> tuple[str, bool] | No
     return f"module {module} ({names}); {declarations}\n{body}", True
 
 
+# Brackets in an escaped identifier are literal until the first whitespace.
+_VERILOG_BARE_IDENT_RE = re.compile(r"(?:[A-Za-z_$][A-Za-z0-9_$]*|\\\S+)\Z")
+
+#: An assignment to one bit of an output bus, such as ``assign y[0] = b0``.
+_VERILOG_BIT_ASSIGN_RE = re.compile(r"assign\s+[A-Za-z_$][\w$]*\s*\[\s*\d+\s*\]\s*=")
+
+
+def _gate_level_output_aliases(chunk: str, module: str) -> dict[str, str | None]:
+    """Find scalar outputs and separately assigned output bits.
+
+    Map each one to its assignment if Icarus cannot annotate a delay across
+    it. Map it to ``None`` if Icarus might.
+    """
+    from ._verilog_netlist_assign import parse_assign_statement
+    from ._verilog_netlist_parse import flat_gate_level_wiring
+    from .verilog_netlist import VerilogNetlistError
+
+    normalized = _non_ansi_gate_level_chunk(chunk, module)
+    if normalized is None:
+        return {}
+    try:
+        wiring, _ = flat_gate_level_wiring(normalized[0])
+    except VerilogNetlistError:
+        return {}
+    aliases: dict[str, str | None] = {}
+    for statement in split_top_level(normalized[0], seps=";"):
+        if not re.match(r"assign(?![\w$])", statement):
+            continue
+        # The parser resolves every spelling of the destination. Only the
+        # source text separates a bare net from `b[1]` and `{n}`, which
+        # Icarus can annotate.
+        sinks, _, _ = parse_assign_statement(
+            statement, wiring.net_widths, allow_constant_names=False
+        )
+        is_bit = _VERILOG_BIT_ASSIGN_RE.match(statement) is not None
+        rhs = statement.rpartition("=")[2].strip()
+        refused = is_bit or _VERILOG_BARE_IDENT_RE.fullmatch(rhs) is not None
+        for port in sinks:
+            if (
+                wiring.port_directions.get(port) in ("output", "inout")
+                and wiring.resolve(port) != port
+                and (is_bit or wiring.net_widths.get(port) == [port])
+            ):
+                aliases[port] = " ".join(statement.split()) if refused else None
+    return aliases
+
+
 def _parse_sdf_inventory_module(chunk: str) -> list[ParsedVerilogModule]:
     """Read cell instances even when a continuous assignment cannot be resolved.
 
@@ -84,7 +131,7 @@ def _parse_sdf_inventory_module(chunk: str) -> list[ParsedVerilogModule]:
     when it works and omit assignment statements on retry. The same tokenizer
     that the netlist parser uses preserves semicolons in escaped identifiers.
     """
-    from ._verilog_text import split_top_level, strip_verilog_comments
+    from ._verilog_text import strip_verilog_comments
     from .verilog_netlist import VerilogNetlistError, parse_gate_level_verilog
 
     try:

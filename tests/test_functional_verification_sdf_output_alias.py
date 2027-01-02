@@ -451,4 +451,5 @@ def test_nested_cell_instance_cannot_name_a_top_output_alias(tmp_path):
     sdf = _bus_port_fanout_output_sdf_text().replace("(INSTANCE)", "(INSTANCE u_child)")
     path = tmp_path / "nested.sdf"
     path.write_text(sdf)
-    assert fv._drop_sdf_zero_delay_alias_port_interconnects(str(path), {"y[0]"}) is None
+    aliases = {"y[0]": "assign y[0] = b0"}
+    assert fv._drop_sdf_zero_delay_alias_port_interconnects(str(path), aliases) is None

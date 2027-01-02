@@ -12,7 +12,6 @@ from .functional_verification_base import (
 )
 from .functional_verification_sdf import (
     _SDF_BUS_PORT_TOKEN_RE,
-    _SDF_INTERCONNECT_HEAD_RE,
     _SDF_IOPATH_HEAD_RE,
     _collect_sdf_alias_port_bits,
     _drop_sdf_iopath_arcs,
@@ -20,13 +19,14 @@ from .functional_verification_sdf import (
     _drop_sdf_zero_delay_bus_port_source_interconnects,
     _normalize_sdf_header_triples,
     _read_sdf_text,
-    _sdf_interconnect_is_zero_delay,
+    _sdf_interconnect_fields,
     _sdf_iopath_arc,
 )
 from .functional_verification_sdf_diagnostics import _sdf_located_first
 from .functional_verification_sdf_output_concat import (
     _apply_sdf_output_assign_rewrite,
 )
+from .sdf_syntax import delay_is_zero
 
 #: The ``environment.sdf.dropped`` class counting ``COND``-wrapped ``IOPATH``
 #: entries removed before annotation because their condition is an operator
@@ -407,18 +407,18 @@ def _sdf_intermodpath_rejected_arcs(
         if match is None:
             continue
         entry = _sdf_located_entry_line(match.group(1), int(match.group(2)), annotated)
-        head = _SDF_INTERCONNECT_HEAD_RE.match(entry) if entry else None
-        port = _SDF_BUS_PORT_TOKEN_RE.match(head.group(1)) if head else None
+        fields = _sdf_interconnect_fields(entry) if entry else None
+        port = _SDF_BUS_PORT_TOKEN_RE.match(fields[0]) if fields else None
         if (
             entry is None
-            or head is None
+            or fields is None
             or port is None
             or port.group(1) not in bus_input_ports
             or entry.count("(") != entry.count(")")
-            or _sdf_interconnect_is_zero_delay(entry)
+            or delay_is_zero(fields[2])
         ):
             continue
-        arc = f"{head.group(1)} → {head.group(2)}"
+        arc = f"{fields[0]} → {fields[1]}"
         if arc not in arcs:
             arcs.append(arc)
     return arcs

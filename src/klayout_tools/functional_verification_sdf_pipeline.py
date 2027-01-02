@@ -99,14 +99,10 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "the SDF"
     ),
     SDF_ALIAS_PORT_DROPPED_CLASS: (
-        "Icarus Verilog cannot insert an intermodpath onto a top-level port bit the "
-        "gate-level netlist drives through a Verilog 'assign' alias (the shape a P&R "
-        "backend produces for a constant/tie-cell-driven output: 'assign uio_oe[0] = "
-        "net0;'), so every INTERCONNECT entry with such a destination fails with "
-        "'Could not find intermodpath!'. Entries whose every min:typ:max delay value "
-        "is zero model no delay at any corner, so they are removed before annotation "
-        "and counted here instead of failing the run -- a non-zero-delay entry on the "
-        "same destination is left in place and still fails loudly"
+        "Icarus Verilog can fail to insert an intermodpath across an assign "
+        "alias on a scalar output or separately assigned output bit. These "
+        "INTERCONNECT entries were removed before annotation because they "
+        "have zero delay at every corner."
     ),
     SDF_PHYSICAL_ONLY_DROPPED_CLASS: (
         "Icarus Verilog can insert an intermodpath only for the last-declared load on "
