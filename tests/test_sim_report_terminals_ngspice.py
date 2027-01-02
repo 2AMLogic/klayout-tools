@@ -136,7 +136,7 @@ _DEVICES = {
             ("x1.case", None),
         ],
     ),
-    "d.same 0 d d": ("d", [("0", "anode"), ("d", "cathode")]),
+    "d.cold 0 d dn": ("dn", [("0", "anode"), ("d", "cathode")]),
     "d.hot 0 d tj dm thermal": (
         "dm",
         [("0", "anode"), ("d", "cathode"), ("x1.tj", None)],
@@ -145,16 +145,20 @@ _DEVICES = {
 
 
 def test_ngspice_cards_resolve_models_and_roles(tmp_path):
-    """The model card of a binned MOS is `nm.1`, and the net `d` shares its
-    name with a diode model. Two devices carry temperature nodes, and every
-    name is dotted like ngspice's own hierarchy prefix."""
+    """The model card of a binned MOS is `nm.1`. Two devices carry temperature
+    nodes, and every name is dotted like ngspice's own hierarchy prefix.
+
+    No model here may share a net's name. ngspice 42 then miscounts a card's
+    nodes and connects it to a global `sub!`, so the expected nodes would
+    depend on the version. `test_net_named_after_a_model_stays_a_net` covers
+    that collision from a captured listing."""
     path = _write(tmp_path, names=["X1", "R.foo", "foo"])
     (tmp_path / "body.cir").write_text(
         """\
 .model nm.1 nmos level=54 lmin=0.1u lmax=2u wmin=0.1u wmax=2u
 .model soi nmos level=10
 .model pm vdmos (vto=0.7 kp=1 rthjc=0.1)
-.model d d
+.model dn d
 .model dm d (is=1e-14 rth0=100)
 V1 d 0 1
 V2 g 0 1

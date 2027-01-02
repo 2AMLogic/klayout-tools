@@ -183,6 +183,33 @@ def test_models_values_control_sources_and_extra_nodes(tmp_path):
     assert elements[3]["terminals"][4] == {"position": 5, "node": "temp"}
 
 
+def test_net_named_after_a_model_stays_a_net(tmp_path):
+    # From ngspice-47. The drain net `d` is also a diode model, and the MOS
+    # names the family of its one bin.
+    text = b"""\
+     3 : .model nm.1 nmos level=54 lmin=0.1u lmax=2u wmin=0.1u wmax=2u
+     4 : .model d d
+     5 : v1 d 0 1
+     6 : v2 g 0 1
+     8 : m.x1.m1 d g 0 x1.sub! nm w=1u l=1u
+     9 : d.x1.d1 0 d d
+    12 : .end
+"""
+    (cell,), diagnostics = _extract(tmp_path, ("X1",), text)
+    assert not diagnostics
+    assert [
+        (e["path"], e["model"], [(t["node"], t["name"]) for t in e["terminals"]])
+        for e in cell["elements"]
+    ] == [
+        (
+            "x1.m1",
+            "nm",
+            [("d", "drain"), ("g", "gate"), ("0", "source"), ("x1.sub!", "bulk")],
+        ),
+        ("x1.d1", "d", [("0", "anode"), ("d", "cathode")]),
+    ]
+
+
 @pytest.mark.parametrize(
     "text", [None, b"", b"bad data", b"3 : .end\n", b"1 : r1 a b 1k\n\xff"]
 )
