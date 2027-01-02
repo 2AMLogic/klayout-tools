@@ -1253,8 +1253,10 @@ flow stage ran), `def_path` (the supplied DEF), `gds_path`, `gds_dbu_um`,
 the `power` block measured from the DEF, and the merge's own report fields —
 `layer_map`, `def_net_names`, `min_area_repair`, `via_pad_trim` (with
 `tip_check.router_fill_scan`), `power_stack_repair`, `m4_grid_repair`,
-`pin_conductor`, `gds_view_rounding` —
-all in the same shape a route-stage run reports them. The additive
+`pin_conductor`, `gds_view_rounding` and `warnings` —
+all in the same shape a route-stage run reports them. Check `warnings` for
+[placed macros without a GDS view](#hard-macro-placement-requestmacros)
+even when `tip_check` is clean. The additive
 `from_def` block reports the actual merge inputs (`tech_lef`, `cell_lef`,
 `cell_gds`, `macro_lefs`, `macro_gds`) together with the supplied DEF's
 `def_content_hash`, so a consumer can pin which committed routing a report
@@ -2693,6 +2695,20 @@ the request error.
 | `pg_pin_stubs` | boolean \| omitted | Additive field (issue #11122), default `false`. Draw a same-layer stub from the power grid into each of this macro's boundary `USE POWER`/`USE GROUND` pins, and give the macro no macro PDN grid. Needs `request.power` and a supply pin with `PORT` geometry. See "Macro supply pins" below. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. The blockage binds the placer only: `tapcell` reads neither `halo` nor `keepout`, so tap cells, and the end caps at cut row ends, can land inside it (issue #10925) — `power.placed.tapcells_in_blockage`/`endcaps_in_blockage` count them. See "Macro keep-outs" below. |
 | `require_pins_on_track` | boolean \| omitted | Additive field (issue #10922). `true` fails the `floorplan` stage, before placement starts, when a routing track crosses none of the figures of any checked pin of this macro — the condition the detailed router reports as `DRT-0418`, for a pin it may then fail to connect. The error names the macro and the pins and carries the report in `error.macro_pin_tracks` with code `macro_pins_off_track`. Omitted (`false`) reports the pins in `stages[0].macro_pin_tracks` and `warnings` and changes nothing else: the origin is never moved. See "Macro pins on routing tracks" below. |
+
+**Macros without a GDS view.** If every placement of a master omits
+`macros[].gds`, the merge still succeeds, and the master is normally empty in
+the merged GDS. Both `route` and `--from-def` add one `warnings[]` entry per
+placed master left empty this way. There is no entry when the standard-cell
+library GDS draws the master itself. With `external_cells` or
+`pdk.io_library`, the merge never takes a macro master from a cell library
+view, so the master stays empty and is reported.
+
+A routed via on a LEF pin of an empty master can leave an isolated landing pad
+without the pin metal. On ASAP7 that can change which spacing rule applies.
+For example, the deck can flag `M3.S.6` even when `via_pad_trim.tip_check`
+is clean because that check covers only S.2–S.5. To include the pin metal,
+supply the matching GDS view on any one placement of the master.
 
 `post_route_spef` consumes the same `lef`: its extraction abstracts every
 declared macro whose pins `klt extract` can resolve (issue #9312), so the GDS
