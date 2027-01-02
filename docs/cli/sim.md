@@ -222,10 +222,12 @@ this document (and the code) win.
   PDK. On `batch`, malformed ceiling, split, concurrency, runner policy,
   capacity and job timing settings produce the submit path's error and exit 1
   even without fleet configuration.
-  Parsing `batch.poll_interval_s` and `batch.poll_timeout_s` requires a
-  provision script and bucket, so a dry run without them can report
-  `status: "valid"` with a malformed polling value. When the configuration
-  resolves, the dry run also checks the whole-job ceiling/split plan
+  The provision script and job bucket must both resolve to check
+  `batch.poll_interval_s`, `batch.poll_timeout_s` and the fleet ceiling.
+  If either is missing, a corner dry run can report `status: "valid"` with
+  a malformed polling value and no `job_ceiling`. A batch deck-list dry run
+  fails instead. When the configuration resolves, the dry run also checks
+  the whole-job ceiling/split plan
   ([#5674](https://github.com/2AMLogic/klayout-tools/issues/5674),
   [#6437](https://github.com/2AMLogic/klayout-tools/issues/6437)). It then returns before
   the fail-fast probe, the output-directory lock and any backend, so no
@@ -2948,7 +2950,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.capacity_backoff_cap_s` | number in `[30, 600]`, or unset | Opt-in lower ceiling on the backoff a `batch.capacity_wait_s` wait sleeps between re-launches of the same job ([#11352](https://github.com/2AMLogic/klayout-tools/issues/11352)). The schedule doubles from 30 s and otherwise stops at 10 min; with a cap it stops at the cap instead (a 60 s cap asks about once a minute), so a long wait is seldom asleep when the fleet frees a reservation. Unset (or `null`) keeps the 10-minute cap, exactly as before. The wait still ends at `capacity_wait_s`, the first re-launch is unchanged, and each delay is still jittered into 50–100 % of its nominal value. Every re-launch is a paid `launch --apply` that holds a counted reservation while the fleet decides ([#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)), so a low cap asks the fleet more often on behalf of other clients; 30 s is the floor because it is the schedule's own first retry. A value outside the range, a `bool`, a non-number or a non-finite number is rejected before any S3 write. Request only: there is no flag and no environment default. See "Capacity refusal and `batch_no_capacity`" below. |
 | `batch.launch_timeout_s` | number in `(0, 86400]` | How long **one** paid `launch --apply` command may run before the client stops it ([#11162](https://github.com/2AMLogic/klayout-tools/issues/11162)). Defaults to `900`; raise it when a busy fleet takes longer than that to admit a launch. It applies to every paid launch of the request (corner, deck list and sharded runs, and each re-launch during a capacity wait). `--wait-for-capacity` / `batch.capacity_wait_s` does **not** change it: that budget bounds the loop around the launch calls, not one call, so a long wait does not lengthen a call and a long call is not cut short by a short wait. It does not apply to the report-only `launch` that precedes a capped launch (`batch.max_launch_attempts`), which keeps 900 s. A call that runs out of time is reconciled as before: the job is used if the fleet shows it, else the run fails with `batch_launch_unknown`, and it is never launched again; the message states the value used. The `--batch-set` watch for a member still `pending` past `--wait-for-capacity` is separate and unchanged, so it can give up on a member whose launch command is still running. Unlike other request-only settings, it is **not** part of `request_sha256`, so a `--resume` or `--attach` may use another value. A value that is not a positive finite number up to 86400 (a `bool` or `null` included) is rejected before any S3 write. Request only: there is no flag and no environment default. |
 | `batch.image_profile` | `"sim"`, `"simlong"` or `"simxlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"` or `"simxlong"`, the fleet runs the sim image with a longer whole-job ceiling: two hours for `simlong`, four for `simxlong` ([#10889](https://github.com/2AMLogic/klayout-tools/issues/10889); see "The `simxlong` profile" below for when to use it). The client reads the selected profile's ceiling from `BATCH_SIMLONG_MAX_JOB_SECONDS` or `BATCH_SIMXLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env`, requires that key, and sends `image_profile` in every job. **Neither long profile can run SG13CMOS5L** ([#12105](https://github.com/2AMLogic/klayout-tools/issues/12105)): the `sim` image does not carry that PDK, and naming the profile overrides the PDK-based route to the CMOS5L image. `simlong` or `simxlong` with `models.pdk` `"ihp-sg13cmos5l"` or `"sg13cmos5l"` is refused before any S3 write or launch with `error.code: "batch_image_profile_invalid"` and a message naming the profile, on a submission, a `--dry-run` or a shard-map `--attach` that would launch an unstarted shard; the check does not read the image pointer. Omit `image_profile` (or select `"sim"`) and use `"ihp-sg13cmos5l"`. SG13CMOS5L has no long-running profile ([#12107](https://github.com/2AMLogic/klayout-tools/issues/12107)). |
-| `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, `BATCH_SIMXLONG_MAX_JOB_SECONDS` for `simxlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank, and `simxlong` requires its key to be a positive, finite number whatever budget the caller states (see "The comparison needs a usable fleet limit" below). Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
+| `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, `BATCH_SIMXLONG_MAX_JOB_SECONDS` for `simxlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, then `3600` for `sim` only (the harness's fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit. A `--dry-run` checks the limit once the provision script and job bucket resolve. If either is missing, a corner dry run can return `valid` without `job_ceiling` and a deck-list dry run fails. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank, and `simxlong` requires its key to be a positive, finite number whatever budget the caller states (see "The comparison needs a usable fleet limit" below). Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split corner request reports `environment.remote` as an object carrying a `fleet[]` list (one block per job, even with `remote.hosts: 1`) with the `job_ids` / `runner_compatibility` roll-ups as sibling keys on that same object, beside `fleet`, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
 | `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups beside it on `environment.remote`, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so for a corner request an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A deck list is the exception ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)): the cap slices it by count and never sizes slices by time, so every deck slice must fit the ceiling, and with a cap or `job_ceiling_check: "split"` in play a planned slice over the ceiling is refused with `batch_job_ceiling_exceeded`, even under `"warn"`, even when the cap is at least the deck count and leaves the list as one slice (the same list with no cap only warns). State a deck list's real whole-job bound with `batch.job_timeout_s`; a stated bound over the ceiling is still refused when a cap or `"split"` is in play (see "Deck-list jobs and the fleet's whole-job ceiling"). A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
 | `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. For a split deck list, a job still running when the client stops waiting for it keeps its slot, and a shard left without one reports `batch_concurrency_held`. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units (the resume's own harvest of finished shards, which launches nothing, is not bounded by it: it collects up to eight shards at a time, [#11772](https://github.com/2AMLogic/klayout-tools/issues/11772)). A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below its shard count -- a split deck list's slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)) or a corner split's (`remote.hosts`, `batch.max_units_per_job` or `job_ceiling_check: "split"`, [#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued shard. On retry the same minimum applies to the full recorded shard count, and raising the cap then resumes the map (the cap is not part of the request fingerprint); a corner shard-map `--attach` accepts a cap below the shard count and uses it to limit concurrent collection. After this check the client launches all eligible slices subject to profile capacity. A corner submit-only split must publish its initial shard map: if that write fails, the run exits `1` with `resume_fingerprint_mismatch` (the shard-map error code), launches nothing and keeps the completed run's record. |
@@ -6653,44 +6655,43 @@ Because a higher request value could only hide it, a `batch.max_job_seconds`
 above the selected profile's configured limit is refused before any S3 write
 or launch, under every `job_ceiling_check`, with `error.code:
 "batch_image_profile_invalid"` and a message naming the request value, the
-profile and its limit. A `--dry-run` on a host with the fleet config refuses
-the same way; an equal or lower value is accepted and is the budget the bound
-is compared with.
+profile and its limit. A `--dry-run` applies the same limit when the provision
+script and job bucket resolve. The client uses an equal or lower value
+as the budget for the comparison.
 
 **The environment fallback is held to the same limit**
 ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)).
 `$KLT_BATCH_MAX_JOB_SECONDS` changes the same client-side number and nothing
-on the fleet. When it supplies the budget -- the request sets no
-`batch.max_job_seconds` -- and it is above the selected profile's configured
-limit, the submission and a `--dry-run` on a host with the fleet config are
-refused the same way, with the same `error.code` and a message naming the
-variable, its value, the profile and its limit. An equal or lower value is
-the budget, reported with `max_job_seconds_source: "env"`. A valid request
-value is used before the variable is read, so it takes precedence even when
-the variable is above the limit.
+on the fleet. When the request omits `batch.max_job_seconds`, the client
+checks the environment budget against the same limit. A higher value raises
+the same error naming the variable, its value, the profile and its limit.
+The client reports an equal or lower budget with
+`max_job_seconds_source: "env"`. A valid request value takes precedence
+even when the variable is above the limit.
 
-**The comparison needs a usable fleet limit.** That is the selected
-profile's key in the `batch-fleet.env` beside the provision script
-(`BATCH_MAX_JOB_SECONDS` for `sim`, `BATCH_SIMLONG_MAX_JOB_SECONDS` for
-`simlong`, `BATCH_SIMXLONG_MAX_JOB_SECONDS` for `simxlong`) giving a
-positive, finite number. Where there is none -- a host
-without the fleet config, a `sim` profile whose key is absent, or a key whose
-value is not a positive, finite number -- a request or environment budget is
-compared with no limit and accepted (`simlong` still requires its key to be
-present and nonblank). **`simxlong` is the exception: it is never planned
-without its limit** ([#10889](https://github.com/2AMLogic/klayout-tools/issues/10889)). If
-`BATCH_SIMXLONG_MAX_JOB_SECONDS` is absent, blank or not a positive, finite
-number in the `batch-fleet.env` beside the provision script, the submission
-and a `--dry-run` are refused with `error.code:
-"batch_image_profile_invalid"` and a message naming the key, even when the
-request or the environment states a budget of its own. A fleet checkout from
-before the profile has no such key and runs a profile name it does not know
-under the 3,600 s `sim` ceiling, so the refusal is what keeps a four-hour job
-from being launched there and killed after an hour: update the checkout
-beside the provision script. (A `--dry-run` on a host with no provision
-script at all checks the request only, as for every profile: it accepts the
-name and reports no `job_ceiling`.) The other batch verbs select no `klt sim`
-profile and are unchanged.
+**The comparison needs a usable fleet limit.** The client first resolves
+the provision script and job bucket (see `batch.provision_script_path` and
+`batch.bucket` above). If either is missing, a corner `--dry-run` checks the
+request and can report `status: "valid"` without `job_ceiling`. In that case
+the client has not checked the fleet ceiling. A deck-list `--dry-run` and
+any submission fail with an error naming the missing setting.
+
+Once both settings resolve, the client reads the selected profile's limit
+from `batch-fleet.env` beside the provision script. For `sim` and `simlong`,
+it compares a request or environment budget against the limit only when
+the profile's key (`BATCH_MAX_JOB_SECONDS` for `sim` or
+`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`) gives a positive, finite
+number. `simlong` still requires a nonblank value.
+
+**Planning a `simxlong` job requires a positive, finite limit**
+([#10889](https://github.com/2AMLogic/klayout-tools/issues/10889)). Once the
+script and bucket resolve, submissions and both kinds of dry run reject a
+missing, blank or invalid `BATCH_SIMXLONG_MAX_JOB_SECONDS`, even when the
+request or environment supplies a budget. The error names the key and has
+`error.code: "batch_image_profile_invalid"`. Update the fleet checkout
+beside the provision script. Older checkouts lack this key and run an
+unknown profile under the 3,600 s `sim` ceiling, which would cut a four-hour
+job short after one hour.
 
 **Only a submission or a dry run is compared.** A job already submitted stays
 collectable from a shell whose budget is above the limit. `--attach` (a job id
@@ -6878,10 +6879,11 @@ run for up to 14,280 seconds (`options.timeout_s: 14280`); under
   ([#12107](https://github.com/2AMLogic/klayout-tools/issues/12107)):
   `simxlong` runs on the `sim` image, as `simlong` does, and is refused with
   that PDK (see `batch.image_profile` above).
-- **`--dry-run --format json` confirms the profile before anything is
-  launched:** `job_ceiling` reports `image_profile: "simxlong"`,
-  `max_job_seconds: 14400` and `max_job_seconds_source: "fleet_config"` when
-  the fleet config beside the provision script states the ceiling.
+- **Check `job_ceiling` in the `--dry-run --format json` output.** With a
+  provision script, a job bucket and no request or environment budget,
+  a fleet limit of 14,400 seconds yields `image_profile: "simxlong"`,
+  `max_job_seconds: 14400` and `max_job_seconds_source: "fleet_config"`.
+  A corner report without `job_ceiling` leaves the fleet limit unverified.
 
 **Stating the bound: `batch.job_timeout_s`**
 ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). The serial
@@ -8193,9 +8195,9 @@ re-run the request or raise the budget rather than to update the image.
   A `mismatch` under the default `enforce` is refused as
   `batch_runner_version_mismatch` instead, with no `published_runner`; the
   client and published runner versions are in the error message
-  ([#4680](https://github.com/2AMLogic/klayout-tools/issues/4680)). A host with no resolvable
-  batch configuration (no bucket or provision script) skips the check and
-  dry-runs as before. Since [#5674](https://github.com/2AMLogic/klayout-tools/issues/5674) the
+  ([#4680](https://github.com/2AMLogic/klayout-tools/issues/4680)). If the bucket or
+  provision script cannot be resolved, a corner dry run skips the check
+  and a deck-list dry run fails. Since [#5674](https://github.com/2AMLogic/klayout-tools/issues/5674) the
   dry run is not limited to the runner gate: when the batch configuration
   resolves it also runs the submit path's own ceiling/split plan
   (`plan_batch_job`), so a malformed `max_units_per_job` (or one combined
@@ -8213,7 +8215,7 @@ re-run the request or raise the budget rather than to update the image.
   value produces the submit path's error even without a bucket or provision
   script (for example, `batch_max_concurrent_jobs_invalid`)
   ([#6437](https://github.com/2AMLogic/klayout-tools/issues/6437)).
-  A host without fleet configuration skips the plan and can report
+  A corner dry run without fleet configuration skips the plan and can report
   `status: "valid"` with malformed `poll_interval_s` or `poll_timeout_s`.
   These two fields are parsed only after the provision script and bucket resolve.
   `options.initial_conditions` has no
@@ -22907,8 +22909,8 @@ that is not on it follows its own entry in the tables above, and one is
 known to take these literals where the fields above do not:
 
 - `batch.poll_interval_s` and `batch.poll_timeout_s` are refused when the
-  batch configuration resolves, before any S3 write. A `--dry-run` on a host
-  without a provision script and bucket does not parse them and can report
+  batch configuration resolves, before any S3 write. A corner `--dry-run`
+  missing the provision script or bucket skips these fields and can report
   `status: "valid"` (see the `--dry-run` flag above).
 
 ### Response

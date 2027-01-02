@@ -26,7 +26,7 @@ from klayout_tools.sim_batch_refusal import (
 )
 from test_sim_batch import FAKE_BUCKET, _config, _FakeRunner, _launches
 from test_sim_batch_resume_attach_map import HOSTS, UNITS, _fleet
-from test_sim_decks import TestBatchAsync
+from test_sim_decks import TestBatchAsync as _TestBatchAsync
 from test_sim_decks_batch_split import _MultiFleet, _run
 from test_sim_decks_batch_split import _request as _deck_request
 
@@ -128,7 +128,7 @@ def test_every_job_of_a_split_deck_list_carries_the_profile(tmp_path, monkeypatc
             documents.append(config.job_document(spec))
             super().submit(config, job_id, spec, **kwargs)
 
-    TestBatchAsync.install(monkeypatch, Recording())
+    _TestBatchAsync.install(monkeypatch, Recording())
     request = _deck_request(tmp_path, count=4, image_profile="simxlong")
     (tmp_path / "batch-fleet.env").write_text(FLEET_ENV)
 
@@ -223,14 +223,17 @@ def test_without_a_usable_key_the_profile_is_refused_whatever_the_budget(
     assert one_unit.calls == []
 
 
-def test_a_host_with_no_provision_script_checks_the_request_only(one_unit, monkeypatch):
-    """As for every profile: the dry run there has no fleet file to read, so
-    it accepts the name and reports no assessment."""
+@pytest.mark.parametrize("missing", ["provision_script_path", "bucket"])
+def test_corner_dry_run_skips_the_ceiling_without_host_config(
+    one_unit, tmp_path, monkeypatch, missing
+):
+    """The missing profile key is checked only once both settings resolve."""
     for name in (sb.PROVISION_SCRIPT_ENV, sb.BUCKET_ENV):
         monkeypatch.delenv(name, raising=False)
-    path = one_unit()
+    (tmp_path / "batch-fleet.env").write_text("")
+    path = one_unit(bucket=FAKE_BUCKET)
     request = json.loads(Path(path).read_text())
-    del request["batch"]["provision_script_path"]
+    del request["batch"][missing]
     Path(path).write_text(json.dumps(request))
 
     report = sim.run_sim(path, backend="batch", dry_run=True)

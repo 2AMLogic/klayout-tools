@@ -24,7 +24,8 @@ from test_sim_batch import (
     _write_request,
 )
 from test_sim_batch_resume_attach_map import UNITS, _fleet, _shard_units
-from test_sim_decks import TestBatchAsync, write_request
+from test_sim_decks import TestBatchAsync as _TestBatchAsync
+from test_sim_decks import write_request
 from test_sim_decks_batch_split import _MultiFleet, _run
 from test_sim_decks_batch_split import _request as _deck_request
 
@@ -456,7 +457,7 @@ def test_deck_collection_ignores_the_ceiling_and_a_deck_launch_does_not(
 ):
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     fleet = _MultiFleet()
-    TestBatchAsync.install(monkeypatch, fleet)
+    _TestBatchAsync.install(monkeypatch, fleet)
     request = _deck_request(tmp_path, count=4)
     write_ceiling(tmp_path)
     split = {} if cap is None else {"max_units_per_job": cap}
