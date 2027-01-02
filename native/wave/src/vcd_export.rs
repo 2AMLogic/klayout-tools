@@ -19,8 +19,9 @@
 //!
 //! It is not a general converter: dates, versions and attributes are dropped.
 //!
-//! A trace that lost its end or whose gzip data is damaged is an error, which
-//! `fst-reader` alone does not notice in every case (see [`fst_blocks`]).
+//! A trace that lost its end or a block, whose gzip data is damaged or whose
+//! times contradict each other is an error, which `fst-reader` alone does not
+//! notice in every case (see [`fst_blocks`]).
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -134,16 +135,9 @@ fn export_from<R: BufRead + Seek>(
         id: String::new(),
         held: None,
     };
-    // FstFilter::all() stops at the header end. Ask for the entire time
-    // table so a late change cannot be silently clipped by that cutoff.
-    let trace = header.start_time..=header.end_time;
-    let filter = FstFilter::filter_time(0, u64::MAX);
-    match reader.read_signals(&filter, |time, handle, value| {
-        if !trace.contains(&time) {
-            return Err(ExportError::Trace(format!(
-                "corrupt FST value change: time {time} outside trace {trace:?}"
-            )));
-        }
+    // This stops at the header's end time. `fst_blocks::scan` found every
+    // block's time table within it, so no change is clipped.
+    match reader.read_signals(&FstFilter::all(), |time, handle, value| {
         changes.change(time, handle, value)
     }) {
         Ok(()) => {}

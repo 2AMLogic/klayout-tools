@@ -4,7 +4,9 @@ read (issue #12585). What a good FST gives is in ``test_sta_activity_fst.py``.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import os
 
 import pytest
 
@@ -43,6 +45,12 @@ def _flip(data: bytes, offset: int, mask: int) -> bytes:
     return bytes(changed)
 
 
+def _gzip_wrapped(data: bytes) -> bytes:
+    """``data`` as ``vvp -fst-space`` writes it."""
+    body = len(data).to_bytes(8, "big") + gzip.compress(data, mtime=0)
+    return b"\xfe" + (len(body) + 8).to_bytes(8, "big") + body
+
+
 @needs_cargo
 @pytest.mark.parametrize(
     ("fixture", "damage", "match"),
@@ -67,6 +75,24 @@ def _flip(data: bytes, offset: int, mask: int) -> bytes:
             "activity_dumpoff.fst",
             lambda data: _flip(data, 620, 4),
             "corrupt FST blackout block",
+        ),
+        # `activity_flush.fst` has value-change blocks at 330 and 409.
+        (
+            "activity_flush.fst",
+            lambda data: data[:409] + data[486:],
+            "corrupt FST file: 1 value-change block(s) where its header counts 2",
+        ),
+        # The second block's steps are 8, 2 and 10 ns. With 6 for the 2 they
+        # end at 24 ns, where nothing changes, past the block's 20.
+        (
+            "activity_flush.fst",
+            lambda data: _flip(data, 460, 4),
+            "corrupt FST value-change block: its time table runs from 8 to 24",
+        ),
+        (
+            "activity_flush.fst",
+            lambda data: _gzip_wrapped(_flip(data, 460, 4)),
+            "corrupt FST value-change block: its time table runs from 8 to 24",
         ),
     ],
 )
@@ -142,8 +168,8 @@ def _before_conversion(monkeypatch, action) -> None:
 def test_path_replaced_while_the_fst_is_read_does_not_matter(
     klt_wave, tmp_path, monkeypatch
 ):
-    """`klt-wave` is handed the open file, so what the path holds by then is
-    neither digested nor converted."""
+    """`klt-wave` is handed the bytes digested, so what the path holds by then
+    is neither digested nor converted."""
     path = _fst_copy(tmp_path)
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     other = _fst_copy(tmp_path, "activity_dumpoff.fst", "new.fst")
@@ -153,18 +179,52 @@ def test_path_replaced_while_the_fst_is_read_does_not_matter(
     assert source.activity.duration_ns == 99
 
 
+def _during_format_detection(monkeypatch, action) -> None:
+    """Run ``action`` once the first bytes are read and digested."""
+    is_fst = _sta_activity_file.is_fst
+
+    def act_then_identify(head):
+        action()
+        return is_fst(head)
+
+    monkeypatch.setattr(_sta_activity_file, "is_fst", act_then_identify)
+
+
+@needs_cargo
+@pytest.mark.parametrize("moment", [_during_format_detection, _before_conversion])
+def test_fst_swapped_for_one_of_its_size_and_mtime_keeps_digest_and_activity_paired(
+    klt_wave, tmp_path, monkeypatch, moment
+):
+    """`cp -p` over the file leaves its inode, size and mtime as they were,
+    so nothing but reading the bytes once ties the activity to the digest."""
+    path = _fst_copy(tmp_path, "activity_flush.fst")
+    first = path.read_bytes()
+    # The same trace with the last edge at 14 ns instead of 10.
+    second = first[:460] + b"\x06\x06" + first[462:]
+    status = path.stat()
+
+    def put(data: bytes) -> None:
+        path.write_bytes(data)
+        os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
+
+    put(second)
+    other = load(tmp_path, scope="tb")
+    assert other.activity.signals == {"d": (3 / 20, 9 / 20)}
+
+    put(first)
+    moment(monkeypatch, lambda: put(second))
+    source = load(tmp_path, scope="tb")
+    assert path.read_bytes() == second
+    assert source.content_hash == "sha256:" + hashlib.sha256(first).hexdigest()
+    assert source.activity.signals == {"d": (3 / 20, 13 / 20)}
+
+
 @posix_only
 def test_fst_rewritten_during_format_detection_is_rejected(tmp_path, monkeypatch):
     """The format probe already buffered and hashed the original trace."""
     path = _fst_copy(tmp_path, "activity_dumpoff.fst")
     other = (FIXTURES / "activity.fst").read_bytes()
-    is_fst = _sta_activity_file.is_fst
-
-    def rewrite_then_identify(head):
-        path.write_bytes(other)
-        return is_fst(head)
-
-    monkeypatch.setattr(_sta_activity_file, "is_fst", rewrite_then_identify)
+    _during_format_detection(monkeypatch, lambda: path.write_bytes(other))
     _script_converter(tmp_path, monkeypatch, _print_fixture("activity.vcd"))
     with pytest.raises(PostRouteStaError, match="'sim.fst': the file changed while"):
         load(tmp_path)

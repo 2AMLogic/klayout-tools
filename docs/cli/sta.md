@@ -590,13 +590,17 @@ the order cannot be told (no such `x` values, or more than one `$dumpoff` or
 `$dumpon` at one time) the request is exit 1, never a different rate. A
 gzip-wrapped FST (`vvp -fst-space`) is accepted. An FST
 whose simulation has not finished, or that is truncated or corrupt, is exit 1.
+That includes a value-change block that is missing and times that contradict
+each other. An FST has no checksum over its values, though, so damage that
+leaves the file consistent cannot be told.
 An indexed store written by `klt wave build` is not a substitute for the
 simulator's FST: it joins scope and signal names with `.`, so `scope` is not
 found in it.
 
-`content_hash` is the digest of the FST file itself. If the file changes
-while it is being read, the request is exit 1 rather than reported under a
-digest that no longer describes it.
+`content_hash` is the digest of the FST file itself, taken from the same bytes
+the activity is read from: `klt sta` gives `klt-wave` a temporary private copy
+of what it digested. If the file's size or modification time changes meanwhile,
+the request is exit 1.
 
 ### How names are matched
 

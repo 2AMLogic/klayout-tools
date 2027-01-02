@@ -6,7 +6,7 @@ file where it accepts a VCD. An FST is binary and its reader is the native
 ``klt-wave vcd`` writes the trace as VCD text, with scopes, names, aliases and
 ``$dumpoff`` windows as the simulator's own VCD of that run has them, and
 :func:`._sta_activity_vcd.read_vcd` reads the stream. Both formats therefore
-share one implementation of the statistics, and nothing is written to disk.
+share one implementation of the statistics, and the text is not written to disk.
 """
 
 from __future__ import annotations

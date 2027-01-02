@@ -23,6 +23,8 @@ import io
 import itertools
 import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Any
 
@@ -152,12 +154,13 @@ def read_activity_file(path: str, scope: str, clock: str) -> tuple[FileActivity,
     name = canonical_name(clock)
     try:
         with open(path, "rb", buffering=0) as raw:
-            # peek() already hashes the first buffer, possibly the whole FST.
+            # Taken before peek(), which reads the first buffer, possibly the
+            # whole FST. An FST rewritten between two reads is a mix of both.
             version = _file_version(raw)
             reader = _DigestingReader(raw)
             buffered = io.BufferedReader(reader)
             if is_fst(buffered.peek(SNIFF_BYTES)):
-                activity = _read_fst(raw, buffered, parts, name)
+                activity = _read_fst(buffered, parts, name)
                 if _file_version(raw) != version:
                     raise ActivityFileError("the file changed while it was being read")
             else:
@@ -196,18 +199,16 @@ def _file_version(raw: io.FileIO) -> tuple[int, int]:
 
 
 def _read_fst(
-    raw: io.FileIO,
-    buffered: io.BufferedReader[_DigestingReader],
-    scope: tuple[str, ...],
-    clock: str,
+    buffered: io.BufferedReader[_DigestingReader], scope: tuple[str, ...], clock: str
 ) -> FileActivity:
-    """An FST is parsed by ``klt-wave``, which is handed the open file, so the
-    digest taken here first is of the same file whatever its path leads to by
-    then."""
-    while buffered.read(1 << 20):
-        pass
-    raw.seek(0)
-    return read_fst(raw, scope, clock)
+    """An FST is parsed by ``klt-wave``, which seeks in it, so it cannot be
+    piped there. ``klt-wave`` gets an unnamed private copy of the bytes
+    digested: a second read of the file could find others, and neither its
+    size nor its mtime would have to show it (``cp -p``)."""
+    with tempfile.TemporaryFile() as copy:
+        shutil.copyfileobj(buffered, copy, 1 << 20)
+        copy.seek(0)
+        return read_fst(copy, scope, clock)
 
 
 def load_power_activity(

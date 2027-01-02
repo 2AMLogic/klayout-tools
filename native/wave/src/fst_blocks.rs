@@ -29,8 +29,8 @@ pub struct Scan {
 }
 
 /// Walk the blocks before conversion. `fst-reader` can seek past EOF, ignores
-/// gzip checksums and uses the header's end time to filter value changes, so
-/// contradictory times could silently shorten or extend the exported trace.
+/// gzip checksums and the header's block count, and takes times as they come,
+/// so a block that is gone or moved would silently change the exported trace.
 pub fn scan(input: &mut (impl Read + Seek)) -> Result<Scan, String> {
     let end = input.seek(SeekFrom::End(0)).map_err(unreadable)?;
     if end == 0 {
@@ -49,6 +49,8 @@ pub fn scan(input: &mut (impl Read + Seek)) -> Result<Scan, String> {
     }
 
     let trace = block_times(input, length, "header")?;
+    let declared = declared_value_blocks(input, length)?;
+    let mut value_blocks = 0;
     let mut offset = 1 + length;
     while offset < end {
         let (kind, length) = block_header(input, offset, end)?;
@@ -62,6 +64,9 @@ pub fn scan(input: &mut (impl Read + Seek)) -> Result<Scan, String> {
                         "corrupt FST value-change block: times {times:?} outside trace {trace:?}"
                     ));
                 }
+                check_time_table(input, offset + 1 + length, length, &times)
+                    .map_err(|e| format!("corrupt FST value-change block: {e}"))?;
+                value_blocks += 1;
             }
             BLOCK_BLACKOUT => {
                 parse_blackouts(&block_body(input, length)?, &mut scan.blackouts)
@@ -77,6 +82,12 @@ pub fn scan(input: &mut (impl Read + Seek)) -> Result<Scan, String> {
             _ => {}
         }
         offset += 1 + length;
+    }
+    if value_blocks != declared {
+        return Err(format!(
+            "corrupt FST file: {value_blocks} value-change block(s) where its header \
+             counts {declared}"
+        ));
     }
     for (time, _) in &scan.blackouts {
         if !trace.contains(time) {
@@ -132,6 +143,79 @@ fn block_times(
         return Err(format!("corrupt FST {kind}: reversed times {times:?}"));
     }
     Ok(times)
+}
+
+/// The header's count of value-change blocks. It follows the two times that
+/// [`block_times`] has read and five other 8-byte fields.
+fn declared_value_blocks(input: &mut impl Read, length: u64) -> Result<u64, String> {
+    if length < 8 + 64 {
+        return Err(UNFINISHED.to_string());
+    }
+    let mut bytes = [0; 48];
+    input.read_exact(&mut bytes).map_err(unreadable)?;
+    Ok(be_u64(&bytes[40..]))
+}
+
+/// Check the time table of the value-change block that ends at `end` against
+/// the block's own `times`. The table closes the block: one delta per time
+/// step, then its uncompressed size, its stored size and its step count.
+///
+/// A writer ends a block at its last time step, so a table that ends anywhere
+/// else has a wrong delta, also where no signal changes at the wrong time.
+fn check_time_table(
+    input: &mut (impl Read + Seek),
+    end: u64,
+    length: u64,
+    times: &RangeInclusive<u64>,
+) -> Result<(), String> {
+    const SIZES: u64 = 3 * 8;
+    // The block's length field and times are not part of the table.
+    let room = length.checked_sub(3 * 8 + SIZES).ok_or("it is too short")?;
+    let mut sizes = [0; SIZES as usize];
+    input
+        .seek(SeekFrom::Start(end - SIZES))
+        .map_err(unreadable)?;
+    input.read_exact(&mut sizes).map_err(unreadable)?;
+    let [size, stored, steps] = [0, 8, 16].map(|at| be_u64(&sizes[at..at + 8]));
+    if stored > room {
+        return Err("its time table does not fit in it".to_string());
+    }
+    input
+        .seek(SeekFrom::Start(end - SIZES - stored))
+        .map_err(unreadable)?;
+    let mut table = Vec::new();
+    input
+        .take(stored)
+        .read_to_end(&mut table)
+        .map_err(unreadable)?;
+    if size != stored {
+        let limit = usize::try_from(size).map_err(|e| e.to_string())?;
+        table = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&table, limit)
+            .map_err(|e| format!("its time table: {e}"))?;
+    }
+
+    let (first, last) = time_table_ends(&table, steps).ok_or("its time table is malformed")?;
+    // Without a time step, the block is its start time alone.
+    let first = first.unwrap_or(*times.start());
+    let last = last.unwrap_or(*times.start());
+    if first < *times.start() || last != *times.end() {
+        return Err(format!(
+            "its time table runs from {first} to {last}, its times are {times:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// The first and last time of a table of `steps` deltas. They cannot be
+/// negative, so every time in between is within those two.
+fn time_table_ends(mut table: &[u8], steps: u64) -> Option<(Option<u64>, Option<u64>)> {
+    let (mut first, mut last) = (None, None);
+    for _ in 0..steps {
+        let time = last.unwrap_or(0u64).checked_add(read_varint(&mut table)?)?;
+        first = first.or(Some(time));
+        last = Some(time);
+    }
+    table.is_empty().then_some((first, last))
 }
 
 fn block_body(input: &mut impl Read, length: u64) -> Result<Vec<u8>, String> {
@@ -242,6 +326,20 @@ mod tests {
         let mut found = Vec::new();
         assert!(parse_blackouts(&body, &mut found).is_some());
         assert_eq!(found, [(55_000, false), (89_000, true)]);
+    }
+
+    #[test]
+    fn a_time_table_holds_exactly_its_steps() {
+        // 8, 10 and 20, then a delta of 300.
+        let table = [8, 2, 10, 0xac, 0x02];
+        assert_eq!(time_table_ends(&table, 4), Some((Some(8), Some(320))));
+        assert_eq!(time_table_ends(&[], 0), Some((None, None)));
+        assert_eq!(time_table_ends(&table, 3), None);
+        assert_eq!(time_table_ends(&table, 5), None);
+        // A sum past 64 bits.
+        let most = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+        assert!(time_table_ends(&most, 1).is_some());
+        assert_eq!(time_table_ends(&[&most[..], &[1]].concat(), 2), None);
     }
 
     #[test]

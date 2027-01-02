@@ -352,11 +352,65 @@ fn value_change_blocks_must_fit_within_the_trace() {
 }
 
 #[test]
-fn a_value_after_the_declared_end_is_not_silently_filtered_out() {
-    // Both blocks agree, but the time table still has a change at 95000.
-    let file = with_times((0, 94_999), (0, 94_999));
-    let message = trace_error(file.path());
-    assert!(message.contains("95000"), "{message}");
+fn a_time_table_must_end_where_its_block_does() {
+    // Header and block agree, but the time table has steps after their end.
+    let error = rejected_before_export(&with_times((0, 94_999), (0, 94_999)));
+    assert!(error.contains("time table runs from 0 to 99000"), "{error}");
+    // `fst-reader` would report nothing at the times the table lacks.
+    let error = rejected_before_export(&with_times((0, 99_001), (0, 99_001)));
+    assert!(error.contains("time table runs from 0 to 99000"), "{error}");
+}
+
+/// `activity_flush.fst` after `edit`. Its two value-change blocks start at
+/// 330 and 409, and the second one's time deltas 8, 2 and 10 are at 459.
+fn flushed(edit: impl FnOnce(&mut Vec<u8>)) -> tempfile::NamedTempFile {
+    let mut bytes = fs::read(fixture_path("activity_flush.fst")).unwrap();
+    assert_eq!((bytes[330], bytes[409], bytes[486]), (8, 8, 3));
+    assert_eq!(bytes[459..462], [8, 2, 10]);
+    edit(&mut bytes);
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), bytes).unwrap();
+    file
+}
+
+#[test]
+fn a_trace_flushed_into_two_blocks_reads_like_its_vcd() {
+    let ours = parse_vcd(&exported("activity_flush.fst"));
+    let theirs = fs::read_to_string(fixture_path("activity_flush.vcd")).unwrap();
+    let theirs = parse_vcd(&theirs);
+    assert_eq!(ours.signals, theirs.signals);
+    assert_eq!((ours.end, theirs.end), (20, 20));
+}
+
+#[test]
+fn a_trace_must_hold_the_value_change_blocks_its_header_counts() {
+    for (block, left) in [(330..409, 1), (409..486, 1), (330..486, 0)] {
+        let error = rejected_before_export(&flushed(|bytes| drop(bytes.drain(block))));
+        let expected = format!("{left} value-change block(s) where its header counts 2");
+        assert!(error.contains(&expected), "{error}");
+    }
+    // One block too many for the count.
+    let error = rejected_before_export(&flushed(|bytes| bytes[72] = 1));
+    assert!(error.contains("2 value-change block(s)"), "{error}");
+}
+
+#[test]
+fn every_changed_time_delta_is_a_trace_error() {
+    for offset in 459..462 {
+        for bit in 0..7 {
+            let error = rejected_before_export(&flushed(|bytes| bytes[offset] ^= 1 << bit));
+            assert!(error.contains("its time table runs from"), "{error}");
+        }
+    }
+    // The table's stored size, step count and a continued last delta.
+    for (offset, message) in [
+        (476, "does not fit in it"),
+        (485, "is malformed"),
+        (461, "is malformed"),
+    ] {
+        let error = rejected_before_export(&flushed(|bytes| bytes[offset] ^= 0x80));
+        assert!(error.contains(message), "{offset}: {error}");
+    }
 }
 
 #[test]

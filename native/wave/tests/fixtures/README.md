@@ -7,9 +7,10 @@ Small, committed trace fixtures for `native/wave/`'s own `cargo test`:
 - `counter.vcd`, `counter.fst`, `modexp_canary.vcd` -- exercised by
   `tests/build_vcd_test.rs`, `tests/build_fst_test.rs`, and
   `tests/modexp_canary_test.rs` (issue #1600, `klt wave build`).
-- `activity.v`, `activity_top.v` and the `activity*.vcd` / `activity*.fst`
+- `activity.v`, `activity_top.v`, `activity_flush.v` and the `activity*.vcd` / `activity*.fst`
   files made from them -- exercised by `tests/vcd_export_test.rs` and, from
-  the repository root, `tests/test_sta_activity_fst.py` and
+  the repository root, `tests/test_sta_activity_fst.py`,
+  `tests/test_sta_activity_fst_rejected.py` and
   `tests/test_sta_activity_fst_live.py` (issue #12585, `klt-wave vcd`).
 
 ## Real-signal compatibility fixtures
@@ -173,10 +174,10 @@ the "known handshake count" check the epic's own Test Plan calls for.
 
 ## Activity fixtures (issue #12585)
 
-Simulator output, not hand-written: Icarus Verilog 13.0 runs of `activity.v`
-and `activity_top.v`, each recorded once as VCD and once as FST so the two can
+Simulator output, not hand-written: Icarus Verilog 13.0 runs of `activity.v`,
+`activity_top.v` and `activity_flush.v`, each recorded once as VCD and once as FST so the two can
 be compared. Unlike the fixtures above, these FSTs are not `klt wave build`
-stores: they keep the simulator's scopes and names. Regenerate all nine with:
+stores: they keep the simulator's scopes and names. Regenerate all eleven with:
 
 ```
 ./regen_activity.sh
@@ -192,6 +193,7 @@ changes; nothing else should.
 | `activity_dumpoff.vcd`, `activity_dumpoff.fst` | Built with `-DDUMPOFF`: `$dumpoff` at 55 ns (a clock edge) and `$dumpon` at 89 ns of a 136 ns run. The FST records the interval in a blackout block. |
 | `activity_dumpall.vcd`, `activity_dumpall.fst` | The same with `-DDUMPALL` as well: at 55 ns `d` changes and `$dumpall` records it before the `$dumpoff` of that time step. |
 | `activity_top.vcd`, `activity_top.fst` | `activity_top.v`, 64 ns at a 2 ns clock: the activity file of the live `klt sta` test, which has no Icarus to make one. |
+| `activity_flush.vcd`, `activity_flush.fst` | `activity_flush.v`, 20 ns with `$dumpflush` at 7 and 9 ns, which splits the FST into two value-change blocks. The tests damage one of them by byte offset. |
 
 `activity.v` says what each scope holds for the tests: a vector, an escaped
 name, nets aliased through a port, signals that pass through `x`, and a scope
