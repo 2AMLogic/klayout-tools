@@ -2546,7 +2546,10 @@ Shards are collected up to eight at a time
 campaign's finished work no longer holds up its outstanding units one
 download at a time. A collection reads a job's status and downloads its
 outputs, and launches nothing, so `batch.max_concurrent_jobs` — paid jobs in
-flight — does not bound it. Whatever order the shards complete in, the report
+flight — does not bound it. With `options.keep_artifacts` it installs into the
+shard's own `<outdir>/<job_id>/`, as the run that dispatched the shard did, and
+does not download a kept file it can verify there
+([rule](#resume-kept-shard-files)). Whatever order the shards complete in, the report
 and the map follow map order, exactly as if they were collected one at a
 time. Each shard is recorded as soon as it is collected — its corners into
 `checkpoint.json`, then `collected` on its map entry — so a session stopped
@@ -9075,6 +9078,53 @@ copies under `DIR` (one `DIR/<job_id>/` subdirectory per shard when
 `--portable-paths`. This works for any run that produced a simulator report,
 including failed corners and exit-3/4 jobs.
 
+<a id="resume-kept-shard-files"></a>
+**A shard's directory is the same on every run**
+([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). A partial
+sharded run without `--resume` writes no checkpoint, so `--resume` reads an
+already collected shard's results again. The resumed report and later
+replays from `batch-complete.json` keep the original paths under
+`DIR/<job_id>/`. No second copy appears at `DIR/<corner-dir>/`. An unsharded
+job still installs directly under `DIR`.
+
+Before downloading a shard's outputs, klt lists the keys, sizes and ETags in
+the job's `outputs/artifacts/` and hashes the local files. It skips up to
+2000 files whose sizes and hashes match. It downloads the job's report and
+all other files, including missing or unverifiable ones. For example, klt
+usually downloads `corner.cir` again because localizing the netlist include
+for this host changed the deck.
+
+For a single upload, klt compares the file's MD5 to the object's ETag. For a
+multipart upload, it tries common part sizes (starting with the AWS CLI's
+8 MiB default) and compares the MD5 of the parts' MD5s. If the listing is
+unavailable, the ETag uses another format, or no part size matches, klt
+downloads the affected files into the same directory.
+
+After the transfer, klt checks the excluded files again against the same
+listing. If one changed or disappeared, klt retries the download once with
+that file included. If a replacement is missing or another excluded file
+changes during the retry, collection fails before klt saves the shard's
+results. Reused engine logs still supply abort causes for errored corners.
+
+`DIR` itself may be a symlink. `DIR/<job_id>/` may not: klt creates that
+directory, and a symlink there could lead to another run's output. If klt finds
+one before, during or after a download, it does not install files through it.
+The shard's units are reported as not collected and its finished job is not run
+again. Move the link away and re-run with `--resume` to collect them.
+
+If a file the job reported is no longer in the job's outputs, klt does not
+report a local file at the same path as the job's, because it has nothing to
+check it against. The path becomes `null` and the corner carries an
+`artifact_not_retained` warning. The local file is left unchanged.
+
+This also applies to completed corners recovered from a timed-out shard.
+Each corner still needs a valid completion record, and every file it names
+must match the recorded SHA-256, including files reused in place.
+
+A client older than this change installed a harvested shard's files at
+`DIR/<corner-dir>/`. Those files are neither moved nor removed, and a report
+or completed-run record that client wrote keeps naming them.
+
 What comes back for a kept corner, per corner directory: `corner.cir`, the
 engine log (`ngspice.log` / `xyce.log`) and, when the request needs them,
 `.spiceinit`, a generated netlist, the waveform files and, for a corner
@@ -9107,6 +9157,16 @@ the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/79
   started an engine (`budget_exceeded`, `lost_shard`, ...) does not get one.
   The tail of the engine log for a *failed job* is still surfaced in the job's
   `batch_job_failed` message as before.
+
+- **Any other missing file is stated too**
+  ([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). A deck,
+  waveform or other reported file that this collection neither downloaded nor
+  verified in place is reported as `null`, in `artifacts.*` and in
+  `passes[].raw`. The corner carries one `warning` diagnostic,
+  `artifact_not_retained`, whose `fields` lists the cleared paths. Its
+  measurements and `status` do not change. A missing log keeps its path and
+  the `engine_log_not_retained` note above. A missing `values.json` is
+  cleared without a diagnostic (see "Values artifact").
 
 - **The worker's own `report.json` is not installed**
   ([#11407](https://github.com/2AMLogic/klayout-tools/issues/11407)). The job
@@ -22137,6 +22197,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `measurement_unevaluated` | **Emitted, never selectable.** A fourth route to `status: "inconclusive"` ([#11903](https://github.com/2AMLogic/klayout-tools/issues/11903)): an `optional` measurement that declared `on_absent: "inconclusive"` produced no value at this corner, so its `limits` were never evaluated; the message names the measurement(s). The entry itself stays `status: "absent"` with its `info` `measurement_absent` diagnostic, and no other measurement on the corner is distrusted. `severity: "warning"`, never `"error"`. See "Absence that must not read as a pass". |
 | `values_artifact_failed` | **Emitted, never selectable.** With `options.keep_artifacts`, the corner's `values.json` could not be written, so `artifacts.values` is `null` ([#11324](https://github.com/2AMLogic/klayout-tools/issues/11324)). The message carries the operating system error. `severity: "warning"`; measurements and `status` are unaffected. See "Values artifact" above. |
 | `engine_log_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, the corner reported no log or its reported log was absent from this job's collected files ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)). Added by the client after collection, so it never reaches `options.fail_on_diagnostic` matching. `severity: "info"`, never regrades the corner; additive `job_id` names the job (one per shard) whose `outputs/` prefix to inspect. Not emitted for a unit that never started an engine. See "Getting the per-corner deck and ngspice log through klt". |
+| `artifact_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, a file the corner reported (deck, waveform or another `artifacts.*` path, or a `passes[].raw`) was neither downloaded by this collection nor verified in the output directory ([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). Each such path is set to `null` and named in the additive `fields` array, e.g. `["artifacts.raw"]`. A local file at that path is left unchanged. Added by the client after collection. `severity: "warning"`, never regrades the corner; additive `job_id` names the job. The engine log has its own code, `engine_log_not_retained`. |
 
 **The `measurement` code's lookup is case-insensitive** (issue #2546): a
 `.meas`/`.measure` card's own name is folded to lower-case by both engines
