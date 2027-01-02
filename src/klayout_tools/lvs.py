@@ -153,6 +153,8 @@ from .lvs_abstract_cells import (
     _declared_pins,
     _layout_abstraction_replay,
     _LayoutAbstraction,
+    contact_warnings_out,
+    forward_contact_warnings,
 )
 from .lvs_abstract_cells import (
     _layout_abstraction_echo as _layout_abstraction_echo,
@@ -2263,14 +2265,13 @@ def _resolve_layout(
     patterns is extracted as a pin-only black box, exactly like ``klt extract
     --abstract-cells``. Already validated by
     :func:`_parse_layout_abstract_cells` (which rejects ``abstract_cells`` on
-    the ``layout.netlist`` shape -- that shape runs no extraction). No PDK is
-    resolved here (``klt lvs`` has no ``layout.pdk``), so an
+    the ``layout.netlist`` shape). No PDK is resolved here, so an
     ``abstract_cell_lef`` port is probed the way ``klt extract
     --abstract-cell-lef`` probes it without ``--pdk``. Its ``pins`` (issue
-    #9145, ``request.layout.abstract_cell_pins``) are forwarded the same way:
-    inline extraction validates them against the selected cells and the
-    effective deck (an :class:`~klayout_tools.extract.ExtractError` naming
-    the cell or entry, re-raised as :class:`LvsError` below).
+    #9145) are forwarded the same way and validated by inline extraction (an
+    :class:`~klayout_tools.extract.ExtractError`, re-raised as
+    :class:`LvsError` below). Its ``contact_check`` (issue #12497) adds the
+    parent-contact warnings to ``coverage["warnings"]``.
 
     ``combine_devices`` (issue #559): when ``True`` (``options.combine_devices``
     in the caller's request), inline extraction defers each opted-in
@@ -2331,9 +2332,11 @@ def _resolve_layout(
             raise LvsError("request.layout.deck is required when layout.file is given")
 
         pin_options = parse_layout_pin_options(layout_spec, engine=engine)
-        # Issue #11647: what a checkpoint must match to stand for the
-        # extraction -- built only when one is written or read.
-        from .lvs_checkpoint import extraction_identity, resume_layout_checkpoint
+        from .lvs_checkpoint import (
+            checkpoint_layout,
+            extraction_identity,
+            resume_layout_checkpoint,
+        )
 
         identity = (
             extraction_identity(
@@ -2386,131 +2389,109 @@ def _resolve_layout(
                 )
             if checkpoint_out is not None:
                 checkpoint_out.update(resumed=False, reason=why)
-        # Issue #4347: stderr stage/heartbeat narration for the (possibly
-        # minutes-long) inline extraction, on `klt extract`'s own timer.
-        progress_scope = extract_layout_progress(progress)
+        contacts = contact_warnings_out(abstraction)
+        lefs_read: list[list[str]] = []
+        layout_input = layout_file
         try:
-            # Borrow the extracted netlist for the duration of the LVS comparison
-            # when the caller supplies its extractor lifetime.
-            (
-                netlist,
-                top_cell_name,
-                _dbu_um,
-                _warnings,
-                _parasitics,
-                _black_box_regions,
-                _dummy,
-                _unmodelled_poly,
-                _voltage_domain_warnings,
-                _abstracted_cells,
-                _dead_metal,
-                _mom_crosscheck,
-                _net_label_positions,
-                _device_instance_paths,
-                _def_pin_promotion,
-                _substrate_spreading,
-                _pin_renames,
-            ) = extract_netlist_from_layout(
-                layout_file,
-                deck_name,
-                layout_coverage=coverage,
-                join_same_named_nets=join_same_named_nets,
-                label_scope=pin_options.label_scope,  # issue #9298
-                top=layout_spec.get("top"),
-                top_cell_pins_only=pin_options.top_cell_pins_only,
-                declared_pins=pin_options.declared_pins,
-                # The source cells locate the declared pins in the layout (#1513);
-                # `None` when never given, unchanged from requests that predate it.
-                pin_source_cells=pin_options.pin_source_cells,
-                # Issue #2854: validated above; `False` when the field was never
-                # given, unchanged from every request that predates it.
-                rename_declared_pins=pin_options.rename_declared_pins,
-                # Apply the resistance offset once per logical device, after
-                # any series combine (#559). An explicit false disables it (#9923).
-                apply_resistor_fixed_offset=(
-                    not combine_devices and apply_resistor_fixed_offset
-                ),
-                # Issue #600: `request.layout.deck_options` -- selects a
-                # caller-visible flavour of a shared-geometry device family
-                # (e.g. gf180mcu's `poly_res`), mirroring `klt extract
-                # --deck-option`. `None` when the field was never given,
-                # unchanged from every request that predates it.
-                deck_options=deck_options,
-                # Issue #2686: `request.layout.label_layers` -- mirrors `klt
-                # extract --label-layer`. `None` when the field was never
-                # given, unchanged from every request that predates it.
-                label_layers=label_layers,
-                # Issue #2853: `request.layout.abstract_cells`/
-                # `abstract_cell_lef` -- mirrors `klt extract
-                # --abstract-cells`/`--abstract-cell-lef`. `()` when the
-                # fields were never given, unchanged from every request that
-                # predates them.
-                abstract_cell_patterns=(
-                    abstraction.patterns if abstraction is not None else ()
-                ),
-                abstract_cell_lef_paths=(
-                    abstraction.lef_paths if abstraction is not None else ()
-                ),
-                # Issue #9145: `request.layout.abstract_cell_pins` -- the pin
-                # texts a stripped abstracted cell is missing, drawn into the
-                # loaded layout before pin resolution. `None` when the field
-                # was never given.
-                abstract_cell_pins=_declared_pins(abstraction),
-                # Issue #4347: `request.layout.def_net_names`/`def_pins`
-                # (validated by `_parse_layout_def_net_names`/
-                # `_parse_layout_def_pins`), mirroring `klt extract
-                # --def-net-names`/`--def-pins`. Defaults unchanged.
-                def_net_names=def_net_names,
-                def_pins=def_pins,
-                detect_dead_metal=False,
-                net_locations=net_locations,
-                extractor_out=extractor_out,
-                ignore_devices_in_cells=ignore_devices_in_cells,
-                ignored_device_cells_out=ignored_device_cells_out,
-                hierarchical=hierarchical,
-            )
-        except ExtractError as exc:
-            raise LvsError(str(exc)) from exc
-        finally:
-            progress_scope.close()
-        stamp_extracted_devices(netlist, top_cell_name, _device_instance_paths)
-        # Issue #11759: read before a transform joins nets or a checkpoint exists.
-        from .lvs_port_short import stage_port_label_nets
+            with checkpoint_layout(layout_file, keep_extracted) as layout_input:
+                with extract_layout_progress(progress):
+                    (
+                        netlist,
+                        top_cell_name,
+                        _dbu_um,
+                        _warnings,
+                        _parasitics,
+                        _black_box_regions,
+                        _dummy,
+                        _unmodelled_poly,
+                        _voltage_domain_warnings,
+                        _abstracted_cells,
+                        _dead_metal,
+                        _mom_crosscheck,
+                        _net_label_positions,
+                        _device_instance_paths,
+                        _def_pin_promotion,
+                        _substrate_spreading,
+                        _pin_renames,
+                    ) = extract_netlist_from_layout(
+                        layout_input,
+                        deck_name,
+                        layout_coverage=coverage,
+                        join_same_named_nets=join_same_named_nets,
+                        label_scope=pin_options.label_scope,  # issue #9298
+                        top=layout_spec.get("top"),
+                        top_cell_pins_only=pin_options.top_cell_pins_only,
+                        declared_pins=pin_options.declared_pins,
+                        pin_source_cells=pin_options.pin_source_cells,
+                        rename_declared_pins=pin_options.rename_declared_pins,
+                        # Apply the resistance offset once, after any
+                        # series combine (#559), unless disabled (#9923).
+                        apply_resistor_fixed_offset=(
+                            not combine_devices and apply_resistor_fixed_offset
+                        ),
+                        deck_options=deck_options,
+                        label_layers=label_layers,
+                        abstract_cell_patterns=(
+                            abstraction.patterns if abstraction is not None else ()
+                        ),
+                        abstract_cell_lef_paths=(
+                            abstraction.lef_paths if abstraction is not None else ()
+                        ),
+                        # Draw missing pin texts before resolution (#9145).
+                        abstract_cell_pins=_declared_pins(abstraction),
+                        abstract_contacts_out=contacts,
+                        abstract_lefs_out=lefs_read,
+                        def_net_names=def_net_names,
+                        def_pins=def_pins,
+                        detect_dead_metal=False,
+                        net_locations=net_locations,
+                        extractor_out=extractor_out,
+                        ignore_devices_in_cells=ignore_devices_in_cells,
+                        ignored_device_cells_out=ignored_device_cells_out,
+                        hierarchical=hierarchical,
+                    )
+                forward_contact_warnings(coverage, contacts)
+                stamp_extracted_devices(netlist, top_cell_name, _device_instance_paths)
+                # Read before any net joins or checkpoint publication (#11759).
+                from .lvs_port_short import stage_port_label_nets
 
-        port_labels = stage_port_label_nets(
-            extractor_out,
-            top_cell_name,
-            _net_label_positions,
-            layout_file,
-            engine,
-            deck_name,
-            deck_options,
-            label_layers,
-        )
-        if port_labels_out is not None:
-            port_labels_out.extend(port_labels)
+                port_labels = stage_port_label_nets(
+                    extractor_out,
+                    top_cell_name,
+                    _net_label_positions,
+                    layout_input,
+                    engine,
+                    deck_name,
+                    deck_options,
+                    label_layers,
+                )
+                if port_labels_out is not None:
+                    port_labels_out.extend(port_labels)
 
-        extracted_netlist_path: str | None = None
-        if keep_extracted:
-            extracted_netlist_path = os.path.join(
-                lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
-            )
-            from .lvs_checkpoint import publish_checkpoint
+                extracted_netlist_path: str | None = None
+                if keep_extracted:
+                    extracted_netlist_path = os.path.join(
+                        lvs_artifacts_dir(request_dir), f"{top_cell_name}.spice"
+                    )
+                    from .lvs_checkpoint import publish_checkpoint
 
-            publish_checkpoint(
-                netlist,
-                extracted_netlist_path,
-                top=top_cell_name,
-                layout_path=layout_file,
-                deck=deck_name,
-                extraction=identity,
-                state={
-                    "abstracted_cells": list(_abstracted_cells),
-                    "pin_renames": _pin_renames,
-                    "coverage": dict(coverage or {}),
-                },
-                port_labels=port_labels,
-            )
+                    publish_checkpoint(
+                        netlist,
+                        extracted_netlist_path,
+                        top=top_cell_name,
+                        layout_path=layout_file,
+                        layout_input=layout_input,
+                        deck=deck_name,
+                        extraction={**identity, "abstract_cell_lef": lefs_read},
+                        state={
+                            "abstracted_cells": list(_abstracted_cells),
+                            "pin_renames": _pin_renames,
+                            "coverage": dict(coverage or {}),
+                        },
+                        port_labels=port_labels,
+                    )
+        except (ExtractError, OSError) as exc:
+            raise LvsError(str(exc).replace(layout_input, layout_file)) from exc
 
         return (
             netlist,

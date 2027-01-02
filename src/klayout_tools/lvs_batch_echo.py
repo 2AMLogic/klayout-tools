@@ -63,7 +63,12 @@ UNBOUND_FIELDS = {
 REQUIRED_TOPS = (("layout", "top"), ("reference", "top"))
 
 #: Top-level report fields that echo the ``layout`` request.
-_ABSTRACTION_KEYS = ("abstract_cells", "abstract_cell_lef", "abstract_cell_pins")
+_ABSTRACTION_KEYS = (
+    "abstract_cells",
+    "abstract_cell_lef",
+    "abstract_cell_pins",
+    "abstract_cell_contact_check",
+)
 
 
 def unbound_fields(request: Mapping[str, Any]) -> list[str]:
@@ -249,7 +254,7 @@ def echo_problems(
         f"{key} is {report.get(key)!r}, not the staged request's {value!r}"
         for key, value in expected["fields"].items()
         if report.get(key) != value
-        or (key == "net_correspondence_omitted" and report.get(key) is not value)
+        or (isinstance(value, bool) and report.get(key) is not value)
     ]
     problems += _correspondence_problems(
         report, expected["fields"]["net_correspondence_omitted"]

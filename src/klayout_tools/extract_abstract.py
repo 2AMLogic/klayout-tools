@@ -14,15 +14,10 @@ and wires that black box back into the surrounding extracted netlist as a
 independent ``--def-net-names`` net-renaming pass
 (:func:`_def_net_name_probes` / :func:`_apply_def_net_name_overrides`, issue
 #951), which shares this module's DEF shape-property scanning but is
-otherwise unrelated to cell abstraction; it stayed alongside these functions
-in ``extract.py`` before this split and is moved verbatim rather than split
-again.
+otherwise unrelated to cell abstraction.
 
-This is the same shape as the SPEF-export split (``extract_spef.py``, issue
-#1195): a self-contained, single-purpose subsystem that used to live inline
-in the 8800-line extraction engine, with only two call sites, both in
-``extract.py`` (``run_extract_klayout_engine``'s pre-extraction erase/mask
-setup and ``_extract_netlist``'s pin resolution + wiring). Every function
+Its two call sites are in ``extract.py``: the pre-extraction erase/mask setup
+and ``_extract_netlist``'s pin resolution + wiring. Every function
 here takes the caller's ``layout``/``top_cell``/``deck`` as explicit
 parameters -- nothing closes over ``extract.py``'s module state.
 
@@ -37,6 +32,8 @@ here, the same way it already imports ``ExtractError``/``_write_spef`` from
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import io
 import os
 import re
 from typing import TYPE_CHECKING, Any
@@ -67,7 +64,7 @@ from .extract_warnings import (
 from .extract_warnings import (
     isolated_substrate_global_warning as isolated_substrate_global_warning,
 )
-from .lef_header import read_lef_macro_pin_ports
+from .lef_header import parse_lef_macro_pin_ports
 from .pdk import load_gds_to_lef_layer_map, resolve_klayout_layer_map
 
 if TYPE_CHECKING:
@@ -682,41 +679,43 @@ def _texts_excluding_abstract_cells(
     return kdb.Texts(shapes)
 
 
-def load_abstract_cell_lefs(
-    lef_paths: tuple[str, ...],
-) -> dict[str, tuple[str, dict[str, list[dict[str, Any]]]]]:
-    """Read every ``--abstract-cell-lef`` file into ``{<MACRO name>: (<lef
-    path>, {<pin name>: [port box, ...]})}``.
+LefMacros = dict[str, tuple[str, dict[str, list[dict[str, Any]]]]]
 
-    A path may be a LEF file or a directory (every ``*.lef``/``*.tlef`` file
-    directly inside it is read, sorted by name for determinism). A macro
-    declared by more than one LEF resolves to the **first** path given, so
-    the flag's order is the precedence order -- an explicit block abstract
-    passed ahead of a PDK's merged standard-cell LEF wins, rather than the
-    result depending on directory iteration order.
 
-    Raises :class:`ExtractError` for an unreadable path -- a mistyped LEF
-    path must not silently degrade to "this cell has no LEF fallback".
-    """
-    macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] = {}
+def abstract_cell_lef_files(lef_paths: tuple[str, ...]) -> Iterable[str]:
+    """Files in macro precedence order, also used by the LVS checkpoint."""
     for path in lef_paths:
         if os.path.isdir(path):
-            entries = sorted(
-                os.path.join(path, name)
-                for name in os.listdir(path)
-                if name.endswith((".lef", ".tlef"))
-            )
+            for name in sorted(os.listdir(path)):
+                if name.endswith((".lef", ".tlef")):
+                    yield os.path.join(path, name)
         else:
-            entries = [path]
-        for entry in entries:
-            try:
-                parsed = read_lef_macro_pin_ports(entry)
-            except OSError as exc:
-                raise ExtractError(
-                    f"could not read --abstract-cell-lef '{entry}': {exc}"
-                ) from exc
-            for macro_name, pins in parsed.items():
-                macros.setdefault(macro_name, (entry, pins))
+            yield path
+
+
+def load_abstract_cell_lefs(
+    lef_paths: tuple[str, ...], read_out: list[list[str]] | None = None
+) -> LefMacros:
+    """Read ``--abstract-cell-lef`` files into ``{macro: (path, {pin: boxes})}``.
+
+    The first definition wins. Directories contribute their immediate
+    ``*.lef`` and ``*.tlef`` files in filename order at that argument's position.
+    ``read_out`` receives ``[path, sha256]`` of the bytes parsed from each.
+    """
+    macros: LefMacros = {}
+    for entry in abstract_cell_lef_files(lef_paths):
+        try:
+            with open(entry, "rb") as handle:
+                data = handle.read()
+        except OSError as exc:
+            raise ExtractError(
+                f"could not read --abstract-cell-lef '{entry}': {exc}"
+            ) from exc
+        if read_out is not None:
+            read_out.append([entry, hashlib.sha256(data).hexdigest()])
+        text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="replace")
+        for macro_name, pins in parse_lef_macro_pin_ports(text.read()).items():
+            macros.setdefault(macro_name, (entry, pins))
     return macros
 
 
@@ -1107,7 +1106,7 @@ def _bus_bit_alias_key(pin_name: str) -> tuple[str, tuple[int, ...]]:
 def _merge_lef_pins(
     layout: kdb.Layout,
     cell: kdb.Cell,
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
+    lef_macros: LefMacros,
     lef_layer_roles: dict[str, str] | None,
     labelled: dict[str, Any],
     pins: list[tuple[str, list[tuple[kdb.Point, str | None]]]],
@@ -1183,7 +1182,7 @@ def _resolve_abstract_cell_pins(
     layout: kdb.Layout,
     cell: kdb.Cell,
     deck: ExtractionDeck,
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
+    lef_macros: LefMacros,
     local_candidates: CellLabels | None = None,
     lef_layer_roles: dict[str, str] | None = None,
     from_file: CellLabels | None = None,
@@ -1655,7 +1654,7 @@ def _wire_abstract_cells(
     netlist: kdb.Netlist,
     top_circuit: kdb.Circuit,
     instances: list[tuple[int, kdb.ICplxTrans]],
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]],
+    lef_macros: LefMacros,
     probe_layers: list[tuple[str, kdb.Region]],
     local_candidates_by_cell: dict[int, CellLabels] | None = None,
     global_net_ports_by_cell: dict[int, int] | None = None,

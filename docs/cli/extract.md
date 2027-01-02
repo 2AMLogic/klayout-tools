@@ -2139,6 +2139,12 @@ pattern are affected, and everything else in the same layout — routing
 metal, vias, fill, unmatched devices — extracts exactly as it does today,
 in the same run.
 
+**A pin-level netlist does not show what a parent does to a cell's internal
+nodes.** Parent metal that touches metal inside an abstracted cell away from
+its pins is not in the extracted netlist, and a compare against pin-only
+stubs passes. See "Parent routing can land on the preserved internal metal"
+below for the `klt lvs` check that reports it.
+
 A terminal drawn on poly can connect through abutting leaf instances. The
 extractor preserves the exact poly component that carries an in-cell pin text
 when it touches another terminal, parent poly, or a contact. This conductor is
@@ -2330,6 +2336,39 @@ label layers are what pin resolution itself reads. A cell type matched by
 the pattern is assumed to be used **exclusively** as a black box wherever it
 is instantiated in the stream — erasure applies to every instance of that
 cell type, not just the ones reachable from the extraction top cell.
+
+**Parent routing can land on the preserved internal metal (issue #12497).**
+The contact, metal and via shapes that stay in an abstracted cell carry its
+internal nodes as well as its pins, and a parent shape can touch either. A
+contact with an internal node does not reach the netlist. A parent wire that
+joins two internal nodes of one placement forms a net with no pin, no device
+terminal and no subcircuit pin, which is dropped, and a wire that joins an
+internal node to a pin net only adds metal to a net that pin is already on.
+Either way the placement's `X` card is unchanged, so two checks pass:
+
+- a `klt lvs` compare of this netlist against pin-only stubs, because every
+  pin is on the net the reference states;
+- a separate extraction and compare of the cell on its own, because the
+  shape belongs to the parent and is not in the cell.
+
+`klt extract` does not report these contacts. `dead_metal[]` lists an
+abstracted cell's pinless wiring on a clean layout too, so an entry there
+does not say that a parent shape touches it. The check is part of `klt lvs`:
+set `layout.abstract_cell_contact_check` to `true` beside
+`layout.abstract_cells`, and inline extraction examines every placement
+before it erases the cell. The LVS report's `warnings` then names the cell,
+each affected placement and each contact (parent layer, internal layers,
+location). It is a warning, not a verdict: the check cannot tell a short
+from an intended connection to an undeclared node. It examines the contact,
+metal and via layers only, and only shapes outside every abstracted cell, so
+parent poly or diffusion and contact between two abstracted placements are
+out of its scope. It normally costs one cell-sized connectivity pass per cell
+type plus a spatial query per placement, about 2 s for 8,192 placements.
+Reserved regions cut both parent and cell wiring, so placements with
+different cuts can require separate passes.
+[`klt lvs`, "Parent routing on a cell's internal metal"](lvs.md#abstract-cell-contact-check)
+gives the measured cases, how to read the warning and the full list of
+limits.
 
 **Known, documented gap**: a resistor or capacitor whose recognition layer
 happens to be one of the deck's own `metals` (a real but rare deck

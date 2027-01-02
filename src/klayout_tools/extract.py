@@ -147,8 +147,6 @@ from . import extract_label_scope, extract_rerun_replay, extract_runset
 from . import extract_resistor_bends as _bends
 from . import extract_split_terminal as _split_terminal
 from . import parasitics_temperature as _rc_temperature
-from ._annotation import is_reserved_annotation_layer
-from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
 from ._layout import texts as _texts
 
@@ -171,7 +169,6 @@ from ._report_verify_rerun import rerun_input_paths
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result
 from .decks import (
-    DiodeDevice,
     ExtractionDeck,
     MosCapacitorDevice,
     ParasiticsDeck,
@@ -185,16 +182,12 @@ from .erc_islands import partition_region_by_islands, sorted_islands
 from .evidence_canonicalize import rerun_result_for
 
 # The cell-level (black-box + pins) abstraction subsystem lives in its own
-# module (issue #1303, split out of this one at ~8800 lines). `_sanitize_
-# instance_name` and `DEF_NET_NAME_PROPERTY_ID` are re-exported (`X as X`)
-# because `DEF_NET_NAME_PROPERTY_ID` is used directly by `_extract_netlist`'s
-# `--def-net-names` diagnostic, `_sanitize_instance_name` is used directly by
-# the RC-parasitics subsystem (`extract_parasitics.py`, issue #1572, which
-# imports it from `extract_abstract.py` itself rather than through this
-# re-export) -- and the test suite imports `_sanitize_instance_name` from
-# `klayout_tools.extract` by name.
+# module (issue #1303). `DEF_NET_NAME_PROPERTY_ID` is re-exported (`X as X`)
+# for `_extract_netlist`'s `--def-net-names` diagnostic, and
+# `_sanitize_instance_name` because the test suite imports it from here.
 from .extract_abstract import DEF_NET_NAME_PROPERTY_ID as DEF_NET_NAME_PROPERTY_ID
 from .extract_abstract import (
+    LefMacros,
     _abstract_cell_body_identity_cover,
     _abstract_cell_global_net_ports,
     _abstract_cell_mask_layers,
@@ -212,6 +205,7 @@ from .extract_abstract import (
     nwell_body_binding_lines,
 )
 from .extract_abstract import _sanitize_instance_name as _sanitize_instance_name
+from .extract_abstract_contacts import parent_contact_warnings
 from .extract_abstract_pin_source import CellLabels, FileLabels
 from .extract_abstract_pins import DeclaredPins, apply_declared_pin_labels
 from .extract_abstract_poly import connect_terminal_poly, terminal_poly
@@ -239,8 +233,19 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
-from .extract_cap_top_plate import _recognised_capacitor_top_regions
-from .extract_core_connectivity import connect_metal_stack, connect_tap_ties
+from .extract_cap_top_plate import (
+    _recognised_capacitor_top_regions,
+    register_capacitors,
+)
+from .extract_cap_top_plate import capacitor_plate_regions as capacitor_plate_regions
+from .extract_core_connectivity import (
+    black_box_mask,
+    connect_metal_stack,
+    connect_mos_capacitors,
+    connect_tap_ties,
+    derived_taps,
+    split_mos_active,
+)
 from .extract_declared_ports import (
     ResistancePort,
     require_measured_nets,
@@ -387,9 +392,8 @@ from .extract_passive_regions import (
     _exclude_capacitor_top_via_overlap,
     _resolve_resistors,
     _unselected_capacitor_variant_warnings,
-    capacitor_plate_regions,
     connect_diode_terminals,
-    diode_junction_regions,
+    resolve_diodes,
 )
 from .extract_passive_regions import (
     capacitor_top_via_overlap_region as capacitor_top_via_overlap_region,
@@ -3143,6 +3147,8 @@ def extract_netlist_from_layout(
     resistance_ports: Sequence[ResistancePort] = (),
     hierarchical: bool = False,
     parasitics_exclude_mom_cap_metal: bool = False,
+    abstract_contacts_out: list[str] | None = None,
+    abstract_lefs_out: list[list[str]] | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3187,7 +3193,11 @@ def extract_netlist_from_layout(
     empty (the default) -- byte-identical to today's behavior in that case.
     ``abstract_cell_lef_paths`` is the *fallback* pin source (#620) and
     ``abstract_cell_pins`` the pin texts a stripped cell is missing (#9145),
-    which ``resolution_source`` reports as ``"request"`` (#9929).
+    which ``resolution_source`` reports as ``"request"`` (#9929). A list
+    passed as ``abstract_contacts_out`` (#12497) opts in to
+    :func:`~klayout_tools.extract_abstract_contacts.parent_contact_warnings`
+    and receives its warnings. ``abstract_lefs_out`` receives
+    ``[path, sha256]`` of the bytes parsed from each LEF, in precedence order.
 
     ``pdk_info`` (issue #2658) is the caller's resolved
     :func:`~klayout_tools.pdk.find_pdk` dict, or ``None`` when neither
@@ -3473,7 +3483,7 @@ def extract_netlist_from_layout(
     # Issue #9145: `abstract_cell_pins` is validated against this selection,
     # even an empty one, then drawn into each matched cell before the reads.
     abstract_instances: list[tuple[int, kdb.ICplxTrans]] = []
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] = {}
+    lef_macros: LefMacros = {}
     abstract_cell_local_candidates: dict[int, CellLabels] = {}
     abstract_cell_global_net_ports: dict[int, int] = {}
     abstract_cell_lef_layer_roles: dict[str, str] = {}
@@ -3489,20 +3499,33 @@ def extract_netlist_from_layout(
         abstract_cell_file_labels = apply_declared_pin_labels(
             layout, deck, abstract_instances, abstract_cell_pins
         )
+        if abstract_cell_lef_paths:
+            lef_macros = load_abstract_cell_lefs(
+                abstract_cell_lef_paths, abstract_lefs_out
+            )
+            # Issue #2658: probe each PORT on its mapped metal first. Without
+            # a PDK layer map the points remain role-free.
+            abstract_cell_lef_layer_roles = lef_layer_probe_roles(deck, pdk_info)
         if abstract_instances:
             mask_layers = _abstract_cell_mask_layers(deck)
             matched_cell_indices = dict.fromkeys(
                 cell_index for cell_index, _trans in abstract_instances
             )
-            # Computed *before* erasure (issue #1183): once
-            # `_erase_abstracted_cell_geometry` clears each matched cell
-            # type's own device-recognition geometry below, the
-            # poly/diffusion/contact connectivity that could tie a
-            # disjoint-but-electrically-equivalent metal fragment to an
-            # in-cell pin label is gone for good -- see
-            # `_local_pin_candidate_points`'s docstring for the full
-            # derivation (confirmed against the real gf180-trng `clkload13`
-            # case this issue reports).
+            # Issue #12497: needs the cells' own connectivity, so before erasure.
+            if abstract_contacts_out is not None:
+                abstract_contacts_out += parent_contact_warnings(
+                    layout,
+                    top_cell,
+                    deck,
+                    abstract_instances,
+                    abstract_cell_patterns,
+                    lef_macros,
+                    abstract_cell_lef_layer_roles,
+                )
+            # Computed *before* erasure (issue #1183): the erasure below removes
+            # the poly/diffusion/contact connectivity that ties a disjoint metal
+            # fragment to an in-cell pin label -- see
+            # `_local_pin_candidate_points`'s docstring.
             abstract_cell_local_candidates = {
                 cell_index: _local_pin_candidate_points(
                     layout, layout.cell(cell_index), deck
@@ -3514,14 +3537,12 @@ def extract_netlist_from_layout(
             abstract_body_identity_cover = _abstract_cell_body_identity_cover(
                 layout, deck, abstract_instances
             )
-            # Same pre-erasure window, same reason (issue #2398): the
-            # well-tie slice of the matched instances' own tap geometry is
-            # the only drawn conductor joining the well cover above to the
-            # contact/metal stack abstraction leaves intact, so without it
-            # the restored well is an island the parent cannot reach. See
-            # `_abstract_cell_well_tie_cover` for why only the well-tie
-            # (never the substrate-tie) half is restored, and why it is kept
-            # off `tap` itself.
+            # Same pre-erasure window, same reason (issue #2398): the well-tie
+            # slice of the matched instances' own tap geometry is the only
+            # drawn conductor joining the well cover above to the contact/metal
+            # stack abstraction leaves intact; without it the restored well is
+            # an island the parent cannot reach. `_abstract_cell_well_tie_cover`
+            # says why only the well-tie half is restored, and kept off `tap`.
             abstract_well_tie_cover = _abstract_cell_well_tie_cover(
                 layout, deck, abstract_instances
             )
@@ -3534,28 +3555,16 @@ def extract_netlist_from_layout(
             # And computed *before* erasure for the same reason (issue
             # #2396): a capacitor's `top_plate` is a device-recognition
             # layer, so `_erase_abstracted_cell_geometry` clears it -- but
-            # its `top_plate_via` is *routing*, deliberately kept so a
-            # parent's connection to a black-boxed cell's pin can still
-            # reach through the cell's own local interconnect. Derived
+            # its `top_plate_via` is *routing*, deliberately kept. Derived
             # against the post-erasure layout, the #364/#1388 top-plate-via
-            # exclusion would therefore find no top plate to explain that
-            # via's DRM-required overlap with the bottom plate, go empty,
-            # and let the generic `vias[]` connectivity short every MiM cap
-            # in the black box plate-to-plate. See
-            # `_capacitor_top_via_exclusions`' own docstring.
+            # exclusion would find no top plate to explain that via's overlap
+            # with the bottom plate, go empty, and let the generic `vias[]`
+            # connectivity short every MiM cap in the black box plate-to-plate.
+            # See `_capacitor_top_via_exclusions`' own docstring.
             abstract_capacitor_top_via_exclusions = _capacitor_top_via_exclusions(
                 layout, top_cell, deck
             )
             _erase_abstracted_cell_geometry(layout, matched_cell_indices, mask_layers)
-        if abstract_cell_lef_paths:
-            lef_macros = load_abstract_cell_lefs(abstract_cell_lef_paths)
-            # Issue #2658: the LEF layer name -> deck metal level lookup
-            # that lets each `PORT` box be probed on its own metal first.
-            # Resolved here, beside the LEF read it serves, and only when
-            # there is an `--abstract-cell-lef` to apply it to -- an empty
-            # dict (no `--pdk`, or a PDK shipping no KLayout `.map` file)
-            # leaves every LEF point role-free, exactly as before.
-            abstract_cell_lef_layer_roles = lef_layer_probe_roles(deck, pdk_info)
 
     (
         netlist,
@@ -4461,13 +4470,7 @@ def _resolve_black_box_regions(
     """
     import klayout.db as kdb
 
-    marker = kdb.Region()
-    for layer_index in layout.layer_indexes():
-        info = layout.get_info(layer_index)
-        if is_reserved_annotation_layer(info.layer, info.datatype):
-            marker += kdb.Region(top_cell.begin_shapes_rec(layer_index))
-    marker = marker.merged()
-
+    marker = black_box_mask(layout, top_cell)
     if marker.is_empty():
         return (
             [],
@@ -4585,45 +4588,6 @@ def _extract_mos_capacitors(
         )
 
 
-def _connect_mos_capacitors(
-    l2n: kdb.LayoutToNetlist,
-    mos_capacitors: list[tuple[MosCapacitorDevice, kdb.Region, kdb.Region]],
-    poly: kdb.Region,
-    contact: kdb.Region,
-) -> None:
-    """Wire each capacitor's gate into ``poly`` and its diffusion into
-    ``contact`` (issue #2919), as the MOS gate/SD regions are."""
-    for _cap, gate, sd in mos_capacitors:
-        l2n.connect(sd)
-        l2n.connect(gate)
-        l2n.connect(gate, poly)
-        l2n.connect(sd, contact)
-
-
-def _deck_complement_well_tie(
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    deck: ExtractionDeck,
-    active: kdb.Region,
-    poly: kdb.Region,
-    well: kdb.Region,
-) -> kdb.Region:
-    """The deck's ``tap_nplus_complement`` well-tie geometry (issue #2591),
-    or an empty ``Region`` when the deck does not declare that layer.
-
-    Kept out of ``_extract_netlist`` so the optional complement form does
-    not add a branch to that (already baselined) function's complexity.
-    """
-    if deck.tap_nplus_complement is None:
-        return _region(layout, top_cell, None)
-    return _complement_well_tie(
-        active,
-        poly,
-        well,
-        _region(layout, top_cell, deck.tap_nplus_complement),
-    )
-
-
 def _netlist_extractor(deck: ExtractionDeck) -> Callable[..., Any]:
     """The netlist-extraction function for ``deck``: the FinFET recogniser
     (:func:`klayout_tools.extract_finfet.extract_netlist_tuple`, issue #2761)
@@ -4734,27 +4698,6 @@ def _apply_declared_pins(
         )
 
 
-def _pfet_only_islands(
-    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck, active: kdb.Region
-) -> kdb.Region:
-    """Active islands touching a ``pfet_only`` flavour's marker (issue #4570).
-
-    A PMOS outside every ``Nwell`` (the LDPMOS, which sits in ``DNWELL``) has
-    ``Pplus`` over its diffusion, which the p-tap derivation would otherwise
-    read as substrate ties and cut out of ``active`` before the flavour could
-    claim it.
-    """
-    import klayout.db as kdb
-
-    islands = kdb.Region()
-    for flavour in deck.mos_flavours:
-        if flavour.pfet_only:
-            marker = _region(layout, top_cell, flavour.marker)
-            if not marker.is_empty():
-                islands += active.merged().interacting(marker)
-    return islands
-
-
 def _extract_connected_netlist(
     l2n: kdb.LayoutToNetlist, join_same_named_nets: bool
 ) -> None:
@@ -4775,7 +4718,7 @@ def _extract_netlist(
     apply_resistor_fixed_offset: bool = True,
     abstract_cell_patterns: tuple[str, ...] = (),
     abstract_instances: list[tuple[int, kdb.ICplxTrans]] | None = None,
-    lef_macros: dict[str, tuple[str, dict[str, list[dict[str, Any]]]]] | None = None,
+    lef_macros: LefMacros | None = None,
     abstract_cell_local_candidates: dict[int, CellLabels] | None = None,
     abstract_cell_global_net_ports: dict[int, int] | None = None,
     abstract_cell_lef_layer_roles: dict[str, str] | None = None,
@@ -5212,61 +5155,18 @@ def _extract_netlist(
     dummy_devices_dropped += mos_capacitor_dummy_dropped
 
     # Derived tap for a PDK family with no distinct tap layer (issue #1084):
-    # when the deck declares no `tap` but does declare one or both of
-    # `tap_nplus`/`tap_pplus`, derive an equivalent tap region from the
-    # deck's own `active`/`nwell` plus those implant layers -- exactly how
-    # the PDK's own official LVS deck recognises a well/substrate tie with
-    # no dedicated tap mask (see `ExtractionDeck.tap_nplus`/`tap_pplus`'s
-    # docstring for the full derivation and doping-side reasoning). A well
-    # tie is `tap_nplus`-covered diffusion *inside* `nwell` (opposite
-    # doping from an ordinary PMOS source/drain, which is `tap_pplus`-
-    # covered there); a substrate tie is `tap_pplus`-covered diffusion
-    # *outside* every `nwell` (opposite doping from an ordinary NMOS
-    # source/drain, `tap_nplus`-covered there) -- so this can never collide
-    # with a real device's own source/drain diffusion. `- poly` drops any
-    # sliver still crossed by a gate, matching the PDK's own "AND COMP NOT
-    # Poly2" tie derivation the issue's own guidance cites.
-    #
-    # `tap` computed this way feeds the *same* tap/`tap_substrate`
-    # connectivity mechanism below (issue #490) a directly-drawn `tap`
-    # layer already uses, so nothing downstream needs a second, parallel
-    # code path. `tap_declared` records whether *some* tap mechanism (drawn
-    # or derived) exists for this deck -- gating the connectivity block
-    # below the same way `deck.tap is not None` alone used to.
-    #
-    # `tap_nplus_complement` (issue #2591) adds a second well-tie form for a
-    # family whose own LVS deck derives n+ from the *absence* of its p+
-    # implant (IHP SG13G2's `nactiv = activ.not(psd_drw...)`): unimplanted
-    # Activ inside the well, minus any piece touching a gate (see
-    # `_complement_well_tie`). Unioned with the positive `tap_nplus` form so
-    # a layout drawn either way extracts the same tie.
+    # see `derived_taps` for the doping-side reasoning. It feeds the *same*
+    # tap/`tap_substrate` connectivity mechanism below (issue #490) a
+    # directly-drawn `tap` layer already uses. `tap_declared` records whether
+    # *some* tap mechanism (drawn or derived) exists for this deck.
     tap_declared = deck.tap is not None
-    if deck.tap is None and (
-        deck.tap_nplus is not None
-        or deck.tap_pplus is not None
-        or deck.tap_nplus_complement is not None
-    ):
-        tap_nplus_region = _region(layout, top_cell, deck.tap_nplus)
-        tap_pplus_region = _region(layout, top_cell, deck.tap_pplus)
-        # `nwell_body_cover`, not `nwell` (issue #1911): this is a
-        # body-identity *classification* -- which doping side of the well a
-        # tie strip sits on -- so it must read the well as *drawn*, not as
-        # `--abstract-cells` erasure left it (see `nwell_body_cover`'s own
-        # comment above).
-        tap = (
-            (tap_nplus_region & active & nwell_body_cover)
-            | (
-                tap_pplus_region
-                & (
-                    active
-                    - nwell_body_cover
-                    - _pfet_only_islands(layout, top_cell, deck, active)
-                )
-            )
-        ) - poly
-        tap = tap | _deck_complement_well_tie(
-            layout, top_cell, deck, active, poly, nwell_body_cover
-        )
+    # `nwell_body_cover`, not `nwell` (issue #1911): this is a body-identity
+    # *classification* -- which doping side of the well a tie strip sits on
+    # -- so it must read the well as *drawn*, not as `--abstract-cells`
+    # erasure left it (see `nwell_body_cover`'s own comment above).
+    derived_tap = derived_taps(layout, top_cell, deck, active, poly, nwell_body_cover)
+    if derived_tap is not None:
+        tap = derived_tap
         # Exclude the derived tie geometry from `active` before the NMOS/
         # PMOS source/drain split just below, so a tie strip is never also
         # registered as ordinary device-terminal diffusion (`nfet_sd`/
@@ -5343,19 +5243,9 @@ def _extract_netlist(
             active = remaining
         flavour_active.append(claimed)
 
-    # NMOS is active outside the well; PMOS is active inside it -- KLayout's
-    # standard "well marks the flip side" MOS-splitting idiom (see
-    # `ExtractionDeck`'s docstring). Splitting SD from the gate polygon
-    # (rather than passing the undivided active region) is required by
-    # `DeviceExtractorMOS4Transistor`'s "SD" input contract: it expects two
-    # disjoint source/drain polygons per gate, which only exist once the
-    # gate area is subtracted out.
-    nfet_active = active - nwell
-    pfet_active = active & nwell
-    nfet_gate = nfet_active & poly
-    pfet_gate = pfet_active & poly
-    nfet_sd = nfet_active - poly
-    pfet_sd = pfet_active - poly
+    (nfet_active, nfet_gate, nfet_sd), (_, pfet_gate, pfet_sd) = split_mos_active(
+        active, nwell, poly
+    )
 
     # Per-isolated-region substrate scoping (issue #1128): when the deck
     # declares `substrate_isolation` (e.g. gf180mcu's DNWELL), NMOS bodies
@@ -5827,84 +5717,19 @@ def _extract_netlist(
     )
     dummy_devices_dropped += bipolar_dummy_dropped
 
-    # Junction-diode device recognition (issue #542): each of the deck's
-    # optional `diodes` entries (see `DiodeDevice` in `decks/__init__.py`)
-    # builds its two terminal regions -- both scoped to the PDK's diode
-    # device-mark layer and narrowed by per-terminal implant
-    # `requires`/`excludes` -- and hands them to KLayout's native
-    # `DeviceExtractorDiode`, which forms the device from their geometric
-    # overlap. Without this, a discrete PN/ESD-clamp diode extracts as no
-    # device at all (nothing recognises the diffusion-in-well junction), so
-    # `klt lvs` cannot verify any diode-based clamp.
-    #
-    # `diode_regions` carries the built regions through to the connectivity
-    # section below (registration/extraction must happen once per entry,
-    # before any layer can be used in a `connect()` call), mirroring
-    # `bipolar_regions` above.
-    #
-    # `diode_terminals` (issue #2365) collects *every* entry's two terminal
-    # regions -- recognised or not -- for the near-miss diagnostic run right
-    # after this loop (`_collect_diode_near_miss_warnings`). A diode is
-    # recognised only where every member of its marker/terminal/`requires`
-    # set covers the same geometry, so a layout one layer short of that set
-    # extracted as `device_count: 0` with an empty `warnings[]` -- a result
-    # indistinguishable from "this layout legitimately contains no diodes".
-    diode_regions: list[tuple[DiodeDevice, kdb.Region, kdb.Region]] = []
-    diode_terminals: list[tuple[DiodeDevice, kdb.Region, kdb.Region]] = []
-    for diode in deck.diodes:
-        # Deck-authoring validation, checked unconditionally (like the
-        # capacitor block's own `top_plate_via` pairing check) so a mistake
-        # in a deck module surfaces even on a diode-free layout: a diode
-        # with *no* drawn terminal at all has nothing to overlap and would
-        # silently extract nothing.
-        if diode.anode is None and diode.cathode is None:
-            raise ExtractError(
-                f"diode '{diode.name}': at most one of anode/cathode may be "
-                "None (the substrate-formed terminal) -- a diode with neither "
-                "terminal drawn cannot be recognised"
-            )
-
-        anode_region, cathode_region = diode_junction_regions(layout, top_cell, diode)
-
-        # Dummy-device suppression (issue #295, extended to resistors and
-        # bipolars in #462, to diodes here): count and cut whole recognised
-        # junctions covered by the deck's `dummy` marker. Counting is done
-        # against the *recognised junction* (the anode/cathode overlap --
-        # exactly what `DeviceExtractorDiode` turns into a device) rather
-        # than against the raw marker layer, because a deck may declare
-        # several diode flavours sharing one device-mark layer (gf180mcu
-        # declares two on `diode_mk`); counting marker components would
-        # then charge the same dummy device once per declared flavour.
-        # A junction only partially covered survives as a clean geometric
-        # cut, matching the MOS/bipolar behaviour.
-        if not dummy.is_empty():
-            for component in (anode_region & cathode_region).merged().each():
-                if (kdb.Region(component) - dummy).is_empty():
-                    dummy_devices_dropped += 1
-            anode_region = anode_region - dummy
-            cathode_region = cathode_region - dummy
-
-        # Recorded unconditionally, post-dummy-cut: the near-miss diagnostic
-        # below needs the *final* terminal regions of every entry, including
-        # the ones the guard just below skips (issue #2365).
-        diode_terminals.append((diode, anode_region, cathode_region))
-
-        if anode_region.is_empty() or cathode_region.is_empty():
-            # No diode marker (or no matching implant geometry) drawn
-            # anywhere on this layout -- the common case. Registering and
-            # extracting empty regions would be a no-op anyway, but skipping
-            # keeps a diode-free layout's extraction bit-for-bit what it was
-            # before this feature existed, the same guard the capacitor
-            # block below applies.
-            continue
-
+    # Keep all candidates for near misses (#2365). Only surviving pairs
+    # contribute devices and their well connections (#542).
+    diode_regions, diode_terminals, diode_dropped = resolve_diodes(
+        layout, top_cell, deck, dummy
+    )
+    dummy_devices_dropped += diode_dropped
+    for diode, anode_region, cathode_region in diode_regions:
         l2n.register(anode_region, f"{diode.name}_anode")
         l2n.register(cathode_region, f"{diode.name}_cathode")
         l2n.extract_devices(
             kdb.DeviceExtractorDiode(diode.name),
             {"P": anode_region, "N": cathode_region},
         )
-        diode_regions.append((diode, anode_region, cathode_region))
 
     # Junction-diode near misses (issue #2365) -- folded into `warnings`
     # further below, alongside `unmodelled_device_warnings`. The diagnostic
@@ -5914,104 +5739,10 @@ def _extract_netlist(
         layout, top_cell, deck, diode_terminals, poly, tap, dummy, resistors
     )
 
-    # MiM capacitor device recognition (issue #225): each of the deck's
-    # optional `capacitors` entries (see `CapacitorDevice` in
-    # `decks/__init__.py`) derives its own top-plate/bottom-plate geometry --
-    # narrowed by device-specific `requires`/`excludes` layers, and (for a
-    # PDK whose bottom plate is an ordinary routing metal rather than a
-    # purpose-drawn cap layer) the PDK's own "virtual bottom plate" oversize
-    # derivation -- then hands the two plate regions straight to KLayout's
-    # native `DeviceExtractorCapacitor`. Unlike the bipolar block above,
-    # neither plate layer is one of this deck's own MOS-recognition layers,
-    # so there is nothing to intersect against other than the device's own
-    # declared layers.
-    for capacitor in deck.capacitors:
-        # Deck-authoring validation (issue #314): checked unconditionally,
-        # like `_resolve_resistors`'s own `_conductor` helper, so a mistake
-        # in a deck module is caught even on a cap-free layout rather than
-        # only surfacing once someone draws a MiM cap.
-        if (capacitor.top_plate_via is None) != (capacitor.top_plate_via_metal is None):
-            raise ExtractError(
-                f"capacitor '{capacitor.name}': top_plate_via and "
-                "top_plate_via_metal must both be set or both be left unset"
-            )
-        if (
-            capacitor.top_plate_via_metal is not None
-            and capacitor.top_plate_via_metal not in deck.metals
-        ):
-            layer, datatype = capacitor.top_plate_via_metal
-            raise ExtractError(
-                f"capacitor '{capacitor.name}': top_plate_via_metal "
-                f"{layer}/{datatype} is not one of the deck's metals[] layers"
-            )
-
-        # Plate geometry derivation shared with the top-plate-via/bottom-
-        # plate overlap exclusion above (#364) -- see
-        # `capacitor_plate_regions`'s docstring for why the two must never
-        # drift apart on what counts as "this capacitor's bottom plate".
-        top_region, bottom_region = capacitor_plate_regions(layout, top_cell, capacitor)
-
-        # Dummy-device suppression (issue #295, extended to resistors and
-        # bipolars in #462, to diodes in #542, to capacitors here): count and
-        # cut whole recognised top-plate components covered by the deck's
-        # `dummy` marker. Counting (and cutting) is scoped to `top_region`
-        # alone -- the device-defining plate, mirroring the diode block's
-        # single-region precedent above -- rather than `bottom_region`, which
-        # a matched cap array typically shares across multiple devices (a
-        # dummy-covered bottom plate would still be a live node for its
-        # non-dummy neighbours). A top-plate component only partially covered
-        # survives as a clean geometric cut, matching the MOS/bipolar/diode
-        # behaviour.
-        if not dummy.is_empty():
-            for component in top_region.merged().each():
-                if (kdb.Region(component) - dummy).is_empty():
-                    dummy_devices_dropped += 1
-            top_region = top_region - dummy
-
-        if top_region.is_empty() or bottom_region.is_empty():
-            # No PDK cap marker drawn anywhere on this layout -- the common
-            # case. Registering/extracting an empty device would be a no-op
-            # anyway, but skipping it entirely keeps a cap-free layout's
-            # extraction bit-for-bit what it was before this feature existed.
-            continue
-
-        # Each plate is its own new, self-connected node: `connect()` merges
-        # polygons of the *same* plate that touch (e.g. a shared bottom
-        # plate across several caps).
-        l2n.register(bottom_region, f"{capacitor.name}_bottom")
-        l2n.register(top_region, f"{capacitor.name}_top")
-        l2n.connect(bottom_region)
-        l2n.connect(top_region)
-
-        # Bottom-plate connectivity (issue #314): when the declared
-        # `bottom_plate` conductor is one of this deck's own tracked
-        # `metals[]` layers, tie the recognised (possibly virtual-plate-
-        # clipped) bottom region into that metal's connectivity node, so
-        # ordinary contact/via/metal routing to that metal reaches this
-        # terminal instead of leaving it an isolated, anonymous net -- see
-        # `CapacitorDevice`'s docstring.
-        if capacitor.bottom_plate in deck.metals:
-            bottom_metal_index = deck.metals.index(capacitor.bottom_plate)
-            l2n.connect(bottom_region, metals[bottom_metal_index])
-
-        # Top-plate connectivity (issue #314): when the deck declares the
-        # via layer that lands on the top plate and the metal it lands on
-        # (`top_plate_via`/`top_plate_via_metal`), wire the top plate
-        # through that via into the corresponding `metals[]` node -- the
-        # top-plate analogue of the bottom-plate wiring above. Left unwired
-        # (isolated node, documented) when the deck declares neither field.
-        if capacitor.top_plate_via is not None:
-            top_via_region = _region(layout, top_cell, capacitor.top_plate_via)
-            l2n.register(top_via_region, f"{capacitor.name}_top_via")
-            l2n.connect(top_via_region)
-            l2n.connect(top_region, top_via_region)
-            top_via_metal_index = deck.metals.index(capacitor.top_plate_via_metal)
-            l2n.connect(top_via_region, metals[top_via_metal_index])
-
-        l2n.extract_devices(
-            kdb.DeviceExtractorCapacitor(capacitor.name, capacitor.area_cap_f_um2),
-            {"P1": bottom_region, "P2": top_region},
-        )
+    # MiM devices (#225) share their plate connectivity with the pin trace.
+    dummy_devices_dropped += register_capacitors(
+        l2n, layout, top_cell, deck, metals, dummy, extract_devices=True
+    )
 
     # Issue #2920: a capacitor of an unselected deck option drawn on the layout.
     capacitor_variant_warnings = _unselected_capacitor_variant_warnings(
@@ -6169,7 +5900,7 @@ def _extract_netlist(
     l2n.connect(contact)
     l2n.connect(nfet_sd, contact)
     l2n.connect(pfet_sd, contact)
-    _connect_mos_capacitors(l2n, mos_capacitors, poly, contact)
+    connect_mos_capacitors(l2n, mos_capacitors, poly, contact)
     for f_nfet_sd, f_pfet_sd in zip(flavour_nfet_sd, flavour_pfet_sd, strict=True):
         l2n.connect(f_nfet_sd, contact)
         l2n.connect(f_pfet_sd, contact)

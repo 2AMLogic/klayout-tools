@@ -33,6 +33,10 @@
         ]
       }
     },
+    "abstract_cell_contact_check": {
+      "const": true,
+      "description": "Issue #12497. Present, and true, only when the request set layout.abstract_cell_contact_check: inline extraction then appended one warnings[] entry per abstracted cell type whose internal metal a parent shape touches. Omitted otherwise. Replayed by --check --rerun."
+    },
     "abstract_cell_pins": {
       "type": "object",
       "description": "Issue #9145. Present only when the request gave a non-empty layout.abstract_cell_pins: {cell: {pin: [[layer, datatype, x, y], ...]}} with cells and pins sorted and each pin's access points in cell-local database units as given. Omitted otherwise. Replayed by --check --rerun.",

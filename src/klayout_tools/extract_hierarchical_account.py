@@ -111,6 +111,8 @@ _HIERARCHICAL_INERT: dict[str, str] = {
     "hierarchy_placements": "hierarchical_cells",
     "lvs_net_names_out": "lvs_net_names",
     "ignored_device_cells_out": "ignore_devices_in_cells",
+    "abstract_contacts_out": "abstract_cell_patterns",
+    "abstract_lefs_out": "abstract_cell_patterns",
 }
 
 #: The out-parameters the hierarchical path leaves unfilled, each with the

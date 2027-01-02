@@ -1,6 +1,6 @@
 """``request.layout.abstract_cells``/``abstract_cell_lef``/
-``abstract_cell_pins``: parsing, echo and replay for ``klt lvs`` (issues
-#2853, #5842, #9145).
+``abstract_cell_pins``/``abstract_cell_contact_check``: parsing, echo and
+replay for ``klt lvs`` (issues #2853, #5842, #9145, #12497).
 
 Split out of ``lvs.py`` so the per-file size ratchet holds. Imports nothing
 from ``lvs``, so ``lvs.py`` imports it at module level and re-exports the
@@ -29,13 +29,15 @@ class _LayoutAbstraction(NamedTuple):
     convention ``layout``/``reference`` are echoed under), ``{}`` when
     neither field was given -- see :func:`_layout_abstraction_echo`.
     ``pins`` is ``request.layout.abstract_cell_pins`` (issue #9145), ``{}``
-    when none was declared.
+    when none was declared. ``contact_check`` is
+    ``request.layout.abstract_cell_contact_check`` (issue #12497).
     """
 
     patterns: tuple[str, ...]
     lef_paths: tuple[str, ...]
     echo: dict[str, Any]
     pins: dict[str, dict[str, list[tuple[int, int, int, int]]]]
+    contact_check: bool = False
 
 
 def layout_str_list(layout_spec: dict[str, Any], key: str) -> list[str]:
@@ -192,6 +194,62 @@ def _abstract_cell_pins_echo(
     }
 
 
+#: ``request.layout`` key of the parent-contact check (issue #12497).
+CONTACT_CHECK_FIELD = "abstract_cell_contact_check"
+
+
+def _parse_contact_check(
+    layout_spec: dict[str, Any], patterns: list[str], on_netlist: bool
+) -> bool:
+    """``request.layout.abstract_cell_contact_check`` (issue #12497): opt in
+    to a warning for every abstracted placement whose internal metal -- metal
+    the cell connects to none of its pins -- is touched by parent routing
+    (:func:`~klayout_tools.extract_abstract_contacts.parent_contact_warnings`).
+
+    A boolean, ``false`` when absent or ``null``. It reads the layout during
+    inline extraction, so ``true`` is rejected on the pre-extracted
+    ``layout.netlist`` shape and without a non-empty ``abstract_cells``.
+    """
+    value = layout_spec.get(CONTACT_CHECK_FIELD)
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise LvsError(
+            f"request.layout.{CONTACT_CHECK_FIELD} must be a boolean "
+            f"(got {type(value).__name__}: {value!r})"
+        )
+    if value and on_netlist:
+        raise LvsError(
+            f"request.layout.{CONTACT_CHECK_FIELD} applies only to inline "
+            "extraction (request.layout.file + request.layout.deck): the check "
+            "reads the layout, and a pre-extracted request.layout.netlist has "
+            "none -- give request.layout.file instead"
+        )
+    if value and not patterns:
+        raise LvsError(
+            f"request.layout.{CONTACT_CHECK_FIELD} was given but "
+            "request.layout.abstract_cells is empty -- the check only examines "
+            "placements of a cell type abstract_cells matches"
+        )
+    return value
+
+
+def contact_warnings_out(abstraction: _LayoutAbstraction | None) -> list[str] | None:
+    """The list inline extraction fills with the parent-contact warnings
+    (its ``abstract_contacts_out``), or ``None`` when the request did not opt
+    in, which leaves the check off."""
+    return [] if abstraction is not None and abstraction.contact_check else None
+
+
+def forward_contact_warnings(
+    coverage: dict[str, Any] | None, found: list[str] | None
+) -> None:
+    """Append the parent-contact warnings to the coverage block's
+    ``warnings``, which the report and an extraction checkpoint both carry."""
+    if coverage is not None and found:
+        coverage["warnings"] = [*coverage.get("warnings", []), *found]
+
+
 def _parse_layout_abstract_cells(
     layout_spec: dict[str, Any], request_dir: str
 ) -> _LayoutAbstraction:
@@ -218,12 +276,14 @@ def _parse_layout_abstract_cells(
 
     ``abstract_cell_pins`` (issue #9145) rides along: the pin texts a
     stripped abstracted cell is missing, parsed by
-    :func:`_parse_layout_abstract_cell_pins` and echoed for replay.
+    :func:`_parse_layout_abstract_cell_pins` and echoed for replay. So does
+    ``abstract_cell_contact_check`` (issue #12497, :func:`_parse_contact_check`).
     """
     patterns = layout_str_list(layout_spec, "abstract_cells")
     lef_given = layout_str_list(layout_spec, "abstract_cell_lef")
     on_netlist = "netlist" in layout_spec
     pins = _parse_layout_abstract_cell_pins(layout_spec, patterns, on_netlist)
+    contact_check = _parse_contact_check(layout_spec, patterns, on_netlist)
     if patterns and on_netlist:
         raise LvsError(
             "request.layout.abstract_cells applies only to inline extraction "
@@ -245,11 +305,14 @@ def _parse_layout_abstract_cells(
     if lef_given:
         echo["abstract_cell_lef"] = list(lef_given)
     echo.update(_abstract_cell_pins_echo(pins))
+    if contact_check:
+        echo[CONTACT_CHECK_FIELD] = True
     return _LayoutAbstraction(
         patterns=tuple(patterns),
         lef_paths=tuple(resolve_relative(path, request_dir) for path in lef_given),
         echo=echo,
         pins=pins,
+        contact_check=contact_check,
     )
 
 
@@ -262,7 +325,9 @@ def _layout_abstraction_echo(
 
     ``abstract_cells``/``abstract_cell_lef`` echo the request fields as given
     (and are replayed by ``--check --rerun``); ``abstract_cell_pins`` echoes
-    the declaration in request shape, cells and pins sorted; ``abstracted_cells``
+    the declaration in request shape, cells and pins sorted;
+    ``abstract_cell_contact_check`` is ``true`` when the request opted in
+    (issue #12497) and replayed the same way; ``abstracted_cells``
     is the per-matched-cell-type report ``klt extract`` emits under the same
     name (``{"cell", "instance_count", "pin_count", "resolution_source",
     "lef_path"}``) -- an empty list when the patterns matched no instantiated
@@ -286,7 +351,12 @@ def _layout_abstraction_replay(committed: dict[str, Any]) -> dict[str, Any]:
     :func:`_parse_layout_abstract_cells` on replay rather than silently
     becoming a different, valid request."""
     replay: dict[str, Any] = {}
-    for key in ("abstract_cells", "abstract_cell_lef", "abstract_cell_pins"):
+    for key in (
+        "abstract_cells",
+        "abstract_cell_lef",
+        "abstract_cell_pins",
+        CONTACT_CHECK_FIELD,
+    ):
         if committed.get(key) is not None:
             replay[key] = committed[key]
     return replay

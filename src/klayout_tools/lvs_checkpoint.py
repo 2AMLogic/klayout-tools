@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from ._digest import sha256_file, sha256_file_required
+from .lvs_abstract_cells import _abstract_cell_pins_echo
 from .lvs_base import LvsError
 from .lvs_portable import lvs_artifacts_dir
 
@@ -96,9 +97,21 @@ def extraction_identity(
 
     Two requests with the same identity extract the same netlist from the
     same layout under the same deck and KLayout, so one's checkpoint stands
-    for the other's extraction. An ``abstract_cell_lef`` file is named by path
-    and content hash, since editing it in place changes the pins extracted.
+    for the other's extraction. Both the pin nets and the contact warnings
+    depend on every declared access point and the first LEF defining a macro.
     """
+    from .extract_abstract import abstract_cell_lef_files
+
+    try:
+        lefs = [
+            [path, sha256_file(path)]
+            for path in abstract_cell_lef_files(
+                abstraction.lef_paths if abstraction else ()
+            )
+        ]
+    except OSError as exc:
+        raise LvsError(f"could not read layout.abstract_cell_lef: {exc}") from exc
+    pins = _abstract_cell_pins_echo(abstraction.pins if abstraction else {})
     return {
         "deck": deck,
         "deck_options": dict(sorted((deck_options or {}).items())),
@@ -107,14 +120,14 @@ def extraction_identity(
             for role, pair in sorted((label_layers or {}).items())
         },
         "abstract_cells": sorted(abstraction.patterns) if abstraction else [],
-        "abstract_cell_lef": [
-            [path, sha256_file(path)]
-            for path in sorted(abstraction.lef_paths if abstraction else ())
-        ],
-        "abstract_cell_pins": {
-            cell: sorted(texts)
-            for cell, texts in sorted((abstraction.pins if abstraction else {}).items())
-        },
+        "abstract_cell_lef": lefs,
+        "abstract_cell_pins": pins.get("abstract_cell_pins", {}),
+        # Issue #12497: the check's warnings are stored with the checkpoint.
+        **(
+            {"abstract_cell_contact_check": True}
+            if abstraction and abstraction.contact_check
+            else {}
+        ),
         "def_net_names": def_net_names,
         "def_pins": sorted(def_pins) if def_pins else None,
         "join_same_named_nets": join_same_named_nets,
@@ -133,12 +146,30 @@ def extraction_identity(
     }
 
 
+@contextmanager
+def checkpoint_layout(path: str, keep: bool) -> Iterator[str]:
+    """Give all native reads and the checkpoint hash one private input.
+
+    KLayout opens a pathname. Even identical file metadata before and after
+    extraction cannot detect a symlink or directory switched just for that
+    open. Keep the stream's basename and remove the copy on every exit.
+    """
+    if not keep:
+        yield path
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        snapshot = os.path.join(directory, os.path.basename(path))
+        shutil.copyfile(path, snapshot)
+        yield snapshot
+
+
 def publish_checkpoint(
     netlist: Any,
     path: str,
     *,
     top: str,
     layout_path: str,
+    layout_input: str,
     deck: str,
     extraction: dict[str, Any],
     state: dict[str, Any],
@@ -163,11 +194,19 @@ def publish_checkpoint(
             raise LvsError(
                 f"could not write extracted netlist '{path}': {exc}"
             ) from exc
+        # Bind the sidecar to the stream actually read. Also refuse to
+        # replace an existing pair if the requested file has since changed.
+        layout_sha256 = sha256_file_required(layout_input)
+        if sha256_file_required(layout_path) != layout_sha256:
+            raise LvsError(
+                f"layout changed during extraction: '{layout_path}'. "
+                "No checkpoint was published. Retry with a stable layout."
+            )
         write_checkpoint(
             staged,
             top=top,
             layout_path=layout_path,
-            layout_sha256=sha256_file_required(layout_path),
+            layout_sha256=layout_sha256,
             deck=deck,
             deck_hash=deck_content_hash(deck),
             extraction=extraction,

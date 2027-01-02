@@ -107,6 +107,18 @@ def test_echo_of_another_request_is_refused(repo, fake, capsys, edit, problem) -
     assert not out.exists()
 
 
+@pytest.mark.parametrize("echo", [1, False, None])
+def test_contact_check_echo_must_be_the_staged_true(repo, fake, capsys, echo) -> None:
+    """``1 == True`` in Python, but the report schema takes only a boolean."""
+    variant = _variant(repo, layout={"abstract_cell_contact_check": True})
+    _tamper(fake, lambda report: report.update(abstract_cell_contact_check=echo))
+    rc, error = _run(capsys, _batch_inline(variant))
+    assert rc == 1
+    assert error["error"]["input_mismatches"] == [
+        f"abstract_cell_contact_check is {echo}, not the staged request's True"
+    ]
+
+
 @pytest.mark.parametrize(
     ("edit", "problem"),
     [

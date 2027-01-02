@@ -163,6 +163,90 @@ def test_a_changed_layout_is_extracted_again_and_says_so(pads, capsys):
     )
 
 
+def test_replaced_layout_cannot_inherit_the_clean_contact_warnings(
+    tmp_path, monkeypatch
+):
+    from klayout_tools import extract
+    from test_lvs_abstract_contact_check import _array_gds, _lvs
+
+    assert _lvs(tmp_path, "clean", abstract=True)["warnings"] == []
+    path = tmp_path / "request.json"
+    request = json.loads(path.read_text())
+    request["options"]["keep_extracted"] = True
+    path.write_text(json.dumps(request))
+    check = extract.parent_contact_warnings
+
+    def replace_after_read(*args):
+        _array_gds(tmp_path, "q_qb")
+        return check(*args)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(extract, "parent_contact_warnings", replace_after_read)
+        with pytest.raises(LvsError, match="layout changed during extraction"):
+            run_lvs(str(path))
+
+    request["options"]["resume_extract"] = True
+    path.write_text(json.dumps(request))
+    fresh = run_lvs(str(path))
+    assert fresh["layout_checkpoint"]["resumed"] is False
+    (warning,) = fresh["warnings"]
+    assert "BITCELL_0 " in warning
+    resumed = run_lvs(str(path))
+    assert resumed["layout_checkpoint"]["resumed"] is True
+    assert resumed["warnings"] == fresh["warnings"]
+
+
+def test_switching_a_symlink_only_during_the_native_read_cannot_poison_resume(
+    tmp_path, monkeypatch
+):
+    from klayout_tools import extract
+    from test_lvs_abstract_contact_check import _array_gds, _lvs
+
+    expected = _lvs(tmp_path, "q_qb", abstract=True)["warnings"]
+    assert len(expected) == 1 and "BITCELL_0 " in expected[0]
+    link = tmp_path / "array.gds"
+    fault = link.rename(tmp_path / "fault.gds")
+    _array_gds(tmp_path, "clean")
+    clean = link.rename(tmp_path / "clean.gds")
+    link.symlink_to(fault)
+    path = tmp_path / "request.json"
+    request = json.loads(path.read_text())
+    request["options"]["keep_extracted"] = True
+    path.write_text(json.dumps(request))
+    preflight = extract.preflight_layout
+
+    def switch_during_read(*args, **kwargs):
+        link.unlink()
+        link.symlink_to(clean)
+        try:
+            return preflight(*args, **kwargs)
+        finally:
+            link.unlink()
+            link.symlink_to(fault)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(extract, "preflight_layout", switch_during_read)
+        saved = run_lvs(str(path))
+    request["options"]["resume_extract"] = True
+    path.write_text(json.dumps(request))
+    resumed = run_lvs(str(path))
+    assert resumed["layout_checkpoint"]["resumed"] is True
+    assert resumed["warnings"] == saved["warnings"] == expected
+
+
+def test_changing_only_layout_metadata_does_not_invalidate_the_read(pads, monkeypatch):
+    source = pads / "layout" / "pads.gds"
+    extract = lvs.extract_netlist_from_layout
+
+    def change_metadata(*args, **kwargs):
+        source.chmod(source.stat().st_mode ^ 0o100)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(lvs, "extract_netlist_from_layout", change_metadata)
+    assert _run(keep_extracted=True)["status"] == "match"
+    assert _run(resume_extract=True)["layout_checkpoint"]["resumed"]
+
+
 @pytest.mark.parametrize("change", ["truncated", "edited", "legacy"])
 def test_resume_requires_the_retained_netlists_exact_bytes(pads, change):
     _run(keep_extracted=True)
@@ -386,3 +470,15 @@ def test_an_edited_abstract_cell_lef_changes_the_identity(tmp_path):
     assert _identity(abstraction=abstraction) == before
     lef.write_text("MACRO pad\n  PIN A\n  END A\nEND pad\n")
     assert _identity(abstraction=abstraction) != before
+
+
+def test_lef_directory_read_error_is_an_lvs_error(tmp_path, monkeypatch):
+    from klayout_tools.lvs_abstract_cells import _LayoutAbstraction
+
+    def deny_listing(path):
+        raise PermissionError(path)
+
+    abstraction = _LayoutAbstraction(("pad*",), (str(tmp_path),), {}, {}, True)
+    monkeypatch.setattr("os.listdir", deny_listing)
+    with pytest.raises(LvsError, match="could not read layout.abstract_cell_lef"):
+        _identity(abstraction=abstraction)
