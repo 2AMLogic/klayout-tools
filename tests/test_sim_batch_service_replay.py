@@ -25,7 +25,7 @@ worker = spot_launch_client.worker
 no_subprocess = spot_launch_client.no_subprocess
 
 INTERNAL = (500, {"error": "internal"})
-IDS = ("tt_1.800_27", "tt_1.800_125", "tt_1.800_m40")
+IDS = ("default/novdd/27C", "default/novdd/125C", "default/novdd/-40C")
 SIGNED = "https://store.example/out?X-Amz-Signature=0123456789abcdef"
 
 

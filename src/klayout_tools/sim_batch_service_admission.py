@@ -17,7 +17,7 @@ from .sim_batch_service_errors import (
     service_word,
 )
 from .sim_batch_service_http import ServiceClient
-from .sim_batch_service_outcome import attempts
+from .sim_batch_service_outcome import REQUEST_TERMINAL, attempts, may_hide_an_admission
 
 
 def _admission_number(job_id: str, document: dict[str, Any]) -> int:
@@ -30,6 +30,10 @@ def _admission_number(job_id: str, document: dict[str, Any]) -> int:
     if not is_int(number) or number < 0:
         raise ServiceError(
             "the launch service returned no valid admission", code=BAD_RESPONSE_CODE
+        )
+    if document.get("state") not in ("staging", "queued", "active", *REQUEST_TERMINAL):
+        raise ServiceError(
+            "the launch service returned no valid request state", code=BAD_RESPONSE_CODE
         )
     attempts(document)  # Refused here rather than in the middle of a decision.
     return number
@@ -53,6 +57,17 @@ class Admission:
             "GET", f"/v1/requests/{job_id}", what="read the request"
         )[1]
         return cls(client, job_id, document)
+
+    @classmethod
+    def lookup(cls, client: ServiceClient, job_id: str) -> Admission | None:
+        """The known admission, or None when only a submit can settle it."""
+        try:
+            admission = cls.current(client, job_id)
+        except ServiceError as exc:
+            if exc.error != "not_found":
+                raise
+            return None
+        return None if may_hide_an_admission(admission.document) else admission
 
     def _changed(self, state: str | None, status: int | None = None) -> ServiceError:
         return ServiceError(

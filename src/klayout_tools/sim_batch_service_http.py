@@ -28,6 +28,7 @@ import os
 import random
 import re
 import stat
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -412,7 +413,7 @@ def get_file(
     file beside it, and require the announced byte count. ``check`` is called
     before each chunk and ends the transfer by raising."""
     parts = _transfer_parts(url, "the output URL")
-    partial = f"{destination}.part"
+    partial = None
     conn = _connection(parts, timeout)
     count = 0
     try:
@@ -423,27 +424,30 @@ def get_file(
             with contextlib.suppress(OSError, http.client.HTTPException):
                 raw = response.read(_MAX_ERROR_BODY)
             raise _rejected("download", response.status, raw, DOWNLOAD_FAILED_CODE)
-        with open(partial, "wb") as handle:
+        with tempfile.NamedTemporaryFile(
+            dir=os.path.dirname(destination), delete=False
+        ) as handle:
+            partial = handle.name
             while chunk := response.read(_CHUNK):
                 if check is not None:
                     check()
                 handle.write(chunk)
                 count += len(chunk)
+        if count != size:
+            raise ServiceError(
+                f"a downloaded output has {count} bytes where the launch service "
+                f"announced {size}",
+                code=DOWNLOAD_FAILED_CODE,
+            )
+        os.replace(partial, destination)
+        partial = None
     except (OSError, http.client.HTTPException) as exc:
-        with contextlib.suppress(OSError):
-            os.unlink(partial)
         raise ServiceError(
             f"the presigned download failed in transit: {type(exc).__name__}",
             code=DOWNLOAD_FAILED_CODE,
         ) from None
     finally:
+        if partial is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(partial)
         conn.close()
-    if count != size:
-        with contextlib.suppress(OSError):
-            os.unlink(partial)
-        raise ServiceError(
-            f"a downloaded output has {count} bytes where the launch service "
-            f"announced {size}",
-            code=DOWNLOAD_FAILED_CODE,
-        )
-    os.replace(partial, destination)

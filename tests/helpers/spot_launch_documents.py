@@ -47,16 +47,16 @@ def attempt(
 
 
 def sim_report(
-    corner_ids: tuple[str, ...] = ("tt_1.800_27",), status: str = "pass"
+    corner_ids: tuple[str, ...] = ("default/novdd/27C",), status: str = "pass"
 ) -> str:
     """A minimal ``klt sim --format json`` report, as the job leaves it in
     its ``report.json`` output."""
     corners = [
         {
             "corner_id": corner_id,
-            "process": "tt",
-            "supply_v": {"vdd": 1.8},
-            "temperature_c": 27,
+            "process": None,
+            "supply_v": {},
+            "temperature_c": int(corner_id.split("/")[-1].removesuffix("C")),
             "status": status,
             "runtime_s": 1.0,
             "measurements": [],

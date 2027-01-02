@@ -22,7 +22,7 @@ no_subprocess = spot_launch_client.no_subprocess
 
 INTERNAL = (500, {"error": "internal"})
 TWO = {"temperature_c": [27, 125]}
-IDS = ("tt_1.800_27", "tt_1.800_125")
+IDS = ("default/novdd/27C", "default/novdd/125C")
 
 
 def refused(path, outdir) -> sim.SimError:

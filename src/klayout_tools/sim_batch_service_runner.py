@@ -45,11 +45,8 @@ class _ServiceRunner:
     outputs are fetched first, and a complete report among them says which
     ``klt sim`` exit it was."""
 
-    def __init__(
-        self, transfers: Transfers, document: dict[str, Any], units: int = 1
-    ) -> None:
+    def __init__(self, transfers: Transfers, document: dict[str, Any]) -> None:
         self._transfers = transfers
-        self._units = units
         self._outputs: tempfile.TemporaryDirectory[str] | None = None
         #: The transfer failure that kept the outputs from being read. The
         #: shared collector reads a failed job's outputs only to explain it
@@ -79,9 +76,8 @@ class _ServiceRunner:
 
     def _with_result(self, status: dict[str, Any]) -> dict[str, Any]:
         """``status`` with the exit code its job's own report stands for, when
-        the service closed the request on that job's failure and the report
-        covers every unit. Outputs that could not be fetched may hold the
-        result, so that failure is raised: a re-run can still collect them."""
+        the service closed the request on that job's failure. The collector
+        checks the exact units of these reports just as for a passing job."""
         if (
             not failed_by_its_own_exit(self.last)
             or status_exit_code(status) is not None
@@ -92,11 +88,9 @@ class _ServiceRunner:
             report = read_collected_report(outputs)
         except BatchError:
             return status
-        complete = (
-            classify_collected_report(report)[0] == "report"
-            and len(report["corners"]) >= self._units
-        )
-        code = _REPORT_EXIT_CODES.get(str(report.get("status"))) if complete else None
+        if classify_collected_report(report)[0] != "report":
+            return status
+        code = _REPORT_EXIT_CODES.get(str(report.get("status")))
         return status if code is None else {**status, "exit_code": str(code)}
 
     def __call__(

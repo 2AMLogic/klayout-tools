@@ -161,9 +161,11 @@ def test_a_stop_ends_a_sleep_and_both_transfers(worker, tmp_path):
         post_file(
             f"{worker.url}/store/upload/x/1", {}, str(source), 10, check=stop.check
         )
+    before = set(tmp_path.iterdir())
     with pytest.raises(BatchClientInterrupted):
         get_file(output["url"], str(target), output["bytes"], check=stop.check)
     assert not target.exists()
+    assert set(tmp_path.iterdir()) == before
 
 
 # --------------------------------------------------------------------------- #
@@ -266,6 +268,16 @@ def test_a_job_already_running_is_not_reported_as_never_started(worker, tmp_path
     first = open_ids(outdir)
     assert states(worker) == ["active"] * 3
 
+    # Let the client count the live admissions. Lose the next poll, as before.
+    pending = set(first)
+
+    def inventory_then_lose(job_id):
+        if job_id in pending:
+            pending.remove(job_id)
+            return original(job_id)
+        return lose_the_active(job_id)
+
+    worker.read = inventory_then_lose
     report = sim.run_sim(str(path), artifacts_dir=str(outdir), max_concurrent_jobs=1)
 
     said = [c["diagnostics"][0]["message"] for c in report["corners"]]

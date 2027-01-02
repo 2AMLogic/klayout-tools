@@ -95,6 +95,19 @@ class Plan:
     max_concurrent: int | None = None
     notices: tuple[str, ...] = ()
 
+    def check_replay(self, job: JobPlan) -> None:
+        """A replay can buy a new admission with the *original* bound.
+        Shortening that bound would change the identity of the request."""
+        current = self.fresh(job.units)
+        if job.max_seconds > current.max_seconds:
+            raise SimError(
+                f"backend 'batch-service': the recorded job's {job.max_seconds}s "
+                f"bound exceeds the current {current.max_seconds}s limit. "
+                "The original request cannot be replayed with a shorter bound. "
+                "No new admission was requested",
+                code=BATCH_JOB_CEILING_CODE,
+            )
+
     @property
     def hold_usd_micros(self) -> int:
         return sum(job.hold.hold_usd_micros for job in self.jobs)
@@ -115,8 +128,8 @@ class Plan:
         for index, job in enumerate(self.jobs, start=1):
             label = f"job {index} of {len(self.jobs)}" if many else "the job"
             lines.append(
-                f"klt sim: batch-service: {label} ({job.units} unit(s)) "
-                f"{describe(job.hold)}"
+                f"klt sim: batch-service: {label} ({job.units} unit(s), "
+                f"bound {job.max_seconds}s) {describe(job.hold)}"
             )
         if many:
             lines.append(
@@ -303,7 +316,7 @@ def plan_request(
             terms.fresh(size) if posted is None else terms.posted(size, posted)
             for size, posted in split
         ]
-        notices = terms.notices([size for size, _posted in split])
+        notices = terms.notices([size for size, posted in split if posted is None])
     except EstimateError as exc:
         raise SimError(
             f"backend 'batch-service': {exc}", code=BAD_RESPONSE_CODE

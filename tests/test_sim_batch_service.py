@@ -27,7 +27,9 @@ no_subprocess = spot_launch_client.no_subprocess
 def test_happy_path_submits_stages_waits_and_collects(worker, tmp_path, capsys):
     report = sim.run_sim(str(write_request(tmp_path)))
 
-    assert [corner["corner_id"] for corner in report["corners"]] == ["tt_1.800_27"]
+    assert [corner["corner_id"] for corner in report["corners"]] == [
+        "default/novdd/27C"
+    ]
     assert report["errored"] == 0
     (body,) = worker.creates
     jsonschema.validate(body, schema("request-create"))
@@ -71,7 +73,9 @@ def test_backend_is_selected_by_the_host_default(worker, tmp_path, monkeypatch):
     request["corners"] = {"temperature_c": [0, 27]}
     path.write_text(json.dumps(request))
     monkeypatch.setenv("KLT_SIM_BACKEND", "batch-service")
-    worker.outputs = {"report.json": sim_report(("tt_1.800_0", "tt_1.800_27")).encode()}
+    worker.outputs = {
+        "report.json": sim_report(("default/novdd/0C", "default/novdd/27C")).encode()
+    }
 
     report = sim.run_sim(str(path))
 
@@ -150,17 +154,21 @@ def test_request_unknown_is_retried_with_the_same_key(worker, tmp_path):
 def test_units_over_the_request_limit_are_split_into_jobs(worker, tmp_path, capsys):
     worker.config["limits"]["max_units"] = 2
     worker.outputs_by_units = {
-        2: {"report.json": sim_report(("tt_1.800_-40", "tt_1.800_27")).encode()},
-        1: {"report.json": sim_report(("tt_1.800_125",)).encode()},
+        2: {
+            "report.json": sim_report(
+                ("default/novdd/-40C", "default/novdd/27C")
+            ).encode()
+        },
+        1: {"report.json": sim_report(("default/novdd/125C",)).encode()},
     }
     path = write_request(tmp_path, corners={"temperature_c": [-40, 27, 125]})
 
     report = sim.run_sim(str(path))
 
     assert [corner["corner_id"] for corner in report["corners"]] == [
-        "tt_1.800_-40",
-        "tt_1.800_27",
-        "tt_1.800_125",
+        "default/novdd/-40C",
+        "default/novdd/27C",
+        "default/novdd/125C",
     ]
     assert sorted(body["units"] for body in worker.creates) == [1, 2]
     # Both are submitted before either is staged.

@@ -39,12 +39,7 @@ from .sim_batch_service_errors import (
     service_word,
 )
 from .sim_batch_service_http import ServiceClient
-from .sim_batch_service_outcome import (
-    ended,
-    launched,
-    may_hide_an_admission,
-    released,
-)
+from .sim_batch_service_outcome import ended, launched, released
 from .sim_batch_service_plan import JobPlan, Plan
 from .sim_batch_service_record import OpenRequests, RecordedJob
 from .sim_batch_service_request import (
@@ -90,6 +85,7 @@ class _Job:
     plan: JobPlan
     recorded: dict[str, Any] | None = None
     job_id: str = ""
+    changed: bool = False
     sent: bool = False
     #: On record, or to be recorded because it is about to be posted.
     due: bool = False
@@ -191,9 +187,13 @@ class _Submission:
             job.staging.cleanup()
         job.staging = tempfile.TemporaryDirectory(prefix="klt-batch-service-")
         job.inputs = stage_inputs(job.spec, job.staging.name, self.limits)
+        # Preserve the spelling covered by the original request digest.
+        repo = job.recorded.get("repo") if job.recorded else self.repo
+        if not isinstance(repo, str) or repo.lower() != self.repo.lower():
+            raise self.open_requests.not_this_run()
         job.body = create_body(
             job_id=job.job_id,
-            repo=self.repo,
+            repo=repo,
             issue=self.issue,
             shape=self.plan.shape,
             max_seconds=job.plan.max_seconds,
@@ -228,23 +228,23 @@ class _Submission:
         job.acquired = job.acquired or not known or status == 201
         return Admission(self.client, job.job_id, document)
 
-    def _settle(self, job: _Job) -> Admission:
-        """Read the recorded request. Budget may be held for an admission no
-        read shows -- of a request never seen stored, or of one that expired
-        and was sent again -- and sending the same body again is how the
-        service settles that. If it refuses, that is the run's answer: a spent
-        budget is as spent for the job that would replace this one."""
-        job.admission = None
+    def _inspect(self, job: _Job) -> None:
+        """Count prior admissions without buying one. A missing or expired
+        row can hide a hold. Only a replay in an available slot can settle it.
+        An unrestricted run may go straight to that replay when policy allows."""
         try:
-            job.admission = Admission.current(self.client, job.job_id)
-        except ServiceError as exc:
-            if exc.error != "not_found":
+            self.plan.check_replay(job.plan)
+        except SimError:
+            job.admission = Admission.lookup(self.client, job.job_id)
+            if job.admission is None:
                 raise
-        if job.admission is None or may_hide_an_admission(job.admission.document):
-            job.body = job.recorded or job.body
-            job.admission = None
-            job.admission = self._post(job)
-        return job.admission
+        else:
+            if not job.changed and self._limit == len(self.jobs):
+                return
+            job.admission = Admission.lookup(self.client, job.job_id)
+        if job.admission is not None:
+            job.submitted_at = sim_batch._utc_now()
+            enable_error_report()
 
     def _replace(self, job: _Job, why: str) -> None:
         """Give ``job`` a new id, once its recorded request is known to hold
@@ -252,7 +252,8 @@ class _Submission:
         replacement meets the limits of a first submission, and is refused by
         them before the earlier request is touched."""
         plan = self.plan.fresh(len(job.points))
-        admission = self._settle(job)
+        admission = job.admission
+        assert admission is not None
         state = admission.document.get("state")
         ending = ""
         if state in ("staging", "queued") and not launched(admission.document):
@@ -275,16 +276,14 @@ class _Submission:
                 "has ended",
                 code=REQUEST_OPEN_CODE,
             )
+        job.changed = False
         job.job_id, job.recorded, job.sent, job.outcome = "", None, False, OPEN
         job.admission, job.due, job.acquired, job.plan = None, False, False, plan
         self._build(job)
 
     def prepare(self) -> None:
-        """Build every job and settle what an earlier run left of them, before
-        anything new is posted. A recorded job sends the body it sent before,
-        estimate and wait included: the service compares all of it. Every
-        record is checked against this run before any request is acted on."""
-        changed = []
+        """Check every record before acting on any of them. Keep the exact
+        original body even when replay is only needed to settle a hold."""
         for job in self.jobs:
             self._build(job)
             if job.recorded is None:
@@ -296,14 +295,25 @@ class _Submission:
                 if key not in _MAY_CHANGE
             ):
                 raise self.open_requests.not_this_run()
-            if job.body["request_digest"] == job.recorded["request_digest"]:
-                job.body = job.recorded
-            else:
-                changed.append(job)
-        for job in changed:
-            self.plan.fresh(len(job.points))
-        for job in changed:
+            job.changed = job.body["request_digest"] != job.recorded["request_digest"]
+            if job.changed:
+                self.plan.fresh(len(job.points))
+            job.body = job.recorded
+        for job in self.jobs:
+            if job.recorded is not None:
+                self._inspect(job)
+        for job in self.jobs:
+            if job.admission is not None:
+                self._use_admission(job)
+
+    def _use_admission(self, job: _Job) -> None:
+        assert job.admission is not None
+        if job.changed:
             self._replace(job, "its inputs have changed since")
+        elif released(job.admission.document):
+            self._replace(job, "it ended without running")
+        else:
+            self._announce(job)
 
     def _save(self, *, delivered: bool = False) -> None:
         """Record the run, or forget it once it was ``delivered``. Jobs still
@@ -351,23 +361,27 @@ class _Submission:
         )
 
     def _reattach(self, job: _Job) -> None:
-        """Post a recorded job's body again. One that is over without a result
-        gets a new id, to be submitted with the run's other new jobs."""
+        """Replay the original body once a slot is available."""
         job.submitted_at = sim_batch._utc_now()
         try:
             job.admission = self._post(job)
         except ServiceError as exc:
             if exc.error != "idempotency_conflict":
                 raise
+            job.admission = Admission.lookup(self.client, job.job_id)
+            if job.admission is None:
+                raise
             self._replace(job, "the service holds a different request under its id")
             return
-        if released(job.admission.document):
-            self._replace(job, "it ended without running")
-            return
-        self._announce(job)
+        self._use_admission(job)
 
     def _submit(self, jobs: Sequence[_Job]) -> None:
-        """Record ``jobs`` and post them, in that order."""
+        """Reconcile recorded bodies first, then persist any replacements
+        and new jobs before posting them. Each job here has a free slot."""
+        for job in jobs:
+            if job.recorded is not None:
+                self._reattach(job)
+        jobs = [job for job in jobs if job.admission is None]
         for job in jobs:
             job.due = True
         self._save()
@@ -406,7 +420,7 @@ class _Submission:
             return False
         if job.admission.document.get("state") != "staging":
             return True
-        if job.acquired or self._limit == len(self.jobs):
+        if self._limit == len(self.jobs):
             return False
         try:
             job.admission.post("uploads", what="ask for upload URLs")
@@ -443,9 +457,6 @@ class _Submission:
         all -- stops the run with nothing launched. What this invocation was
         granted is then withdrawn; requests an earlier run holds are left."""
         try:
-            for job in self.jobs:
-                if job.recorded is not None:
-                    self._reattach(job)
             self._submit(self._line_up())
         except BaseException:
             for job in self.jobs:

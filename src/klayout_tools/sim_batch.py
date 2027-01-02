@@ -2365,6 +2365,7 @@ def _poll_and_collect(
     capacity_wait: CapacityWaitObserved | None = None,
     recorded_submission: object = None,
     allow_missing_units: bool = False,
+    require_exact_units: bool = False,
     interrupt_message: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect a fresh or attached job and update its timestamps and receipt.
@@ -2453,7 +2454,7 @@ def _poll_and_collect(
             collect_outputs(config, job_id, collected, runner=runner)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
-        if getattr(config, "reuse_matching", False):
+        if require_exact_units or getattr(config, "reuse_matching", False):
             check_matched_units(report, corner_points)
         # An error envelope has nothing to echo. Otherwise these diagnoses outrank
         # the coverage check: they never permit replacement.

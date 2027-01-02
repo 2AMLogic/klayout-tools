@@ -222,8 +222,8 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             _print_deck_text if report["mode"] == "decks" else _print_commands_text
         )
         printer = partial(renderer, outdir=_list_outdir(args, report["mode"]))
-    emit_success(report, args.format, printer)
-    report_delivered()
+    if emit_success(report, args.format, printer):
+        report_delivered()
     return _exit_code_for(report, deck_mode)
 
 

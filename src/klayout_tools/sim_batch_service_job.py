@@ -23,6 +23,7 @@ from .sim_batch_corner_jobs import attribute_to_job
 from .sim_batch_interrupt import interruptible_wait
 from .sim_batch_service_errors import (
     BACKEND,
+    BAD_RESPONSE_CODE,
     BUDGET_EXCEEDED_CODE,
     ISSUE_NOT_FOUND_CODE,
     NO_LIVE_DISPATCH_CODE,
@@ -187,13 +188,16 @@ class _Run(_Submission):
                 document = transfers.ask_uploads()
             if not document.get("uploads"):
                 return document, False
+            self.plan.check_replay(job.plan)
             transfers.upload_inputs(job.inputs, document)
             return transfers.ready(job.inputs), True
         except ServiceError as exc:
             if exc.error == "uploads_closed":
                 return document, True
-            if exc.error == "admission_changed":
-                raise  # The new admission is not ours to withdraw.
+            if exc.error == "admission_changed" or exc.code == BAD_RESPONSE_CODE:
+                # A malformed ready reply can hide an already queued job.
+                # Keep its ID and never cancel an unconfirmed admission.
+                raise
             raise self._abandon(job, exc) from None
 
     def _refuse_unstarted(
@@ -331,7 +335,7 @@ class _Run(_Submission):
             with interruptible_wait(job.job_id, interrupt_message):
                 document, waited_s = self._await_start(job, transfers)
             self._refuse_unstarted(job, document, waited_s)
-            runner = _ServiceRunner(transfers, document, len(job.points))
+            runner = _ServiceRunner(transfers, document)
             expected = sim_batch_receipt.submitted_digests(spec)
             try:
                 collected = sim_batch._poll_and_collect(
@@ -339,6 +343,7 @@ class _Run(_Submission):
                     job_id=job.job_id,
                     attach_target=job.job_id,
                     corner_points=job.points,
+                    require_exact_units=True,
                     keep_artifacts=self.keep_artifacts,
                     artifacts_dir=self.artifacts_dir,
                     request=self.request,

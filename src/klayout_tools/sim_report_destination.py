@@ -59,6 +59,13 @@ def protect_recovery_files(*paths: str) -> None:
         destination.validate(canonical_dir(os.path.realpath(destination.path)))
 
 
+def protect_service_record(artifacts_dir: str) -> None:
+    """Every mode can share this directory, even a local dry run."""
+    from .sim_batch_service_record import OPEN_REQUESTS_FILENAME
+
+    protect_recovery_files(os.path.join(artifacts_dir, OPEN_REQUESTS_FILENAME))
+
+
 def protect_corner_recovery(
     artifacts_dir: str,
     checkpoint_path: str,
@@ -69,11 +76,7 @@ def protect_corner_recovery(
 ) -> None:
     if _destination.get() is None:
         return
-    from .sim_batch_service_record import OPEN_REQUESTS_FILENAME
-
-    # Requests may be open whatever this invocation runs, and a dry run or an
-    # estimate writes its report too.
-    protect_recovery_files(os.path.join(artifacts_dir, OPEN_REQUESTS_FILENAME))
+    protect_service_record(artifacts_dir)
     if dry_run:
         return
     if resume:

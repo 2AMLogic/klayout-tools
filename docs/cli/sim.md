@@ -9114,7 +9114,7 @@ default, never above its maximum. `klt sim` reads the rates from the service,
 computes the same figure and prints it on stderr before it submits:
 
 ```text
-klt sim: batch-service: the job (12 unit(s)) holds up to $1.96 of the repo's monthly compute budget (2 attempts x $0.98; shape sim, killed at 2460s)
+klt sim: batch-service: the job (12 unit(s), bound 1560s) holds up to $1.96 of the repo's monthly compute budget (2 attempts x $0.98; shape sim, killed at 2460s)
 ```
 
 `--estimate-only` validates the request as `--dry-run` does, prints that
@@ -9146,14 +9146,23 @@ notice; `batch.image_profile: "simlong"` selects the longer shape.
 than the shape's, never a higher one. With `batch.job_ceiling_check` set to
 `"enforce"` or `"split"` a run over the ceiling is refused with
 `batch_job_ceiling_exceeded` instead, before anything is submitted. That also
-applies to a job that would replace one an earlier run left open: the earlier
-request is not touched.
+applies to a job that would replace one an earlier run left open. The earlier
+request keeps its original bound.
+
+The service can grant a new admission when a request expires before launch.
+The client checks the current ceiling before asking for another admission.
+If the original bound is now too high, even `"warn"` cannot shorten it under
+the same ID. The client returns `batch_job_ceiling_exceeded` and keeps the ID.
+You can still collect a job that ran under the original bound.
 
 Under a concurrency limit each job is submitted when its turn comes, because
 its queue deadline runs from the submission. Jobs an earlier run left with the
-fleet take up the limit first, whatever their place in the unit order. One
-that was submitted but not started, and now has to wait, is withdrawn and
-submitted again at its turn.
+fleet take up the limit first, whatever their place in the unit order. The
+client reads their current states before reserving any more budget. Replaying
+a missing or expired request waits for a free slot, even when the client
+needs to settle that request before replacing changed inputs. A staged job
+that has to wait and has yet to be marked ready is withdrawn and submitted
+again at its turn.
 
 The limit counts jobs the fleet may be running, not only those the client
 still watches. If the client loses a job whose request is not over, no further
@@ -9210,15 +9219,18 @@ attempt on the way to reporting it.
 
 **A failing measurement is a result.** The service reports a job whose
 `klt sim` found a failing or errored corner only as `failed`. `klt sim` then
-reads the job's own report: one that covers every unit and is not a pass is
-the result, and anything else leaves the units errored.
+reads the job's own report. A complete report that explains the nonzero
+exit supplies the result. Before merging any job's results, the client
+checks for exactly one gradable row per requested corner ID in that job.
+A missing, repeated, unexpected or unusable row makes that job an error
+and leaves the run's IDs available for another collection.
 
 **Re-running the same command** re-attaches instead of submitting twice. Each
 run not yet seen to finish is kept in `<outdir>/batch-service-requests.json`
 with its job IDs and the exact requests posted. The same request run again
-from the same output directory posts them again unchanged, whatever the
-service's rates are by then, and the service answers with the requests it
-already holds.
+from the same output directory finds them even if the capitalization of
+the repository name changes. When replay is needed, the client sends the
+original body unchanged, including the repository spelling, estimate and wait.
 
 - **Ctrl-C or SIGTERM** while jobs are staged, queued or running ends the
   command with `batch_client_interrupted` and leaves the requests with the
@@ -9229,8 +9241,9 @@ already holds.
   If one job is lost, the next run collects the finished ones again and does
   not run them again.
 - The IDs are dropped only once the report is written (`report.json` or
-  `--report-out`, and stdout) or, from Python, once `run_sim` returns it. If
-  the report cannot be written, or the collected result is refused, a notice
+  `--report-out`, and stdout) or, from Python, once `run_sim` returns it.
+  Missing stdout or a closed pipe keeps the IDs and preserves the verdict's
+  exit code. If the report cannot be written, or the result is refused, a notice
   says the IDs stay on record. The same command then collects the result
   again and runs nothing. To run the jobs anew, use another output directory.
 - Settings that only steer the client do not make it a different run:
@@ -9246,8 +9259,9 @@ already holds.
   running, waiting for a retry it has paid for, or expired with its budget not
   yet released, fails the command with `batch_service_request_open`: wait for
   it or cancel it.
-- `--report-out` cannot name this file (`sim_report_out_collision`), in a dry
-  run or an estimate either.
+- `--report-out` cannot name this file (`sim_report_out_collision`). The
+  reservation covers dry runs, estimates and local deck and command lists
+  sharing the directory.
 - The file must be readable, and writable, before anything is submitted, and
   each request in it must be unaltered and charge the repository and issue the
   run is for: otherwise the run fails with `batch_service_record_unusable`.

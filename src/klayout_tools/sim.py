@@ -1606,6 +1606,7 @@ def _dispatch_command_request(
     _refuse_unknown_backend(resolved_backend, from_host_default, "command-list")
     request_dir = os.path.dirname(os.path.abspath(request_path))
     outdir = sim_commands.resolve_outdir(artifacts_dir, request_dir)
+    sim_report_destination.protect_service_record(outdir)
     if _ownership is not None:
         sim_outdir.own_persistent_roots(
             _ownership,
@@ -1709,6 +1710,7 @@ def _dispatch_deck_request(
             _resolve_ngspice_binary(request.get("options") or {}, request_dir),
         )
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
+    sim_report_destination.protect_service_record(outdir)
     # Submits lock with their plan in hand; an attach may update an outside map.
     if not submit_only and not dry_run:
         map_dir = None

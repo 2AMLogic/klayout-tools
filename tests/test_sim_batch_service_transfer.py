@@ -257,3 +257,13 @@ def test_a_truncated_download_is_not_kept(worker, tmp_path):
 
     assert caught.value.code == "batch_service_download_failed"
     assert list(target.iterdir()) == []
+
+
+def test_a_download_never_uses_another_output_as_scratch(worker, tmp_path):
+    worker.outputs = {"a.part": b"first", "a": b"second"}
+    original = worker._output_entries
+    worker._output_entries = lambda stored: original(stored)[::-1]
+    transfers = Transfers(finished_request(worker), interval_s=0)
+    assert transfers.download_outputs(str(tmp_path)) == ["a.part", "a"]
+    for name, content in worker.outputs.items():
+        assert (tmp_path / name).read_bytes() == content

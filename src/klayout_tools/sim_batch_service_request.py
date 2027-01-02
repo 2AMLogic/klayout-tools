@@ -241,7 +241,7 @@ def asked_key(
     Nothing the service publishes is part of it: a changed rate or limit
     between two runs must not hide the first one's requests."""
     return canonical_sha256(
-        [repo, issue, hosts, corner_ids, execution_request(request)]
+        [repo.lower(), issue, hosts, corner_ids, execution_request(request)]
     )
 
 
