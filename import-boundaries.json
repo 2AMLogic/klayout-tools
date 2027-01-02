@@ -2125,6 +2125,7 @@
         "klayout_tools.sim_batch_shard_nonce",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_unrun_signal",
+        "klayout_tools.sim_batch_unconfirmed",
         "klayout_tools.sim_batch_features",
         "klayout_tools.sim_batch_model_evidence",
         "klayout_tools.sim_batch_failure",

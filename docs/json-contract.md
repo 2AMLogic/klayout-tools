@@ -6428,6 +6428,25 @@ existing diagnostics list is additive, so there is **no `schema_version`
 bump**. See [`cli/sim.md`](cli/sim.md), "Gate-level decks beside an analog
 partition".
 
+### `klt sim` `environment.remote.unconfirmed_launches` (issue #12626)
+
+**An additive field, so no `schema_version` bump.** A blocking sharded `batch`
+run, of corners or of a deck list, that ends with a shard whose paid launch
+is unconfirmed lists each such job in
+`environment.remote.unconfirmed_launches`: an array of `{"index", "job_id"}`
+objects in shard order, taken from the `batch-shards.json` rows that read
+`state: "launching"` with `launch_outcome_unknown: true` (the launch command
+timed out, or an earlier client stopped before recording its outcome, and
+nothing has confirmed the job since). A `--resume` or shard-map `--attach`
+that still cannot confirm a job lists it again. `index` is the row's index in the
+map as that run left it, and a corner `--resume` can renumber it, so match a job
+by `job_id`. The field is absent otherwise. Exit codes, `status`, the units'
+diagnostics and the map are unchanged. The CLI prints the `--job-status` and
+`--cancel` command of each listed job on stderr after the report; a
+`--batch-set` member's report carries the field without that notice. See
+[`cli/sim.md`](cli/sim.md), "A blocking sharded run names its unconfirmed
+jobs".
+
 ### `klt sim` `environment.remote.recovery_action` (issue #12042)
 
 **An additive field, so no `schema_version` bump.** An incomplete sharded

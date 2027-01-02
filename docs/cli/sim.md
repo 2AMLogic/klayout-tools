@@ -2471,6 +2471,9 @@ were never launched, so with both present `unrun_units` is the larger. A lost sh
 identified by `corners[].diagnostics[].code`, not by `status` (it stays
 `error`). The client does not re-launch these itself; fleet `reconcile` owns
 that ([#5364](https://github.com/2AMLogic/klayout-tools/issues/5364)).
+Shards whose paid launch is unconfirmed are listed by job ID in
+`unconfirmed_launches`, with their
+[recovery commands](#blocking-shard-unconfirmed) on stderr.
 Before [#10998](https://github.com/2AMLogic/klayout-tools/issues/10998)
 `unrun_units` counted only these six codes and a worker-skipped corner raised
 no signal at all.
@@ -3058,6 +3061,67 @@ map could launch a job twice. Keep the map and follow the
 [recovery steps](#split-submit-unconfirmed) in the message. Use the map
 for `--attach` and individual job IDs for
 `--job-status` and `--cancel`.
+
+<a id="blocking-shard-unconfirmed"></a>
+**A blocking sharded run names its unconfirmed jobs**
+([#12626](https://github.com/2AMLogic/klayout-tools/issues/12626)). A blocking
+run split over several jobs (corner `--hosts`, or a deck list under
+`max_units_per_job`) reports the shards that finished and exits `4`, so it has
+no error message to carry recovery commands. Its report lists every job left
+`launching` with `launch_outcome_unknown: true` in
+`environment.remote.unconfirmed_launches`, as `{"index", "job_id"}` objects in
+shard order. `index` is the row's index in `batch-shards.json` as this run left
+it. A corner `--resume` plans the unfinished units again and can renumber the
+row, so match a job across runs by its ID. The field is absent when no launch is
+unconfirmed. That includes a timed-out launch that the inventory or a status
+confirmed: the job is polled and collected as usual.
+
+After the report, stderr carries one notice, under `--format json` and `text`
+alike:
+
+```text
+klt sim: notice: 2 batch job(s) of this run have an unconfirmed paid launch: the launch command's outcome is unknown, and neither the fleet inventory nor a job status confirmed it. Each may still start: klt sim neither cancelled it nor launched it again. --resume with the same request, flags and -o directory checks each recorded job again and collects it once it is confirmed. While a launch stays unconfirmed, --resume submits nothing in its place.
+klt sim: notice: batch job klt-sim-0123456789ab (shard 0): check it with `klt sim grid.json --job-status klt-sim-0123456789ab`. To abandon it, run `klt sim grid.json --cancel klt-sim-0123456789ab`: that cancels this job only.
+klt sim: notice: batch job klt-sim-ba9876543210 (shard 3): check it with `klt sim grid.json --job-status klt-sim-ba9876543210`. To abandon it, run `klt sim grid.json --cancel klt-sim-ba9876543210`: that cancels this job only.
+klt sim: notice: after a cancel, repeat --job-status until the job reads cancelled, done, failed or timeout, then repeat the run with --resume, which submits a cancelled job's units as a new job. For later submissions, KLT_BATCH_MAX_LAUNCHES (for instance KLT_BATCH_MAX_LAUNCHES=1) sets how many launch commands one klt process runs at once: the shards of one request and the members of one --batch-set share it, and separate klt processes each have their own. A launch timeout alone does not show that this host was short of CPU or that the fleet refused the launch for capacity.
+```
+
+- **One line per job.** Each line names one job and its two commands, with the
+  request path quoted for a shell. Both commands read the fleet (bucket,
+  region, profile) from the request file, so they reach the fleet the job was
+  submitted to. If a flag overrode a `batch` field of that file, see the note
+  on a request copy in the [steps below](#split-submit-unconfirmed). No line
+  names a collected or running sibling, and none passes the shard map to
+  `--cancel`, which [cancels every uncollected job](#cancel-shard-map).
+- **Nothing is cancelled or launched again.** The exit code, the map rows and
+  the units' diagnostics (`lost_shard` for corners, `batch_launch_unknown` for
+  decks) are unchanged. The stderr hint to rerun with `--resume` still
+  prints for corners; this notice says what that resume does for these jobs.
+- **`--resume` keeps the job.** It checks the inventory and the job's status
+  again and collects the job once either confirms it. Until then it reports the
+  shard's units as errored, prints the notice again and submits nothing in
+  the job's place. A shard-map `--attach` that reads no state for the job
+  prints the notice too. After a cancel, a corner resume
+  [submits the shard's units as a new job](#resume-cancelled-shard) and a deck
+  resume [submits the cancelled job's decks](#resume-deck). A cancelled job
+  [can come back `running`](#cancel-can-come-back), so recheck `--job-status`
+  before resuming.
+- **A map `--resume` refuses**
+  ([which command](#incomplete-run-recovery-action)). The notice then names
+  the plain `--attach` of the map: it checks each recorded job, collects one
+  that ran and never submits a job in its place. Run a cancelled job's units
+  from a request narrowed to them.
+- **The launch limit.** The last line names `$KLT_BATCH_MAX_LAUNCHES`
+  ([launch limit](#launch-limit)). The limit is per `klt` process: the shards
+  of one request and the members of one `--batch-set` share it, and requests
+  started as separate `klt` processes are not held to one another's limit.
+  Submit them as one `--batch-set` to bound their launches together. A timeout
+  shows only that the launch command did not finish within
+  `batch.launch_timeout_s`. It does not show that the submitting host was
+  short of CPU, and it is not a capacity refusal, which has its own codes.
+- **`--batch-set`** prints no such notice. The set names each uncollected job
+  itself ([below](#submitting-a-set-of-requests---batch-set-2869)), and a
+  member's report still carries `unconfirmed_launches`.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
@@ -5327,7 +5391,9 @@ made. Things worth knowing:
   say, and `--batch-set` members share the limit. The default is half of the
   process's subprocess slots, which number the host's CPU count held between 2
   and 8: **1** on a host with up to 3 CPUs, **2** on 4 or 5, **3** on 6 or 7,
-  and **4** from 8 CPUs up. `$KLT_BATCH_MAX_LAUNCHES` (a positive integer;
+  and **4** from 8 CPUs up. The count is the host's (`os.cpu_count()`), not a
+  cgroup CPU quota, so set the variable yourself on a client limited to fewer
+  cores. `$KLT_BATCH_MAX_LAUNCHES` (a positive integer;
   blank counts as unset) overrides it. A value above one less than the
   subprocess slots is lowered to that, so a status poll always has a slot. A
   value that is not a positive integer is a configuration error, reported before
@@ -5338,6 +5404,8 @@ made. Things worth knowing:
   trade-off:** a launch command can take minutes, so with capacity free a large
   `--hosts` or `--batch-set` run now launches its jobs more slowly (up to 8
   commands ran at once before). Raise the variable on a host with CPU to spare.
+  A blocking sharded run that ends with unconfirmed launches
+  [names the variable](#blocking-shard-unconfirmed) beside its recovery commands.
   Time queued counts against `capacity_wait_s`, but the queue never ends a
   launch: a job whose budget ran out while queued still gets its attempt. Under
   `--batch-set`, a job queued before its first attempt is not counted as stuck
