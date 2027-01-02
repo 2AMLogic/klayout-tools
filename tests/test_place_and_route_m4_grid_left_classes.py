@@ -20,6 +20,7 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.place_and_route_m4_grid import _LEFT_CLASSES
+from klayout_tools.place_and_route_v3_landing import v3_landing_report
 from test_place_and_route_m4_grid import (
     M4,
     V3,
@@ -99,6 +100,7 @@ def _one_left(**counts: int) -> dict:
         "repaired": 0,
         "left": 1,
         "left_by_class": _left(**counts),
+        "v3_landing_check": v3_landing_report("clean"),
     }
 
 
@@ -226,6 +228,7 @@ def test_mixed_layout_reconciles_the_breakdown_with_the_totals():
             "neighbour_spacing": 1,
             "other": 1,
         },
+        "v3_landing_check": v3_landing_report("clean"),
     }
     assert tuple(report["left_by_class"]) == _CLASSES
     assert sum(report["left_by_class"].values()) == report["left"]

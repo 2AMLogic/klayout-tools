@@ -1610,6 +1610,7 @@
         "klayout_tools.place_and_route_well_overlap",
         "klayout_tools.place_and_route_wire_rc",
         "klayout_tools.place_and_route_unconstrained",
+        "klayout_tools.place_and_route_v3_landing",
         "klayout_tools.place_and_route_via_enclosure",
         "klayout_tools.place_and_route_via_index",
         "klayout_tools.place_and_route_via_pad",

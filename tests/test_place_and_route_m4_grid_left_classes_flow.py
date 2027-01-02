@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
+from klayout_tools.place_and_route_v3_landing import v3_landing_report
 from test_place_and_route import (
     _base_request,
     _stub_openroad_success,
@@ -79,6 +80,7 @@ _EXPECTED = {
         "neighbour_spacing": 0,
         "other": 0,
     },
+    "v3_landing_check": v3_landing_report("clean"),
 }
 
 

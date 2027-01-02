@@ -59,6 +59,18 @@ polygons, and the patches drawn for earlier targets are visible to later
 ones. Once the scan has found the targets, the pass says how many there
 are on the merge's log before it repairs the first.
 
+``repaired`` is a statement about the three M4 families and nothing else
+(issue #12601). The re-check refuses a band that would *add* a
+``V3.M4.AUX.2`` violation; a landing that already fails that rule -- an M4
+pad taller than its V3 cut -- fails it identically with and without the
+band, so the pad is banded, counted ``repaired``, and still fails the deck.
+Clearing it would take metal away from a via landing, which a grow-only
+pass cannot do. The report therefore carries ``v3_landing_check``, the
+deck's own ``V3.M4.AUX.2`` expression measured over the whole layer once
+the bands are drawn
+(:mod:`~klayout_tools.place_and_route_v3_landing`), counted in V3 cuts and
+kept apart from ``targets``/``repaired``/``left``.
+
 The rule thresholds, the strip decomposition and the re-check itself live
 in :mod:`~klayout_tools.place_and_route_m4_grid_rules`; this module picks,
 checks and draws the bands. Other PDK families skip this pass.
@@ -82,6 +94,7 @@ from .place_and_route_m4_grid_rules import (
 )
 from .place_and_route_post_route import post_route_count, post_route_note
 from .place_and_route_power_stack_index import PatchedLayer
+from .place_and_route_v3_landing import check_v3_landings, v3_landing_report
 
 _ASAP7_FAMILY = "asap7"
 
@@ -108,6 +121,9 @@ _LEFT_CLASSES = ("v3_v4_stack", "v3_only", "neighbour_spacing", "other")
 
 
 def _report(status: str, reason: str | None = None) -> dict[str, Any]:
+    """The pass's report with nothing counted. A skipped pass measured no
+    landing either, so its ``v3_landing_check`` is skipped for the same
+    reason rather than reading clean."""
     return {
         "status": status,
         "reason": reason,
@@ -116,6 +132,9 @@ def _report(status: str, reason: str | None = None) -> dict[str, Any]:
         "repaired": 0,
         "left": 0,
         "left_by_class": dict.fromkeys(_LEFT_CLASSES, 0),
+        "v3_landing_check": v3_landing_report(
+            "skipped" if status == "skipped" else "clean", reason
+        ),
     }
 
 
@@ -404,7 +423,9 @@ def repair_m4_grid(
     Each accepted band preserves clearance to other M4 conductors, existing
     V3 and V4 connectivity and M4 pin membership. ``left_by_class`` splits
     ``left`` by :data:`_LEFT_CLASSES`; every count of it is 0 on a report
-    that left nothing, a skipped one included.
+    that left nothing, a skipped one included. ``v3_landing_check`` then
+    counts the V3 cuts that fail ``V3.M4.AUX.2`` on the M4 the pass leaves,
+    whether or not any of them sits on a target (issue #12601).
     """
     if pdk_variant_family(variant) != _ASAP7_FAMILY:
         return _report("skipped", f"PDK family of '{variant}' is not ASAP7; no-op")
@@ -447,4 +468,8 @@ def repair_m4_grid(
         report["status"] = "violations"
     elif report["patches"]:
         report["status"] = "repaired"
+    # Measured last, on the M4 as it is written: the bands are in the cell.
+    report["v3_landing_check"] = check_v3_landings(
+        kdb, layout=layout, top_cell=top_cell, lef_to_gds=lef_to_gds
+    )
     return report

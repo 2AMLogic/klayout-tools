@@ -29,10 +29,12 @@ def _skipped_power_stack_repair(variant: str) -> dict:
 
 def _skipped_m4_grid_repair(variant: str) -> dict:
     """Issue #7817: off ASAP7 the M4 grid repair is a *named* no-op, with
-    the same shape `repair_m4_grid` returns everywhere."""
+    the same shape `repair_m4_grid` returns everywhere -- its V3 landing
+    check (issue #12601) skipped for the same reason, not read as clean."""
+    reason = f"PDK family of '{variant}' is not ASAP7; no-op"
     return {
         "status": "skipped",
-        "reason": f"PDK family of '{variant}' is not ASAP7; no-op",
+        "reason": reason,
         "patches": 0,
         "targets": 0,
         "repaired": 0,
@@ -42,5 +44,14 @@ def _skipped_m4_grid_repair(variant: str) -> dict:
             "v3_only": 0,
             "neighbour_spacing": 0,
             "other": 0,
+        },
+        "v3_landing_check": {
+            "status": "skipped",
+            "reason": reason,
+            "rule": "V3.M4.AUX.2",
+            "cuts": 0,
+            "edges": 0,
+            "markers": [],
+            "markers_truncated": False,
         },
     }
