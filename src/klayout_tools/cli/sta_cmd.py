@@ -39,6 +39,7 @@ from ..output_lock import OutputLockError
 from ..post_route_sta import PostRouteStaError, run_sta
 from ..post_route_sta_clock_propagation import SKEW_NOT_IN_SLACKS
 from ..post_route_sta_verify import check_sta_report, rerun_sta_report
+from ._stdout_encoding import escaped
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 from .sta_group_stages_text import print_path_group_stages
 from .sta_net_electrical_text import print_net_electrical
@@ -151,6 +152,9 @@ def _print_text(report: dict) -> None:
     if report["hdl_toplevel"]:
         print(f"hdl_toplevel: {report['hdl_toplevel']}")
     print(f"status: {report['status']}")
+    # Issue #12595: present only when `engine_version` is null; says why.
+    for warning in report.get("warnings", ()):
+        print(f"warning: {escaped(warning)}")
     print()
 
     # Issue #1871: `request.pdk.corners` (a list) response shape -- one

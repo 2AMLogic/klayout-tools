@@ -2472,6 +2472,7 @@
     "klayout_tools.post_route_sta_completeness",
         "klayout_tools.post_route_sta_derived_input_delay",
         "klayout_tools.post_route_sta_electrical",
+        "klayout_tools.post_route_sta_engine_version",
         "klayout_tools.post_route_sta_errors",
         "klayout_tools.post_route_sta_group_stages",
         "klayout_tools.post_route_sta_instance_paths",
