@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from ._c_stdout import require_distinct_output
+from ._file_directory import checked_file_destination
 from ._layout import load_layout
 
 # Record type and data type together, in stream order.
@@ -156,6 +157,31 @@ def _splice(merged: str, source: str, cells: set[str], staged: str) -> None:
             out.write(memoryview(base)[cursor:])
 
 
+def _destination(merged: str, source: str, output: str) -> str:
+    destination = checked_file_destination(output)
+    for path in (merged, source):
+        require_distinct_output(
+            path,
+            destination,
+            RestoreCellsError,
+            f"--output must differ from input '{path}'",
+        )
+    return destination
+
+
+def _preserve_permissions(staged: str, destination: str) -> None:
+    """Check write access without truncating the old file or changing its mode."""
+    flags = os.O_WRONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(destination, flags)
+    except FileNotFoundError:
+        return  # A new output keeps the mode set by the caller's umask.
+    try:
+        os.chmod(staged, os.fstat(fd).st_mode & 0o777)
+    finally:
+        os.close(fd)
+
+
 def run_restore_cells(
     merged: str, source: str, output: str, *, cells: list[str]
 ) -> dict[str, Any]:
@@ -165,20 +191,11 @@ def run_restore_cells(
     if not cells or isinstance(cells, str) or any(not name.strip() for name in cells):
         raise RestoreCellsError("provide at least one non-empty --cell name")
     names = list(dict.fromkeys(cells))
-    destination = os.path.realpath(output)
-    for path in (merged, source):
-        require_distinct_output(
-            path,
-            destination,
-            RestoreCellsError,
-            f"--output must differ from input '{path}'",
-        )
     if not output.lower().endswith((".gds", ".gds2", ".gdsii", ".str")):
         raise RestoreCellsError("--output must name an uncompressed GDSII file (.gds)")
-    if os.path.exists(destination) and not os.path.isfile(destination):
-        raise RestoreCellsError(f"--output must be a regular file: '{output}'")
 
     try:
+        destination = _destination(merged, source, output)
         with TemporaryDirectory(
             dir=os.path.dirname(destination), prefix=".klt-restore-"
         ) as tmp:
@@ -193,6 +210,11 @@ def run_restore_cells(
                     "zero-tolerance layout comparison failed after restoring "
                     + ", ".join(names)
                 )
+            if _destination(merged, source, output) != destination:
+                raise RestoreCellsError(
+                    f"--output changed during restoration: '{output}'"
+                )
+            _preserve_permissions(staged, destination)
             os.replace(staged, destination)
     except (OSError, ValueError, RuntimeError) as exc:
         raise RestoreCellsError(f"cannot restore cells to '{output}': {exc}") from exc

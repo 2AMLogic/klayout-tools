@@ -33,8 +33,11 @@ Repeat `--cell` for every structure whose order matters.
   where two paths place a via at the same location.
 
 Use a separate `-o` / `--output` path ending in `.gds`, `.gds2`, `.gdsii`
-or `.str`. Links back to either input are refused. Only a successful check
-replaces the output, atomically. Identical inputs produce identical bytes.
+or `.str`. The parent directory must exist, including for a symbolic link's
+target. Links back to either input are refused. An existing output must be
+a writable regular file. After the checks pass, the command replaces it
+atomically and preserves its access permission bits. Identical inputs
+produce identical bytes.
 
 ## Report and exit codes
 

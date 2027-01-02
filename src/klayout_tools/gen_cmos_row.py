@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import stat
 import tempfile
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
@@ -19,7 +18,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from ._file_directory import FileDirectory, pin_file
+from ._file_directory import FileDirectory, checked_file_destination, pin_file
 from ._layout import load_layout, write_layout
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash_bytes
 from .cmos_row import RowError, RowInput, RowPlan, normalize_spice_row
@@ -182,26 +181,8 @@ def _output_paths(
 
 def _checked_destination(path: str) -> str:
     """Check the caller's spelling before resolving a file for publication."""
-    candidate = path
     try:
-        while True:
-            parent, name = os.path.split(candidate)
-            parent = parent or os.curdir
-            # The kernel must traverse the original parent, including any "..".
-            if not name or not stat.S_ISDIR(os.stat(parent).st_mode):
-                raise OSError("expected a file in an existing directory")
-            try:
-                status = os.stat(candidate)
-            except FileNotFoundError:
-                # Publication writes through links. If the leaf is a dangling
-                # link, its target must also be reachable as spelled.
-                if os.path.islink(candidate):
-                    candidate = os.path.join(parent, os.readlink(candidate))
-                    continue
-                return os.path.join(os.path.realpath(parent, strict=True), name)
-            if not stat.S_ISREG(status.st_mode):
-                raise OSError("not a regular file")
-            return os.path.realpath(candidate, strict=True)
+        return checked_file_destination(path)
     except (OSError, ValueError) as exc:
         raise RowError("write_failed", f"could not write {path!r}: {exc}") from exc
 
