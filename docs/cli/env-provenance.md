@@ -186,12 +186,17 @@ leaked: 1 leak(s) in 1 file(s)
   shares nothing with the machine that wrote the record.
 - Each Windows home path produces one finding, even when JSON doubles the
   backslashes. Findings preserve the source spelling and physical line number.
-- Inside a JSON string, an escaped newline or tab ends a path. In
-  `"C:/Users\tom\test.gds"`, JSON would read each `\t` as a tab, but the scan
-  reports the whole path because it may be an unescaped Windows path. A JSON
-  string where a line break directly follows `C:/Users` is therefore reported
-  too. A doubled backslash is always a separator, so `project\\t` is a directory
-  named `t`, not a tab.
+- In plain text, `project\t/home/runner/a.gds` is a relative path through a
+  directory named `t`. It stays clean when JSON writes the separator as `\\`.
+  An actual tab separates paths, as does its `\t` spelling inside a JSON string.
+- The scan recognizes JSON strings at the start of a line, after an array or
+  object delimiter, or after a quoted key and colon. Escaped quotes and
+  whitespace mark path boundaries even if the record ends mid-string.
+  If reading an escape would hide a possible Windows user name, the scan
+  keeps the literal path unless the escape introduces another home path.
+  For example, it reports `C:/Users\tom\test.gds` even though JSON reads
+  both `\t` sequences as tabs. This can also flag a JSON string where a
+  newline directly follows `C:/Users`.
 - Punctuation such as `,`, `;`, `:`, `=` or a single quote stays part of a path
   unless another home path follows it. The second path is then a separate
   finding.

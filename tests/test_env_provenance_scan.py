@@ -75,6 +75,20 @@ def test_find_leaks_distinguishes_json_whitespace_from_windows_separators():
     ]
 
 
+def test_find_leaks_only_reads_escapes_in_the_json_part_of_a_log_line():
+    text = r'path: "project\t/home/runner/x" {"log" : "run\t/home/bob/y"}'
+    assert ep.find_leaks(text) == [
+        {"kind": "home-path", "match": "/home/bob/y", "line": 1}
+    ]
+
+
+def test_find_leaks_allows_a_line_break_before_the_json_colon():
+    text = json.dumps({"log": "input:\n/home/bob/y"}, separators=(",", "\n  : "))
+    assert ep.find_leaks(text) == [
+        {"kind": "home-path", "match": "/home/bob/y", "line": 2}
+    ]
+
+
 @pytest.mark.parametrize(
     "path", [r"C:/Users\tom\test.gds", r"C:/Users/tom\test.gds", r"C:/Users\bob\n.gds"]
 )
@@ -109,6 +123,11 @@ def test_cli_scan_keeps_a_quoted_path_that_looks_like_json_escapes(
         ),
         (r'{"log": "C:/Users\nC:\\Users\\bob\\x\n"}', [r"C:\\Users\\bob\\x"]),
         (r'{"log": "C:/Users/tom\n/home/bob\n"}', ["C:/Users/tom", "/home/bob"]),
+        # Reading the second path's separator as a tab must not extend the first.
+        (
+            r'{"log": "/home/alice/a,C:/Users\tom\test.gds"}',
+            ["/home/alice/a", r"C:/Users\tom\test.gds"],
+        ),
         # A record cut off mid-string still separates paths from escapes.
         (r'{"log": "input:\nC:\\Users\\tom\\a.g', [r"C:\\Users\\tom\\a.g"]),
     ],
@@ -120,30 +139,37 @@ def test_find_leaks_never_drops_a_path_to_a_json_escape(text, matches):
 @pytest.mark.parametrize(
     ("log", "matches"),
     [
-        # JSON doubles the separator before "t", which must not read as a tab.
+        # A directory or user named "t" is part of the path in either spelling.
         (
             r"C:\Users\alice\project\t/home/runner/a.gds",
-            [r"C:\\Users\\alice\\project\\t/home/runner/a.gds"],
+            [r"C:\Users\alice\project\t/home/runner/a.gds"],
         ),
+        (r"C:\Users\t/home/runner/a.gds", [r"C:\Users\t/home/runner/a.gds"]),
         (r"project\t/home/runner/a.gds", []),
         (r"project\u0020/home/runner/a.gds", []),
+        (r'input: "C:\Users\someone\a.gds"', [r"C:\Users\someone\a.gds"]),
         # A real tab still separates two paths, even after a trailing separator.
         (
             "C:\\Users\\alice\\project\t/home/runner/a.gds",
-            [r"C:\\Users\\alice\\project", "/home/runner/a.gds"],
+            [r"C:\Users\alice\project", "/home/runner/a.gds"],
         ),
         (
             "C:\\Users\\alice\\project\\\t/home/runner/a.gds",
-            [r"C:\\Users\\alice\\project\\", "/home/runner/a.gds"],
+            ["C:\\Users\\alice\\project\\", "/home/runner/a.gds"],
         ),
     ],
 )
-@pytest.mark.parametrize("ending", ["", '"}'], ids=["complete", "cut off"])
-def test_cli_scan_pairs_backslashes_before_reading_an_escape(
-    tmp_path, capsys, log, matches, ending
+@pytest.mark.parametrize("spelling", ["plain", "json", "truncated"])
+def test_cli_scan_distinguishes_separators_from_escapes(
+    tmp_path, capsys, log, matches, spelling
 ):
-    record = tmp_path / "record.json"
-    record.write_text(json.dumps({"log": log}).removesuffix(ending))
+    record = tmp_path / "record.log"
+    if spelling != "plain":
+        log = json.dumps({"log": log})
+        if spelling == "truncated":
+            log = log.removesuffix('"}')
+        matches = [match.replace("\\", "\\\\") for match in matches]
+    record.write_text(log)
     command = ["env-provenance", "scan", str(record)]
     status = 3 if matches else 0
 
@@ -155,7 +181,14 @@ def test_cli_scan_pairs_backslashes_before_reading_an_escape(
     assert main([*command, "--format", "json"]) == status
     payload = json.loads(capsys.readouterr().out)
     assert payload["leak_count"] == len(matches)
-    assert [leak["match"] for leak in payload["files"][0]["leaks"]] == matches
+    assert payload["files"][0]["leaks"] == [
+        {"kind": "home-path", "match": match, "line": 1} for match in matches
+    ]
+
+
+def test_assert_no_leaks_accepts_a_relative_windows_path(monkeypatch):
+    monkeypatch.setattr(ep, "_local_identifiers", lambda: [])
+    ep.assert_no_leaks({"path": r"project\t/home/runner/a.gds"})
 
 
 def test_find_leaks_preserves_trailing_backslashes_and_verbatim_identifiers():
