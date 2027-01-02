@@ -184,6 +184,72 @@ def test_fast_mapping_recovers_timing_from_the_dump(tmp_path, monkeypatch, nativ
     assert report["timing"]["delay_target_ps"] == 40000
 
 
+@pytest.mark.parametrize(
+    ("fast", "timeout_s", "stages"),
+    [
+        ("native", None, [".frontend.ys"]),
+        ("inline", 60, [".pre_abc.ys", ".generic_abc.ys"]),
+        (None, 60, [".pre_abc.ys", ".generic_abc.ys"]),
+    ],
+)
+def test_split_capture_scripts_omit_the_checkout_path(
+    tmp_path, fast, timeout_s, stages
+):
+    """Yosys splits unquoted paths at whitespace, so each stage has to name
+    files relative to its own working directory (#12647)."""
+    repo = tmp_path / "chip project"
+    run_dir = repo / ".klt/synthesize/run"
+    run_dir.mkdir(parents=True)
+    script = run_dir / "synth_gcd.ys"
+    scripts = synthesize._write_script(
+        script_path=str(script),
+        sources=[str(repo / "rtl/gcd.v")],
+        hdl_toplevel="gcd",
+        liberty_path="/pdk/cells.lib",
+        stats_path=str(run_dir / "gcd_stats.json"),
+        netlist_path=str(run_dir / "gcd_synth.v"),
+        constr_path=str(run_dir / "gcd_abc.constr"),
+        abc_log_path=str(run_dir / "gcd_abc.log"),
+        latch_techmap_path=str(run_dir / "gcd_latch_map.v"),
+        pre_map_stats_path=str(run_dir / "gcd_pre_map_stats.json"),
+        repo_root=str(repo),
+        pdk_root="/pdk",
+        abc_fast=fast,
+        abc_timeout_s=timeout_s,
+        stats_capture=recovery.AbcStatsCapture(None, str(run_dir / "stats.txt")),
+    )
+
+    assert Path(scripts.tail) == script.with_suffix(".run.ys")
+    for path in run_dir.glob("*.ys"):
+        assert str(tmp_path) not in path.read_text()
+
+    first = script.with_suffix(stages[0])
+    front = synthesize.run_script_path(str(first))
+    assert scripts.frontend == front
+    assert "read_verilog -nowb rtl/gcd.v\n" in Path(front).read_text()
+    written = [
+        line.split()[1]
+        for stage in stages
+        for line in script.with_suffix(stage).read_text().splitlines()
+        if line.startswith("write_rtlil ")
+    ]
+    tail = Path(scripts.tail).read_text()
+    checkpoint = Path(written[-1])
+    assert checkpoint.parent == Path(".klt/synthesize/run")
+    assert f"read_rtlil {checkpoint.name}\n" in tail
+    for line in (
+        "techmap -map gcd_latch_map.v",
+        "tee -q -o gcd_pre_map_stats.json stat -json -top gcd",
+        "tee -q -o gcd_stats.json stat -liberty /pdk/cells.lib -json -top gcd",
+        "write_verilog -noattr gcd_synth.v",
+    ):
+        assert f"{line}\n" in tail
+    assert "tee -q -o gcd_abc.log abc -liberty /pdk/cells.lib" in tail
+    assert " -constr gcd_abc.constr" in tail
+    if timeout_s is None:
+        assert " -encfile gcd_fsm.enc\n" in tail
+
+
 def test_native_engine_keeps_the_repo_root_cwd_and_stages_nothing(
     tmp_path, monkeypatch
 ):

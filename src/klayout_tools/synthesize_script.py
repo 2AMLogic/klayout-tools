@@ -95,27 +95,27 @@ _RUN_SCRIPT_HEADER = (
 )
 
 #: Issue #7010: the commit-safe form's header when the runnable sibling is
-#: needed for a reason other than :data:`PDK_ROOT_TOKEN` substitution -- the
-#: statistics-dump capture executes Yosys from the run directory, so the
-#: sibling additionally carries absolute paths where the commit form keeps
-#: issue #1844's repo-relative ones (no token is involved when the liberty
-#: resolved outside the PDK install root).
+#: needed for a reason other than :data:`PDK_ROOT_TOKEN` substitution. The
+#: statistics-dump capture executes Yosys from the run directory, where issue
+#: #1844's repo-relative paths do not resolve.
 _COMMIT_RUNNABLE_HEADER = (
     "# Commit-safe form: paths below are repo-relative (absolute when the\n"
     "# file they name lives outside the repository). The runnable sibling\n"
-    "# '{run_script}' (issue #7010) additionally carries this machine's\n"
-    "# absolute paths so Yosys can run from the run directory; commit this\n"
-    "# file, run that one.\n"
+    "# '{run_script}' (issue #7010) names the same files for a Yosys\n"
+    "# process started in the run directory; commit this file, run that one.\n"
 )
 
-#: Issue #7010: the runnable sibling's header for the no-token capture case
-#: (its reason for existing is the run-directory execution and absolute
-#: paths, not :data:`PDK_ROOT_TOKEN` substitution).
-_RUN_ABSOLUTE_HEADER = (
-    "# Machine-local runnable form of '{script}' (issue #7010): every path\n"
-    "# is absolute and Yosys runs from this run's own directory (as\n"
-    "# `klt synthesize` does) so ABC's statistics dump lands beside it. NOT\n"
+#: Issue #7010: the runnable sibling's header for the no-token capture case.
+_RUN_LOCAL_HEADER = (
+    "# Machine-local runnable form of '{script}' (issue #7010). NOT\n"
     "# commit-safe; commit '{script}' instead.\n"
+)
+
+#: Added to either runnable header when the capture staged its own lines.
+_RUN_CWD_HEADER = (
+    "# Start Yosys in this file's directory, as `klt synthesize` does:\n"
+    "# relative paths below resolve there and ABC writes its statistics\n"
+    "# dump to the working directory (issue #7010).\n"
 )
 
 
@@ -194,7 +194,7 @@ def _publish_script(
     if pdk_root is None or PDK_ROOT_TOKEN not in script_text:
         # Issue #7010: without a token there is normally nothing to
         # rehydrate, so no sibling -- unless the statistics-dump capture
-        # needs a runnable form whose paths are absolute (`run_lines`).
+        # needs a form that runs from the run directory (`run_lines`).
         if run_lines is None:
             _write_script_text(script_path, script_text)
             return script_path
@@ -206,7 +206,8 @@ def _publish_script(
         )
         _write_script_text(
             run_path,
-            _RUN_ABSOLUTE_HEADER.format(script=os.path.basename(script_path))
+            _RUN_LOCAL_HEADER.format(script=os.path.basename(script_path))
+            + _RUN_CWD_HEADER
             + "\n".join(run_lines)
             + "\n",
         )
@@ -222,6 +223,7 @@ def _publish_script(
     _write_script_text(
         run_path,
         _RUN_SCRIPT_HEADER.format(script=os.path.basename(script_path))
+        + ("" if run_lines is None else _RUN_CWD_HEADER)
         + rehydrate_script_text(run_text, pdk_root=pdk_root),
     )
     return run_path
@@ -364,11 +366,12 @@ def _write_script_lines(
     dff_dont_use_globs: tuple[str, ...] = (),
     state: StateOptions = DEFAULT_STATE,
 ) -> tuple[list[str], list[str]]:
-    """One full ``(frontend, tail)`` line set for :func:`_write_script`, in
-    the path form ``repo_root`` selects (issue #1844's repo-relative commit
-    form, or the absolute run form issue #7010's capture executes from the
-    run directory). Extracted from the docstring-heavy :func:`_write_script`
-    to keep that function inside the repo's complexity ratchet.
+    """One full ``(frontend, tail)`` line set for :func:`_write_script`.
+    Files inside ``repo_root`` are named relative to it: the repo root for
+    issue #1844's commit form, the run directory for the form issue #7010's
+    capture executes there, ``None`` for absolute paths throughout.
+    Extracted from the docstring-heavy :func:`_write_script` to keep that
+    function inside the repo's complexity ratchet.
 
     Issue #10908: the frontend runs ``proc`` after ``hierarchy`` and ends
     with one ``setattr`` that copies a register wire's ``keep`` attribute
@@ -408,8 +411,7 @@ def _write_script_lines(
         dont_use_globs=dont_use_globs,
         repo_root=repo_root,
         # Issue #11667: the genlib is a run artifact beside the script, so
-        # it takes the same path form as every other one (repo-relative in
-        # the commit form, absolute in the runnable sibling).
+        # it takes the same path form as every other one.
         genlib_text=None if genlib_path is None else path(genlib_path),
     )
 

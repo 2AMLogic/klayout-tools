@@ -325,8 +325,8 @@ def gf180_fast(tmp_path):
     if not liberty.is_file():
         pytest.skip(f"requires {library} at {corner}")
 
-    def run(top, source, *, verify=False, **options):
-        path = tmp_path / "request.json"
+    def run(top, source, *, checkout=tmp_path, verify=False, **options):
+        path = checkout / "request.json"
         path.write_text(
             json.dumps(
                 _base_request(
@@ -362,11 +362,14 @@ def test_fast_gf180_signed_divider(tmp_path, gf180_fast):
 
 @pytest.mark.skipif(not shutil.which("iverilog"), reason="requires Icarus Verilog")
 @pytest.mark.parametrize("options", [{}, {"abc_timeout_s": 60}])
+@pytest.mark.parametrize("checkout", ["chip", "chip project"])
 def test_fast_capture_preserves_readmemh_cwd(
-    tmp_path, monkeypatch, gf180_fast, options
+    tmp_path, monkeypatch, gf180_fast, options, checkout
 ):
-    """Yosys falls back to rtl/data.hex if the cwd hides the repo's ROM."""
-    (tmp_path / ".git").mkdir()
+    """Yosys falls back to rtl/data.hex if the cwd hides the repo's ROM. It
+    also splits an unquoted path at the space in the checkout's name."""
+    tmp_path /= checkout
+    (tmp_path / ".git").mkdir(parents=True)
     (tmp_path / "rtl").mkdir()
     (tmp_path / "data.hex").write_text("11 2a dd 31 40 15 be cb\n")
     (tmp_path / "rtl/data.hex").write_text("a0 52 34 5a 70 7b 8f 13\n")
@@ -379,7 +382,8 @@ def test_fast_capture_preserves_readmemh_cwd(
     monkeypatch.chdir(tmp_path)
     # Exercise WASI capture even on native CI, keeping both Yosys passes real.
     monkeypatch.setattr(synthesize_abc_timing, "yosys_loses_abc_stdout", lambda: True)
-    report = gf180_fast("rom", "rtl/rom.v", verify=True, **options)
+    report = gf180_fast("rom", "rtl/rom.v", checkout=tmp_path, verify=True, **options)
+    assert report["timing"]["critical_path_ps"] > 0
     assert report["equivalence"]["status"] == "equivalent"
     run_dir = (tmp_path / report["script_path"]["path"]).parent
     assert (run_dir / "stats.txt").is_file()

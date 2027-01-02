@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -128,127 +130,128 @@ class AbcTimeout(SynthesizeError):
 MappingScripts = str | SplitMapping | StagedMapping
 
 
+def _requested_encfile(path: str | None, state: StateOptions) -> str | None:
+    """The FSM encoding map to ask ``synth`` for. ``state.preserve_state``
+    requests none and removes any already at ``path`` (issue #12093)."""
+    if path is None or not state.preserve_state:
+        return path
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError as exc:
+        raise SynthesizeError(
+            f"could not remove stale FSM encoding map '{path}': {exc}"
+        ) from exc
+    return None
+
+
 def write_mapping(
     script_path: str,
-    frontend: list[str],
-    tail: list[str],
+    render: Callable[..., tuple[list[str], list[str]]],
     top: str,
     fast: FastMode,
     timeout_s: float | None,
     *,
     repo_root: str | None,
     pdk_root: str | None,
-    split_frontend: bool = False,
-    run_frontend: list[str] | None = None,
-    run_tail: list[str] | None = None,
+    capture: bool = False,
     encfile_path: str | None = None,
     state: StateOptions = DEFAULT_STATE,
 ) -> MappingScripts:
-    """Write the mapping scripts. ``encfile_path`` (issue #10176) is the
-    absolute FSM encoding map path ``synth -encfile`` writes; it takes the
-    same path form as every other embedded output path (repo-relative in the
-    commit form, absolute in the runnable one). ``state.preserve_state``
-    requests no map and removes any already at that path (issue #12093)."""
+    """Write the mapping scripts from ``render(repo_root=...)``'s frontend and
+    tail lines.
+
+    Scripts carry unquoted paths, which Yosys splits at whitespace. Keep the
+    checkout's own path out of them by naming files relative to the directory
+    each script runs in (#12647). Stages before the Liberty pass run from
+    ``repo_root``, so they use the commit form. With ``capture`` the script
+    holding that pass runs from the run directory and its runnable sibling is
+    rendered for that directory. When one captured script does everything it
+    also reads the RTL there, and keeps absolute paths.
+
+    ``encfile_path`` (issue #10176) is the absolute FSM encoding map path
+    ``synth -encfile`` writes."""
     from .synthesize_script import _publish_script, _script_path_text
 
-    if state.preserve_state and encfile_path is not None:
-        try:
-            Path(encfile_path).unlink(missing_ok=True)
-        except OSError as exc:
-            raise SynthesizeError(
-                f"could not remove stale FSM encoding map '{encfile_path}': {exc}"
-            ) from exc
-        encfile_path = None
+    encfile_path = _requested_encfile(encfile_path, state)
+    script = Path(script_path)
+    run_dir = str(script.parent)
 
-    def encfile(repo: str | None) -> str | None:
-        return (
-            _script_path_text(encfile_path, repo_root=repo)
-            if encfile_path is not None
-            else None
+    def local(name: str, root: str | None) -> str:
+        return _script_path_text(os.path.join(run_dir, name), repo_root=root)
+
+    def encfile(root: str | None) -> str | None:
+        if encfile_path is None:
+            return None
+        return _script_path_text(encfile_path, repo_root=root)
+
+    def synth(root: str | None) -> list[str]:
+        return synth_lines(top, fast, encfile(root), **asdict(state))
+
+    def publish_stage(name: str, lines: list[str]) -> str:
+        return _publish_script(str(script.with_suffix(name)), lines, pdk_root)
+
+    def publish_mapping(
+        head: Callable[[str | None], list[str]], run_root: str | None = run_dir
+    ) -> str:
+        def lines(root: str | None) -> list[str]:
+            return head(root) + render(repo_root=root)[1]
+
+        # Without a repo the commit form is already absolute.
+        needs_run_form = capture and repo_root is not None
+        return _publish_script(
+            script_path,
+            lines(repo_root),
+            pdk_root,
+            run_lines=lines(run_root) if needs_run_form else None,
         )
 
-    script = Path(script_path)
-
-    def path_text(path: Path, repo: str | None) -> str:
-        return _script_path_text(str(path), repo_root=repo)
-
+    frontend = render(repo_root=repo_root)[0]
     if timeout_s is None:
+        if not capture or fast is None:
+            return publish_mapping(
+                lambda root: render(repo_root=root)[0] + synth(root), run_root=None
+            )
         # The fast WASI path needs two working directories. Checkpoint just
         # after elaboration, before synth expands the design into gates.
-        pre_script = None
-        if split_frontend:
-            checkpoint = script.parent / f"{top}_frontend.il"
-            relative = path_text(checkpoint, repo_root)
-            pre_script = _publish_script(
-                str(script.with_suffix(".frontend.ys")),
-                [*frontend, f"write_rtlil {relative}"],
-                pdk_root,
-            )
-            frontend = [f"read_rtlil {relative}"]
-            run_frontend = (
-                [f"read_rtlil {path_text(checkpoint, None)}"]
-                if run_frontend is not None
-                else None
-            )
-        synth = synth_lines(top, fast, encfile(repo_root), **asdict(state))
-        run_lines = None
-        if run_frontend is not None:
-            run_synth = synth_lines(top, fast, encfile(None), **asdict(state))
-            run_lines = run_frontend + run_synth + (run_tail or [])
-        tail_script = _publish_script(
-            script_path,
-            frontend + synth + tail,
-            pdk_root,
-            run_lines=run_lines,
+        checkpoint = f"{top}_frontend.il"
+        return SplitMapping(
+            publish_stage(
+                ".frontend.ys",
+                [*frontend, f"write_rtlil {local(checkpoint, repo_root)}"],
+            ),
+            publish_mapping(
+                lambda root: [f"read_rtlil {local(checkpoint, root)}", *synth(root)]
+            ),
         )
-        return SplitMapping(pre_script, tail_script) if pre_script else tail_script
 
     netlist = script.parent / f"{top}_pre_abc.v"
     stats = script.parent / f"{top}_pre_abc.json"
-
-    def script_lines(
-        active_frontend: list[str], active_tail: list[str], repo: str | None
-    ):
-        before = path_text(netlist.with_suffix(".il"), repo)
-        after = path_text(script.parent / f"{top}_post_abc.il", repo)
-        enc = (
-            ""
-            if encfile_path is None
-            else f" -encfile {path_text(Path(encfile_path), repo)}"
-        )
-        pre = [
-            *active_frontend,
-            f"synth -noabc -top {top}{state.synth_flags}{enc}",
+    before = local(f"{top}_pre_abc.il", repo_root)
+    post_abc = f"{top}_post_abc.il"
+    enc = encfile(repo_root)
+    enc_flag = "" if enc is None else f" -encfile {enc}"
+    pre_script = publish_stage(
+        ".pre_abc.ys",
+        [
+            *frontend,
+            f"synth -noabc -top {top}{state.synth_flags}{enc_flag}",
             f"write_rtlil {before}",
             # The checkpoint netlist and its counts name real cell types.
             *state.restore_lines(),
-            f"write_verilog -noattr {path_text(netlist, repo)}",
-            f"tee -q -o {path_text(stats, repo)} stat -json -top {top}",
-        ]
-        generic = [f"read_rtlil {before}", generic_abc(fast), f"write_rtlil {after}"]
-        return pre, generic, [f"read_rtlil {after}", "opt -fast", *active_tail]
-
-    commit_pre, commit_generic, commit_tail = script_lines(frontend, tail, repo_root)
-    run_triple = None
-    if run_frontend is not None and repo_root is not None:
-        run_triple = script_lines(run_frontend or [], run_tail or [], None)
-    pre_script = _publish_script(
-        str(script.with_suffix(".pre_abc.ys")),
-        commit_pre,
-        pdk_root,
-        run_lines=run_triple[0] if run_triple else None,
+            f"write_verilog -noattr {local(netlist.name, repo_root)}",
+            f"tee -q -o {local(stats.name, repo_root)} stat -json -top {top}",
+        ],
     )
-    generic_script = _publish_script(
-        str(script.with_suffix(".generic_abc.ys")),
-        commit_generic,
-        pdk_root,
-        run_lines=run_triple[1] if run_triple else None,
+    generic_script = publish_stage(
+        ".generic_abc.ys",
+        [
+            f"read_rtlil {before}",
+            generic_abc(fast),
+            f"write_rtlil {local(post_abc, repo_root)}",
+        ],
     )
-    tail_script = _publish_script(
-        script_path,
-        commit_tail,
-        pdk_root,
-        run_lines=run_triple[2] if run_triple else None,
+    tail_script = publish_mapping(
+        lambda root: [f"read_rtlil {local(post_abc, root)}", "opt -fast"]
     )
     return StagedMapping(
         pre_script, generic_script, tail_script, netlist, stats, timeout_s

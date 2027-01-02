@@ -323,9 +323,11 @@ what a cwd-relative `$readmemh` in the RTL resolves against; when no
 repo is found for the request at all, every embedded path stays absolute and
 the script is run with no `cwd` override, exactly as before this change (see
 "cwd-independence" below). On WASI the invocation that captures ABC
-statistics runs from the run directory with absolute paths. Fast mapping
-and runs with a generic ABC timeout elaborate the RTL separately first
-(see "Which `yosys` matters" above).
+statistics runs from the run directory. Fast mapping and runs with a generic
+ABC timeout elaborate the RTL separately first (see "Which `yosys` matters"
+above), and their mapping script names its files relative to the run
+directory. The checkout path can therefore contain a space, as on native
+Yosys. Default capture in a single script uses absolute paths.
 
 **The resolved liberty, and `$PDK_ROOT` rehydration (issue #1870).** A PDK
 install essentially never lives inside the repo, so repo-relative rewriting
@@ -389,9 +391,9 @@ explicit and local: the same `repo_root` is both the rewrite base and the
 `cwd` the script is run with. That pairing is the rule on every native
 `yosys`. Only a WASI-sandboxed engine (identified by its `yosys -V` line,
 issue #9249) stages the statistics-dump capture (issue #7010), and only then
-does the script containing the Liberty pass run from its own run directory,
-with absolute paths. A separate frontend script keeps the original working
-directory for the production run or trial.
+does the script containing the Liberty pass run from its own run directory.
+A separate frontend script keeps the original working directory for the
+production run or trial.
 
 ### Read order and generated-name numbers
 
@@ -564,7 +566,7 @@ and `run_id` still identifies the retained directory next to that request.
 | --- | --- |
 | `synth_<top>.ys` | The generated Yosys script (`script_path` in the response) — the **commit-safe** form, with the liberty written as `$PDK_ROOT/…` (issue #1870). |
 | `synth_<top>.frontend.ys` / `<top>_frontend.il` | Fast WASI capture without an ABC timeout. The first script saves the elaborated design as RTLIL for `synth_<top>.ys`. To replay, run the frontend from the original working directory first, using its `.run.ys` sibling if present. |
-| `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — on a WASI-sandboxed engine (issue #7010, #9249) the capture makes the sibling exist for its own sake, carrying absolute paths so Yosys can execute from the run directory. |
+| `synth_<top>.run.ys` | The rehydrated, **runnable** sibling (`run_script_path` in the response) — identical apart from its header block and the substituted absolute liberty path. This is the script Yosys is invoked on; it is machine-specific, so commit `synth_<top>.ys` instead. Absent (and `run_script_path` equal to `script_path`) when the liberty resolved outside the PDK install root, no token was written, **and** no statistics-dump capture was staged — on a WASI-sandboxed engine (issue #7010, #9249) the capture makes the sibling exist for its own sake, with paths that resolve from the run directory. Start Yosys there to replay it. |
 | `<top>_synth.v` | The mapped gate-level netlist (`netlist_path`). |
 | `<top>_fsm.enc` | The FSM encoding map `synth -encfile` wrote (issue #10176; `fsm_encoding_path` in the response): `.fsm <module> <signal>` and one `.map <RTL bits> <netlist bits>` line per state of every state machine Yosys re-encoded. Empty — and reported as `null` — when there was none. It is an input to a later `klt equiv`, not to this run's own proof: the gate reads it from the run directory. |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
@@ -3011,7 +3013,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `script_path` | object | The **commit-safe** mapping script, in the same `{path, scope}` shape as `netlist_path`. It uses repo-relative and `$PDK_ROOT`-relative paths (issue #1870). For fast WASI capture it names the second stage, after `synth_<top>.frontend.ys`. With [a generic ABC timeout](#generic-abc-timeout-and-pre-abc-checkpoint) it names the third stage. |
 | `netlist_name_map` | object, optional | On a completed `synthesis.preserve_state: true` run, maps normalized netlist names to the original Yosys identifiers. An empty object means no identifier needed renaming. See [Keeping every register and state encoding](#keeping-every-register-and-state-encoding-synthesispreserve_state). |
 | `fsm_encoding_path` | object \| null | The FSM encoding map `synth -encfile` wrote (issue #10176), `<top>_fsm.enc` beside the netlist, in the same `{path, scope}` shape as `netlist_path` — the recoding of every state machine Yosys detected, in Yosys's own `.fsm`/`.map` text. `null` when none was recoded (Yosys then leaves an empty file, which the response does not name), and always `null` with [`synthesis.preserve_state`](#keeping-every-register-and-state-encoding-synthesispreserve_state). Synthesis output is unchanged by it. Name the file as a [`klt equiv`](equiv.md) request's `fsm_encoding` to prove the RTL against this netlist or a post-route netlist derived from it. Additive field, no `schema_version` bump. Run-scoped bookkeeping for `--rerun`: it lives under the run directory, so it is dropped from that diff like `netlist_path`. |
-| `run_script_path` | object | The runnable form of the same stage as `script_path`, in the same `{path, scope}` shape. Yosys receives a machine-specific `synth_<top>.run.ys` sibling when it needs the real Liberty path substituted for `$PDK_ROOT` or absolute paths for WASI capture. Otherwise this equals `script_path` (issue #1870). |
+| `run_script_path` | object | The runnable form of the same stage as `script_path`, in the same `{path, scope}` shape. Yosys receives a machine-specific `synth_<top>.run.ys` sibling when it needs the real Liberty path substituted for `$PDK_ROOT` or paths that resolve from the run directory for WASI capture. Otherwise this equals `script_path` (issue #1870). |
 | `elaborated_design_path` | object | **Present only when `outputs.elaborated_design` is `true`** (issue #11250) — the design as elaborated, before any mapping, in the same `{path, scope}` shape as `netlist_path`: `<top>_elaborated.json` in the run directory, next to the netlist. Yosys `write_json` output, verbatim. See "[`elaborated_design`](#elaborated_design-the-design-before-mapping)". Additive field; no `schema_version` bump. |
 | `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, the liberty cells the design instantiates and the Verilog or LEF macro declarations, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
 | `elaborated_design_script_path` | object | The script that writes the design, `<top>_elaborated.ys` (issue #11250), the same `{path, scope}` shape as `script_path`, and like it the **commit-safe** form. It reads the retained Liberty interfaces from the numbered and combined `<top>_elaborated_cells*.il` files beside it. Additive field; no `schema_version` bump. |

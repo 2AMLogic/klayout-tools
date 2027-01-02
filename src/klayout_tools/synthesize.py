@@ -2427,8 +2427,8 @@ def _write_script(
 
     With ``stats_capture`` (#7010), the mapping script runs from the run
     directory so ABC writes its ``stime -pd`` dump there. Emit a runnable
-    sibling with absolute paths whenever the commit form uses repo-relative
-    ones, even without a PDK token.
+    sibling for that directory whenever the commit form uses repo-relative
+    paths, even without a PDK token.
 
     Return three scripts with an ABC budget, two for fast mapping with
     capture, otherwise the one script to execute. In a multi-script run
@@ -2454,11 +2454,8 @@ def _write_script(
     ``-dont_use`` flags on ``dfflibmap``, on both paths.
     """
     liberty_text = _script_liberty_text(liberty_path, pdk_root=pdk_root)
-    # Issue #7010: with the statistics-dump capture staged, the executed
-    # script must be runnable from the run directory (Yosys's cwd there is
-    # what makes ABC's `stats.txt` invocation-local), so the same line set
-    # is emitted twice: the commit-safe form below keeps issue #1844's
-    # repo-relative paths, and the run form carries absolute paths only.
+    # `write_mapping` renders the commit-safe form and, with the capture staged
+    # (issue #7010), a runnable one for the run directory.
     render = functools.partial(
         _write_script_lines,
         liberty_text=liberty_text,
@@ -2490,22 +2487,15 @@ def _write_script(
         flatten_command=flatten_command,
         state=state,
     )
-    frontend, tail = render(repo_root=repo_root)
-    run_frontend = run_tail = None
-    if stats_capture is not None and repo_root is not None:
-        run_frontend, run_tail = render(repo_root=None)
     return abc_stages.write_mapping(
         script_path,
-        frontend,
-        tail,
+        render,
         hdl_toplevel,
         abc_fast,
         abc_timeout_s,
         repo_root=repo_root,
         pdk_root=pdk_root,
-        split_frontend=stats_capture is not None and abc_fast is not None,
-        run_frontend=run_frontend,
-        run_tail=run_tail,
+        capture=stats_capture is not None,
         encfile_path=synthesize_abc.fsm_encoding_path(netlist_path, hdl_toplevel),
         state=state,
     )
