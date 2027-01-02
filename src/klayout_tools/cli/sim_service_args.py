@@ -15,6 +15,7 @@ from .. import sim_batch_service
 from ..sim import SimError, load_request, resolve_backend
 from ..sim_batch_estimate import format_usd
 from ..sim_batch_service_request import service_options
+from ..sim_report_destination import delivery_scope
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 #: Modes that estimate nothing: each submits nothing, or (``--batch-set``)
@@ -95,17 +96,21 @@ def with_service_options(
 ) -> Callable[..., int]:
     """Run a ``klt sim`` sweep with its ``--repo`` / ``--issue`` /
     ``--estimate-only`` in scope. ``--estimate-only`` is a dry run that also
-    reads the launch service's rates."""
+    reads the launch service's rates. The sweep says when its report is out
+    (:func:`~klayout_tools.sim_report_destination.report_delivered`)."""
 
     @functools.wraps(run)
     def wrapper(args: argparse.Namespace, *rest: Any, **kwargs: Any) -> int:
         estimate_only = getattr(args, "estimate_only", False)
         if estimate_only:
             args.dry_run = True
-        with service_options(
-            getattr(args, "service_repo", None),
-            getattr(args, "service_issue", None),
-            estimate_only,
+        with (
+            service_options(
+                getattr(args, "service_repo", None),
+                getattr(args, "service_issue", None),
+                estimate_only,
+            ),
+            delivery_scope(returning_delivers=False),
         ):
             return run(args, *rest, **kwargs)
 

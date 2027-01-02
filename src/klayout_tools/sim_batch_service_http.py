@@ -30,12 +30,13 @@ import re
 import stat
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import SplitResult, urlsplit
 
 from ._jsonnum import is_finite_number
+from .sim_batch_interrupt import RunStop
 from .sim_batch_service_errors import (
     BAD_RESPONSE_CODE,
     DOWNLOAD_FAILED_CODE,
@@ -173,7 +174,8 @@ class ServiceClient:
     Every route this client uses is safe to repeat: reads, and writes the
     service makes idempotent on the request id and admission. Lost responses,
     gateway errors and the service's own "retry" answers are retried a bounded
-    number of times, with the same body and precondition."""
+    number of times, with the same body and precondition. Once :attr:`stop` is
+    set nothing more is sent, not even a retry."""
 
     def __init__(
         self, settings: ServiceSettings, *, timeout: float = CALL_TIMEOUT_S
@@ -184,6 +186,7 @@ class ServiceClient:
             "Accept": "application/json",
         }
         self._timeout = timeout
+        self.stop = RunStop()
 
     def __repr__(self) -> str:
         return "ServiceClient(<launch service>)"
@@ -240,6 +243,7 @@ class ServiceClient:
             attempt += 1
             failure: ServiceError
             hint: float | None = None
+            self.stop.check()
             try:
                 status, payload, header = self._once(method, path, body, admission)
             except (OSError, http.client.HTTPException) as exc:
@@ -268,7 +272,8 @@ class ServiceClient:
             )
             if attempt >= RETRY_ATTEMPTS or waited + delay > RETRY_TOTAL_WAIT_S:
                 raise _gave_up(failure, attempt)
-            time.sleep(delay)  # looked up per call, so a test can replace it
+            # `time.sleep` is looked up per call, so a test can replace it.
+            self.stop.sleep(delay, time.sleep)
             waited += delay
 
 
@@ -357,10 +362,12 @@ def post_file(
     size: int,
     *,
     timeout: float = TRANSFER_TIMEOUT_S,
+    check: Callable[[], None] | None = None,
 ) -> None:
     """Send ``source`` as the ``file`` part of one presigned POST, streaming
     it. The store's policy fixes the object key and the exact size, so the
-    form fields are sent exactly as relayed, before the file."""
+    form fields are sent exactly as relayed, before the file. ``check`` is
+    called before each chunk and ends the transfer by raising."""
     parts = _transfer_parts(url, "the upload URL")
     boundary = uuid.uuid4().hex
     head = _form_head(boundary, fields, "input")
@@ -373,6 +380,8 @@ def post_file(
         conn.endheaders(head)
         with open(source, "rb") as handle:
             while chunk := handle.read(_CHUNK):
+                if check is not None:
+                    check()
                 conn.send(chunk)
         conn.send(tail)
         response = conn.getresponse()
@@ -392,10 +401,16 @@ def post_file(
 
 
 def get_file(
-    url: Any, destination: str, size: int, *, timeout: float = TRANSFER_TIMEOUT_S
+    url: Any,
+    destination: str,
+    size: int,
+    *,
+    timeout: float = TRANSFER_TIMEOUT_S,
+    check: Callable[[], None] | None = None,
 ) -> None:
     """Fetch one presigned GET into ``destination``, through a temporary
-    file beside it, and require the announced byte count."""
+    file beside it, and require the announced byte count. ``check`` is called
+    before each chunk and ends the transfer by raising."""
     parts = _transfer_parts(url, "the output URL")
     partial = f"{destination}.part"
     conn = _connection(parts, timeout)
@@ -410,6 +425,8 @@ def get_file(
             raise _rejected("download", response.status, raw, DOWNLOAD_FAILED_CODE)
         with open(partial, "wb") as handle:
             while chunk := response.read(_CHUNK):
+                if check is not None:
+                    check()
                 handle.write(chunk)
                 count += len(chunk)
     except (OSError, http.client.HTTPException) as exc:

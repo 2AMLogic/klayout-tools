@@ -9218,12 +9218,21 @@ run not yet seen to finish is kept in `<outdir>/batch-service-requests.json`
 with its job IDs and the exact requests posted. The same request run again
 from the same output directory posts them again unchanged, whatever the
 service's rates are by then, and the service answers with the requests it
-already holds. Stopping the client with Ctrl-C during staging, queueing or
-polling leaves the request with the service.
+already holds.
 
+- **Ctrl-C or SIGTERM** while jobs are staged, queued or running ends the
+  command with `batch_client_interrupted` and leaves the requests with the
+  service. A run split into several jobs stops as a whole: nothing more is
+  uploaded, marked ready or submitted, no partial report is written, and every
+  ID is kept, those of finished jobs included.
 - A run split into several jobs keeps every ID until the whole result is in.
   If one job is lost, the next run collects the finished ones again and does
   not run them again.
+- The IDs are dropped only once the report is written (`report.json` or
+  `--report-out`, and stdout) or, from Python, once `run_sim` returns it. If
+  the report cannot be written, or the collected result is refused, a notice
+  says the IDs stay on record. The same command then collects the result
+  again and runs nothing. To run the jobs anew, use another output directory.
 - Settings that only steer the client do not make it a different run:
   `poll_interval_s`, `poll_timeout_s`, `interrupted_grace_s`,
   `capacity_wait_s`, `max_concurrent_jobs` and `job_ceiling_check`. Neither do

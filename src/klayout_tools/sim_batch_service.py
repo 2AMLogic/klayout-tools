@@ -45,6 +45,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_contract_jobspec import _default_batch_poll_timeout_s
+from .sim_batch_interrupt import interruptible_wait
 from .sim_batch_job_timeout import resolve_poll_interval_s, resolve_poll_timeout_s
 from .sim_batch_knobs import _resolve_interrupted_grace_s, _resolve_runner_version_check
 from .sim_batch_models import _validate_batch_models_lib, _validate_batch_pdk_root
@@ -71,9 +72,18 @@ from .sim_batch_service_submit import (
 )
 from .sim_errors import SimError
 from .sim_remote import ShardResult, _run_sharded
+from .sim_report_destination import on_delivery
 
 if TYPE_CHECKING:
     from .sim_corner_point import CornerPoint
+
+
+_SPLIT_INTERRUPTED = (
+    "while waiting on the run's jobs. Nothing more is submitted, and the requests "
+    "already made are left with the launch service and on record. Run the same "
+    "command again to re-attach to them, or withdraw one with `klt sim --cancel "
+    f"JOB_ID --backend {BACKEND}`"
+)
 
 
 def as_sim_error(exc: BatchError) -> SimError:
@@ -297,14 +307,19 @@ def _run_jobs(run: _Run, measurements_spec: list[dict[str, Any]]) -> ShardResult
         run.prepare()
         run.submit_all()
         if len(run.jobs) == 1:
-            return run.run(run.jobs[0])
-        merged = merge(run_shard, run.order)
-        if run.order != run.jobs:
-            merged = merge(replay_shard, run.jobs)
+            result = run.run(run.jobs[0])
+        else:
+            # An interrupt ends the run, as it does a single job's: the workers
+            # stop where they are and every id is kept for the next run.
+            with interruptible_wait("", _SPLIT_INTERRUPTED, run.client.stop.set):
+                result = merge(run_shard, run.order)
+                if run.order != run.jobs:
+                    result = merge(replay_shard, run.jobs)
         if run.refused is not None:
             # A merged report would call it one lost shard among good ones. The
             # finished jobs keep their ids, so a re-run collects them again.
             raise run.refused
-        return merged
     finally:
         run.finish()
+    on_delivery(run.settle)
+    return result

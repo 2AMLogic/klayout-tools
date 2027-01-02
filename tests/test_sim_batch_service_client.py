@@ -67,8 +67,10 @@ def test_the_services_retry_hint_sets_the_pause(worker, monkeypatch):
     )
 
     assert status == 200 and config["stage"] == 1
-    assert pauses[0] == fixture("error-request-unknown")["retry_after_s"]
-    assert 0 < pauses[1] <= 30
+    # Slept a second at a time, so that an interrupt ends a pause early.
+    hint = fixture("error-request-unknown")["retry_after_s"]
+    assert pauses[:hint] == [1.0] * hint
+    assert 0 < sum(pauses[hint:]) <= 30 and max(pauses) <= 1.0
 
 
 def test_an_answer_that_is_not_json_is_a_bad_response(worker):

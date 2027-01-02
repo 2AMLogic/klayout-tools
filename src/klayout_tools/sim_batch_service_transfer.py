@@ -26,9 +26,11 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 from ._jsonnum import is_int
+from .sim_batch_interrupt import RunStop
 from .sim_batch_service_admission import Admission
 from .sim_batch_service_errors import (
     BAD_RESPONSE_CODE,
@@ -163,7 +165,7 @@ def _final_outputs(document: dict[str, Any]) -> Any:
 
 
 class Transfers:
-    """The upload and download loops of one request."""
+    """The upload and download loops of one request, ended by ``stop``."""
 
     def __init__(
         self,
@@ -171,14 +173,19 @@ class Transfers:
         *,
         interval_s: float,
         now: Callable[[], datetime] = _utc_now,
-        post: Callable[..., None] = post_file,
-        get: Callable[..., None] = get_file,
+        post: Callable[..., None] | None = None,
+        get: Callable[..., None] | None = None,
+        stop: RunStop | None = None,
     ) -> None:
         self._admission = admission
         self._pause_s = min(max(interval_s, _POLL_MIN_S), _POLL_MAX_S)
         self._now = now
-        self._post = post
-        self._get = get
+        self._stop = stop or RunStop()
+        self._post = post or partial(post_file, check=self._stop.check)
+        self._get = get or partial(get_file, check=self._stop.check)
+
+    def _pause(self) -> None:
+        self._stop.sleep(self._pause_s, time.sleep)
 
     def read(self) -> dict[str, Any]:
         """The request as the service holds it now."""
@@ -210,7 +217,7 @@ class Transfers:
                 and not expired(entry.get("expires_at"), self._now())
             ):
                 return offered, generation
-            time.sleep(self._pause_s)
+            self._pause()
             document = self.ask_uploads() if poll % REASK_EVERY == 0 else self.read()
         raise ServiceError(
             "the launch service offered no upload URL for an input",
@@ -233,6 +240,7 @@ class Transfers:
                     )
                     entry = offered[item.path]
                 fields = entry.get("fields")
+                self._stop.check()
                 try:
                     self._post(
                         entry.get("url"),
@@ -289,7 +297,7 @@ class Transfers:
         URLs expired gets new ones."""
         for poll in range(URL_POLLS):
             if poll:
-                time.sleep(self._pause_s)
+                self._pause()
             if poll % REASK_EVERY == 0:
                 document = self._admission.post("outputs", what="ask for the outputs")
             else:

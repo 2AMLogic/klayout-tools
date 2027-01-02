@@ -7,7 +7,10 @@ A request holds budget until the service says otherwise, so each job ends an
 invocation in one of three ways and only the last two let go of its id:
 ``open`` (it may still hold budget, run, or have results to fetch),
 ``collected`` (its result is in) or ``released`` (the service refused it
-outright, or confirmed that it ended and no result of it is coming).
+outright, or confirmed that it ended and no result of it is coming). A
+collected job's id goes only when every job's result is in **and** the report
+made of them has reached the caller: until then this record is all that is
+left of a result already paid for.
 
 Under a limit on concurrent jobs a job is submitted when its turn comes, not
 before: the service counts its queue time from the submission.
@@ -302,33 +305,50 @@ class _Submission:
         for job in changed:
             self._replace(job, "its inputs have changed since")
 
-    def _save(self) -> None:
-        """Record the run. Jobs still waiting for their turn were never posted
-        and are recorded without an id."""
+    def _save(self, *, delivered: bool = False) -> None:
+        """Record the run, or forget it once it was ``delivered``. Jobs still
+        waiting for their turn were never posted and are recorded without an
+        id."""
         with self._saving:
-            held = [job for job in self.jobs if job.outcome != COLLECTED]
             self.open_requests.save(
                 self.asked,
                 [
                     RecordedJob(len(job.points), job.job_id, job.recorded or job.body)
-                    if job.due and held and job.outcome != RELEASED
+                    if job.due and not delivered and job.outcome != RELEASED
                     else RecordedJob(len(job.points))
                     for job in self.jobs
                 ],
             )
 
+    def _save_ending(self, *, delivered: bool) -> None:
+        try:
+            self._save(delivered=delivered)
+        except SimError as exc:
+            # The ids on file are still good: a re-run only finds more of them.
+            print_diagnostic(f"klt sim: notice: {exc}")
+
     def finish(self) -> None:
-        """Record how the jobs ended: the run is forgotten once every result
-        is in, and until then only released requests lose their ids."""
+        """Record how the jobs ended. Only released requests lose their ids."""
         for job in self.jobs:
             if job.staging is not None:
                 job.staging.cleanup()
             job.due = job.recorded is not None or job.sent
-        try:
-            self._save()
-        except SimError as exc:
-            # The ids on file are still good: a re-run only finds more of them.
-            print_diagnostic(f"klt sim: notice: {exc}")
+        self._save_ending(delivered=False)
+
+    def settle(self, delivered: bool) -> None:
+        """Forget the run if every result is in and its report was
+        ``delivered``. Otherwise the ids stay, and a re-run collects."""
+        if any(job.outcome != COLLECTED for job in self.jobs):
+            return
+        if delivered:
+            self._save_ending(delivered=True)
+            return
+        print_diagnostic(
+            "klt sim: notice: the results were collected but no report of them was "
+            f"delivered, so {', '.join(job.job_id for job in self.jobs)} stay on "
+            "record: the same command collects them again and runs nothing. To run "
+            "them anew, use another output directory"
+        )
 
     def _reattach(self, job: _Job) -> None:
         """Post a recorded job's body again. One that is over without a result

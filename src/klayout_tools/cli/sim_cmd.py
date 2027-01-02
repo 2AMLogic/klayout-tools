@@ -44,6 +44,7 @@ from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
 from ..sim_batch_matching import ReuseUsageError
 from ..sim_errors import keeping_request_strings
+from ..sim_report_destination import report_delivered
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
 from . import _sim_portable, sim_slice_args
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
@@ -222,6 +223,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
         )
         printer = partial(renderer, outdir=_list_outdir(args, report["mode"]))
     emit_success(report, args.format, printer)
+    report_delivered()
     return _exit_code_for(report, deck_mode)
 
 

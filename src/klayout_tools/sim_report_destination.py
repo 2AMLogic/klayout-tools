@@ -3,12 +3,16 @@
 The execution paths reserve their recovery files before touching them and
 enable error reports at the boundary between preflight and execution.
 Library calls and batch-set members have no single-request destination.
+
+It also says when a run's report was **delivered**: written out by the CLI, or
+returned to a library caller. What a run must keep until then, because it is
+the only way back to a result already paid for, waits for :func:`on_delivery`.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -98,3 +102,50 @@ def validate_report_path(resolved: str) -> None:
     """Check the locked destination again in case an alias changed during the run."""
     if (destination := _destination.get()) is not None:
         destination.validate(resolved)
+
+
+_awaiting_delivery: ContextVar[list[Callable[[bool], None]] | None] = ContextVar(
+    "sim_awaiting_delivery", default=None
+)
+
+
+@contextmanager
+def delivery_scope(*, returning_delivers: bool = True) -> Iterator[None]:
+    """Bound one run's delivery. The outermost scope decides it: returning
+    from a library call hands the report over, while the CLI has still to
+    write it and says so with :func:`report_delivered`. Leaving any other way
+    delivers nothing."""
+    if _awaiting_delivery.get() is not None:
+        yield
+        return
+    token = _awaiting_delivery.set([])
+    try:
+        yield
+        if returning_delivers:
+            report_delivered()
+    finally:
+        try:
+            _settle(False)
+        finally:
+            _awaiting_delivery.reset(token)
+
+
+def on_delivery(settle: Callable[[bool], None]) -> None:
+    """Call ``settle`` once it is known whether the run's report was delivered.
+    Outside any scope the caller is handed the result itself."""
+    waiting = _awaiting_delivery.get()
+    if waiting is None:
+        settle(True)
+    else:
+        waiting.append(settle)
+
+
+def report_delivered() -> None:
+    """The run's report is where the caller asked for it."""
+    _settle(True)
+
+
+def _settle(delivered: bool) -> None:
+    waiting = _awaiting_delivery.get()
+    while waiting:
+        waiting.pop(0)(delivered)

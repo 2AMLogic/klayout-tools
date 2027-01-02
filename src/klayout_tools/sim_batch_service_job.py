@@ -172,7 +172,7 @@ class _Run(_Submission):
                     "request is left open: run the same command again to re-attach",
                     code=LAUNCH_UNCONFIRMED_CODE,
                 )
-            _sleep(self.config.poll_interval_s)
+            self._pause(self.config.poll_interval_s)
             document = transfers.read()
             polls += 1
 
@@ -284,7 +284,9 @@ class _Run(_Submission):
         still watches. A job given up on while its request is not over keeps
         its place, so nothing more is started; the rest keep their ids."""
         if self.halted is not None:
-            raise BatchError(f"job {job.job_id} was not started: {self.halted}")
+            # One an earlier run posted may be running: only its result is missing.
+            missed = "started" if job.admission is None else "collected"
+            raise BatchError(f"job {job.job_id} was not {missed}: {self.halted}")
         try:
             return self._run(job)
         except BatchError as exc:
@@ -303,15 +305,23 @@ class _Run(_Submission):
                     "continue"
                 )
 
+    def _pause(self, seconds: float) -> None:
+        self.client.stop.sleep(seconds, _sleep)
+
     def _run(self, job: _Job) -> ShardResult:
         """Stage, wait for and collect one submitted job."""
+        self.client.stop.check()
         assert job.spec is not None
         spec = job.spec
         if job.admission is None:
             self._submit([job])  # It waited for others; its turn starts here.
         assert job.admission is not None
         runner: _ServiceRunner | None = None
-        transfers = Transfers(job.admission, interval_s=self.config.poll_interval_s)
+        transfers = Transfers(
+            job.admission,
+            interval_s=self.config.poll_interval_s,
+            stop=self.client.stop,
+        )
         interrupt_message = (
             f"while waiting on job {job.job_id}. The request is left with the launch "
             "service. Run the same command again to re-attach to it, or withdraw "
@@ -335,7 +345,7 @@ class _Run(_Submission):
                     measurements_spec=self.measurements_spec,
                     runner=runner,
                     interrupt_message=interrupt_message,
-                    sleep=_sleep,
+                    sleep=self._pause,
                     timestamps={
                         "client_submitted_at": job.submitted_at,
                         "client_launched_at": sim_batch._utc_now(),

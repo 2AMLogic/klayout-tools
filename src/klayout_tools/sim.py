@@ -1292,6 +1292,7 @@ def _ngspice_options_card(ngspice_options: dict[str, Any] | None) -> str | None:
 
 @output_lock.owns_run
 @submission_scope()
+@sim_report_destination.delivery_scope()
 def run_sim(
     request_path: str,
     *,
