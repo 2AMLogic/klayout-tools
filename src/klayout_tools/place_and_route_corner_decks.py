@@ -466,7 +466,7 @@ def resolve_run_decks(
     repair = replace(
         repair,
         digests=tuple(digests.items()),
-        macro_libs=tuple(_sweep_macro_libs(checks.macros, corner)),
+        macro_libs=tuple(path for path in macro_libs if path in digests),
     )
     check_output_transition_tables(
         macro_libs + swept_libs + repair.macro_paths, required_cells
