@@ -38,6 +38,7 @@ from klayout_tools.place_and_route_m4_grid_rules import (
     _MAX_WIDTH_NM,
     _MIN_ALONG_WIDTH_NM,
 )
+from klayout_tools.place_and_route_v3_landing import v3_landing_report
 
 #: The deck's own nominal dbu (``asap7.lyt``): 0.25 nm.
 DBU = 0.00025
@@ -158,6 +159,7 @@ def test_a_pure_w3_rectangle_is_a_target_and_is_repaired():
         "targets": 1,
         "repaired": 1,
         "left": 0,
+        "v3_landing_check": v3_landing_report("clean"),
     }
     # The 120 nm (5 x 24) band starting one grid step below: the most
     # balanced of the two candidates (the [0, 120] one grows 24 nm up
@@ -214,6 +216,7 @@ def test_wire_merged_with_an_on_track_neighbour_becomes_one_clean_band():
         "targets": 1,
         "repaired": 1,
         "left": 0,
+        "v3_landing_check": v3_landing_report("clean"),
     }
     assert b.merged(M4) == [kdb.Box(0, _nm(53976), _nm(700), _nm(54048))]
 
@@ -369,6 +372,7 @@ def test_blocked_target_stays_what_the_deck_flags(tmp_path):
         "targets": 1,
         "repaired": 0,
         "left": 1,
+        "v3_landing_check": v3_landing_report("clean"),
     }
     after = tmp_path / "blocked-repaired.gds"
     b.layout.write(str(after))
