@@ -4039,7 +4039,9 @@ klt checks that the resolved bucket and jobs prefix match the provisioner's lite
 If it cannot confirm the match, it exits before invoking the provisioner.
 `--cancel` conflicts (exit `2`) with `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`, a
 non-`batch` `--backend`, and `--batch-set`. To cancel every job of a sharded
-run at once, pass its shard map ([below](#cancel-shard-map)). A cancelled job read with `--job-status` reports
+run at once, pass its shard map ([below](#cancel-shard-map)); for every job of
+a stopped `--batch-set`, pass its set manifest
+([below](#cancel-set-manifest)). A cancelled job read with `--job-status` reports
 `terminal: true, known_state: true`; `--attach <job id>` or a blocking run on
 one fails fast with `error.code: "batch_job_cancelled"` instead of waiting on
 or collecting a job whose results will never come. `--attach <shard map>` on
@@ -4053,7 +4055,9 @@ the other shards' results ("Collecting a partial result",
 `klt sim [request.json] --cancel <dir>/batch-shards.json` cancels, one at a
 time, every job the map of a split corner or `decks` run records as possibly
 live. The bare name `batch-shards.json` or a path with a directory selects
-the map form. The file must be named `batch-shards.json`. Other bare names,
+the map form. The file must be named `batch-shards.json`. A file named
+`set-manifest.json`, with or without a directory, selects the
+[set form](#cancel-set-manifest) instead. Other bare names,
 including `nightly.json`, are job IDs. The flag conflicts above apply, and no
 `--list-jobs` is needed first. Stop the run that owns the map before cancelling: while a `klt
 sim` run on this host owns the map's directory, the command exits `1` with
@@ -4164,6 +4168,121 @@ authorizes nothing: `--resume` still reads each job's status, and replaces a
 cancelled one only while the fleet inventory lists no instance for it
 ([below](#resume-cancelled-shard)). Exit `0` here has the same limit as for one
 job ([a cancelled job can come back `running`](#cancel-can-come-back)).
+
+<a id="cancel-set-manifest"></a>
+**Cancelling every job of a stopped set**
+([#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)).
+A `--batch-set` client that is stopped leaves its jobs on the fleet. A
+member's `batch-receipt.json` names one job, so collecting job IDs from the
+receipts misses every earlier attempt of a retried member and all but one
+shard of a sharded one. The set's manifest lists them all in
+`requests[].job_ids`:
+
+```bash
+klt sim --cancel out/set-manifest.json --format json
+```
+
+`klt sim [request.json] --cancel <dir>/set-manifest.json` cancels, one at a
+time, every distinct job ID the manifest lists, whatever its member's `status`
+(`error`, `running`, `pass`, ...). A finished job is reported `finished` and
+keeps its result. Nothing is submitted or launched. The file must be named
+`set-manifest.json`; the bare name selects the file in the current directory
+and is never sent as a job ID. Stop the set first: while a `klt sim` run on
+this host owns the manifest's directory or a member directory under it, the
+command exits `1` with `error.code: "outdir_locked"`. The flag conflicts above
+apply. Run the command from the directory the set was run from, so that a
+relative `requests[].dir` still names the member directory.
+
+*Which fleet.* A version 1 manifest records no destination, so klt
+establishes it in two steps, both **before the first cancel**:
+
+1. The destination resolves once, as for one job ID: from the request (when
+   given, which is its only use here), the `$KLT_BATCH_*` environment and
+   `batch-fleet.env`, under the same job-store check. All jobs use that
+   script, profile and region, and the region must be known to klt, as for a
+   [shard map](#cancel-shard-map).
+2. It has to be the fleet the set's members recorded. For each member that
+   lists a job, klt reads the `batch-receipt.json` and `batch-shards.json` in
+   `requests[].dir`, whichever exist. Every `jobs_prefix`, `region`, `profile`
+   and bucket digest they record, in the document or in a shard row's
+   `location`, must be the resolved one, and at least one member must have
+   such a record. One record is enough for the set: its members were
+   submitted by one client.
+
+The command exits `1`, having cancelled and written nothing, when:
+
+- the manifest is missing, is not JSON, has a `schema_version` other than `1`,
+  or is inconsistent: a member whose `index` is not its position, that names
+  no `request`, or whose `job_ids` is not a list; an invalid job ID in any
+  member's `job_ids` or `job_id`, or one listed twice by a member; or a saved
+  `cancel` record with a field of the wrong type, an unknown `outcome`,
+  contradicting fields, or a second record for the same job
+  (`error.code: "batch_set_manifest_invalid"`);
+- the fleet is not established (`error.code:
+  "batch_set_destination_unverified"`): no region is known to klt; a member
+  record names another `jobs_prefix`, `region` (`null` included), `profile` or
+  bucket digest than the resolved one, as when two members were sent to
+  different fleets or the environment is not the set's; a member record exists
+  but cannot be read; or no member that lists a job left a record, which is
+  also the case for a manifest without `requests[].dir` (klt before 0.8.0)
+  and for relative paths read from another directory. Pass a request the set
+  was submitted with or restore its `$KLT_BATCH_*` settings. Jobs whose fleet
+  cannot be established this way are cancelled one at a time with
+  `--cancel <job-id>`;
+- the resolved bucket or jobs prefix is not the provisioner's own, as for one
+  job ID.
+
+Each job is cancelled through the single-job path, with the per-job store
+check before each send. One job's failure does not stop the rest, and a run
+sends each cancel once. `jobs[].outcome` and `resolved` mean what they do for
+a [shard map](#cancel-shard-map): `cancelled` and `finished` are resolved,
+`nothing_to_cancel` only with a terminal `status_state`, and `unterminated`,
+`failed` and `unknown` are not. The envelope (stdout, for exit `0` and `4`
+alike):
+
+| Field | Description |
+| ----- | ----------- |
+| `schema_version` | `1` |
+| `manifest_path` | The manifest path as given |
+| `status` | `"complete"` when every job is resolved and recorded, else `"incomplete"` |
+| `bucket`, `region` | The resolved destination |
+| `attempted`, `unresolved` | Cancels sent by this run; entries of `jobs[]` not resolved |
+| `unresolved_job_ids`, `unrecorded_job_ids` | The jobs that still need attention: not resolved, and those whose outcome could not be written to the manifest |
+| `jobs[]` | One per distinct job ID, in manifest order: `index` and `request` (the first member listing it), `member_status` (that member's `status`), `job_id`, `job_uri`, `outcome`, `attempted` (`false` if this run sent no cancel), `resolved`, `recorded`; and when present `attempted_at`, `detail`, `error_code`, `status_state`, `hint`, `warnings`, `unterminated_instances`, `previous_outcome`, `record_error` |
+| `skipped[]` | A later member's listing of a job an earlier member lists: `index`, `request`, `member_status`, `job_id`, `reason` (`"listed by member N"`). The job is sent once |
+
+Exit `0` means `status: "complete"`; exit `4` means `"incomplete"`; `1` is a
+refusal before any cancel; `2` a usage error. The text format prints one line
+per job with its member and outcome, the totals, and the IDs that still need
+attention.
+
+**The manifest keeps the outcomes.** Each member gains a `cancel` list with
+one record per job of its `job_ids` that was sent (`job_id`, `attempted_at`,
+`outcome` and the detail fields), written as `unknown` before the command is
+sent and again with the result, so an interrupted cancel leaves a true record.
+No other field changes: `status`, `job_id`, `job_ids`, `attempts` and `dir`
+stay as the set left them, and each write starts from the manifest on disk. If
+a write fails, the remaining jobs are still cancelled, and the report names
+the unrecorded IDs with their outcomes. Before each send klt rereads the
+manifest. If it no longer lists the job under the same member and request,
+because the set was run again, the job is reported `failed` with
+`attempted: false` and `record_error`, and nothing is sent for it. A new run
+of the set writes a new manifest, without the `cancel` records of the old
+one's jobs.
+
+**Running it again** sends nothing for a job whose record is resolved and
+sends the cancel again for every other one, `unknown` included, with the
+earlier result as `previous_outcome`. For a set whose job A had finished,
+whose job B was refused with nothing to cancel while still `pending`, and
+whose job C was cancelled, the first run exits `4` and names B; a repeat
+sends only B; and once B is resolved, a further repeat sends nothing and
+exits `0`. Exit `0` has the same limit as for one job
+([a cancelled job can come back `running`](#cancel-can-come-back)), and the
+records authorize nothing: `--resume` of the set reads each member's own
+state as before.
+
+Jobs a member's `batch-shards.json` names but the manifest does not are not
+covered; cancel such a member's map [as above](#cancel-shard-map).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
 which jobs have pending or running instances and how much fleet capacity
@@ -6357,6 +6476,14 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   shard job (the ids are in `job_ids`). The manifest is not rewritten on
   resume-time inspection; `--resume` ignores the manifest status and
   re-derives each request's state from its own `batch-shards.json`.
+- **Cancelling a stopped set.** A stopped client leaves its jobs on the
+  fleet, and a retried or sharded member has more jobs than its
+  `batch-receipt.json` names. `klt sim --cancel <outdir>/set-manifest.json`
+  cancels every job in `requests[].job_ids`, records each outcome in the
+  manifest and exits `4` until all are settled; repeating it retries only the
+  unsettled ones
+  ([Cancelling every job of a stopped set](#cancel-set-manifest),
+  [#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)).
 - **Batch only, never local.** The backend is forced to `batch` (`--backend`
   other than `batch` is a usage error, exit `2`); a refused or failed request is
   reported, never re-run on local ngspice. `--plot` and `--op-lint` cannot be

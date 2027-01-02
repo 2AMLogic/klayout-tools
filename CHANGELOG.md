@@ -15,6 +15,18 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim --cancel <dir>/set-manifest.json` cancels every job a stopped
+  `--batch-set` recorded** (#12616, additive). Every distinct ID in
+  `requests[].job_ids` is cancelled once, so the earlier attempts of a retried
+  member and all shards of a sharded one are reached, which a per-member
+  `batch-receipt.json` does not name. Each outcome is reported and written
+  into the manifest, the command exits `4` while any job is unresolved or
+  unrecorded, and a repeat sends only those. The fleet must be the one the
+  members' receipts and shard maps record
+  (`batch_set_manifest_invalid`, `batch_set_destination_unverified`). A bare
+  `set-manifest.json` argument now names that file; it was sent as a job ID
+  before. The job-ID and shard-map forms are otherwise unchanged.
+
 ## 0.10.19 (2027-01-02)
 
 ## 0.10.18 (2027-01-01)

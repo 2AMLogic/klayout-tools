@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -470,7 +471,8 @@ class _MemberScheduler:
             print_diagnostic(
                 f"klt sim: {cause}; jobs of unfinished members: "
                 f"{', '.join(job_ids) or 'none submitted'} (check klt sim "
-                "--job-status, withdraw with klt sim --cancel)"
+                "--job-status, withdraw every job of the set with klt sim "
+                f"--cancel {shlex.quote(self.manifest.path)})"
             )
             launch_process.wait_for_launchers()
 
