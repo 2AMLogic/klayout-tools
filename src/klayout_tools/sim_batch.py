@@ -94,6 +94,7 @@ from . import (
     sim_batch_transport,
     sim_staging,
 )
+from . import sim_batch_capacity_retry as capacity_retry
 from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import print_best_effort, print_diagnostic
@@ -2880,9 +2881,7 @@ class _BatchFleetRun:
         #: Shards refused for capacity on their last attempt (#5567).
         self.capacity_refused: set[int] = set()
         self.capacity_history = CapacityWaitLedger()
-        from .sim_batch_capacity_retry import CapacityRetryPasses
-
-        self.passes = CapacityRetryPasses(
+        self.passes = capacity_retry.CapacityRetryPasses(
             config.capacity_retries, self.shard_indexes.values()
         )
         self.watch = _CapacityWatch(len(self.shard_indexes))
@@ -3024,7 +3023,7 @@ class _BatchFleetRun:
         if type(exc) is not BatchError:
             raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
-            self.watch.launch_abandoned(index, job_id, exc, self.config)
+            capacity_retry.record_refusal(self, index, job_id, exc)
         raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
@@ -3087,10 +3086,8 @@ class _BatchFleetRun:
             )
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
-                from .sim_batch_capacity_retry import refused_shard_result
-
                 self.capacity_refused.add(index)
-                return refused_shard_result(
+                return capacity_retry.refused_shard_result(
                     shard_points, self.measurements_spec, exc, self._budget_note(exc)
                 )
             self.capacity_refused.discard(index)
@@ -3182,6 +3179,7 @@ class _BatchFleetRun:
             interrupted=self.abort.is_set(),
         )
         environment = _batch_common.resumable(environment, self.manifest)
+        environment = capacity_retry.with_refusals(environment, self)
         if self.unfinished:
             environment = sim_batch_shards.with_unfinished(
                 environment, self.unfinished, self.manifest
@@ -3275,7 +3273,6 @@ def _run_batch_fleet(
         sim_batch_shard_map,
         sim_batch_shards,
     )
-    from .sim_batch_capacity_retry import retry_capacity_refused
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3365,8 +3362,10 @@ def _run_batch_fleet(
         if fleet.recovery:
             fleet.recovery.raise_refusal()
         if not attach_only:
-            corners, engine_version, environment = retry_capacity_refused(
-                fleet, shards, (corners, engine_version, environment)
+            corners, engine_version, environment = (
+                capacity_retry.retry_capacity_refused(
+                    fleet, shards, (corners, engine_version, environment)
+                )
             )
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
         environment = fleet.report_environment(

@@ -2432,7 +2432,7 @@ concurrency-cap refusal with `batch.capacity_wait_s` at its default `0`),
 launched: `unlaunched_shards` (count), `resumable: true`, and `shard_map` (the
 `batch-shards.json` path, repo-relative when it lies inside a git repo and
 absolute otherwise -- the stderr hints keep the absolute path either way).
-Each unlaunched shard is also a `null` entry in `environment.remote.fleet[]`,
+When `environment.remote.fleet[]` is present, each unlaunched shard has a `null` entry
 at its own index (the shard map's shard order): a client collecting per-job
 metadata across `fleet[]` must skip the `null` slots, and read job identity
 and runner skew from the null-safe `job_ids` / `runner_compatibility`
@@ -2444,6 +2444,13 @@ the exit code stays 4; the fields only let an unattended caller tell
 callers should set `batch.capacity_wait_s` to wait out refusals before falling
 back to the command
 [that finishes the run](#incomplete-run-recovery-action).
+
+For a blocking corner or Monte Carlo run, look up the last capacity refusal
+by job in `environment.remote.capacity_refusals[]` (#12618). Each entry gives
+the shard map's zero-based `index`, the submitted `job_id` and the provisioner's
+`reason`. The list is in shard order and includes only jobs left unlaunched
+by a capacity refusal. It is present even if all launches were refused and
+there is no `fleet` array. It is omitted when no such jobs remain.
 
 **Lost and interrupted shards are resumable too.** When a batch run ends with
 any corner that never ran (`lost_shard`, `batch_launch_credentials`,
@@ -5351,8 +5358,16 @@ made. Things worth knowing:
   `error.pool_error_counts`: `(limit spot_pools, pool errors:
   InsufficientInstanceCapacity=2, SpotInstanceCountLimitExceeded=1)`. They
   are omitted when it printed none, and for every other limit. The counts
-  are per error code and never name a subnet. A refusal that carries no such
-  evidence leaves both lines as they were.
+  are per error code and never name a subnet.
+- **The last refusal of each pass** (#12618). On a blocking corner or Monte
+  Carlo run, the shard's end-of-pass line also prints the provisioner's last
+  reason, even with `--wait-for-capacity 0`. For a shared vCPU budget, this
+  includes the running, in-flight, requested and limit figures when supplied.
+  The client fits the reason to one line, omitting the middle beyond 2000
+  characters. Backoff and heartbeat lines stay brief. The matching
+  `batch-shards.json` row keeps the full redacted text in
+  `last_capacity_refusal` while the job stays `submitted`. A later refused
+  pass replaces the text for that job. A successful launch clears it.
 - **A single job's wait is reported too**
   ([#10649](https://github.com/2AMLogic/klayout-tools/issues/10649)). A launch
   that runs alone -- `--submit-only` on an unsharded request, the blocking
