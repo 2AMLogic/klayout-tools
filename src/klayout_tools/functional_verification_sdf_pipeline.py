@@ -98,10 +98,10 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "the SDF"
     ),
     SDF_ALIAS_PORT_DROPPED_CLASS: (
-        "Icarus Verilog cannot insert an intermodpath across an assign alias "
-        "on a scalar output or separately assigned output bit. These INTERCONNECT "
-        "entries have zero delay at every corner and were removed before annotation. "
-        "An unsupported nonzero delay is rejected before the simulator build."
+        "Icarus Verilog can fail to insert an intermodpath across an assign "
+        "alias on a scalar output or separately assigned output bit. These "
+        "INTERCONNECT entries were removed before annotation because they "
+        "have zero delay at every corner."
     ),
     SDF_PHYSICAL_ONLY_DROPPED_CLASS: (
         "Icarus Verilog can insert an intermodpath only for the last-declared load on "

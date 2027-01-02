@@ -38,6 +38,7 @@ from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from .functional_verification_sdf import (
     _SDF_BUS_PORT_TOKEN_RE,
     _SDF_INTERCONNECT_HEAD_RE,
+    _VERILOG_BARE_IDENT_RE,
     _VERILOG_COMMENT_RE,
     _drop_sdf_interconnect_entries,
     _read_sdf_text,
@@ -52,13 +53,6 @@ _VERILOG_OUTPUT_BUS_RANGE_RE = re.compile(
     r"\[\s*(\d+)\s*:\s*0\s*\]\s*"
     r"([A-Za-z_$][A-Za-z0-9_$]*(?:\s*,\s*[A-Za-z_$][A-Za-z0-9_$]*)*)"
 )
-
-#: A bare scalar Verilog identifier -- the only right-hand side whose
-#: per-bit assign is provably the concat of the same identifiers. An
-#: escaped identifier (``\\foo``, whose terminating whitespace ``.strip()``
-#: has already removed by the time it is judged) names the same scalar and
-#: qualifies too.
-_VERILOG_BARE_IDENT_RE = re.compile(r"(?:[A-Za-z_$][A-Za-z0-9_$]*|\\\S+)\Z")
 
 
 def _canonical_ident(name: str) -> str:
