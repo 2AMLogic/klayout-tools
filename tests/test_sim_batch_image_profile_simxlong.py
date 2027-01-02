@@ -223,6 +223,23 @@ def test_without_a_usable_key_the_profile_is_refused_whatever_the_budget(
     assert one_unit.calls == []
 
 
+def test_a_host_with_no_provision_script_checks_the_request_only(one_unit, monkeypatch):
+    """As for every profile: the dry run there has no fleet file to read, so
+    it accepts the name and reports no assessment."""
+    for name in (sb.PROVISION_SCRIPT_ENV, sb.BUCKET_ENV):
+        monkeypatch.delenv(name, raising=False)
+    path = one_unit()
+    request = json.loads(Path(path).read_text())
+    del request["batch"]["provision_script_path"]
+    Path(path).write_text(json.dumps(request))
+
+    report = sim.run_sim(path, backend="batch", dry_run=True)
+
+    assert report["status"] == "valid"
+    assert "job_ceiling" not in report
+    assert one_unit.calls == []
+
+
 def test_the_default_profile_is_untouched_by_the_new_key(one_unit):
     path = one_unit()
     request = json.loads(Path(path).read_text())

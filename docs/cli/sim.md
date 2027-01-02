@@ -6680,13 +6680,16 @@ compared with no limit and accepted (`simlong` still requires its key to be
 present and nonblank). **`simxlong` is the exception: it is never planned
 without its limit** ([#10889](https://github.com/2AMLogic/klayout-tools/issues/10889)). If
 `BATCH_SIMXLONG_MAX_JOB_SECONDS` is absent, blank or not a positive, finite
-number, the submission and a `--dry-run` are refused with `error.code:
+number in the `batch-fleet.env` beside the provision script, the submission
+and a `--dry-run` are refused with `error.code:
 "batch_image_profile_invalid"` and a message naming the key, even when the
 request or the environment states a budget of its own. A fleet checkout from
 before the profile has no such key and runs a profile name it does not know
 under the 3,600 s `sim` ceiling, so the refusal is what keeps a four-hour job
 from being launched there and killed after an hour: update the checkout
-beside the provision script. The other batch verbs select no `klt sim`
+beside the provision script. (A `--dry-run` on a host with no provision
+script at all checks the request only, as for every profile: it accepts the
+name and reports no `job_ceiling`.) The other batch verbs select no `klt sim`
 profile and are unchanged.
 
 **Only a submission or a dry run is compared.** A job already submitted stays
