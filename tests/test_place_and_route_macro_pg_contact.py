@@ -287,6 +287,32 @@ def test_a_pin_declared_on_one_line_is_still_checked(tmp_path):
     assert report["untouched"] == [{"instance": "u_blk", "pin": "VDD", "net": "VDD"}]
 
 
+@pytest.mark.parametrize(
+    "foreign",
+    ["FOREIGN pgblk 0 0 ;", "FOREIGN pgblk 2 3 ;"],
+    ids=["zero-point", "non-zero-point"],
+)
+@pytest.mark.parametrize(
+    "wiring,untouched",
+    [
+        ({"VSS": _VSS_TOUCHING}, [{"instance": "u_blk", "pin": "VDD", "net": "VDD"}]),
+        ({"VDD": _VDD_TOUCHING, "VSS": _VSS_TOUCHING}, []),
+    ],
+    ids=["unreached", "reached"],
+)
+def test_a_foreign_statement_leaves_the_pins_at_the_def_placement(
+    tmp_path, foreign, wiring, untouched
+):
+    text = _def(wiring)
+    plain = _report(tmp_path, text, _macros(tmp_path))
+    lef = macro_lef().replace("  ORIGIN 0 0 ;\n", f"  {foreign}\n  ORIGIN 0 0 ;\n")
+
+    report = _report(tmp_path, text, _macros(tmp_path, lef=lef))
+
+    assert (report["status"], report["reason"]) == ("measured", None)
+    assert report["untouched"] == plain["untouched"] == untouched
+
+
 def supply_overlaps(def_path: str, tech_lef: str, block_lef: str) -> list[str]:
     """Routing layers on which VDD and VSS wiring overlap or share an edge, in
     a DEF placing the macro as ``u_blk``."""

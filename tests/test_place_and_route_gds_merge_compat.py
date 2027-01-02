@@ -69,3 +69,34 @@ def test_merge_reads_each_layer_map_once_per_invocation(tmp_path, monkeypatch):
         )
         assert result["def_net_names"]["single_pin_markers"] == 1
         assert calls == [(result["path"], ("NET",)), (result["path"], ("NET", "VIA"))]
+
+
+def test_read_routed_def_keeps_the_foreign_frame_shift(tmp_path):
+    """A macro's ``FOREIGN`` point shifts its placement in the merged GDS
+    (issue #11837): the merge's reader keeps the default macro resolution,
+    and only the supply-pin contact check ignores ``FOREIGN``."""
+    (tmp_path / "tech.lef").write_text(
+        "VERSION 5.8 ;\nUNITS\n  DATABASE MICRONS 1000 ;\nEND UNITS\nEND LIBRARY\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "blk.lef").write_text(
+        "VERSION 5.8 ;\nMACRO blk\n  CLASS BLOCK ;\n  FOREIGN blk 2 3 ;\n"
+        "  ORIGIN 0 0 ;\n  SIZE 10 BY 10 ;\nEND blk\nEND LIBRARY\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "top.def").write_text(
+        "VERSION 5.8 ;\nDESIGN top ;\nUNITS DISTANCE MICRONS 1000 ;\n"
+        "DIEAREA ( 0 0 ) ( 100000 100000 ) ;\nCOMPONENTS 1 ;\n"
+        "    - u_blk blk + FIXED ( 40000 40000 ) N ;\nEND COMPONENTS\nEND DESIGN\n",
+        encoding="utf-8",
+    )
+
+    layout, _ = merge.read_routed_def(
+        str(tmp_path / "top.def"),
+        [str(tmp_path / "tech.lef"), str(tmp_path / "blk.lef")],
+        None,
+        1000,
+    )
+
+    placed = {inst.cell.name: str(inst.trans) for inst in layout.top_cell().each_inst()}
+    assert placed == {"blk": "r0 38000,37000"}
