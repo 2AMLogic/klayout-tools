@@ -685,6 +685,7 @@
         "klayout_tools.functional_verification",
         "klayout_tools.functional_verification_base",
         "klayout_tools.functional_verification_check",
+        "klayout_tools.functional_verification_cocotb_import",
         "klayout_tools.functional_verification_command",
         "klayout_tools.functional_verification_coverage",
         "klayout_tools.functional_verification_from_synthesize",
