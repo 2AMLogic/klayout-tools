@@ -9,7 +9,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import sim_batch, sim_batch_resume_receipt, sim_batch_run_jobs, sim_batch_shards
+from . import (
+    sim_batch,
+    sim_batch_instance_refresh,
+    sim_batch_resume_receipt,
+    sim_batch_run_jobs,
+    sim_batch_shard_map,
+    sim_batch_shards,
+)
+from .sim_batch_instance_records import FIELD
 from .sim_batch_instance_time import attach_remote, with_run_total
 from .sim_batch_resume import NEVER_RAN_CODES
 from .sim_errors import SimError
@@ -80,15 +88,16 @@ def _carried(record: Any) -> dict[str, Any]:
     return record if isinstance(record, dict) and _usable(record) else {}
 
 
-def discard(artifacts_dir: str, record_path: str) -> None:
+def discard(
+    artifacts_dir: str, record_path: str, *, keep_history: bool = False
+) -> None:
     """Remove the completion record a fresh run supersedes, then the history
     that went with it, so that a later ``--resume`` cannot list an earlier
-    run's jobs (issue #12137)."""
+    run's jobs (issue #12137). ``keep_history`` leaves the history of another
+    request whose jobs are still to be collected from here (issue #12613)."""
     history_path = os.path.join(artifacts_dir, _FILENAME)
-    for kind, path in (
-        ("completion record", record_path),
-        ("run history", history_path),
-    ):
+    superseded = [("completion record", record_path), ("run history", history_path)]
+    for kind, path in superseded[:1] if keep_history else superseded:
         try:
             os.remove(path)
         except FileNotFoundError:
@@ -121,6 +130,15 @@ class RunHistory:
     #: A ``--resume`` of one ordinary job with no earlier observations: nothing
     #: is written or reported unless it has something to say (issue #12137).
     quiet: bool = False
+    #: ``--refresh-instance-time`` (issue #12613): read every job's ledger again.
+    #: Set from the caller's flag, never from anything a file says.
+    refresh: sim_batch_instance_refresh.Refresh | None = None
+    #: The saved total was complete: it already counted every job of the run.
+    counted: bool = False
+    #: The saved report counted a job that nothing names any more.
+    lost: bool = False
+    #: Jobs whose ledger the refresh could not read.
+    unread: int = 0
 
     def observe(self, job_id: str, launch: Any, *, launched: bool = False) -> None:
         job = self.jobs.setdefault(job_id, {"job_id": job_id})
@@ -157,6 +175,14 @@ class RunHistory:
                 ):
                     self.observe_receipt(receipt)
 
+    def observe_probed(self, entries: list[dict[str, Any]], probed: Any) -> None:
+        """Observe the terminal states this resume's harvest read from
+        ``status.json`` and left in the map (issue #12613). Of a failed job it
+        collects nothing, so the run has no other evidence that it ended."""
+        now = datetime.now(UTC).isoformat()
+        for row in entries if isinstance(probed, dict) else []:
+            self.observe_terminal(row["job_id"], probed.get(row["job_id"]), now)
+
     def observe_receipt(self, receipt: dict[str, Any]) -> None:
         job_id = receipt["job_id"]
         self.observe(job_id, receipt.get("launched_at"))
@@ -177,6 +203,8 @@ class RunHistory:
                 self.jobs[job_id][sim_batch_run_jobs.RECORD] = row[
                     sim_batch_run_jobs.RECORD
                 ]
+            if FIELD in row:
+                self.jobs[job_id][FIELD] = row[FIELD]
 
     def observe_environment(self, remote: dict[str, Any]) -> None:
         """Observe, and retain the record of, each job ``remote`` describes."""
@@ -237,6 +265,7 @@ def begin(
     reused: bool,
     attach: str | None,
     record: dict[str, Any] | None = None,
+    refresh: sim_batch_instance_refresh.Refresh | None = None,
 ) -> RunHistory | None:
     """Open the run's history for one invocation. ``record`` is the completion
     record's stored observations when this invocation reads that record (issue
@@ -278,10 +307,15 @@ def begin(
         set() if resume else {row["job_id"] for row in entries},
         resume,
         quiet,
+        refresh,
     )
     history.observe_prior(_entries(prior, "jobs"))
     if resume:
         history.observe_map(entries)
+        probed = _read(root / sim_batch.BATCH_SHARDS_FILENAME).get(
+            sim_batch_shard_map.PROBED_KEY
+        )
+        history.observe_probed(entries, probed)
     if not quiet:
         history.write(closed=False)
     return history
@@ -303,9 +337,35 @@ def _with_run_time(
         environment,
         followed,
         jobs,
-        from_start=history.from_start,
+        from_start=history.from_start or history.counted,
         unattributed=unattributed,
+        lost=history.lost,
     )
+
+
+def begin_submit(
+    manifest: sim_batch._ShardManifest,
+    request: dict[str, Any],
+    hosts: int,
+    record_path: str,
+) -> None:
+    """Open the history of a split ``--submit-only`` in place of the finished
+    run's it supersedes, so the ``--resume`` that collects its jobs knows the
+    run from its first launch (issue #12613). A retry of the submit, from the
+    map it left, is another round of the same run."""
+    artifacts_dir = os.path.dirname(manifest.path)
+    history = begin(
+        artifacts_dir,
+        manifest._fingerprint,
+        request,
+        hosts,
+        bool(manifest.prior),
+        False,
+        None,
+    )
+    discard(artifacts_dir, record_path)
+    if history is not None:
+        history.write(closed=False)
 
 
 def finish(
@@ -318,9 +378,26 @@ def finish(
     replaced_launch = remote.pop(sim_batch_resume_receipt.REPLACED_RECEIPT_LAUNCH, None)
     if history is None:
         return environment
-    # Issue #12524: read before a job's block is retained, so its history
-    # record, the run's job list and a later replay all carry the reading.
-    followed = attach_remote(environment, history.request, "batch")
+    if history.refresh is None:
+        # Issue #12524: read before a job's block is retained, so its history
+        # record, the run's job list and a later replay all carry the reading.
+        followed = attach_remote(environment, history.request, "batch")
+        return _finish(history, environment, corners, total, followed, replaced_launch)
+    followed = sim_batch_instance_refresh.read_again(history, remote, corners)
+    reported = _finish(history, environment, corners, total, followed, replaced_launch)
+    sim_batch_instance_refresh.save(history, reported)
+    return reported
+
+
+def _finish(
+    history: RunHistory,
+    environment: dict[str, Any] | None,
+    corners: list[dict[str, Any]],
+    total: int,
+    followed: Any,
+    replaced_launch: tuple[str, Any] | None,
+) -> dict[str, Any] | None:
+    remote = environment or {}
     if replaced_launch is not None:
         history.observe(*replaced_launch)
     history.observe_map(_map(history.root, history.fingerprint, history.request))

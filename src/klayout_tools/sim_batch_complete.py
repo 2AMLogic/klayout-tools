@@ -50,6 +50,7 @@ from . import (
     sim_batch,
     sim_batch_history,
     sim_batch_init_lines,
+    sim_batch_instance_refresh,
     sim_batch_legacy_skips,
     sim_batch_observer,
     sim_batch_resume,
@@ -229,6 +230,7 @@ def finish(
     outstanding: int,
     remote: dict[str, Any] | None = None,
     history: dict[str, Any] | None = None,
+    refreshed: bool = False,
 ) -> bool:
     """Save the complete reports and their provenance before removing any map.
 
@@ -240,8 +242,10 @@ def finish(
     The checkpoint supplies worker library evidence and retry attempts. Keep a
     complete record on replay. Replace a reopened one with the whole result,
     including timed-out retries. Return False if the last receipt is still needed.
+    A ``refreshed`` replay saved its readings itself (#12613): what is here now
+    may be another host's run, so nothing is written or removed.
     """
-    if backend != "batch" or attach_job_id is not None:
+    if backend != "batch" or attach_job_id is not None or refreshed:
         return True
     path = record_path(artifacts_dir)
     if outstanding:
@@ -316,6 +320,7 @@ def reuse_or_harvest(
     netlist_sha: str | None,
     batch_netlist: Any = None,
     retry_errored: bool = False,
+    refresh: bool = False,
     **harvest_kwargs: Any,
 ) -> tuple[str | None, dict[str, Any] | None, ReusedRecord | None]:
     """Return the engine version, remote environment and history on resume.
@@ -389,6 +394,7 @@ def reuse_or_harvest(
             )
             if record is not None and not record.reopened:
                 return record.version, record.remote, record
+            sim_batch_instance_refresh.refuse_incomplete(refresh, artifacts_dir)
         elif not resume and not submit_only:
             discard_record(artifacts_dir)
     return harvest_after_record(

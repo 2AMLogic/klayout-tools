@@ -154,7 +154,8 @@ class ShardMapRetired(SimError):
             "holds the results of a completed run (a run that completes retires "
             "its shard map); nothing was collected. Report them with --resume -o "
             f"{self.directory}, which first checks that they belong to this "
-            "request and circuit.",
+            "request and circuit. Add --refresh-instance-time to read the fleet's "
+            "completion records for every job of the run again.",
             code=code,
             carried=(manifest_path, record, self.directory),
         )

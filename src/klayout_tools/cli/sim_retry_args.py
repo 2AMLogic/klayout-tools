@@ -7,6 +7,29 @@ import argparse
 
 from .sim_slice_args import add_slice_args
 
+#: Modes that run no sweep, and do not check the flag themselves.
+_NO_SWEEP_MODES = (
+    ("--check", "check"),
+    ("--regrade", "regrade"),
+    ("--check-models", "check_models"),
+    ("--list-jobs", "list_jobs"),
+    ("--op-lint", "op_lint"),
+    ("--cancel", "cancel"),
+    ("--job-status", "job_status"),
+)
+
+
+def refresh_misuse(args: argparse.Namespace) -> str | None:
+    """The usage error of ``--refresh-instance-time`` beside a mode that would
+    run in its place (``None`` = fine), before any mode is dispatched: one of
+    them cancels a job."""
+    if not getattr(args, "refresh_instance_time", False):
+        return None
+    for flag, dest in _NO_SWEEP_MODES:
+        if getattr(args, dest, None) not in (None, False):
+            return f"--refresh-instance-time cannot be combined with {flag}"
+    return None
+
 
 def add_resume_args(sim_parser: argparse.ArgumentParser) -> None:
     sim_parser.add_argument(
@@ -47,6 +70,22 @@ def add_resume_args(sim_parser: argparse.ArgumentParser) -> None:
             "in checkpoint.json and batch-complete.json and echoed as "
             "environment.resume.retry_errored. With --batch-set, forwarded to "
             "every request. See docs/cli/sim.md."
+        ),
+    )
+    sim_parser.add_argument(
+        "--refresh-instance-time",
+        dest="refresh_instance_time",
+        action="store_true",
+        default=False,
+        help=(
+            "with --resume, re-report a completed batch corner run and read the "
+            "fleet's launch and completion records again for every job of the "
+            "run, replaced ones included, so environment.remote.instance_time "
+            "covers records written since the run was collected (issue #12613). "
+            "Launches nothing and changes no corner or verdict; refused unless "
+            "-o holds a completed run (batch-complete.json). The readings are "
+            "saved there for a later plain --resume, which makes no fleet call. "
+            "See docs/cli/sim.md 'Instance time and estimated cost'."
         ),
     )
     add_slice_args(sim_parser)

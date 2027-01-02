@@ -36,6 +36,11 @@ _NOT_JOB_FIELDS = frozenset(
     | set(REMOTE_DIAGNOSTIC_KEYS)
 )
 
+#: What :func:`listing` adds to a job's record.
+_LISTED_ONLY = frozenset(
+    {RECORD_STATUS, "contributed_units", "launched_at", "terminal_states"}
+)
+
 #: What a job with no retained record reports: every value unknown.
 _UNKNOWN_RECORD: dict[str, Any] = {
     "state": None,
@@ -65,7 +70,8 @@ def retain(row: dict[str, Any], observed: dict[str, Any]) -> None:
     record = {k: v for k, v in observed.items() if k not in _NOT_JOB_FIELDS}
     prior = row.get(RECORD)
     record.pop(FIELD, None)
-    reading = better_reading(reading_of(observed), reading_of(prior))
+    kept = reading_of(prior) or reading_of(row)
+    reading = better_reading(reading_of(observed), kept)
     if reading is not None:
         record[FIELD] = copy.deepcopy(reading)
     if isinstance(prior, dict):
@@ -79,6 +85,32 @@ def retain(row: dict[str, Any], observed: dict[str, Any]) -> None:
                 record.pop("client_status_terminal_at", None)
         record = {**prior, **{k: v for k, v in record.items() if v is not None}}
     row[RECORD] = copy.deepcopy(record)
+
+
+def keep_reading(row: dict[str, Any], reading: dict[str, Any]) -> None:
+    """Keep a later instance-time ``reading`` of ``row``'s job (issue #12613).
+    A reading is no record of the job: one without a record keeps it beside,
+    and stays ``record_status: "unknown"``."""
+    record = row.get(RECORD)
+    target = record if isinstance(record, dict) else row
+    target[FIELD] = copy.deepcopy(reading)
+
+
+def restored(listed: dict[str, Any]) -> dict[str, Any]:
+    """The history row a ``run.jobs[]`` entry was listed from, for a run whose
+    history no longer has it (issue #12613): the inverse of :func:`listing`."""
+    row: dict[str, Any] = {
+        "job_id": listed["job_id"],
+        "launched_at": listed.get("launched_at"),
+        "terminal_states": listed.get("terminal_states"),
+        # A job no unit names is listed for its launch alone.
+        "launched": not listed.get("contributed_units"),
+    }
+    if listed.get(RECORD_STATUS) == RECORD_OBSERVED:
+        row[RECORD] = {k: v for k, v in listed.items() if k not in _LISTED_ONLY}
+    elif (reading := reading_of(listed)) is not None:
+        row[FIELD] = reading
+    return row
 
 
 def _named_units(corners: list[dict[str, Any]]) -> tuple[Counter[str], int]:
@@ -111,7 +143,9 @@ def listing(
         row = rows.get(job_id, {})
         record, status = row.get(RECORD), RECORD_OBSERVED
         if not isinstance(record, dict):
-            record, status = _UNKNOWN_RECORD, RECORD_UNKNOWN
+            reading = reading_of(row)
+            record = _UNKNOWN_RECORD | ({FIELD: reading} if reading else {})
+            status = RECORD_UNKNOWN
         jobs.append(
             {
                 **copy.deepcopy(record),

@@ -166,6 +166,7 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             budget_s=args.budget_s,
             resume=args.resume,
             retry_errored=getattr(args, "retry_errored", False),
+            refresh_instance_time=getattr(args, "refresh_instance_time", False),
             plot_dir=args.plot,
             fail_fast_probe=args.fail_fast_probe,
             fail_on_diagnostic=args.fail_on_diagnostic,
@@ -289,6 +290,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             ("--pdk-root", getattr(args, "pdk_root", None)),
             ("--pdk", getattr(args, "pdk", None)),
             ("--timeout-s", getattr(args, "timeout_s", None)),
+            ("--refresh-instance-time", getattr(args, "refresh_instance_time", None)),
         )
         if value is not None and value is not False and value != ""
     ]

@@ -98,6 +98,7 @@ from . import (
     sim_ac_waveform,
     sim_batch_complete,
     sim_batch_history,
+    sim_batch_instance_refresh,
     sim_batch_launch_fields,
     sim_batch_legacy_resume,
     sim_batch_matching,
@@ -1348,6 +1349,7 @@ def run_sim(
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
     retry_errored: bool = False,
+    refresh_instance_time: bool = False,
     select_corner_ids: Sequence[str] | None = None,
     unit_slice: sim_slice.UnitSlice | None = None,
     _ownership: contextlib.ExitStack | None = None,
@@ -1446,6 +1448,8 @@ def run_sim(
     - ``adopt_legacy_fingerprint``: adopt an older client's corner-request shard
       map: pre-#8390 Monte Carlo, or (resume only) pre-#11270 unknown init lines.
     - ``retry_errored`` re-runs each errored batch unit once on resume (#11689).
+    - ``refresh_instance_time``: on a resume of a completed batch run, read the
+      fleet's instance-time records of all its jobs again (#12613).
     - ``select_corner_ids`` (``--corner``, issue #12548): run only these
       ``units[].corner_id`` values of the request's own expansion (the ids
       ``dry_run`` lists), each once; an unknown id, a repeat or an empty list
@@ -1510,6 +1514,7 @@ def run_sim(
         collect_partial,
         adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         retry_errored=retry_errored,
+        refresh_instance_time=refresh_instance_time,
         unit_slice=unit_slice,
     )
     sim_errors.refuse_non_finite_remote(request)  # issue #10405, every mode
@@ -1588,6 +1593,7 @@ def run_sim(
         submit_token=submit_token,
         adopt_legacy_fingerprint=adopt_legacy_fingerprint,
         retry_errored=retry_errored,
+        refresh_instance_time=refresh_instance_time,
         unit_slice=unit_slice,
         _ownership=_ownership,
     )
@@ -2637,6 +2643,7 @@ def _run_sim_corners(
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
     retry_errored: bool = False,
+    refresh_instance_time: bool = False,
     unit_slice: sim_slice.UnitSlice | None = None,
     _ownership: contextlib.ExitStack,
 ) -> dict[str, Any]:
@@ -2672,6 +2679,11 @@ def _run_sim_corners(
     )
     analysis = resolved.analysis
     _refuse_retry_misuse(retry_errored, resolved, attach_job_id, submit_only)
+    modes = (attach_job_id, submit_only, dry_run, retry_errored)
+    legacy = (collect_partial, adopt_legacy_fingerprint)
+    refresh = sim_batch_instance_refresh.admit(
+        refresh_instance_time, resolved, *modes, *legacy
+    )
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None
     lock_hint = sim_outdir.shared_default_hint(
@@ -2807,6 +2819,7 @@ def _run_sim_corners(
             request_dir=request_dir,
             pre_completed=pre_completed,
             retry_errored=retry_errored,
+            refresh=refresh,
         )
     else:
         batch_resume = (None, None, None, {})
@@ -3118,6 +3131,7 @@ def _run_sim_corners(
             bool(pre_completed),
             attach_job_id,
             record=carried,
+            refresh=refresh,
         )
     )
     backend_kwargs: dict[str, Any] = {
@@ -3225,16 +3239,9 @@ def _run_sim_corners(
         engine_version_pin, backend, engine, engine_version, corners
     )
 
-    # Issue #2491: a top-level rollup of every `corners[].diagnostics[]`
-    # entry -- including one downgraded to `severity: "warning"` by
-    # `_recovered_from_stepping` on an otherwise-`pass`ed corner (issue
-    # #205). Pure visibility: counted across *all* corners regardless of
-    # that corner's final `status`, so a caller reading only the top-level
-    # report can see a fifth of a 100%-`pass` grid recovered from a
-    # convergence warning along the way, without walking every corner's own
-    # `diagnostics` list. Always present, even when empty (a zero-
-    # diagnostic grid reports empty dicts and a zero count, never omits the
-    # field) -- see docs/cli/sim.md's report schema.
+    # Issue #2491: a rollup of every `corners[].diagnostics[]` entry, whatever the
+    # corner's final `status`: a passing corner's recovered-stepping `warning` (#205)
+    # counts. Always present, even when empty -- see docs/cli/sim.md's report schema.
     diagnostic_counts = _diagnostic_counts(corners)
 
     remote_environment = sim_batch_history.finish(
@@ -3269,19 +3276,15 @@ def _run_sim_corners(
         outstanding=outstanding,
         remote=remote_environment,
         history=history.carried() if history is not None else None,
+        refreshed=refresh is not None,
     )
     checkpoint_retained = close_resume_checkpoint(
         checkpoint, outstanding or not completion_saved
     )
 
-    # Waveform plots (issue #1723): a post-processing step over the already-
-    # assembled `corners`, independent of which backend produced them --
-    # every backend (`local`/`local-parallel`/`remote`/a sharded run of
-    # either) already leaves each corner's persisted waveform artifact at a
-    # *local* path by the time it gets here (the `remote` backend rewrites
-    # its pulled artifact paths to local ones -- see
-    # `_rewrite_remote_artifact_paths`), so no backend-specific plotting code
-    # is needed.
+    # Waveform plots (issue #1723), whichever backend ran: each has left every
+    # corner's waveform artifact at a *local* path by now (an off-host one rewrites
+    # its pulled paths, `_rewrite_remote_artifact_paths`).
     plots_by_corner: dict[str, list[dict[str, str]]] = {}
     if plot_dir is not None:
         signals_by_name, hints_by_signal = sim_plot.prepare_annotations(
@@ -3295,12 +3298,8 @@ def _run_sim_corners(
         measurements_spec, corners, monte_carlo_stats
     )
     if plot_dir is not None:
-        # Additive: attach the plot for a measurement's own signal at its worst-case
-        # corner, so the miss report itself names the SVG to look at next -- see
-        # run_sim's `plot_dir` docstring and issue #1723's "on a measurement miss, the
-        # text summary names the SVG path" acceptance criterion. `None` when no
-        # worst-case corner exists (an empty corner matrix) or that measurement's
-        # `.meas` card names no recognisable signal/has no matching rendered plot.
+        # The plot of a measurement's own signal at its worst-case corner, so a miss
+        # names the SVG to look at (#1723); `None` without such a corner or plot.
         for entry in measurements_rollup:
             entry["plot"] = sim_plot.measurement_plot_path(
                 entry, signals_by_name.get(entry["name"]), plots_by_corner

@@ -58,6 +58,8 @@ class ReusePlan:
     jobs: list[MatchedJob] = field(default_factory=list)
     environment: dict[str, Any] = field(default_factory=dict)
     config: sim_batch.BatchConfig | None = None
+    #: The output directory names another request's jobs, still to be collected.
+    other_work: bool = False
 
     def collect(
         self,
@@ -66,11 +68,13 @@ class ReusePlan:
         measurements: list[dict],
     ) -> tuple[list[dict], str | None, dict]:
         """Collect each selected job once. There is no submission path from here."""
-        from .sim_batch_complete import discard_record
+        from .sim_batch_complete import record_path
+        from .sim_batch_history import discard
 
         assert self.config is not None and self.jobs
         # As a fresh dispatch does: ``--resume`` must not replay an older result.
-        discard_record(resolved.artifacts_dir)
+        outdir = resolved.artifacts_dir
+        discard(outdir, record_path(outdir), keep_history=self.other_work)
         rows: dict[str, dict] = {}
         fleet = []
         engine_version = None
@@ -240,6 +244,9 @@ def plan_reuse(
     if not requested:
         return ReusePlan()
     plan = _select_jobs(resolved, fingerprint, netlist)
+    plan.other_work = bool(plan.jobs) and _holds_other_work(
+        resolved.artifacts_dir, fingerprint, resolved.request
+    )
     if not plan.jobs:
         # Launch-only refusals, deferred so they cannot block a collection.
         sim_batch_pdk.require_expected_stamp(resolved.request, False, None)

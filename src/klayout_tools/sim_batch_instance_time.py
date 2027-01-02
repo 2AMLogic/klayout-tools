@@ -17,7 +17,9 @@ result as ``instance_time``.
   and reports records written since.
 - **Only for the jobs an invocation followed.** A job an earlier invocation
   finished is not touched again, and a run replayed from its completion
-  record is re-emitted as recorded, with no fleet access at all.
+  record is re-emitted as recorded, with no fleet access at all --
+  unless the caller asks for the run's records again
+  (:mod:`klayout_tools.sim_batch_instance_refresh`).
 - **A resumed run sums the whole run.** The jobs earlier invocations followed
   count with the reading each of those kept, and one without a reading is
   unknown, so a resume never presents its own jobs as the run's total.
@@ -214,10 +216,7 @@ def attach(
     wanted = {j: s for j, s in states.items() if only is None or j in only}
     if not wanted:
         return None
-    try:
-        read = _read_all(wanted, resolve, runner, bool(remote.get("interrupted")))
-    except Exception:  # accounting never decides a run
-        read = {job_id: unknown_job("ledger_unreadable") for job_id in wanted}
+    read = _read_ledgers(wanted, resolve, runner, bool(remote.get("interrupted")))
     jobs: _Jobs = []
     for position, block in zip(positions, blocks, strict=True):
         job_id = _job_id(position)
@@ -240,6 +239,7 @@ def with_run_total(
     *,
     from_start: bool = True,
     unattributed: int = 0,
+    lost: bool = False,
 ) -> dict[str, Any] | None:
     """A ``--resume`` report's ``environment.remote`` with the sum over the
     whole run at ``instance_time``, not over this invocation's jobs alone.
@@ -248,8 +248,8 @@ def with_run_total(
     jobs, each with the reading the invocation that followed it kept. The
     jobs the report lists keep their positions and the run's other jobs come
     after them. One with no reading is unknown. ``unattributed`` units ran
-    under no named job, and a run not observed ``from_start`` may have had
-    more jobs: neither sum is a total.
+    under no named job, a run not observed ``from_start`` may have had more
+    jobs, and a ``lost`` one is known to be missing: no such sum is a total.
 
     One job that is the whole run keeps its own block there. A replay
     (``current`` is ``None``) stays as the run recorded it."""
@@ -268,7 +268,7 @@ def with_run_total(
         ]
     named = {job[0] for job in current if job is not None}
     others = [job_id for job_id in kept if job_id not in named]
-    if not split and not others and not unattributed:
+    if not (split or others or unattributed or lost):
         return environment
     jobs: _Jobs = []
     for job in [*current, *((job_id, unknown_job(NOT_FOLLOWED)) for job_id in others)]:
@@ -278,7 +278,7 @@ def with_run_total(
         job_id, reading = job
         followed = None if reading["reason"] == NOT_FOLLOWED else reading
         jobs.append((job_id, better_reading(followed, kept.get(job_id)) or reading))
-    total = summarize_jobs(jobs, covered=from_start and not unattributed)
+    total = summarize_jobs(jobs, covered=from_start and not unattributed and not lost)
     result = {**remote, FIELD: copy.deepcopy(total)}
     if isinstance(remote.get("fleet"), list):
         result["fleet"] = [_own_reading(entry, kept) for entry in remote["fleet"]]
@@ -293,6 +293,19 @@ def _own_reading(entry: Any, kept: dict[str, dict[str, Any] | None]) -> Any:
     own = {key: value for key, value in entry.items() if key != FIELD}
     reading = kept.get(entry.get("job_id", ""))
     return own if reading is None else {**own, FIELD: copy.deepcopy(reading)}
+
+
+def _read_ledgers(
+    states: dict[str, Any],
+    resolve: Callable[[], BatchConfig] | None,
+    runner: remote_transport.CommandRunner | None,
+    interrupted: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """The reading of each job in ``states``, by job id. Never raises."""
+    try:
+        return _read_all(states, resolve, runner, interrupted)
+    except Exception:  # accounting never decides a run
+        return {job_id: unknown_job("ledger_unreadable") for job_id in states}
 
 
 def _read_all(

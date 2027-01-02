@@ -13,6 +13,7 @@ from typing import Any
 
 from . import (
     _warn,
+    sim_batch_instance_refresh,
     sim_batch_legacy_fingerprint,
     sim_closure_paths,
     sim_report_terminals,
@@ -186,11 +187,13 @@ def refuse_corner_only_flags(
     adopt_legacy_fingerprint: bool = False,
     *,
     retry_errored: bool = False,
+    refresh_instance_time: bool = False,
     unit_slice: Any = None,
 ) -> None:
     """Refuse the corner-request-only flags on a command-list or deck-list
     request (``--pdk-root`` #4758, ``--timeout-s`` #5036, ``--retry-errored``
-    #11689, ``--shard``/``--units`` #12425); ``--collect-partial`` is refused
+    #11689, ``--refresh-instance-time`` #12613, ``--shard``/``--units``
+    #12425); ``--collect-partial`` is refused
     on a command list only (a deck list shards since #5378).
     ``--adopt-legacy-fingerprint`` (#11555, #11960)
     adopts a corner request's shard map only.
@@ -242,6 +245,7 @@ def refuse_corner_only_flags(
             "--retry-errored only applies to corner requests: a deck list keeps "
             "its own resume records and a command list none"
         )
+    sim_batch_instance_refresh.refuse_list_request(refresh_instance_time)
 
 
 def _refuse_corner_only_deck_flags(

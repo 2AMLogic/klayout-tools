@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from ._broken_pipe import print_diagnostic
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_batch_instance_refresh import Refresh
     from .sim_batch_netlist import BatchNetlist
     from .sim_checkpoint_file import _Checkpoint
     from .sim_corner_point import CornerPoint
@@ -44,14 +45,25 @@ def prepare(
     artifacts_dir: str,
     corner_points: list[CornerPoint],
     pre_completed: dict[str, dict[str, Any]],
+    refresh: Refresh | None = None,
     **resume_kwargs: Any,
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
-    """Recover earlier results, select retries, and capture their report fields."""
+    """Recover earlier results, select retries, and capture their report fields.
+    With ``refresh`` (issue #12613) the run has to be a completed one's replay:
+    anything else is refused before a recovery file is read or removed."""
     from .sim_batch_complete import reuse_or_harvest
     from .sim_batch_errored_retry import environment, record_error, reopen
     from .sim_batch_history import REDISPATCH
     from .sim_checkpoint_file import CheckpointWriteError
 
+    if refresh is not None:
+        refresh.require_replay(
+            bool(resume_kwargs["resume"])
+            and resume_kwargs["backend"] == "batch"
+            and resume_kwargs["attach_job_id"] is None
+            and checkpoint is not None
+            and not (dry_run or resume_kwargs["submit_only"])
+        )
     try:
         version, remote, record = reuse_or_harvest(
             retry_errored=retry_errored,
@@ -60,6 +72,7 @@ def prepare(
             artifacts_dir=artifacts_dir,
             corner_points=corner_points,
             pre_completed=pre_completed,
+            refresh=refresh is not None,
             **resume_kwargs,
         )
         selected = reopen(

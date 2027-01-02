@@ -181,6 +181,20 @@ this document (and the code) win.
   `--submit-only`, on `decks`/`commands` requests, and when `-o` holds only a
   single job's receipt. With `--batch-set`, forwarded to every request. See
   "Units that ran and errored are reused by `--resume`" below.
+- `--refresh-instance-time` — with `--resume` (or `options.resume`) on the
+  `batch` backend ([#12613](https://github.com/2AMLogic/klayout-tools/issues/12613)):
+  re-report a **completed** corner run and read the fleet's launch and
+  completion records again for every job of the run, replaced ones included.
+  Launches nothing and changes no corner or verdict. The readings are saved in
+  `batch-complete.json`, where a later plain `--resume` finds them. Refused
+  without `--resume`, off `batch`, with `--attach`, `--submit-only`,
+  `--dry-run`, `--retry-errored`, `--collect-partial`,
+  `--adopt-legacy-fingerprint` or `--batch-set`, with a mode that runs no sweep
+  (`--cancel`, `--job-status`, `--list-jobs` and the like, exit 2), on
+  `decks`/`commands` requests, and when `-o` holds no completed run
+  (`error.code: "batch_refresh_incomplete_run"`). A refused refresh changes no
+  file. See
+  [Retries, `--attach` and `--resume`](#instance-time-refresh) below.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
@@ -7625,7 +7639,8 @@ not listed. Each entry has:
   before it retained the record, and a job that returned no record block. Then
   `state`, the four `client_*` times, `runner_klt_version`, `corner_ids` and
   `worker_environment` are `null` and `runner_compatibility` is `"unknown"`.
-  Nothing is reconstructed, and such an entry is not evidence of verification;
+  Nothing is reconstructed, and such an entry is not evidence of verification.
+  It can still carry the `instance_time` a `--refresh-instance-time` read;
 - `contributed_units`: how many units of this report's `corners[]` ran and name
   the job. `0` marks a launched job that contributed none, such as a failed shard
   later replaced. When some units that ran name no job
@@ -7646,7 +7661,10 @@ of other backends, have no `jobs[]`.
 
 The client stores observations and job records in `batch-run-history.json` under
 the artifact directory before replacing the shard map. It binds them to the
-checkpoint fingerprint and request digest. A fresh run discards them. On a legacy
+checkpoint fingerprint and request digest. A fresh run discards them. A split
+`--submit-only` starts the file as the run's first round
+([#12613](https://github.com/2AMLogic/klayout-tools/issues/12613)), and a retry
+from its shard map counts as another. On a legacy
 resume, `history_coverage: "partial"` means the original `declared_hosts` and
 `rounds` are null. Job counts and the observed time span cover only available
 evidence; with no known launch, the count is null. `"from_start"` means the
@@ -8043,7 +8061,22 @@ A lost shard names no job, so its time is unknown and the sum is at best
 `partial`. `status` is `complete` only when every entry is and no job can be
 missing from the list.
 
+<a id="instance-time-refresh"></a>
+
 #### Retries, `--attach` and `--resume`
+
+To read the records again once the fleet has written them, use the command for
+what the run left behind:
+
+| The run | Command | Covers |
+|---|---|---|
+| corner run that completed, so its shard map is retired (`-o` holds `batch-complete.json`) | `klt sim <request> --backend batch --resume --refresh-instance-time -o <dir>` | every job of the run |
+| split corner run whose shard map is retained (collected with `--attach`, or still unfinished) | `klt sim <request> --backend batch --attach <dir>/batch-shards.json` | every job the map lists |
+| split deck list, complete or not (its map is never retired) | `klt sim <request> --backend batch --attach <dir>/batch-shards.json` | every job the map lists |
+| one job, of any request | `klt sim <request> --backend batch --attach <job-id>` | that job |
+
+None of them launches a job for a completed run. Repeat the command until
+`status` is `complete`.
 
 Nothing is accumulated on the client. A reading is computed from the ledger
 as it stands when an invocation follows the job, and each attempt is one
@@ -8059,27 +8092,58 @@ record there. So:
 it dispatched, or attached to with `--attach`.
 
 - **`--attach <job-id>` or `--attach <shard map>`** follows every job it
-  names, so it is the way to read a job's ledger again.
+  names, so it reads those jobs' ledgers again. A corner run that `--resume`
+  or a blocking run completes retires its shard map, and `--attach` of that map
+  is then refused: use `--refresh-instance-time`.
+- **`--resume --refresh-instance-time`** of a completed corner run
+  ([#12613](https://github.com/2AMLogic/klayout-tools/issues/12613)) reads the
+  ledger of **every job the run recorded**, once each: the ones in `fleet[]`
+  and the run's other jobs, a failed job that was replaced included. Everything
+  else in the report comes from the completion record, as in a plain `--resume`.
+  - It launches, polls and collects nothing. If the run is not complete it
+    exits 1 with `batch_refresh_incomplete_run` before any fleet call, rather
+    than resume it.
+  - A new reading replaces the saved one unless it knows nothing and the saved
+    one does, so a read that fails loses nothing. stderr gives the resulting
+    status and how many jobs' records could not be read.
+  - The result is saved in `batch-complete.json`. Running it again reads the
+    ledgers again, and never adds to what was saved.
+  - Only the record that was replayed is written. If the file changed, went
+    missing or became unreadable while the ledgers were read (another host can
+    share the directory; the output lock covers one host), it is left alone, a
+    warning on stderr says why, and the readings are in this report only.
+  - A job missing from the run's saved history is taken from the saved
+    `run.jobs[]` and `instance_time.jobs[]`. If the record counts more jobs than
+    it names, the sum has no total (`partial`) and the record is not rewritten.
 - **`--resume` that dispatches the outstanding units** reads the jobs it
-  dispatches. A job an earlier invocation finished is not read again. In
+  dispatches. A job an earlier invocation finished is not read again. Nor is
+  one this `--resume` harvests: a harvest collects the outputs of jobs that had
+  already ended, and does not follow them. So after `--submit-only`, a
+  `--resume` that only harvests reports no `instance_time`, and one that also
+  replaces a shard lists the submitted jobs as `job_not_followed`. Once the run
+  is complete, `--refresh-instance-time` reads them all. In
   `run.jobs[]`, each job keeps the `instance_time` of the invocation that
   followed it, and `environment.remote.instance_time` sums those: **every job
   of the run, each once**, a failed job that was replaced included.
   `environment.remote.run` gets no sum of its own.
   - A job with no reading kept counts as `unknown`
     (`reason: "job_not_followed"`), so the sum is `partial`.
-  - A reading that was still open when it was taken stays so. Follow that job
-    with `--attach` to read it again. An `--attach` report covers the jobs it
-    names, not the rest of the run.
+  - A reading that was still open when it was taken stays so until
+    `--refresh-instance-time`. An `--attach` report covers the jobs it names,
+    not the rest of the run, and changes nothing the run saved.
   - The sum is also `partial`, whatever its entries say, when the run's own
     record has gaps: `run.history_coverage` is `partial`, or restored units
     name no job (`run.unattributed_units`).
 - **`--resume` of a deck list** keeps no readings of earlier jobs. The jobs
   recorded in the output directory count as `unknown`, so the sum is
   `partial` once an earlier job or a restored unit exists.
-- **`--resume` of a run that is already complete** is a replay. It makes no
-  fleet call and does not resolve the fleet configuration: the report
-  carries the `instance_time` the run recorded, unchanged.
+- **A plain `--resume` of a corner run that is already complete** is a replay.
+  It makes no fleet call and does not resolve the fleet configuration: the
+  report carries the `instance_time` saved in `batch-complete.json`, unchanged,
+  whether the run recorded it or a later `--refresh-instance-time` did.
+- **`--resume` of a deck list that is already complete** is assembled from the
+  units' own records and has no `environment.remote`, so it reports no
+  `instance_time` at all. Use `--attach`.
 - **An interrupted client** (Ctrl-C, `SIGTERM`) starts no read: the jobs it
   reports have `reason: "ledger_read_skipped"`.
 
@@ -8087,10 +8151,15 @@ it dispatched, or attached to with `--attach`.
 
 Reconciliation runs after a job ends, so **the report written at collection
 usually finds the last launch still open**: `status: "unknown"` or
-`"partial"` with `reason: "completion_record_pending"`. Run
-`klt sim <request> --backend batch --attach <job-id>` (or `--attach <shard
-map>`) later: it launches nothing, reads the ledger again and reports the
-records written since.
+`"partial"` with `reason: "completion_record_pending"`. Later, run
+
+```bash
+klt sim <request> --backend batch --resume --refresh-instance-time -o <dir>
+```
+
+for a completed corner run, or `--attach <shard map>` or `--attach <job-id>`
+where [the table above](#instance-time-refresh) says so. It launches nothing,
+reads the ledger again and reports the records written since.
 
 | `reason` | Meaning |
 |---|---|
@@ -8104,14 +8173,32 @@ records written since.
 | `ledger_unreadable` | the read failed, timed out, or returned more than a job's ledger holds |
 | `ledger_read_skipped` | an earlier read timed out, the report's read budget was spent, or the client was interrupted |
 | `ledger_not_located` | no fleet configuration names the ledger, or the job id is not one |
-| `job_not_followed` | only in a sum's `jobs[]`: this invocation did not follow the job and no reading of it was kept. No block is written for it |
+| `job_not_followed` | only in a sum's `jobs[]`: this invocation did not follow the job and no reading of it was kept. No block is written for it. `--refresh-instance-time` reads it once the run is complete |
+
+A refresh cannot always produce a total. With every launch closed, the sum of a
+completed corner run still stays `partial` when:
+
+- **the run may have had a job nobody recorded.** `run.history_coverage` is
+  `partial`, or `run.unattributed_units` is not `0`. That is so for a run
+  resumed from a shard map an older client submitted, one whose
+  `batch-run-history.json` was lost before it completed, and a split run
+  collected with `--reuse-matching`, whose jobs other runs submitted. All
+  listed jobs can then be `complete` (`incomplete_jobs: 0`) and
+  `known_instance_seconds` is their sum. A total that was `complete` when it was
+  saved stays one;
+- **no round saw a job end.** Its `reason` is `job_not_terminal`: for example a
+  job replaced while `interrupted`, which the fleet can still launch again;
+- **its records are unusable or have expired**, and no earlier reading had them.
+
+A completed run that recorded no job at all (written by a client older than the
+job list) reports no `instance_time`, and the command says so on stderr.
 
 An unknown attempt is never counted as `0`, and a sum that lacks one is
 never reported as a total: read `status` before
 `estimated_instance_seconds`, and treat `known_instance_seconds` as a floor.
 
 The read is best effort and bounded: one `aws s3 sync` per followed job of
-that job's own records into a temporary directory, 30 s each, no retry, a few
+that job's own records (per recorded job on a refresh) into a temporary directory, 30 s each, no retry, a few
 at a time, within 120 s for the whole report: a read that starts late gets
 only the time left. A read that times out or cannot start ends the rest. None
 of this changes a corner's verdict, the report's `status` or the exit code, and no

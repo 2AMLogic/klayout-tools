@@ -2250,6 +2250,7 @@
         "klayout_tools.sim_include_digest",
         "klayout_tools.sim_batch_fleet_rollups",
         "klayout_tools.sim_batch_instance_records",
+        "klayout_tools.sim_batch_instance_refresh",
         "klayout_tools.sim_batch_instance_time",
         "klayout_tools.sim_checkpoint_keys",
         "klayout_tools.sim_corner_coverage",
