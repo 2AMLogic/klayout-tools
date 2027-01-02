@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.cocotb_fakes import record_testbench_import
 from helpers.tool_probes import SKIP_NO_ICARUS as needs_icarus
 from klayout_tools import functional_verification as fv
 from klayout_tools import functional_verification_sdf_diagnostics as sdf_diagnostics
@@ -46,6 +47,7 @@ class ReceiptRunner:
         self._capture("build", kwargs["log_file"])
 
     def test(self, **kwargs):
+        record_testbench_import(kwargs["test_module"])
         self.calls.append("test")
         self._capture("test", kwargs["log_file"])
         Path(kwargs["results_xml"]).write_text(_RESULTS_XML_WITH_SKIP)

@@ -34,6 +34,7 @@ from test_sim_batch import (
     _write_body,
 )
 from test_sim_batch_fleet_status import EARLY, instance, inventory
+from test_sim_batch_refusal import _CAPACITY_CASES
 
 fleet = harness.fleet  # its fixture
 
@@ -197,15 +198,18 @@ def test_the_receipt_is_in_shard_order_however_the_launches_finish(
     assert run.launched() == launched
 
 
+@_CAPACITY_CASES
 def test_a_refusal_at_a_limit_of_one_leaves_the_job_recoverable(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, refusal, code, limit
 ):
     run = _Submit(tmp_path, monkeypatch, limit=1)
+    report = tmp_path / "submission.json"
+    run.cli += ["--report-out", str(report)]
     refusing = [True]
 
     def launch(row):
         if row["index"] == 1 and refusing:
-            return fake_completed(returncode=75, stderr=_NO_CAPACITY)
+            return fake_completed(returncode=75, stderr=refusal)
 
     run.on_launch(launch)
 
@@ -215,17 +219,27 @@ def test_a_refusal_at_a_limit_of_one_leaves_the_job_recoverable(
     rows = run.rows()
     jobs = [row["job_id"] for row in rows]
     assert output.out == ""
-    assert error["code"] == "batch_no_capacity"
+    assert error["code"] == code
+    assert error["image_profile"] == "sim" and error["limit"] == limit
+    assert error["pool_error_counts"] == {}
+    assert "unconfirmed_job_ids" not in error
     assert [row["state"] for row in rows] == ["launched", "submitted"] + ["pending"] * (
         UNITS - 2
     )
     assert f"shard 1 (job {jobs[1]}): submitted" in error["message"]
     assert "Re-run the same --submit-only" in error["message"]
     assert str(run.map) in error["message"]
+    assert error["launched_job_ids"] == [jobs[0]]
+    assert jobs[0] in error["message"]
+    assert "same -o directory" in error["message"]
+    assert "fresh directory" in error["message"] and "duplicate" in error["message"]
+    assert "--attach with --collect-partial" in error["message"]
+    assert json.loads(report.read_text())["error"] == error
 
     refusing.clear()
     assert run.submit() == 0, capsys.readouterr().err
     receipt = json.loads(capsys.readouterr().out)
+    assert json.loads(report.read_text()) == receipt
     assert [s["job_id"] for s in receipt["shards"]] == jobs
     # Shard 1 alone was asked for twice: once refused, once launched.
     assert run.asked == [jobs[0], jobs[1], *jobs[1:]]
@@ -239,7 +253,12 @@ def test_no_shard_starts_after_one_is_refused(tmp_path, monkeypatch, capsys):
     def launch(row):
         if row["index"] == 1:
             refused.set()
-            return fake_completed(returncode=75, stderr=_NO_CAPACITY)
+            return fake_completed(
+                "pools that refused\n"
+                "InsufficientInstanceCapacity c7i.4xlarge/subnet-aaaa",
+                returncode=75,
+                stderr=_NO_CAPACITY,
+            )
         # Still in flight while its sibling's refusal is handled.
         assert refused.wait(20)
         _until(lambda: run.rows()[1]["state"] == "submitted")
@@ -250,6 +269,8 @@ def test_no_shard_starts_after_one_is_refused(tmp_path, monkeypatch, capsys):
     assert run.submit() == 1
     error = _cli_error(capsys)
     assert error["code"] == "batch_no_capacity"
+    assert error["launched_job_ids"] == [run.rows()[0]["job_id"]]
+    assert error["pool_error_counts"] == {"InsufficientInstanceCapacity": 1}
     assert [row["state"] for row in run.rows()] == ["launched", "submitted"] + [
         "pending"
     ] * (UNITS - 2)
@@ -283,6 +304,8 @@ def test_an_unreadable_status_leaves_a_launching_shard_unconfirmed(
     error = _cli_error(capsys)
     assert error["code"] == "batch_launch_unknown"
     assert error["job_id"] == job_id
+    assert error["unconfirmed_job_ids"] == [job_id]
+    assert "launched_job_ids" not in error
     assert "submits the cancelled jobs' corners as new jobs" in error["message"]
     assert run.rows()[2]["state"] == "launching"
     assert run.launched() == launched
@@ -346,6 +369,8 @@ def test_an_interrupted_submit_is_finished_by_a_fresh_process(
     assert (len(started), len(unconfirmed), len(pending)) == (3, 2, 3)
     error = json.loads(err[err.index("{\n") :])["error"]
     assert error["code"] == "batch_client_interrupted"
+    assert error["unconfirmed_job_ids"] == unconfirmed
+    assert "job_id" not in error
     assert f"Unconfirmed job(s): {', '.join(unconfirmed)}." in error["message"]
     assert sorted(uploaded_jobs(fleet.root)) == sorted(started)
     _assert_launchers_end(fleet)
@@ -361,6 +386,7 @@ def test_an_interrupted_submit_is_finished_by_a_fresh_process(
     error = json.loads(err[err.index("{\n") :])["error"]
     assert error["code"] == "batch_launch_unknown"
     assert error["job_id"] == unconfirmed[0]
+    assert error["unconfirmed_job_ids"] == unconfirmed
     assert "--resume in place of --submit-only" in error["message"]
     assert all(f"--cancel {job}" in error["message"] for job in unconfirmed)
 

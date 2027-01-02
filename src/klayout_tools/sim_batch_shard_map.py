@@ -16,6 +16,7 @@ from .sim_batch_errored_retry import SUPERSEDED_FIELD
 from .sim_batch_launch_record import OUTCOME_UNKNOWN
 from .sim_batch_legacy_fingerprint import ADOPTED_KEY
 from .sim_batch_owner import RECORD_KEY as OWNER_RECORD_KEY
+from .sim_batch_paid_launch import IncompleteCleanup
 from .sim_batch_request_identity import SUBMITTED_TIMEOUT_KEY
 from .sim_batch_resume_plan import kept_groups, resumed_shards  # noqa: F401
 from .sim_batch_shard_nonce import CLOSURE_KEY, WORKER_LIBRARIES_KEY
@@ -165,13 +166,13 @@ def pending_entry(index: int, job_id: str, digest: str, **extra: Any) -> dict[st
 
 
 def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
-    """Apply a launch phase to one shard. ``launching`` marks the outcome
-    unknown before paying; success, refusal or a non-timeout failure clears it.
-    A second paid attempt on a shard already ``launching`` (#11574) is marked
-    like a first one, from its own start."""
+    """Mark each paid attempt unknown from its own start (#11574).
+    Success, refusal or a non-timeout failure clears that uncertainty."""
     current = entry.get("state")
     doubt = {OUTCOME_UNKNOWN: None} if entry.get(OUTCOME_UNKNOWN) else {}
     if phase == "launch_unknown":
+        if isinstance(phase, IncompleteCleanup):
+            return {**entry, OUTCOME_UNKNOWN: True, **phase.fields}
         return None if doubt else {**entry, OUTCOME_UNKNOWN: True}
     if phase == "launch_ended":
         return {**entry, **doubt} if doubt else None

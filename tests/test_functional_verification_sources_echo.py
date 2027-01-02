@@ -105,6 +105,12 @@ def test_cocotb_report_echoes_resolved_sources(tmp_path, monkeypatch):
     assert report["environment"]["sources"] == [
         {"path": "gcd.v", "scope": "repo", "sha256": _sha(tmp_path / "gcd.v")}
     ]
+    assert report["testbench"] == "test_gcd"
+    assert report["environment"]["testbench_module"] == {
+        "path": "test_gcd.py",
+        "scope": "repo",
+        "sha256": _sha(tmp_path / "test_gcd.py"),
+    }
     assert report["schema_version"] == fv.SCHEMA_VERSION
 
 
@@ -113,10 +119,15 @@ def test_cocotb_absolute_source_in_request_is_not_leaked(tmp_path, monkeypatch):
     repo.mkdir()
     _setup_inputs(repo)
     outside = Path(_write(tmp_path / "ext.v", "module ext; endmodule\n"))
+    bench = (repo / "test_gcd.py").rename(tmp_path / "test_gcd.py")
     monkeypatch.setattr(fv, "checkout_roots", lambda *a, **k: (str(repo), str(repo)))
     _stub_runner(monkeypatch, _FakeRunner(_RESULTS_XML_WITH_SKIP))
     request = _write_request(
-        repo / "request.json", _base_request(sources=["gcd.v", str(outside)])
+        repo / "request.json",
+        _base_request(
+            sources=["gcd.v", str(outside)],
+            testbench={"module": "test_gcd", "search_path": str(tmp_path)},
+        ),
     )
 
     report = run_functional_verification(request)
@@ -125,6 +136,11 @@ def test_cocotb_absolute_source_in_request_is_not_leaked(tmp_path, monkeypatch):
     assert [e["scope"] for e in echo] == ["repo", "external"]
     assert echo[1] == {"path": None, "scope": "external", "sha256": _sha(outside)}
     assert str(tmp_path) not in repr(echo)
+    assert report["environment"]["testbench_module"] == {
+        "path": None,
+        "scope": "external",
+        "sha256": _sha(bench),
+    }
 
 
 def test_cocotb_reports_differ_when_only_sources_differ(tmp_path, monkeypatch):

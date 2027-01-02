@@ -237,6 +237,19 @@ def parse_layout_pin_options(
     )
 
 
+def pin_report_fields(
+    echo: dict[str, Any], def_pin_promotion: dict[str, Any] | None
+) -> dict[str, Any]:
+    """The layout pin fields of a report: the option ``echo`` plus, when
+    ``layout.def_pins`` was given, the inline extraction's own
+    ``def_pin_promotion`` block (issue #12590) -- how many declared DEF pins
+    reached a top-level pin and which did not. The compare reads only the two
+    circuits, so a port missing from both is visible nowhere else."""
+    if def_pin_promotion is None:
+        return echo
+    return {**echo, "def_pin_promotion": def_pin_promotion}
+
+
 def _layout_pin_options_replay(committed: dict[str, Any]) -> dict[str, Any]:
     """The ``request.layout`` keys that rebuild a committed report's
     ``top_cell_pins``/``declared_pins``/``pin_source_cells``/
