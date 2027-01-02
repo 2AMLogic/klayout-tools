@@ -166,14 +166,14 @@ def test_another_request_without_a_recorded_digest_is_refused(
 
 
 def test_the_job_is_collected_from_where_its_record_was_read(jobs, tmp_path, capsys):
-    """The fleet config changes right after the job's identity was read."""
+    """The fleet config changes right after the job's record was first read."""
     submitted = _submit(jobs, capsys)
     collector = _second_checkout(jobs, tmp_path)
     recorded = jobs._download
 
     def download(source: str, destination: str) -> object:
         answer = recorded(source, destination)
-        if source.endswith(IDENTITY):
+        if source.endswith("/job.json"):
             (tmp_path / "batch-fleet.env").write_text("BATCH_JOBS_PREFIX=other\n")
         return answer
 
