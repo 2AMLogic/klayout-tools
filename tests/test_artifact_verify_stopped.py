@@ -149,6 +149,38 @@ def test_both_entry_points_write_the_same_stopped_run_error(
     assert envelopes[0]["error"]["partial"]["checked_count"] == 3
 
 
+@pytest.mark.parametrize(
+    "retry_after", ["9" * 400, "9" * 5000, "²"], ids=["overflow", "long", "non-decimal"]
+)
+def test_an_unusable_retry_after_preserves_the_rate_limit_error_and_partial(
+    broker, tmp_path, monkeypatch, capsys, retry_after
+):
+    manifest, digests = _four_entries(broker, tmp_path)
+    answer, send_response = FakeBroker.answer, Handler.send_response
+
+    def throttled(self, op, body):
+        if body["sha256"] == digests[1]:
+            return 429, {"error": "rate_limited"}
+        return answer(self, op, body)
+
+    def with_retry_after(self, status):
+        send_response(self, status)
+        if status == 429:
+            self.send_header("Retry-After", retry_after)
+
+    monkeypatch.setattr(FakeBroker, "answer", throttled)
+    monkeypatch.setattr(Handler, "send_response", with_retry_after)
+    monkeypatch.setattr(artifact_verify, "_sleep", lambda _: None)
+    code = _verify("standalone", manifest)
+
+    out, err = capsys.readouterr()
+    assert (code, out) == (1, "")
+    error = json.loads(err)["error"]
+    assert error["code"] == "broker_rate_limited"
+    assert "retry_after_s" not in error
+    assert error["partial"] == _expected_partial(manifest, 1)
+
+
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS)
 def test_a_mid_run_transfer_error_reports_the_entries_already_checked(
     broker, tmp_path, monkeypatch, capsys, entry_point

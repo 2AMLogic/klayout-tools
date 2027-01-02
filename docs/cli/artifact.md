@@ -105,10 +105,10 @@ and costs nothing else (2AMLogic/2am `infra/artifact-store/README.md` §
   back as the `cursor` of the following call, treats it as opaque, and
   relies on no order among the objects. An object with no `key` or no
   integer `size`, an `objects` that is not a list, or a `next` that is not
-  a string makes the answer unusable (`broker_bad_response`). A broker
-  without the route answers 404, 405 or 501, and a caller the roster does
-  not grant `list` gets 403 `not_granted`; only `verify --presence` sends
-  it, and it goes on with `stat` in both cases.
+  a string makes the answer unusable (`broker_bad_response`). Repeated
+  observations of a manifest key must agree on its size, even across pages.
+  A broker without the route answers 404, 405 or 501. A caller without a
+  `list` grant for the requested repo gets 403 `not_granted`.
 - **delete** answers any 200 JSON object. The broker owns authorization and
   any retention policy; `delete` never lists, so it deletes only objects
   it is told to name. A broker without `/v1/delete` answers a route-level
@@ -714,18 +714,17 @@ exact key, with its recorded size?**
   listing ends. A repo that holds 5,000 objects is listed in five calls. A
   manifest whose entries belong to several repos lists each of them.
 - Nothing is downloaded and no `get` is sent.
-- An entry that a listing does not decide is asked for with `stat`. The
-  answer must say `exists: true`, name the entry's own key and give an
-  integer size. This happens in four cases: the broker has no `list` route
-  (404, 405 or 501); the roster does not grant the caller `list` (403
-  `not_granted`); the run checks one object, which one `stat` settles; and
-  a repo holds far more objects than the manifest names. A repo is listed
-  for at most one page fewer than it has objects in the manifest, so the
-  check never costs more than about two calls per object.
-- Any other refusal stops the run with exit `1`, and so does an answer the
-  check cannot read (`broker_bad_response`, for example a listed object or
-  an existing object with no size) and a throttle that outlasts its
-  retries. As everywhere, nothing falls back to a local copy.
+- A 403 `not_granted` on `list` switches that repo to `stat`. The check
+  still tries `list` for other repos. A missing route (404, 405 or 501)
+  switches all remaining repos to `stat`.
+- For a repo with N distinct manifest keys, the check requests at most N−1
+  pages, then uses `stat` for each undecided key. A single key therefore
+  needs just one `stat`. To confirm presence, the answer must say
+  `exists: true`, name the entry's own key and give an integer size.
+- Conflicting sizes for a manifest key, or a missing size for a listed
+  or existing object, stop the run with `broker_bad_response` and exit `1`.
+  Other refusals and exhausted retries also exit `1`. The check never
+  falls back to a local copy.
 - `MANIFEST#SELECTOR` checks the one selected entry. `--presence` with
   `--local` is a usage error (exit `2`).
 
@@ -799,14 +798,19 @@ the error that ends the run says what had been checked:
 
 - **Where it is written.** On **stderr**, as the error envelope under
   `--format json`. **stdout stays empty**, so a stopped run is never taken
-  for a report. Heartbeat lines can precede the envelope on stderr: read it
-  from its first `{`.
+  for a report. If stderr is closed at launch, the error is discarded and
+  the exit code is unchanged. Heartbeat lines can precede the envelope on
+  stderr. Read the JSON from its first `{`.
 - **`error.partial`.** `incomplete` is always `true`. `entry_count` is the
   number of entries the run set out to check (the manifest's total),
   `checked_count` the number it finished, and `failed_count` the number of
   those that are not `ok`. `entries` holds one row per checked entry, in
   manifest order, with the fields and statuses of a report row. A stopped
-  `--presence` run adds `rehashed: false`.
+  `--presence` run adds `rehashed: false`. Each listing page can decide
+  entries anywhere in the manifest. If a later page or repo fails, the
+  block retains those results and omits undecided keys and any key with
+  conflicting sizes. The check infers absence from a listing only after
+  it reaches the last page.
 - **The error itself is unchanged.** A broker or transfer error keeps its
   `code`, `message`, other fields and exit `1`. A signal is `code:
   "interrupted"` with `signal: "SIGINT"` or `"SIGTERM"`.
@@ -872,12 +876,11 @@ observation.
 
 ### Progress on a long verify (issue #8985)
 
-Entries are checked one at a time, and the report is written only once the
-last one has been checked, so a large manifest can run for many minutes with
-nothing on stdout. (A run that stops before then
-[reports the entries it had checked](#a-run-that-stops-early-issue-12599) on
-stderr.) To tell a slow verify from a hung one, a broker-backed
-`verify` still going after 30 s writes one line to **stderr** every 30 s:
+The report is written after the last entry has been checked, so a large
+manifest can run for many minutes with nothing on stdout. A run that stops
+before then [reports the entries it had checked](#a-run-that-stops-early-issue-12599)
+on stderr. During a long broker-backed `verify`, a progress line on
+**stderr** shows how many entries have been checked.
 
 ```
 klt artifact verify: 120 of 553 entries checked
@@ -886,11 +889,11 @@ klt artifact verify: 120 of 553 entries checked
 - The lines go to **stderr only**, in `--format text` and `--format json`
   alike. stdout still carries the report alone, and the exit codes are
   unchanged.
-- The heartbeat is time-based. A line follows an entry only once at least 30 s
-  have passed since the start or the previous line, so a run that finishes
-  inside 30 s writes nothing to stderr. The clock is read after an entry
-  completes, so a single slow entry — or a rate-limit backoff inside one (see
-  [Rate limiting](#rate-limiting)) — is silent until it returns.
+- The clock is checked after each entry in a full verify and after each
+  listing page or `stat` in a presence check. A line is written once at
+  least 30 s have passed since the start or the previous line. A single
+  slow request, including any [rate-limit backoff](#rate-limiting), is
+  silent until it returns.
 - A run that later ends in the `--format json` error envelope can have
   heartbeat lines ahead of it on stderr, as with `klt extract` today: read the
   envelope from its first `{`.
@@ -993,13 +996,14 @@ bytes from the checkout:
 ### Rate limiting
 
 Every broker call (`put`, `get`, `stat`, `list`, so `verify` too) retries HTTP 429 up to
-8 attempts. It sleeps for the broker's `Retry-After` (seconds form) when sent,
-else a random time in `[0, 1s]`, `[0, 2s]`, `[0, 4s]`, … (full jitter, so
+8 attempts. It uses the broker's `Retry-After` when it can read the value
+as a finite number of whole seconds. Otherwise it sleeps for a random
+time in `[0, 1s]`, `[0, 2s]`, `[0, 4s]`, … (full jitter, so
 concurrent publishers do not retry in lockstep), capped at 30s per sleep and
 180s in total. Retries are silent on
 success and no other status is retried. When they run out the error has
 `code: "broker_rate_limited"` and `details` with `broker_status: 429`,
-`attempts` and, if sent, `retry_after_s`. The exit code stays `1`.
+`attempts` and, for a usable header, `retry_after_s`. The exit code stays `1`.
 
 The limit is per caller, and it sets how long a full verify takes. Measured
 against the fleet broker for issue #12599, the first hundred or so calls were

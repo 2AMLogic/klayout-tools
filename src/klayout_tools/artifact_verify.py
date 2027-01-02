@@ -19,6 +19,7 @@ import contextlib
 import hashlib
 import http.client
 import json
+import math
 import os
 import random
 import re
@@ -158,25 +159,19 @@ class BrokerClient:
         exponential backoff with full jitter), within :data:`RATE_LIMIT_ATTEMPTS`
         and :data:`RATE_LIMIT_TOTAL_WAIT_S`; then it is ``broker_rate_limited``."""
         waited = 0.0
-        attempt = 0
-        while True:
-            attempt += 1
+        for attempt in range(1, RATE_LIMIT_ATTEMPTS + 1):
             status, raw, retry_after = self._once(op, body)
             if status != 429:
                 break
-            if retry_after is not None:
-                delay = retry_after
-            else:
+            delay = retry_after
+            if delay is None:
                 # Full jitter so concurrent clients do not retry in lockstep.
                 delay = _jitter(_RATE_LIMIT_BASE_S * (2 ** (attempt - 1)))
             delay = min(delay, RATE_LIMIT_MAX_SLEEP_S)
-            if (
-                attempt >= RATE_LIMIT_ATTEMPTS
-                or waited + delay > RATE_LIMIT_TOTAL_WAIT_S
-            ):
+            waited += delay
+            if attempt == RATE_LIMIT_ATTEMPTS or waited > RATE_LIMIT_TOTAL_WAIT_S:
                 raise _rate_limited(op, raw, attempt, retry_after)
             _sleep(delay)
-            waited += delay
         if status != 200:
             raise _refusal(op, status, raw)
         try:
@@ -243,8 +238,12 @@ class BrokerClient:
 
 
 def _parse_retry_after(value: str | None) -> float | None:
-    """``Retry-After`` in delta-seconds form; the HTTP-date form is ignored."""
-    return float(int(value)) if value and value.strip().isdigit() else None
+    """Accept only finite delta-seconds, safe for both sleep and JSON."""
+    value = (value or "").strip()
+    if not value.isdecimal():
+        return None
+    seconds = float(value)
+    return seconds if math.isfinite(seconds) else None
 
 
 def _rate_limited(
@@ -667,7 +666,8 @@ def exit_code(exc: ArtifactError) -> int:
 def _stderr_line(line: str) -> None:
     """``line`` on stderr, flushed; silenced once its reader has gone (#10414)."""
     try:
-        print(line, file=sys.stderr, flush=True)
+        if sys.stderr is not None:  # print(file=None) would use stdout
+            print(line, file=sys.stderr, flush=True)
     except BrokenPipeError:  # left buffered, the line fails the exit flush too
         with contextlib.suppress(AttributeError, OSError, ValueError):
             with open(os.devnull, "wb") as devnull:

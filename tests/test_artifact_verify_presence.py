@@ -258,6 +258,98 @@ def test_the_entry_must_be_under_its_exact_key(broker, tmp_path, capsys):
     assert _statuses(report) == ["missing", "missing", "missing", "ok"]
 
 
+@pytest.mark.parametrize("split", [False, True], ids=["one-page", "two-pages"])
+@pytest.mark.parametrize(
+    "wrong_first", [False, True], ids=["right-first", "wrong-first"]
+)
+def test_conflicting_sizes_do_not_decide_a_key(
+    broker, tmp_path, capsys, monkeypatch, split, wrong_first
+):
+    entries = _stored(broker, 3)
+    objects = [{"key": key, "size": len(data)} for key, data in broker.objects.items()]
+    right = objects[0]
+    wrong = {**right, "size": right["size"] + 1}
+    first, second = (wrong, right) if wrong_first else (right, wrong)
+
+    def listing(op, body):
+        broker.calls.append((op, body))
+        if split and "cursor" not in body:
+            return 200, {"objects": [first], "next": "second"}
+        pair = [second] if split else [first, second]
+        return 200, {"objects": pair + objects[1:]}
+
+    monkeypatch.setattr(broker, "answer", listing)
+    code, envelope, _ = _presence(_manifest(tmp_path, entries), capsys)
+
+    assert code == 1
+    error = envelope["error"]
+    assert error["code"] == "broker_bad_response"
+    assert "conflicting sizes" in error["message"]
+    checked = error.get("partial", {}).get("entries", [])
+    assert entries[0]["uri"] not in [row["uri"] for row in checked]
+    assert broker.ops() == ["list"] * (2 if split else 1)
+
+
+def test_repeated_identical_sizes_are_counted_once(broker, tmp_path, capsys):
+    entries = _stored(broker, 2)
+    objects = [{"key": key, "size": len(data)} for key, data in broker.objects.items()]
+    broker.list_answer = {"objects": objects * 2}
+
+    code, report, _ = _presence(_manifest(tmp_path, entries), capsys)
+
+    assert code == 0
+    assert _statuses(report) == ["ok", "ok"]
+    assert broker.ops() == ["list"]
+
+
+@pytest.mark.parametrize("second_repo", [False, True], ids=["next-page", "next-repo"])
+def test_a_stopped_listing_keeps_decided_entries_in_manifest_order(
+    broker, tmp_path, capsys, monkeypatch, second_repo
+):
+    broker.page = 2
+    if second_repo:
+        first, second = _stored(broker, 2)
+        pending = _stored(broker, 2, OTHER_REPO, start=10)
+    else:
+        first, second, *pending = sorted(_stored(broker, 4), key=lambda e: e["uri"])
+    twin = {**first, "name": "copy.json", "size": first["size"] + 1}
+    entries = [second, pending[0], twin, first, pending[1]]
+    manifest = _manifest(tmp_path, entries)
+    answer = broker.answer
+    now = [0.0]
+    monkeypatch.setattr(artifact_verify, "_clock", lambda: now[0])
+
+    def interrupted(op, body):
+        if broker.calls:
+            return 503, {"error": "unavailable", "message": "try again"}
+        now[0] += artifact_verify.PROGRESS_INTERVAL_S
+        return answer(op, body)
+
+    monkeypatch.setattr(broker, "answer", interrupted)
+    code = main(["artifact", "verify", str(manifest), "--presence", "--format", "json"])
+
+    out, err = capsys.readouterr()
+    assert (code, out) == (1, "")
+    line, envelope = err.split("\n", 1)
+    assert line == "klt artifact verify: 3 of 5 entries checked"
+    error = json.loads(envelope)["error"]
+    assert (error["code"], error["broker_status"]) == ("broker_refused", 503)
+    partial = error["partial"]
+    assert partial["incomplete"] is True
+    assert partial["rehashed"] is False
+    assert (
+        partial["entry_count"],
+        partial["checked_count"],
+        partial["failed_count"],
+    ) == (5, 3, 1)
+    assert [row["name"] for row in partial["entries"]] == [
+        second["name"],
+        twin["name"],
+        first["name"],
+    ]
+    assert _statuses(partial) == ["ok", "size_mismatch", "ok"]
+
+
 @pytest.mark.parametrize(
     "listed",
     [

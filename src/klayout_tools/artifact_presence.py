@@ -14,10 +14,9 @@ cursor}``, answering ``{objects: [{key, size}], next}``) names up to
 :data:`LIST_LIMIT` objects of one repo per call. Each repo the manifest names
 is listed until all of its entries are found or the listing ends. An entry
 the listing could not decide is asked for with ``stat``, whose answer must
-name the entry's own key and give a size. That covers a broker or a caller
-without ``list`` (see :func:`_no_list`), and a repo holding far more objects
-than the manifest names: a repo is never listed for more pages than a ``stat``
-of each of its entries would cost.
+name the entry's own key and give a size. The fallback covers brokers with
+no ``list`` route and repos where the caller lacks the grant. It also bounds
+the cost of searching a large repo for a few keys.
 
 Kept out of :mod:`artifact_verify`, which is at its per-file size ceiling and
 is vendored as a single file: the standalone verifier has no presence check.
@@ -50,7 +49,7 @@ def _bad_answer(op: str, problem: str) -> ArtifactError:
 
 def _list_page(
     client: Any, repo: str, cursor: str | None
-) -> tuple[dict[str, int], str | None]:
+) -> tuple[list[tuple[str, int]], str | None]:
     """One ``list`` call: the size of each object named, and the cursor of the
     next page (``None`` on the last). An object with no key or no size makes
     the whole answer unusable: it is never read as a match."""
@@ -65,67 +64,16 @@ def _list_page(
     objects, following = answer.get("objects"), answer.get("next")
     if not isinstance(objects, list):
         raise _bad_answer("list", "names no objects")
-    sizes: dict[str, int] = {}
+    sizes: list[tuple[str, int]] = []
     for listed in objects:
         key = listed.get("key") if isinstance(listed, dict) else None
         size = listed.get("size") if isinstance(listed, dict) else None
         if not isinstance(key, str) or not verify._is_int(size) or size < 0:
             raise _bad_answer("list", "has an object without a key and a size")
-        sizes[key] = size
+        sizes.append((key, size))  # keep duplicates for the cross-page check
     if following is not None and not isinstance(following, str):
         raise _bad_answer("list", "has a cursor that is not a string")
     return sizes, following or None
-
-
-def _listed(client: Any, repo: str, keys: set[str]) -> tuple[dict[str, int], bool]:
-    """The stored size of each of ``keys`` that ``repo``'s listing names, and
-    whether the listing was read to its end, which makes a key it did not name
-    absent. Stops once every key is found, and after one page fewer than there
-    are keys: from there a ``stat`` of each is no dearer than more pages."""
-    found: dict[str, int] = {}
-    cursor = None
-    for _ in range(len(keys) - 1):
-        sizes, cursor = _list_page(client, repo, cursor)
-        found.update((key, sizes[key]) for key in keys & sizes.keys())
-        if cursor is None:
-            return found, True
-        if len(found) == len(keys):
-            break
-    return found, False
-
-
-def _no_list(exc: ArtifactError) -> bool:
-    """Whether ``exc`` is the refusal of a broker with no ``list`` route, or of
-    a caller the roster does not grant ``list``. Either may still answer
-    ``stat``, so the check goes on with that. Any other refusal stands."""
-    status = exc.details.get("broker_status")
-    not_granted = status == 403 and exc.details.get("broker_error") == "not_granted"
-    return exc.code == "broker_refused" and (status in NO_ROUTE_STATUSES or not_granted)
-
-
-def _from_listings(client: Any, targets: list[FetchTarget]) -> dict[str, int | str]:
-    """What the listings decide: each key's stored size, or ``"missing"`` for
-    one that a listing read to its end does not name. A key left out is
-    undecided."""
-    stored: dict[str, int | str] = {}
-    by_repo: dict[str, set[str]] = {}
-    for target in targets:
-        by_repo.setdefault(target.repo, set()).add(target.key or "")
-    can_list = callable(getattr(client, "call", None))
-    for repo, keys in by_repo.items():
-        if not can_list:
-            break
-        try:
-            found, complete = _listed(client, repo, keys)
-        except ArtifactError as exc:
-            if not _no_list(exc):
-                raise
-            can_list = False
-            continue
-        stored.update(found)
-        if complete:
-            stored.update((key, "missing") for key in keys - found.keys())
-    return stored
 
 
 def _stat(client: Any, target: FetchTarget) -> int | str:
@@ -142,24 +90,98 @@ def _stat(client: Any, target: FetchTarget) -> int | str:
     return int(answer.size)
 
 
-def _result(
-    client: Any,
-    entry: dict[str, Any],
-    target: FetchTarget,
-    stored: dict[str, int | str],
-) -> dict[str, Any]:
-    """One entry's row: decided by a listing, else by a ``stat`` whose answer
-    is kept for any other entry of the same key."""
-    key = target.key or ""
-    if key not in stored:
-        stored[key] = _stat(client, target)
-    seen = stored[key]
+def _result(entry: dict[str, Any], seen: int | str) -> dict[str, Any]:
+    """Compare one entry with the observation shared by all entries of its key."""
     result = verify.verification_identity(entry)
     if isinstance(seen, str):
         return {**result, "status": seen}
     if seen != entry["size"]:
         return {**result, "status": "size_mismatch", "stored_size": seen}
     return {**result, "status": "ok"}
+
+
+class _PresenceCheck:
+    """Keep decisions by key as pages and stats arrive. Emit rows in manifest
+    order even when a later request fails partway through a listing."""
+
+    def __init__(
+        self, entries: list[dict[str, Any]], progress: Callable[[str], None] | None
+    ) -> None:
+        self.entries: list[tuple[str, dict[str, Any]]] = []
+        self.targets: dict[str, FetchTarget] = {}
+        for entry in entries:
+            target = verify.target_for_entry(entry)
+            assert target.key is not None  # every manifest entry has a URI
+            self.entries.append((target.key, entry))
+            self.targets[target.key] = target
+        self.stored: dict[str, int | str] = {}
+        self.progress = progress
+        self.last_line = verify._clock()
+
+    def rows(self) -> list[dict[str, Any]]:
+        return [
+            _result(entry, self.stored[key])
+            for key, entry in self.entries
+            if key in self.stored
+        ]
+
+    def _heartbeat(self) -> None:
+        if (
+            self.progress is not None
+            and verify._clock() - self.last_line >= verify.PROGRESS_INTERVAL_S
+        ):
+            done = sum(key in self.stored for key, _ in self.entries)
+            total = len(self.entries)
+            self.progress(f"klt artifact verify: {done} of {total} entries checked")
+            self.last_line = verify._clock()
+
+    def _list_repo(self, client: Any, repo: str, keys: set[str]) -> None:
+        """Only a listing read to its end can establish absence. Stop once all
+        keys are found, or one page short of the cost of a stat per key."""
+        pending = keys.copy()
+        cursor = None
+        for _ in range(len(keys) - 1):
+            page, cursor = _list_page(client, repo, cursor)
+            conflicts = set()
+            for key, size in page:
+                if key in keys:
+                    pending.discard(key)
+                    if self.stored.setdefault(key, size) != size:
+                        conflicts.add(key)
+            if conflicts:
+                for key in conflicts:
+                    del self.stored[key]  # neither size can support a partial row
+                raise _bad_answer("list", "gives conflicting sizes for the same key")
+            if cursor is None:
+                self.stored.update((key, "missing") for key in pending)
+            self._heartbeat()
+            if cursor is None or not pending:
+                break
+
+    def _list_repos(self, client: Any) -> None:
+        by_repo: dict[str, set[str]] = {}
+        for key, target in self.targets.items():
+            by_repo.setdefault(target.repo, set()).add(key)
+        for repo, keys in by_repo.items():
+            try:
+                self._list_repo(client, repo, keys)
+            except ArtifactError as exc:
+                if exc.code != "broker_refused":
+                    raise
+                status = exc.details.get("broker_status")
+                if status in NO_ROUTE_STATUSES:
+                    return  # the route is missing on the whole broker
+                if status != 403 or exc.details.get("broker_error") != "not_granted":
+                    raise
+                # A denied grant applies only to this repo. Try the next one.
+
+    def run(self, client: Any) -> None:
+        if callable(getattr(client, "call", None)):
+            self._list_repos(client)
+        for key, target in self.targets.items():
+            if key not in self.stored:
+                self.stored[key] = _stat(client, target)
+                self._heartbeat()
 
 
 def verify_presence(
@@ -186,24 +208,18 @@ def verify_presence(
     entries: list[dict[str, Any]] = manifest["entries"]
     if selector is not None:
         entries = [select_entry(manifest, selector, path)]
-    targets = [verify.target_for_entry(entry) for entry in entries]
-    results: list[dict[str, Any]] = []
+    check = _PresenceCheck(entries, progress)
     try:
-        stored = _from_listings(client, targets)
-        last_line, total = verify._clock(), len(targets)
-        for done, target in enumerate(targets, start=1):
-            results.append(_result(client, entries[done - 1], target, stored))
-            waited = verify._clock() - last_line
-            if progress is not None and waited >= verify.PROGRESS_INTERVAL_S:
-                progress(f"klt artifact verify: {done} of {total} entries checked")
-                last_line = verify._clock()
+        check.run(client)
+        results = check.rows()
     except ArtifactError as exc:
         # The stopped-run block of a full verify (`_check_entries`), marked as
         # what it is: these entries were not re-hashed.
+        results = check.rows()
         partial = {
             "incomplete": True,
             "rehashed": False,
-            "entry_count": len(targets),
+            "entry_count": len(entries),
             "checked_count": len(results),
             "failed_count": sum(r["status"] != "ok" for r in results),
             "entries": results,
@@ -211,13 +227,13 @@ def verify_presence(
         if results:
             exc.details = {**exc.details, "partial": partial}
         raise
-    failed = [r for r in results if r["status"] != "ok"]
+    failed_count = sum(r["status"] != "ok" for r in results)
     return {
-        "status": "ok" if not failed else "failed",
+        "status": "failed" if failed_count else "ok",
         "mode": "presence",
         "rehashed": False,
         "entry_count": len(results),
-        "failed_count": len(failed),
+        "failed_count": failed_count,
         "entries": results,
         **verify.store_marker(client, mode="test_store"),  # last: overrides the mode
     }

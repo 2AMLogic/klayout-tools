@@ -41,6 +41,7 @@ from test_artifact_verify_stopped import (
     _payloads,
     _verify,
 )
+from test_cli_stderr_fd_closed import _WITH_FD_2_CLOSED
 
 KLT = [sys.executable, "-m", "klayout_tools.cli", "artifact", "verify"]
 USUAL_HANDLERS = {
@@ -187,8 +188,17 @@ def _hang_on(
 
 @pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
 @pytest.mark.parametrize("entry_point", ENTRY_POINTS)
+@pytest.mark.parametrize(
+    "closed_stderr",
+    [
+        False,
+        pytest.param(
+            True, marks=pytest.mark.skipif(os.name != "posix", reason="POSIX fd 2")
+        ),
+    ],
+)
 def test_a_signalled_process_writes_its_results_and_exits_nonzero(
-    broker, tmp_path, monkeypatch, vendor, entry_point, signum
+    broker, tmp_path, monkeypatch, vendor, entry_point, signum, closed_stderr
 ):
     """The reported failure, end to end: SIGINT and SIGTERM sent to a verify
     that was partway through a manifest left stdout and stderr with nothing
@@ -203,6 +213,8 @@ def test_a_signalled_process_writes_its_results_and_exits_nonzero(
         flags = ["-I", "-S", str(vendor), str(manifest)]
         argv = [sys.executable, *flags, "--broker", broker.base, "--format", "json"]
         cwd = vendor.parent
+    if closed_stderr:
+        argv = [*_WITH_FD_2_CLOSED, *argv]
     proc = subprocess.Popen(
         argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=cwd
     )
@@ -217,6 +229,9 @@ def test_a_signalled_process_writes_its_results_and_exits_nonzero(
 
     assert proc.returncode == 128 + signum
     assert out == ""
+    if closed_stderr:
+        assert err == ""
+        return
     assert "fake0secret" not in err
     assert "Traceback" not in err
     error = json.loads(err[err.index("{") :])["error"]

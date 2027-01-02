@@ -39,14 +39,12 @@ from test_artifact_verify_presence import broker as broker
         (404, "not_found", "no such route"),
         (405, "method_not_allowed", ""),
         (501, "not_implemented", ""),
-        (403, "not_granted", "the roster does not grant list on evidence here"),
     ],
 )
 def test_without_list_each_entry_is_asked_for_with_stat(
     broker, tmp_path, capsys, refusal
 ):
-    """A broker with no ``list`` route, or a caller not granted ``list``: the
-    check still covers every entry, with one ``stat`` each and no ``get``."""
+    """A missing route applies to every repo on the broker."""
     broker.refuse["list"] = refusal
     entries = _stored(broker, 3) + _stored(broker, 2, OTHER_REPO, start=10)
     del broker.objects[_key(REPO, entries[1]["sha256"])]
@@ -60,6 +58,31 @@ def test_without_list_each_entry_is_asked_for_with_stat(
     assert _statuses(report) == ["ok", "missing", "ok", "ok", "size_mismatch"]
     assert report["entries"][4]["stored_size"] == entries[4]["size"] + 1
     assert broker.ops() == ["list"] + ["stat"] * 5, "list is not asked for again"
+
+
+@pytest.mark.parametrize("denied_first", [True, False])
+def test_list_grants_are_per_repo(broker, tmp_path, capsys, monkeypatch, denied_first):
+    """One repo grants only stat, the other only list. Both orders must work."""
+    stat_only = _stored(broker, 2)
+    list_only = _stored(broker, 2, OTHER_REPO, start=10)
+    entries = stat_only + list_only if denied_first else list_only + stat_only
+    answer = broker.answer
+
+    def restricted(op, body):
+        if (op, body["repo"]) in {("list", REPO), ("stat", OTHER_REPO)}:
+            broker.calls.append((op, body))
+            return 403, {"error": "not_granted", "message": "no grant for this repo"}
+        return answer(op, body)
+
+    monkeypatch.setattr(broker, "answer", restricted)
+    code, report, _ = _presence(_manifest(tmp_path, entries), capsys)
+
+    assert code == 0
+    assert _statuses(report) == ["ok"] * 4
+    assert [row["uri"] for row in report["entries"]] == [e["uri"] for e in entries]
+    assert sorted((op, body["repo"]) for op, body in broker.calls) == sorted(
+        [("list", REPO), ("stat", REPO), ("stat", REPO), ("list", OTHER_REPO)]
+    )
 
 
 @pytest.mark.parametrize(
