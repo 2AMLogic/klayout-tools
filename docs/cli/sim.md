@@ -6006,11 +6006,18 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   aggregate envelope. When `-o` is relative, resolve these paths from the
   directory where the batch-set command ran.
 
-  A member refused with `not_launched` after it received a job ID also
-  records `requests[].expected_report`. This path may become readable after
-  a later collection. Before using it, match the file’s remote job ID or
-  fleet job IDs to that member’s `job_ids`. The original refusal keeps
-  `report: null`.
+  The set stops waiting for a member that exceeds its launch budget. If
+  the worker returns a report or an error before the set takes its final
+  snapshot, that result replaces the provisional `not_launched` refusal in
+  the envelope, text summary and `set-manifest.json`. A collected report
+  appears in `requests[].report`.
+
+  If the member still has no result at that point, the refusal keeps
+  `report: null` and shows the latest observed state of each shard. A member
+  with a job ID also records `requests[].expected_report`. Collection after
+  the snapshot may write that file without changing the envelope. Before
+  using it, match the file’s remote job ID or fleet job IDs to that member’s
+  `job_ids`.
 - **Netlist identity.** For each corner batch job, collection compares the
   runner's `environment.netlist_sha256` with the exact staged `netlist.cir`
   bytes, including rewritten include paths. A mismatch rejects the result
@@ -6262,8 +6269,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   whose job was accepted but stays `pending` longer than that budget becomes an
   entry with `status: "error"`, `exit_code: 4` and `error.code: "not_launched"`;
   its job id stays in `job_ids` and the manifest so it can be read with
-  `--job-status`. Such a job has no instance to collect from -- `--attach`
-  only waits on it -- so the message names the recovery that runs: `klt sim
+  `--job-status`. Check the current state before cancelling. While the job
+  is still queued, `--attach` only waits on it. To retry, run `klt sim
   --cancel <job id>` (the fleet's cancel verb marks a queued job `cancelled`,
   and no later launch of it creates an instance), then a fresh submit. With
   `--capacity-retries N` and a provisioner supporting queued-only withdrawal

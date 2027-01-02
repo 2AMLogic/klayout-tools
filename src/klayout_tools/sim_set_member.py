@@ -42,8 +42,9 @@ from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
 from .sim_batch_refusal import shell_arg, sim_launch_error
 from .sim_batch_staged import _escaped, _ids, announce_staged_jobs
-from .sim_errors import SimError
-from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
+from .sim_errors import ShardDispatchClosed, SimError
+from .sim_set_runtime import REPORT_FILENAME
+from .sim_set_stall import NOT_LAUNCHED_CODE, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
 
 #: Refusal codes ``capacity_retries`` re-submits; every other code is terminal.
@@ -156,7 +157,8 @@ def raised_fields(
 ) -> dict[str, Any]:
     """Record an attempt failure, including any jobs still needing recovery."""
     if isinstance(exc, (SimError, OutputLockError)):
-        code = exc.code
+        # A dispatch barred by the scheduler's own closure confirms the stall.
+        code = NOT_LAUNCHED_CODE if isinstance(exc, ShardDispatchClosed) else exc.code
         recovery, details = sim_launch_error(
             exc, request_path, {**(run_kwargs or {}), "artifacts_dir": directory}
         )

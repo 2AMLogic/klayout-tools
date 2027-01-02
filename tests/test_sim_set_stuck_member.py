@@ -180,17 +180,22 @@ def test_replacement_waits_for_held_pending_job_then_admits(tmp_path, monkeypatc
     paths = _write_set(tmp_path, 3)
     held = threading.Event()
     proceed = threading.Event()
+    collect = threading.Event()
     admitted: list[str] = []
 
     def fake_run(path, **kwargs):
         admitted.append(os.path.basename(path))
         observer = current_job_observer()
         if "req0" in path:
+            result["held_worker"] = threading.current_thread()
             observer.on_job("job-held")
             observer.on_state("job-held", "pending")
             held.set()
             proceed.wait(30)
             observer.on_state("job-held", "running")
+            # Admission must not wait for this worker to collect its report.
+            assert collect.wait(30)
+            return _fake_report(job_id="job-held")
         return _fake_report()
 
     result: dict = {}
@@ -223,7 +228,12 @@ def test_replacement_waits_for_held_pending_job_then_admits(tmp_path, monkeypatc
         assert _manifest_entry(tmp_path, 1)["status"] == "pending"
     finally:
         proceed.set()
-    worker.join(10)
+        worker.join(10)
+        collect.set()
+    assert not worker.is_alive()
+    result["held_worker"].join(10)
+    assert not result["held_worker"].is_alive()
+    assert result["report"]["requests"][0]["shards"][0]["last_state"] == "running"
     assert [e["status"] for e in result["report"]["requests"]] == [
         "error",
         "pass",
