@@ -24,6 +24,7 @@ from .place_and_route_via_tip_edges import (
     _on_pad_side,
     _wire_end,
 )
+from .place_and_route_via_tip_notch import notch_fill
 
 #: Granularity of the search for the smallest retraction of a facing wire tip.
 _RETRACT_STEP_NM = 1.0
@@ -203,11 +204,7 @@ def _try_extensions(
 def _repair_pair(
     kdb, pair, landings, partial_sides, pad_sides, metal, protected, dbu, mode, lef_step
 ):
-    full_side = pair.first.bbox() in landings or pair.second.bbox() in landings
-    # S.3 is the other way round: neither edge is a pad side, one is what a pad
-    # left of a longer edge.
-    if mode != "s5" and full_side == (mode == "s3"):
-        return None
+    """``(added metal, "pad" | "wire" | "edge" | "notch")`` or ``None``."""
     if not pair.first.is_parallel(pair.second):
         return None
     # Drawn lengths are whole tech LEF dbu, whatever the layout is held at.
@@ -220,15 +217,18 @@ def _repair_pair(
     if pair.first not in boundary or pair.second not in boundary:
         return None
     vertical = pair.first.p1.x == pair.first.p2.x
+    full_side = pair.first.bbox() in landings or pair.second.bbox() in landings
+    trials = ()
     if mode == "s3":
-        trials = _cut_edge_strips(kdb, pair, pad_sides, boundary, dbu)
+        # The other way round: neither edge is a pad side, one is what a pad
+        # left of a longer edge.
+        if not full_side:
+            trials = _cut_edge_strips(kdb, pair, pad_sides, boundary, dbu)
     elif full_side:
         trials = _trial_sources(kdb, pair, landings, pad_sides, nearby, dbu, mode)
-    else:
+    elif mode == "s5":
         wire = _notch_wire(kdb, pair, partial_sides, pad_sides, nearby, dbu)
-        if wire is None:
-            return None
-        trials = [((wire,), True)]
+        trials = () if wire is None else [((wire,), True)]
     for source, mixed in trials:
         added = _try_extensions(
             kdb,
@@ -243,7 +243,13 @@ def _repair_pair(
             lef_step,
         )
         if added is not None:
-            return added, mixed
+            return added, "edge" if mode == "s3" else "wire" if mixed else "pad"
+    # No edge can grow: fill the notch when one conductor bounds it (#12600).
+    fill = notch_fill(kdb, pair, pad_sides, nearby, protected)
+    if fill is not None and _m1_spacing_clear(
+        kdb, (nearby + fill).merged(), dbu, window
+    ):
+        return fill, "notch"
     return None
 
 
@@ -259,14 +265,7 @@ def _merge_repair(kdb, metal, extra):
 
 def _protected_contacts(kdb, layout, top, cut_index):
     """Reject added metal meeting a cut, passive marker or M1 pin label."""
-    contacts = FixedContacts(kdb, layout, top, cut_index)
-
-    def protected(added):
-        box = added.bbox()
-        masks = contacts.cuts(box) + contacts.markers(box)
-        return not added.interacting(masks).is_empty() or contacts.labelled(added)
-
-    return protected
+    return FixedContacts(kdb, layout, top, cut_index).blocks
 
 
 def _wire_pair(kdb, pair, landings, pad_sides):
@@ -280,14 +279,14 @@ def _wire_pair(kdb, pair, landings, pad_sides):
 
 
 def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused, lef_step, via_indices):
-    """``(pad pairs, pad-wire pairs, cut edges)`` repaired."""
+    """The repairs made, counted by :func:`_repair_pair`'s kind."""
     # The merge supplies routing layers only. Require a physical ASAP7 V1
     # layer and respect an explicit cut mapping when the caller supplies one.
     if lef_to_gds.get("M1") != (19, 0) or lef_to_gds.get("V1", (21, 0)) != (21, 0):
-        return 0, 0, 0
+        return Counter()
     metal_index, cut_index = layout.find_layer(19, 0), layout.find_layer(21, 0)
     if metal_index is None or cut_index is None:
-        return 0, 0, 0
+        return Counter()
     metal = kdb.Region(top.begin_shapes_rec(metal_index)).merged()
     classes = _edge_classes(metal.edges(), layout.dbu)
     narrow, tip = classes["narrow"], classes["tip"]
@@ -309,11 +308,11 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused, lef_step, via_indice
         (cut_pairs, "s3"),
     )
     if all(pairs.is_empty() for pairs, _ in queue):
-        return 0, 0, 0
+        return Counter()
     indices = via_cell_indices(layout, top, via_indices)
     landings = _landing_edges(kdb, top, metal_index, cut_index, indices)
     if not landings:
-        return 0, 0, 0
+        return Counter()
     # Even an ineligible landing (e.g. nested, V0-only or multi-cut) is via
     # metal and cannot supply the routed-wire face of a mixed repair.
     pad_sides = kdb.Shapes()
@@ -338,13 +337,13 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused, lef_step, via_indice
                 lef_step,
             )
             if result is not None:
-                extra, mixed = result
+                extra, kind = result
                 top.shapes(metal_index).insert(extra)
                 _merge_repair(kdb, indexed_metal, extra)
-                repaired["edge" if mode == "s3" else "wire" if mixed else "pad"] += 1
+                repaired[kind] += 1
             elif refused is not None and _wire_pair(kdb, pair, landings, pad_sides):
                 refused.append(pair)
-    return repaired["pad"], repaired["wire"], repaired["edge"]
+    return repaired
 
 
 def repair_m1_landing_pairs(
@@ -358,19 +357,20 @@ def repair_m1_landing_pairs(
     lef_step=1,
     via_indices=None,
 ) -> int:
-    """Return the pad–pad count; ``report`` takes the separate pad–wire and
-    pad-cut edge counts.
+    """Return the pad–pad count; ``report`` takes the separate pad–wire,
+    pad-cut edge and filled-notch counts.
 
     ``refused`` collects the landing–wire tip pairs left unresolved, for
     :func:`repair_m1_landing_wire_tips`.
     """
-    pads, wires, cut_edges = _repair_m1_pairs(
+    repaired = _repair_m1_pairs(
         kdb, layout, top, lef_to_gds, refused, lef_step, via_indices
     )
     if report is not None:
-        report["m1_landing_pad_wire_pairs_extended"] = wires
-        report["m1_landing_cut_edges_extended"] = cut_edges
-    return pads
+        report["m1_landing_pad_wire_pairs_extended"] = repaired["wire"]
+        report["m1_landing_cut_edges_extended"] = repaired["edge"]
+        report["m1_landing_notches_filled"] = repaired["notch"]
+    return repaired["pad"]
 
 
 def _tip_threshold(kdb, landing, wire, dbu):

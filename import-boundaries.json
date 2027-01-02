@@ -1608,6 +1608,7 @@
         "klayout_tools.place_and_route_via_pad",
         "klayout_tools.place_and_route_via_tip",
         "klayout_tools.place_and_route_via_tip_edges",
+        "klayout_tools.place_and_route_via_tip_notch",
         "klayout_tools.place_and_route_via_tip_repair"
       ]
     },
