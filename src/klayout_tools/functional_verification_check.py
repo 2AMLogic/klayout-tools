@@ -10,8 +10,9 @@ from ._digest import matches_legacy_source_hash
 from ._provenance import INPUT_ROLE_SOURCE
 from ._report_verify import build_check_result, hash_check, load_committed_report
 from .functional_verification_command import resolve_command
-from .functional_verification_initial_state import resolve_module_plusargs
 from .functional_verification_run_inputs import resolve_run_inputs
+
+_MODULE_DIGEST = "environment.testbench_module.sha256"
 
 
 def _invalid_report(field: str) -> fv.FunctionalVerificationError:
@@ -86,11 +87,20 @@ def _committed_pins(report: dict[str, Any]) -> dict[str, str]:
         if not isinstance(command, dict):
             raise _invalid_report("environment.command")
         pins.update(_file_pins(command.get("inputs"), "environment.command.inputs"))
+    if "testbench_module" in env:
+        pins[_MODULE_DIGEST] = _digest(
+            env["testbench_module"], "environment.testbench_module", "sha256"
+        )
     return pins
 
 
 def _current_pins(
-    doc: dict[str, Any], request_dir: str, pdk_variant: str | None, pdk_root: str | None
+    doc: dict[str, Any],
+    request_dir: str,
+    pdk_variant: str | None,
+    pdk_root: str | None,
+    *,
+    check_module: bool = False,
 ) -> tuple[dict[str, str], list[str]]:
     command = resolve_command(doc, request_dir, pdk_variant, pdk_root)
     engine = fv._resolve_engine(doc)
@@ -113,12 +123,11 @@ def _current_pins(
         return pins, sources
     testbench = doc["testbench"]
     verilog_tb = fv._resolve_verilog_top(testbench, None, engine, options)
-    if verilog_tb is None:
-        fv._resolve_testbench(testbench, request_dir, require_module=False)
-        # Issue #6906: `testbench.plusargs` is validated offline too, so a
-        # committed request with a malformed or klt-reserved entry fails the
-        # check (exit 1) rather than passing as an unread field.
-        resolve_module_plusargs(testbench, fv.FunctionalVerificationError)
+    # Resolve from the current request, never the committed (possibly
+    # external or relocated) path. Older reports need no module file.
+    target = fv._resolve_testbench_target(
+        verilog_tb, testbench, request_dir, require_module=check_module
+    )
     _, _, _, _, _, _, sdf, _ = fv._resolve_options(
         options, engine, request_dir, require_include_dirs=False
     )
@@ -133,6 +142,8 @@ def _current_pins(
     pins = _input_pins(
         inputs.provenance, inputs.sources, inputs.from_synthesize, sdf is not None
     )
+    if target.module_path is not None:
+        pins[_MODULE_DIGEST] = target.module_sha256()
     return pins, sources
 
 
@@ -149,7 +160,13 @@ def check_functional_verification_report(
     doc, directory = fv.load_request_arg(request, base_dir=base_dir)
     source_field = "provenance.input.content_hash"
     try:
-        actual, sources = _current_pins(doc, directory, pdk_variant, pdk_root)
+        actual, sources = _current_pins(
+            doc,
+            directory,
+            pdk_variant,
+            pdk_root,
+            check_module=_MODULE_DIGEST in expected,
+        )
         legacy_match = matches_legacy_source_hash(
             sources, expected.get(source_field), actual.get(source_field)
         )

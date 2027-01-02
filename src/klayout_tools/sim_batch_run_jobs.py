@@ -23,6 +23,7 @@ from .sim_batch_fleet_rollups import (
     RECORD_UNKNOWN,
     job_records,
 )
+from .sim_batch_instance_records import FIELD, better_reading, reading_of
 from .sim_batch_resume import _corner_ran
 
 #: A history row's retained job record.
@@ -56,11 +57,21 @@ def retain(row: dict[str, Any], observed: dict[str, Any]) -> None:
 
     The round that collected a job's outputs is its record; a later look adds
     nothing. Until then a newer observation replaces an older one, except
-    where it knows less: a re-attach never sees the submit or launch time."""
+    where it knows less: a re-attach never sees the submit or launch time.
+
+    The instance time is the exception (issue #12524). The fleet may write
+    it after the collection, so a later reading counts at any time. Only the
+    job's own is kept, never a roll-up a single job's block carries."""
     record = {k: v for k, v in observed.items() if k not in _NOT_JOB_FIELDS}
     prior = row.get(RECORD)
+    record.pop(FIELD, None)
+    reading = better_reading(reading_of(observed), reading_of(prior))
+    if reading is not None:
+        record[FIELD] = copy.deepcopy(reading)
     if isinstance(prior, dict):
         if prior.get("client_collected_at"):
+            if reading is not None:
+                prior[FIELD] = record[FIELD]
             return
         # Re-reading the same state later is the same observation.
         if prior.get("state") == record.get("state"):

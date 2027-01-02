@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from . import def_pin_declarations
 from ._jsonnum import is_int
 from ._report_verify import resolve_committed_path
 from .deck_module_replay import recorded_deck_pin, replay_deck_file
@@ -155,7 +156,11 @@ def _replay_top_level_pin_echo(
     valid_def, def_pins = _parse_declared_set_echo(committed.get("def_pins"))
     if not (valid_pins and valid_def):
         return None
-    return declared_pins, def_pins
+    # Issue #12590: the DEF record names that differ from their NET names are
+    # echoed in the promotion block, not in the `def_pins` list.
+    return declared_pins, def_pin_declarations.from_report(
+        def_pins, committed.get("def_pin_promotion")
+    )
 
 
 def _parse_declared_set_echo(value: Any) -> tuple[bool, frozenset[str] | None]:

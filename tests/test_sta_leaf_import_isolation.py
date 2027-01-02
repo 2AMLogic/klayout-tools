@@ -101,6 +101,7 @@ CASES = {
         ],
     ),
     "post_route_sta_electrical": None,
+    "post_route_sta_engine_version": None,
     "post_route_sta_errors": None,
     "post_route_sta_group_stages": (
         "_validate_report_path_group_stages",

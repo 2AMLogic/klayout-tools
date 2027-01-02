@@ -19,27 +19,25 @@ import contextlib
 import hashlib
 import http.client
 import json
+import math
 import os
 import random
 import re
+import signal
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from typing import IO, Any, TypeGuard
 from urllib.parse import SplitResult, urlsplit
 
-#: Environment variable naming the broker's base URL (``http(s)://host:port``).
-ENV_BROKER = "KLT_ARTIFACT_BROKER"
-#: A broker URL ending in this path is a ``klt artifact test-store`` (issue #12467).
-TEST_STORE_PATH = "/klt-test-store"
+ENV_BROKER = "KLT_ARTIFACT_BROKER"  #: names the broker's base URL, http(s)://host:port
+TEST_STORE_PATH = "/klt-test-store"  #: ends a ``klt artifact test-store`` URL (#12467)
 TEST_STORE_HEADER = "X-Klt-Test-Store"
 TEST_STORE_NOTICE = "test store: not evidence storage"
 MANIFEST_SCHEMA_VERSION = 1
-#: Every kind the store knows. A manifest entry may name any of them.
-KINDS = ("evidence", "transcript", "log", "pdk")
-#: The kinds this client fetches and verifies: repo-scoped evidence only.
-CLIENT_KINDS = ("evidence",)
+KINDS = ("evidence", "transcript", "log", "pdk")  #: a manifest entry may name any
+CLIENT_KINDS = ("evidence",)  #: what this client fetches and verifies: repo-scoped
 ENTRY_REQUIRED_FIELDS = ("sha256", "size", "kind", "producer", "uri")
 ENTRY_OPTIONAL_FIELDS = ("name", "media_type")
 PRODUCER_FIELDS = ("tool", "version", "loom.repo", "commit")
@@ -49,15 +47,12 @@ PROGRESS_INTERVAL_S = 30.0
 _CHUNK = 1 << 20
 _MAX_BROKER_BODY = 1 << 20
 _MAX_ERROR_BODY = 64 << 10
-#: A throttled (HTTP 429) broker call is attempted this many times in all.
-RATE_LIMIT_ATTEMPTS = 8
-#: Longest single sleep, and the most time spent sleeping across one call.
-RATE_LIMIT_MAX_SLEEP_S = 30.0
-RATE_LIMIT_TOTAL_WAIT_S = 180.0
+RATE_LIMIT_ATTEMPTS = 8  #: attempts in all of a throttled (HTTP 429) broker call
+RATE_LIMIT_MAX_SLEEP_S = 30.0  #: the longest single sleep
+RATE_LIMIT_TOTAL_WAIT_S = 180.0  #: the most time spent sleeping across one call
 _RATE_LIMIT_BASE_S = 1.0
-#: One presigned PUT URL: wire attempts in all, then each retry's sleep cap.
-TRANSFER_ATTEMPTS = 3
-TRANSFER_BACKOFF_S = (1.0, 4.0)
+TRANSFER_ATTEMPTS = 3  #: wire attempts in all for one presigned PUT URL
+TRANSFER_BACKOFF_S = (1.0, 4.0)  #: each retry's sleep cap
 _sleep: Callable[[float], None] = time.sleep
 _clock: Callable[[], float] = time.monotonic
 
@@ -70,8 +65,7 @@ _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
 _SWEEP_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 _RUN_REPO_RE = re.compile(r"[A-Za-z0-9._-]{1,128}/[A-Za-z0-9._-]{1,128}")
-#: The manifest ``uri`` scheme: a logical name only the broker resolves.
-URI_SCHEME = "artifact"
+URI_SCHEME = "artifact"  #: the manifest ``uri``'s: a name only the broker resolves
 _URI_RE = re.compile(r"^artifact:([^/\s]\S*)$")
 _S3_CODE_RE = re.compile(r"<Code>([A-Za-z0-9_.-]{1,64})</Code>")
 _S3_REQUEST_ID_RE = re.compile(r"<RequestId>([A-Za-z0-9._-]{1,128})</RequestId>")
@@ -151,9 +145,8 @@ class BrokerClient:
     def __init__(self, base_url: str, timeout: float = BROKER_TIMEOUT_S) -> None:
         parts = _split_http_url(base_url, "the artifact broker URL")
         if parts.query or parts.fragment:
-            raise ArtifactError(
-                "the artifact broker URL must not carry a query or fragment", "bad_url"
-            )
+            message = "the artifact broker URL must not carry a query or fragment"
+            raise ArtifactError(message, "bad_url")
         self._parts = parts
         self._timeout = timeout
         self.test_store = parts.path.rstrip("/").endswith(TEST_STORE_PATH)
@@ -166,25 +159,19 @@ class BrokerClient:
         exponential backoff with full jitter), within :data:`RATE_LIMIT_ATTEMPTS`
         and :data:`RATE_LIMIT_TOTAL_WAIT_S`; then it is ``broker_rate_limited``."""
         waited = 0.0
-        attempt = 0
-        while True:
-            attempt += 1
+        for attempt in range(1, RATE_LIMIT_ATTEMPTS + 1):
             status, raw, retry_after = self._once(op, body)
             if status != 429:
                 break
-            if retry_after is not None:
-                delay = retry_after
-            else:
+            delay = retry_after
+            if delay is None:
                 # Full jitter so concurrent clients do not retry in lockstep.
                 delay = _jitter(_RATE_LIMIT_BASE_S * (2 ** (attempt - 1)))
             delay = min(delay, RATE_LIMIT_MAX_SLEEP_S)
-            if (
-                attempt >= RATE_LIMIT_ATTEMPTS
-                or waited + delay > RATE_LIMIT_TOTAL_WAIT_S
-            ):
+            waited += delay
+            if attempt == RATE_LIMIT_ATTEMPTS or waited > RATE_LIMIT_TOTAL_WAIT_S:
                 raise _rate_limited(op, raw, attempt, retry_after)
             _sleep(delay)
-            waited += delay
         if status != 200:
             raise _refusal(op, status, raw)
         try:
@@ -192,10 +179,8 @@ class BrokerClient:
         except ValueError:
             payload = None
         if not isinstance(payload, dict):
-            raise ArtifactError(
-                f"the artifact broker's {op} answer is not a JSON object",
-                "broker_bad_response",
-            )
+            message = f"the artifact broker's {op} answer is not a JSON object"
+            raise ArtifactError(message, "broker_bad_response")
         return payload
 
     def _once(self, op: str, body: dict[str, Any]) -> tuple[int, bytes, float | None]:
@@ -217,10 +202,8 @@ class BrokerClient:
             raw = response.read(_MAX_BROKER_BODY)
             retry_after = _parse_retry_after(response.getheader("Retry-After"))
         except (OSError, http.client.HTTPException) as exc:
-            raise ArtifactError(
-                f"cannot reach the artifact broker: {type(exc).__name__}",
-                "broker_unreachable",
-            ) from None
+            message = f"cannot reach the artifact broker: {type(exc).__name__}"
+            raise ArtifactError(message, "broker_unreachable") from None
         finally:
             conn.close()
         return status, raw, retry_after
@@ -255,8 +238,12 @@ class BrokerClient:
 
 
 def _parse_retry_after(value: str | None) -> float | None:
-    """``Retry-After`` in delta-seconds form; the HTTP-date form is ignored."""
-    return float(int(value)) if value and value.strip().isdigit() else None
+    """Accept only finite delta-seconds, safe for both sleep and JSON."""
+    value = (value or "").strip()
+    if not value.isdecimal():
+        return None
+    seconds = float(value)
+    return seconds if math.isfinite(seconds) else None
 
 
 def _rate_limited(
@@ -267,9 +254,8 @@ def _rate_limited(
     details = {**refusal.details, "attempts": attempts}
     if retry_after is not None:
         details["retry_after_s"] = retry_after
-    return ArtifactError(
-        f"{refusal} (gave up after {attempts} attempts)", "broker_rate_limited", details
-    )
+    message = f"{refusal} (gave up after {attempts} attempts)"
+    return ArtifactError(message, "broker_rate_limited", details)
 
 
 def _refusal(op: str, status: int, raw: bytes) -> ArtifactError:
@@ -285,11 +271,9 @@ def _refusal(op: str, status: int, raw: bytes) -> ArtifactError:
         message = payload["message"] if isinstance(payload.get("message"), str) else ""
     else:
         message = raw[:200].decode("utf-8", "replace").strip()
-    return ArtifactError(
-        f"artifact broker refused {op} (HTTP {status}): {error}: {message}",
-        "broker_refused",
-        {"broker_status": status, "broker_error": error, "broker_message": message},
-    )
+    text = f"artifact broker refused {op} (HTTP {status}): {error}: {message}"
+    details = {"broker_status": status, "broker_error": error}
+    return ArtifactError(text, "broker_refused", {**details, "broker_message": message})
 
 
 def _optional_str(payload: dict[str, Any], name: str) -> str | None:
@@ -416,25 +400,19 @@ def uri_key(uri: str) -> str:
     scheme (``s3://`` included) is refused as ``invalid_manifest``."""
     match = _URI_RE.fullmatch(uri)
     if match is None:
-        raise ArtifactError(
-            f"uri {uri!r} is not {URI_SCHEME}:<key>", "invalid_manifest"
-        )
+        message = f"uri {uri!r} is not {URI_SCHEME}:<key>"
+        raise ArtifactError(message, "invalid_manifest")
     return match.group(1)
 
 
 def _check_key(key: str, sha256: str, expected_key: str | None = None) -> None:
     if key_digest(key) != sha256:
-        raise ArtifactError(
-            "the artifact broker's key does not name the requested digest",
-            "key_mismatch",
-            {"key": key, "sha256": sha256},
-        )
+        message = "the artifact broker's key does not name the requested digest"
+        raise ArtifactError(message, "key_mismatch", {"key": key, "sha256": sha256})
     if expected_key is not None and key != expected_key:
-        raise ArtifactError(
-            "the artifact broker's key differs from the key in the requested URI",
-            "key_mismatch",
-            {"key": key, "manifest_key": expected_key},
-        )
+        message = "the artifact broker's key differs from the key in the requested URI"
+        details = {"key": key, "manifest_key": expected_key}
+        raise ArtifactError(message, "key_mismatch", details)
 
 
 def check_repo(repo: str) -> str:
@@ -449,10 +427,8 @@ def check_repo(repo: str) -> str:
 def resolve_broker(explicit: str | None) -> BrokerClient:
     url = explicit or os.environ.get(ENV_BROKER)
     if not url:
-        raise ArtifactError(
-            f"no artifact broker configured: pass --broker or set ${ENV_BROKER}",
-            "broker_unconfigured",
-        )
+        message = f"no artifact broker configured: pass --broker or set ${ENV_BROKER}"
+        raise ArtifactError(message, "broker_unconfigured")
     return BrokerClient(url)
 
 
@@ -492,6 +468,8 @@ def object_identity_problems(entry: dict[str, Any]) -> list[str]:
         if key_digest(uri_key(uri)) != sha256:
             problems.append("uri key does not end in the entry's sha256")
     except ArtifactError as exc:
+        if "signal" in exc.details:  # a stop (`stoppable`), no fault of the entry
+            raise
         problems.append(str(exc))
     return problems
 
@@ -523,32 +501,25 @@ def load_manifest(path: str) -> dict[str, Any]:
         with open(path, encoding="utf-8") as handle:
             manifest = json.load(handle)
     except OSError as exc:
-        raise ArtifactError(
-            f"cannot read manifest {path}: {exc.strerror}", "unreadable_input"
-        ) from None
+        message = f"cannot read manifest {path}: {exc.strerror}"
+        raise ArtifactError(message, "unreadable_input") from None
     except (ValueError, RecursionError) as exc:
-        raise ArtifactError(
-            f"manifest {path} is not JSON: {exc}", "invalid_manifest"
-        ) from None
+        message = f"manifest {path} is not JSON: {exc}"
+        raise ArtifactError(message, "invalid_manifest") from None
     if (
         not isinstance(manifest, dict)
         or not _is_int(manifest.get("schema_version"))
         or manifest["schema_version"] != MANIFEST_SCHEMA_VERSION
         or not isinstance(manifest.get("entries"), list)
     ):
-        raise ArtifactError(
-            f"manifest {path} is not {{schema_version: "
-            f"{MANIFEST_SCHEMA_VERSION}, entries: [...]}}",
-            "invalid_manifest",
-        )
+        shape = f"{{schema_version: {MANIFEST_SCHEMA_VERSION}, entries: [...]}}"
+        raise ArtifactError(f"manifest {path} is not {shape}", "invalid_manifest")
     for index, entry in enumerate(manifest["entries"]):
         problems = entry_problems(entry)
         if problems:
-            raise ArtifactError(
-                f"manifest {path} entry {index}: {'; '.join(problems)}",
-                "invalid_manifest",
-                {"entry": index, "problems": problems},
-            )
+            message = f"manifest {path} entry {index}: {'; '.join(problems)}"
+            details = {"entry": index, "problems": problems}
+            raise ArtifactError(message, "invalid_manifest", details)
     return manifest
 
 
@@ -567,19 +538,11 @@ class FetchTarget:
 def target_for_entry(entry: dict[str, Any]) -> FetchTarget:
     """A manifest entry's fetch target; the repo comes from the stored key."""
     if entry["kind"] not in CLIENT_KINDS:
-        raise ArtifactError(
-            f"klt artifact fetches kind evidence only, not {entry['kind']!r}",
-            "bad_kind",
-        )
+        message = f"klt artifact fetches kind evidence only, not {entry['kind']!r}"
+        raise ArtifactError(message, "bad_kind")
     key = uri_key(entry["uri"])
-    repo = repo_from_key(key) or entry["producer"]["loom.repo"]
-    return FetchTarget(
-        kind=entry["kind"],
-        repo=check_repo(repo),
-        sha256=entry["sha256"],
-        size=entry["size"],
-        key=key,
-    )
+    repo = check_repo(repo_from_key(key) or entry["producer"]["loom.repo"])
+    return FetchTarget(entry["kind"], repo, entry["sha256"], entry["size"], key)
 
 
 def _integrity_problem(target: FetchTarget, observed: dict[str, Any]) -> str | None:
@@ -628,16 +591,24 @@ def _verify_entry(client: Any, entry: dict[str, Any]) -> dict[str, Any]:
 def _check_entries(
     client: Any, entries: list[dict[str, Any]], progress: Callable[[str], None] | None
 ) -> dict[str, Any]:
-    """Check each of ``entries`` with ``stat`` then a hashed ``get``: the
-    report and the heartbeat count exactly these entries. A broker refusal
-    other than a missing object aborts."""
-    last_line = _clock()
+    """:func:`verify_manifest` for ``entries``: the report and the heartbeat
+    count exactly these. What stops a run that has checked an entry is raised
+    with ``details["partial"]``: its results, marked incomplete (#12599)."""
+    last_line, total = _clock(), len(entries)
     results: list[dict[str, Any]] = []
-    for done, entry in enumerate(entries, start=1):
-        results.append(_verify_entry(client, entry))
-        if progress is not None and _clock() - last_line >= PROGRESS_INTERVAL_S:
-            progress(f"klt artifact verify: {done} of {len(entries)} entries checked")
-            last_line = _clock()
+    try:
+        for done, entry in enumerate(entries, start=1):
+            results.append(_verify_entry(client, entry))
+            if progress is not None and _clock() - last_line >= PROGRESS_INTERVAL_S:
+                progress(f"klt artifact verify: {done} of {total} entries checked")
+                last_line = _clock()
+    except ArtifactError as exc:
+        failed_count = sum(r["status"] != "ok" for r in results)
+        seen = {"checked_count": len(results), "failed_count": failed_count}
+        partial = {"incomplete": True, "entry_count": total, **seen, "entries": results}
+        if results:
+            exc.details = {**exc.details, "partial": partial}
+        raise
     failed = [r for r in results if r["status"] != "ok"]
     return {
         "status": "ok" if not failed else "failed",
@@ -652,20 +623,51 @@ def _check_entries(
 def verify_manifest(
     client: Any, path: str, progress: Callable[[str], None] | None = None
 ) -> dict[str, Any]:
-    """Check every entry of the manifest at ``path`` with ``stat`` then a
-    hashed ``get``. A broker refusal other than a missing object aborts.
-
-    ``client`` is a :class:`BrokerClient` or any object with its ``presign``
-    and ``fetch_into`` methods (the offline CI seam). ``progress``, when
-    given, gets one line per :data:`PROGRESS_INTERVAL_S` of run time, after
-    an entry completes (issue #8985); ``None`` keeps the function silent."""
+    """Check every entry of the manifest at ``path`` with ``stat`` then a hashed
+    ``get``. A broker refusal other than a missing object aborts. ``client`` is
+    a :class:`BrokerClient` or any object with its ``presign`` and ``fetch_into``
+    methods (the offline CI seam). ``progress``, if given, gets one line per
+    :data:`PROGRESS_INTERVAL_S` of run time, after an entry completes (#8985)."""
     return _check_entries(client, load_manifest(path)["entries"], progress)
+
+
+@contextlib.contextmanager
+def stoppable() -> Iterator[None]:
+    """Within the block SIGINT and SIGTERM raise ``interrupted``, so a check they
+    stop still reports what it had checked. An ignored signal stays ignored."""
+
+    def stop(signum: int, frame: Any) -> None:
+        name = signal.Signals(signum).name
+        raise ArtifactError(f"stopped by {name}", "interrupted", {"signal": name})
+
+    restore = contextlib.ExitStack()
+    with contextlib.suppress(ValueError):  # only the main thread sets handlers
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            if (previous := signal.getsignal(signum)) != signal.SIG_IGN:
+                signal.signal(signum, stop)
+                restore.callback(signal.signal, signum, previous or signal.SIG_DFL)
+    with restore:
+        yield
+
+
+def error_text(exc: ArtifactError) -> str:
+    """The text of ``exc``; a stopped run's adds how many entries it had checked."""
+    if (partial := exc.details.get("partial")) is None:
+        return str(exc)
+    counts = "{checked_count} of {entry_count} entries checked, {failed_count} failed"
+    return f"{exc}\nincomplete: {counts.format(**partial)} (--format json lists them)"
+
+
+def exit_code(exc: ArtifactError) -> int:
+    """``1``, or ``128 + N`` for a run that signal ``N`` stopped."""
+    return 128 + signal.Signals[name] if (name := exc.details.get("signal")) else 1
 
 
 def _stderr_line(line: str) -> None:
     """``line`` on stderr, flushed; silenced once its reader has gone (#10414)."""
     try:
-        print(line, file=sys.stderr, flush=True)
+        if sys.stderr is not None:  # print(file=None) would use stdout
+            print(line, file=sys.stderr, flush=True)
     except BrokenPipeError:  # left buffered, the line fails the exit flush too
         with contextlib.suppress(AttributeError, OSError, ValueError):
             with open(os.devnull, "wb") as devnull:
@@ -679,31 +681,28 @@ def progress_to_stderr(line: str) -> None:
 
 
 # --- Standalone entry point (same report and exit codes as `klt artifact verify`) ---
-#: verify ran and found a missing or mismatched entry.
-EXIT_VERIFY_FAILED = 3
+EXIT_VERIFY_FAILED = 3  #: verify ran and found a missing or mismatched entry
 
 
 def _print_verify_text(payload: dict[str, Any]) -> None:
     for result in payload["entries"]:
         print(f"{result['status']:<14} {result['sha256']}  {result.get('name') or ''}")
-    print(
-        f"{payload['manifest']}: {payload['status']} "
-        f"({payload['failed_count']} of {payload['entry_count']} failed)"
-    )
+    summary = "{manifest}: {status} ({failed_count} of {entry_count} failed)"
+    print(summary.format(**payload))
     if payload.get("test_store"):
         print(TEST_STORE_NOTICE)
 
 
 def _emit_error(exc: ArtifactError, fmt: str, marker: dict[str, Any]) -> int:
     """The ``docs/json-contract.md`` error envelope, inlined; tests pin it to klt's."""
-    text = f"artifact verify: {exc}" + (f"\n{TEST_STORE_NOTICE}" if marker else "")
+    text = f"artifact verify: {error_text(exc)}"
+    text += f"\n{TEST_STORE_NOTICE}" if marker else ""
     if fmt == "json":
-        error = {"command": "artifact verify", "message": str(exc), "code": exc.code}
-        for key, value in {**exc.details, **marker}.items():
-            error.setdefault(key, value)
+        own = {"command": "artifact verify", "message": str(exc), "code": exc.code}
+        error = {**own, **exc.details, **marker, **own}  # its own keys win, in place
         text = json.dumps({"schema_version": 1, "error": error}, indent=2)
     _stderr_line(text)
-    return 1
+    return exit_code(exc)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -721,7 +720,8 @@ def main(argv: list[str] | None = None) -> int:
     client = None
     try:
         client = resolve_broker(args.broker)
-        report = verify_manifest(client, args.manifest, progress=progress_to_stderr)
+        with stoppable():
+            report = verify_manifest(client, args.manifest, progress_to_stderr)
     except ArtifactError as exc:
         return _emit_error(exc, args.format, store_marker(client))
     payload = {"schema_version": 1, "manifest": args.manifest, **report}

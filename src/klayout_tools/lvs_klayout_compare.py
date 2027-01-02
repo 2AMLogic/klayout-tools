@@ -121,6 +121,19 @@ def _run_klayout_compare(
         reference_circuit,
     )
 
+    # Issue #9361: `options.device_class_pairs` -- validated here, where
+    # both netlists are resolved, and applied to every comparer pass below
+    # (comparer state, like the hints and anchors). A typo is a request
+    # error, never a class that silently pairs by name again. Resolved
+    # ahead of `device_bulk` (issue #12622), which reads the declared pairs.
+    class_pairs = resolve_device_class_pairs(
+        opts.device_class_pairs, layout_netlist, reference_netlist
+    )
+    # The same declarations as bare lower-cased name pairs: what the
+    # report-side recovery of a device pair the comparer never made (issue
+    # #282) reads, so it pairs classes exactly as the comparer just did.
+    equivalent_classes = equivalent_class_names(class_pairs)
+
     # Issue #506: normalise the reference side's device classes up to the
     # layout side's terminal list *before* the comparer is constructed, so
     # a deck's bulk-terminal flavour (e.g. a `bulk_to_substrate` resistor's
@@ -128,10 +141,13 @@ def _run_klayout_compare(
     # reference that does not model that terminal. Runs after the
     # `combine_devices()` step so combining still sees each side's own
     # classes, and returns the `warning` disclosures appended further down.
+    # Issue #12622: the layout side's terminal list is the declared pair's
+    # when `class_pairs` pairs the reference class, else its namesake's.
     bulk_warnings = lvs._apply_reference_device_bulk(
         reference.reference_device_bulk,
         layout_netlist,
         reference_netlist,
+        class_pairs,
     )
 
     # Issue #1907: same placement rationale as `_apply_reference_device_bulk`
@@ -154,18 +170,6 @@ def _run_klayout_compare(
         reference_netlist,
         placeholder_excluded,
     )
-
-    # Issue #9361: `options.device_class_pairs` -- validated here, where
-    # both netlists are resolved, and applied to every comparer pass below
-    # (comparer state, like the hints and anchors). A typo is a request
-    # error, never a class that silently pairs by name again.
-    class_pairs = resolve_device_class_pairs(
-        opts.device_class_pairs, layout_netlist, reference_netlist
-    )
-    # The same declarations as bare lower-cased name pairs: what the
-    # report-side recovery of a device pair the comparer never made (issue
-    # #282) reads, so it pairs classes exactly as the comparer just did.
-    equivalent_classes = equivalent_class_names(class_pairs)
 
     # Issue #9428: a reference resistor card that states `b=`/`ps=` puts the
     # folded-body measurements in the compare for that class -- before the

@@ -79,8 +79,8 @@ def _pool_error_counts(stdout: str) -> dict[str, int]:
 
 def capacity_error(message: str, profile: str, limit: str, stdout: str) -> BatchError:
     counts = _pool_error_counts(stdout) if limit == "spot_pools" else {}
-    message = re.sub(r"\bsubnet-[A-Za-z0-9-]+", "<subnet>", message)
-    message += f" (image profile {profile}: {_DESCRIPTIONS[limit]}"
+    reason = re.sub(r"\bsubnet-[A-Za-z0-9-]+", "<subnet>", message)
+    message = f"{reason} (image profile {profile}: {_DESCRIPTIONS[limit]}"
     if limit == "spot_pools":
         summary = ", ".join(f"{code}={count}" for code, count in counts.items())
         message += (
@@ -91,6 +91,7 @@ def capacity_error(message: str, profile: str, limit: str, stdout: str) -> Batch
     return BatchError(
         message + ")",
         code=capacity_code(limit),
+        provisioner_reason=reason,
         refusal={"image_profile": profile, "limit": limit, "pool_error_counts": counts},
     )
 
@@ -290,6 +291,9 @@ class SplitSubmitUnconfirmed(SimError):
         code: str,
         units: str,
     ) -> None:
+        details: dict[str, Any] = {"unconfirmed_job_ids": list(job_ids)}
+        if code == LAUNCH_UNKNOWN:
+            details["job_id"] = job_ids[0]
         super().__init__(
             f"{failure} Re-run the same --submit-only to retry only shards whose "
             "map row is pending or submitted. It launches nothing for a launching "
@@ -297,6 +301,7 @@ class SplitSubmitUnconfirmed(SimError):
             f"{', '.join(job_ids)}.",
             code=code,
             carried=(manifest_path,),
+            details=details,
         )
         self.manifest_path = manifest_path
         self.job_ids = tuple(job_ids)
@@ -364,19 +369,15 @@ def sim_launch_error(
     split submit's recovery covers every unconfirmed shard, so it replaces the
     single-job one; ``error.job_id`` still names the first unknown launch."""
     fields = refusal_fields(exc)
-    if isinstance(exc, ShardMapRetired):
+    if isinstance(exc, (ShardMapRetired, SplitSubmitUnconfirmed)):
         return f" {exc.sim_recovery(request, options)}", fields
-    recovery: BatchLaunchUnknown | SplitSubmitUnconfirmed | None = None
-    if isinstance(exc, SplitSubmitUnconfirmed):
-        recovery = exc
     cause: BaseException | None = exc
     while isinstance(cause, (SimError, BatchError)) and cause.code == LAUNCH_UNKNOWN:
         if isinstance(cause, BatchLaunchUnknown):
             fields["job_id"] = cause.job_id
-            recovery = recovery or cause
-            break
+            return f" {cause.sim_recovery(request, options)}", fields
         cause = cause.__cause__
-    return (f" {recovery.sim_recovery(request, options)}" if recovery else ""), fields
+    return "", fields
 
 
 #: Longest provisioner reason one refusal line carries, in characters: room for

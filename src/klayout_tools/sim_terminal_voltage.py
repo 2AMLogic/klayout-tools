@@ -10,7 +10,8 @@ How one corner is checked
 The generated ``.control`` block writes two files into the corner directory
 right after the ``tran`` analysis (so before any ``linearize``): every saved
 vector (``write ... all`` -- naming nodes would let one unknown name lose the
-whole file) and ngspice's own flattened circuit (``listing expand``).
+whole file) and ngspice's own flattened circuit (``listing expand``). With
+``options.report_terminals`` the listing is already taken before the solve.
 
 :mod:`klayout_tools.sim_terminal_voltage_data` reads them. Devices and their
 *external* terminals come from the netlist parser behind the
@@ -33,8 +34,8 @@ import math
 import os
 from typing import Any
 
+from . import sim_expanded_listing, sim_window
 from . import sim_terminal_voltage_data as observed
-from . import sim_window
 from ._jsonnum import is_number
 from .coverage import work_id
 from .sim_errors import SimError
@@ -69,7 +70,7 @@ UNTRUSTED_REASON = "untrusted_simulation"
 # Relative to the simulator's cwd (the corner directory), and lower-case:
 # ngspice splits a path at spaces and lower-cases a `>` redirect target.
 _RAW_NAME = "terminal_voltage.raw"
-_LISTING_NAME = "terminal_voltage.listing"
+_LISTING_NAME = sim_expanded_listing.FILENAME
 
 #: Corner statuses, least severe first.
 _RANK = {"pass": 0, "fail": 1, "inconclusive": 2, "error": 3}
@@ -181,7 +182,7 @@ def _require_supported(
 # --------------------------------------------------------------------------- #
 
 
-def control_lines(config: Config | None) -> list[str]:
+def control_lines(config: Config | None, *, listed: bool = False) -> list[str]:
     """The ``.control`` lines run right after the analysis; empty (deck
     unchanged) when the check is off."""
     if config is None:
@@ -189,7 +190,7 @@ def control_lines(config: Config | None) -> list[str]:
     return [
         "set filetype=ascii",
         f"write {_RAW_NAME} all",
-        f"listing expand > {_LISTING_NAME}",
+        *([] if listed else [sim_expanded_listing.COMMAND]),
     ]
 
 
@@ -279,14 +280,19 @@ def _has_unrated(device: Any, config: Config) -> bool:
 
 
 def extract_corner(
-    config: Config | None, netlist_path: str, corner_dir: str, analysis_args: str
+    config: Config | None,
+    netlist_path: str,
+    corner_dir: str,
+    analysis_args: str,
+    *,
+    expanded: sim_expanded_listing.Expanded | None = None,
 ) -> dict[str, Any] | None:
     """One finished corner's result block (``None`` when the check is off).
     Never raises for a missing or unreadable input: that is a ``reasons``
     entry. Both intermediate files are removed once both were read."""
     if config is None:
         return None
-    listing = observed.read_listing(os.path.join(corner_dir, _LISTING_NAME))
+    listing = observed.read_listing(os.path.join(corner_dir, _LISTING_NAME), expanded)
     literal_gnd = listing is not None and listing.literal_gnd
     try:
         devices, uncertain = observed.discover(netlist_path, config, literal_gnd)

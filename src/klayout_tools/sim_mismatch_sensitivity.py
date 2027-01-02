@@ -94,7 +94,11 @@ def _refuse_unsupported(
         )
     for key, why in (
         ("monte_carlo", "the request is deterministic and draws no samples"),
-        ("_regrade", "a regrade re-runs a subset of units, not whole points"),
+        (
+            "_regrade",
+            "a --corner selection or a regrade re-runs a subset of units, "
+            "not whole points",
+        ),
     ):
         if request.get(key) is not None:
             raise SimError(f"{_WHERE} cannot be combined with {key}: {why}")

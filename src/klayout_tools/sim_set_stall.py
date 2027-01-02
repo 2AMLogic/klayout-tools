@@ -16,6 +16,16 @@ NOT_LAUNCHED_CODE = "not_launched"
 RetrySignal = Literal["launch_refusal", "reported_refusal", "poll_timeout"]
 
 
+def _launch_budget(capacity_wait_s: Any) -> float | None:
+    """The pending-job budget (issue #5324): ``capacity_wait_s`` when it is a
+    positive number, else ``None`` (no bound -- the pre-existing behaviour)."""
+    if isinstance(capacity_wait_s, bool) or not isinstance(
+        capacity_wait_s, int | float
+    ):
+        return None
+    return float(capacity_wait_s) if capacity_wait_s > 0 else None
+
+
 class _Stall(NamedTuple):
     job_id: str
     held: bool

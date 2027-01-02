@@ -52,6 +52,7 @@ from ._report_verify import get_path
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_cells import default_variant_shipping
 from .place_and_route import PlaceAndRouteError
+from .place_and_route_batch_job import request_digest
 from .place_and_route_corner_decks import (
     reaches_repair_stage,
     repair_corner_names,
@@ -224,6 +225,7 @@ class SubmittedUnit:
     deck_content_hash: str | None
     unit: dict[str, Any]
     request_dir: str
+    request_sha256: str
     repair_deck_hashes: dict[str, str] = dataclasses.field(default_factory=dict)
 
     @property
@@ -272,6 +274,9 @@ def submit_single(
     _par_batch._build_tarball(files, tarball)
     unit = single_unit_request(staged, corner, request_dir)
     nominal_hash, repair_hashes = unit_deck_hashes(unit, pdk_variant, pdk_root)
+    # Of the caller's request, not ``staged``: a collecting session has only
+    # that one to compare. The job records it, so its id is bound to it too.
+    digest = request_digest(single_unit_request(request, corner, request_dir))
     spec = _par_batch.build_job_spec(
         request_name=os.path.basename(request_path),
         unit=unit,
@@ -279,13 +284,16 @@ def submit_single(
         pdk_variant=pdk_variant,
         timeout_s=timeout_s,
         version_check=config.runner_version_check,
+        request_sha256=digest,
     )
     try:
         sim_batch.submit_job(config, job_id, spec, runner=runner)
         sim_batch.launch_job(config, job_id, runner=runner, sleep=sleep)
     except sim_batch.BatchError as exc:
         raise _failure_error(_par_batch._transport_failure(job_id, exc)) from exc
-    return SubmittedUnit(config, job_id, nominal_hash, unit, request_dir, repair_hashes)
+    return SubmittedUnit(
+        config, job_id, nominal_hash, unit, request_dir, digest, repair_hashes
+    )
 
 
 def collect_single(

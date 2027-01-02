@@ -84,6 +84,7 @@ run artifacts.
 | --- | --- |
 | `provenance.request_sha256` | SHA-256 of the complete parsed request serialized as compact JSON with sorted object keys. Formatting and object key order can change. Array order is significant. |
 | `environment.sources[i].sha256` | Bytes of each resolved source in build order, including any resolved PDK cell models. |
+| `environment.testbench_module.sha256` | Bytes of the cocotb entry module selected by the current request, when the report carries this field. |
 | `environment.command.inputs[i].sha256` | Bytes of each declared scoring-command input, in request order. The check runs entirely offline. |
 | `provenance.input.content_hash` | The shared source-role hash for an RTL run. For multiple sources, the check also accepts the digest recorded through 0.10.0 when the bytes and relative path sort order are preserved. `actual` holds the current digest. |
 | `from_synthesize.netlist_sha256` | Bytes of the current synthesized netlist against the digest captured by the FV run, even if synthesis has since produced a new report. |
@@ -96,18 +97,32 @@ Malformed requests or reports, unreadable inputs, and legacy reports missing
 a required hash exit **1**. Regenerate a legacy report to record the pins.
 Text output names each changed field and shows both values.
 
-This check covers input freshness. Tool binaries, cocotb module contents,
-transitive includes, mutation proposals, seed replay, and simulation outputs
-are outside its scope. The request document itself is validated offline with
+New passing and failing cocotb reports record `environment.testbench_module`.
+The check finds `<module>.py` next to the request by default, or in the first
+`testbench.search_path` directory that contains it. It applies `--base-dir`
+just as a run does and reads the file without importing it. Moving the project
+or editing a shadowed copy leaves the check unchanged. If another copy becomes
+the first match, its bytes must match the recorded digest. The check exits
+**1** if Python would select a different file in the declared directories
+(for example, a package with the same name), if the module is missing or
+unreadable, or if the envelope lacks a valid digest.
+
+Older reports without the envelope still check their other inputs even when
+the module is absent. Regenerate them to include the module. Verilog-top and
+command reports omit this field. Imported Python helpers, transitive HDL
+includes, tool binaries, mutation proposals, seed replay, and simulation
+outputs remain outside the check.
+
+The request document itself is validated offline with
 the same shape rules a run applies — including `testbench.plusargs` and its
 `klt_init_seed` reservation (issue #6906) and every `testbench.runs[]` entry
 with its refused combinations (issue #11696) — so a malformed field is exit 1
 here too, and any edit to the plusargs or the run list (like any request
 edit) surfaces as `provenance.request_sha256` drift.
 
-`klt signoff --manifest` makes the per-source comparison itself when it grades
-a cited report (issue #10460): an `environment.sources[]` file that no longer
-matches its recorded `sha256` makes the citation `unmet` with
+`klt signoff --manifest` checks design sources when it grades a cited report
+(issue #10460). It does not check the cocotb module digest. If a file in
+`environment.sources[]` no longer matches its `sha256`, the citation is `unmet` with
 `stale_evidence`. The report records the request's digest but not its path,
 so signoff compares the request only when the manifest entry names it with
 `request`; for an entry that does not, this command is the request check. See
@@ -590,6 +605,11 @@ the caller's declared sources.
 ([`docs/json-contract.md`](../json-contract.md)): a source outside the repo
 reads `{"path": null, "scope": "external", "sha256": "…"}` — the absolute host
 path is never emitted.
+
+For cocotb, `testbench` remains the module name and
+`environment.testbench_module` records the selected Python file in the same
+`{path, scope, sha256}` form. The module is separate from `environment.sources`
+and the design hash in `provenance.input`.
 
 To classify sources and artifacts, `klt` uses the repo containing the directory
 used to resolve relative paths in the request (issue #6762). A request file
@@ -2641,8 +2661,189 @@ clock inverters), and its `write_sdf` output contained ~303k `IOPATH` and
 The 20- and 45-minute figures are **lower bounds** on the combined
 annotation and simulation time for the two unfinished runs. Icarus emits
 no progress during annotation, so the transcript can go quiet after
-elaboration. Estimating runtime by `INTERCONNECT` count or setting a
-runtime warning threshold would require additional measurements.
+elaboration. Nearly all of that time is `$sdf_annotate` resolving instance
+names. klt estimates it before the build and warns when it is large, as the
+rest of this section describes.
+
+**Annotation time grows with the square of a flat netlist (issue #12559).**
+On Icarus 13.0 the time `$sdf_annotate` takes is linear in the number of
+`INTERCONNECT` entries for a given scope. For each entry it grows with the
+number of sibling instances whose names sort before the instances the entry's
+two endpoints name. A netlist the router wrote flat has every cell in one
+scope, so a netlist twice the size has twice the entries and twice the
+siblings: the time is roughly quadratic in the size of a flat netlist.
+
+The cause is a linear search. For each instance name in an endpoint,
+`get_port_handle` (`vpi/sys_sdf.c`, Icarus `v13_0`) calls
+`vpi_handle_by_name`, and vvp's `find_name` (`vvp/vpi_priv.cc`) compares the
+name with the objects of the scope one at a time until one matches. A scope's
+child instances are searched in byte order of their names, the order the
+compiler writes them in: capitals, then `_`, then lower case, with digits
+compared as characters, so `u10` precedes `u9`. An instance that no SDF entry
+names is compared all the same when its name sorts first.
+
+*A post-route netlist.* Reported in issue #12559 and not repeated here:
+klayout-tools 0.10.15, Icarus 13.0, cocotb 2.0.1, one simulator process on one
+CPU, `entries: "interconnect"`, `corner: "typ"`. The netlist is one flat module
+of about 131,000 cell instances. After klt's passes `$sdf_annotate` was given
+287,443 `INTERCONNECT` entries in two files (284,544 and 2,899). The simulator
+keeps the SDF open while it annotates, so its read offset
+(`/proc/<pid>/fdinfo/<fd>`) measures progress. Sampled against the
+simulator's CPU time:
+
+| `INTERCONNECT` entries read, in order | CPU time per entry |
+|---:|---:|
+| 1 – 17,764 | 3.0 ms |
+| 17,765 – 35,529 | 4.5 ms |
+| 35,530 – 53,294 | 7.3 ms |
+| 53,295 – 71,059 | 15.0 ms |
+| 71,060 – 88,824 | 15.3 ms |
+| 88,825 – 106,588 | 20.0 ms |
+| 106,589 – 124,353 | 23.5 ms |
+| 124,354 – 142,118 | 25.2 ms |
+| 142,119 – 159,883 | 33.8 ms |
+| 159,884 – 177,648 | 43.2 ms |
+
+The run was stopped at its 3,600 s budget after 3,440 CPU-seconds of
+annotation, with 177,648 of the first file's 284,544 entries read (62 %), the
+second file not begun and no test clock simulated. Neither transcript held a
+`VPI error`, an `SDF ERROR` or an `SDF WARNING`. A quadratic fit to the samples
+puts the end of that file near 8,800 CPU-seconds (2.4 hours). That figure
+extrapolates a rate that was still rising. It is not a measurement.
+
+*A PDK-free reproducer.* `scripts/measure_sdf_annotate_scaling.py` writes a
+flat chain of N buffers with escaped names, one `INTERCONNECT` entry per net,
+and a bench that only calls `$sdf_annotate` and `$finish`. It reports the `vvp`
+CPU time with the call minus the time without it. Measured on 2027-01-01 on a
+shared 16-vCPU worker with Icarus 13.0, one `vvp` process at a time:
+
+```bash
+uv run python scripts/measure_sdf_annotate_scaling.py 5000 10000 20000 40000
+```
+
+| Instances | `INTERCONNECT` entries | Comparisons | Annotation CPU time | Per entry | Per comparison |
+|---:|---:|---:|---:|---:|---:|
+| 5,000 | 4,999 | 2.5e7 | 1.46 s | 0.29 ms | 58 ns |
+| 10,000 | 9,999 | 1.0e8 | 6.46 s | 0.65 ms | 65 ns |
+| 20,000 | 19,999 | 4.0e8 | 22.01 s | 1.10 ms | 55 ns |
+| 40,000 | 39,999 | 1.6e9 | 99.65 s | 2.49 ms | 62 ns |
+
+Doubling the netlist multiplies the annotation time by about four.
+`Comparisons` is the count klt makes for the warning below: over every
+endpoint, the place of its instance among the instances of its scope in byte
+order.
+
+The next table keeps the chain of 5,000 and its 4,999 entries, and adds 20,000
+objects that no entry names (`--extra <kind> 20000`). It comes from a later
+session on the same worker, which was less loaded:
+
+| Added to the 5,000-instance chain | `--extra` | Annotation CPU time |
+|---|---|---:|
+| Nothing | | 1.15 s |
+| Instances whose names sort before the chain's | `instances-before` | 10.90 s |
+| Instances whose names sort after the chain's | `instances-after` | 1.22 s |
+| Instances inside one child module | `child-instances` | 1.10 s |
+| Nets driven by an `assign`, named to sort before the chain's | `nets-before` | 14.16 s |
+| Nets driven by an `assign`, named to sort after the chain's | `nets-after` | 13.99 s |
+| Wires that nothing drives | `undriven-nets` | 1.07 s |
+
+In that session the chain of 10,000 took 4.42 s, and 2.19 s with every second
+entry removed (`--entries 5000`). The rate per comparison moved between 45
+and 65 ns with the load on the worker, so compare rows within one table. At
+131,000 instances with 2,000 evenly spaced entries
+(`131000 --entries 2000`) the annotation took 32.70 s for 2.6e8 comparisons,
+125 ns each, on the worker at its busiest. The time per comparison rises with
+the size of the scope, so a large netlist is slower than the square law
+predicts from the small cases.
+
+Nets are a mixed case. A net that a cell output drives costs nothing. The
+first two rows differ by 2.0e8 comparisons and 9.75 s, 49 ns each, and at
+that rate the chain's own 2.5e7 comparisons account for the whole of the
+first row, which leaves no time for its 4,999 nets. A net that a continuous
+assignment in the scope drives is compared on every lookup, wherever its
+name sorts. vvp registers a net ahead of the scope's instances when it has
+already read the net's driver, and after them otherwise (`vvp/words.cc`). A
+wire that nothing drives is discarded by the compiler.
+
+**The slow-annotation warning (issue #12559).** Before the build, klt counts
+the comparisons for the files `$sdf_annotate` will read and the sources the
+build compiles: for every `INTERCONNECT` endpoint and every instance name in
+its path, the place of that instance among the instances of its scope. The
+entries are the ones the report's `interconnect_delays` counts, in any keyword
+case, spacing or commenting SDF allows. Above 1,000,000,000 comparisons klt
+prints one line on stderr. This is the line for a flat chain of 32,000 cells:
+
+```text
+klt functional-verification: warning: options.sdf: Icarus Verilog will resolve the 31999 INTERCONNECT entries of this SDF with about 1.0e+09 instance-name comparisons, an estimated 51 s to 4 min of $sdf_annotate in each simulator process. It prints nothing meanwhile, and no test starts until it ends. The time grows with the number of instances in one scope: see 'Runtime of a large annotated run' in docs/cli/functional-verification.md
+```
+
+The two times are the count at 50 ns and at 250 ns per comparison. 50 ns is
+near the rate of the small cases above, which ran at about 45 to 65 ns.
+125 ns was measured at 131,000 instances, and the reported run needed at
+least 165 ns in its slowest sample (43.2 ms for an entry whose two lookups
+compare at most about 262,000 names). 250 ns is twice the largest rate
+measured here: an allowance for longer names and larger cell models, not a
+measurement. The bound is therefore about one to four minutes of annotation,
+and the times are an order of magnitude. Entries spread evenly over a flat
+scope of 131,000 instances cost 131,000 comparisons each, so 284,544 of them
+come to 3.7e10, which the line gives as 31 min to 2.6 h.
+
+klt prints the line once per build, when its own SDF passes end, under either
+`--format` and for a cocotb or a Verilog bench alike. Other warnings of a
+`--format json` run wait for the report. This one does not, because a caller
+that stops the run during annotation gets no report. Standard output is
+still one JSON document. A run that prints the line and then fails leaves it
+on stderr ahead of the error envelope (see
+[Error shape](../json-contract.md#error-shape)). The line is not in the
+report.
+
+The count leaves three things out:
+
+- Nets driven by an `assign`, above. A routed netlist has few of them.
+- Under `entries: "all"`, Icarus also looks up each `CELL`'s `INSTANCE` among
+  the same siblings. For the chain of 10,000, an SDF of 10,000 cells with one
+  `IOPATH` each (`--iopath-cells`) took 3.29 s to annotate, and 0.83 s for
+  5,000, against 4.42 s for the 10,000-instance chain's `INTERCONNECT`
+  entries in the same session. Read the estimate as a floor under `all`.
+- A scope whose module klt cannot read as a gate-level netlist has no instance
+  list. klt then counts nothing and prints nothing. An ANSI port header
+  (`module top (input a, ...)`), one parameterized instance
+  (`buf1 #(.W(2)) u1 (...)`), one instance array (`buf1 u [1:0] (...)`), one
+  attribute (`(* keep *)`) or one compiler directive (`` `ifdef ``) in the
+  module is enough for that.
+
+The count follows the size of each scope, not of the design, so two changes
+to the netlist shorten the annotation. A netlist written with its hierarchy
+has fewer siblings per lookup: the instances inside a child module cost
+nothing in the table above. Instances that no SDF entry names, such as fill,
+tap and decap cells, are compared whenever their names sort first, and a name
+in capitals sorts before every name that starts with `_` or a lower-case
+letter. Writing the simulation netlist without them removes those
+comparisons.
+
+**All-zero entries are still annotated (issue #12559).** On the reported
+netlist 140,585 of the 287,443 entries (49 %) are zero at every corner.
+Removing them would halve the annotation work without changing how it scales.
+klt removes only the four zero-delay classes above, which Icarus cannot
+annotate, because an entry that adds no delay still decides the order of
+events within a time step. Icarus inserts a path node on the net for every
+annotated entry, whatever its value (`vpi_handle_multi` in
+`vvp/vpi_priv.cc`). In a fixture of two flops clocked through unequal buffer
+chains, the clock arcs are `(0.000:0.000:0.001)` and the data arc between the
+flops is zero at every corner. At `-T typ`, where every one of those delays
+is zero:
+
+| SDF given to Icarus | Second flop after the first clock edge |
+|---|---|
+| All entries | `0`: it sampled the old value, a correct shift |
+| The all-zero data arc removed | `1`: the new value raced through |
+| No annotation | `0` |
+
+`-gno-specify` does not change the result.
+`tests/test_functional_verification_sdf_annotation_warning.py` repeats all of
+it on Icarus. `interconnect_delays.total` therefore still counts every
+all-zero entry outside those four classes, and an all-zero file still
+reports `0 of N` with all N entries annotated.
 
 Use `testbench.testcase` to select one `@cocotb.test()` per invocation. On
 the pinned cocotb line (2.1), deselected tests are absent from the report.
@@ -2858,8 +3059,8 @@ The baseline run's own response fields (`status`, `test_count`, `tests[]`,
 | `mutation_testing.schema_version` | integer | Versioned per *feature*, independent of the outer envelope's own `schema_version` — the same way `klt extract`'s `parasitics` sub-block could evolve independently of `devices[]`. |
 | `mutation_testing.proposal_count` | integer | Total entries in `<proposals>.proposals[]`, before validation. |
 | `mutation_testing.valid_count` | integer | `proposal_count - rejected_count`. The score's denominator. |
-| `mutation_testing.rejected_count` | integer | Proposals that failed anchor validation (bad `file`/duplicate anchor/`original_code` not found or ambiguous on `line`/empty or identical text) or failed to build in isolation (a syntax error the mutation itself introduced) — never run against the testbench at all. |
-| `mutation_testing.killed_count` / `survived_count` | integer | Of the `valid_count` proposals actually run: how many produced at least one test failure the baseline did not (`killed`) vs. reproduced the baseline's own all-passing structure exactly (`survived`). **A timed-out variant counts as `killed`** — ported verbatim from booley's own rule: "a timed-out mutant counts as detected because the mutation can wedge the design." |
+| `mutation_testing.rejected_count` | integer | Proposals that failed anchor validation (bad `file`/duplicate anchor/`original_code` not found or ambiguous on `line`/empty or identical text) or failed to build in isolation (a syntax error the mutation itself introduced), or timed out before the simulator had verified the testbench import (for example, in the build). |
+| `mutation_testing.killed_count` / `survived_count` | integer | Of the `valid_count` proposals actually run: how many produced at least one test failure the baseline did not (`killed`) vs. reproduced the baseline's own all-passing structure exactly (`survived`). **A variant that times out after the simulator has verified the testbench counts as `killed`** — ported verbatim from booley's own rule: "a timed-out mutant counts as detected because the mutation can wedge the design." |
 | `mutation_testing.mutation_score` | number \| null | `killed_count / valid_count`, or `null` when `valid_count == 0` (every proposal was rejected, or the proposal set was empty) — never silently reported as a perfect or zero score. |
 | `mutation_testing.results[]` | array\<object\> | One entry per proposal, in the order `<proposals>.proposals[]` declared them. `status` is `"killed"`/`"survived"`/`"rejected"`. `reason` (string) is present **only** on `"rejected"`, naming the validation/build failure verbatim. `first_killing_test` (string \| null) is the first `@cocotb.test()` name whose failure the baseline did not have, `null` on `"survived"`/`"rejected"`/a timed-out `"killed"`. `log_path` is the `{path, scope}` envelope of the isolated variant's own captured build+test transcript (`{path: null, scope: "absent"}` for a proposal rejected before any build ran — an out-of-scope `file` or an anchor mismatch) — the same "artifacts are paths, kept, never deleted" convention this document's "Artifacts" section already establishes, extended per-mutant under `.klt/functional-verification/mutants/`. When the request's directory is git-ignored the envelope is `external` with a `request_dir_path` locator relative to the request's directory (issue #11483; see "Artifacts"). |
 
@@ -2884,9 +3085,10 @@ the testbench's own code has. cocotb 2.0.1's own `Runner.test()` has no
 timeout parameter at all — every simulator invocation is a bare, unbounded
 `subprocess.run(...)` — so a mutation that wedges the DUT's FSM, paired with
 a testbench that `await`s an event with no cycle bound, would otherwise hang
-the whole `--mutations` run forever. When this timeout fires, the variant is
-killed outright and classified `"killed"` (per the rule above), never
-`"rejected"`.
+the whole `--mutations` run forever. When this timeout fires, `klt` stops the
+variant. It classifies it as `"killed"` if the simulator had already verified
+that it imported the baseline's testbench file, which happens before the first
+test runs. Otherwise the timeout is `"rejected"` and stays out of the score.
 
 Cost model: total wall time is `(N + 1) × per-run cost`, sequential (each
 isolated build is independent, so parallelizing them is a real, low-risk
@@ -3178,8 +3380,8 @@ per-mutant builds do not resolve the block's models) — the same posture as
 | `sources` | array\<string\> | RTL source file paths, resolved relative to the request. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable, so a committed request naming `$PDK_ROOT/...` runs as-is. Required, non-empty. May point at original RTL. Pointing it at `klt synthesize`'s `netlist_path` **by hand** is the *unverified* route — nothing ties the file to the run that produced it, so a stale netlist left in the build tree re-simulates cleanly; use `options.from_synthesize` instead. May be empty or omitted **only** when `options.from_synthesize` is present; otherwise required and non-empty. |
 | `hdl_toplevel` | string | The DUT module name. Required. |
 | `testbench.command` | object | Caller-run regression with a structured per-test summary. See [Caller-scored regressions](#caller-scored-regressions-with-testbenchcommand). |
-| `testbench.module` | string | The Python test module **name** (`"test_gcd"`, not `"test_gcd.py"`), resolved as `<module>.py` in the first `testbench.search_path` entry (in list order) that contains it, else the request's own directory. Required for the cocotb form. This verb does not synthesize testbenches; the module is human- or generator-authored. |
-| `testbench.search_path` | string \| array of strings | Optional. Directory (or ordered list of directories) to resolve `testbench.module` against, instead of the request's own directory — each entry absolute, or relative to the request, with `~` and `$VAR` expanded when running (the same convention `sources` entries already use). With a list, the first entry containing `<module>.py` supplies the module, and **every** entry goes on the bench's Python import path in list order (so a helper module the testbench imports can live in a later entry); resolved duplicates collapse to their first occurrence. `[]`, empty or non-string entries are exit 1 naming `request.testbench.search_path`. Lets one unmodified testbench module be shared by several requests (e.g. RTL, gate-level netlist, and layout-extracted views of the same design) that live in different directories. Omitted: unchanged default behavior — the module is resolved next to the request. |
+| `testbench.module` | string | Required for cocotb. Give the top-level Python module name (for example, `"test_gcd"` for `test_gcd.py`). The first `testbench.search_path` entry containing `<module>.py` supplies the file. The default is the request directory. |
+| `testbench.search_path` | string \| array of strings | Optional directory or ordered list of directories in which to find the bench and its helpers. Entries may be absolute or relative to the request. Runs and checks of pinned reports expand `~` and `$VAR`. All directories precede the ambient Python path in list order, preserving the first occurrence of each resolved directory. An empty list, empty entry or non-string entry causes exit 1 naming `request.testbench.search_path`. |
 | `testbench.testcase` | string \| array\<string\> \| null | Optional testcase-name filter; `null`/omitted runs every `@cocotb.test()` in the module. Under cocotb ≥ 2.1 (the pinned line, issue #2583) filtered-out tests are **deselected, not skipped** — the runner compiles the names into a `COCOTB_TEST_FILTER` regex, and a deselected test does not appear in the report at all (`test_count` counts only selected tests). Cocotb 2.0.x instead recorded each filtered-out test as a `skipped` entry; `skipped_count` remains live for tests that *ran* and skipped themselves. |
 | `testbench.plusargs` | array\<string\> | Optional (issue #6906), default `[]`. Plusargs forwarded to the simulator run (`Runner.test(plusargs=...)`; for Icarus they land after the `.vvp` path on the `vvp` argv), so a DUT reading `$value$plusargs` / `$test$plusargs` runs unedited — the cocotb counterpart of the Verilog-bench field added in #5006. Non-empty strings each starting with `+`, one argv element per entry (no shell: values may contain `=` or spaces); a bad shape is exit 1 with the same messages the Verilog-bench path reports. A plusarg whose *name* (text after `+`, up to the first `=`) is `klt_init_seed` is exit 1 naming the entry on the cocotb path, whether or not `initial_state` is set: that name belongs to `options.initial_state`'s own `+klt_init_seed=<n>`. With `initial_state.mode: "random"`, each per-seed run receives the user entries followed by its own seed plusarg. **File arguments:** entries are not path-rewritten, and the simulator's cwd is the output directory (`<request_dir>/.klt/functional-verification` by default; `-o/--outdir` moves it) — use an absolute path or one relative to that directory (e.g. `+lut=../../rom.hex` for a file next to the request), and remember `-o` moves the relative anchor. Echoed verbatim as `environment.plusargs` (`[]` when absent), so **never put credentials in it**. Works with `options.sdf` (a run-time argument composes with any elaboration root) and applies to `--mutations` baseline and variants alike. The echo is the plusargs' only footprint in the report: `provenance.input.content_hash` stays RTL-sources-only, and a file a plusarg points at is **not** hashed — a different `+lut=` file is a different run only insofar as the request document (and its `request_sha256`) differs. `--check` validates the field offline like every other request field. With `testbench.runs`, this list is the default each run inherits when its entry omits `plusargs` (see "Several runs on one build"). |
 | `testbench.runs` | array\<object\> | Optional (issue #11696), default none. An ordered, non-empty list of simulator runs that share the **one** build, each in a fresh process: `{"testcase"?, "plusargs"?, "env"?}`, the three keys taking the same shapes and rules as `testbench.testcase`, `testbench.plusargs` and `request.env`. An N tests × M runtime seeds matrix is N × M entries and one build instead of N × M requests. The request-level `testbench.testcase` / `testbench.plusargs` are the defaults a run inherits when its entry omits the key; a key present replaces them for that run alone (`null` = every test / no plusargs); an entry's `env` is laid over `request.env`. A malformed list or entry is exit 1 naming the entry before any build. Report: `environment.runs` (one entry per run) and `tests[].run_index`. Cocotb path only — exit 1 with `testbench.verilog_top`, `testbench.command`, `options.initial_state`, `options.trace`, `options.coverage` or `--mutations`. See "Several runs on one build". |
@@ -3250,6 +3452,11 @@ absolute one would embed a host path in committed evidence.
     "engine_version": "13.0",
     "tools": [],
     "cocotb_version": "2.1.0",
+    "testbench_module": {
+      "path": "test_gcd.py",
+      "scope": "repo",
+      "sha256": "e97ce4b5e8de76776cc0eda4a33ac1819d9fc79d6e4f394465cbc47a3c5bf1eb"
+    },
     "results_xml": {"path": ".klt/functional-verification/results_icarus.xml", "scope": "repo"},
     "test_log": {"path": ".klt/functional-verification/test_icarus.log", "scope": "repo"},
     "build_log": {"path": ".klt/functional-verification/build_icarus.log", "scope": "repo"},
@@ -3563,6 +3770,31 @@ A bench split across two directories is described by listing both:
 `test_counter` is found in `bench/`, and `from bench_helpers import …` inside
 it resolves from `../lib` — no `PYTHONPATH` export in the invoking shell, and
 `env.PYTHONPATH` is rejected rather than silently ignored.
+
+The bench directories take precedence over the shell's `PYTHONPATH`, even
+when the only directory is the request directory. Use one top-level module
+name without commas or surrounding whitespace. Directory names must exclude
+the platform's `PYTHONPATH` separator.
+
+Before building, `klt` checks which file Python would import. If a package
+such as `bench/test_counter/__init__.py` hides `bench/test_counter.py`, the
+run exits **1** and names both files. The same applies to a conflicting
+file in the simulator's working directory, which cocotb searches first.
+
+Startup hooks and pytest's `pythonpath` setting can change that order
+inside the simulator. For each process, `klt` checks the imported entry
+module's path and SHA-256 against the file selected before the build.
+The check happens before the first test runs. `klt` refuses the verdict if
+it cannot verify the import or either value differs. For example, a run that
+writes a new copy into the working directory can cause the next run to exit
+**1**. Tests defined in helper files still use the entry module's pin.
+
+`klt` also exits **1** if a Python startup file such as `sitecustomize.py`
+has already imported the bench. That copy may come from stale bytecode, so
+the file on disk does not show which code ran.
+
+Offline `--check` reads the request's selected file. It ignores run
+directories, pytest configuration and startup hooks.
 
 ## Out of scope
 

@@ -1,12 +1,43 @@
-"""Keep file operations in the directory that was opened, across path changes."""
+"""Validate output paths and keep operations in the directory that was opened."""
 
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
+
+
+def checked_file_destination(path: str) -> str:
+    """Resolve a regular file for publication. Only the final name may be new."""
+    while True:
+        parent, name = os.path.split(path)
+        parent = parent or os.curdir
+        # The kernel must traverse the original parent, including any "..".
+        if not name or not stat.S_ISDIR(os.stat(parent).st_mode):
+            raise OSError("expected a file in an existing directory")
+        try:
+            status = os.stat(path)
+        except FileNotFoundError:
+            # A dangling link can name a new file. Check its parent as spelled too.
+            if os.path.islink(path):
+                path = os.path.join(parent, os.readlink(path))
+                continue
+            return os.path.join(os.path.realpath(parent, strict=True), name)
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError("not a regular file")
+        return os.path.realpath(path, strict=True)
+
+
+def file_identity(path: str) -> tuple[int, int] | str:
+    """Use the filesystem's identity as soon as an entry exists."""
+    try:
+        status = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return os.path.realpath(path)
+    return status.st_dev, status.st_ino
 
 
 def pin_file(files: ExitStack, fd: int) -> tuple[int, int]:

@@ -9,6 +9,7 @@ the checked-in examples are run through the verb as a user would.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -106,12 +107,12 @@ def _selected_gcd_request(bench: Path, env: dict[str, str]) -> str:
 
 @SKIP_NO_COCOTB
 @needs_icarus
-def test_probe_preserves_single_testbench_directory_position(
+def test_probe_and_design_prefer_the_request_directory_over_ambient_imports(
     tmp_path, monkeypatch, measurements
 ):
-    first, bench = tmp_path / "first", tmp_path / "bench"
+    ambient, bench = tmp_path / "ambient", tmp_path / "bench"
     log = tmp_path / "startup.log"
-    for directory in (bench, first):
+    for directory in (bench, ambient):
         directory.mkdir()
         (directory / "record_startup.py").write_text(
             "import os\n"
@@ -121,6 +122,9 @@ def test_probe_preserves_single_testbench_directory_position(
             f"        print(module, {directory.name!r}, file=log)\n"
         )
         monkeypatch.syspath_prepend(str(directory))
+    # Both processes must see the same startup hook, and the design must
+    # run the file pinned next to the request even when it is already on sys.path.
+    (ambient / "test_gcd.py").write_text("raise AssertionError('wrong bench')\n")
     request = _selected_gcd_request(
         bench,
         {
@@ -133,10 +137,14 @@ def test_probe_preserves_single_testbench_directory_position(
     report = run_functional_verification(request)
 
     assert report["status"] == "pass"
+    assert (
+        report["environment"]["testbench_module"]["sha256"]
+        == hashlib.sha256((bench / "test_gcd.py").read_bytes()).hexdigest()
+    )
     assert measurements[0]["status"] == "measured", measurements
     assert log.read_text().splitlines() == [
-        f"{rt.PROBE_MODULE} first",
-        "test_gcd first",
+        f"{rt.PROBE_MODULE} bench",
+        "test_gcd bench",
     ]
 
 

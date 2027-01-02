@@ -192,9 +192,10 @@ def test_base_dir_anchors_every_relative_path_field(tmp_path):
     sources = fv._resolve_sources(doc["sources"], anchor)
     assert sources == [str((base / "rtl" / "gcd.v").resolve())]
 
-    module, module_dirs, _testcase = fv._resolve_testbench(doc["testbench"], anchor)
-    assert module == "test_gcd"
-    assert module_dirs == [str((base / "tb").resolve())]
+    target = fv._resolve_testbench(doc["testbench"], anchor)
+    assert target.module == "test_gcd"
+    assert target.module_dirs == [str((base / "tb").resolve())]
+    assert target.module_path == str((base / "tb" / "test_gcd.py").resolve())
 
     (
         _coverage,

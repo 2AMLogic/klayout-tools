@@ -5,7 +5,7 @@ A repo whose scripts call ``klt artifact put``, ``get`` and ``verify`` needs to
 test how they handle a refusal, a missing object or corrupt bytes, and the
 shared store can produce none of those on demand. This module is a stand-in
 for it that ships in the wheel: one process that plays both the artifact
-broker (``POST .../v1/{put,get,stat,delete}``, the wire contract in
+broker (``POST .../v1/{put,get,stat,delete,list}``, the wire contract in
 ``docs/cli/artifact.md``) and the object store behind its presigned URLs, over
 a directory. The real client talks to it over HTTP, so every report, error
 code and exit code a test sees is made by the code that talks to the real
@@ -71,7 +71,10 @@ HOST = "127.0.0.1"
 MAX_PORT = 65535
 #: The query parameter that signs a presigned URL. Its value is made per run.
 SIGNATURE_PARAM = "X-Klt-Test-Signature"
-BROKER_OPS = ("put", "get", "stat", "delete")
+BROKER_OPS = ("put", "get", "stat", "delete", "list")
+#: Objects a ``list`` names with no ``limit``, and the most it may ask for.
+DEFAULT_LIST_LIMIT = 100
+MAX_LIST_LIMIT = 1000
 #: The digest ``wrong_key`` answers with: a well-formed key for another object.
 WRONG_DIGEST = "0" * 64
 _MAX_REQUEST_BODY = 1 << 20
@@ -114,8 +117,8 @@ def fault_problems(faults: Any) -> list[str]:
     (``docs/cli/artifact.md``, "Forcing a failure"): an object whose fields
     are any of ``refuse`` (``{status, error?, message?, ops?}``: the broker
     refuses the listed calls, or all of them), ``stat_size`` (the size
-    ``stat`` reports), ``wrong_key`` (the broker answers another object's
-    key), ``download_status`` and ``upload_status`` (the store's answer to a
+    ``stat`` and ``list`` report), ``wrong_key`` (the broker answers another
+    object's key), ``download_status`` and ``upload_status`` (the store's answer to a
     presigned GET or PUT) and ``download_short`` (the download stops halfway
     through)."""
     if not isinstance(faults, dict):
@@ -241,6 +244,8 @@ class StoreServer:
                 refuse.get("message", f"refused by the test store's {FAULTS_FILE}"),
             )
         repo, sha256 = _requested_object(op, body)
+        if op == "list":
+            return self._listing(repo, body, faults)
         key = object_key(repo, sha256)
         try:
             info = self.files.lookup(key, delete=op == "delete")
@@ -274,29 +279,58 @@ class StoreServer:
             "size": info.st_size,
         }
 
+    def _listing(self, repo: str, body: Any, faults: dict[str, Any]) -> dict[str, Any]:
+        """The ``list`` answer: the repo's objects in key order, ``limit`` of
+        them after the ``cursor``, and ``next`` when more follow."""
+        try:
+            stored = self.files.listing(repo.replace("/", "__"))
+        except OSError as exc:
+            raise _Refused(500, "test_store_bad_object", str(exc)) from exc
+        later = [(key, size) for key, size in stored if key > body.get("cursor", "")]
+        page = later[: body.get("limit") or DEFAULT_LIST_LIMIT]
+        wrong = object_key(repo, WRONG_DIGEST) if faults.get("wrong_key") else None
+        objects = [
+            {"key": wrong or key, "size": faults.get("stat_size", size)}
+            for key, size in page
+        ]
+        more = {"next": page[-1][0]} if len(later) > len(page) else {}
+        return {"objects": objects, **more}
+
+
+def _list_problem(body: dict[str, Any]) -> str | None:
+    limit = body.get("limit", 0)
+    if not _is_int(limit) or not 0 <= limit <= MAX_LIST_LIMIT:
+        return f"limit must be 1 to {MAX_LIST_LIMIT}"
+    return (
+        None if isinstance(body.get("cursor", ""), str) else "cursor must be a string"
+    )
+
 
 def _requested_object(op: str, body: Any) -> tuple[str, str]:
     """``(repo, sha256)`` of a broker call's body, which must be the one the
-    wire contract gives: anything else is a 400, as from the fleet broker."""
+    wire contract gives: anything else is a 400, as from the fleet broker.
+    A ``list`` names no object: its ``sha256`` is ``""``."""
     problem = None
     if not isinstance(body, dict):
         problem = "the body is not a JSON object"
     elif body.get("kind") not in CLIENT_KINDS:
         problem = f"kind must be one of {', '.join(CLIENT_KINDS)}"
+    elif op == "list":
+        problem = _list_problem(body)
     elif not isinstance(body.get("sha256"), str) or not _SHA256_RE.fullmatch(
         body["sha256"]
     ):
         problem = "sha256 must be 64 lowercase hex digits"
     elif op == "put" and not (_is_int(body.get("size")) and body["size"] >= 1):
         problem = "size must be a positive integer"
-    else:
+    if problem is None:
         try:
             check_repo(body["repo"] if isinstance(body.get("repo"), str) else "")
         except ArtifactError as exc:
             problem = str(exc)
     if problem is not None:
         raise _Refused(400, "bad_request", problem)
-    return body["repo"], body["sha256"]
+    return body["repo"], "" if op == "list" else body["sha256"]
 
 
 class _HttpServer(ThreadingHTTPServer):

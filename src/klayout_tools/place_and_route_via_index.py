@@ -119,32 +119,77 @@ def wire_index(kdb, wire):
     return shapes
 
 
+class PadSides:
+    """Spatial indexes for the different uses of M1 pad edges in tip repair.
+
+    All placed pads exclude via metal from wire repairs. Only top-level pads
+    enclosing one V1 cut qualify for notch fills. Growing the opposite wire
+    lip further requires a recessed side on a pad with a cut-flush side.
+    """
+
+    def __init__(self, kdb, pads, landings):
+        self.placed = kdb.Shapes()
+        self.placed.insert(pads.edges())
+        self.eligible = kdb.Shapes()
+        self.recessed = kdb.Shapes()
+        cut_flush_pads = {pad for pad, flush in landings.values() if flush}
+        for side, (pad, flush) in landings.items():
+            edge = kdb.Edge(side.p1, side.p2)
+            self.eligible.insert(edge)
+            if not flush and pad in cut_flush_pads:
+                self.recessed.insert(edge)
+
+
 class FixedContacts:
-    """The V1 cuts, passive markers and M1 pin labels an M1 repair must not
-    meet. No repair edits these layers, so each is flattened and indexed once."""
+    """The V0 and V1 cuts, passive markers and M1 pin labels an M1 repair must
+    not meet. No repair edits these layers, so each is flattened and indexed
+    once."""
 
     def __init__(self, kdb, layout, top, cut_index):
         self._kdb = kdb
-        self._cuts, self._markers, self._labels = (kdb.Shapes() for _ in range(3))
+        self._cuts, self._v0, self._passive, self._labels = (
+            kdb.Shapes() for _ in range(4)
+        )
         self._cuts.insert(kdb.Region(top.begin_shapes_rec(cut_index)))
-        for layer in (18, 112, 113):
+        layers = ((18, self._v0), (112, self._passive), (113, self._passive))
+        for layer, shapes in layers:
             index = layout.find_layer(layer, 0)
             if index is not None:
-                self._markers.insert(kdb.Region(top.begin_shapes_rec(index)))
+                shapes.insert(kdb.Region(top.begin_shapes_rec(index)))
         label_index = layout.find_layer(19, 251)
         if label_index is not None:
             self._labels.insert(kdb.Texts(top.begin_shapes_rec(label_index)))
 
+    def _near(self, shapes, box):
+        return self._kdb.Region([s.polygon for s in shapes.each_touching(box)])
+
     def cuts(self, box):
-        return self._kdb.Region([s.polygon for s in self._cuts.each_touching(box)])
+        return self._near(self._cuts, box)
 
     def markers(self, box):
-        return self._kdb.Region([s.polygon for s in self._markers.each_touching(box)])
+        """The V0 cuts and passive markers touching ``box``."""
+        return self._near(self._v0, box) + self._near(self._passive, box)
 
     def labelled(self, added):
         """Whether an M1 pin label meets the ``added`` region."""
         found = [s.text for s in self._labels.each_touching(added.bbox())]
         return not self._kdb.Texts(found).interacting(added).is_empty()
+
+    def blocks(self, added, own=None):
+        """Whether ``added`` metal meets a cut, passive marker or M1 pin label.
+
+        A V0 or V1 cut wholly inside the conductor ``own`` is already that
+        conductor's, so metal added to ``own`` may abut it (issue #12600)."""
+        box = added.bbox()
+        reached = (self.cuts(box) + self._near(self._v0, box)).interacting(added)
+        if own is not None:
+            reached -= own
+        passive = self._near(self._passive, box)
+        return (
+            not reached.is_empty()
+            or not added.interacting(passive).is_empty()
+            or self.labelled(added)
+        )
 
 
 class TipMetal:

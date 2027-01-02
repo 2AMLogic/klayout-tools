@@ -199,6 +199,7 @@ def _split_post_grade(
         sim_values_artifact.WRITE_FAILED_CODE,
         sim.CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",
+        "artifact_not_retained",
         *sim_terminal_voltage.DIAGNOSTIC_CODES,
     }
     markers = {

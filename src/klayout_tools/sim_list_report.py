@@ -57,3 +57,15 @@ def scope_list_outdir(
     )
     report["schema_version"] = SCHEMA_VERSION
     return report
+
+
+def finish_commands(
+    report: dict[str, Any], outdir: str, request_dir: str, request: dict[str, Any]
+) -> dict[str, Any]:
+    """:func:`scope_list_outdir` for a command-list report, once the batch
+    job it names has its instance time from the fleet's ledger (issue
+    #12524). The report says which backend ran it; only ``batch`` is read."""
+    from .sim_batch_instance_time import attached
+
+    attached(report, request, report.get("backend"))
+    return scope_list_outdir(report, outdir, request_dir)

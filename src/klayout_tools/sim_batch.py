@@ -73,7 +73,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import cache, partial
@@ -94,6 +94,7 @@ from . import (
     sim_batch_transport,
     sim_staging,
 )
+from . import sim_batch_capacity_retry as capacity_retry
 from . import sim_batch_corner_recovery as corner_recovery
 from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import print_best_effort, print_diagnostic
@@ -105,6 +106,7 @@ from .remote_launcher import (
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
+from .sim_batch_destination import provision_script_path, resolve_batch_destination
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
@@ -133,6 +135,7 @@ from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
+from .sim_batch_kept_reuse import collect_with_reuse, exclude_filters, shard_dir
 from .sim_batch_launch import (
     SPAWN_SLOTS,
     RefusalWait,
@@ -145,7 +148,7 @@ from .sim_batch_launch_seen import (
     lost_shard_error,
 )
 from .sim_batch_log import _BATCH_ENGINE_LOG_TAIL_CHARS as _BATCH_ENGINE_LOG_TAIL_CHARS
-from .sim_batch_log import _engine_log_note, _surface_log_fatal
+from .sim_batch_log import _engine_log_note, _surface_log_fatal, timeout_log_dirs
 from .sim_batch_log import _fatal_log_diagnostic as _fatal_log_diagnostic
 from .sim_batch_model_evidence import collected_model_evidence
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist, receipt_for
@@ -535,17 +538,14 @@ def _resolve_provision_script(batch_spec: dict[str, Any]) -> str:
     partial upload must never happen because the launch script turned out
     to be unfindable.
     """
-    candidate = batch_spec.get("provision_script_path") or os.environ.get(
-        PROVISION_SCRIPT_ENV
-    )
-    if not candidate:
+    resolved = provision_script_path(batch_spec)
+    if not resolved:
         raise SimError(
             "backend 'batch' requires 2am's batch-fleet-provision.sh -- set "
             "request.batch.provision_script_path or the "
             f"${PROVISION_SCRIPT_ENV} environment variable (see "
             "docs/cli/sim.md's 'Batch backend')"
         )
-    resolved = os.path.abspath(os.path.expanduser(candidate))
     if not os.path.isfile(resolved):
         raise SimError(
             f"backend 'batch': provision script not found at {resolved} "
@@ -669,12 +669,8 @@ def resolve_batch_config(
     capacity = _resolve_capacity(batch_spec) if sim_set else None
     provision_script = _resolve_provision_script(batch_spec)
     fleet = _read_fleet_config(provision_script)
-
-    bucket = (
-        batch_spec.get("bucket")
-        or os.environ.get(BUCKET_ENV)
-        or fleet.get("BATCH_JOB_BUCKET")
-    )
+    destination = resolve_batch_destination(batch_spec, fleet)
+    bucket = destination.get("bucket")
     if not bucket:
         raise SimError(
             "backend 'batch' requires a job bucket -- set request.batch.bucket, "
@@ -704,23 +700,9 @@ def resolve_batch_config(
         image_pointer_key=f"{fleet.get('BATCH_IMAGES_PREFIX', 'images').strip('/')}/"
         f"{fleet.get('BATCH_LAUNCH_TEMPLATE', 'eda-batch-runner')}/current.json",
         bucket=bucket,
-        jobs_prefix=(
-            batch_spec.get("jobs_prefix")
-            or fleet.get("BATCH_JOBS_PREFIX")
-            or DEFAULT_BATCH_JOBS_PREFIX
-        ),
-        profile=(
-            batch_spec.get("profile")
-            or os.environ.get(PROFILE_ENV)
-            or fleet.get("BATCH_SUBMIT_PROFILE")
-            or DEFAULT_BATCH_PROFILE
-        ),
-        region=(
-            batch_spec.get("region")
-            or os.environ.get(REGION_ENV)
-            or fleet.get("BATCH_REGION")
-            or None
-        ),
+        jobs_prefix=destination["jobs_prefix"],
+        profile=destination["profile"],
+        region=destination.get("region"),
         poll_interval_s=resolve_poll_interval_s(batch_spec),
         poll_timeout_s=resolve_poll_timeout_s(batch_spec, default_poll_timeout_s),
         capacity_wait_s=wait.requested_s,
@@ -1345,13 +1327,10 @@ def collect_outputs(
     local_dir: str,
     *,
     runner: remote_transport.CommandRunner | None = None,
+    reused: Iterable[os.PathLike[str]] = (),
 ) -> str:
-    """Pull ``s3://<bucket>/<jobs>/<job-id>/outputs/`` into ``local_dir``
-    and return it. ``outputs/**`` is the only structured collection channel
-    the harness offers (``harness.log`` mixes the harness's own log lines
-    with the job command's, and is not parsed here). The directory is also
-    entered in the batch job ledger (issue #11686), so the runner identity
-    :func:`read_runner_identity` reads here is that job's."""
+    """Download the job's ``outputs/`` to ``local_dir``, excluding ``reused`` files.
+    Record the directory in the ledger for runner identity (#11686) and return it."""
     run = runner if runner is not None else _run_subprocess
     os.makedirs(local_dir, exist_ok=True)
     outputs_uri = f"{job_uri(config, job_id)}/outputs/"
@@ -1359,12 +1338,8 @@ def collect_outputs(
         run,
         _aws_argv(
             config,
-            "s3",
-            "cp",
-            outputs_uri,
-            local_dir,
-            "--recursive",
-            "--only-show-errors",
+            *("s3", "cp", outputs_uri, local_dir, "--recursive", "--only-show-errors"),
+            *exclude_filters(reused),
         ),
         _BATCH_AWS_TIMEOUT_S,
         "aws s3 cp (outputs)",
@@ -1701,6 +1676,7 @@ def _recover_failed_job_corners(
     request: dict[str, Any],
     expected_inputs: Callable[[], tuple[str, list[str]]],
     artifacts_dir: str | None,
+    kept_dir: str | None,
     client_netlist: str,
     include_sources: Callable[[], dict[str, str]],
     recorded_submission: object,
@@ -1716,7 +1692,10 @@ def _recover_failed_job_corners(
     report = None
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-            collect_outputs(config, job_id, collected, runner=runner)
+            timeout = status.get("state") == "timeout"
+            reused = collect_with_reuse(
+                config, job_id, collected, runner, kept_dir if timeout else None
+            )
             try:
                 report = read_collected_report(collected)
                 kind, report_error = classify_collected_report(report)
@@ -1729,7 +1708,7 @@ def _recover_failed_job_corners(
                 note = str(exc)
             identity = _read_job_identity(collected, request, report=report)
             comparison = identity["worker_environment"]["pdk_stamp_comparison"]
-            if status.get("state") == "timeout" and not (
+            if timeout and not (
                 comparison.get("required") and comparison["status"] != "match"
             ):
                 recovered, evidence = corner_recovery.recover(
@@ -1748,14 +1727,16 @@ def _recover_failed_job_corners(
                     client_netlist=client_netlist,
                     include_sources=include_sources,
                     job_id=job_id,
+                    reused=reused,
                 )
                 identity.update(evidence)
             log_note, log_diagnostic = _engine_log_note(
                 collected,
                 identity.get("worker_environment"),
-                corner_recovery.timeout_log_dirs(collected, corner_points, recovered)
-                if status.get("state") == "timeout"
+                timeout_log_dirs(collected, corner_points, recovered)
+                if timeout
                 else None,
+                reused,
             )
             if runner_error is None:
                 runner_error, stderr_note = read_stderr_envelope(collected)
@@ -2186,6 +2167,7 @@ def _run_batch_job(
     recorded_submission: object = None,
     attach_target: str | None = None,
     allow_missing_units: bool = False,
+    kept_shard: bool = False,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Submit and collect one corner job, either standalone or part of a fleet run.
     Each shard supplies ``explicit_points`` (including derived Monte Carlo
@@ -2198,6 +2180,7 @@ def _run_batch_job(
     ``on_state`` sees each observed state change (#8518: ``interrupted_at``).
     On a submit, ``captured_netlist`` is the closure its fleet staged once (#8947)
     and ``shard_position`` records the job's index and shard count (#11675).
+    ``kept_shard`` (with ``keep_artifacts``) attaches in its shard directory (#12551).
     """
     notify = on_phase if on_phase is not None else sim_batch_observer.ignore_phase
     receipt_path = os.path.join(
@@ -2270,6 +2253,7 @@ def _run_batch_job(
             capacity_wait=observed,
             recorded_submission=recorded_submission,
             allow_missing_units=allow_missing_units,
+            kept_dir=shard_dir(artifacts_dir, job_id) if kept_shard else None,
         )
         return attribute_to_job(collected, job_id, attach_evidence)
     spec = _prepare_batch_job_spec(
@@ -2384,6 +2368,7 @@ def _poll_and_collect(
     capacity_wait: CapacityWaitObserved | None = None,
     recorded_submission: object = None,
     allow_missing_units: bool = False,
+    kept_dir: str | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """Collect a fresh or attached job and update its timestamps and receipt.
 
@@ -2435,9 +2420,8 @@ def _poll_and_collect(
     )
     environment = {**batch_environment(config, job_id, status), **timestamps}
     environment.update(capacity_wait_field(config, capacity_wait))
-    environment["requested_max_workers"] = (request.get("options") or {}).get(
-        "max_workers"
-    )
+    options = request.get("options") or {}
+    environment["requested_max_workers"] = options.get("max_workers")
     environment["worker_max_workers"] = None
     if status.get("state") != "done" and (
         status_exit_code(status) not in _BATCH_SIM_SUCCESS_EXIT_CODES
@@ -2451,7 +2435,8 @@ def _poll_and_collect(
             runner=runner,
             request=request,
             expected_inputs=expected_inputs,
-            artifacts_dir=artifacts_dir if keep_artifacts else None,
+            artifacts_dir=(kept_dir or artifacts_dir) if keep_artifacts else None,
+            kept_dir=kept_dir,
             client_netlist=client_netlist,
             include_sources=include_sources,
             recorded_submission=recorded_submission,
@@ -2467,7 +2452,7 @@ def _poll_and_collect(
         with sim_batch_transport.collecting_outputs(
             job_id, status.get("state"), attach_target
         ):
-            collect_outputs(config, job_id, collected, runner=runner)
+            reused = collect_with_reuse(config, job_id, collected, runner, kept_dir)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
         if getattr(config, "reuse_matching", False):
@@ -2493,14 +2478,15 @@ def _poll_and_collect(
         environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
-        _surface_log_fatal(corners, collected, identity.get("worker_environment"))
+        _surface_log_fatal(corners, collected, identity["worker_environment"], reused)
         _install_batch_artifacts(
             corners,
             collected_dir=collected,
-            artifacts_dir=artifacts_dir if keep_artifacts else None,
+            artifacts_dir=(kept_dir or artifacts_dir) if keep_artifacts else None,
             client_netlist=client_netlist,
             include_sources=include_sources,
             job_id=job_id,
+            reused=reused,
         )
     worker = identity["worker_environment"]
     comparison = worker["pdk_stamp_comparison"]
@@ -2875,9 +2861,7 @@ class _BatchFleetRun:
         #: Shards refused for capacity on their last attempt (#5567).
         self.capacity_refused: set[int] = set()
         self.capacity_history = CapacityWaitLedger()
-        from .sim_batch_capacity_retry import CapacityRetryPasses
-
-        self.passes = CapacityRetryPasses(
+        self.passes = capacity_retry.CapacityRetryPasses(
             config.capacity_retries, self.shard_indexes.values()
         )
         self.watch = _CapacityWatch(len(self.shard_indexes))
@@ -2947,12 +2931,6 @@ class _BatchFleetRun:
     ) -> _ShardResult:
         from .sim_batch_init_lines import checks_legacy_draws
 
-        # Each retained artifact directory maps back to its job's S3 prefix.
-        shard_artifacts_dir = (
-            os.path.join(self.artifacts_dir, job_id)
-            if self.keep_artifacts
-            else self.artifacts_dir
-        )
         shard_config = self.shard_config()
         if launching:
             shard_config = replace(
@@ -2964,6 +2942,7 @@ class _BatchFleetRun:
                 shard_config, _RESUME_INTERRUPTED_GRACE_S
             )
         try:
+            kept_dir = shard_dir(self.artifacts_dir, job_id, self.keep_artifacts)
             recorded = (
                 self.manifest.prior.get(str(index), {})
                 if self.manifest is not None
@@ -2980,7 +2959,7 @@ class _BatchFleetRun:
                 timeout_s=self.timeout_s,
                 keep_artifacts=self.keep_artifacts,
                 want_waveforms=self.want_waveforms,
-                artifacts_dir=shard_artifacts_dir,
+                artifacts_dir=kept_dir,
                 request=self.request,
                 measurements_spec=self.measurements_spec,
                 explicit_points=shard_points,
@@ -3024,7 +3003,7 @@ class _BatchFleetRun:
         if type(exc) is not BatchError:
             raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
-            self.watch.launch_abandoned(index, job_id, exc, self.config)
+            capacity_retry.record_refusal(self, index, job_id, exc)
         raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
@@ -3087,10 +3066,8 @@ class _BatchFleetRun:
             )
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
-                from .sim_batch_capacity_retry import refused_shard_result
-
                 self.capacity_refused.add(index)
-                return refused_shard_result(
+                return capacity_retry.refused_shard_result(
                     shard_points, self.measurements_spec, exc, self._budget_note(exc)
                 )
             self.capacity_refused.discard(index)
@@ -3171,7 +3148,7 @@ class _BatchFleetRun:
     ) -> dict[str, Any] | None:
         """The merged ``environment`` plus what holds for the whole run: the
         launch block, resumability, unfinished shards and a legacy adoption."""
-        from . import sim_batch_shards
+        from . import sim_batch_shards, sim_batch_unconfirmed
 
         environment = fleet_launch_environment(
             config,
@@ -3181,7 +3158,8 @@ class _BatchFleetRun:
             attach_only=self.attach_only,
             interrupted=self.abort.is_set(),
         )
-        environment = _batch_common.resumable(environment, self.manifest)
+        environment = sim_batch_unconfirmed.resumable(environment, self.manifest)
+        environment = capacity_retry.with_refusals(environment, self)
         if self.unfinished:
             environment = sim_batch_shards.with_unfinished(
                 environment, self.unfinished, self.manifest
@@ -3275,7 +3253,6 @@ def _run_batch_fleet(
         sim_batch_shard_map,
         sim_batch_shards,
     )
-    from .sim_batch_capacity_retry import retry_capacity_refused
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3365,8 +3342,10 @@ def _run_batch_fleet(
         if fleet.recovery:
             fleet.recovery.raise_refusal()
         if not attach_only:
-            corners, engine_version, environment = retry_capacity_refused(
-                fleet, shards, (corners, engine_version, environment)
+            corners, engine_version, environment = (
+                capacity_retry.retry_capacity_refused(
+                    fleet, shards, (corners, engine_version, environment)
+                )
             )
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
         environment = fleet.report_environment(

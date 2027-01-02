@@ -5,9 +5,10 @@ Pin access centres a ``VIA_VIA12`` cut on the track at a cell pin bar's edge,
 and the ``VIA12`` M1 pad (18 x 22 nm) then reaches 9 nm past the bar. On the
 public ASAP7 cells that overhang either cuts one of the pin's own edges to a
 tip edge that sits too close to a neighbouring pin, or faces another part of
-the same cell. ``tip_check`` reports it and no merge-time repair reaches it:
-an accepted remainder of a routed stream, decided in
-``docs/cli/place-and-route.md``.
+the same cell. ``tip_check`` reports it. Where the overhang faces another pin
+no merge-time repair reaches it: an accepted remainder of a routed stream,
+decided in ``docs/cli/place-and-route.md``. Where it faces its own pin, as on
+``AOI21xp33``, the merge fills the notch between the two (issue #12600).
 
 The fixture is the issue's synthetic reproducer: the public library's own
 M1 outlines for the four pins the markers sit on, in nm (traced from
@@ -67,6 +68,9 @@ _MASTERS = {
 _Y_LANDING = ((180, 54), (171, 45, 261, 63))
 _B_LANDING = ((144, 90), (135, 81, 189, 99))
 _A2_LANDING = ((36, 90), (13, 81, 36, 99))
+#: The gap between the A2 landing pad's overhang and the underside of the A2
+#: pin's own arm: the ``M1.S.2`` marker, and the metal the merge fills it with.
+_A2_NOTCH = (36, 101, 45, 125)
 #: The output landing one M2 track further up its bar, off the flange edge:
 #: the input landing's own track.
 _Y_OFF_THE_FLANGE = ((180, 90), (171, 81, 261, 99))
@@ -187,8 +191,9 @@ def _markers(report):
     ]
 
 
-def _expected(turn):
-    """The issue's three marker shapes on ``_LANDED``, largest slot last.
+def _expected(turn, merged=False):
+    """The issue's three marker shapes on ``_LANDED``, largest slot last;
+    ``merged`` leaves out the one the merge repairs, the A2 pin's own notch.
 
     Cell coordinates, before the slot offset and ``turn``: the pad-free
     ``M1.S.2`` pair is 1 x 18 nm on the output pin's cut flange edge and the
@@ -202,9 +207,10 @@ def _expected(turn):
         for rule, index, box, via_pad in (
             ("M1.S.2", 1, (143, 45, 144, 63), False),
             ("M1.S.2", 2, (143, 45, 144, 63), False),
-            ("M1.S.2", 3, (36, 101, 45, 125), True),
+            ("M1.S.2", 3, _A2_NOTCH, True),
             ("M1.S.4", 2, (144, 63, 171, 65), True),
         )
+        if not (merged and box == _A2_NOTCH)
     ]
 
 
@@ -240,15 +246,18 @@ def test_the_overhang_leaves_the_three_marker_shapes(turn):
 
 
 @_ORIENTATIONS
-def test_enclosure_repairs_preserve_the_pin_flange_markers(turn):
-    """The #11085 fallback adds 2 nm of M1 at each short input landing.
-    The flange and facing edges still give the same tip pairs and pad flags."""
+def test_the_merge_repairs_keep_the_pin_flange_markers_and_fill_the_a2_notch(turn):
+    """The #11085 fallback adds 2 nm of M1 at the short B landing. The A2
+    landing's overhang faces its own pin, so that notch is filled (issue
+    #12600), which is also the A2 cut's missing enclosure. The pairs that face
+    another pin keep their boxes and pad flags."""
     layout, top, via = _block(_LANDED, turn=turn)
     expected_metal = {gds: _region(layout, top, gds) for gds in _VIA12}
-    # Missing right enclosures of the B and A2 cuts, in cell-local nm.
+    # The B cut's missing right enclosure and the A2 notch, in cell-local nm.
     expected_metal[M1].insert(_box(153, 81, 155, 99).transformed(_slot(2, turn)))
-    expected_metal[M1].insert(_box(45, 81, 47, 99).transformed(_slot(3, turn)))
+    expected_metal[M1].insert(_box(*_A2_NOTCH).transformed(_slot(3, turn)))
     master = {gds: _region(layout, via, gds) for gds in _VIA12}
+    polygons = expected_metal[M1].merged().count()
     assert _markers(_check(layout, top)) == _expected(turn)
 
     report = _repair(layout, top)
@@ -262,12 +271,15 @@ def test_enclosure_repairs_preserve_the_pin_flange_markers(turn):
     ):
         assert report[key] == 0, key
     assert report["status"] == "clean"
-    assert report["m1_v1_enclosures_repaired"] == 2
+    assert report["m1_landing_notches_filled"] == 1
+    assert report["m1_v1_enclosures_repaired"] == 1
     assert report["m1_v1_enclosures_remaining"] == 0
     for gds in _VIA12:
         assert (_region(layout, top, gds) ^ expected_metal[gds]).is_empty()
         assert (_region(layout, via, gds) ^ master[gds]).is_empty()
-    assert _markers(report["tip_check"]) == _expected(turn)
+    # Neither addition joins two pins.
+    assert _region(layout, top, M1).count() == polygons == 7
+    assert _markers(report["tip_check"]) == _expected(turn, merged=True)
 
 
 def test_a_flange_that_stays_a_side_edge_leaves_no_pad_free_marker():
@@ -319,7 +331,8 @@ def _deck_markers(layout, path):
 def test_the_deck_reports_the_markers_before_and_after_the_merge_repairs(
     tmp_path, turn
 ):
-    """The deck drops both V1 enclosure markers and keeps the four tip boxes."""
+    """The deck drops both V1 enclosure markers and the A2 pin's own notch, and
+    keeps the three tip boxes that face another pin."""
     path = tmp_path / "pin_flange.gds"
     layout, top, _ = _block([(master, ()) for master, _ in _LANDED], turn=turn)
     assert _deck_markers(layout, path) == ([], [])
@@ -329,4 +342,5 @@ def test_the_deck_reports_the_markers_before_and_after_the_merge_repairs(
     assert before[0] == [(rule, box) for rule, box, _ in _expected(turn)]
     assert before[1] == ["V1.M1.EN.1"] * 2
     _repair(layout, top)
-    assert _deck_markers(layout, path) == (before[0], [])
+    remaining = [(rule, box) for rule, box, _ in _expected(turn, merged=True)]
+    assert _deck_markers(layout, path) == (remaining, [])

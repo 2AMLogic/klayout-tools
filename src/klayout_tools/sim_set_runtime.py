@@ -17,6 +17,8 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchClientInterrupted
 from .sim_batch_failure import BATCH_JOB_FAILED_CODE
 from .sim_batch_observer import FleetAllocations
+from .sim_batch_refusal import shell_arg
+from .sim_batch_staged import _escaped, _ids
 from .sim_errors import SimError
 from .sim_portable import portable_report
 from .sim_set_slot_watch import watch_held_slot
@@ -139,9 +141,14 @@ class _Manifest:
         self.update(index, **fields)
 
     def finalize(
-        self, index: int, *, extra_job_ids: Iterable[str] = (), **fields: Any
+        self,
+        index: int,
+        *,
+        extra_job_ids: Iterable[str] = (),
+        revise: bool = False,
+        **fields: Any,
     ) -> dict[str, Any]:
-        """Freeze worker writes. Only the scheduler can revise a stall (#12638).
+        """Freeze worker writes. Only the final snapshot can ``revise`` (#12638).
 
         Merge tracker-only IDs into a new list so the worker's own list stays
         intact (#8567, #12160). Derive the scalar again because the freeze can
@@ -149,6 +156,10 @@ class _Manifest:
         """
         with self._lock:
             entry = self._entries[index]
+            if index in self._frozen and not revise:
+                # A late worker can fail after the set released the manifest.
+                # Even an unchanged flush would erase subsequent cancels.
+                return dict(entry)
             entry.update(fields)
             if entry.get("error_code") is None:
                 entry.pop("error_code", None)
@@ -244,16 +255,6 @@ def _unfinished_entry(
     return entry
 
 
-def _launch_budget(capacity_wait_s: Any) -> float | None:
-    """The pending-job budget (issue #5324): ``capacity_wait_s`` when it is a
-    positive number, else ``None`` (no bound -- the pre-existing behaviour)."""
-    if isinstance(capacity_wait_s, bool) or not isinstance(
-        capacity_wait_s, int | float
-    ):
-        return None
-    return float(capacity_wait_s) if capacity_wait_s > 0 else None
-
-
 class _MemberScheduler:
     """Runs members on daemon worker threads; see :func:`_execute_members`."""
 
@@ -327,9 +328,7 @@ class _MemberScheduler:
                         index, self.paths[index], self.trackers[index], self.manifest,
                         SET_INTERRUPTED_CODE, f"{type(exc).__name__}: {exc}",
                     )  # fmt: skip
-                    if index in self._stalls:
-                        self.results[index] = entry
-                        del self._stalls[index]
+                    self._returned[index] = entry  # read only if the member stalled
             with self.cond:
                 if index in self.abandoned:
                     break  # the scheduler owns this slot and its final result
@@ -454,6 +453,7 @@ class _MemberScheduler:
                     continue
                 self.manifest.finalize(
                     index,
+                    revise=True,
                     status=entry["status"],
                     error_code=(entry["error"] or {}).get("code"),
                     job_ids=entry["job_ids"],
@@ -474,9 +474,10 @@ class _MemberScheduler:
                     job_ids += self.manifest.job_ids(index)
         if signalled:
             print_diagnostic(
-                f"klt sim: {cause}; jobs of unfinished members: "
-                f"{', '.join(job_ids) or 'none submitted'} (check klt sim "
-                "--job-status, withdraw with klt sim --cancel)"
+                f"klt sim: {_escaped(cause)}; jobs of unfinished members: "
+                f"{_ids(job_ids) or 'none submitted'} (check klt sim "
+                "--job-status, withdraw every job of the set with klt sim "
+                f"--cancel {shell_arg(self.manifest.path)})"
             )
             launch_process.wait_for_launchers()
 

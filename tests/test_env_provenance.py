@@ -228,8 +228,8 @@ def test_find_leaks_flags_a_ci_runner_home_path():
 
 
 def test_find_leaks_flags_a_windows_home_path():
-    assert ep.find_leaks(r"C:\Users\rwalters\canary")
-    assert ep.find_leaks("C:/Users/rwalters/canary")
+    for path in (r"C:\Users\rwalters\canary", "C:/Users/rwalters/canary"):
+        assert ep.find_leaks(path) == [{"kind": "home-path", "match": path, "line": 1}]
 
 
 def test_find_leaks_ignores_a_tilde_search_root():

@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from ._digest import sha256_file, sha256_file_required
+from .def_pin_declarations import identity as def_pin_identity
 from .lvs_base import LvsError
 from .lvs_portable import lvs_artifacts_dir
 
@@ -116,7 +117,8 @@ def extraction_identity(
             for cell, texts in sorted((abstraction.pins if abstraction else {}).items())
         },
         "def_net_names": def_net_names,
-        "def_pins": sorted(def_pins) if def_pins else None,
+        # Both spellings of each DEF pin decide which nets are promoted (#12590).
+        "def_pins": def_pin_identity(def_pins),
         "join_same_named_nets": join_same_named_nets,
         "top": top,
         "pins": {
