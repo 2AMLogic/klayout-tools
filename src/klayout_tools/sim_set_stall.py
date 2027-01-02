@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any, Literal, NamedTuple
 
-from .sim_batch_refusal import LAUNCH_UNKNOWN
+from .sim_batch_refusal import LAUNCH_UNKNOWN, RETRYABLE_LAUNCH_CODES
+from .sim_batch_staged import launch_evidence
 
 #: Issue #5324: a member whose job was accepted but never left ``pending``
 #: within the ``capacity_wait_s`` budget is reported, not waited on forever.
@@ -75,34 +77,49 @@ def held_slot_message(
     )
 
 
+def _job_fields(ids: Iterable[str]) -> dict[str, Any]:
+    unique = list(dict.fromkeys(ids))
+    return {"job_ids": unique, "job_id": unique[0] if len(unique) == 1 else None}
+
+
 def reconcile_stall(
     job_id: str,
     stalled: dict[str, Any],
     returned: dict[str, Any] | None,
     shards: list[dict[str, Any]],
+    unfinished: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Prefer the worker's own result, never a file left by another run.
 
-    A dispatch stopped by this very stall is still a refusal. For a worker
-    that raised without naming outstanding jobs, keep the recovery IDs.
+    A dispatch stopped by this very stall is still a refusal. A report can omit
+    the job of a shard it lost, so each ``unfinished`` job (active, with its
+    launch evidence) stays named; cancelled and superseded ones are not in it.
+    For a worker that raised without naming outstanding jobs, keep every ID.
     """
     states = {shard["job_id"]: shard["last_state"] for shard in shards}
-    ids = list(dict.fromkeys([*stalled["job_ids"], *states]))
-    job_fields = {"job_ids": ids, "job_id": ids[0] if len(ids) == 1 else None}
+    seen = [*stalled["job_ids"], *states]
     if (
         returned is not None
         and (returned["error"] or {}).get("code") != NOT_LAUNCHED_CODE
     ):
-        if returned["report"] is None and not returned["job_ids"]:
-            return {**returned, **job_fields}
-        return returned
+        entry = dict(returned)
+        if returned["report"] is not None or returned["job_ids"]:
+            seen = [*returned["job_ids"], *unfinished]
+        if returned["report"] is not None:
+            # The closure can replace the refusal as the reason a shard was lost.
+            refused = RETRYABLE_LAUNCH_CODES & {
+                job.get("launch_error") for job in unfinished.values()
+            }
+            if codes := sorted(refused.union(returned.get("refused_codes", ()))):
+                entry["refused_codes"] = codes
+        return {**entry, **_job_fields(seen)}
 
-    entry = {**stalled, **job_fields, "shards": shards}
-    state = states[job_id]
-    if state != "pending":
+    entry = {**stalled, **_job_fields(seen), "shards": shards}
+    job = unfinished.get(job_id, {"last_state": states[job_id]})
+    if evidence := launch_evidence(job, job.get("launch_error")):
         message = (
             f"batch job {job_id} exceeded the launch wait budget and its report "
-            f"has not been collected (last state: {state}) -- "
+            f"has not been collected ({evidence}) -- "
             f"check it with klt sim --job-status {job_id}"
         )
         entry["error"] = {"code": NOT_LAUNCHED_CODE, "message": message}

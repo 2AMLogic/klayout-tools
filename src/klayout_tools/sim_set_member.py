@@ -225,14 +225,14 @@ def admit_resume(
     backoff_s: float,
     sleep: Callable[[float], None],
 ) -> bool:
-    """Back off before resume number ``used``. ``False`` if the set closed the
-    member before or during the wait: no resume may start, so the interrupted
+    """Back off, then start resume number ``used`` in the tracker. ``False`` if
+    the set closed the member first: no resume may start, so the interrupted
     report in hand is its result and keeps the finished units (#12638)."""
     try:
         tracker.admit_dispatch()
         announce_resume(path, used, limit, backoff_s)
         sleep(backoff_s)
-        tracker.admit_dispatch()
+        tracker.start_attempt(capacity_retry=False, resuming_interrupted=True)
     except ShardDispatchClosed:
         return False
     return True

@@ -183,11 +183,8 @@ def _run_one(
         capacity_retry: bool, previous_report: dict[str, Any] | None
     ) -> dict[str, Any]:
         nonlocal attempt
-        if spent := tracker.start_attempt(
-            capacity_retry=capacity_retry,
-            resuming_interrupted=resuming and not capacity_retry,
-        ):
-            entry["capacity_retries"] = spent
+        if capacity_retry:
+            entry["capacity_retries"] = tracker.start_attempt(capacity_retry=True)
         attempt += 1
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
@@ -210,7 +207,8 @@ def _run_one(
             )
 
     try:
-        while True:
+        tracker.start_attempt(capacity_retry=False)
+        while True:  # each resume is started by ``admit_resume``
             report = run_with_capacity_retries(
                 run_attempt,
                 tracker,

@@ -6010,7 +6010,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   the worker returns a report or an error before the set takes its final
   snapshot, that result replaces the provisional `not_launched` refusal in
   the envelope, text summary and `set-manifest.json`. A collected report
-  appears in `requests[].report`.
+  appears in `requests[].report`. If that report lost a shard whose job is
+  still on the fleet, `job_ids` also names that job.
 
   If the member still has no result at that point, the refusal keeps
   `report: null` and shows the latest observed state of each shard. A member
@@ -6270,7 +6271,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   whose job was accepted but stays `pending` longer than that budget becomes an
   entry with `status: "error"`, `exit_code: 4` and `error.code: "not_launched"`;
   its job id stays in `job_ids` and the manifest so it can be read with
-  `--job-status`. Check the current state before cancelling. While the job
+  `--job-status`. Check the current state before cancelling. If the job may
+  have started (a confirmed allocation, an acknowledged launch, a launch that
+  timed out or an observed non-pending state), the message names only the
+  status check. While the job
   is still queued, `--attach` only waits on it. To retry, run `klt sim
   --cancel <job id>` (the fleet's cancel verb marks a queued job `cancelled`,
   and no later launch of it creates an instance), then a fresh submit. With
@@ -6481,7 +6485,9 @@ the set spent on the member, at least `1`; issue
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)) and
 `refused_codes` (the sorted capacity refusal codes the units of the member's
 returned report still carry, which the aggregate `refused_codes` includes;
-issue [#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)).
+issue [#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)). For a
+member that exceeded its launch budget, `refused_codes` also covers the queued
+jobs it still names.
 
 **Exit code:** the worst per-request code -- `0` all passed, `3` a measurement
 failed, `4` at least one request errored or was refused (**a partial set exits

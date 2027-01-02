@@ -440,13 +440,12 @@ class _MemberScheduler:
         """Take the final snapshot without waiting for any abandoned worker."""
         with self.cond, self._publication:
             for index, job_id in self._stalls.items():
-                stalled = self.results[index]
+                stalled, tracker = self.results[index], self.trackers[index]
                 assert stalled is not None
+                shards = tracker.summary(None)
+                _, unfinished = tracker.unfinished_snapshot()
                 entry = reconcile_stall(
-                    job_id,
-                    stalled,
-                    self._returned.get(index),
-                    self.trackers[index].summary(None),
+                    job_id, stalled, self._returned.get(index), shards, unfinished
                 )
                 if entry == stalled:
                     continue

@@ -53,7 +53,7 @@
             "items": { "type": "string" },
             "minItems": 1,
             "uniqueItems": true,
-            "description": "Capacity refusal codes the units of the member's returned report still carry, sorted (issue #12109). Present only when there is at least one."
+            "description": "Capacity refusal codes the units of the member's returned report still carry, sorted (issue #12109). For a member that exceeded its launch budget, also the refusals of the queued jobs it still names (issue #12638). Present only when there is at least one."
           },
           "interrupted": { "type": "boolean" },
           "interrupted_retries": {

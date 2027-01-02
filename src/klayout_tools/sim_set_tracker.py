@@ -238,14 +238,16 @@ class _ShardTracker:
         *,
         include_acknowledged: bool = False,
     ) -> str | None:
-        """First pending job past its budget in this snapshot (lock held)."""
+        """First pending job past its budget in this snapshot (lock held). A
+        closed member has no retry left to await (#12638)."""
         for job_id, job in self._active_jobs():
             since = job["since"]
             if since_floor is not None:
                 since = max(since, since_floor)
             if (
                 _unallocated_pending(job)
-                and not (job.get("awaiting_retry") or job.get("launch_queued"))
+                and not (job.get("awaiting_retry") and not self._closed)
+                and not job.get("launch_queued")
                 and (include_acknowledged or not job.get("defer_unconfirmed"))
                 and now - since > budget_s
             ):

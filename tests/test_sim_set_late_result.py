@@ -16,8 +16,22 @@ from test_sim_set_interrupted_retry import _interrupted, _report
 from test_sim_set_shard_grace import _FakeClock
 from test_sim_set_stall_retry import SET_SCHEMA_PATH, _fast_scan, _shards
 
+#: Evidence that the stalled job may have an instance, before its first poll.
+_LAUNCHES = {
+    "confirmed": lambda observer: observer.on_launched("late", True),
+    "acknowledged": lambda observer: observer.on_launched("late", False),
+    "unknown": lambda observer: observer.on_launch_error(
+        "late", "batch_launch_unknown"
+    ),
+}
+
 
 def _after_stall(observer, outcome, ready, release):
+    if outcome in _LAUNCHES:
+        _LAUNCHES[outcome](observer)
+        ready.set()
+        assert release.wait(10)
+        raise KeyboardInterrupt
     if outcome == "closed":
         ready.set()
         observer.admit_dispatch()
@@ -72,7 +86,7 @@ def _late_member(tmp_path, monkeypatch, capsys, outcome, *flags):
         nonlocal worker
         if path == paths[1]:
             assert ready.wait(10)
-            if outcome not in {"running", "pass"}:
+            if outcome not in {"running", "pass", *_LAUNCHES}:
                 worker.join(10)
                 assert not worker.is_alive()
             return _fake_report(job_id="sibling")
@@ -159,6 +173,21 @@ def test_uncollected_member_keeps_latest_state_at_set_exit(
     assert (
         "--job-status late" in text and "pending" not in text and "--cancel" not in text
     )
+
+
+@pytest.mark.parametrize("launch", _LAUNCHES)
+def test_job_launched_after_the_stall_gets_no_cancel_advice(
+    tmp_path, monkeypatch, capsys, launch
+):
+    """Before the first poll the state is still ``pending``, but a manual
+    cancel could terminate the instance."""
+    _, entry, row, text = _late_member(tmp_path, monkeypatch, capsys, launch)
+    assert entry["error"]["code"] == row["error_code"] == "not_launched"
+    assert entry["report"] is None and entry["exit_code"] == 4
+    assert Path(entry["expected_report"]) == tmp_path / "out/req0/report.json"
+    assert _shards(entry) == {"late": "pending"}
+    assert "--job-status late" in text
+    assert "--cancel" not in text and "still pending" not in text
 
 
 def test_dispatch_stopped_by_the_stall_keeps_the_refusal(tmp_path, monkeypatch, capsys):
