@@ -353,7 +353,10 @@ def test_worker_first_pending_timeout_reports_exhaustion_only_after_budget(
     assert _shards(entry) == {first[3]: "cancelled", final[3]: "pending"}
     message = entry["error"]["message"]
     assert f"--job-status {final[3]}" in message
-    assert f"--cancel {final[3]}" in message and "--attach" not in message
+    # The paid launch succeeded without confirming allocation. A manual
+    # cancel can terminate it, unlike the queued-only withdrawal above.
+    assert "acknowledged" in message
+    assert "--cancel" not in message and "--attach" not in message
     manifest = json.loads((out / sim_set.MANIFEST_FILENAME).read_text())
     assert manifest["requests"][0]["job_ids"] == entry["job_ids"]
 

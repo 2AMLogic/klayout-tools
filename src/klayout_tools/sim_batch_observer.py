@@ -75,6 +75,12 @@ class FleetAllocations:
                     write()
         return seen
 
+    def sightings(self, config: BatchConfig) -> frozenset[str]:
+        """Every job seen on this fleet, for the set's final snapshot (#12638).
+        Lock-free, because ``observe`` can hold the lock while it writes records.
+        It replaces a fleet's immutable set before those writes."""
+        return self._seen.get(_fleet_key(config), frozenset())
+
     def when_listed(
         self, config: BatchConfig, job: str, write: Callable[[], None]
     ) -> None:
@@ -150,6 +156,9 @@ class JobObserver:
     on_job_planned: Callable[[str], None] | None = None
     #: Keep the launch result separate from the job's last observed fleet state.
     on_launch_error: Callable[[str, str | None], None] | None = None
+    #: Called as ``on_launch_timeout(job_id, None)`` before the reads that settle a
+    #: timed-out paid launch, then with the job state they found, if any.
+    on_launch_timeout: Callable[[str, str | None], None] | None = None
     #: Called as ``on_launch_queued(job_id, queued)`` around a wait at this
     #: process's launch gate (issue #11975).
     on_launch_queued: Callable[[str, bool], None] | None = None
@@ -353,6 +362,14 @@ def report_launch_error(job_id: str, code: str | None) -> None:
     observer = current_job_observer()
     if observer is not None and observer.on_launch_error is not None:
         observer.on_launch_error(job_id, code)
+
+
+def report_launch_timeout(job_id: str, state: str | None = None) -> None:
+    """Tell this thread's observer that the job may start despite its timeout, or
+    the ``state`` the fleet then reported for it."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_launch_timeout is not None:
+        observer.on_launch_timeout(job_id, state)
 
 
 def report_launch_queued(job_id: str, queued: bool) -> None:

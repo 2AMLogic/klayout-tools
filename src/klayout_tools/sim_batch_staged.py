@@ -74,22 +74,27 @@ def staged_job_message(job_id: str, code: str, reason: str) -> str:
     )
 
 
+def launch_evidence(job: dict[str, Any], code: str | None) -> str | None:
+    """Why this tracked job may already run on an instance, or ``None``. The
+    fleet's manual cancel would terminate that instance."""
+    if job.get("allocation_confirmed"):
+        return "the fleet confirmed an allocation"
+    if job["last_state"] != "pending":
+        return f"the last observed state was {_escaped(job['last_state'])}"
+    if job.get("launch_acknowledged"):
+        return "the launch was acknowledged but allocation is unconfirmed"
+    if code == LAUNCH_UNKNOWN or job.get("launch_timed_out"):
+        return "the paid launch timed out and the job may still start"
+    return None
+
+
 def staged_member_message(
     request: str, job_id: str, job: dict[str, Any], *, code: str | None
 ) -> str:
     """Describe one uncollected job using only its own launch and fleet evidence."""
-    if job.get("allocation_confirmed"):
-        evidence = "the fleet confirmed an allocation"
-    elif job["last_state"] != "pending":
-        evidence = f"the last observed state was {_escaped(job['last_state'])}"
-    elif job.get("launch_acknowledged"):
-        evidence = "the launch was acknowledged but allocation is unconfirmed"
-    elif code == LAUNCH_UNKNOWN:
-        evidence = "the paid launch timed out and the job may still start"
-    elif code not in RETRYABLE_LAUNCH_CODES:
+    evidence = launch_evidence(job, code)
+    if evidence is None and code not in RETRYABLE_LAUNCH_CODES:
         evidence = "the launch outcome is unconfirmed"
-    else:
-        evidence = None
     disposition = (
         f"left submitted and not collected by this client -- {evidence}. "
         "The job may be running uncollected"

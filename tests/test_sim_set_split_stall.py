@@ -251,11 +251,11 @@ def test_split_capacity_report_withdraws_pending_shards_before_admission(
         last_state = "running" if second_job == "starts_during_cancel" else "pending"
         assert _shards(first) == {refused[0]: "cancelled", refused[1]: last_state}
         assert second["error"]["code"] == "not_launched" and not second["job_ids"]
-        assert f"--job-status {refused[1]}" in second["error"]["message"]
-        assert "If it is still pending" in second["error"]["message"]
-        manifest = json.loads(
-            (tmp_path / "out" / sim_set.MANIFEST_FILENAME).read_text()
-        )
+        message = second["error"]["message"]
+        assert f"--job-status {refused[1]}" in message
+        assert ("--cancel" in message) == (last_state == "pending")
+        manifest_path = tmp_path / "out" / sim_set.MANIFEST_FILENAME
+        manifest = json.loads(manifest_path.read_text())
         assert refused[1] in manifest["requests"][0]["job_ids"]
         assert sleeps == []
     else:

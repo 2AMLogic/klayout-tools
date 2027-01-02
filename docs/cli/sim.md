@@ -6289,11 +6289,21 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   aggregate envelope. When `-o` is relative, resolve these paths from the
   directory where the batch-set command ran.
 
-  A member refused with `not_launched` after it received a job ID also
-  records `requests[].expected_report`. This path may become readable after
-  a later collection. Before using it, match the file’s remote job ID or
-  fleet job IDs to that member’s `job_ids`. The original refusal keeps
-  `report: null`.
+  The set stops waiting for a member that exceeds its launch budget. If
+  the worker returns a report or an error before the set takes its final
+  snapshot, that result replaces the provisional `not_launched` refusal in
+  the envelope, text summary and `set-manifest.json`. A collected report
+  appears in `requests[].report`. If that report lost a shard, `job_ids`
+  still names the shard's current job, even one that finished after the worker
+  returned. If a retry ends in an error, the replaced jobs remain in `shards`
+  and only the current jobs appear in the recovery IDs.
+
+  If the member still has no result at that point, the refusal keeps
+  `report: null` and shows the latest observed state of each shard. A member
+  with a job ID also records `requests[].expected_report`. Collection after
+  the snapshot may write that file without changing the envelope. Before
+  using it, match the file’s remote job ID or fleet job IDs to that member’s
+  `job_ids`.
 - **Netlist identity.** For each corner batch job, collection compares the
   runner's `environment.netlist_sha256` with the exact staged `netlist.cir`
   bytes, including rewritten include paths. A mismatch rejects the result
@@ -6498,8 +6508,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   usage error, exit `2`, without it). A resume the fleet refuses for capacity
   goes through `--capacity-retries` as usual; the two budgets are counted
   separately. After `N` retries the member reports exactly as without the flag
-  and stays resumable. Default `0` is byte-identical to before; a negative `N`
-  exits `1`.
+  and stays resumable. A member that exceeded the set's launch budget starts
+  no further resume and keeps the report it already collected. Default `0` is
+  byte-identical to before; a negative `N` exits `1`.
 - **All-or-nothing preflight** ([#4972](https://github.com/2AMLogic/klayout-tools/issues/4972)).
   Before anything is submitted, every member is resolved (with
   `--max-units-per-job` / `--max-concurrent-jobs` applied) and run through the
@@ -6545,10 +6556,16 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   whose job was accepted but stays `pending` longer than that budget becomes an
   entry with `status: "error"`, `exit_code: 4` and `error.code: "not_launched"`;
   its job id stays in `job_ids` and the manifest so it can be read with
-  `--job-status`. Such a job has no instance to collect from -- `--attach`
-  only waits on it -- so the message names the recovery that runs: `klt sim
-  --cancel <job id>` (the fleet's cancel verb marks a queued job `cancelled`,
-  and no later launch of it creates an instance), then a fresh submit. With
+  `--job-status`. Check the current state before cancelling. If the job may
+  have started (a confirmed allocation, an acknowledged launch, a launch that
+  timed out or an observed non-pending state), every `not_launched` message
+  naming that job recommends only the status check. An instance that another
+  member of the set saw on the same fleet counts as a confirmed allocation.
+  The same advice appears for unstarted members waiting for that job's slot.
+  While a job is still queued, `--attach` only waits on it. To retry a queued
+  job, run `klt sim --cancel <job id>` and submit the request again. The fleet
+  marks the job `cancelled`, so no later launch of it can create an instance.
+  With
   `--capacity-retries N` and a provisioner supporting queued-only withdrawal
   (above), the set does both itself up to `N` times:
   the stalled member is handed back to its own worker, which cancels the job
@@ -6585,13 +6602,21 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   jobs are checked with bounded, read-only fleet status probes so an external
   cancellation or other terminal state can release its slot. An unreadable
   status or nonterminal state keeps the hold, and the reads do not block the
-  other slots' admission scans. Each held job gets a full `--wait-for-capacity`
+  other slots' admission scans. The ended member's `shards` show the last
+  state these checks saw, and a job seen `running` or `interrupted` is no
+  longer recommended for cancellation. Each held job gets a full `--wait-for-capacity`
   window starting at abandonment or at its acceptance, whichever came later
   ([#6324](https://github.com/2AMLogic/klayout-tools/issues/6324)). Once
   that window expires, a live member can still drain the queue at reduced
-  concurrency. When no live member remains and every slot is still held,
-  the unstarted members become `not_launched` entries naming the held job,
-  with no job IDs of their own
+  concurrency. A paid launch with an unknown outcome keeps its slot even
+  after the window expires. The launch budget keeps running while the client
+  reads the fleet to settle a launch that timed out, and a job state found by
+  those reads appears in `shards`. If they find nothing, the member ends with
+  `batch_launch_unknown` or a partial report, `job_ids` names its current
+  jobs, and the slot stays charged as above. Without `--wait-for-capacity`
+  nothing would bound that wait, so the slot is released. When no live member
+  remains and every slot is still held, the unstarted members become
+  `not_launched` entries naming the held job, with no job IDs of their own
   ([#6278](https://github.com/2AMLogic/klayout-tools/issues/6278)).
   An interrupt
   (`KeyboardInterrupt`/`SystemExit`) turns every unfinished member into a
@@ -6771,7 +6796,9 @@ the set spent on the member, at least `1`; issue
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)) and
 `refused_codes` (the sorted capacity refusal codes the units of the member's
 returned report still carry, which the aggregate `refused_codes` includes;
-issue [#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)).
+issue [#12109](https://github.com/2AMLogic/klayout-tools/issues/12109)). For a
+member that exceeded its launch budget, `refused_codes` also covers the queued
+jobs it still names.
 
 **Exit code:** the worst per-request code -- `0` all passed, `3` a measurement
 failed, `4` at least one request errored or was refused (**a partial set exits

@@ -9,11 +9,13 @@ reached a terminal outcome (the condition the refusal clears on), with
 doubling backoff between passes and a fresh capacity-wait budget per pass.
 The recovered shards are spliced over their lost entries by shard index, so
 the report is that of a run that never lost them. Shards lost for any other
-reason are never retried.
+reason are never retried. A ``--batch-set`` that closed the member ends the
+passes: a shard it bars from launching keeps its recorded refusal (#12638).
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
 from itertools import accumulate
@@ -21,7 +23,9 @@ from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import BatchClientInterrupted, BatchError
+from .sim_batch_observer import admit_dispatch
 from .sim_batch_runner_version import held_back_corners
+from .sim_errors import ShardDispatchClosed
 from .sim_remote import _lost_shard_corner
 
 if TYPE_CHECKING:
@@ -135,6 +139,7 @@ def retry_capacity_refused(
         passes.number < passes.limit
         and fleet.capacity_refused
         and not fleet.abort.is_set()
+        and _dispatch_open()
     ):
         message = fleet.version_refusal.message
         if message is not None:
@@ -175,6 +180,15 @@ def retry_capacity_refused(
     return corners, engine_version, environment
 
 
+def _dispatch_open() -> bool:
+    """Whether a batch set, if any, still lets this member launch a job."""
+    try:
+        admit_dispatch()
+    except ShardDispatchClosed:
+        return False
+    return True
+
+
 def _run_pass(
     fleet: _BatchFleetRun,
     shards: list[list[CornerPoint]],
@@ -192,7 +206,8 @@ def _run_pass(
             futures[index] = pool.submit(retry, shards[index])
         try:
             for index, future in futures.items():
-                outcomes[index] = _outcome(future)
+                with contextlib.suppress(ShardDispatchClosed):  # never launched
+                    outcomes[index] = _outcome(future)
         except (KeyboardInterrupt, BatchClientInterrupted):
             # An interrupted pass contributes nothing: ``outcomes`` is dropped
             # with this frame and the caller skips the splice, so the shards
@@ -206,5 +221,7 @@ def _run_pass(
 def _outcome(future: Future[Any]) -> tuple[Any, str | None]:
     try:
         return future.result(), None
+    except ShardDispatchClosed:
+        raise
     except Exception as exc:  # "shard never returned"
         return None, str(exc)

@@ -201,8 +201,8 @@ def test_a_released_slot_is_refilled_while_a_siblings_job_still_holds_its_own(
         entry = by_index[index]
         assert entry["status"] == "error" and entry["error"]["code"] == _REFUSED
         assert entry["job_ids"] == [last] and entry["capacity_retries"] == 1
-        # What the member's client saw as it ended; the hand withdrawal came later.
-        assert _shards(entry) == {first: "cancelled", last: "pending"}
+        # The set saw the hand withdrawal after the member ended, and reports it.
+        assert _shards(entry) == {first: "cancelled", last: "cancelled"}
     assert by_index[3]["status"] == by_index[4]["status"] == "pass"
     assert result["report"]["status"] == "error"
 

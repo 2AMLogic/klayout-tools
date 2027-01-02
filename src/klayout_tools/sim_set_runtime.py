@@ -1,9 +1,7 @@
-"""Runtime pieces of ``klt sim --batch-set``: the incremental manifest, the
-recovery advice for a job that never launched, the member report write and
-the worker-thread scheduler (split out of :mod:`klayout_tools.sim_set` to
-keep that module under the file-size ceiling; issues #3520, #5014, #5324,
-#5849). The per-member shard tracker lives in
-:mod:`klayout_tools.sim_set_tracker` and is re-exported here."""
+"""Incremental manifest, member reports and worker scheduling for
+``klt sim --batch-set`` (issues #3520, #5014, #5324, #5849). The per-member
+shard tracker lives in :mod:`klayout_tools.sim_set_tracker` and is
+re-exported here."""
 
 from __future__ import annotations
 
@@ -24,6 +22,13 @@ from .sim_batch_staged import _escaped, _ids
 from .sim_errors import SimError
 from .sim_portable import portable_report
 from .sim_set_slot_watch import watch_held_slot
+from .sim_set_stall import (
+    NOT_LAUNCHED_CODE,
+    HeldSlot,
+    not_launched_message,
+    reconcile_stall,
+    refresh_held,
+)
 from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
 
 #: Report written in each member's assigned directory once collection succeeds.
@@ -71,10 +76,6 @@ def _check_aggregate_destination(
 #: Schema version of the manifest file.
 MANIFEST_SCHEMA_VERSION = 1
 
-#: Issue #5324: a member whose job was accepted but never left ``pending``
-#: within the ``capacity_wait_s`` budget is reported, not waited on forever.
-NOT_LAUNCHED_CODE = "not_launched"
-
 #: Issue #5324: a member still unfinished when the client was interrupted.
 SET_INTERRUPTED_CODE = "set_interrupted"
 
@@ -83,32 +84,6 @@ SET_INTERRUPTED_CODE = "set_interrupted"
 #: before. The poll can yield early, but a worker blocked in a fleet call
 #: still has a bounded window to return.
 STALL_RETRY_GRACE_S = _BATCH_LAUNCH_TIMEOUT_S
-
-
-def _pending_job_advice(job_id: str) -> str:
-    """Recovery text for a job that never launched (issues #8359, #9993).
-    Re-verified against 2am's ``batch-fleet-provision.sh`` ``cmd_cancel``:
-    since 2am#8954 the fleet's cancel verb reaches a queued job too (it marks
-    ``status.json`` ``cancelled``, and no later launch can create an
-    instance), and on a saturated fleet the recovery that ran was a cancel
-    followed by a fresh submit, while ``--attach`` waits on a job no instance
-    boots. Name the status read, the cancel and the fresh submit -- a set's
-    own ``--capacity-retries`` does both itself, but only against a
-    provisioner with queued-only withdrawal (``cancel-queued``, issue #10053);
-    with any other the job stays queued for the manual recovery."""
-    return (
-        f"check it with klt sim --job-status {job_id}; cancel it with "
-        f"klt sim --cancel {job_id}, then submit the request again -- a set's "
-        "--capacity-retries does this itself only when the fleet's provisioner "
-        "supports queued-only withdrawal (cancel-queued, klayout-tools#10053)"
-    )
-
-
-def not_launched_message(job_id: str, budget_s: float) -> str:
-    return (
-        f"batch job {job_id} was accepted but did not launch "
-        f"within {budget_s:g}s (still pending) -- {_pending_job_advice(job_id)}"
-    )
 
 
 def write_member_report(
@@ -166,24 +141,28 @@ class _Manifest:
         self.update(index, **fields)
 
     def finalize(
-        self, index: int, *, extra_job_ids: Iterable[str] = (), **fields: Any
+        self,
+        index: int,
+        *,
+        extra_job_ids: Iterable[str] = (),
+        revise: bool = False,
+        **fields: Any,
     ) -> dict[str, Any]:
-        """Freeze a member and return the recorded state at that instant.
-        ``extra_job_ids`` -- ids seen elsewhere (the shard tracker) but not
-        yet recorded -- are appended before the freeze (issue #8567), to a new
-        list: the recorded one may be a worker's own (issue #12160).
-        Issue #8585: the scalar ``job_id`` is then derived from the final id
-        list, as ``_unfinished_entry`` does for the envelope -- ``_record_job``
-        writes the list and the scalar in two flushed steps, so a freeze
-        between them would otherwise keep a scalar that contradicts
-        ``job_ids``."""
+        """Freeze worker writes. Only the final snapshot can ``revise`` (#12638).
+
+        Merge tracker-only IDs into a new list so the worker's own list stays
+        intact (#8567, #12160). Derive the scalar again because the freeze can
+        land between the two writes in ``_record_job`` (#8585).
+        """
         with self._lock:
             entry = self._entries[index]
-            if index in self._frozen:
+            if index in self._frozen and not revise:
                 # A late worker can fail after the set released the manifest.
                 # Even an unchanged flush would erase subsequent cancels.
                 return dict(entry)
             entry.update(fields)
+            if entry.get("error_code") is None:
+                entry.pop("error_code", None)
             ids = entry["job_ids"]
             ids = ids + [job_id for job_id in extra_job_ids if job_id not in ids]
             entry["job_ids"] = ids
@@ -276,16 +255,6 @@ def _unfinished_entry(
     return entry
 
 
-def _launch_budget(capacity_wait_s: Any) -> float | None:
-    """The pending-job budget (issue #5324): ``capacity_wait_s`` when it is a
-    positive number, else ``None`` (no bound -- the pre-existing behaviour)."""
-    if isinstance(capacity_wait_s, bool) or not isinstance(
-        capacity_wait_s, int | float
-    ):
-        return None
-    return float(capacity_wait_s) if capacity_wait_s > 0 else None
-
-
 class _MemberScheduler:
     """Runs members on daemon worker threads; see :func:`_execute_members`."""
 
@@ -310,6 +279,12 @@ class _MemberScheduler:
         self.started: set[int] = set()
         self.abandoned: set[int] = set()
         self.abandoned_at: dict[int, float] = {}
+        # A stall frees the worker slot subject to the admission gate. Its
+        # result stays provisional until the final snapshot (#12638).
+        self._stalls: dict[int, str] = {}  # member index -> stalled job ID
+        self._blocked_by: HeldSlot | None = None
+        self._returned: dict[int, dict[str, Any]] = {}
+        self._publication = threading.Lock()
         #: Abandoned members whose vacated slot is not re-filled yet (#11334).
         self.owed: set[int] = set()
         self.pending = list(range(len(paths)))
@@ -340,15 +315,23 @@ class _MemberScheduler:
         while index is not None:
             try:
                 entry = self.run_member(index, self.trackers[index])
+                # Record the return even if a scan holds cond or the allocation
+                # record takes longer to write than the rest of the set.
+                with self._publication:
+                    self._returned[index] = entry
                 self.trackers[index].finish_allocation_records()
             except BaseException as exc:  # never lose the member's slot
-                entry = _unfinished_entry(
-                    index, self.paths[index], self.trackers[index], self.manifest,
-                    SET_INTERRUPTED_CODE, f"{type(exc).__name__}: {exc}",
-                )  # fmt: skip
+                with self.cond:
+                    if index in self.abandoned and index not in self._stalls:
+                        break  # never rewrite a final manifest row
+                    entry = _unfinished_entry(
+                        index, self.paths[index], self.trackers[index], self.manifest,
+                        SET_INTERRUPTED_CODE, f"{type(exc).__name__}: {exc}",
+                    )  # fmt: skip
+                    self._returned[index] = entry  # read only if the member stalled
             with self.cond:
                 if index in self.abandoned:
-                    break  # the scheduler already recorded this member
+                    break  # the scheduler owns this slot and its final result
                 if entry.get("status") == "error" and launch_process.stop_requested():
                     return  # the interrupt's own flush records this member
                 self.results[index] = entry
@@ -400,28 +383,15 @@ class _MemberScheduler:
                 break
             self.owed.discard(index)
             self._spawn()
+        if not self.pending or any(self.results[i] is None for i in self.started):
+            return  # a live worker can still drain the queue (#6278)
         for index, abandoned_at in sorted(self.abandoned_at.items()):
             tracker = self.trackers[index]
             job_id = tracker.held_job(budget, since_floor=abandoned_at)
             if job_id is None:
                 continue  # every held job is still inside its grace window
-            if any(self.results[i] is None for i in self.started):
-                return  # a live worker is still draining self.pending (#6278)
-            grace = f" past its {budget:g}s grace window" if budget is not None else ""
-            state = "still pending"
-            advice = _pending_job_advice(job_id)
-            if tracker.outstanding_jobs:
-                state = "still outstanding"
-                advice = (
-                    f"check it with klt sim --job-status {job_id}. If it is still "
-                    f"pending, cancel it with klt sim --cancel {job_id}, then "
-                    "submit the request again"
-                )
-            message = (
-                f"batch job {job_id} of abandoned member {index} is {state}{grace}; "
-                "not submitting the remaining members while it holds fleet "
-                f"capacity -- {advice}"
-            )
+            self._blocked_by = HeldSlot(index, job_id, budget, tuple(self.pending))
+            message = self._blocked_by.reason()
             while self.pending:
                 self._finish(self.pending.pop(0), NOT_LAUNCHED_CODE, message)
             self.owed.clear()
@@ -452,6 +422,7 @@ class _MemberScheduler:
                     NOT_LAUNCHED_CODE,
                     not_launched_message(job_id, self.launch_budget),
                 )
+                self._stalls[index] = job_id
             else:
                 failed_id, error = stall.failure
                 message = f"batch job {failed_id} failed"
@@ -460,6 +431,35 @@ class _MemberScheduler:
                 self._finish(index, error.get("code") or BATCH_JOB_FAILED_CODE, message)
             self._hold_replacement(index)
         self._admit_replacements(self.launch_budget)
+
+    def _finalize_stalls(self) -> None:
+        """Take the final snapshot without waiting for any abandoned worker."""
+        with self.cond, self._publication:
+            # Every member that gave up its slot, including each stalled one.
+            snapshots = {i: self.trackers[i].snapshot() for i in self.abandoned_at}
+            if hold := self._blocked_by:
+                hold.finalize(self.results, snapshots[hold.holder])
+            for index, snapshot in snapshots.items():
+                stalled = self.results[index]
+                assert stalled is not None
+                job_id = self._stalls.get(index)
+                if job_id is None:
+                    self.results[index] = refresh_held(stalled, snapshot)
+                    continue
+                entry = reconcile_stall(
+                    job_id, stalled, self._returned.get(index), snapshot
+                )
+                if entry == stalled:
+                    continue
+                self.manifest.finalize(
+                    index,
+                    revise=True,
+                    status=entry["status"],
+                    error_code=(entry["error"] or {}).get("code"),
+                    job_ids=entry["job_ids"],
+                )
+                self.results[index] = entry
+            self._stalls.clear()
 
     def _flush_interrupted(self, exc: BaseException) -> None:
         signalled = isinstance(exc, BatchClientInterrupted)
@@ -495,4 +495,5 @@ class _MemberScheduler:
                 self._flush_interrupted(exc)
             finally:
                 self._held_watch_stop.set()
+        self._finalize_stalls()
         return [r for r in self.results if r is not None]

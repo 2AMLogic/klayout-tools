@@ -50,7 +50,7 @@ from .sim_set_member import (
     CAPACITY_CODES,  # noqa: F401  (re-exported)
     CAPACITY_RETRY_BACKOFF_S,
     _with_member_capacity_retries,
-    announce_resume,
+    admit_resume,
     attempt_kwargs,
     cancel_stalled_job,
     collect_partial_attach,
@@ -64,13 +64,13 @@ from .sim_set_runtime import (
     REPORT_FILENAME,
     SET_INTERRUPTED_CODE,  # noqa: F401  (re-exported)
     _check_aggregate_destination,
-    _launch_budget,
     _Manifest,
     _MemberScheduler,
     _record_job,
     _ShardTracker,
     write_member_report,
 )
+from .sim_set_stall import _launch_budget
 from .sim_set_text import (
     print_set_text,  # noqa: F401  (re-exported for the CLI)
     shard_text_lines,  # noqa: F401  (re-exported)
@@ -195,11 +195,8 @@ def _run_one(
         capacity_retry: bool, previous_report: dict[str, Any] | None
     ) -> dict[str, Any]:
         nonlocal attempt
-        if spent := tracker.start_attempt(
-            capacity_retry=capacity_retry,
-            resuming_interrupted=resuming and not capacity_retry,
-        ):
-            entry["capacity_retries"] = spent
+        if capacity_retry:
+            entry["capacity_retries"] = tracker.start_attempt(capacity_retry=True)
         attempt += 1
         if manifest:
             manifest.update(index, status="running", attempts=attempt)
@@ -222,7 +219,8 @@ def _run_one(
             )
 
     try:
-        while True:
+        tracker.start_attempt(capacity_retry=False)
+        while True:  # each resume is started by ``admit_resume``
             report = run_with_capacity_retries(
                 run_attempt,
                 tracker,
@@ -232,24 +230,25 @@ def _run_one(
                 cancel,
                 sleep,
             )
-            if not resume_due(report, interrupted_retries, retry_interrupted):
+            used = interrupted_retries + 1
+            backoff = CAPACITY_RETRY_BACKOFF_S * 2**interrupted_retries
+            if not (
+                resume_due(report, interrupted_retries, retry_interrupted)
+                and admit_resume(path, tracker, used, retry_interrupted, backoff, sleep)
+            ):
                 break
-            interrupted_retries += 1
-            entry["interrupted_retries"] = interrupted_retries
+            entry["interrupted_retries"] = interrupted_retries = used
             resuming = True
-            backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (interrupted_retries - 1)
-            announce_resume(path, interrupted_retries, retry_interrupted, backoff)
-            sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
-        tracker.settle()  # before the manifest records it (#12160)
-        jobs = tracker.outstanding_jobs
+        # Before the manifest records it (#12160).
+        jobs = tracker.settle(hold_unknown=launch_budget_s is not None)
         entry.update(raised_fields(exc, jobs, directory, path, run_kwargs))
         entry["shards"] = tracker.summary(None)
         if manifest:
             manifest.record_error(index, entry)
         return entry
 
-    tracker.settle()
+    jobs = tracker.settle(hold_unknown=launch_budget_s is not None)
     report_path = os.path.join(directory, REPORT_FILENAME)
     write_member_report(
         report_path, report, request=path, portable=portable_base is not None
@@ -260,7 +259,7 @@ def _run_one(
             tracker.summary(report),
             report_path,
             portable_base,
-            tracker.outstanding_jobs,
+            jobs,
         )
     )
     if manifest:
