@@ -194,7 +194,7 @@ def test_two_sinks_are_refused_and_compilation_never_starts(
         lambda: types.SimpleNamespace(get_runner=lambda name: runner),
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
 
     with pytest.raises(fv.FunctionalVerificationError) as excinfo:
         fv.run_functional_verification(_request(tmp_path, netlist, sdf_text))

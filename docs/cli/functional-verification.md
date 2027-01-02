@@ -344,21 +344,19 @@ the reviewer-side check.
 
 ### Requirements
 
-- **cocotb** (`pip install cocotb`, or `uv sync --extra
-  functional-verification` for this repo's pinned version). It lives in an
-  optional extra and is deliberately *not* a base `klt` dependency: it is a
-  compiled package with a simulator toolchain behind it, and most `klt`
-  installs never verify anything. A missing install is a clear, actionable
-  error (exit 1, `error.code` `missing_optional_dependency`) that names the
-  failing interpreter (`sys.executable`). For a tool install (`uv tool
-  install` / `pipx install` / `uvx --from`), `pip install cocotb` does not
-  reach the isolated venv: reinstall with the extra on the spec, e.g.
-  `uvx --from "klayout-tools[functional-verification] @ <url-or-version>"
-  klt functional-verification ...`. It is never a traceback — the same posture `klt synthesize`
-  takes toward a missing `yosys` binary. The extra installs on every Python
-  this project supports, 3.11 through 3.14; its old `python_version <
-  "3.14"` marker was dropped in issue #2593 once cocotb 2.1.0 added 3.14
-  support.
+- **`cocotb>=2.1.0,<2.2`** for Python testbenches. A native
+  `testbench.verilog_top` needs no cocotb. If the runner cannot be imported
+  or the detected version is outside this range, `klt` stops before the
+  build with exit 1 and `error.code` `missing_optional_dependency`. The
+  message identifies the Python interpreter running `klt` and, for a version
+  mismatch, gives the installed version and required range.
+
+  Install `klayout-tools[functional-verification]` in that interpreter's
+  environment. This extra supports Python 3.11 through 3.14.
+  For a source checkout, run `uv sync --extra functional-verification`.
+  For an isolated tool install (`uv tool install`, `pipx install` or
+  `uvx --from`), include the extra on the install spec, for example
+  `uvx --from "klayout-tools[functional-verification]" klt functional-verification ...`.
 - **`iverilog`** or **`verilator`** (plus `verilator_coverage` for coverage
   runs) on `$PATH`, matching the requested engine.
 

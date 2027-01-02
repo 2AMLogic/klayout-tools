@@ -293,7 +293,7 @@ def _stub_runner(monkeypatch, runner: _FakeRunner) -> None:
         lambda: types.SimpleNamespace(get_runner=lambda name: runner),
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
 
 
 def _stage(tmp_path: Path, *, testbench: str = "# stub -- never imported\n") -> None:

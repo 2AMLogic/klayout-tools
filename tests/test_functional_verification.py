@@ -857,7 +857,7 @@ class _FakeCocotbDistribution:
         return self._wheel_text
 
 
-def _stub_cocotb_distribution(monkeypatch, wheel_text, *, version="2.0.1"):
+def _stub_cocotb_distribution(monkeypatch, wheel_text, *, version="2.1.0"):
     monkeypatch.setattr(
         fv.importlib.metadata,
         "distribution",
@@ -873,12 +873,12 @@ def test_cocotb_abi_mismatch_is_an_actionable_error(monkeypatch):
     _stub_cocotb_distribution(
         monkeypatch,
         "Wheel-Version: 1.0\nTag: cp27-cp27mu-manylinux_2_17_x86_64\n",
-        version="2.0.1",
+        version="2.1.0",
     )
 
     with pytest.raises(
         FunctionalVerificationError,
-        match=r"cocotb 2\.0\.1 is installed as a cp27-cp27mu-manylinux_2_17_x86_64 "
+        match=r"cocotb 2\.1\.0 is installed as a cp27-cp27mu-manylinux_2_17_x86_64 "
         r"wheel but klt is running on CPython",
     ):
         fv._check_cocotb_abi_compatibility()
@@ -1223,7 +1223,7 @@ def _stub_runner(monkeypatch, runner: _FakeRunner, *, engines=("icarus", "verila
         fv, "_import_runner", lambda: types.SimpleNamespace(get_runner=get_runner)
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
     return runner
 
 
@@ -1251,7 +1251,7 @@ def test_stubbed_run_reports_the_full_contract_shape(tmp_path, monkeypatch):
         "engine": "icarus",
         "engine_version": "13.0",
         "tools": [],
-        "cocotb_version": "2.0.1",
+        "cocotb_version": "2.1.0",
         # Committable envelope (#4279): tmp_path is outside the repo, so no host path.
         "results_xml": _envelope(None, "external"),
         "test_log": _envelope(None, "external"),
@@ -5846,7 +5846,7 @@ def _stub_mutation_runner(monkeypatch, runner, *, engines=("icarus", "verilator"
         fv, "_import_runner", lambda: types.SimpleNamespace(get_runner=get_runner)
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
     return runner
 
 

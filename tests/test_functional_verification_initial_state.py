@@ -243,7 +243,7 @@ def _stub(monkeypatch, runner):
         fv, "_import_runner", lambda: types.SimpleNamespace(get_runner=lambda n: runner)
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
 
 
 def test_stubbed_random_run_is_one_regression_per_seed(tmp_path, monkeypatch):

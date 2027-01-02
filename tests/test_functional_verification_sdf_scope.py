@@ -195,7 +195,7 @@ def test_run_rejects_mis_scoped_sdf_and_reports_scope(tmp_path, monkeypatch):
         lambda: types.SimpleNamespace(get_runner=lambda name: runner),
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
 
     def request(sdf: dict) -> str:
         path = tmp_path / "request.json"

@@ -318,6 +318,9 @@ def test_verilator_engine_skips_the_probe(tmp_path, monkeypatch):
 
 def test_verilog_bench_never_reaches_the_probe(tmp_path, monkeypatch):
     """The pure-Verilog path returns before cocotb is even imported."""
+    monkeypatch.setattr(
+        fv, "_cocotb_version", lambda: pytest.fail("a Verilog bench needs no cocotb")
+    )
     example = REPO_ROOT / "examples" / "functional-verification" / "verilog-tb"
     for entry in example.iterdir():
         (tmp_path / entry.name).write_bytes(entry.read_bytes())
