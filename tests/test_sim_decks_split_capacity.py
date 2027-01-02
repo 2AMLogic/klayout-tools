@@ -480,8 +480,7 @@ def test_the_capacity_lines_change_neither_stdout_nor_the_report(
     launch wired to the watch."""
 
     def bare_launch(self, config, job_id, index, *, on_phase, attached, early):
-        assert attached is None
-        assert not early  # capacity_retries=0 never offers a shard early
+        assert attached is None and not early
         observed = _LAUNCH_JOB(config, job_id, on_phase=on_phase)
         return sb._utc_now(), observed
 
