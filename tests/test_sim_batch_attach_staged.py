@@ -326,6 +326,54 @@ def test_one_absent_library_among_present_ones(tmp_path, store):
     assert by_name["kept.lib"] == hashlib.sha256(_LIBRARY.encode()).hexdigest()
 
 
+@pytest.mark.parametrize("lost, active", [(False, True), (True, None)])
+def test_an_unread_library_leaves_the_cmos5l_gate_undetermined(
+    tmp_path, store, monkeypatch, lost, active
+):
+    """The remaining deck's ``mm_ok`` default says nothing about the one this
+    host cannot read (issue #12557)."""
+    # Naming a variant looks up its install, even for absolute library paths.
+    pdk = tmp_path / "pdk"
+    (pdk / "ihp-sg13cmos5l/libs.tech/ngspice/models").mkdir(parents=True)
+    monkeypatch.setenv("PDK_ROOT", str(pdk))
+    a = tmp_path / "A"
+    a.mkdir()
+    process = []
+    for name in ("tt", "ss"):
+        section = f"mos_{name}_mismatch"
+        (a / f"{name}.lib").write_text(
+            f".lib {section}\n.subckt sg13_lv_nmos d g s b mm_ok=1\n"
+            f"R1 d s 1k\n.ends\n.endl {section}\n"
+        )
+        entry = {"lib": str(a / f"{name}.lib"), "section": section}
+        process.append({"name": name, "sections": [entry]})
+    path = _write(
+        a,
+        {"process": process},
+        models={"pdk": "ihp-sg13cmos5l"},
+        monte_carlo={"n": 2, "seed": 1, "vary": "mismatch"},
+    )
+    with (a / "body.spice").open("a") as body:
+        body.write("XN out vdd 0 0 sg13_lv_nmos\n")
+    job_id = sim.run_sim(path, submit_only=True, artifacts_dir=str(tmp_path / "first"))[
+        "job_id"
+    ]
+    if lost:
+        (a / "ss.lib").unlink()
+
+    plan = sim.run_sim(
+        path,
+        backend="batch",
+        attach_job_id=job_id,
+        artifacts_dir=str(tmp_path / "o"),
+        dry_run=True,
+    )["monte_carlo"]
+
+    (row,) = [r for r in plan["family_mismatch"] if r["family"] == "mosfet"]
+    assert row["active"] is active
+    assert ("undetermined" in row["note"]) is lost
+
+
 # --------------------------------------------------------------------------- #
 # Dry run and the CLI
 # --------------------------------------------------------------------------- #

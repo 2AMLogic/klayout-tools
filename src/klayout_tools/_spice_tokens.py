@@ -104,7 +104,8 @@ def split_card_assignments(
     """Return assignments in source order and the model immediately before them.
 
     Pass tokens after the card name. The parameter tail begins at an optional
-    ``PARAMS:`` separator or the first assignment. Preserve spelling and order
+    ``PARAMS:`` separator (with or without a following space) or the first
+    assignment. Preserve spelling and order
     so callers can apply last-assignment-wins with case-insensitive names
     while still reporting the original parameter names. For a KLayout card,
     ``unbraced_expressions`` keeps the whole value of assignments like
@@ -125,6 +126,8 @@ def _assignments(
     pending = list(reversed(tokens))
     while pending:
         token = pending.pop()
+        if token.lower().startswith("params:"):
+            token = token[len("params:") :]
         if token.startswith("{") and token.endswith("}"):
             pending.extend(reversed(split_spice_tokens(token[1:-1])))
             continue

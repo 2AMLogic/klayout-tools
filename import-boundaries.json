@@ -2257,6 +2257,7 @@
         "klayout_tools.sim_mismatch_sensitivity_budget",
         "klayout_tools.sim_mismatch_sensitivity_model",
         "klayout_tools.sim_mismatch_sensitivity_rewrite",
+        "klayout_tools.sim_mismatch_sg13cmos5l",
         "klayout_tools.sim_mismatch_sg13g2",
         "klayout_tools.sim_meas_lint",
         "klayout_tools.sim_measurement_grading",

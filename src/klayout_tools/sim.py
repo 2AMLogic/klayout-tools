@@ -2236,6 +2236,8 @@ def _prepare_sim_request(
     )
     monte_carlo_info: dict[str, Any] | None = None
     monte_carlo_stats: dict[str, Any] | None = None
+    injected = None
+    resolution_models = _model_resolution_models(request, models)
     explicit_points_wire = request.get("_explicit_points")
     # Issue #3036: resolved once, after expansion/exclusions and before Monte
     # Carlo cloning (samples inherit their base map). A fleet shard (below)
@@ -2273,19 +2275,10 @@ def _prepare_sim_request(
                 monte_carlo_spec,
                 models.get("pdk"),
                 corner_points=corner_points,
-                models=_model_resolution_models(request, models),
+                models=resolution_models,
                 request_dir=request_dir,
                 netlist_path=netlist_path,
             ),
-        )
-        monte_carlo_info = _with_family_mismatch(
-            monte_carlo_info,
-            injected,
-            netlist_path,
-            models,
-            request,
-            repo_root,
-            corner_points,
         )
         # Issue #2963: disclose transient-noise sources the seed contract
         # does not cover, whatever `vary` asks for.
@@ -2302,21 +2295,16 @@ def _prepare_sim_request(
                 monte_carlo_spec, measurements_spec
             ),
         }
-        # Echo only what the request actually declared, so a sampling-only
-        # request's `environment.monte_carlo` keeps its `{n, seed, vary}`
-        # shape unchanged (plus `family_mismatch` above, which is gated on
-        # `vary` rather than on this block -- see docs/cli/sim.md).
+        # Echo only declared statistics. The family report below depends on vary.
         if monte_carlo_spec.get("quantiles") is not None:
             monte_carlo_info["quantiles"] = list(quantiles)
         if k_sigma is not None:
             monte_carlo_info["k_sigma"] = k_sigma
         monte_carlo_info.update(_mc_window_scope_echo(monte_carlo_spec, window_scope))
 
-    # Issue #6778: a `--regrade` second pass rides this same request -- the
-    # internal `_regrade` field selects the re-run units (after this
-    # module's own expansion, so corner identities and Monte Carlo seeds are
-    # preserved), `options.tightened_rerun` is validated on every run, and a
-    # request without either returns the expansion unchanged.
+    # Report the full request even when --regrade selects only some of the
+    # expanded points, retaining their identities and seeds (#6778).
+    family_points = corner_points
     corner_points = sim_regrade.prepare_regrade(
         corner_points, request, analysis, engine
     )
@@ -2355,6 +2343,19 @@ def _prepare_sim_request(
         pdk_root=(provenance_pdk or {}).get("root"),
         library_context=library_context,
     )
+
+    if monte_carlo_info is not None:
+        monte_carlo_info = _with_family_mismatch(
+            monte_carlo_info,
+            injected,
+            netlist_path,
+            dispatch_netlist_path,
+            request,
+            repo_root,
+            sim_mismatch_declarations.gate_context(
+                resolution_models, request_dir, family_points, _resolve_lib_ref
+            ),
+        )
 
     # Issue #2706: refuse before dispatch an override of a waveform source;
     # #9463: a near-miss key over an unresolved include closure only warns.
@@ -2432,7 +2433,6 @@ def _prepare_sim_request(
     # resolves them against its own request directory -- the job directory
     # -- never joined onto the image's PDK directory. `models.pdk` stays in
     # the request for image identity/provenance; only *resolution* ignores it.
-    resolution_models = _model_resolution_models(request, models)
     on_absent = sim_batch_attach_staged.absent_library_policy(
         request, backend, attach_job_id
     )
@@ -3995,27 +3995,26 @@ def _with_family_mismatch(
     monte_carlo_info: dict[str, Any],
     injected: tuple[list[dict[str, Any]], float] | None,
     netlist_path: str,
-    models: dict[str, Any],
+    dispatch_netlist_path: str,
     request: dict[str, Any],
     repo_root: str | None,
-    corner_points: list[Any],
+    library_context: tuple[Any, ...],
 ) -> dict[str, Any]:
-    """``monte_carlo_info`` plus the additive ``family_mismatch`` report: the
-    per-device-family activity report (#355) when ``vary`` includes mismatch
-    -- never claiming a hard-zero-mismatch family (e.g. gf180mcu's poly
-    resistor) was sampled just because the global mismatch switch/section was
-    engaged -- plus any design-owned ``injected`` families (#2911)."""
+    """Attach PDK mismatch activity (#355) and design-owned draws (#2911)."""
     mismatch_varies = monte_carlo_info["vary"] in ("mismatch", "both")
     if not (mismatch_varies or injected):
         return monte_carlo_info
     family_scan: dict[str, Any] = {}
     family_report: list[dict[str, Any]] = []
     if mismatch_varies:
+        corner_points, *_ = library_context
         family_report = _mismatch_family_report(
             netlist_path,
-            models.get("pdk"),
+            (request.get("models") or {}).get("pdk"),
+            dispatch_netlist_path=dispatch_netlist_path,
             request=request,
             process_sections=_corner_process_sections(corner_points),
+            library_context=library_context,
             repo_root=repo_root,
             scan=family_scan,
         )
@@ -4024,9 +4023,7 @@ def _with_family_mismatch(
             injected, mismatch_varies=mismatch_varies, pdk_entries=family_report
         )
     result = {**monte_carlo_info, "family_mismatch": family_report}
-    # Issue #2928: additive disclosure of what was scanned, only when the
-    # closure is more than the lone top-level file or some part of it could
-    # not be scanned (simple requests unchanged).
+    # Disclose includes or incomplete scans only (#2928).
     if family_scan and (len(family_scan["scanned"]) > 1 or family_scan["not_scanned"]):
         result["family_mismatch_scan"] = family_scan
     return result

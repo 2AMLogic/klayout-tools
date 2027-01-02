@@ -47,6 +47,35 @@ def split_eol_comment(line: str) -> tuple[str, str]:
     return line, ""
 
 
+def join_backslashes(text: str) -> str:
+    """``text`` with each line ending in two backslashes joined to the next
+    non-blank one, as ngspice does (measured on ngspice-47): an end-of-line
+    comment before them does not stop it, and a ``*`` line never continues.
+    A joined line stays where it began, with blank lines in place of those it
+    took, so every other line keeps its number."""
+    if "\\\\" not in text:
+        return text
+    lines: list[str] = []
+    head: str | None = None
+    taken = 0
+    for line in text.split("\n"):
+        if head is not None:
+            if not line.strip():
+                taken += 1
+                continue
+            line, head = f"{head} {line}", None
+        stripped = line.rstrip()
+        if stripped.endswith("\\\\") and not stripped.lstrip().startswith("*"):
+            head = split_eol_comment(stripped[:-2])[0]
+            taken += 1
+        else:
+            lines += [line, *[""] * taken]
+            taken = 0
+    if head is not None:
+        lines.append(head)
+    return "\n".join(lines)
+
+
 #: One logical line: ``(first, last, code, comment, folded_over)``.
 LogicalLine = tuple[int, int, str, str, list[str]]
 

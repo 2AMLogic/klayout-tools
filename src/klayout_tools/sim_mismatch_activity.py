@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from . import sim_staging
 from .pdk_families import pdk_variant_family
+from .sim_mismatch_sg13cmos5l import Cmos5lCalls
 from .sim_mismatch_sg13g2 import _SG13G2_SECTION_FAMILIES as _SG13G2_SECTION_FAMILIES
 from .sim_mismatch_sg13g2 import _sg13g2_section_activity as _sg13g2_section_activity
 
@@ -273,14 +275,22 @@ def _detect_device_families(netlist_text: str) -> list[str]:
     first-seen order. Comment (``*``/``;``), continuation (``+``), and
     dot-command (``.subckt``/``.control``/...) lines never name a device
     and are skipped, along with blank lines."""
+    return _families_from_lines(netlist_text.splitlines())
+
+
+def _families_from_lines(
+    lines: Iterable[str], cmos5l: Cmos5lCalls | None = None
+) -> list[str]:
     families: list[str] = []
     seen: set[str] = set()
-    for raw_line in netlist_text.splitlines():
+    for raw_line in lines:
         line = raw_line.strip()
         if not line or line.startswith(("*", ";", "+", ".")):
             continue
         element_type = line[0].upper()
         family = _classify_device_family(element_type, line)
+        if cmos5l is not None and element_type == "X":
+            family = cmos5l.record(line) or family
         if family is not None and family not in seen:
             seen.add(family)
             families.append(family)
@@ -296,12 +306,6 @@ def _mismatch_scan_closure(
     not_scanned)``; ``not_scanned`` lists directives left to the executing
     host (``env_var``/``pdk_root``) or the whole closure when it cannot be
     resolved -- the top-level file is still scanned in that case."""
-    from . import env_provenance, env_provenance_repo
-
-    top = (
-        env_provenance.repo_relative_path(netlist_path, repo_root=repo_root),
-        netlist_path,
-    )
     try:
         staged = sim_staging.stage_netlist(
             netlist_path,
@@ -311,25 +315,37 @@ def _mismatch_scan_closure(
         )
     except sim_staging.IncludeStagingError as exc:
         return (
-            [(_scan_label(top[0], netlist_path), netlist_path)],
+            _scan_files([netlist_path], repo_root),
             [{"target": "<include closure>", "reason": f"unresolved: {exc}"}],
         )
-    files: list[tuple[str, str]] = []
-    env_provenance_repo.prime_exclusions(  # one git call for the closure (#9460)
-        repo_root, [item.source_path or item.local_path for item in staged.files]
-    )
+    paths: list[str] = []
     for item in staged.files:
         source = item.source_path or item.local_path
         # stage_netlist always sets one of the two (source_path whenever
         # content rewrote the file, local_path otherwise).
         assert source is not None
-        info = env_provenance.repo_relative_path(source, repo_root=repo_root)
-        files.append((_scan_label(info, source), source))
+        paths.append(source)
     not_scanned = [
         {"target": target, "reason": reason}
         for target, reason in staged.host_resolved_detail
     ]
-    return files, not_scanned
+    return _scan_files(paths, repo_root), not_scanned
+
+
+def _scan_files(paths: list[str], repo_root: str | None) -> list[tuple[str, str]]:
+    """Pair each source with its report label, checking exclusions once (#9460)."""
+    from . import env_provenance, env_provenance_repo
+
+    env_provenance_repo.prime_exclusions(repo_root, paths)
+    return [
+        (
+            _scan_label(
+                env_provenance.repo_relative_path(path, repo_root=repo_root), path
+            ),
+            path,
+        )
+        for path in paths
+    ]
 
 
 def _scan_label(info: dict[str, Any], source: str = "") -> str:
@@ -346,8 +362,10 @@ def _mismatch_family_report(
     netlist_path: str,
     pdk_variant: str | None,
     *,
+    dispatch_netlist_path: str | None = None,
     request: dict[str, Any] | None = None,
     process_sections: list[str] | None = None,
+    library_context: tuple[Any, ...] = (),
     repo_root: str | None = None,
     scan: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -369,8 +387,19 @@ def _mismatch_family_report(
     # file, so a wrapper testbench reports the families its included flat
     # netlist actually instantiates. When ``scan`` is passed it is filled
     # with ``{"scanned": [...], "not_scanned": [...]}`` for the caller.
+    pdk_family = pdk_variant_family(pdk_variant) if pdk_variant else None
+    if pdk_family == "sg13cmos5l":
+        cmos5l = Cmos5lCalls(dispatch_netlist_path or netlist_path, library_context)
+        families = _families_from_lines(cmos5l.design_lines(), cmos5l)
+        if scan is not None:
+            scan["scanned"] = [
+                label for label, _ in _scan_files(cmos5l.scanned, repo_root)
+            ]
+            scan["not_scanned"] = cmos5l.not_scanned
+        return _family_rows(families, pdk_family, process_sections, cmos5l)
+
     files, not_scanned = _mismatch_scan_closure(request, netlist_path, repo_root)
-    families: list[str] = []
+    families = []
     seen_families: set[str] = set()
     for _label, path in files:
         try:
@@ -387,13 +416,25 @@ def _mismatch_family_report(
         scan["scanned"] = [label for label, _ in files]
         scan["not_scanned"] = not_scanned
 
-    pdk_family = pdk_variant_family(pdk_variant) if pdk_variant else None
+    return _family_rows(families, pdk_family, process_sections, None)
 
+
+def _family_rows(
+    families: list[str],
+    pdk_family: str | None,
+    process_sections: list[str] | None,
+    cmos5l: Cmos5lCalls | None,
+) -> list[dict[str, Any]]:
     report: list[dict[str, Any]] = []
     for family in families:
         entry = _MISMATCH_ACTIVITY.get((pdk_family, family)) if pdk_family else None
         if pdk_family == "sg13g2" and family in _SG13G2_SECTION_FAMILIES:
             entry = _sg13g2_section_activity(family, process_sections) or entry
+        elif cmos5l is not None and family in cmos5l.calls:
+            entry = (
+                cmos5l.activity(family, process_sections)
+                or _MISMATCH_ACTIVITY[("sg13g2", family)]
+            )
         if entry is not None:
             report.append(
                 {"family": family, "active": entry["active"], "note": entry["note"]}
