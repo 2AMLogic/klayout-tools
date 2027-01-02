@@ -14,6 +14,7 @@ a figure lower the runner's floor to zero (``raw_peaks``)."""
 from __future__ import annotations
 
 import json
+import os
 import signal
 import sys
 import threading
@@ -156,7 +157,11 @@ def _oom_kills_during_engine(monkeypatch, events: Path, rise: int = 2) -> None:
     def spawn(*args, **kwargs):
         with lock:
             counted[0] += rise
-            events.write_text(_events(counted[0]))
+            # Replaced whole, as the kernel serves it: a shard of the same host
+            # reads this file at any moment, and must never find it empty.
+            staged = events.with_name(events.name + ".next")
+            staged.write_text(_events(counted[0]))
+            os.replace(staged, events)
         return real_spawn(*args, **kwargs)
 
     monkeypatch.setattr(sd, "_spawn_engine", spawn)
