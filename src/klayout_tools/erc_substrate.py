@@ -356,6 +356,7 @@ def run_substrate_pass(
             _region(layout, top_cell, deck.nwell)
             if deck.substrate_isolation_needs_nwell_ring
             else None,
+            _region(layout, top_cell, deck.substrate_isolation_wells),
         )
         if deck_derives_isolation
         else []

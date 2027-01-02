@@ -1601,6 +1601,45 @@ inside an isolated region, still resolves to the single global
 `substrate_net` identity: a known, documented residual gap left for a
 follow-up.
 
+#### Disjoint isolated wells inside one island (issue #12617)
+
+A deep-n-well tub isolates each p-well drawn in it from the substrate and
+from the tub's other p-wells. `ExtractionDeck.substrate_isolation_wells`
+names that drawn well layer (gf180mcu declares `LVPWELL`, 204/0; every other
+deck leaves it `None`). An island that holds **two or more disjoint
+connected components** of it is split: each well gets its own identity, and
+so does the island's remainder outside every well. The foundry runset draws
+the same boundary: an NMOS inside `DNWELL` takes `'W' => lvpwell_con`, and
+only `ptap_dw` (P+ `COMP` inside `LVPWELL`) connects to it.
+
+| `LVPWELL` drawn in one `DNWELL` island | Body identities |
+|---|---|
+| none | one, the whole island (unchanged) |
+| one connected component, however many boxes draw it | one, the whole island (unchanged) |
+| two or more disjoint components | one per well, plus one for the rest of the island |
+
+The split identities use the same `vsubs_iso<n>` numbering, in the island's
+place: its wells in bounding-box order, then its remainder. A `DNWELL` with
+two wells, followed by a second `DNWELL`, is `vsubs_iso0` and `vsubs_iso1`
+(the wells), `vsubs_iso2` (the remainder) and `vsubs_iso3`; a layout with no
+split island is numbered as before. `klt erc` numbers its
+`provenance.substrate_bodies` with the same code.
+
+What this changes for a reader: a contacted P+ tap in one well no longer
+names the body of an NMOS in another. Before, two NMOS in two `LVPWELL`s in
+one `DNWELL` with only one tap contacted both reported that tap's net, and
+inline `klt lvs` could `match` a reference that ties both bodies. Now the
+untapped well's NMOS reports its own `vsubs_iso<n>` and the compare is a
+`mismatch`. Two wells joined by overlapping or abutting `LVPWELL` geometry
+are one component and still share one tap. Geometry that reaches a well is
+assigned to the well, not to the remainder around it; P+ in the island but
+outside every well ties no well body.
+
+Wells are counted after clipping to the island, so one `LVPWELL` polygon
+whose arms meet only outside the `DNWELL` counts as two. With
+`--abstract-cells`, an abstracted cell's own `LVPWELL` is erased with the
+rest of its device layers and is not counted.
+
 #### The #8337 binding can turn a matching design into a `mismatch` (issue #10304)
 
 The #8337 half of the sentence above changes what a `klt lvs` reference has

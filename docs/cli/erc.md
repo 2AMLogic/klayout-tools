@@ -1364,7 +1364,7 @@ see this attribution at all — is recorded in `provenance.klt_version`.
 
 | PDK family (`--deck`) | Isolation layer | Evaluated when | Otherwise disclosed because |
 |---|---|---|---|
-| gf180mcu | `DNWELL` 12/0 (deck `substrate_isolation`) | always; islands derived (`vsubs_iso<n>`) | — |
+| gf180mcu | `DNWELL` 12/0 (deck `substrate_isolation`) | always; islands derived (`vsubs_iso<n>`). An island holding two or more disjoint `LVPWELL` 204/0 components is one body per well plus one for the rest of the island (#12617), so supplies tapping different wells are not shorted through it | — |
 | sky130 | `dnwell` 64/18 (deck `substrate_isolation`, #5344) | always; a `dnwell` island counts only when an n-well ring closes it, otherwise it stays on shared `vsubs` | — |
 | sg13g2 / sg13cmos5l | `nbulay` 32/0 (deck `substrate_isolation`, #5345) | always; an `nbulay` island counts only when an `nwell` (31/0) ring closes it (#5359), otherwise it stays on shared `vsubs` | — |
 | asap7 | none | the spec declares isolation boxes or a common native substrate | the report identifies missing qualifying tap geometry or, when taps are present, missing isolation information |

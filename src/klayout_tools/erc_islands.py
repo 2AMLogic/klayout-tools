@@ -33,8 +33,15 @@ def is_ring_closed(island: kdb.Region, ring_region: kdb.Region) -> bool:
     ).is_empty()
 
 
+def _bbox_key(region: kdb.Region) -> tuple[int, int, int, int]:
+    box = region.bbox()
+    return (box.left, box.bottom, box.right, box.top)
+
+
 def sorted_islands(
-    isolation_region: kdb.Region, ring_region: kdb.Region | None = None
+    isolation_region: kdb.Region,
+    ring_region: kdb.Region | None = None,
+    well_region: kdb.Region | None = None,
 ) -> list[kdb.Region]:
     """Connected components of ``isolation_region``, sorted by bounding box.
 
@@ -45,21 +52,52 @@ def sorted_islands(
     :func:`is_ring_closed`) are returned: an unclosed deep-n-well does not
     isolate its p-well, so that geometry stays on the shared substrate
     rather than hiding an ``erc.supply_short``. ``None`` keeps every island.
+
+    ``well_region`` (the deck's ``substrate_isolation_wells`` layer) then
+    splits an island that holds disjoint isolated wells, in that island's
+    place: see :func:`split_islands_by_wells`. ``None`` splits nothing.
     """
     components = (
         kdb.Region(component) for component in isolation_region.merged().each()
     )
     if ring_region is not None:
         components = (c for c in components if is_ring_closed(c, ring_region))
-    return sorted(
-        components,
-        key=lambda region: (
-            region.bbox().left,
-            region.bbox().bottom,
-            region.bbox().right,
-            region.bbox().top,
-        ),
-    )
+    return split_islands_by_wells(sorted(components, key=_bbox_key), well_region)
+
+
+def split_islands_by_wells(
+    islands: list[kdb.Region], well_region: kdb.Region | None
+) -> list[kdb.Region]:
+    """Refine ``islands`` by the isolated wells drawn inside them (#12617).
+
+    A deep-n-well tub isolates each p-well drawn in it from the substrate
+    *and* from the tub's other p-wells, so two disjoint wells in one tub are
+    two bodies: a tap in one does not bias the other. ``well_region`` is the
+    deck's ``substrate_isolation_wells`` layer (gf180mcu ``LVPWELL``), whose
+    connected components are counted per island after clipping to it.
+
+    An island holding two or more such components is replaced, in place, by
+    one entry per component (bounding-box order) followed by the island's
+    remainder outside every well. The wells come first so
+    :func:`partition_region_by_islands` hands geometry that reaches a well
+    to that well, not to the remainder around it.
+
+    An island holding one component or none is returned unchanged, so a tub
+    that draws no well, or a single connected one, keeps its one identity.
+    ``None`` or an empty ``well_region`` returns ``islands`` itself.
+    """
+    if well_region is None or well_region.is_empty():
+        return islands
+    refined: list[kdb.Region] = []
+    for island in islands:
+        wells = [kdb.Region(well) for well in (well_region & island).merged().each()]
+        if len(wells) < 2:
+            refined.append(island)
+            continue
+        refined.extend(sorted(wells, key=_bbox_key))
+        # Never empty: disjoint wells cannot cover a connected island.
+        refined.append(island - well_region)
+    return refined
 
 
 def partition_region_by_islands(

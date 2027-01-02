@@ -5364,10 +5364,9 @@ def _extract_netlist(
     # sharing the deck-wide `substrate_net` global. See
     # `ExtractionDeck.substrate_isolation`'s own docstring for the full
     # derivation. `isolation_islands` is sorted by bounding box (not raw
-    # `Region` iteration order, which is not a documented stability
-    # guarantee) so the per-island identities synthesized below are stable
-    # across re-runs. Empty -- and every downstream partition a guaranteed
-    # no-op via `partition_region_by_islands` -- for a deck leaving this
+    # `Region` iteration order), so the identities synthesized below are
+    # stable; disjoint isolated wells split their island (#12617). Empty
+    # -- every downstream partition a no-op -- for a deck leaving this
     # field `None`, or a layout drawing nothing on the isolation layer.
     # Unioned with the `--abstract-cells` cover for the same reason
     # `nwell_body_cover` is (issue #1911): an isolation island is a
@@ -5383,6 +5382,7 @@ def _extract_netlist(
     isolation_islands: list[kdb.Region] = sorted_islands(
         isolation_region,
         nwell if deck.substrate_isolation_needs_nwell_ring else None,
+        _region(layout, top_cell, deck.substrate_isolation_wells),
     )
     # `nfet_active_outside`/`nfet_active_isolated` feed only the device-
     # recognition ("W" terminal) split below -- `nfet_gate`/`nfet_sd` above
