@@ -185,11 +185,15 @@ leaked: 1 leak(s) in 1 file(s)
   is pattern-based it works on any machine, which is the point — a CI runner
   shares nothing with the machine that wrote the record.
 - Each Windows home path produces one finding, even when JSON doubles the
-  backslashes. Escaped newlines and tabs in JSON separate paths without
-  changing the physical line number. Findings preserve the source spelling.
-- Commas and semicolons separate adjacent home paths. The scan keeps them
-  in a filename unless another home path follows. A Windows path also starts
-  a new finding after other punctuation, such as `=` or a single quote.
+  backslashes. Findings preserve the source spelling and physical line number.
+- Inside a JSON string, an escaped newline or tab ends a path. In
+  `"C:/Users\tom\test.gds"`, JSON would read each `\t` as a tab, but the scan
+  reports the whole path because it may be an unescaped Windows path. A JSON
+  string where a line break directly follows `C:/Users` is therefore reported
+  too.
+- Punctuation such as `,`, `;`, `:`, `=` or a single quote stays part of a path
+  unless another home path follows it. The second path is then a separate
+  finding.
 - `kind` is `home-path` for the above, or `identifier` for a caller-supplied
   identifier (hostname/login/home directory) when calling
   `find_leaks(text, extra_identifiers=[…])` from Python. The CLI passes none,

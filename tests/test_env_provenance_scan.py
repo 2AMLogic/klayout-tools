@@ -33,6 +33,8 @@ def test_find_leaks_keeps_a_separate_posix_home_path(text):
         ("/Users/alice/x", ":", "/Users/bob/y"),
         ("C:/Users/alice/x", "=", "C:/Users/bob/y"),
         ("/home/alice/x", "=", "C:/Users/bob/y"),
+        (r"C:\Users\alice\src", "=", "/home/bob/src"),
+        ("/home/alice/src", "=", "/home/bob/src"),
     ],
 )
 def test_find_leaks_separates_paths_at_delimiters(first, separator, second):
@@ -40,11 +42,12 @@ def test_find_leaks_separates_paths_at_delimiters(first, separator, second):
     assert [leak["match"] for leak in ep.find_leaks(text)] == [first, second]
 
 
-def test_find_leaks_keeps_the_drive_of_each_single_quoted_path():
-    text = "['C:/Users/alice/x','C:/Users/bob/y']"
+@pytest.mark.parametrize("second", ["C:/Users/bob/y", "/home/bob/y"])
+def test_find_leaks_separates_single_quoted_paths(second):
+    text = f"['C:/Users/alice/x','{second}']"
     assert [leak["match"] for leak in ep.find_leaks(text)] == [
         "C:/Users/alice/x',",
-        "C:/Users/bob/y']",
+        f"{second}']",
     ]
 
 
@@ -70,6 +73,48 @@ def test_find_leaks_distinguishes_json_whitespace_from_windows_separators():
         {"kind": "home-path", "match": r"C:\\Users\\alice\\new\\test.gds", "line": 1},
         {"kind": "home-path", "match": "/Users/bob/b.gds", "line": 1},
     ]
+
+
+@pytest.mark.parametrize(
+    "path", [r"C:/Users\tom\test.gds", r"C:/Users/tom\test.gds", r"C:/Users\bob\n.gds"]
+)
+def test_cli_scan_keeps_a_quoted_path_that_looks_like_json_escapes(
+    tmp_path, capsys, path
+):
+    log = tmp_path / "run.log"
+    log.write_text(f'file="{path}"\n')
+    command = ["env-provenance", "scan", str(log)]
+
+    assert main(command) == 3
+    assert capsys.readouterr().out.splitlines() == [
+        f"{log}:1: home-path: {path}",
+        "leaked: 1 leak(s) in 1 file(s)",
+    ]
+
+    assert main([*command, "--format", "json"]) == 3
+    assert json.loads(capsys.readouterr().out)["files"][0]["leaks"] == [
+        {"kind": "home-path", "match": path, "line": 1}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "matches"),
+    [
+        # JSON would read these separators as tabs, so the whole path is kept.
+        (r'{"file": "C:/Users\tom\test.gds"}', [r"C:/Users\tom\test.gds"]),
+        # An escape before another home path separates the two.
+        (
+            r'{"log": "C:/Users\tom\test.gds\n/home/bob/x\n"}',
+            [r"C:/Users\tom\test.gds", "/home/bob/x"],
+        ),
+        (r'{"log": "C:/Users\nC:\\Users\\bob\\x\n"}', [r"C:\\Users\\bob\\x"]),
+        (r'{"log": "C:/Users/tom\n/home/bob\n"}', ["C:/Users/tom", "/home/bob"]),
+        # A record cut off mid-string still separates paths from escapes.
+        (r'{"log": "input:\nC:\\Users\\tom\\a.g', [r"C:\\Users\\tom\\a.g"]),
+    ],
+)
+def test_find_leaks_never_drops_a_path_to_a_json_escape(text, matches):
+    assert [leak["match"] for leak in ep.find_leaks(text)] == matches
 
 
 def test_find_leaks_preserves_trailing_backslashes_and_verbatim_identifiers():

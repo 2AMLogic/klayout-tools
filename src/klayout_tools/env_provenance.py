@@ -62,6 +62,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from . import _jsongz
+from .env_provenance_home_paths import find_home_paths
 from .env_provenance_repo import (
     find_checkout_root,
     find_repo_root,
@@ -131,23 +132,6 @@ UNKNOWN_HOST_ID = f"{HOST_ID_PREFIX}unknown"
 #: login (``ci``, ``rw``) matches everywhere and would make the scan useless.
 _MIN_IDENTIFIER_LENGTH = 3
 
-# Only treat escapes as whitespace inside JSON strings. In a plain Windows
-# path, \new is a folder. In JSON, \\new is that folder and \n is a newline.
-_JSON_ESCAPE_RE = re.compile(r'\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4})')
-# The closing quote is optional so an unterminated string is consumed once.
-_JSON_STRING_RE = re.compile(rf'"(?:[^"\\]++|{_JSON_ESCAPE_RE.pattern})*+("?)')
-
-_WINDOWS_SEP = r"(?:/|\\{1,2})"
-_WINDOWS_HOME = rf"[A-Za-z]:{_WINDOWS_SEP}Users{_WINDOWS_SEP}[A-Za-z0-9._-]+"
-_POSIX_HOME = r"/(?:Users|home)/[A-Za-z0-9._-]+"
-# End a filename at punctuation only before another home path, drive included.
-_NEXT_HOME = rf"(?:[,;:|]{_POSIX_HOME}|[^\w\s.\\/-]{_WINDOWS_HOME})"
-_PATH_TAIL = rf'[^\s"]*?(?=$|[\s"]|{_NEXT_HOME})'
-_HOME_PATH_RE = re.compile(
-    rf"(?<![\w.-]){_WINDOWS_HOME}(?:[\\/]{_PATH_TAIL})?"
-    rf"|(?<![\w./~-]){_POSIX_HOME}(?:/{_PATH_TAIL})?"
-)
-
 
 class EnvironmentProvenanceError(Exception):
     """Raised when a record cannot be emitted (or scanned) safely."""
@@ -202,29 +186,30 @@ def opaque_host_id(hostname: str | None = None, *, salt: str | None = None) -> s
 # --------------------------------------------------------------------------- #
 
 
-def _blank_spaces(string: re.Match[str]) -> str:
-    if not string[1]:  # unterminated or invalid, so not a JSON string
-        return string[0]
-    return _JSON_ESCAPE_RE.sub(
-        lambda e: " " if json.loads(f'"{e[0]}"').isspace() else e[0], string[0]
-    )
-
-
 def find_leaks(
     text: str, *, extra_identifiers: Iterable[str] = ()
 ) -> list[dict[str, Any]]:
-    """Return ``{kind, match, line}`` findings on physical source lines.
+    """Every identifier-shaped run of text in ``text``, as
+    ``{kind, match, line}`` dicts (empty list when clean).
 
-    - ``"home-path"`` -- an absolute path under ``/Users``, ``/home`` or
-      ``C:\\Users`` on any drive. A ``~/``-rooted path names no user.
-    - ``"identifier"`` -- a case-insensitive match for an ``extra_identifiers``
-      entry of at least three characters. Bare names match on word boundaries
-      and paths match as substrings.
+    Two kinds are reported:
 
-    ``match`` contains the original leaking text. Keep scan output out of Git.
+    - ``"home-path"`` -- a home-directory-shaped absolute path
+      (``/Users/<name>/...``, ``/home/<name>/...``, ``C:\\Users\\<name>\\...``).
+      Pattern-based, so it works on a CI runner that shares nothing with the
+      machine that wrote the record. A ``~/``-rooted path is *not* flagged:
+      it names no user.
+    - ``"identifier"`` -- one of ``extra_identifiers`` (a hostname, a login, a
+      home directory) appearing verbatim. Matched case-insensitively, on word
+      boundaries for bare names, as a substring for anything path-shaped.
+      Identifiers shorter than three characters are ignored.
+
+    The returned ``match`` contains the leaking text itself -- that is what
+    makes a finding actionable, and is also why scan *output* should not be
+    committed to the repo it scanned.
     """
     leaks: list[dict[str, Any]] = []
-    patterns = [("home-path", _HOME_PATH_RE)]
+    patterns: list[re.Pattern[str]] = []
     for identifier in extra_identifiers:
         if not identifier or len(identifier) < _MIN_IDENTIFIER_LENGTH:
             continue
@@ -232,16 +217,21 @@ def find_leaks(
         if os.sep in identifier or "/" in identifier:
             pattern = re.compile(quoted, re.IGNORECASE)
         else:
-            # A leading hyphen in 26.6.1-robb-pro still exposes robb-pro,
-            # while robb-prometheus is a different name.
+            # Asymmetric boundaries on purpose: a hyphen *before* the
+            # identifier does not make it a different word (`26.6.1-robb-pro`
+            # is a genuine leak of `robb-pro`), while a hyphen *after* it may
+            # (`robb-prometheus` is a different name).
             pattern = re.compile(rf"(?<!\w){quoted}(?![\w-])", re.IGNORECASE)
-        patterns.append(("identifier", pattern))
+        patterns.append(pattern)
 
     for line_number, line in enumerate(text.splitlines(), start=1):
-        path_text = _JSON_STRING_RE.sub(_blank_spaces, line) if "\\" in line else line
-        for kind, pattern in patterns:
-            for match in pattern.finditer(path_text if kind == "home-path" else line):
-                leaks.append({"kind": kind, "match": match[0], "line": line_number})
+        for path in find_home_paths(line):
+            leaks.append({"kind": "home-path", "match": path, "line": line_number})
+        for pattern in patterns:
+            for match in pattern.finditer(line):
+                leaks.append(
+                    {"kind": "identifier", "match": match[0], "line": line_number}
+                )
     return leaks
 
 
@@ -290,7 +280,7 @@ ENVELOPE_LINT_RECOMMENDATION = (
 #: Any absolute POSIX path with at least two components -- ``/Users/rob/x``,
 #: but equally ``/opt/build/out.def``, ``/tmp/run-3/top.gds``,
 #: ``/private/var/folders/...``. Deliberately broader than
-#: :data:`_HOME_PATH_RE`, which this module's ``scan`` subcommand uses: the
+#: :func:`find_home_paths`, which this module's ``scan`` subcommand uses: the
 #: *disclosure* question ``scan`` answers is "does this name a person", and
 #: only home-shaped paths do; the *reproducibility* question this lint answers
 #: is "does this still resolve on another checkout", and no absolute host path
