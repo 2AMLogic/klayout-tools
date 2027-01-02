@@ -17,7 +17,7 @@ from .sim_batch_observer import (
     FleetAllocations,
     JobObserver,
 )
-from .sim_errors import ShardDispatchClosed, SimError
+from .sim_errors import ShardDispatchClosed
 from .sim_set_stall import RetrySignal, _Stall, _unallocated_pending
 
 if TYPE_CHECKING:
@@ -434,8 +434,7 @@ class _ShardTracker:
     ) -> int:
         """Admit the attempt and return the number of capacity retries started."""
         with self._lock:
-            if self._closed:
-                raise SimError("batch-set member closed before the attempt started")
+            self._check_dispatch()
             self._stall_request = None
             self._allocation_records.clear()
             if resuming_interrupted:

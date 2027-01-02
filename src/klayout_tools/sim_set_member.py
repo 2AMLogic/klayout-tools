@@ -217,6 +217,27 @@ def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
     )
 
 
+def admit_resume(
+    path: str,
+    tracker: _ShardTracker,
+    used: int,
+    limit: int,
+    backoff_s: float,
+    sleep: Callable[[float], None],
+) -> bool:
+    """Back off before resume number ``used``. ``False`` if the set closed the
+    member before or during the wait: no resume may start, so the interrupted
+    report in hand is its result and keeps the finished units (#12638)."""
+    try:
+        tracker.admit_dispatch()
+        announce_resume(path, used, limit, backoff_s)
+        sleep(backoff_s)
+        tracker.admit_dispatch()
+    except ShardDispatchClosed:
+        return False
+    return True
+
+
 def cancel_stalled_job(path: str, job_id: str) -> None:
     """Withdraw a queued job through the member's provisioner, before a retry."""
     from .sim import load_request
@@ -316,9 +337,12 @@ def run_with_capacity_retries(
             signal: RetrySignal = (
                 "reported_refusal" if code in CAPACITY_CODES else "poll_timeout"
             )
-            pending, number = _withdraw_for_retry(
-                path, tracker, limit, signal, cancel, budget_s
-            )
+            try:
+                pending, number = _withdraw_for_retry(
+                    path, tracker, limit, signal, cancel, budget_s
+                )
+            except ShardDispatchClosed:
+                pending, number = [], None  # as for a member closed before the plan
             if number is None or not pending:
                 if signal == "poll_timeout":
                     _raise_exhausted_stall(path, tracker, limit, budget_s)
@@ -352,6 +376,12 @@ def _raise_exhausted_stall(
         raise SimError(not_launched_message(job_id, budget_s), code=NOT_LAUNCHED_CODE)
 
 
+def _require_pending(state: str | None) -> None:
+    """A job can start while the ones before it are being withdrawn."""
+    if state != "pending":
+        raise SimError(f"fleet state is {state or 'unknown'}")
+
+
 def _withdraw_for_retry(
     path: str,
     tracker: _ShardTracker,
@@ -375,14 +405,14 @@ def _withdraw_for_retry(
     for index, job_id in enumerate(pending):
         try:
             if index:
-                state = probe(job_id)
-                if state != "pending":
-                    raise SimError(f"fleet state is {state or 'unknown'}")
+                _require_pending(probe(job_id))
             if tracker.refresh_allocations():
                 tracker.hold_pending(pending[index:])
                 return pending[index:], None
             tracker.admit_dispatch()
             cancel(path, job_id)
+        except ShardDispatchClosed:
+            raise  # the set closed the member; no cancel was attempted
         except Exception as cause:
             if getattr(cause, "code", None) == _cancel_unsupported_code():
                 return _without_withdrawal(

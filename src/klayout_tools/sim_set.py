@@ -50,7 +50,7 @@ from .sim_set_member import (
     CAPACITY_CODES,  # noqa: F401  (re-exported)
     CAPACITY_RETRY_BACKOFF_S,
     _with_member_capacity_retries,
-    announce_resume,
+    admit_resume,
     attempt_kwargs,
     cancel_stalled_job,
     collect_partial_attach,
@@ -220,14 +220,15 @@ def _run_one(
                 cancel,
                 sleep,
             )
-            if not resume_due(report, interrupted_retries, retry_interrupted):
+            used = interrupted_retries + 1
+            backoff = CAPACITY_RETRY_BACKOFF_S * 2**interrupted_retries
+            if not (
+                resume_due(report, interrupted_retries, retry_interrupted)
+                and admit_resume(path, tracker, used, retry_interrupted, backoff, sleep)
+            ):
                 break
-            interrupted_retries += 1
-            entry["interrupted_retries"] = interrupted_retries
+            entry["interrupted_retries"] = interrupted_retries = used
             resuming = True
-            backoff = CAPACITY_RETRY_BACKOFF_S * 2 ** (interrupted_retries - 1)
-            announce_resume(path, interrupted_retries, retry_interrupted, backoff)
-            sleep(backoff)
     except Exception as exc:  # one request must never sink its siblings
         tracker.settle()  # before the manifest records it (#12160)
         jobs = tracker.outstanding_jobs

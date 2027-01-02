@@ -6222,8 +6222,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   usage error, exit `2`, without it). A resume the fleet refuses for capacity
   goes through `--capacity-retries` as usual; the two budgets are counted
   separately. After `N` retries the member reports exactly as without the flag
-  and stays resumable. Default `0` is byte-identical to before; a negative `N`
-  exits `1`.
+  and stays resumable. A member that exceeded the set's launch budget starts
+  no further resume and keeps the report it already collected. Default `0` is
+  byte-identical to before; a negative `N` exits `1`.
 - **All-or-nothing preflight** ([#4972](https://github.com/2AMLogic/klayout-tools/issues/4972)).
   Before anything is submitted, every member is resolved (with
   `--max-units-per-job` / `--max-concurrent-jobs` applied) and run through the
