@@ -196,6 +196,57 @@ def test_replaced_layout_cannot_inherit_the_clean_contact_warnings(
     assert resumed["warnings"] == fresh["warnings"]
 
 
+def test_switching_a_symlink_only_during_the_native_read_cannot_poison_resume(
+    tmp_path, monkeypatch
+):
+    from klayout_tools import extract
+    from test_lvs_abstract_contact_check import _array_gds, _lvs
+
+    expected = _lvs(tmp_path, "q_qb", abstract=True)["warnings"]
+    assert len(expected) == 1 and "BITCELL_0 " in expected[0]
+    link = tmp_path / "array.gds"
+    fault = link.rename(tmp_path / "fault.gds")
+    _array_gds(tmp_path, "clean")
+    clean = link.rename(tmp_path / "clean.gds")
+    link.symlink_to(fault)
+    path = tmp_path / "request.json"
+    request = json.loads(path.read_text())
+    request["options"]["keep_extracted"] = True
+    path.write_text(json.dumps(request))
+    preflight = extract.preflight_layout
+
+    def switch_during_read(*args, **kwargs):
+        link.unlink()
+        link.symlink_to(clean)
+        try:
+            return preflight(*args, **kwargs)
+        finally:
+            link.unlink()
+            link.symlink_to(fault)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(extract, "preflight_layout", switch_during_read)
+        saved = run_lvs(str(path))
+    request["options"]["resume_extract"] = True
+    path.write_text(json.dumps(request))
+    resumed = run_lvs(str(path))
+    assert resumed["layout_checkpoint"]["resumed"] is True
+    assert resumed["warnings"] == saved["warnings"] == expected
+
+
+def test_changing_only_layout_metadata_does_not_invalidate_the_read(pads, monkeypatch):
+    source = pads / "layout" / "pads.gds"
+    extract = lvs.extract_netlist_from_layout
+
+    def change_metadata(*args, **kwargs):
+        source.chmod(source.stat().st_mode ^ 0o100)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(lvs, "extract_netlist_from_layout", change_metadata)
+    assert _run(keep_extracted=True)["status"] == "match"
+    assert _run(resume_extract=True)["layout_checkpoint"]["resumed"]
+
+
 @pytest.mark.parametrize("change", ["truncated", "edited", "legacy"])
 def test_resume_requires_the_retained_netlists_exact_bytes(pads, change):
     _run(keep_extracted=True)

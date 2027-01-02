@@ -56,6 +56,11 @@ if TYPE_CHECKING:
     from .decks import DiodeDevice
     from .decks.extraction_resistor_well import ResistorWell
 
+    ResolvedResistor = tuple[
+        ResistorDevice, kdb.Region, kdb.Region, tuple[kdb.Region, kdb.Region] | None
+    ]
+    DiodeRegions = tuple[DiodeDevice, kdb.Region, kdb.Region]
+
 
 def sever_terminal_enclosure_bands(
     layout: kdb.Layout,
@@ -178,19 +183,7 @@ def _resolve_resistors(
     metals: list[kdb.Region],
     dummy: kdb.Region,
 ) -> tuple[
-    list[
-        tuple[
-            ResistorDevice,
-            kdb.Region,
-            kdb.Region,
-            tuple[kdb.Region, kdb.Region] | None,
-        ]
-    ],
-    kdb.Region,
-    kdb.Region,
-    list[kdb.Region],
-    kdb.Region,
-    int,
+    list[ResolvedResistor], kdb.Region, kdb.Region, list[kdb.Region], kdb.Region, int
 ]:
     """Resolve the deck's drawn-resistor declarations against this layout.
 
@@ -250,14 +243,7 @@ def _resolve_resistors(
         bases,
     )
 
-    resistors: list[
-        tuple[
-            ResistorDevice,
-            kdb.Region,
-            kdb.Region,
-            tuple[kdb.Region, kdb.Region] | None,
-        ]
-    ] = []
+    resistors: list[ResolvedResistor] = []
     for spec, body, terminal_layer, split in recognised:
         if split is not None:
             resistors.append((spec, body, split[1] | split[2], (split[1], split[2])))
@@ -429,9 +415,46 @@ def diode_junction_regions(
     return anode, cathode
 
 
+def resolve_diodes(
+    layout: kdb.Layout, cell: kdb.Cell, deck: ExtractionDeck, dummy: kdb.Region
+) -> tuple[list[DiodeRegions], list[DiodeRegions], int]:
+    """Return recognised terminals, all candidates for near misses, and drops.
+
+    Flat extraction and pin tracing must enable the same deep wells. A
+    Schottky cathode only introduces a well when both terminals survive
+    the dummy cut. Count covered junctions by overlap, since several diode
+    flavours can share a marker (#542).
+    """
+    import klayout.db as kdb
+
+    recognised: list[DiodeRegions] = []
+    candidates: list[DiodeRegions] = []
+    dropped = 0
+    for diode in deck.diodes:
+        if diode.anode is None and diode.cathode is None:
+            raise ExtractError(
+                f"diode '{diode.name}': at most one of anode/cathode may be "
+                "None (the substrate-formed terminal) -- a diode with neither "
+                "terminal drawn cannot be recognised"
+            )
+        anode, cathode = diode_junction_regions(layout, cell, diode)
+        if not dummy.is_empty():
+            dropped += sum(
+                (kdb.Region(component) - dummy).is_empty()
+                for component in (anode & cathode).merged().each()
+            )
+            anode = anode - dummy
+            cathode = cathode - dummy
+        terminals = (diode, anode, cathode)
+        candidates.append(terminals)
+        if not anode.is_empty() and not cathode.is_empty():
+            recognised.append(terminals)
+    return recognised, candidates, dropped
+
+
 def connect_diode_terminals(
     l2n: kdb.LayoutToNetlist,
-    diodes: list[tuple[DiodeDevice, kdb.Region, kdb.Region]],
+    diodes: list[DiodeRegions],
     deck: ExtractionDeck,
     contact: kdb.Region,
     nwell: kdb.Region,

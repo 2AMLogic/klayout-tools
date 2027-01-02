@@ -5757,9 +5757,11 @@ for tens of minutes with no output, which looks identical to a hang.
   order. A directory contributes its `.lef` and `.tlef` files in filename
   order. The first definition of each macro wins. Changing a pin point, LEF
   content or file order causes fresh extraction and recomputes any requested
-  contact warnings. If the layout file changes during extraction,
-  `keep_extracted` fails and leaves any previous checkpoint intact. Retry
-  once the layout is stable. Re-run the same request with
+  contact warnings. With `keep_extracted`, inline extraction and hashing
+  use the same private copy, which needs temporary space for one layout
+  file. If the requested file's contents differ from that copy at publication,
+  LVS fails and leaves any previous checkpoint intact. Retry once the
+  layout is stable. Re-run the same request with
   `options.resume_extract: true` and the netlist is read
   back instead of extracting: `klt lvs: extract_layout resumed from <path>`
   on stderr (any progress mode but `--no-progress`), and the report's
@@ -6038,13 +6040,13 @@ see what a contact joins, compare those placements without abstraction.
 **What counts as internal metal.** Before the cell's devices are erased, the
 check traces the cell's own wiring from each pin extraction resolves for it
 (in-cell labels, `abstract_cell_pins`, `abstract_cell_lef` ports), through
-diffusion (split at each gate), poly, taps, contacts, metals and routing
+diffusion (split at gates and well boundaries), poly, taps, contacts, metals and routing
 vias. It follows the same rules as flat extraction:
 
 - A [reserved region](extract.md#black-box--abstract-regions-issue-293)
   on layers 990–999, any datatype, cuts both cell and parent conductors
   before device recognition. A region drawn over one placement affects
-  only the wiring it covers.
+  only the wiring it covers. A label on the boundary is masked too.
 - A tap, drawn (SKY130) or derived from implants (GF180MCU, SG13G2,
   SG13CMOS5L), joins its contacts to the other taps in the same well or in
   the same substrate. Two pads joined only that way can both reach a metal
@@ -6052,6 +6054,8 @@ vias. It follows the same rules as flat extraction:
 - A recognised device ends the wire. The body of a marked resistor (poly,
   diffusion or metal) and the winding of a recognised inductor do not
   conduct, so the far end is internal unless it has a pin of its own.
+  Contacts on the same terminal can still reach one another, including
+  through a Schottky diode's cathode well or an eFuse's anode.
 - A MiM capacitor's top-plate via does not connect to the bottom plate under
   it, whether the cell or the parent draws the via. The trace follows the
   deck's declared via to the upper metal, including a dedicated via such

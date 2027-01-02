@@ -146,10 +146,21 @@ def extraction_identity(
     }
 
 
-def layout_revision(path: str) -> tuple[int, ...]:
-    """Detect replacement or rewriting between KLayout's read and hashing."""
-    stat = os.stat(path)
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+@contextmanager
+def checkpoint_layout(path: str, keep: bool) -> Iterator[str]:
+    """Give all native reads and the checkpoint hash one private input.
+
+    KLayout opens a pathname. Even identical file metadata before and after
+    extraction cannot detect a symlink or directory switched just for that
+    open. Keep the stream's basename and remove the copy on every exit.
+    """
+    if not keep:
+        yield path
+        return
+    with tempfile.TemporaryDirectory() as directory:
+        snapshot = os.path.join(directory, os.path.basename(path))
+        shutil.copyfile(path, snapshot)
+        yield snapshot
 
 
 def publish_checkpoint(
@@ -158,7 +169,7 @@ def publish_checkpoint(
     *,
     top: str,
     layout_path: str,
-    expected_revision: tuple[int, ...] | None,
+    layout_input: str,
     deck: str,
     extraction: dict[str, Any],
     state: dict[str, Any],
@@ -183,10 +194,10 @@ def publish_checkpoint(
             raise LvsError(
                 f"could not write extracted netlist '{path}': {exc}"
             ) from exc
-        # The native reader and the digest open the path independently.
-        # Check after hashing, before publishing either half of the pair.
-        layout_sha256 = sha256_file_required(layout_path)
-        if layout_revision(layout_path) != expected_revision:
+        # Bind the sidecar to the stream actually read. Also refuse to
+        # replace an existing pair if the requested file has since changed.
+        layout_sha256 = sha256_file_required(layout_input)
+        if sha256_file_required(layout_path) != layout_sha256:
             raise LvsError(
                 f"layout changed during extraction: '{layout_path}'. "
                 "No checkpoint was published. Retry with a stable layout."

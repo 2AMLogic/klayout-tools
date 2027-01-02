@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING
 from ._annotation import is_reserved_annotation_layer
 from ._layout import complement_well_tie
 from ._layout import region as _region
+from .erc_islands import partition_region_by_islands, sorted_islands
+from .extract_mos_capacitor import _resolve_mos_capacitors
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
-    from .decks import ExtractionDeck
+    from .decks import ExtractionDeck, MosCapacitorDevice
 
 
 def black_box_mask(layout: kdb.Layout, cell: kdb.Cell) -> kdb.Region:
@@ -94,6 +96,37 @@ def derived_taps(
     return taps
 
 
+def split_mos_active(
+    active: kdb.Region, nwell: kdb.Region, poly: kdb.Region
+) -> tuple[
+    tuple[kdb.Region, kdb.Region, kdb.Region],
+    tuple[kdb.Region, kdb.Region, kdb.Region],
+]:
+    """Return (active, gate, source/drain) for NMOS and PMOS separately.
+
+    Even where their drawn diffusion abuts, opposite sides of the well
+    boundary are distinct conductors. Each gate then splits its own side.
+    """
+    nfet = active - nwell
+    pfet = active & nwell
+    return (nfet, nfet & poly, nfet - poly), (pfet, pfet & poly, pfet - poly)
+
+
+def connect_mos_capacitors(
+    l2n: kdb.LayoutToNetlist,
+    mos_capacitors: list[tuple[MosCapacitorDevice, kdb.Region, kdb.Region]],
+    poly: kdb.Region,
+    contact: kdb.Region,
+) -> None:
+    """Wire each capacitor's gate into ``poly`` and its diffusion into
+    ``contact`` (issue #2919), as the MOS gate/SD regions are."""
+    for _cap, gate, sd in mos_capacitors:
+        l2n.connect(sd)
+        l2n.connect(gate)
+        l2n.connect(gate, poly)
+        l2n.connect(sd, contact)
+
+
 def connect_tap_ties(
     l2n: kdb.LayoutToNetlist,
     nwell: kdb.Region,
@@ -113,6 +146,55 @@ def connect_tap_ties(
     l2n.connect(tap, contact)
     for substrate_slice in substrate_slices:
         l2n.connect(substrate_slice, contact)
+
+
+def connect_cell_diffusion(
+    l2n: kdb.LayoutToNetlist,
+    layout: kdb.Layout,
+    cell: kdb.Cell,
+    deck: ExtractionDeck,
+    active: kdb.Region,
+    poly: kdb.Region,
+    nwell: kdb.Region,
+    contact: kdb.Region,
+    dummy: kdb.Region,
+    mask: kdb.Region,
+) -> None:
+    """Trace a cell's diffusion without extracting devices.
+
+    Remove capacitor islands and derived taps before splitting MOS diffusion.
+    Each isolated substrate has its own global, as in flat extraction.
+    """
+    mos_caps, active, _, _ = _resolve_mos_capacitors(
+        layout, cell, deck, active, poly, nwell, dummy
+    )
+    tap = derived_taps(layout, cell, deck, active, poly, nwell)
+    if tap is None:
+        tap = _region(layout, cell, deck.tap) - mask
+    else:
+        active = active - tap
+
+    for name, (_, gate, sd) in zip(
+        ("nfet_sd", "pfet_sd"), split_mos_active(active, nwell, poly), strict=True
+    ):
+        # Diffusion resistor heads find these same registered layers by name.
+        l2n.register(sd, name)
+        l2n.connect(sd)
+        l2n.connect(sd, contact)
+        l2n.connect(gate)
+        l2n.connect(gate, poly)
+    connect_mos_capacitors(l2n, mos_caps, poly, contact)
+
+    islands = sorted_islands(
+        _region(layout, cell, deck.substrate_isolation),
+        nwell if deck.substrate_isolation_needs_nwell_ring else None,
+    )
+    shared, isolated = partition_region_by_islands(tap - nwell, islands)
+    l2n.connect(nwell)
+    connect_tap_ties(l2n, nwell, tap, contact, (shared, *isolated))
+    l2n.connect_global(shared, deck.substrate_net)
+    for index, ties in enumerate(isolated):
+        l2n.connect_global(ties, f"{deck.substrate_net}_iso{index}")
 
 
 def connect_metal_stack(

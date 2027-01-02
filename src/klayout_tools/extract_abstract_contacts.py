@@ -37,22 +37,28 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from ._layout import ActiveIndex
 from ._layout import region as _region
-from .erc_islands import partition_region_by_islands, sorted_islands
 from .extract_abstract import (
     _matches_abstract_pattern,
     _resolve_abstract_cell_pins,
     _sanitize_instance_name,
 )
-from .extract_cap_top_plate import register_capacitors
+from .extract_cap_top_plate import (
+    _exclude_capacitor_top_via_overlap,
+    register_capacitors,
+)
 from .extract_core_connectivity import (
     black_box_mask,
+    connect_cell_diffusion,
     connect_metal_stack,
-    connect_tap_ties,
-    derived_taps,
 )
 from .extract_inductors import cut_inductor_windings, port_layers
-from .extract_mos_capacitor import _resolve_mos_capacitors
-from .extract_passive_regions import device_cut_conductors
+from .extract_passive_regions import (
+    _resolve_resistors,
+    connect_diode_terminals,
+    resolve_diodes,
+)
+from .extract_resistor_well import register_resistor_wells
+from .extract_split_terminal import connect_terminals, register_resistor
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -61,6 +67,7 @@ if TYPE_CHECKING:
 
     from .decks import ExtractionDeck
     from .extract_abstract import LefMacros
+    from .extract_passive_regions import ResolvedResistor
 
     Layer = tuple[int, int]
     #: One contact: (parent layer, internal layers, where in top-cell dbu).
@@ -93,6 +100,7 @@ class _Conductors(NamedTuple):
     active: kdb.Region
     metals: list[kdb.Region]
     vias: list[kdb.Region]
+    resistors: list[ResolvedResistor]
     #: One inductor port pin each, with the metal levels it joins.
     ports: list[tuple[kdb.Region, list[int]]]
 
@@ -115,16 +123,18 @@ def _conductors(
     bodies, MiM top-plate vias over the bottom plate (#364) and inductor
     windings. An inductor's port pin stays a conductor on each metal it
     joins. A level no device cuts is returned as the region passed in."""
-    poly, active, metals, vias = device_cut_conductors(
+    resistors, poly, active, metals, _, _ = _resolve_resistors(
         layout,
         cell,
         deck,
         _unmasked(_region(layout, cell, deck.poly), mask),
         _unmasked(_region(layout, cell, deck.active), mask),
         [_unmasked(metal, mask) for metal in metals],
-        [_unmasked(via, mask) for via in vias],
+        _region(layout, cell, deck.dummy),
     )
+    vias = [_unmasked(via, mask) for via in vias]
     metals, vias, inductors = cut_inductor_windings(layout, cell, deck, metals, vias)
+    vias = _exclude_capacitor_top_via_overlap(layout, cell, deck, vias)
     metals = list(metals)
     ports: list[tuple[kdb.Region, list[int]]] = []
     for found in inductors:
@@ -140,29 +150,7 @@ def _conductors(
             ports.append((port, levels))
             for level in levels:
                 metals[level] = metals[level] + port
-    return _Conductors(poly, active, metals, vias, ports)
-
-
-def _connect_taps(
-    l2n: kdb.LayoutToNetlist,
-    layout: kdb.Layout,
-    cell: kdb.Cell,
-    deck: ExtractionDeck,
-    nwell: kdb.Region,
-    tap: kdb.Region,
-    contact: kdb.Region,
-) -> None:
-    """Join each tap to its contacts, and through its well or the substrate
-    to the other taps there. An isolated p-well is a substrate of its own."""
-    islands = sorted_islands(
-        _region(layout, cell, deck.substrate_isolation),
-        nwell if deck.substrate_isolation_needs_nwell_ring else None,
-    )
-    shared, isolated = partition_region_by_islands(tap - nwell, islands)
-    l2n.connect(nwell)
-    connect_tap_ties(l2n, nwell, tap, contact, (shared, *isolated))
-    for index, ties in enumerate((shared, *isolated)):
-        l2n.connect_global(ties, f"{deck.substrate_net}_{index}")
+    return _Conductors(poly, active, metals, vias, resistors, ports)
 
 
 def internal_conductors(
@@ -177,15 +165,16 @@ def internal_conductors(
     connects to none of its pins, per layer, in cell-local coordinates.
 
     Must run before the cell's device layers are erased. Trace diffusion
-    split at the gate, poly, drawn or derived taps, contacts, metals and
-    routing vias, with the recognised devices cut out (:func:`_conductors`).
+    split at gates and well edges, poly, drawn or derived taps, contacts,
+    metals and routing vias. A device terminal can join several contacts
+    even when its body has been cut from the conductor.
     A pin's access point marks the conductor on its own layer. A LEF port
     with no layer role marks every metal and the poly
     under it. A pin bound to a well or the substrate marks no metal.
     """
     import klayout.db as kdb
 
-    poly, active, metals, vias, ports = _conductors(
+    poly, active, metals, vias, resistors, ports = _conductors(
         layout,
         cell,
         deck,
@@ -196,25 +185,28 @@ def internal_conductors(
     contact = _unmasked(_region(layout, cell, deck.contact), mask)
     nwell = _unmasked(_region(layout, cell, deck.nwell), mask)
     dummy = _region(layout, cell, deck.dummy)
-    gate = active & poly
-    source_drain = active - poly
-    if deck.tap is not None:
-        tap = _unmasked(_region(layout, cell, deck.tap), mask)
-    else:
-        # As in flat extraction, a MOS capacitor's diffusion is never a tie.
-        uncapped = _resolve_mos_capacitors(
-            layout, cell, deck, active, poly, nwell, dummy
-        )[1]
-        tap = derived_taps(layout, cell, deck, uncapped, poly, nwell) or kdb.Region()
-        source_drain -= tap
-
     l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, cell, []))
-    for conductor in (source_drain, gate, poly, contact):
-        l2n.connect(conductor)
-    l2n.connect(gate, poly)
-    l2n.connect(source_drain, contact)
+    l2n.connect(poly)
+    l2n.connect(contact)
     l2n.connect(poly, contact)
-    _connect_taps(l2n, layout, cell, deck, nwell, tap, contact)
+    connect_cell_diffusion(
+        l2n, layout, cell, deck, active, poly, nwell, contact, dummy, mask
+    )
+    diodes, _, _ = resolve_diodes(layout, cell, deck, dummy)
+    wells = register_resistor_wells(
+        l2n,
+        layout,
+        cell,
+        deck,
+        contact,
+        {},
+        resistors,
+        diode_wells=(d.cathode_well for d, _, _ in diodes if d.cathode_well),
+    )
+    connect_diode_terminals(l2n, diodes, deck, contact, nwell, wells)
+    for index, (spec, body, terminal, _) in enumerate(resistors):
+        register_resistor(l2n, index, spec, body, terminal, deck.active)
+    connect_terminals(l2n, resistors, contact)
     connect_metal_stack(l2n, contact, metals, vias, [])
     register_capacitors(l2n, layout, cell, deck, metals, dummy, extract_devices=False)
     for port, levels in ports:
@@ -234,6 +226,10 @@ def internal_conductors(
     )[0]
     for _name, points in pins:
         for point, role in points:
+            # Flat extraction drops a label even on the mask boundary, where
+            # probe_net can still see the cut conductor's edge.
+            if any(polygon.inside(point) for polygon in mask.each()):
+                continue
             probed = [*metals, poly] if role is None else probed_by_role.get(role, [])
             for conductor in probed:
                 net = l2n.probe_net(conductor, point)
@@ -275,7 +271,7 @@ def _placement_trace(
     def lookup(trans: kdb.ICplxTrans) -> dict[Layer, kdb.Region]:
         if masks is None:
             return trace(())
-        local = masks.intersect(kdb.Region(trans * cell.bbox()))
+        local = masks.intersect(kdb.Region((trans * cell.bbox()).enlarged(1)))
         return trace(tuple(local.transformed(trans.inverted()).each()))
 
     return lookup

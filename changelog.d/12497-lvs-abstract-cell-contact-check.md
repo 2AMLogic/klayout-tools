@@ -17,3 +17,6 @@
   inline extraction only: refused beside `layout.netlist`, without
   `abstract_cells`, and by the `klayout-runset` engine. It does not examine
   parent poly or diffusion, or contact between two abstracted placements.
+  With `options.keep_extracted`, inline LVS reads a temporary copy of the
+  layout so the checkpoint records the exact bytes extracted. If the input
+  content differs at publication, LVS fails and keeps the previous checkpoint.

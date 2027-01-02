@@ -168,7 +168,6 @@ from ._report_verify_hints import positional_input_hash_check
 from .build_identity import require_supported_klayout
 from .deck_module_replay import deck_drift_result
 from .decks import (
-    DiodeDevice,
     ExtractionDeck,
     MosCapacitorDevice,
     ParasiticsDeck,
@@ -241,8 +240,10 @@ from .extract_cap_top_plate import capacitor_plate_regions as capacitor_plate_re
 from .extract_core_connectivity import (
     black_box_mask,
     connect_metal_stack,
+    connect_mos_capacitors,
     connect_tap_ties,
     derived_taps,
+    split_mos_active,
 )
 from .extract_declared_ports import (
     ResistancePort,
@@ -390,7 +391,7 @@ from .extract_passive_regions import (
     _resolve_resistors,
     _unselected_capacitor_variant_warnings,
     connect_diode_terminals,
-    diode_junction_regions,
+    resolve_diodes,
 )
 from .extract_passive_regions import (
     capacitor_top_via_overlap_region as capacitor_top_via_overlap_region,
@@ -4588,21 +4589,6 @@ def _extract_mos_capacitors(
         )
 
 
-def _connect_mos_capacitors(
-    l2n: kdb.LayoutToNetlist,
-    mos_capacitors: list[tuple[MosCapacitorDevice, kdb.Region, kdb.Region]],
-    poly: kdb.Region,
-    contact: kdb.Region,
-) -> None:
-    """Wire each capacitor's gate into ``poly`` and its diffusion into
-    ``contact`` (issue #2919), as the MOS gate/SD regions are."""
-    for _cap, gate, sd in mos_capacitors:
-        l2n.connect(sd)
-        l2n.connect(gate)
-        l2n.connect(gate, poly)
-        l2n.connect(sd, contact)
-
-
 def _netlist_extractor(deck: ExtractionDeck) -> Callable[..., Any]:
     """The netlist-extraction function for ``deck``: the FinFET recogniser
     (:func:`klayout_tools.extract_finfet.extract_netlist_tuple`, issue #2761)
@@ -5258,19 +5244,9 @@ def _extract_netlist(
             active = remaining
         flavour_active.append(claimed)
 
-    # NMOS is active outside the well; PMOS is active inside it -- KLayout's
-    # standard "well marks the flip side" MOS-splitting idiom (see
-    # `ExtractionDeck`'s docstring). Splitting SD from the gate polygon
-    # (rather than passing the undivided active region) is required by
-    # `DeviceExtractorMOS4Transistor`'s "SD" input contract: it expects two
-    # disjoint source/drain polygons per gate, which only exist once the
-    # gate area is subtracted out.
-    nfet_active = active - nwell
-    pfet_active = active & nwell
-    nfet_gate = nfet_active & poly
-    pfet_gate = pfet_active & poly
-    nfet_sd = nfet_active - poly
-    pfet_sd = pfet_active - poly
+    (nfet_active, nfet_gate, nfet_sd), (_, pfet_gate, pfet_sd) = split_mos_active(
+        active, nwell, poly
+    )
 
     # Per-isolated-region substrate scoping (issue #1128): when the deck
     # declares `substrate_isolation` (e.g. gf180mcu's DNWELL), NMOS bodies
@@ -5742,84 +5718,19 @@ def _extract_netlist(
     )
     dummy_devices_dropped += bipolar_dummy_dropped
 
-    # Junction-diode device recognition (issue #542): each of the deck's
-    # optional `diodes` entries (see `DiodeDevice` in `decks/__init__.py`)
-    # builds its two terminal regions -- both scoped to the PDK's diode
-    # device-mark layer and narrowed by per-terminal implant
-    # `requires`/`excludes` -- and hands them to KLayout's native
-    # `DeviceExtractorDiode`, which forms the device from their geometric
-    # overlap. Without this, a discrete PN/ESD-clamp diode extracts as no
-    # device at all (nothing recognises the diffusion-in-well junction), so
-    # `klt lvs` cannot verify any diode-based clamp.
-    #
-    # `diode_regions` carries the built regions through to the connectivity
-    # section below (registration/extraction must happen once per entry,
-    # before any layer can be used in a `connect()` call), mirroring
-    # `bipolar_regions` above.
-    #
-    # `diode_terminals` (issue #2365) collects *every* entry's two terminal
-    # regions -- recognised or not -- for the near-miss diagnostic run right
-    # after this loop (`_collect_diode_near_miss_warnings`). A diode is
-    # recognised only where every member of its marker/terminal/`requires`
-    # set covers the same geometry, so a layout one layer short of that set
-    # extracted as `device_count: 0` with an empty `warnings[]` -- a result
-    # indistinguishable from "this layout legitimately contains no diodes".
-    diode_regions: list[tuple[DiodeDevice, kdb.Region, kdb.Region]] = []
-    diode_terminals: list[tuple[DiodeDevice, kdb.Region, kdb.Region]] = []
-    for diode in deck.diodes:
-        # Deck-authoring validation, checked unconditionally (like the
-        # capacitor block's own `top_plate_via` pairing check) so a mistake
-        # in a deck module surfaces even on a diode-free layout: a diode
-        # with *no* drawn terminal at all has nothing to overlap and would
-        # silently extract nothing.
-        if diode.anode is None and diode.cathode is None:
-            raise ExtractError(
-                f"diode '{diode.name}': at most one of anode/cathode may be "
-                "None (the substrate-formed terminal) -- a diode with neither "
-                "terminal drawn cannot be recognised"
-            )
-
-        anode_region, cathode_region = diode_junction_regions(layout, top_cell, diode)
-
-        # Dummy-device suppression (issue #295, extended to resistors and
-        # bipolars in #462, to diodes here): count and cut whole recognised
-        # junctions covered by the deck's `dummy` marker. Counting is done
-        # against the *recognised junction* (the anode/cathode overlap --
-        # exactly what `DeviceExtractorDiode` turns into a device) rather
-        # than against the raw marker layer, because a deck may declare
-        # several diode flavours sharing one device-mark layer (gf180mcu
-        # declares two on `diode_mk`); counting marker components would
-        # then charge the same dummy device once per declared flavour.
-        # A junction only partially covered survives as a clean geometric
-        # cut, matching the MOS/bipolar behaviour.
-        if not dummy.is_empty():
-            for component in (anode_region & cathode_region).merged().each():
-                if (kdb.Region(component) - dummy).is_empty():
-                    dummy_devices_dropped += 1
-            anode_region = anode_region - dummy
-            cathode_region = cathode_region - dummy
-
-        # Recorded unconditionally, post-dummy-cut: the near-miss diagnostic
-        # below needs the *final* terminal regions of every entry, including
-        # the ones the guard just below skips (issue #2365).
-        diode_terminals.append((diode, anode_region, cathode_region))
-
-        if anode_region.is_empty() or cathode_region.is_empty():
-            # No diode marker (or no matching implant geometry) drawn
-            # anywhere on this layout -- the common case. Registering and
-            # extracting empty regions would be a no-op anyway, but skipping
-            # keeps a diode-free layout's extraction bit-for-bit what it was
-            # before this feature existed, the same guard the capacitor
-            # block below applies.
-            continue
-
+    # Keep all candidates for near misses (#2365). Only surviving pairs
+    # contribute devices and their well connections (#542).
+    diode_regions, diode_terminals, diode_dropped = resolve_diodes(
+        layout, top_cell, deck, dummy
+    )
+    dummy_devices_dropped += diode_dropped
+    for diode, anode_region, cathode_region in diode_regions:
         l2n.register(anode_region, f"{diode.name}_anode")
         l2n.register(cathode_region, f"{diode.name}_cathode")
         l2n.extract_devices(
             kdb.DeviceExtractorDiode(diode.name),
             {"P": anode_region, "N": cathode_region},
         )
-        diode_regions.append((diode, anode_region, cathode_region))
 
     # Junction-diode near misses (issue #2365) -- folded into `warnings`
     # further below, alongside `unmodelled_device_warnings`. The diagnostic
@@ -5990,7 +5901,7 @@ def _extract_netlist(
     l2n.connect(contact)
     l2n.connect(nfet_sd, contact)
     l2n.connect(pfet_sd, contact)
-    _connect_mos_capacitors(l2n, mos_capacitors, poly, contact)
+    connect_mos_capacitors(l2n, mos_capacitors, poly, contact)
     for f_nfet_sd, f_pfet_sd in zip(flavour_nfet_sd, flavour_pfet_sd, strict=True):
         l2n.connect(f_nfet_sd, contact)
         l2n.connect(f_pfet_sd, contact)

@@ -89,6 +89,18 @@ def test_parent_reservation_cuts_poly_only_in_the_mirrored_placement():
     assert "parent 34/0 on internal 34/0 at (2.300, -5.200) um" in warning
 
 
+def test_label_touching_a_reserved_edge_no_longer_marks_the_pad():
+    # In the mirrored copy, stop just short of A's label, then touch it.
+    # Metal, contact and poly still reach the second pad in both cases.
+    def check(end):
+        return _warnings(*_leaf_layout([((994, 0), 0, (0, 0, end, 400))]))
+
+    assert check(199) == []
+    (warning,) = check(200)
+    assert "1 of 3 placement(s)" in warning and "LEAF_0 " in warning
+    assert "at (2.300, -5.200) um" in warning
+
+
 def test_reserved_parent_contact_does_not_reach_internal_metal():
     stub = (CONTACT, 1, N2_PAD)
     assert _warnings(*_leaf_layout([stub]))

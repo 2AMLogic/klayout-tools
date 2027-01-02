@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import klayout.db as kdb
 import pytest
@@ -23,6 +24,8 @@ from klayout_tools.extract_abstract_contacts import parent_contact_warnings
 from klayout_tools.lvs import run_lvs
 from test_abstract_capacitor_top_via import _mim_macro_layout
 from test_extract_sg13g2_inductor import TOPMETAL2, TOPMETAL2_TEXT, _add_winding
+from test_lvs_abstract_contact_check import _lvs, _nets
+from test_lvs_gf180mcu_efuse import _draw_fuse
 
 FIELD = "abstract_cell_contact_check"
 NWELL, ACTIVE, NPLUS, PPLUS = (21, 0), (22, 0), (32, 0), (31, 0)
@@ -75,6 +78,110 @@ class _Compare:
         report = run_lvs(str(request))
         nets = report["counts"]["nets"]
         return report["status"], (nets["layout"], nets["reference"]), report["warnings"]
+
+
+def test_abutting_diffusions_across_a_well_do_not_join_q_to_vss(tmp_path):
+    # The n+ diffusion on Q abuts the p+ diffusion on VSS exactly at the
+    # well edge. Only the parent's Metal1 bridge shorts them.
+    left = (-6200, 6800, -5500, 8200)
+    right = (-5500, 6800, -4800, 8200)
+    shapes = [
+        ((22, 0), left),
+        ((32, 0), left),
+        ((22, 0), right),
+        ((31, 0), right),
+        ((21, 0), (-5500, 6500, -4500, 8500)),
+        ((33, 0), (-6060, 7940, -5940, 8060)),
+        ((33, 0), (-5060, 6940, -4940, 7060)),
+    ]
+    for fault, expected in (
+        ("clean", ("match", (16, 16))),
+        ("q_vss", ("mismatch", (15, 16))),
+    ):
+        flat = _lvs(tmp_path, fault, abstract=False, at=(1, 1), leaf_shapes=shapes)
+        assert (flat["status"], _nets(flat)) == expected
+        report = _lvs(tmp_path, fault, abstract=True, at=(1, 1), leaf_shapes=shapes)
+        assert (report["status"], _nets(report)) == ("match", (8, 8))
+        if fault == "clean":
+            assert report["warnings"] == []
+        else:
+            (warning,) = report["warnings"]
+            assert "1 of 4 placement(s)" in warning and "BITCELL_3 " in warning
+            assert "at (29.025, 19.975) um" in warning
+
+
+def _subtract(layout, cell, layer, *box):
+    shapes = cell.shapes(layout.layer(*layer))
+    kept = kdb.Region(shapes) - kdb.Region(kdb.Box(*box))
+    shapes.clear()
+    shapes.insert(kept)
+
+
+def _flat_probe_labels(tmp_path, layout, leaf, point):
+    """Which pin shares the second pad's net in the unabstracted cell?
+
+    A floating stub alone does not change the flat verdict. Label the pad
+    in a separate copy so the probe never becomes an abstract pin.
+    """
+    copy = layout.dup()
+    cell = copy.cell(leaf.name)
+    _label(copy, cell, M1_LABEL, "PROBE", *point)
+    gds = tmp_path / "probe.gds"
+    cell.write(str(gds))
+    report = run_extract(str(gds), "gf180mcu", output=str(tmp_path / "probe.spice"))
+    labels = [{p["text"] for p in net["label_positions_um"]} for net in report["nets"]]
+    (probed,) = [names for names in labels if "PROBE" in names]
+    return probed
+
+
+@pytest.mark.parametrize("device", ["schottky", "efuse"])
+def test_two_pads_on_one_device_terminal_share_the_pin_only_with_contacts(
+    tmp_path, device
+):
+    layout = kdb.Layout()
+    if device == "schottky":
+        layout.read(str(Path(__file__).parent / "fixtures/gf180mcu_sc_diode/m1.oas"))
+        leaf = layout.top_cell()
+        # Cut the strap between the cathode pickups, leaving the deep well.
+        _subtract(layout, leaf, M1, 400, -500, 1500, 0)
+        pins = [("K", 180, 12000), ("A", 950, 12000)]
+        for pin in pins:
+            _label(layout, leaf, M1_LABEL, *pin)
+        probe, terminal = (1720, 12000), "K"
+        stub = (1600, 19600, 1800, 21000)
+        contacts = (1500, 0, 1900, 20000)
+        location = "(1.700, 19.800)"
+    else:
+        leaf = layout.create_cell("FUSE")
+        _draw_fuse(layout, leaf, 0, ("A", "C"))
+        # Two separate Metal1 pads on the same poly anode.
+        _subtract(layout, leaf, M1, 1200, 700, 1450, 1600)
+        _rect(layout, leaf, CONTACT, 600, 785, 820, 1005)
+        pins = [("A", 1000, 1100), ("C", 4500, 1100)]
+        probe, terminal = (1700, 1200), "A"
+        stub = (1500, 1100, 1900, 2200)
+        contacts = (1500, 700, 1900, 1100)
+        location = "(1.700, 1.317)"
+
+    top = layout.create_cell("TOP")
+    top.insert(kdb.CellInstArray(leaf.cell_index(), kdb.Trans()))
+    for name, x, y in pins:
+        _rect(layout, top, M1, x - 50, y - 50, x + 50, y + 50)
+        _label(layout, top, M1_LABEL, name, x, y)
+    compare = _Compare(tmp_path, layout, "gf180mcu", leaf.name)
+    assert compare(abstract=True) == ("match", (2, 2), [])
+    _rect(layout, top, M1, *stub)
+    assert compare(abstract=False)[:2] == ("match", (2, 2))
+    assert _flat_probe_labels(tmp_path, layout, leaf, probe) == {"PROBE", terminal}
+    assert compare(abstract=True) == ("match", (2, 2), [])
+
+    # Without the pickup contacts the same parent wire lands on an island.
+    _subtract(layout, leaf, CONTACT, *contacts)
+    assert _flat_probe_labels(tmp_path, layout, leaf, probe) == {"PROBE"}
+    status, nets, warnings = compare(abstract=True)
+    assert (status, nets) == ("match", (2, 2))
+    (warning,) = warnings
+    assert f"parent 34/0 on internal 34/0 at {location} um" in warning
 
 
 def _coil(*, marked: bool = True, leads: bool = True) -> tuple[kdb.Layout, kdb.Cell]:
