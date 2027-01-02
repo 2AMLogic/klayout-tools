@@ -8,18 +8,22 @@ pipe is the test's own, so what was sent before and after the signal is exact.
 from __future__ import annotations
 
 import contextvars
+import io
 import multiprocessing
 import os
 import signal
 import threading
 import time
+from functools import partial
 
+import klayout.db as kdb
 import pytest
 
-from klayout_tools import extract_finfet_steps, lvs_interrupt, lvs_supervisor
+from klayout_tools import lvs_interrupt, lvs_supervisor
+from klayout_tools.extract_finfet_steps import counted_step
 from klayout_tools.extract_progress import StageTimer, active_timer, stage
 from klayout_tools.lvs_base import LvsError
-from klayout_tools.lvs_interrupt import Interrupted, StageChange, StepCounts, publish
+from klayout_tools.lvs_interrupt import Interrupted, StageChange, publish
 from test_lvs_interrupt import _swallow, handled, needs_fork_and_signals  # noqa: F401
 
 pytestmark = [*needs_fork_and_signals, pytest.mark.usefixtures("handled")]
@@ -30,8 +34,8 @@ def test_what_the_worker_sent_before_the_signal_is_read_first(truncated):
     reader, writer = multiprocessing.Pipe(duplex=False)
     with reader, writer, lvs_interrupt.armed(), lvs_interrupt.signals():
         started = time.monotonic()
-        publish(writer, StageChange("device_combination", started - 5))
-        publish(writer, StepCounts("device_combination", {"devices": 4, "nets": 9}))
+        counts = {"devices": 4, "nets": 9}
+        publish(writer, StageChange("device_combination", started - 5, counts))
         publish(writer, StageChange("netlist_cleanup", started))
         os.kill(os.getpid(), signal.SIGTERM)
         if truncated:
@@ -60,11 +64,10 @@ def test_messages_sent_after_the_signal_are_not_used(late):
     now = time.monotonic()
     reader, writer = multiprocessing.Pipe(duplex=False)
     with reader, writer, lvs_interrupt.armed(), lvs_interrupt.signals():
-        publish(writer, StageChange("pin_promotion", now))
-        publish(writer, StepCounts("pin_promotion", {"devices": 4}))
+        publish(writer, StageChange("pin_promotion", now, {"devices": 4}))
         os.kill(os.getpid(), signal.SIGTERM)
-        publish(writer, StageChange("netlist_cleanup", time.monotonic()))
-        publish(writer, StepCounts("netlist_cleanup", {"devices": 2}))
+        later = time.monotonic()
+        publish(writer, StageChange("netlist_cleanup", later, {"devices": 2}))
         if late == "verdict":
             publish(writer, ({"status": "match"}, []))
         elif late == "error":
@@ -77,6 +80,77 @@ def test_messages_sent_after_the_signal_are_not_used(late):
     assert progress["stage"] == "pin_promotion"
     assert progress["stage_seconds"] >= 0
     assert progress["counts"] == {"stage": "pin_promotion", "devices": 4}
+
+
+class _SignalOnLine(io.StringIO):
+    """The caller's log reader, at its fastest: it sends ``SIGTERM`` as soon
+    as the line that starts with ``start`` is written."""
+
+    def __init__(self, start):
+        super().__init__()
+        self._start = start
+        self.signalled = 0
+
+    def write(self, text):
+        written = super().write(text)
+        if text.startswith(self._start):
+            self.signalled += 1
+            signal.raise_signal(signal.SIGTERM)
+        return written
+
+
+@pytest.mark.parametrize(
+    ("line", "stage_named", "counted", "nets"),
+    [
+        ("device_recognition started", "device_recognition", None, None),
+        ("device_combination started", "device_combination", "device_combination", 1),
+        ("netlist_cleanup started", "netlist_cleanup", "netlist_cleanup", 2),
+        # Between two steps the enclosing stage is open, with the last counts.
+        ("netlist_cleanup finished", "device_extraction", "netlist_cleanup", 2),
+        ("netlist_write started", "netlist_write", "netlist_cleanup", 2),
+    ],
+)
+def test_a_signal_sent_on_seeing_a_progress_line_finds_that_stage_and_its_counts(
+    line, stage_named, counted, nets
+):
+    netlist = kdb.Netlist()
+    circuit = kdb.Circuit()
+    circuit.name = "TOP"
+    netlist.add(circuit)
+    circuit.create_net("a")
+    stream = _SignalOnLine(f"klt extract: {line} ")
+    reader, writer = multiprocessing.Pipe(duplex=False)
+    with reader, writer, lvs_interrupt.armed(), lvs_interrupt.signals():
+        with (
+            lvs_interrupt.forwarding(partial(publish, writer)),
+            active_timer(StageTimer(progress=True, stream=stream)),
+        ):
+            with stage("device_extraction"):
+                with stage("device_recognition"):
+                    pass
+                with counted_step("device_combination", netlist):
+                    circuit.create_net("b")
+                with counted_step("netlist_cleanup", netlist):
+                    circuit.create_net("c")
+            with stage("netlist_write"):
+                pass
+        with pytest.raises(Interrupted) as caught:
+            lvs_supervisor._receive_report(reader)
+    assert stream.signalled == 1
+    progress = caught.value.details
+
+    assert progress["stage"] == stage_named
+    assert 0 <= progress["stage_seconds"] <= progress["elapsed_seconds"]
+    if counted is None:
+        assert progress["counts"] is None
+    else:
+        assert progress["counts"] == {
+            "stage": counted,
+            "devices": 0,
+            "nets": nets,
+            "circuits": 1,
+            "subcircuits": 0,
+        }
 
 
 @pytest.mark.parametrize("outcome", ["verdict", "error"])
@@ -185,12 +259,12 @@ def test_the_worker_forwards_stage_changes_and_a_forked_child_does_not(monkeypat
         active_timer(timer),
     ):
         with stage("device_extraction"):
-            with stage("netlist_cleanup"):
+            with timer.stage("netlist_cleanup", sizes={"devices": 2}):
                 pass
         owner = os.getpid()
         monkeypatch.setattr(os, "getpid", lambda: owner + 1)
-        with stage("compare"):
-            extract_finfet_steps.counts_observer.get()("compare", {"devices": 1})
+        with timer.stage("compare", sizes={"devices": 1}):
+            pass
         monkeypatch.undo()
 
     assert [message.stage for message in sent] == [
@@ -199,5 +273,6 @@ def test_the_worker_forwards_stage_changes_and_a_forked_child_does_not(monkeypat
         "device_extraction",  # the enclosing stage is the open one again
         None,
     ]
+    assert [message.counts for message in sent] == [None, {"devices": 2}, None, None]
     assert sent[0].started == sent[2].started <= sent[1].started
     assert sent[3] == StageChange(None, None)

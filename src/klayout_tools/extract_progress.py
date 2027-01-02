@@ -43,9 +43,10 @@ from ._stall_heartbeat import Stall, fork_stall
 HEARTBEAT_INTERVAL_S = 30.0
 
 _active: ContextVar[StageTimer | None] = ContextVar("klt_extract_timer", default=None)
-#: Called with the stage now open, or ``None``, whenever a timer's open stage
-#: changes: for a process that supervises this one (issue #12536).
-stage_observer: ContextVar[Callable[[_Stage | None], None] | None] = ContextVar(
+#: Called with the stage now open, or ``None``, and the sizes it was opened
+#: with whenever a timer's open stage changes, before the stage's ``started``
+#: line: for a process that supervises this one (issue #12536).
+stage_observer: ContextVar[Callable[[_Stage | None, _Sizes], None] | None] = ContextVar(
     "klt_stage_observer", default=None
 )
 
@@ -54,6 +55,8 @@ stage_observer: ContextVar[Callable[[_Stage | None], None] | None] = ContextVar(
 _Count = tuple[int, int, str]
 # Name, start, count, and the phase that count belongs to (issue #12168).
 _Stage = tuple[str, float, _Count | None, str | None]
+# Object counts of what a stage works on, by unit, known as it opens.
+_Sizes = dict[str, int] | None
 # Opening a stage saves the enclosing snapshot and its accumulated child time.
 _Saved = tuple[_Stage | None, float]
 
@@ -149,21 +152,15 @@ class StageTimer:
             with self._lock:
                 line = self._heartbeat_line()
                 if line is not None and self._narrate_stages:
-                    # Narrated: the extraction thread writes this stage's
-                    # `started` and `finished` lines to the same stream, so a
-                    # line sampled from the stage is written before the stage
-                    # can finish or be replaced. It then never lands after
-                    # `finished`, and a count never goes backwards. The
+                    # Written before the stage can finish or be replaced. The
                     # extraction thread writes to the same stderr itself, so
                     # this adds no new way to stall it.
                     self._emit(line)
                     line = None
             if line is not None:
-                # Heartbeat-only: this thread is the sole writer, so its lines
-                # stay in sample order without the lock. Written after the
-                # release, so a stderr that still blocks (one `accepts_line`
-                # cannot ask) stalls only this thread and never a stage
-                # transition in the extraction thread.
+                # Heartbeat-only: the sole writer needs no lock for its order,
+                # and a stderr that still blocks (one `accepts_line` cannot
+                # ask) then never stalls a stage transition.
                 self._emit(line)
             self.note_reported()
 
@@ -227,7 +224,9 @@ class StageTimer:
                 self._stall.stop()
                 self._stall = None
 
-    def _publish(self, message: dict[str, Any], *, closing: bool = False) -> None:
+    def _publish(
+        self, message: dict[str, Any], *, closing: bool = False, sizes: _Sizes = None
+    ) -> None:
         # The compare reporter may be on a different thread. Serialize pipe
         # writes with retirement without taking the stage/output lock.
         with self._stall_lock:
@@ -237,22 +236,28 @@ class StageTimer:
                 self._stall.stop()
                 self._stall = None
         if "current" in message and (observe := stage_observer.get()) is not None:
-            observe(message["current"])
+            observe(message["current"], sizes)
 
     def note_reported(self) -> None:
         """Restart the fallback heartbeat's silence interval."""
         if self._stall is not None:
             self._publish({"reported": True})
 
-    def _open(self, name: str, note: str | None, count: _Count | None) -> _Saved:
+    def _open(
+        self, name: str, note: str | None, count: _Count | None, sizes: _Sizes = None
+    ) -> _Saved:
         with self._lock:
             saved = (self._current, self._child_seconds)
             self._current = (name, time.monotonic(), count, None)
             self._child_seconds = 0.0
+            # Before the `started` line: its reader can signal the supervisor
+            # at once, which must know this stage by then (issue #12536).
+            self._publish({"current": self._current}, sizes=sizes)
+            if sizes is not None:
+                self.stage_detail(", ".join(f"{n} {k}" for k, n in sizes.items()))
             if self._narrate_stages:
                 suffix = f" -- {note}" if note else ""
                 self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
-            self._publish({"current": self._current})
         return saved
 
     def _close(self, saved: _Saved) -> None:
@@ -276,14 +281,20 @@ class StageTimer:
 
     @contextlib.contextmanager
     def stage(
-        self, name: str, *, note: str | None = None, count: _Count | None = None
+        self,
+        name: str,
+        *,
+        note: str | None = None,
+        count: _Count | None = None,
+        sizes: _Sizes = None,
     ) -> Iterator[None]:
-        """Open a nested stage, optionally with an initial progress count."""
+        """Open a nested stage, optionally with an initial progress count, or
+        with ``sizes`` as its :meth:`stage_detail`, which the caller clears."""
         # Each context owns its own cursor. An advance inside this context
         # cannot close an enclosing advanced stage, even with the same name.
         cursor_at_entry = self._cursor
         self._cursor = None
-        saved = self._open(name, note, count)
+        saved = self._open(name, note, count, sizes)
         try:
             yield
         finally:
@@ -442,24 +453,14 @@ def stage(
 
 
 def advance(name: str, *, note: str | None = None) -> None:
-    """Make ``name`` the active timer's current stage; a no-op without one.
-
-    :meth:`StageTimer.advance` for a phase of a function too long to
-    re-indent into ``with stage(...)``: it runs until the next
-    :func:`advance` call or until the enclosing ``stage()`` block exits.
-    """
+    """:meth:`StageTimer.advance` on the active timer; a no-op without one."""
     timer = _active.get()
     if timer is not None:
         timer.advance(name, note=note)
 
 
 def stage_count(done: int, total: int, *, unit: str) -> None:
-    """Record ``done`` of ``total`` ``unit`` for the active timer's open stage.
-
-    The stage's heartbeat and narrated ``finished`` lines carry the latest
-    reading as ``-- done/total unit``; nothing else is printed, so a loop may
-    call it per item (issue #10075). A no-op without an active timer.
-    """
+    """:meth:`StageTimer.stage_count` on the active timer; a no-op without one."""
     timer = _active.get()
     if timer is not None:
         timer.stage_count(done, total, unit=unit)
@@ -487,11 +488,8 @@ def stage_detail(detail: str | None) -> None:
 
 @contextlib.contextmanager
 def heartbeat_paused() -> Iterator[None]:
-    """Pause the active timer's heartbeat for the block; a no-op without one.
-
-    :meth:`StageTimer.heartbeat_paused` for a caller that reports the block
-    periodically itself, like the ``klt lvs`` compare (issue #10074).
-    """
+    """:meth:`StageTimer.heartbeat_paused` on the active timer, for a caller like
+    the ``klt lvs`` compare (issue #10074); a no-op without one."""
     timer = _active.get()
     if timer is None:
         yield

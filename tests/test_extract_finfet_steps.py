@@ -12,6 +12,7 @@ as KLayout's own calls do, so only the forked heartbeat can write during it.
 from __future__ import annotations
 
 import ctypes
+import io
 import json
 import re
 import sys
@@ -24,10 +25,9 @@ from klayout_tools.cli import main
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_finfet_steps import (
     counted_step,
-    counts_observer,
     netlist_counts,
 )
-from klayout_tools.extract_progress import StageTimer
+from klayout_tools.extract_progress import StageTimer, active_timer, stage_observer
 from test_asap7_finfet import _lib_request, _two_cell_library
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs fork")
@@ -151,12 +151,17 @@ def test_a_step_that_holds_the_lock_is_named_with_the_counts_it_started_with(
     monkeypatch.setattr(extract_progress, "StageTimer", _Fast)
     _hold(monkeypatch, call)
     seen: dict[str, dict[str, int]] = {}
-    token = counts_observer.set(seen.__setitem__)
+
+    def opened(current, sizes):
+        if sizes is not None:
+            seen[current[0]] = sizes
+
+    token = stage_observer.set(opened)
     try:
         # What `klt extract` passes when stderr is not a TTY.
         run_extract(path, "asap7", progress="heartbeat")
     finally:
-        counts_observer.reset(token)
+        stage_observer.reset(token)
     lines = capfd.readouterr().err.splitlines()
 
     # The three steps after the connectivity call are the counted ones.
@@ -233,6 +238,25 @@ def test_counts_sum_every_circuit_of_the_netlist():
         "circuits": 2,
         "subcircuits": 1,
     }
+
+
+def test_a_heartbeat_has_the_counts_from_the_started_line_on():
+    """The counts are the step's detail before anything says it is open."""
+    beats = []
+
+    class Beating(io.StringIO):
+        def write(self, text):
+            if " started (" in text:
+                beats.append(timer._heartbeat_line())
+            return super().write(text)
+
+    timer = StageTimer(progress=True, stream=Beating())
+    with active_timer(timer), counted_step("netlist_cleanup", kdb.Netlist()):
+        pass
+
+    (beat,) = beats
+    assert beat.startswith("netlist_cleanup still running")
+    assert _COUNTS.search(beat).groups() == ("0", "0", "0", "0")
 
 
 def test_a_step_without_a_timer_is_a_plain_block_that_counts_nothing():

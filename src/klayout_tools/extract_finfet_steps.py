@@ -13,16 +13,16 @@ The three steps after the connectivity call work on a netlist, so each takes
 its size before it starts: the devices, nets and subcircuit instances summed
 over every circuit, and the number of circuits. Most of such a step is one
 native call that holds the interpreter lock, during which nothing in this
-process can count, so the numbers are the ones the step started with. They
-ride the step's heartbeat, and :data:`counts_observer` hands them to a process
-that supervises this one.
+process can count, so the numbers are the ones the step started with. The
+stage opens with them: they ride its heartbeat, and a process that supervises
+this one learns the step and its counts together, before the step's
+``started`` line.
 """
 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterator
-from contextvars import ContextVar
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from .extract_netlist_cleanup import (
@@ -38,11 +38,6 @@ DEVICE_RECOGNITION = "device_recognition"
 DEVICE_COMBINATION = "device_combination"
 PIN_PROMOTION = "pin_promotion"
 NETLIST_CLEANUP = "netlist_cleanup"
-
-#: Called with ``(step, counts)`` as each counted step starts.
-counts_observer: ContextVar[Callable[[str, dict[str, int]], None] | None] = ContextVar(
-    "klt_step_counts_observer", default=None
-)
 
 
 def netlist_counts(netlist: kdb.Netlist) -> dict[str, int]:
@@ -68,12 +63,7 @@ def counted_step(name: str, netlist: kdb.Netlist) -> Iterator[None]:
     if timer is None:
         yield
         return
-    counts = netlist_counts(netlist)
-    with timer.stage(name):
-        timer.stage_detail(", ".join(f"{n} {unit}" for unit, n in counts.items()))
-        observe = counts_observer.get()
-        if observe is not None:
-            observe(name, counts)
+    with timer.stage(name, sizes=netlist_counts(netlist)):
         try:
             yield
         finally:

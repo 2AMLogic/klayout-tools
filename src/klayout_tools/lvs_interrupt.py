@@ -4,10 +4,12 @@ The ``klayout`` engine runs in a worker process, which can spend an hour in
 one native call that holds its interpreter lock. The CLI process only waits on
 the worker's pipe, so it is the one that can still act when a caller's
 ``timeout`` sends ``SIGTERM``. The worker tells it each stage a timer opens or
-closes and the object counts of each counted step (:func:`forwarding`). The
-CLI process keeps the latest of each (:func:`record`). While it waits
-(:func:`signals`), ``SIGTERM`` and ``SIGINT`` only note the time, and
-:func:`receive` raises :class:`Interrupted` between two messages.
+closes (:func:`forwarding`), a counted step's object counts in the same
+message and before the step's ``started`` line is printed, so a signal sent on
+seeing that line finds both here. The CLI process keeps the latest stage and
+the latest counts (:func:`record`). While it waits (:func:`signals`),
+``SIGTERM`` and ``SIGINT`` only note the time, and :func:`receive` raises
+:class:`Interrupted` between two messages.
 
 That time is the cutoff. The worker does not know of the signal and keeps
 going until the CLI process ends it, so it stamps each message as it sends it
@@ -37,7 +39,6 @@ from contextvars import ContextVar
 from multiprocessing.connection import Connection
 from typing import Any, NamedTuple
 
-from .extract_finfet_steps import counts_observer
 from .extract_progress import stage_observer
 
 _SIGNALS = (signal.SIGTERM, signal.SIGINT)
@@ -55,17 +56,12 @@ class _Published(NamedTuple):
 
 class StageChange(NamedTuple):
     """Worker to CLI: the stage now open on a timer, ``None`` between stages.
-    ``started`` is on the same clock as ``_Published.at``."""
+    ``started`` is on the same clock as ``_Published.at``; ``counts`` are the
+    object counts a counted step started with."""
 
     stage: str | None
     started: float | None
-
-
-class StepCounts(NamedTuple):
-    """Worker to CLI: the object counts ``stage`` started with."""
-
-    stage: str
-    counts: dict[str, int]
+    counts: dict[str, int] | None = None
 
 
 class Interrupted(BaseException):
@@ -89,15 +85,15 @@ class _Watch:
     def __init__(self) -> None:
         self.started = time.monotonic()
         self.stage = StageChange(None, None)
-        self.counts: StepCounts | None = None
+        #: The last counted step's, under its name: kept past later stages.
+        self.counts: dict[str, Any] | None = None
         self.handling = False
         self.signalled: tuple[int, float] | None = None
 
     def interrupted(self) -> Interrupted:
         assert self.signalled is not None
         signum, at = self.signalled
-        stage, started = self.stage
-        counts = self.counts
+        stage, started, _ = self.stage
         return Interrupted(
             signum,
             {
@@ -105,9 +101,7 @@ class _Watch:
                 "stage": stage,
                 "stage_seconds": None if started is None else round(at - started, 3),
                 "elapsed_seconds": round(at - self.started, 3),
-                "counts": (
-                    None if counts is None else {"stage": counts.stage} | counts.counts
-                ),
+                "counts": self.counts,
             },
         )
 
@@ -127,7 +121,7 @@ def armed() -> Iterator[None]:
 
 @contextlib.contextmanager
 def forwarding(send: Callable[[Any], None]) -> Iterator[None]:
-    """Worker side: ``send`` every stage change and every step's counts.
+    """Worker side: ``send`` every stage change, with a counted step's counts.
 
     Only in the worker of an :func:`armed` run, which the fork that starts it
     carries over: no other run has a reader for them. A process forked inside
@@ -139,21 +133,18 @@ def forwarding(send: Callable[[Any], None]) -> Iterator[None]:
         return
     owner = os.getpid()
 
-    def stage_changed(current: tuple[Any, ...] | None) -> None:
+    def stage_changed(
+        current: tuple[Any, ...] | None, counts: dict[str, int] | None
+    ) -> None:
         if os.getpid() == owner:
-            send(StageChange(*(current[:2] if current is not None else (None, None))))
+            stage, started = (None, None) if current is None else current[:2]
+            send(StageChange(stage, started, counts))
 
-    def step_counted(stage: str, counts: dict[str, int]) -> None:
-        if os.getpid() == owner:
-            send(StepCounts(stage, counts))
-
-    stages = stage_observer.set(stage_changed)
-    steps = counts_observer.set(step_counted)
+    token = stage_observer.set(stage_changed)
     try:
         yield
     finally:
-        counts_observer.reset(steps)
-        stage_observer.reset(stages)
+        stage_observer.reset(token)
 
 
 def publish(channel: Connection, message: object) -> None:
@@ -166,15 +157,13 @@ def publish(channel: Connection, message: object) -> None:
 
 def record(message: object) -> bool:
     """CLI side: keep ``message`` if it is the worker's progress; whether it was."""
-    watch = _watch.get()
-    if isinstance(message, StageChange):
-        if watch is not None:
-            watch.stage = message
-    elif isinstance(message, StepCounts):
-        if watch is not None:
-            watch.counts = message
-    else:
+    if not isinstance(message, StageChange):
         return False
+    watch = _watch.get()
+    if watch is not None:
+        watch.stage = message
+        if message.counts is not None:
+            watch.counts = {"stage": message.stage} | message.counts
     return True
 
 
