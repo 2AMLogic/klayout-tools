@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from ._broken_pipe import print_best_effort
+from ._spice_text import logical_lines
 
 #: Warn above 99 per file. Some ngspice versions can run 100 (#12419).
 _PAR_CALL_CAP = 99
@@ -21,6 +22,48 @@ LOG_MESSAGE = (
     "input file ({raw}); every measurement then reports no value. To stay "
     "under the cap, " + _PAR_CALL_CAP_WORKAROUND
 )
+
+
+# FIND reports the missing vector without a measurement name. Other forms
+# (e.g. AVG) quote it in an "Error: measure ..." line. In both cases the
+# next line echoes the failed card with the generated vector substituted.
+_MISSING_HELPER_RE = re.compile(
+    r"^[ \t]*Error:\s*(?:measure\s+\S+\s+\S+\s*:\s*)?"
+    r"no such vector as\s+'?(?P<vector>v\(pa_\d+\))'?\.?\s+"
+    r"\.meas(?:ure)?\s+\S+\s+(\S+)\s+.*?\b(?P=vector).*\bfailed!\s*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def missing_helpers(log_text: str, save_mode: str) -> dict[str, str]:
+    """Map failed card names to their missing vector under netlist saves.
+
+    Use the full log because the corner's no_such_vector diagnostic retains
+    only the first miss, which can belong to a different measurement.
+    """
+    if save_mode != "netlist":
+        return {}
+    return {
+        name.lower(): vector for vector, name in _MISSING_HELPER_RE.findall(log_text)
+    }
+
+
+def missing_helper_hint(spice: str, helper: str | None) -> str:
+    """A user node named pa_NN alone is no evidence of a par() call."""
+    if not helper:
+        return ""
+    card = " ".join(logical_lines(spice))
+    if not _PAR_CALL_RE.search(card) or helper.lower() in card.lower():
+        return ""
+    return (
+        ' -- options.save_mode is "netlist", so the netlist\'s .save cards '
+        f"left the ngspice par() helper vector {helper} unsaved. Saving the "
+        "inputs alone misses this helper, whose name depends on deck order. "
+        "Put the expression on a named behavioral B source "
+        "(Bscaled scaled 0 V = '<expression>'), add .save v(scaled) to the "
+        "netlist and measure v(scaled) directly "
+        'in place of par(), or omit options.save_mode (default "all")'
+    )
 
 
 def deck_preflight(text: str) -> list[dict[str, str]]:

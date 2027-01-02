@@ -278,8 +278,9 @@ def _reference_source_census(
     """Positive reference-side evidence for issue #6902: instance counts
     keyed by upper-cased name over the reference *source* netlist, re-read
     with the plain SPICE reader (hierarchy intact, no deck delegate; for
-    ``sg13g2.lvs`` the one that also keeps its valueless ``R``/``C``/``L``
-    cards, :func:`.lvs_runset_reference.reference_spice_reader`), one
+    ``sg13g2.lvs`` and ``sky130.lvs`` the one that also keeps the valueless
+    ``R``/``C``/``L`` cards that runset's reader keeps,
+    :func:`.lvs_runset_reference.reference_spice_reader`), one
     count per card per circuit definition -- the same per-definition unit
     :func:`_class_census` counts. When requested, ``subcircuit_counts``
     records the subset of these cards seen as subcircuit calls.

@@ -168,6 +168,12 @@ def test_repaired_geometry_and_report_are_what_the_whole_layer_implementation_dr
         "targets": 8,
         "repaired": 5,
         "left": 3,
+        "left_by_class": {
+            "v3_v4_stack": 0,
+            "v3_only": 1,
+            "neighbour_spacing": 1,
+            "other": 1,
+        },
     }
     region = kdb.Region(top.begin_shapes_rec(layout.layer(*M4))).merged()
     drawn = sorted(
@@ -255,7 +261,14 @@ def test_indexed_pass_matches_the_whole_layer_implementation_on_random_layouts()
                 lef_to_gds=LEF_TO_GDS_WITH_V4,
             )
             results.append((report, _geometry(layout, top)))
-        assert results[0][0] == results[1][0], seed
+        # The oracle predates the breakdown (issue #12571) and leaves it at
+        # zero: every count it does keep is the same, and the indexed
+        # pass's classes add up to what it left.
+        classes = results[0][0]["left_by_class"]
+        assert sum(classes.values()) == results[0][0]["left"], seed
+        assert results[0][0] | {"left_by_class": None} == results[1][0] | {
+            "left_by_class": None
+        }, seed
         assert (results[0][1] ^ results[1][1]).is_empty(), seed
         for key in totals:
             totals[key] += results[0][0][key]

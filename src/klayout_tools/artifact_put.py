@@ -1,11 +1,9 @@
 """The upload step of ``klt artifact put``: sending one object to the store
 through the URL the broker presigned for it (issue #10001).
 
-:func:`upload` is what :func:`.artifact_objects.put_file` calls once the
-broker has presigned a put. It lives in a module of its own because
-``artifact_objects`` -- put, get and delete -- sits at the per-file size
-ratchet's hard limit, and because the retry on a refused URL and the error
-that names the object are one concern: what to do when the store says no.
+:func:`.artifact_objects.put_file` calls :func:`presign_put` for the first
+URL and :func:`upload` to send the file. A failed presign identifies the
+input by its entry name, path and digest even before a key is available.
 
 A 403 on the first wire PUT triggers one fresh presign. A 403 after a retry
 or on the fresh URL ends the upload. The fresh PUT rewinds and reuses the
@@ -44,6 +42,27 @@ from .artifact_verify import (
 #: (503). The status alone decides, because the error body that carries the
 #: store's code may not arrive.
 RETRY_STATUSES = (500, 503)
+
+
+def presign_put(
+    client: BrokerClient,
+    kind: str,
+    repo: str,
+    sha256: str,
+    size: int,
+    *,
+    name: str,
+    path: str,
+) -> Presigned:
+    """Request the initial or fresh PUT URL, naming the input on failure."""
+    try:
+        return client.presign("put", kind, repo, sha256, size)
+    except ArtifactError as exc:
+        raise ArtifactError(
+            f"{name or path} (sha256 {sha256}): {exc}",
+            exc.code,
+            {**exc.details, "name": name, "path": path, "sha256": sha256},
+        ) from exc
 
 
 def _checksum_header(sha256: str) -> str:
@@ -132,7 +151,7 @@ def upload(
         else:
             return True
 
-        answer = client.presign("put", kind, repo, sha256, size)
+        answer = presign_put(client, kind, repo, sha256, size, name=name, path=path)
         _check_key(answer.key, sha256, key)
         if answer.exists:
             return False

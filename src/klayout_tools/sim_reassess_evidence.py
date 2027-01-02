@@ -19,6 +19,7 @@ from ._spice_text import circuit_lines, logical_lines
 from .sim_artifact_paths import artifact_base
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
+from .sim_search_progress import log_before_searches
 
 
 def attach_plots(
@@ -408,7 +409,7 @@ def corner_evidence(
         definitions += ("corners.process sections",)
     return CornerEvidence(
         log,
-        sim._parse_meas_unreached_names(log.text),
+        sim._parse_meas_unreached_names(log_before_searches(specs, log.text)),
         unconfirmed,
         definitions,
     )

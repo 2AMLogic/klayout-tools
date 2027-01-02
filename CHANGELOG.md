@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.19 (2027-01-02)
+
 ## 0.10.18 (2027-01-01)
 
 - **`klt sim --cancel <dir>/batch-shards.json` cancels every uncollected job of

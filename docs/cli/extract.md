@@ -125,7 +125,10 @@ two disagree, this document (and the code) win.
   ends with that net's name and terminal count, plus its node count once the
   graph is built (issue #11175), and a `parasitics_compute` heartbeat names the
   [phase](#phases-inside-parasitics_compute-issue-12168) running, with a
-  completed/total count where the phase has one (issue #12168);
+  completed/total count where the phase has one (issue #12168) and, inside
+  `vertical_coupling`, the net being checked and
+  [how many of its candidates are done](#one-vertical_coupling-item-on-the-heartbeat-issue-12521)
+  (issue #12521);
   `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
@@ -1876,17 +1879,22 @@ its own `extract_layout` stage).
 that writes the heartbeat needs the interpreter lock too, so for a native
 call that holds it the heartbeat used to stop with everything else — for
 50 minutes at a stretch inside `device_extraction` on the 1.6 M-instance
-block #11647 reports, where no stage note announced it. When stderr is a
-descriptor (a terminal, a file, a pipe — the case of every `klt` process),
-the timer also forks a small child process that writes the same
-`<stage> still running (…s in stage, …s total)` line once nothing has been
-reported for the open stage for 90 s (three intervals), and then once per
-interval until something is, so the stage is named throughout. A stage the
-thread reports stays the thread's alone. Stage changes proceed while the
-child is idle. If a heartbeat write is already in flight when a stage
-closes, that write ends before the stage's `finished` line.
-An in-memory stream (a library caller's own object) has no descriptor and
-keeps the thread alone.
+block #11647 reports, where no stage note announced it. When stderr is an
+ordinary terminal, file or pipe, as it is for a `klt` process, the timer also
+forks a small child process that writes the
+`<stage> still running (…s in stage, …s total)` lines. The thread asks it for
+one per interval. Once the thread has been silent for 90 s (three intervals)
+the child writes one on its own, and then once per interval until the thread
+asks again, so the stage is named throughout. Every heartbeat comes from that
+one process and says what is true as it is written, so a count never goes
+backwards from one line to the next. Stage changes proceed while the child is
+idle. If a heartbeat write is already in flight when a stage closes, that
+write ends before the stage's `finished` line.
+Two processes cannot share every stream. On these the thread writes alone, and
+a held lock silences it: a library caller's in-memory, compressed or wrapping
+stream, a file it opened for reading too, a pipe or terminal it opened with
+block buffering, and any stderr whose encoding starts with a byte-order mark
+(`PYTHONIOENCODING=utf-8-sig`).
 
 **Abstract-cell sub-stages and the wiring count** (issue #10075). A
 `--abstract-cells` run on a 470k-instance flat block spent 91 minutes inside
@@ -1947,7 +1955,7 @@ phase running and, where that phase walks a list known up front, how much of it
 is done:
 
 ```
-klt extract: parasitics_compute still running (25s in stage, 30s total) -- phase vertical_coupling -- 2714/5515 net-levels
+klt extract: parasitics_compute still running (25s in stage, 30s total) -- phase vertical_coupling -- 2714/5515 net-levels -- level pair [1, 2], net 'clk': 3/17 candidates checked
 klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase unmodelled_overlaps
 ```
 
@@ -1956,7 +1964,7 @@ klt extract: parasitics_compute still running (41s in stage, 46s total) -- phase
 | *(none named)* | — | Net selection and reading the drawn layers. |
 | `ground_rc` | `nets` | Each selected net's ground R/C and per-level geometry. |
 | `poly_coupling` | — | Poly sidewall and poly-to-metal overlap, on a deck with a `poly_capacitance` model (`sg13g2`). Precedes `vertical_coupling`. |
-| `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. |
+| `vertical_coupling` | `net-levels` | Each net's geometry on a metal level against the nets on the level above. One net on one lower level is one item, and the count runs over every curated level pair, so it does not restart. The line goes on to say [which item is running and how far it is](#one-vertical_coupling-item-on-the-heartbeat-issue-12521). |
 | `shielded_landings` | — | Capacitor landing deductions. |
 | `lateral_coupling` | — | Same-layer sidewall coupling; only `--critical-net` gives it work. |
 | `coupling_merge` | — | Measuring the deducted areas and merging the coupled pairs. |
@@ -1978,6 +1986,96 @@ unchanged. `klt place-and-route`'s `post_route_spef` extraction prints the same
 lines. A FinFET (`asap7`) deck has no separate `parasitics_compute` stage: the
 same phases follow its `device_extraction` heartbeat. Where the time goes on a routed SG13G2 block is measured in
 `docs/design/sg13g2-parasitics-compute-profile.md`.
+
+##### One `vertical_coupling` item on the heartbeat (issue #12521)
+
+One `net-levels` item can outlast many heartbeats: a supply net's shapes on a
+level are checked against every net near them on the level above, and on a
+routed block that is thousands of nets. The `net-levels` count stands still for
+the whole of it, so the line goes on to say what the pass is doing inside the
+item:
+
+```
+klt extract: parasitics_compute still running (95s in stage, 101s total) -- phase vertical_coupling -- 0/29676 net-levels -- level pair [0, 1]: indexing 11873 upper nets
+klt extract: parasitics_compute still running (125s in stage, 131s total) -- phase vertical_coupling -- 37/29676 net-levels -- level pair [0, 1], net 'VSS': finding candidates
+klt extract: parasitics_compute still running (155s in stage, 161s total) -- phase vertical_coupling -- 37/29676 net-levels -- level pair [0, 1], net 'VSS': 212/5312 candidates checked
+klt extract: parasitics_compute still running (185s in stage, 191s total) -- phase vertical_coupling -- 37/29676 net-levels -- level pair [0, 1], net 'VSS': 305/5312 candidates checked
+```
+
+| After the count | What is running |
+| --- | --- |
+| `level pair [i, j]: indexing N upper nets` | The box index over the `N` nets with geometry on level `j` is being built. Once per level pair, before its first item. |
+| `level pair [i, j], net 'NAME': finding candidates` | The index is being asked which of those nets come near `NAME`'s shapes on level `i`. How many is not known yet. |
+| `level pair [i, j], net 'NAME': k/n candidates checked` | `n` nets came back and `k` of them have been checked. |
+
+The units:
+
+- **`[i, j]`** are the two adjacent levels as 0-based indices into the deck's
+  metal stack, the pair `parasitics.coupled_pairs[].levels` lists. `i` is the
+  level of the item's own shapes.
+- **`NAME`** is the item's net as `parasitics.nets[].net` spells it. Two nets
+  that share a label read alike. A name joins every label merged onto its net,
+  so one of more than 160 characters is shortened to its first 120 and last 40
+  with its full length after it, `'VDD|VDD_1|...|VDD_97' (4862 characters)`,
+  and the count that follows stays on the line.
+- **A candidate** is a net on level `j`, other than `NAME` itself, with a shape
+  whose bounding box touches the bounding box of one of `NAME`'s shapes on
+  level `i`. `n` is known as soon as the index has answered, before the first
+  check.
+- **Checked** means the pass is done with the candidate: its exact overlap test
+  has returned, whatever it found, and any overlap is in the results. Bounding
+  boxes can touch where the shapes do not overlap, so `n`
+  is an upper bound on the coupling capacitors the item can add, not a count
+  of them, and an item reaches `n/n` even when it adds none. An item with
+  nothing near it reads `0/0`.
+
+And the limits:
+
+- **`k` counts finished checks only.** The check that is running is not in it,
+  and the `net-levels` count includes an item only once its last check is done.
+  The `net-levels` count never goes down, and `k` never does within an item.
+- **A line can end at the `net-levels` count.** Between two items, and as the
+  pass starts and ends, no item is running and the line names none.
+- **A repeated value means that no further candidate has completed.** While a
+  single index build, query or candidate runs, the line can only repeat what
+  was true when it started: the same `indexing`, the same `finding candidates`
+  or the same `k/n`, with the seconds moving. With `k` below `n`, candidate
+  `k + 1` is not done: its overlap test — one boolean between `NAME`'s whole
+  level and that candidate — may still be running, or may have returned with
+  the overlap still being masked, measured or added to the results. At `n/n`
+  every candidate is done and only the item itself is still to be counted. The
+  line cannot say why a value repeats: slow work and stalled work read the
+  same. KLayout holds the interpreter lock for the whole of
+  that boolean (measured with KLayout 0.30.14), so while it runs the lines
+  come from the forked heartbeat described under
+  "A held lock no longer silences the heartbeat" above: nothing until 90 s
+  have passed without a line, then one per interval, each repeating `k/n`.
+  A `k` that has moved between two lines shows the item is advancing; one that
+  has not is no proof of a hang, however long it has stood.
+- **`k/n` is not a fraction of the item's time.** A check costs more the more
+  geometry the two nets have, and the pass reports no estimate of what is
+  left. What `n` gives early is the size of the item: a net with a few
+  candidates is soon done, and one with thousands, each checked against
+  die-spanning geometry, is the slow case this line exists to show. The rate
+  at which `k` moves is the measure of that item; the next item starts over.
+- **It ends with the pass.** It is gone when the pass returns or fails, so no
+  later phase's line carries it and neither does the stage's `finished` line.
+  (`--resistance-graph` names the net it is solving in the same place on the
+  line, during `ground_entries`.) Like the phases it is stderr only:
+  `--no-progress` prints nothing, and `timing.stages`, the netlist, the SPEF
+  and every extracted value are the same with it or without.
+  `klt place-and-route`'s `post_route_spef` extraction prints the same lines.
+
+The pass itself has no budget and no opt-out: every candidate is checked, and
+`--parasitic-variant drop-c-coupling` omits the coupling cards when the netlist
+is written without skipping the pass. A
+caller that decides from these lines not to wait can end the run; for a
+`klt place-and-route` request,
+[resuming without `post_route_spef`](place-and-route.md#skipping-the-post_route_spef-pass-on-resume-issue-11401)
+keeps every routed stage and reports without the SPEF session, and the
+[OpenRCX engine](#openrcx-engine-spef-from-a-routed-def-issue-12076) extracts
+a SPEF from the routed DEF with
+[a different model](#which-parasitic-model-this-is).
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long
@@ -5983,6 +6081,31 @@ right alongside the real top-level ports" failure mode, scoped specifically
 to a `klt place-and-route`-originated layout (it needs that DEF file to
 exist).
 
+**A record named differently from its net declares one port with two
+spellings (issue #12590).** A DEF pin record is `- <pinName> [+ NET
+<netName>] ... ;`. The declared set is keyed by the **net** name, which is
+what `def_pins` echoes and what a SPEF `*PORTS` list spells. The text a
+DEF→GDS merge draws on the port's pad is the **record** name, though, and the
+two differ whenever synthesis kept a port and the net driving it apart:
+
+```
+- in  + NET in    + DIRECTION INPUT  + USE SIGNAL ;
+- out + NET u.out + DIRECTION OUTPUT + USE SIGNAL ;
+```
+
+So a conductor carrying either `out` or `u.out` is the port `u.out`. It is
+promoted under whichever name it carries, and the declaration counts once
+even when both labels sit on one conductor. Which name the net ends up with
+decides what `klt lvs` can anchor: a pad labelled `out` writes `.SUBCKT top
+in out`, which pairs with a reference port `out`; one named `u.out` (by its
+label, or by the DEF net-name property under `--def-net-names`) writes
+`u_out`, which matches the reference's internal net and not its port. Before
+this, only `u.out` was accepted, so the pad labelled `out` was demoted and
+the port was missing from the `.SUBCKT`. A net name always stands for its
+own record: `- b + NET c` does not make the label `b` a spelling of `c` when
+another record's net is `b`. `--rename-declared-pins` still renames to net
+names only.
+
 `--def-pins` reuses `--pins`'s own any-component-label reconciliation
 (issue #1687) rather than a whole-string match. KLayout's flat extraction
 joins every distinct text label found on one electrical net into a single,
@@ -6124,7 +6247,38 @@ field, `null` unless the flag was given:
 `declared` is the size of the DEF's own `PINS` set, `promoted` how many of
 those names matched a promoted net's label set, and `unmatched` (sorted) the
 residue — the same names the "matched no promoted net's label set" warning
-already lists, without parsing prose.
+already lists, without parsing prose. All three count **net** names, one per
+declaration: two records on one net are one, and so is a record whose two
+names differ.
+
+`pin_names` (issue #12590) is present **only** when the DEF has a record
+named differently from its net, so a report on any other DEF is unchanged.
+It maps each such net name to its record name(s), sorted:
+
+```json
+"def_pin_promotion": {
+  "declared": 3,
+  "promoted": 2,
+  "unmatched": ["u.extra"],
+  "findings": [],
+  "pin_names": {"u.extra": ["extra"], "u.out": ["out"]}
+}
+```
+
+Read it two ways. It says which second spelling the run accepted for a
+declaration: here a pad labelled `out` counted as `u.out`. And it turns an
+`unmatched` net name back into the DEF pin a designer knows it by: the
+unpromoted port is the record `extra`. A net name absent from `pin_names` is
+its own record name.
+
+```
+$ jq -r '.def_pin_promotion | .pin_names as $p
+         | .unmatched[] | ($p[.] // [.])[]' report.json
+extra
+```
+
+The prose warning names both (`u.extra (pin extra)`), and `--check --rerun`
+reads `pin_names` back, since the `def_pins` echo holds net names alone.
 
 **`findings` is the `error`-severity part**, and it is scoped to one specific
 defect rather than to every unmatched name: a declared port whose pin-name
@@ -11724,9 +11878,12 @@ default. The selected value is reported only in the additive
   and the reason one of `graph_status_unsupported`, `graph_status_skipped`
   (fewer than two terminals), `terminal_count_not_two` (three or more terminals:
   keep the full `pair_resistance_ohm` matrix rather than a unique scalar),
-  `terminal_mismatch` (both ports belong to the same card terminal, a port
+  `terminal_mismatch` (both ports belong to a single unshared card terminal, a port
   has conflicting owners, or a MiM capacitor plate has no identified
-  attachment to a modelled conductor), `pair_resistance_unavailable`
+  attachment to a modelled conductor), `shared_diffusion_region` (one or both
+  ports belong to a diffusion region that several card terminals share, so
+  the star has no scalar to take, as described below under "Shared diffusion
+  regions"), `pair_resistance_unavailable`
   (disconnected pair), or `declared_ports` (a net measured between
   `--resistance-port` ports, below). The graph's own
   `diagnostics` still say why the graph was unsupported or disconnected.
@@ -11783,6 +11940,33 @@ Two cases are resolved before the reduction (issue #10576):
   pairs and `diagnostics` keeps `terminals_disconnected`. A disconnected
   group with a whole card terminal, several ports, an unowned port, a pin or
   a `via@` contact keeps the star with `pair_resistance_unavailable`.
+
+**Shared diffusion regions (issue #12535).** Fingers drawn on one active
+bar share the diffusion between two gates: that region is the drain of one
+card and the source of the next, and the extractor gives both terminals the
+same polygon. On a deck without curated diffusion contacts (sky130) each
+contact on the region is a port, and both cards own it. The region is
+treated as one card terminal's contacts are: its contacts share one
+potential, and every card terminal on the region is written on that node, so
+their `terminals[]` entries report the same `leg_net` and the same
+`graph_terminals`. Two fingers sharing a drain region therefore write one
+resistor from the pin to the node holding both cards, and the shared path
+carries both fingers' current. A net with a shared region always gets its pin
+as a port of its own, however few contacts it has; a pin that cannot be
+located keeps the star with `terminal_mismatch`. A region whose contacts
+reach separate conductors keeps the `null` pairs between them and the star
+(`pair_resistance_unavailable`). A solved two-port graph, such as one region
+and the pin, reports `resistance_source_reason` `shared_diffusion_region`
+and is written as a network all the same. If the two ports are the only
+contacts on an internal shared region, both cards share one node and
+`resistor_count` is `0`.
+
+To verify sharing, the extractor checks that every terminal claiming a
+contact has the same diffusion polygon, polarity and set of contacts.
+A threshold marker can put the two gates in different extraction passes
+without changing their common diffusion. A port with several owners for
+any other reason has conflicting owners. Examples are a contact that lands
+on two separate active islands and a gate face that two gates claim.
 
 Conflicting owners, an unmatched face, a tied placement or a placement
 beyond the graph's span keep the star with `terminal_mismatch`.
@@ -11917,18 +12101,23 @@ netlist has a few cards, and the terminal cap refused it before the
 card-terminal grouping of `--resistance-network` could reduce it. When the
 raw count exceeds the cap, one-sided contacts and device faces with the same
 unambiguous card-terminal owner share one `device@x,y` port. Its patches
-retain all the attachment locations. Pins and unowned landings count
-individually. An external pin that cannot be located still keeps the legacy
-star, including when grouping leaves only two graph terminals.
+retain all the attachment locations. The contacts on a diffusion region that
+abutting fingers share (issue #12535) are one port too, owned by every card
+terminal on the region: a region counts once, however many cards it serves.
+Pins and unowned landings count individually. An external pin that cannot be
+located still keeps the legacy star, including when grouping leaves only two
+graph terminals.
 
 - The adjusted count meets the cap: the net is built and solved with that
   many terminals, so neither the pair matrix nor the solve is sized to the
   raw count, and the other three caps apply to the grouped graph as before.
 - The adjusted count is still over the cap: the net is `graph_too_large` as
   before, and the configured cap is what a caller must raise.
-- Conflicting owners (for example, two cards sharing a diffusion region)
-  keep the raw count. A card whose contacts reach separate conductors keeps
-  those contacts separate, preserving the disconnected pairs.
+- Conflicting owners (for example, one contact landing on two separate
+  active islands) keep the raw count. Card terminals on one shared diffusion
+  region are not conflicting owners. A card or a shared region whose contacts
+  reach separate conductors keeps those contacts separate, preserving the
+  disconnected pairs.
 - If the candidate count already exceeds the cap, extraction still checks the
   proposed ties against conductor connectivity, so that the refusal names the
   count a raised cap must meet, however far over it is (issue #11991). The
@@ -11953,7 +12142,7 @@ the cap nothing is grouped and the report is unchanged.
 
 | `adjusted_terminals_reason` | Meaning | What to do |
 |---|---|---|
-| `conflicting_owners` | A contact or face is claimed by several card terminals. Nothing is grouped. | The terminal cap applies to `raw_terminals`. |
+| `conflicting_owners` | A contact or face is claimed by several card terminals that do not share one diffusion region: they reach it through different diffusion polygons, or they do not claim the same contacts. Nothing is grouped. | The terminal cap applies to `raw_terminals`. |
 | `build_limit` | The connectivity check was over a build cap, named in `adjusted_terminals_limits` (`max_cells`, `max_nodes`, `max_edges`). | Raise the named cap and run again. |
 | `unsupported_geometry` | A conductor polygon has no exact decomposition into rectangles. | The net has no graph at any cap. |
 
@@ -11961,7 +12150,10 @@ the cap nothing is grouped and the report is unchanged.
 grows with the net. To have such a net reduced:
 
 1. Run once at the defaults with `--resistance-graph`. Take the largest
-   `adjusted_terminals` of the nets you want.
+   `adjusted_terminals` of the nets you want. Abutting fingers count one
+   terminal per diffusion region, not per card: 100 gates on one active bar
+   with four contacts per region have 201 and 205 raw ports on their drain and
+   source nets and need 51 and 52 terminals, which the default cap admits.
 2. Set `--resistance-graph-max-terminals` to that number, not to
    `raw_terminals`.
 3. Raise the other three caps in the same run. The terminal cap is checked

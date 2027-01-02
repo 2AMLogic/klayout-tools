@@ -176,11 +176,10 @@ def add_sim_parser(
         "--backend",
         default=None,
         help=(
-            "execution backend (default: local, or the request's `backend` "
-            "field); overrides the request field when given. `local`, "
-            "`local-parallel`, `remote` (provisions an EC2 instance), and "
-            "`batch` (submits an S3 job contract to 2am's EDA batch fleet) "
-            "are implemented -- see docs/cli/sim.md."
+            "execution backend (default: local, or the request's `backend` field); "
+            "overrides the request field when given. `local`, `local-parallel`, "
+            "`remote` (provisions an EC2 instance), and `batch` (submits an S3 job "
+            "contract to 2am's EDA batch fleet) are implemented -- see docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(
@@ -487,10 +486,11 @@ def add_sim_parser(
         metavar="CORNER_ID",
         default=None,
         help=(
-            "with --regrade: one corners[].corner_id from the source report "
-            "to re-run tightened (repeatable; each unit is dispatched "
-            "exactly once; zero --corner flags submits zero jobs). "
-            "With --compare-decks, select exactly one corner in both reports."
+            "plain run: one units[].corner_id from --dry-run to run instead of "
+            "the whole grid (repeatable; an unknown id exits 1 before any unit "
+            "runs; the report reads N of M units). --regrade: one corners[]."
+            "corner_id from the source report to re-run tightened. "
+            "--compare-decks: exactly one corner in both reports."
         ),
     )
     add_sim_check_args(sim_parser)

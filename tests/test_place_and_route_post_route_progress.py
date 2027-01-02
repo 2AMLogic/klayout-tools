@@ -481,7 +481,12 @@ def test_nested_passes_are_narrated_in_order(tmp_path, capsys):
         ("second", "finished"),
         ("first", "finished"),
     ]
-    assert err.startswith(f"{post_route.PROGRESS_LABEL}: first started (0s total)\n")
+    # The whole first line. Its total is wall time since the merge began, in
+    # whole seconds, and the record is written first: a slow host prints 1s.
+    assert re.match(
+        rf"{re.escape(post_route.PROGRESS_LABEL)}: first started \([0-9]+s total\)\n",
+        err,
+    )
     record = _record(tmp_path / "out_post_route_progress.json")
     assert [entry["pass"] for entry in record["passes"]] == ["second", "first"]
     assert all(entry["elapsed_s"] >= 0.0 for entry in record["passes"])
