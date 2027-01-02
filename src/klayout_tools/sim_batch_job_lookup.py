@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from .sim_batch_contract import BatchError
+from .sim_batch_contract import BatchClientInterrupted, BatchError
 from .sim_batch_transport import BatchCredentialError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -36,6 +36,8 @@ def require_recorded_job(
 
     try:
         found = job_exists(config, job_id, runner=runner)
+    except BatchClientInterrupted:
+        raise  # a signal, not a failed lookup
     except BatchError as exc:
         raise BatchError(
             f"cannot look up batch job {job_id!r} ({exc.detail}).",

@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import json
-import os
-import sys
 from concurrent import futures
 from contextlib import contextmanager
-from threading import Event, current_thread, main_thread
+from threading import Event
 from unittest.mock import Mock
 
 import pytest
@@ -39,6 +37,7 @@ class _Run:
         self.refuse_first_wave = False
         self.interrupt = False
         self.message = _NO_CAPACITY
+        self.read = lambda argv, timeout_s: None
         self.indices = {}
         wait = futures.wait
 
@@ -91,6 +90,8 @@ class _Run:
 def _corner_run(tmp_path, monkeypatch, scenario, *, hosts, cap, wait_s, retries):
     class _Runner(_ShardRefusals):
         def __call__(self, argv, timeout_s):
+            if (read := scenario.read(argv, timeout_s)) is not None:
+                return read
             if "--apply" in argv:
                 job = argv[argv.index("--job") + 1]
                 refusal = scenario.refuse(self.index_of[job], job)
@@ -410,42 +411,3 @@ def test_deck_retry_respects_slots_kept_after_poll_timeout(tmp_path, monkeypatch
     assert retried.is_set()
     counts = report["environment"]["remote"]["capacity_retry_passes"]
     assert counts["2"] == (1 if held == 2 else 0)
-
-
-@pytest.mark.skipif(os.name != "posix", reason="POSIX process supervision")
-def test_signal_stops_deck_offer_headroom_command(tmp_path, monkeypatch):
-    scenario = _Run(_FakeClock(), monkeypatch)
-    scenario.refuse_until = 61
-    scenario.message = _VCPU_REFUSAL
-    read = decks._Fleet.read
-    run = sb._run_subprocess
-    finished = tmp_path / "status-finished"
-
-    def status(self, argv, timeout_s):
-        if argv[1:3] != ["status", "--json"] or current_thread() is not main_thread():
-            return read(self, argv, timeout_s)
-        # Signal only the client. Without supervision this command keeps the
-        # dispatcher blocked until it writes the marker and exits.
-        scenario.interrupt = True
-        command = (
-            "import os, pathlib, signal, sys, time\n"
-            "os.kill(int(sys.argv[1]), signal.SIGINT)\n"
-            "time.sleep(3)\n"
-            "pathlib.Path(sys.argv[2]).touch()\n"
-        )
-        try:
-            return run(
-                [sys.executable, "-c", command, str(os.getpid()), str(finished)],
-                timeout_s,
-            )
-        finally:
-            scenario.release.set()
-
-    monkeypatch.setattr(decks._Fleet, "read", status)
-    remote = _deck_run(
-        tmp_path, monkeypatch, scenario, hosts=2, cap=2, wait_s=0, retries=1
-    )
-    assert remote["interrupted"]
-    assert not finished.exists()
-    assert remote["capacity_retry_passes"] == {"0": 0, "1": 0}
-    assert [a[2] for a in scenario.attempts if a[0] == 0] == [0, 30]

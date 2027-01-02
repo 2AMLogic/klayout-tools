@@ -110,11 +110,14 @@ def record_observed_launch(
 
 
 def _probe_state(config: BatchConfig, job_id: str) -> str:
-    """One best-effort read of the job's state, ``""`` when it supplies none."""
+    """One best-effort read of the job's state, ``""`` when it supplies none.
+    A stopped run does not wait for it."""
     from .sim_batch import _read_status, _run_subprocess  # it imports this
+    from .sim_batch_launch_process import stoppable_transfers
 
     try:
-        status = _read_status(config, job_id, _run_subprocess)
+        with stoppable_transfers(job_id):
+            status = _read_status(config, job_id, _run_subprocess)
     except Exception:  # - a diagnostic probe must never raise
         status = None
     return observed_state(status)

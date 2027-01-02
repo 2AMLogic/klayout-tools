@@ -102,9 +102,9 @@ def add_sim_parser(
     add_submit_only_args(sim_parser)
     add_wait_for_capacity_arg(
         sim_parser,
-        "Also applies with --submit-only (issue #3564). With --batch-set, "
-        "applies to each member. Ignored with a notice with --attach and "
-        "--find-completed. See docs/cli/sim.md.",
+        "For one attempt per shard, also pass --capacity-retries 0. Applies "
+        "with --submit-only (issue #3564) and to each --batch-set member. "
+        "Ignored with a notice with --attach and --find-completed.",
     )
     sim_parser.add_argument(
         "--job-status",

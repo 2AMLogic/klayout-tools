@@ -13,7 +13,11 @@ from itertools import accumulate
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import sim_batch_launch_process as launch_process
-from .sim_batch_contract import BatchClientInterrupted, BatchError
+from .sim_batch_contract import (
+    BATCH_TERMINAL_STATES,
+    BatchClientInterrupted,
+    BatchError,
+)
 from .sim_batch_headroom import HeadroomWait
 from .sim_batch_runner_version import held_back_corners
 from .sim_remote import _lost_shard_corner
@@ -45,6 +49,10 @@ class CapacityRetryPasses:
         # Each worker owns its index until its future completes. Both the
         # early offer and the next pass can then use the same submitted ID.
         self.refused: dict[int, tuple[str, BatchError, BatchConfig]] = {}
+        # Corner jobs whose launch may have been paid for, and those that
+        # may still run with no collector. Decks count theirs in JobSlots.
+        self._paid: dict[int, str] = {}
+        self.retained: set[int] = set()
 
     def begin(self, refused: Collection[int], sleep: Callable[[float], None]) -> None:
         from ._broken_pipe import print_diagnostic
@@ -58,6 +66,31 @@ class CapacityRetryPasses:
         )
         for index in refused:
             self.counts[str(index)] += 1
+
+    def phase(self, index: int, state: str, job_id: str) -> None:
+        if state in ("launching", "launched"):
+            self._paid[index] = job_id
+        elif state in ("launch_refused", "launch_skipped"):
+            self._paid.pop(index, None)
+
+    def settle(self, config: BatchConfig, index: int, result: Merged | None) -> None:
+        """Before a corner's worker ends, keep its slot from early offers if its
+        job may still run: a poll can give up on a job that is still live."""
+        from .sim_decks_liveness import may_still_run
+
+        job_id = self._paid.pop(index, None)
+        environment = result[2] if result is not None else None
+        ended = (environment or {}).get("state") in BATCH_TERMINAL_STATES
+        if (
+            job_id is None
+            or ended
+            or self.number >= self.limit  # no more early offers
+            or config.max_concurrent_jobs in (None, 1)
+        ):
+            return
+        with launch_process.stoppable_transfers(job_id):
+            if launch_process.stop_requested() or may_still_run(config, job_id):
+                self.retained.add(index)
 
     def refusal_notice(self) -> str:
         if self.number < self.limit:
@@ -121,7 +154,7 @@ def completions(
     cap: int | None,
     stopped: Callable[[], bool],
     retry: Callable[[int], _T],
-    reserve: Callable[[int], bool] = lambda _: True,
+    reserve: Callable[[int], bool],
 ) -> Iterator[Future[_T]]:
     """Yield each attempt and replace only refused futures, by shard index.
 
@@ -182,6 +215,9 @@ def corner_completions(
     def retry(index: int) -> Merged:
         return fleet.retry_shard_points(shards[index], early=True)
 
+    def reserve(active: int) -> bool:
+        return cap is None or active + len(fleet.passes.retained) < cap
+
     return partial(
         completions,
         watch=fleet.watch,
@@ -190,6 +226,7 @@ def corner_completions(
             fleet.abort.is_set() or fleet.version_refusal.message is not None
         ),
         retry=launch_process.scoped(retry),
+        reserve=reserve,
     )
 
 

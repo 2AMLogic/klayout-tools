@@ -1208,6 +1208,8 @@ def _submitted_job_config(
             raise ValueError("expected a job object")
         limit = _resolve_max_launch_attempts(spec)
         capacity = _resolve_capacity(spec)
+    except BatchClientInterrupted:
+        raise
     except (BatchError, ValueError, SimError) as exc:
         # This job still exists. A contract read error must not invite a paid resubmit.
         raise SimError(
@@ -2207,8 +2209,10 @@ def _run_batch_job(
     attach_target = shard_record[0].path if shard_record else attach_target or job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
-        require_recorded_job(config, job_id, runner)
-        submitted = _submitted_job_config(config, job_id, runner)
+        stoppable = job_id if launch_if_unlaunched else None
+        with launch_process.stoppable_transfers(stoppable):
+            require_recorded_job(config, job_id, runner)
+            submitted = _submitted_job_config(config, job_id, runner)
         enable_error_report()
         sim_batch_observer.notify_attached(
             config,
@@ -2875,7 +2879,7 @@ class _BatchFleetRun:
         from .sim_batch_capacity_retry import CapacityRetryPasses
 
         self.passes = CapacityRetryPasses(
-            config.capacity_retries, self.shard_indexes.values()
+            0 if attach_only else config.capacity_retries, self.shard_indexes.values()
         )
         self.watch = _CapacityWatch(len(self.shard_indexes))
         if not attach_only:
@@ -2911,6 +2915,7 @@ class _BatchFleetRun:
                 return
             if state not in ("allocated", "launch_unknown", "launch_ended"):
                 self.watch.phase(index, state, job_id)
+                self.passes.phase(index, state, job_id)
             if self.manifest is not None:
                 self.manifest.mark(index, state)
             if state == "launched":
@@ -2957,6 +2962,7 @@ class _BatchFleetRun:
         )
         if attach and not launch_if_unlaunched and index is not None:
             self.watch.launched(index)
+            self.passes.phase(index, "launched", job_id)
         if launching:
             shard_config = replace(
                 shard_config, unstarted_limit_s=_LAUNCHING_UNSTARTED_LIMIT_S
@@ -3065,6 +3071,7 @@ class _BatchFleetRun:
         body: Callable[[list[CornerPoint], int], _ShardResult],
     ) -> _ShardResult:
         index = self.shard_indexes[_units_digest(shard_points)]
+        result = None
         try:
             with (
                 sim_batch_observer.observe_batch_jobs(self.job_observer),
@@ -3113,6 +3120,7 @@ class _BatchFleetRun:
                 raise BatchError(f"{exc} [{exc.code}]", code=exc.code) from exc
             raise
         finally:
+            self.passes.settle(self.config, index, result)
             self.watch.finished(index)
 
     def _budget_note(self, exc: BatchError) -> str:
@@ -3253,20 +3261,12 @@ def _run_batch_fleet(
 
     Every fresh shard uses the caller's ``batch_netlist`` snapshot (#8947).
 
-    ``resume`` with no map on disk first consults the submit receipt
-    (issue #10663): when it names a job that covered exactly ``corner_points``
-    -- a prior run dispatched as one job, whose ``--resume`` raises the host
-    count -- that job is followed for the whole dispatch set, a ``done`` one
-    collected and a live one polled, and nothing is launched. Only a job
-    that cannot be followed is shard-dispatched afresh
-    (:mod:`sim_batch_resume_receipt`).
+    ``resume`` with no map on disk first follows a submit receipt whose job
+    covered exactly these points (#10663, :mod:`sim_batch_resume_receipt`).
 
-    ``legacy_adoption`` (issue #11555) is the ``--attach <shard map>
-    --collect-partial --adopt-legacy-fingerprint`` read of a pre-#8390 map;
-    a map that records an earlier adoption supplies its own. Either way each
-    collected corner is verified against the request's drawn seeds and
-    ``environment.remote`` carries ``legacy_fingerprint``. ``read_only``
-    (that attach form) never writes the map.
+    ``legacy_adoption`` (#11555) reads a pre-#8390 map, or comes from one that
+    records an earlier adoption. Each collected corner is verified against the
+    request's drawn seeds. ``read_only`` (that attach form) never writes the map.
     """
     from . import (
         sim_batch_legacy_fingerprint,
