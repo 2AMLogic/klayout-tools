@@ -10119,7 +10119,7 @@ worker applies the lower of the job timeout and the profile ceiling. The
 client's default polling timeout allows for the job timeout plus provisioning.
 Selecting `heavylong` requires `BATCH_HEAVYLONG_MAX_JOB_SECONDS` in the
 `batch-fleet.env` beside the provision script. A missing or invalid ceiling, or an unsupported
-profile name (including `sim`, `simlong` and `stage`) raises
+profile name (including `sim`, `simlong`, `simxlong` and `stage`) raises
 `batch_image_profile_invalid` before upload or launch.
 
 The submit-side runner gates above read the **sim** image pointer. The

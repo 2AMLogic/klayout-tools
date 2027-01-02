@@ -111,6 +111,13 @@ def _resolve_image_profile(
     return value
 
 
+#: The profiles whose whole-job ceiling is the fleet's shared
+#: ``BATCH_MAX_JOB_SECONDS``. Every other profile reads its own
+#: ``BATCH_<NAME>_MAX_JOB_SECONDS`` and requires it, so a newly accepted name
+#: is refused rather than planned under the shared 3600 s (issue #10889).
+_SHARED_CEILING_PROFILES = ("sim", "heavy")
+
+
 def _positive_job_seconds(raw: Any) -> float | None:
     if isinstance(raw, str):
         try:
@@ -178,7 +185,10 @@ def _resolve_max_job_seconds(
     :data:`DEFAULT_BATCH_MAX_JOB_SECONDS` (``"default"``, the harness's own
     fallback). A present but not positive-finite number is a SimError
     naming its source, raised before any S3 write, never a silent fall
-    through to a less specific source. An opt-in profile requires its fleet key.
+    through to a less specific source. A profile outside
+    :data:`_SHARED_CEILING_PROFILES` requires its own fleet key, whatever
+    budget the caller states: for ``simxlong`` and ``heavylong`` a positive
+    finite number, for ``simlong`` a nonblank value.
 
     A request or environment value above the selected profile's configured
     ceiling is refused by :func:`_refuse_budget_above_profile_ceiling`
@@ -194,16 +204,14 @@ def _resolve_max_job_seconds(
     :func:`~klayout_tools._jsonnum.is_finite_number` (issue #6115) rather
     than the pre-#6115 four-clause ``math.isfinite`` test.
     """
-    fleet_key = (
-        f"BATCH_{image_profile.upper()}_MAX_JOB_SECONDS"
-        if image_profile in ("simlong", "heavylong")
-        else FLEET_MAX_JOB_SECONDS_KEY
-    )
+    fleet_key = FLEET_MAX_JOB_SECONDS_KEY
+    if image_profile is not None and image_profile not in _SHARED_CEILING_PROFILES:
+        fleet_key = f"BATCH_{image_profile.upper()}_MAX_JOB_SECONDS"
     raw_ceiling = fleet.get(fleet_key, "").strip()
     fleet_ceiling = _positive_job_seconds(raw_ceiling)
-    if (image_profile == "simlong" and not raw_ceiling) or (
-        image_profile == "heavylong" and fleet_ceiling is None
-    ):
+    # `simlong` keeps its first rule: only an absent or blank key refuses it.
+    unusable = not raw_ceiling if image_profile == "simlong" else fleet_ceiling is None
+    if fleet_key != FLEET_MAX_JOB_SECONDS_KEY and unusable:
         raise SimError(
             f"request.batch.image_profile {image_profile!r} requires {fleet_key} "
             f"in {FLEET_CONFIG_FILENAME} beside the provision script "

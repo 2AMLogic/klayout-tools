@@ -23,7 +23,10 @@ from test_sim_decks_batch_ceiling import _deck_batch
 
 #: The fleet file beside the request's provision script: each ``klt sim``
 #: profile's whole-job ceiling, read as ``fleet_config``.
-_FLEET_ENV = "BATCH_MAX_JOB_SECONDS=3600\nBATCH_SIMLONG_MAX_JOB_SECONDS=7200\n"
+_FLEET_ENV = (
+    "BATCH_MAX_JOB_SECONDS=3600\nBATCH_SIMLONG_MAX_JOB_SECONDS=7200\n"
+    "BATCH_SIMXLONG_MAX_JOB_SECONDS=14400\n"
+)
 _OVERHEAD_S = 120
 
 
@@ -87,13 +90,16 @@ def test_fitting_list_reports_the_assessment_a_submit_reports(
     [
         pytest.param("simlong", 7200, 60, False, id="simlong-fits"),
         pytest.param("simlong", 7200, 3600, True, id="simlong-over-ceiling"),
+        # Issue #10889: the same two decks fit the four-hour profile.
+        pytest.param("simxlong", 14400, 3600, False, id="simxlong-fits"),
+        pytest.param("simxlong", 14400, 7200, True, id="simxlong-over-ceiling"),
         pytest.param(None, 3600, 3600, True, id="default-profile-over-ceiling"),
     ],
 )
 def test_report_names_the_selected_profile_and_its_ceiling(
     tmp_path, monkeypatch, capsys, image_profile, ceiling_s, timeout_s, exceeds
 ):
-    """The three rows of the issue: the selected profile is readable from the
+    """The rows of issue #10488: the selected profile is readable from the
     report, and under the default ``warn`` an over-ceiling list stays
     ``valid`` with the stderr warning's own text at ``job_ceiling.warning``."""
     calls = TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
