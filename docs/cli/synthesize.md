@@ -592,10 +592,12 @@ independent of the settings below.
 | Omit `synthesis` | Yosys `synth -top` internal ABC pass | Yosys default Liberty script |
 | `{"synthesis":{"abc_fast":true}}` | `synth -noabc -top`, then generic `abc -fast` and `opt -fast` | `abc -fast -liberty` |
 | `{"synthesis":{"abc_script":"scripts/map.abc"}}` | Yosys `synth -top` internal ABC pass | `abc -liberty … -script` with the specified file |
+| `{"synthesis":{"abc_fast":true,"abc_script":"scripts/map.abc"}}` | `synth -noabc -top`, then generic `abc -fast` and `opt -fast` | `abc -liberty … -script` with the specified file |
 | `{"synthesis":{"abc_genlib":true}}` | Yosys `synth -top` internal ABC pass | `abc -genlib <top>_abc.genlib` — a gate library generated from the liberty ([below](#genlib-mapping-for-small-libraries-synthesisabc_genlib)) |
 
-Fast mapping reduces effort on both passes. On builds without the native
-`-fast` option, klt emits the corresponding Yosys 0.67 commands explicitly.
+Without a custom script, fast mapping reduces effort on both passes.
+On builds without the native `-fast` option, klt emits the corresponding
+Yosys 0.67 commands explicitly.
 With Liberty timing constraints it retains the buffer, sizing and `stime -p`
 steps — and widens the report to `stime -pd` so the run's statistics dump is
 recoverable (issue #7010). A custom script applies only to standard-cell
@@ -605,19 +607,30 @@ Use `--verify-equivalence` to check the resulting gate-level netlist against
 the source RTL. To populate ABC timing with a custom script, include `stime -p`
 and enable the appropriate ABC constraints.
 
-`abc_fast` accepts a boolean. `abc_script` names a file relative to the
-request directory (the working directory for stdin). A leading `+` is a
-literal filename character. klt snapshots the file beside the generated
-script and records its request-relative path and SHA-256 in both
-`synthesis.abc_script` and `provenance.abc_script`. Choose at most one of `abc_fast` and `abc_script`.
+If the generic pass takes too long to reach your Liberty script, set
+`abc_fast` to `true` alongside `abc_script`. Only the generic pass uses
+fast mapping (`abc -script +strash;dretime;map` on builds without `-fast`).
+The Liberty pass runs the supplied file unchanged. Omitting `abc_fast` or
+setting it to `false` keeps the default generic effort. Either choice works
+with [`abc_timeout_s`](#generic-abc-timeout-and-pre-abc-checkpoint).
+
+`abc_script` names a file relative to the request directory (the working
+directory for stdin). A leading `+` is a literal filename character. klt
+snapshots the file beside the generated script and records its
+request-relative path and SHA-256 in both
+`synthesis.abc_script` and `provenance.abc_script`.
 
 The report echoes `abc_fast`, `abc_script` (null without a script), and
-`reduced_passes` when the request includes `synthesis`. Fast mapping records
-`["synth_internal", "liberty"]`, a custom script records `["liberty"]`, and
-an empty object or `abc_fast: false` records `[]`. A signoff item 1 citation
-carries the same disclosure and uses the usual structural grading. A run that
-mapped through a generated gate library adds an `abc_genlib` key to the same
-object — see [Genlib mapping](#genlib-mapping-for-small-libraries-synthesisabc_genlib).
+`reduced_passes` when the request includes `synthesis`. For Liberty mapping,
+`abc_fast: true` records `["synth_internal", "liberty"]` with or without a
+custom script. At default generic effort, a custom script records
+`["liberty"]` and the default Liberty pass records `[]`. Both `--check` and
+`--check --rerun` detect changes to the generic effort or script bytes.
+
+A signoff item 1 citation carries the same disclosure and uses the usual
+structural grading. A run that mapped through a generated gate library adds
+an `abc_genlib` key to the same object. See
+[Genlib mapping](#genlib-mapping-for-small-libraries-synthesisabc_genlib).
 
 If a custom script leaves generic combinational cells such as `$lut` in the
 netlist, synthesis fails and names the unmapped cell types. Signoff also checks
@@ -2733,6 +2746,8 @@ separately if it turns out to matter for evidence-record committing.
 | `hdl_toplevel` | string | The design's top module name. Required; must not contain path separators. |
 | `parameters` | object \| omitted | Top-level Verilog `parameter` overrides, `name -> value` (issue #3466), applied with Yosys `chparam -set` after the `read_verilog` lines and before `hierarchy`, so one committed RTL file can be synthesised at several parameterisations without per-point source rewrites. Keys must be Verilog identifiers; values must be integers or plain strings (booleans, floats, and strings containing quotes, backslashes, `;`, `#` or control characters are rejected — values land in a generated `.ys` script). A name the top module does not declare fails the run (`yosys synthesis failed: … Can't find object for defparam`). Unqualified keys target `hdl_toplevel`. A module-qualified key `module.PARAM` (issue #4698) overrides a parameter of another module (e.g. `"sub.INIT_FILE": "init.hex"` for a sub-module `$readmemh(INIT_FILE)`): when any key is qualified every RTL source is read with `read_verilog -defer`, so the override lands before the sub-module is elaborated, and each target module is checked to exist (`select -assert-any`) so an unknown module fails the run with `Assertion failed: selection is empty: $abstract\<module>`. Only one qualification level is accepted (`module.PARAM`); top-only requests keep their script unchanged. The same override is applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, the elaborated-design side invocation, and the `--verify-equivalence` gold side), so all reported numbers describe one elaboration. Echoed as the response's `parameters` and `provenance.parameters`. |
 | `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, the elaborated-design side invocation, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
+| `synthesis.abc_fast` | boolean \| omitted | Use fast generic mapping and, unless `abc_script` supplies the Liberty commands, fast standard-cell mapping. Default `false`. See [ABC mapping effort](#abc-mapping-effort). |
+| `synthesis.abc_script` | string \| omitted | Path to a custom Liberty mapping script, relative to the request. Can be combined with `abc_fast`. See [ABC mapping effort](#abc-mapping-effort). |
 | `synthesis.abc_timeout_s` | number \| omitted | Wall-clock budget for the generic ABC stage. See [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
 | `synthesis.memory_nordff` | boolean \| omitted | Keep flip-flops out of memory and ROM read ports (`synth -nordff`). Default `false`. See [Keeping registers out of memory read ports](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff). |
 | `synthesis.flatten` | boolean \| omitted | Flatten the module hierarchy before mapping, so ABC optimizes across module boundaries. `(* keep_hierarchy *)` modules stay separate. Default `false`. See [Flattening before mapping](#flattening-before-mapping-synthesisflatten). |

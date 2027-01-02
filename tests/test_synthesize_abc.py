@@ -43,7 +43,7 @@ def _setup(tmp_path, monkeypatch, mapping):
         ({"abc_script": "missing.abc"}, "abc_script"),
         ({"abc_script": "."}, "abc_script"),
         ({"abc_script": ""}, "abc_script"),
-        ({"abc_fast": True, "abc_script": "abc"}, "abc_script"),
+        ({"abc_fast": True, "abc_script": "missing.abc"}, "abc_script is not a file"),
         ({"typo": True}, "typo"),
     ],
 )
@@ -72,34 +72,46 @@ def test_fast_replaces_both_mapping_passes(tmp_path, monkeypatch):
     }
 
 
-def test_custom_script_hash_and_replay(tmp_path, monkeypatch):
-    path = _setup(tmp_path, monkeypatch, {"abc_script": "+custom map.abc"})
+@pytest.mark.parametrize("effort", [{}, {"abc_fast": False}, {"abc_fast": True}])
+def test_custom_script_hash_and_replay(tmp_path, monkeypatch, effort):
     script_path = tmp_path / "+custom map.abc"
-    script_path.write_bytes(b"strash\nmap\n")
+    path = _setup(tmp_path, monkeypatch, {"abc_script": script_path.name, **effort})
+    data = b"strash\nmap\n"
+    script_path.write_bytes(data)
     report = synthesize.run_synthesize(str(path))
     script = (tmp_path / report["script_path"]["path"]).read_text()
-    assert "synth -top gcd -encfile " in script and "abc -fast" not in script
+    fast = effort.get("abc_fast", False)
+    if not fast:
+        assert "synth -top gcd -encfile " in script and "abc -fast" not in script
     assert " -script " in script
-    recorded = report["synthesis"]
-    assert recorded["abc_script"] == {
-        "path": script_path.name,
-        "sha256": hashlib.sha256(script_path.read_bytes()).hexdigest(),
+    assert report["synthesis"] == {
+        "abc_fast": fast,
+        "abc_script": {
+            "path": script_path.name,
+            "sha256": hashlib.sha256(data).hexdigest(),
+        },
+        "reduced_passes": ["synth_internal", "liberty"] if fast else ["liberty"],
     }
-    assert recorded["reduced_passes"] == ["liberty"]
-    assert report["provenance"]["abc_script"] == recorded["abc_script"]
+    assert report["provenance"]["abc_script"] == report["synthesis"]["abc_script"]
     committed = tmp_path / "report.json"
     committed.write_text(json.dumps(report))
-    assert (
-        synthesize.check_synthesize_report(str(committed), str(path))["status"]
-        == "match"
-    )
-    assert (
-        synthesize.rerun_synthesize_report(str(committed), str(path))["status"]
-        == "match"
-    )
+
+    def verify(status):
+        check = synthesize.check_synthesize_report(str(committed), str(path))
+        assert check["status"] == status
+        mismatches = [c["field"] for c in check["checks"] if not c["match"]]
+        assert mismatches == (["synthesis"] if status == "drifted" else [])
+        replay = synthesize.rerun_synthesize_report(str(committed), str(path))
+        assert replay["status"] == status
+
+    verify("match")
     script_path.write_bytes(b"strash\nmap -a\n")
-    check = synthesize.check_synthesize_report(str(committed), str(path))
-    assert [c["field"] for c in check["checks"] if not c["match"]] == ["synthesis"]
+    verify("drifted")
+    script_path.write_bytes(data)
+    request = json.loads(path.read_text())
+    request["synthesis"]["abc_fast"] = not fast
+    path.write_text(json.dumps(request))
+    verify("drifted")
 
 
 def test_original_script_golden(tmp_path):
@@ -232,7 +244,8 @@ def test_real_custom_script_must_map_adder_in_both_output_dirs(tmp_path):
         run("unmapped")
 
 
-def test_custom_mapping_keeps_macro_and_latch_grading(tmp_path, monkeypatch):
+@pytest.mark.parametrize("effort", [{}, {"abc_fast": True}])
+def test_custom_mapping_keeps_macro_and_latch_grading(tmp_path, monkeypatch, effort):
     path = Path(
         _macro_success_env(tmp_path, monkeypatch, macros=[{"lef": "sram_8x8.lef"}])
     )
@@ -242,7 +255,7 @@ def test_custom_mapping_keeps_macro_and_latch_grading(tmp_path, monkeypatch):
         monkeypatch, module_stats={"num_cells": 4, "num_cells_by_type": counts}
     )
     request = json.loads(path.read_text())
-    request["synthesis"] = {"abc_script": "map.abc"}
+    request["synthesis"] = {"abc_script": "map.abc", **effort}
     for expected, status in [(0, "unmet"), (1, "met")]:
         request["structural"] = {"expected_latches": expected}
         path.write_text(json.dumps(request))
