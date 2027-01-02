@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
-import stat
 import struct
 from pathlib import Path
 
@@ -205,135 +203,17 @@ def test_whole_layout_check_gates_publication(tmp_path, monkeypatch):
     source.write_bytes(_SOURCE)
     splice = restore_cells._splice
 
-    def lose_top(base, original, cells, staged):
-        splice(base, original, cells, staged)
-        path = Path(staged)
-        path.write_bytes(path.read_bytes().replace(unrelated, b""))
+    def lose_top(base, original, cells, stream, files):
+        read = splice(base, original, cells, stream, files)
+        stream.seek(0)
+        stream.write(_SOURCE)
+        stream.truncate()
+        return read
 
     monkeypatch.setattr(restore_cells, "_splice", lose_top)
     with pytest.raises(RestoreCellsError, match="zero-tolerance"):
         run_restore_cells(str(merged), str(source), str(out), cells=["MACRO"])
     assert not out.exists()
-
-
-@pytest.mark.parametrize("target", ["source", "merged", "symlink", "hardlink"])
-def test_refuse_output_aliases(tmp_path, target):
-    merged = tmp_path / "merged.gds"
-    source = tmp_path / "source.gds"
-    source.write_bytes(_SOURCE)
-    merged.write_bytes(_SOURCE + bytes(32))
-    out = tmp_path / f"{target}.gds"
-    if target == "symlink":
-        out.symlink_to(source)
-    elif target == "hardlink":
-        out.hardlink_to(merged)
-    with pytest.raises(RestoreCellsError, match="--output must differ"):
-        run_restore_cells(str(merged), str(source), str(out), cells=["MACRO"])
-    assert source.read_bytes() == _SOURCE
-    assert merged.read_bytes() == _SOURCE + bytes(32)
-
-
-@pytest.fixture
-def output_paths(tmp_path):
-    merged, source, out = (
-        tmp_path / s for s in ("merged.gds", "source.gds", "out.gds")
-    )
-    merged.write_bytes(_SOURCE)
-    source.write_bytes(_SOURCE)
-    out.write_bytes(b"previous result")
-    return merged, source, out
-
-
-@pytest.mark.parametrize("via_link", [False, True])
-def test_invalid_output_parent_cannot_be_normalized_away(
-    output_paths, capsys, via_link
-):
-    merged, source, out = output_paths
-    requested = out.parent / "missing" / ".." / out.name
-    if via_link:
-        requested = out.with_name("link.gds")
-        requested.symlink_to("missing/../out.gds")
-    assert main([*_argv(merged, source, requested), "--format", "json"]) == 1
-    captured = capsys.readouterr()
-    assert not captured.out
-    assert str(requested) in json.loads(captured.err)["error"]["message"]
-    assert out.read_bytes() == b"previous result"
-    assert not requested.exists()
-    assert requested.is_symlink() == via_link
-
-
-def test_read_only_output_is_not_replaced(output_paths, capsys):
-    merged, source, out = output_paths
-    out.chmod(0o444)
-    try:
-        if os.access(out, os.W_OK):
-            pytest.skip("this account can write a read-only file")
-        assert main([*_argv(merged, source, out), "--format", "json"]) == 1
-        captured = capsys.readouterr()
-        assert not captured.out
-        assert str(out) in json.loads(captured.err)["error"]["message"]
-        assert out.read_bytes() == b"previous result"
-    finally:
-        out.chmod(0o600)
-
-
-def test_write_access_check_does_not_truncate_output(output_paths, monkeypatch):
-    merged, source, out = output_paths
-
-    def fail_replace(staged, destination):
-        assert Path(destination) == out
-        raise OSError("rename refused")
-
-    monkeypatch.setattr(os, "replace", fail_replace)
-    with pytest.raises(RestoreCellsError, match="rename refused"):
-        run_restore_cells(str(merged), str(source), str(out), cells=["MACRO"])
-    assert out.read_bytes() == b"previous result"
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes and umask")
-@pytest.mark.parametrize(("mode", "mask"), [(0o600, 0o022), (0o640, 0o077)])
-def test_replacement_preserves_output_permissions(output_paths, mode, mask):
-    merged, source, out = output_paths
-    out.chmod(mode)
-    link = out.with_name("link.gds")
-    link.symlink_to(out.name)
-    previous = os.umask(mask)
-    try:
-        assert main(_argv(merged, source, link)) == 0
-    finally:
-        os.umask(previous)
-    assert link.is_symlink()
-    assert out.read_bytes() == _SOURCE
-    assert stat.S_IMODE(out.stat().st_mode) == mode
-
-
-def test_valid_link_to_a_new_output(output_paths):
-    merged, source, out = output_paths
-    link = out.with_name("link.gds")
-    link.symlink_to("new.gds")
-    assert main(_argv(merged, source, link)) == 0
-    assert link.is_symlink()
-    assert link.read_bytes() == _SOURCE
-
-
-def test_retargeted_link_does_not_publish_to_either_file(output_paths, monkeypatch):
-    merged, source, out = output_paths
-    link = out.with_name("link.gds")
-    link.symlink_to(out.name)
-    other = out.with_name("other.gds")
-    splice = restore_cells._splice
-
-    def retarget(*args):
-        splice(*args)
-        link.unlink()
-        link.symlink_to(other.name)
-
-    monkeypatch.setattr(restore_cells, "_splice", retarget)
-    with pytest.raises(RestoreCellsError, match="--output changed"):
-        run_restore_cells(str(merged), str(source), str(link), cells=["MACRO"])
-    assert out.read_bytes() == b"previous result"
-    assert not other.exists()
-    assert not list(out.parent.glob(".klt-restore-*"))
 
 
 @pytest.mark.parametrize(

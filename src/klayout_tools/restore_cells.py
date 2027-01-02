@@ -7,13 +7,13 @@ import os
 import struct
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, BinaryIO
 
-from ._c_stdout import require_distinct_output
-from ._file_directory import checked_file_destination
+from ._file_directory import checked_file_destination, file_identity, pin_file
 from ._layout import load_layout
+from .signoff_publish import bind_publication_targets
 
 # Record type and data type together, in stream order.
 _UNITS, _ENDLIB = 0x0305, 0x0400
@@ -28,15 +28,16 @@ class RestoreCellsError(Exception):
 
 
 @contextmanager
-def _stream(path: str) -> Iterator[mmap.mmap]:
+def _stream(path: str, files: ExitStack) -> Iterator[tuple[mmap.mmap, tuple[int, int]]]:
     """Scan and copy large layouts without buffering a second stream in RAM."""
     if not os.path.isfile(path):
         raise RestoreCellsError(f"expected a regular GDSII file at '{path}'")
     with open(path, "rb") as f:
+        identity = pin_file(files, f.fileno())
         if f.read(4) != b"\x00\x06\x00\x02":  # HEADER
             raise RestoreCellsError(f"expected uncompressed GDSII in '{path}'")
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as data:
-            yield data
+            yield data, identity
 
 
 def _records(data: mmap.mmap, path: str, offset: int = 0) -> Iterator[_Record]:
@@ -134,60 +135,65 @@ def _elements(data: mmap.mmap, path: str, offset: int) -> Counter[bytes]:
     return counts
 
 
-def _splice(merged: str, source: str, cells: set[str], staged: str) -> None:
-    with _stream(merged) as base, _stream(source) as original:
+def _splice(
+    merged: str, source: str, cells: set[str], out: BinaryIO, files: ExitStack
+) -> set[tuple[int, int]]:
+    """Close the mappings after copying, keeping both files pinned until publication."""
+    with (
+        _stream(merged, files) as (base, base_id),
+        _stream(source, files) as (original, source_id),
+    ):
         dbu, spans = _index(base, merged, cells)
         source_dbu, replacements = _index(original, source, cells)
         if dbu != source_dbu:
             raise RestoreCellsError(
                 f"incompatible database units in '{merged}' and '{source}'"
             )
-        with open(staged, "wb") as out:
-            cursor = 0
-            for name, (start, end) in spans.items():
-                left, right = replacements[name]
-                if _elements(base, merged, start) != _elements(original, source, left):
-                    raise RestoreCellsError(
-                        f"cell {name!r} has different shape, reference or other "
-                        "element records (only reordering is supported)"
-                    )
-                out.write(memoryview(base)[cursor:start])
-                out.write(memoryview(original)[left:right])
-                cursor = end
-            out.write(memoryview(base)[cursor:])
+        cursor = 0
+        for name, (start, end) in spans.items():
+            left, right = replacements[name]
+            if _elements(base, merged, start) != _elements(original, source, left):
+                raise RestoreCellsError(
+                    f"cell {name!r} has different shape, reference or other "
+                    "element records (only reordering is supported)"
+                )
+            out.write(memoryview(base)[cursor:start])
+            out.write(memoryview(original)[left:right])
+            cursor = end
+        out.write(memoryview(base)[cursor:])
+        return {base_id, source_id}
 
 
-def _destination(merged: str, source: str, output: str) -> str:
+def _destination(
+    merged: str, source: str, output: str, read: set[tuple[int, int]]
+) -> str:
+    """Protect both the files read and whatever the input names refer to now."""
     destination = checked_file_destination(output)
-    for path in (merged, source):
-        require_distinct_output(
-            path,
-            destination,
-            RestoreCellsError,
-            f"--output must differ from input '{path}'",
+    protected = read | {file_identity(merged), file_identity(source)}
+    if file_identity(destination) in protected:
+        raise RestoreCellsError(
+            f"--output must differ from inputs '{merged}' and '{source}'"
         )
     return destination
 
 
-def _preserve_permissions(staged: str, destination: str) -> None:
-    """Check write access without truncating the old file or changing its mode."""
-    flags = os.O_WRONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(destination, flags)
-    except FileNotFoundError:
-        return  # A new output keeps the mode set by the caller's umask.
-    try:
-        os.chmod(staged, os.fstat(fd).st_mode & 0o777)
-    finally:
-        os.close(fd)
+def _verify(merged: str, staged: str, names: list[str]) -> None:
+    """Compare every reference and every top. Flattening loses coincident instances."""
+    import klayout.db as kdb
+
+    before = load_layout(os.path.realpath(merged), RestoreCellsError)
+    after = load_layout(staged, RestoreCellsError)
+    if not kdb.LayoutDiff().compare(before, after, 0, 0):
+        raise RestoreCellsError(
+            "zero-tolerance layout comparison failed after restoring "
+            + ", ".join(names)
+        )
 
 
 def run_restore_cells(
     merged: str, source: str, output: str, *, cells: list[str]
 ) -> dict[str, Any]:
     """Restore only the named structures and publish a verified copy atomically."""
-    import klayout.db as kdb
-
     if not cells or isinstance(cells, str) or any(not name.strip() for name in cells):
         raise RestoreCellsError("provide at least one non-empty --cell name")
     names = list(dict.fromkeys(cells))
@@ -195,27 +201,24 @@ def run_restore_cells(
         raise RestoreCellsError("--output must name an uncompressed GDSII file (.gds)")
 
     try:
-        destination = _destination(merged, source, output)
-        with TemporaryDirectory(
-            dir=os.path.dirname(destination), prefix=".klt-restore-"
-        ) as tmp:
+        destination = _destination(merged, source, output, set())
+        with (
+            ExitStack() as files,
+            TemporaryDirectory(
+                dir=os.path.dirname(destination), prefix=".klt-restore-"
+            ) as tmp,
+        ):
+            (target,) = bind_publication_targets(files, [destination], for_lock=False)
             staged = os.path.join(tmp, "restored.gds")
-            _splice(merged, source, set(names), staged)
-            # Compare both complete layouts, including every reference and
-            # every top. A flattened comparison loses coincident instances.
-            before = load_layout(os.path.realpath(merged), RestoreCellsError)
-            after = load_layout(staged, RestoreCellsError)
-            if not kdb.LayoutDiff().compare(before, after, 0, 0):
-                raise RestoreCellsError(
-                    "zero-tolerance layout comparison failed after restoring "
-                    + ", ".join(names)
-                )
-            if _destination(merged, source, output) != destination:
-                raise RestoreCellsError(
-                    f"--output changed during restoration: '{output}'"
-                )
-            _preserve_permissions(staged, destination)
-            os.replace(staged, destination)
+            with target.stage_stream(staged) as stream:
+                read = _splice(merged, source, set(names), stream, files)
+                stream.flush()
+                _verify(merged, staged, names)
+                if _destination(merged, source, output, read) != destination:
+                    raise RestoreCellsError(
+                        f"--output changed during restoration: '{output}'"
+                    )
+            target.replace(staged)
     except (OSError, ValueError, RuntimeError) as exc:
         raise RestoreCellsError(f"cannot restore cells to '{output}': {exc}") from exc
 

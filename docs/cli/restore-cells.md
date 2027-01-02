@@ -34,9 +34,11 @@ Repeat `--cell` for every structure whose order matters.
 
 Use a separate `-o` / `--output` path ending in `.gds`, `.gds2`, `.gdsii`
 or `.str`. The parent directory must exist, including for a symbolic link's
-target. Links back to either input are refused. An existing output must be
-a writable regular file. After the checks pass, the command replaces it
-atomically and preserves its access permission bits. Identical inputs
+target. The command checks the output against both input paths and the
+files it read, even if an input was renamed during verification. An existing
+output must be a writable regular file. The command replaces it atomically,
+preserving ownership, permission bits and Linux access ACLs. If it cannot
+preserve access, it leaves the existing file in place. Identical inputs
 produce identical bytes.
 
 ## Report and exit codes

@@ -31,6 +31,15 @@ def checked_file_destination(path: str) -> str:
         return os.path.realpath(path, strict=True)
 
 
+def file_identity(path: str) -> tuple[int, int] | str:
+    """Use the filesystem's identity as soon as an entry exists."""
+    try:
+        status = os.stat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return os.path.realpath(path)
+    return status.st_dev, status.st_ino
+
+
 def pin_file(files: ExitStack, fd: int) -> tuple[int, int]:
     """The identity of the file open on ``fd``. Outside Windows, hold it open on
     ``files`` so that the volume cannot give that identity to another file."""
