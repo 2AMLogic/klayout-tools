@@ -6226,8 +6226,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
 
   Under a `batch.max_concurrent_jobs` cap, a job that may still be running
   after the client stopped waiting for it keeps its slot through all of these
-  retries. If such jobs hold every slot, corner shards get no further passes:
-  the refused ones stay submitted for `--resume`.
+  retries. That includes a job with no readable status and no `job.json`,
+  unless the fleet's inventory can be read and rules out an instance for it. If
+  such jobs hold every slot, nothing more launches and no capacity wait starts.
+  The refused shards stay submitted for `--resume`. Corner shards get no
+  further passes. Split decks can still go through one more pass, which costs
+  its pause and then reports `batch_concurrency_held`.
 
   The client announces each extra pass on stderr. The report's
   `environment.remote.capacity_retry_passes` counts these passes per shard
@@ -6248,11 +6252,15 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   passes. Without a `max_concurrent_jobs` cap below the shard count, a pass's
   shards share one run-wide deadline, so a pass is one wave (three more
   budgets in all). Under such a cap each shard has its own budget and a pass
-  re-launches the refused shards `max_concurrent_jobs` at a time, so a pass is
-  `ceil(refused / max_concurrent_jobs)` waves: with three shards refused for
-  good, `max_concurrent_jobs: 1` and `capacity_wait_s: 10`, a single pass gives
-  up after 30 s and the default after 155 s -- 35 s of backoff plus nine 10 s
-  waits. `--capacity-retries 0` (or `batch.capacity_retries: 0`) disables
+  re-launches the refused shards as slots allow, so a pass is
+  `ceil(refused / usable)` waves. `usable` is `max_concurrent_jobs` minus the
+  slots kept by jobs that may still be running (above). With three shards
+  refused for good, `max_concurrent_jobs: 1` and `capacity_wait_s: 10`, a
+  single pass gives up after 30 s and the default after 155 s -- 35 s of backoff
+  plus nine 10 s waits. With `max_concurrent_jobs: 2`, one slot kept and two
+  shards refused for good, the default gives up after 95 s: 35 s of backoff plus
+  six 10 s waits, one at a time. With no usable slot there are no such waits.
+  `--capacity-retries 0` (or `batch.capacity_retries: 0`) disables
   both early offers and extra passes. On `--batch-set` an explicit
   `--capacity-retries N` (`0` included) is also each
   sharded corner member's own pass count for that invocation, on top of the
@@ -10445,9 +10453,11 @@ klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-012345
   running. A refused or skipped launch gives its slot back, as does a
   launch command that could not be started. One that exits with an error, times
   out or is killed may have been taken by the fleet, so its job keeps the slot
-  unless it is seen to have ended or to be gone. A deck left without a slot is
-  not submitted: its unit carries `batch_concurrency_held`, and `--resume`
-  submits it once a slot is free. The cap also applies across
+  unless it is seen to have ended or to be gone. An inventory that cannot be
+  read, or that lists an instance without a job ID, does not show a job to be
+  gone. A deck left without a slot is not launched: its unit carries
+  `batch_concurrency_held`, and `--resume` launches it once a slot is free. The
+  message says whether its job was already submitted. The cap also applies across
   `--capacity-retries` passes.
 - **An edited deck** has a different digest, so it is submitted unless its
   job has an unconfirmed paid timeout. In that case resume refuses with

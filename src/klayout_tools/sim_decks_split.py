@@ -201,11 +201,12 @@ def _run_prepared(
         # Followed jobs start with a slot. Early retries reserve one at dispatch.
         if job.follow is None and not early and not slots.acquire():
             watch.finished(job.index)
-            report = sim_decks_reattach.cap_held_report(job.worker, config0, outdir)
-            return (
-                report,
-                _shard_summary(job.index, job.ids, job.job_id, "pending"),
+            submitted = job.upload_root is None  # refused before, here or earlier
+            report = sim_decks_reattach.cap_held_report(
+                job.worker, config0, outdir, submitted
             )
+            state = "submitted" if submitted else "pending"
+            return report, _shard_summary(job.index, job.ids, job.job_id, state)
         index, ids, config = job.index, job.ids, job.config
         job_id, worker, ceiling = job.job_id, job.worker, job.ceiling
         sim_batch_receipt.bind_allocation_record(

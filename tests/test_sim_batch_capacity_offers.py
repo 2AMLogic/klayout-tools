@@ -117,10 +117,10 @@ def _corner_run(tmp_path, monkeypatch, scenario, *, hosts, cap, wait_s, retries)
         assert rows[0]["diagnostics"][0]["code"] == "lost_shard"
         assert remote["unlaunched_shards"] == 1
     else:
-        assert not any(corners._lost(rows))
-        assert [row["job_id"] for row in rows] == [
-            row["job_id"] for row in remote["fleet"]
-        ]
+        lost = corners._lost(rows)
+        assert sum(lost) == scenario.unfinished
+        for row, entry, gone in zip(rows, remote["fleet"], lost, strict=True):
+            assert gone or row["job_id"] == entry["job_id"]
     return remote
 
 
@@ -150,6 +150,7 @@ def _deck_run(tmp_path, monkeypatch, scenario, *, hosts, cap, wait_s, retries):
     assert report["passed"] == hosts - int(scenario.interrupt) - scenario.unfinished
     assert [u["id"] for u in report["units"]] == [f"d{i}" for i in range(hosts)]
     assert [s["index"] for s in decks._shards(report)] == list(range(hosts))
+    scenario.report = report
     return report["environment"]["remote"]
 
 

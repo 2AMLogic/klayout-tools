@@ -67,12 +67,13 @@ _REPLACE_INTERRUPTED = "replace-interrupted"
 
 
 def cap_held_report(
-    worker: dict[str, Any], config: sim_batch.BatchConfig, outdir: str
+    worker: dict[str, Any], config: sim_batch.BatchConfig, outdir: str, submitted: bool
 ) -> dict[str, Any]:
     """The report of a slice :class:`~.sim_batch_job_slots.JobSlots` had no
-    slot for."""
+    slot for. A ``submitted`` job was refused before and only lacks a launch."""
+    held = "submitted but not launched" if submitted else "not submitted"
     message = (
-        f"not submitted: batch.max_concurrent_jobs = {config.max_concurrent_jobs} "
+        f"{held}: batch.max_concurrent_jobs = {config.max_concurrent_jobs} "
         "is taken by job(s) that may still be running; run --resume again "
         "once they have ended"
     )
