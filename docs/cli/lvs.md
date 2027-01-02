@@ -5883,9 +5883,10 @@ for tens of minutes with no output, which looks identical to a hang.
   `total` counts from the start of the extraction. Every 30 s of the run,
   the stage open at that moment writes
   `klt lvs: <stage> still running (…s in stage, …s total)`. A single KLayout
-  call that holds the interpreter lock stops the thread that writes it, so
-  with a descriptor stderr (every `klt` process) a forked heartbeat writes the
-  same line once the thread has been silent for the stage for 90 s, and then
+  call that holds the interpreter lock stops the thread that times it, so
+  when stderr is an ordinary terminal, file or pipe a forked process writes the
+  line: when the thread asks for it, or on its own once the thread has been
+  silent for the stage for 90 s, and then
   every 30 s, until the thread reports again (issue #11647): the compare of
   a block whose `compare` stage runs for hours names it throughout, as the
   extraction now does through its own silent stretches. The defaults are the
