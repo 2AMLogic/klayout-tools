@@ -119,38 +119,32 @@ def _tie_skip_record(identity: str, reason: str, tie: dict[str, Any]) -> dict[st
 
 def _register_tie_join(
     l2n: Any, regions: dict[str, Any], tie: dict[str, Any], tap_sites: Any
-) -> tuple[int, bool]:
-    """Register this tie's tap sites in the tie extraction graph and wire
-    them to the declared ``connect_to`` role -- a pure move out of
-    :func:`_extract_connectivity` (issue #7419), so the connect-target
-    degeneracy measurement lives beside the join it grades.
+) -> tuple[int, bool, Any]:
+    """Wire the tap sites to the declared ``connect_to`` role.
 
-    Returns ``(tap_index, connect_target_disjoint)``: the tap region's
-    layer index in the graph, and whether -- for a through-less tie, whose
-    direct ``l2n.connect(tap_sites, target)`` overlap join is its only
-    pass path -- no tap site interacts with the target role's conductor
-    region anywhere in the stream. Always ``False`` for a ``through``
-    tie, whose join is contact-qualified and out of scope. Measured once
-    here on the tie's declared ``tap_region``, not on ``tap_sites``, which
-    a substrate assertion may narrow (issue #9659); read by
-    :func:`_degenerate_tie_reasons`.
+    Return the tap layer index, a disjointness flag and the geometry
+    joining the taps to the role (qualified cuts or the conductor itself).
+    The substrate pass needs that geometry when a well clips a tap.
+
+    The flag tells :func:`_degenerate_tie_reasons` whether a direct tie
+    misses its target everywhere (#7419). Measure it on the declared
+    ``tap_region`` before any substrate assertion narrows the sites (#9659).
+    A contact-qualified tie always returns ``False`` for this flag.
     """
     tap_index = l2n.register(tap_sites, f"{tie['name']}__tap")
     l2n.connect(tap_sites)
     target = regions[tie["connect_to"]]
-    connect_target_disjoint = (
-        tie["through"] is None and tie["tap_region"].interacting(target).is_empty()
-    )
     if tie["through"] is None:
+        disjoint = tie["tap_region"].interacting(target).is_empty()
         l2n.connect(tap_sites, target)
-    else:
-        # Keep each whole cut that lands on both sides. A cut landing only
-        # on the other endpoint of the declared via cannot tie this role.
-        contacts = regions[tie["through"]].overlapping(target).overlapping(tap_sites)
-        l2n.register(contacts)
-        l2n.connect(tap_sites, contacts)
-        l2n.connect(contacts, target)
-    return tap_index, connect_target_disjoint
+        return tap_index, disjoint, target
+    # Keep each whole cut that lands on both sides. A cut landing only
+    # on the other endpoint of the declared via cannot tie this role.
+    contacts = regions[tie["through"]].overlapping(target).overlapping(tap_sites)
+    l2n.register(contacts)
+    l2n.connect(tap_sites, contacts)
+    l2n.connect(contacts, target)
+    return tap_index, False, contacts
 
 
 def match_net_clusters(circuit: Any, name: str) -> list[Any]:

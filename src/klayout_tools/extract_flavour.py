@@ -331,9 +331,11 @@ def _isolated_nfet_passes(
     active = (sd + gate).merged().interacting(all_islands)
     if active.is_empty() or gate.interacting(active).is_empty():
         return [(gate, nfet_body)], []
-    _outside, isolated_active = partition_region_by_islands(active, islands)
+    # The broad touch test above includes active just outside a split
+    # well at the deep-well boundary. Keep unclaimed gates on the substrate.
+    unclaimed, isolated_active = partition_region_by_islands(active, islands)
     name = f"nfet_gate_{flavour.flavour}"
-    outside = gate.not_interacting(active)
+    outside = gate.not_interacting(active - unclaimed)
     l2n.register(outside, f"{name}_substrate_outside")
     passes = [(outside, nfet_body)]
     registered = [outside]

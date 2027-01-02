@@ -181,7 +181,11 @@ from .decks import (
 from .decks import get_parasitics_deck as get_parasitics_deck
 from .decks.parasitics import device_deck_options
 from .decks.user_deck import DeckChanged
-from .erc_islands import partition_region_by_islands, sorted_islands
+from .erc_islands import (
+    partition_region_by_islands,
+    partition_substrate_taps,
+    sorted_islands,
+)
 from .evidence_canonicalize import rerun_result_for
 
 # The cell-level (black-box + pins) abstraction subsystem lives in its own
@@ -5623,20 +5627,15 @@ def _extract_netlist(
     # registered under its own name -- the exact same "shared, permanently
     # empty, `connect_global`-only" contract `nfet_body` above documents,
     # just one instance per isolated region instead of one for the whole
-    # layout. `tap_substrate` is likewise split into the slice outside
-    # every isolation island (`tap_substrate_outside` -- ties to
-    # `nfet_body`/`deck.substrate_net` exactly as `tap_substrate` did before
-    # this field existed) and one slice per island
-    # (`tap_substrate_isolated`, aligned with `nfet_body_isolated`) tied to
-    # that island's own synthesized identity instead. Both partitions are
-    # true no-ops (`tap_substrate_outside is tap_substrate`,
-    # `nfet_body_isolated == []`) when `isolation_islands` is empty.
+    # layout. Tap slices align with these bodies. Only tap diffusion inside
+    # a split well can connect its body to a contact (#12617). Outside all
+    # islands, taps still tie the global body. No islands leaves taps intact.
     nfet_body_isolated: list[kdb.Region] = []
     for index in range(len(isolation_islands)):
         island_body = kdb.Region()
         l2n.register(island_body, f"nfet_body_iso{index}")
         nfet_body_isolated.append(island_body)
-    tap_substrate_outside, tap_substrate_isolated = partition_region_by_islands(
+    tap_substrate_outside, tap_substrate_isolated = partition_substrate_taps(
         tap_substrate, isolation_islands
     )
     substrate_tap_layers = {deck.substrate_net: layer_index["tap_substrate"]}

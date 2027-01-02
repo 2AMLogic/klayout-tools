@@ -8,7 +8,9 @@
   `--abstract-cells` preserves well continuity across an abstracted cell.
   `ignore_devices_in_cells` no longer drops a neighbouring device under
   an overhanging `LVPWELL`. **Names can move.** A split island shifts
-  subsequent `vsubs_iso<n>` numbers. Each well needs its own tap.
+  subsequent `vsubs_iso<n>` numbers. Each well needs its own tap. A tap
+  touching only the well edge stays on the remainder. A tap crossing the
+  edge needs a contact reaching the part inside the well.
   Body assignment is unchanged for islands with at most one connected
   `LVPWELL` and for all other decks. `klt erc` uses the same bodies, so
   supplies tapping different wells of one `DNWELL` no longer raise a

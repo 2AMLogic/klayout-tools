@@ -1370,6 +1370,12 @@ see this attribution at all — is recorded in `provenance.klt_version`.
 | asap7 | none | the spec declares isolation boxes or a common native substrate | the report identifies missing qualifying tap geometry or, when taps are present, missing isolation information |
 | no `--deck` | unknown | the spec declares isolation boxes or a common native substrate | the family is unknown, so isolation cannot be measured |
 
+In a gf180mcu `DNWELL` split into several bodies, a tap that only touches
+an `LVPWELL` edge or corner stays on the remainder. When a tap crosses the
+edge, the part inside the well must reach the declared conductor or a
+qualifying `through` cut to tie that well. Abutting `LVPWELL` shapes still
+form one well, as in [extraction](extract.md#disjoint-isolated-wells-inside-one-island-issue-12617).
+
 When the common-substrate assertion enables the check, the report records
 `provenance.common_native_substrate: true` and includes
 `erc.supply_short.substrate` in both `erc_coverage.checked` and

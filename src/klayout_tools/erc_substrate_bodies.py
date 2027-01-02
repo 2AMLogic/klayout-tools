@@ -60,8 +60,8 @@ def _register_tie_graph(
     l2n: Any, regions: dict[str, Any], tie_layers: list[dict[str, Any]]
 ) -> None:
     """Register every tie's tap conductor in the tie extraction graph, in
-    declaration order, and record on each tie's entry the ``tap_index`` and
-    ``connect_target_disjoint`` that :func:`_register_tie_join` returns.
+    declaration order, and retain each tap layer index, disjointness flag
+    and join geometry for the substrate pass.
 
     Deferred until every tie's ``well_region`` exists (issue #9659): a
     substrate tie may be declared before the drawn-well tie whose well its
@@ -89,8 +89,8 @@ def _register_tie_graph(
         sites = tie["tap_region"]
         if tie["well_boxes"] and not wells.is_empty():
             sites = (sites - wells).merged()
-        tie["tap_index"], tie["connect_target_disjoint"] = _register_tie_join(
-            l2n, regions, tie, sites
+        tie["tap_index"], tie["connect_target_disjoint"], tie["tap_joins"] = (
+            _register_tie_join(l2n, regions, tie, sites)
         )
 
 
@@ -143,7 +143,7 @@ def _substrate_bodies(
     """Bodies for a tie whose substrate comes from an assertion or a
     complement: isolation-box islands first, then declared islands, then the
     shared ``vsubs`` remainder."""
-    from .erc_islands import partition_region_by_islands
+    from .erc_islands import partition_substrate_taps
 
     sites = tie["tap_region"]
     if wells is not None and not wells.is_empty():
@@ -156,7 +156,9 @@ def _substrate_bodies(
     if box_region is not None and not box_region.is_empty():
         outside, box_bodies = _box_island_bodies(sites, box_region)
         bodies.extend(box_bodies)
-    outside, per_island = partition_region_by_islands(outside, islands)
+    outside, per_island = partition_substrate_taps(
+        outside, islands, joins=tie["tap_joins"]
+    )
     if not outside.is_empty():
         bodies.append((("substrate", "vsubs"), outside))
     for index, part in enumerate(per_island):

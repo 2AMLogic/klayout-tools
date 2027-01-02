@@ -38,6 +38,14 @@ def _bbox_key(region: kdb.Region) -> tuple[int, int, int, int]:
     return (box.left, box.bottom, box.right, box.top)
 
 
+class _SplitWell(kdb.Region):
+    """A well sharing a boundary with its parent island's remainder.
+
+    Only these regions require positive area to claim a component. Keep
+    that distinction per region since one layout can also have whole tubs.
+    """
+
+
 def sorted_islands(
     isolation_region: kdb.Region,
     ring_region: kdb.Region | None = None,
@@ -78,9 +86,9 @@ def split_islands_by_wells(
 
     An island holding two or more such components is replaced, in place, by
     one entry per component (bounding-box order) followed by the island's
-    remainder outside every well. The wells come first so
-    :func:`partition_region_by_islands` hands geometry that reaches a well
-    to that well, not to the remainder around it.
+    remainder outside every well. Wells come first so a component crossing
+    a well edge belongs to the well. A component merely touching the edge
+    from the remainder stays there.
 
     An island holding one component or none is returned unchanged, so a tub
     that draws no well, or a single connected one, keeps its one identity.
@@ -98,7 +106,7 @@ def split_islands_by_wells(
     refined: list[kdb.Region] = []
     for island in islands:
         near = kdb.Region(cell.begin_shapes_rec_touching(layer, island.bbox()))
-        wells = [kdb.Region(well) for well in (near & island).merged().each()]
+        wells = [_SplitWell(well) for well in (near & island).merged().each()]
         if len(wells) < 2:
             refined.append(island)
             continue
@@ -111,15 +119,11 @@ def split_islands_by_wells(
 def partition_region_by_islands(
     region: kdb.Region, islands: list[kdb.Region]
 ) -> tuple[kdb.Region, list[kdb.Region]]:
-    """Split ``region``'s own connected components into an "outside every
-    island" remainder plus one bucket per entry in ``islands`` (issue #1128,
-    see ``ExtractionDeck.substrate_isolation``'s docstring) -- the same "any
-    overlap claims the whole connected component" idiom ``mos_flavours``
-    marker classification already uses in :func:`_extract_netlist` (a
-    component cannot legally straddle two distinct isolation islands any
-    more than a transistor can legally straddle a voltage-domain marker
-    boundary, so whichever island is tested first for an overlapping
-    component wins).
+    """Assign each connected component to the first matching body (#1128).
+
+    Whole islands and asserted boxes accept a touch. A split well requires
+    positive overlap (#12617), since a tap on the other side of its edge
+    belongs to the remainder. Keep components whole for device recognition.
 
     Returns ``(region, [])`` -- ``region`` itself, completely unmodified,
     with no connected-component walk at all -- when ``islands`` is empty.
@@ -138,9 +142,31 @@ def partition_region_by_islands(
     for component in region.merged().each():
         component_region = kdb.Region(component)
         for index, island in enumerate(islands):
-            if not component_region.interacting(island).is_empty():
+            hit = (
+                component_region.overlapping(island)
+                if isinstance(island, _SplitWell)
+                else component_region.interacting(island)
+            )
+            if not hit.is_empty():
                 per_island[index] += component_region
                 break
         else:
             outside += component_region
     return outside, per_island
+
+
+def partition_substrate_taps(
+    taps: kdb.Region, islands: list[kdb.Region], *, joins: kdb.Region | None = None
+) -> tuple[kdb.Region, list[kdb.Region]]:
+    """Only tap diffusion inside a split well can tie it (gf180mcu ``ptap_dw``).
+
+    Extraction connects contacts to these clipped slices. ERC already
+    wired the full tap in its tie graph, so check the same contact cuts
+    (or the direct conductor) against the clipped slice here.
+    """
+    outside, parts = partition_region_by_islands(taps, islands)
+    for index, island in enumerate(islands):
+        if isinstance(island, _SplitWell) and not parts[index].is_empty():
+            inside = parts[index] & island
+            parts[index] = inside if joins is None else inside.interacting(joins)
+    return outside, parts

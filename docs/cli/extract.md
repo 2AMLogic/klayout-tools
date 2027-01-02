@@ -1613,12 +1613,15 @@ inside a single `DNWELL` island. The deck declares this layer in
 | one connected component, however many boxes draw it | one, the whole island (unchanged) |
 | two or more disjoint components | one per well, plus one for the rest of the island |
 
-In a split island, a contacted P+ tap names only its own well's body.
+In a split island, a P+ tap must overlap the well by a positive area.
+If the tap crosses a well edge, only the part inside the well can connect
+its body to a contact cut. A tap outside the wells belongs to the island's
+remainder, even if it touches a well along an edge or at a corner.
+
 If just one of two wells has a contacted tap, the other well's NMOS keeps
 its own `vsubs_iso<n>` net. Inline `klt lvs` reports `mismatch` against a
-reference that ties both bodies to the contacted tap. A tap outside both
-wells belongs to the island's remainder. In an island with only one well,
-a tap anywhere in the island still ties that body.
+reference that ties both bodies to the contacted tap. In an island with
+only one well, a tap anywhere in the island still ties that body.
 
 The wells take consecutive `vsubs_iso<n>` numbers in bounding-box order,
 followed by the remainder. For example, if the first island contains two
