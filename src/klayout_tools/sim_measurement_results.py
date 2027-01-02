@@ -385,7 +385,7 @@ def _search_measurement_result(
 
     ``value`` is the midpoint of the converged bracket, graded through
     :func:`_grade_measurement_value` like any scalar; the additive ``search``
-    sibling carries ``{source, direction, iterations, lo, hi, converged}``. A
+    sibling carries the target, bracket, convergence and probe history. A
     failure is ``status: "error"``, ``value: null`` (so it can never pass a
     limit) with a ``code: "measurement"`` diagnostic whose message starts with
     a ``[<reason>]`` token from
@@ -399,12 +399,11 @@ def _search_measurement_result(
         hint_reason="search_probe_failed",
         report_with_spec=True,
     )
-    # The one-off that stays here: an errored search that still ran
-    # iterations echoes its report so the bracket is visible.
+    # An interrupted search can have probe records without a final bracket.
     if (
         result["value"] is None
         and outcome is not None
-        and outcome.iterations is not None
+        and (outcome.iterations is not None or outcome.probes)
     ):
         result["search"] = outcome.report(spec)
     return result, diagnostics
