@@ -15,15 +15,11 @@ stages the engine's *own* constrained mapping script (parsed verbatim from
 ``stime -pd``, and the caller runs Yosys from the run directory so the dump
 lands beside this invocation's own artifacts.
 
-Issue #9249 narrows that to the engines that need it. The dump is a
-fallback, and collecting it costs the caller its working directory (ABC
-opens the file in its own cwd, so "run from the repo root" and "run from
-the run directory" cannot both hold in one Yosys invocation) -- which
-breaks every RTL whose ``$readmemh`` is relative to the documented
-repo-root cwd. :func:`yosys_loses_abc_stdout` therefore identifies the
-engine by its own ``yosys -V`` line, and :func:`plan_abc_stats_capture`
-returns ``None`` for anything but a WASI build, so both callers fall back
-to their pre-#7010 ``cwd`` with no change at either site.
+Issue #9249 narrows capture to WASI builds, identified by their own
+``yosys -V`` line. ABC opens the dump in its own cwd. Changing that cwd
+during RTL elaboration can silently change which file ``$readmemh`` reads.
+Fast mapping therefore checkpoints the elaborated design before switching
+directories (#12647). A generic ABC timeout already splits the stages.
 """
 
 from __future__ import annotations
@@ -293,7 +289,7 @@ class AbcStatsCapture:
 
     #: The staged ``-script`` file (engine-derived commands, ``stime -pd``
     #: tail), or ``None`` when the mapping commands already carry the dump
-    #: flag inline (the ``abc_fast`` inline form).
+    #: flag inline (the built-in constrained ``abc_fast`` script).
     staged_script_path: str | None
 
     #: Where ABC's dump is expected to land: the run directory Yosys is
@@ -312,19 +308,16 @@ def plan_abc_stats_capture(
     """Stage the statistics-dump recovery for one synthesis run, or return
     ``None`` when it does not apply (issue #7010).
 
-    Applies only on a WASI-sandboxed engine (:func:`yosys_loses_abc_stdout`,
-    issue #9249 -- collecting the dump costs the caller its repo-root
-    ``cwd``, which a native engine's log-only parse never has to pay), and
-    only to the constrained default mapping path -- ``-constr`` resolved,
-    no user ``abc_script``, not the native ``-fast`` form (which passes no
-    ``-constr`` at all). For the default form the engine's own constrained
-    script is parsed from ``help abc``, substituted and widened, then staged
-    into the run directory for ``abc -script``; the ``abc_fast`` inline form
-    already builds its commands in klt and only needs its ``stime`` tail
-    widened, so no file is staged. Every form gets :attr:`AbcStatsCapture.
-    stats_path` under ``output_dir``, with any stale dump removed first:
-    ABC appends, so a leftover file from a replayed run must never be read
-    as this run's measurement.
+    Requires a WASI-sandboxed engine (:func:`yosys_loses_abc_stdout`,
+    issue #9249), a resolved ``-constr`` and no user ``abc_script``.
+    For default mapping, klt parses the engine's constrained script from
+    ``help abc``, substitutes the delay target, widens the report and stages
+    the script in the run directory for ``abc -script``. With ``abc_fast``,
+    klt inlines the built-in constrained Liberty script, even when the generic
+    pass uses native ``-fast``. Only its ``stime`` tail needs widening, so no
+    file is staged. Both forms get :attr:`AbcStatsCapture.stats_path` under
+    ``output_dir``, with any stale dump removed first. ABC appends, so a
+    leftover file must never be read as this run's measurement.
 
     ``None`` (this run keeps Yosys's built-in script and today's log-only
     parsing) when anything needed to preserve the selected mapping commands
@@ -335,7 +328,7 @@ def plan_abc_stats_capture(
     WASI build. The engine is asked last, once the run is otherwise
     eligible, so a run that declines earlier spawns nothing new.
     """
-    if not constrained or user_script is not None or abc_fast == "native":
+    if not constrained or user_script is not None:
         return None
     script: str | None = None
     if abc_fast is None:
