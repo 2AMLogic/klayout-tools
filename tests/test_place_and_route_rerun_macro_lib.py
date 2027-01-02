@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space
-from klayout_tools import place_and_route, place_and_route_macro_echo
+from klayout_tools import place_and_route
 from klayout_tools._digest import content_hash
 from klayout_tools.cli import main
 from klayout_tools.evidence_canonicalize import canonicalize
@@ -32,6 +32,7 @@ from test_place_and_route import (
     _stub_merge_def_to_gds,
     _stub_openroad_success,
 )
+from test_place_and_route_repair_inputs import _edit_at_stage
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -251,31 +252,80 @@ def test_canonical_view_reduces_each_lib_shape_and_keeps_digests():
     assert report == original
 
 
-def test_lib_content_hashes_reads_each_file_once_and_reuses_pinned(monkeypatch):
-    """A digest the run already holds its repair stages to is not taken again,
-    and an unreadable file is recorded as `None`."""
-    read: list[str] = []
+# -- a corner may be named like a report field (PR #12663 review) ------------ #
 
-    def identity(path: str) -> str:
-        read.append(path)
-        if path == "denied.lib":
-            raise PermissionError(path)
-        return f"sha256:{path}"
+_FIELD_NAMES = ["engine_logs", "odb_content_hash", "path", "lef"]
 
-    monkeypatch.setattr(place_and_route_macro_echo, "liberty_identity", identity)
-    macros = [
-        {"lib": {"default": "a.lib", CORNER: "pinned.lib"}},
-        {"lib": {"default": "a.lib", SLOW: "denied.lib"}},
-        {"lib": None},
+
+def _declare(checkout: Path, corner: str) -> Path:
+    """Add `corner`, backed by its own file, to the request's macro."""
+    request = json.loads((checkout / "request.json").read_text())
+    request["macros"][0]["lib"][corner] = "own.lib"
+    (checkout / "request.json").write_text(json.dumps(request))
+    return _write_macro_lib(checkout / "own.lib")
+
+
+@pytest.mark.parametrize("rebuild", [False, True], ids=["single", "corner_runs"])
+@pytest.mark.parametrize("corner", _FIELD_NAMES)
+def test_a_corner_named_like_a_report_field_drifts(flow, capsys, corner, rebuild):
+    checkout = _checkout(flow / "a", rebuild=rebuild)
+    own = _declare(checkout, corner)
+    report_path = _save(flow / "committed.json", _run(checkout))
+    assert _rerun_cli(capsys, checkout, report_path)[0] == 0
+
+    with own.open("a") as handle:
+        handle.write("/* edited */\n")
+    code, result = _rerun_cli(capsys, checkout, report_path)
+
+    assert code == 3
+    prefixes = ["corner_runs.0.", "corner_runs.1."] if rebuild else [""]
+    assert [entry["field"] for entry in result["drift"]] == [
+        f"{prefix}macros.0.lib_content_hashes.{corner}" for prefix in prefixes
     ]
 
-    hashes = place_and_route_macro_echo.lib_content_hashes(
-        macros, {"pinned.lib": "sha256:first"}
-    )
 
-    assert hashes == {
-        "a.lib": "sha256:a.lib",
-        "pinned.lib": "sha256:first",
-        "denied.lib": None,
-    }
-    assert read == ["a.lib", "denied.lib"]
+@pytest.mark.parametrize("rebuild", [False, True], ids=["single", "corner_runs"])
+@pytest.mark.parametrize("corner", _FIELD_NAMES)
+def test_removing_such_a_corner_drifts_against_an_older_report(
+    flow, capsys, corner, rebuild
+):
+    checkout = _checkout(flow / "a", rebuild=rebuild)
+    request = (checkout / "request.json").read_text()
+    _declare(checkout, corner)
+    report_path = _save(flow / "committed.json", _without_digests(_run(checkout)))
+    (checkout / "request.json").write_text(request)
+
+    code, result = _rerun_cli(capsys, checkout, report_path)
+
+    assert code == 3
+    prefixes = ["corner_runs.0.", "corner_runs.1."] if rebuild else [""]
+    assert result["drift"] == [
+        {"field": f"{p}macros.0.lib.{corner}", "committed": "own.lib", "fresh": None}
+        for p in prefixes
+    ]
+
+
+def test_bookkeeping_is_still_dropped_outside_the_corner_maps():
+    maps = {"lib": {"engine_logs": "/a/m.lib"}, "lib_content_hashes": {"path": "s"}}
+    macro = {**maps, "engine_logs": [1]}
+    report = {"macros": [macro], "engine_logs": [2], "odb_content_hash": "sha256:00"}
+
+    view = canonicalize(report, "place-and-route")
+
+    assert view == {"macros": [{**maps, "lib": {"engine_logs": "m.lib"}}]}
+
+
+# -- a rerun whose inputs cannot be vouched for ------------------------------ #
+
+
+def test_an_edit_during_the_rerun_is_an_error_not_a_match(flow, capsys, monkeypatch):
+    checkout = _checkout(flow / "a")
+    report_path = _save(flow / "committed.json", _run(checkout))
+    _edit_at_stage(monkeypatch, "floorplan", checkout / LIB)
+
+    args = ["--check", str(report_path), "--rerun", "--format", "json"]
+    code = main(["place-and-route", str(checkout / "request.json"), *args])
+
+    captured = capsys.readouterr()
+    assert (code, captured.out) == (1, "")
+    assert f"{LIB}' changed during the run" in captured.err

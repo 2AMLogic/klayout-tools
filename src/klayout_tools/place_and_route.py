@@ -157,7 +157,7 @@ from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
 from .place_and_route_layers import layer_has_rc as _layer_has_rc
-from .place_and_route_macro_echo import lib_content_hashes, macros_echo
+from .place_and_route_macro_echo import macros_echo
 from .place_and_route_macro_gap_probe import macro_gap_fields
 from .place_and_route_macro_halo import _macro_blockage_regions
 from .place_and_route_macro_pin_tracks import pin_track_fields
@@ -874,7 +874,6 @@ def _run_single_corner(
     macro_liberty_paths, corners, repair_corners = resolve_run_decks(
         checks, pdk_info, corner, liberty_path, io_views
     )
-    macro_lib_hashes = lib_content_hashes(macros, dict(repair_corners.digests))
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
@@ -966,15 +965,15 @@ def _run_single_corner(
 
         lines = compose(stage, clocks, checkpoint_path, None)
 
-        sweep_io = _stage_script.sweep_io_inputs(stage, corners)
+        swept = _stage_script.sweep_inputs(stage, corners, macros, macro_liberty_paths)
         files = _resume.input_files(
-            [netlist_path, tech_lef, cell_lef, liberty_path, *io_lefs, *sweep_io],
+            [netlist_path, tech_lef, cell_lef, liberty_path, *io_lefs, *swept],
             macro_liberty_paths + repair_corners.input_paths(stage),
             macros,
             floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
         )
         ids = repair_corners.stage_digests(
-            stage, [liberty_path, *macro_liberty_paths, *sweep_io]
+            stage, [liberty_path, *macro_liberty_paths, *swept]
         )
         stage_hash = _resume.stage_input_hash(
             stage=stage,
@@ -1206,6 +1205,7 @@ def _run_single_corner(
             timeout_s=request.get("stage_timeout_s"),
             engine_logs=engine_logs,
             repo_root=out_root,
+            unchanged_decks=repair_corners.unchanged_decks(stage),
         )
         stages[-1].update(gap_fields)
         checkpoint_path = next_checkpoint
@@ -1275,7 +1275,8 @@ def _run_single_corner(
         gds_dbu_um = merge_info["output_dbu_um"]
         layer_map_info = {key: merge_info[key] for key in ("path", "resolution")}
         model_corners = corners if views.requested else []
-        with repair_corners.post_route_sessions(model_corners, macros):
+        timed = post_route_spef or views.requested
+        with repair_corners.post_route_sessions(model_corners, macros, timed):
             # Extract SPEF from the merged GDS and read it in a fresh timing session.
             if post_route_spef:
                 with explain_spef_layer_map(layer_map_info):
@@ -1455,7 +1456,7 @@ def _run_single_corner(
         "interconnect_corner": interconnect_corner,
         **top_metrics,
         "stages": stages,
-        "macros": macros_echo(macros, macro_lib_hashes),  # issue #12660
+        "macros": macros_echo(macros, dict(repair_corners.digests)),  # issue #12660
         "def_path": def_path,
         # Additive fields (issue #11872): the routed ODB and its digest.
         **routed_odb_fields(checkpoint_path, target_stage),

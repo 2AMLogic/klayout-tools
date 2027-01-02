@@ -58,7 +58,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs", "odb_content_
 #: (``def_path``/``unrouted_def_path``/``gds_path``/``verilog_path``, at the
 #: top level, under ``power.placed``, and inside every ``corner_runs[]``
 #: entry), ``corner_runs[].output_dir``, ``macros[].lef`` (``macros[].lib``
-#: maps corners to paths: :func:`_reduce_macro_lib_paths`), and
+#: maps corners to paths: :func:`_restore_macro_lib_maps`), and
 #: ``spef_sta.spef_path``/``.sdf_path`` and each ``route_checkpoints[]``
 #: entry's ``odb_path``/``drc_report_path`` (issue #11979). Message prose
 #: that embeds a path
@@ -210,17 +210,23 @@ def _macro_entries(
                     yield (*prefix, "macros", str(index)), macro
 
 
-def _reduce_macro_lib_paths(comparison: dict[str, Any]) -> None:
-    """Reduce each path of the per-corner ``macros[].lib`` maps to its file
-    name, in place (issue #12660). Located by position rather than by key: the
-    map's keys are corner names, and the other ``lib`` mappings in this
-    response are ``{path, ...}`` envelopes."""
-    for _path, macro in _macro_entries(comparison):
-        lib = macro.get("lib")
+def _restore_macro_lib_maps(
+    comparison: dict[str, Any], report: Mapping[str, Any]
+) -> None:
+    """Put the per-corner maps of ``report``'s ``macros[]`` entries back into
+    ``comparison``, in place: ``lib`` with each path reduced to its file name,
+    the digests as they are (issue #12660). Their keys are corner names, which
+    a request may spell like any report field, so the removals and reductions
+    by key name that made ``comparison`` must not decide what is in them."""
+    pairs = zip(_macro_entries(comparison), _macro_entries(report), strict=True)
+    for (_path, macro), (_same_path, original) in pairs:
+        lib, hashes = original.get("lib"), original.get(LIB_HASHES_KEY)
         if isinstance(lib, dict):
             macro["lib"] = {
                 corner: _normalize_one_path_value(path) for corner, path in lib.items()
             }
+        if isinstance(hashes, dict):
+            macro[LIB_HASHES_KEY] = dict(hashes)
 
 
 def unrecorded_macro_lib_hash_paths(
@@ -240,9 +246,9 @@ def unrecorded_macro_lib_hash_paths(
 def canonicalize_place_and_route_report_for_rerun_diff(
     report: dict[str, Any],
 ) -> dict[str, Any]:
-    """``report`` with :data:`RERUN_BOOKKEEPING_KEYS` removed at every depth,
-    :data:`RERUN_BATCH_PATHS` removed and every
-    :data:`RERUN_PATH_FIELD_KEYS` value reduced to its file name
+    """``report`` with :data:`RERUN_BOOKKEEPING_KEYS` removed at every depth
+    but the corner-keyed ``macros[]`` maps, :data:`RERUN_BATCH_PATHS` removed
+    and every :data:`RERUN_PATH_FIELD_KEYS` value reduced to its file name
     (issue #5863) -- the comparison view ``rerun_place_and_route_report``
     diffs, never what it embeds as ``fresh``."""
     comparison = normalize_path_fields(
@@ -251,7 +257,7 @@ def canonicalize_place_and_route_report_for_rerun_diff(
         ),
         RERUN_PATH_FIELD_KEYS,
     )
-    _reduce_macro_lib_paths(comparison)
+    _restore_macro_lib_maps(comparison, report)
     corners = comparison.get("corner_runs")
     units = [comparison]
     if isinstance(corners, list):

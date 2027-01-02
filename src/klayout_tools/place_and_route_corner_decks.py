@@ -9,16 +9,17 @@ at a fast one in the same run. Every other stage stays single-corner at
 ``pdk.corner``, and the report-only post-route sweep (``pdk.sweep_corners``)
 is unrelated.
 
-Request validation, corner resolution, the Liberty-loading Tcl and the
-response field live here, outside the script and orchestrator modules. This
-module loads neither, so both may load it.
+Request validation, corner resolution, the digests the run is held to and the
+response field live here, outside the script and orchestrator modules; the
+Liberty-loading Tcl is in :mod:`klayout_tools.place_and_route_corner_load`. This
+module loads neither script nor orchestrator, so both may load it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -29,6 +30,8 @@ from ._tcl import tcl_literal
 from .pdk_io_library import IoViews, with_io_corner
 from .pdk_sweep_corners import list_sweep_corners
 from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
+from .place_and_route_corner_load import corner_load_lines
+from .place_and_route_macro_echo import lib_content_hashes
 from .place_and_route_macro_lib import (
     RequiredMacroCell,
     captured_identity,
@@ -76,55 +79,6 @@ def extra_corner_liberties(
     corner: dict[str, Any], macros: list[dict[str, Any]] | None
 ) -> list[str]:
     return [*corner.get("io_liberties", ()), *_sweep_macro_libs(macros, corner["name"])]
-
-
-def corner_load_lines(
-    decks: Sequence[tuple[str, Sequence[str]]], *, current: str | None = None
-) -> list[str]:
-    """Tcl loading each ``(corner name, liberty paths)`` entry into its own
-    corner, on either OpenSTA command set (issue #12383). The post-route sweep
-    and the repair sessions both load through it.
-
-    With ``define_corners``, the corners are declared first and each deck binds
-    as it is read (``read_liberty -corner``). OpenROAD 26Q4 builds have neither:
-    every deck is read, then ``define_scene`` binds each corner's own decks by
-    the file name they were read under. The script tests for ``define_corners``
-    because some builds that have it also have ``define_scene``.
-
-    ``current`` names the corner that commands which act on a single one use.
-    ``define_corners`` takes the first corner for that and ``define_scene``
-    the last, so the ``define_scene`` branch selects it with ``set_scene``.
-    """
-    corner_lines = [
-        "define_corners " + " ".join(tcl_literal(name) for name, _ in decks),
-        *(
-            f"read_liberty -corner {tcl_literal(name)} {tcl_literal(path)}"
-            for name, paths in decks
-            for path in paths
-        ),
-    ]
-    scene_lines = [
-        # A deck several corners share is read once and bound to each.
-        *(
-            f"read_liberty {tcl_literal(path)}"
-            for path in dict.fromkeys(path for _, paths in decks for path in paths)
-        ),
-        # `define_scene` deletes a lone scene named "default" when the next one
-        # is defined, so a corner of that name has to come last.
-        *(
-            f"define_scene {tcl_literal(name)} "
-            f"-liberty [list {' '.join(map(tcl_literal, paths))}]"
-            for name, paths in sorted(decks, key=lambda deck: deck[0] == "default")
-        ),
-        *([f"set_scene {tcl_literal(current)}"] if current is not None else []),
-    ]
-    return [
-        "if {[llength [info commands define_corners]]} {",
-        *(f"    {line}" for line in corner_lines),
-        "} else {",
-        *(f"    {line}" for line in scene_lines),
-        "}",
-    ]
 
 
 def requested_repair_corners(pdk_spec: Any) -> tuple[str, ...] | None:
@@ -220,17 +174,19 @@ def repair_deck_hashes(
 
 @dataclass(frozen=True)
 class RepairCorners:
-    """The Liberty decks ``place`` and ``cts`` load. Empty (the default) keeps
-    every stage's single-corner load."""
+    """The Liberty decks ``place`` and ``cts`` load, and the digests the run is
+    held to. No ``decks`` (the default) keeps every stage's single-corner load."""
 
     #: ``(corner name, liberty paths)``, the standard-cell deck first and then
     #: each macro's. ``pdk.corner`` leads, and is the current corner of the
     #: sessions that load them all.
     decks: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    #: ``(liberty path, :func:`liberty_identity`)`` for every deck, taken once
-    #: before the first stage: what the stages must read, what ``--resume`` keys
-    #: on and what the report records.
+    #: ``(liberty path, :func:`liberty_identity`)`` for every deck and every
+    #: declared macro Liberty, taken once before the first stage: what the stages
+    #: must read, what ``--resume`` keys on and what the report records.
     digests: tuple[tuple[str, str | None], ...] = ()
+    #: The macro Liberty files every stage reads, those of ``pdk.corner``.
+    macro_libs: tuple[str, ...] = ()
 
     @property
     def names(self) -> list[str]:
@@ -275,12 +231,12 @@ class RepairCorners:
 
     def pinned(self, stage: str) -> dict[str, str | None]:
         """The run's first digests of the decks ``stage`` reads: every deck for
-        a repair stage, else only ``pdk.corner``'s. Empty without repair."""
-        if not self.decks:
-            return {}
+        a repair stage, else only ``pdk.corner``'s. Without repair, only those
+        of its macro Liberty files."""
         read = self.decks if stage in REPAIR_STAGES else self.decks[:1]
         digests = dict(self.digests)
-        return {path: digests[path] for _, paths in read for path in paths}
+        paths = [*self.macro_libs, *(path for _, deck in read for path in deck)]
+        return {path: digests[path] for path in paths}
 
     def stage_digests(
         self, stage: str, liberty_paths: list[str]
@@ -288,7 +244,7 @@ class RepairCorners:
         """The identity ``--resume`` keys ``stage`` on for each Liberty input. A
         pinned deck is not read again, so a cache hit cannot rest on other bytes
         than the report names."""
-        digests = self.pinned(stage)
+        digests = dict(self.digests)
         for path in [*liberty_paths, *self.input_paths(stage)]:
             if path not in digests:
                 # An unreadable file is the stage hash's own error to raise.
@@ -302,9 +258,11 @@ class RepairCorners:
         that is not pinned is not checked."""
         digests = dict(self.digests)
         for path in dict.fromkeys(paths):
-            if path in digests and liberty_identity(path) != digests[path]:
+            if path in digests and _identity_now(path) != digests[path]:
+                repair = path in self.input_paths(REPAIR_STAGES[0])
+                field = _FIELD if repair else "request.macros[].lib"
                 raise PlaceAndRouteError(
-                    f"{_FIELD}: Liberty deck '{path}' changed during the run "
+                    f"{field}: Liberty deck '{path}' changed during the run "
                     f"(detected at {reader}), so the report could not name "
                     "what was read -- leave the decks in place and run again"
                 )
@@ -335,7 +293,7 @@ class RepairCorners:
     ) -> AbstractContextManager[None]:
         """Guard the post-route sweep over ``corners``: its grades join the
         route commit, which ``--resume`` hands back without reading a deck."""
-        paths = _sweep_deck_paths(corners, macros) if self.decks else []
+        paths = _sweep_deck_paths(corners, macros)
         return self._unchanged(paths, "the post-route corner sweep")
 
     @contextmanager
@@ -343,16 +301,17 @@ class RepairCorners:
         self,
         model_corners: list[dict[str, str]],
         macros: list[dict[str, Any]] | None,
+        launched: bool,
     ) -> Iterator[None]:
         """Guard the post-route timing sessions, then check what they read:
-        ``pdk.corner``'s decks and those of each corner given a timing model."""
+        ``pdk.corner``'s decks and those of each corner given a timing model.
+        When none is ``launched``, only repair decks are still checked."""
         reader = "the post-route timing sessions"
         with self._opening_includes(reader):
             yield
-        if self.decks:
-            self.require_unchanged(
-                [*self.decks[0][1], *_sweep_deck_paths(model_corners, macros)], reader
-            )
+        if self.decks or launched:
+            read = [*self.pinned("route"), *_sweep_deck_paths(model_corners, macros)]
+            self.require_unchanged(read, reader)
 
     def response_fields(self, target_stage: str) -> dict[str, list[str] | None]:
         """``timing_repair.corners``: absent when the request named none,
@@ -381,6 +340,13 @@ class RepairCorners:
 
 
 NO_REPAIR_CORNERS = RepairCorners()
+
+
+def _identity_now(path: str) -> str | None:
+    """:func:`liberty_identity`; ``None`` also once ``path`` cannot be read."""
+    with suppress(OSError):
+        return liberty_identity(path)
+    return None
 
 
 def _sweep_deck_paths(
@@ -414,10 +380,15 @@ def _capture_digests(
     digests: dict[str, str | None] = {}
     for corner, paths in loaded:
         for path in paths:
-            digests[path], missing = captured_identity(path)
+            models = required_cells.get(path)
+            reader = models[0].description if models else f"corner '{corner}'"
+            try:
+                digests[path], missing = captured_identity(path)
+            except OSError as exc:
+                raise PlaceAndRouteError(
+                    f"{_FIELD}: cannot read Liberty '{path}' for {reader}: {exc}"
+                ) from exc
             if missing:
-                models = required_cells.get(path)
-                reader = models[0].description if models else f"corner '{corner}'"
                 raise PlaceAndRouteError(
                     f"{_FIELD}: include_file '{missing[0]}' cannot be opened from "
                     f"the working directory, in Liberty '{path}' for {reader}"
@@ -490,6 +461,12 @@ def resolve_run_decks(
         macros=checks.macros,
         required_cells=required_cells,
         io_views=io_views,
+    )
+    digests = lib_content_hashes(checks.macros, dict(repair.digests))
+    repair = replace(
+        repair,
+        digests=tuple(digests.items()),
+        macro_libs=tuple(_sweep_macro_libs(checks.macros, corner)),
     )
     check_output_transition_tables(
         macro_libs + swept_libs + repair.macro_paths, required_cells
