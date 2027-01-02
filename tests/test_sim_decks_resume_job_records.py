@@ -252,7 +252,9 @@ def test_a_followed_job_that_is_still_running_keeps_its_slot(tmp_path, fleet):
     report = _run(path)
     assert fleet.new_jobs() == []
     assert [u["id"] for u in report["units"]] == IDS
-    assert report["units"][3]["diagnostics"][0]["code"] == "batch_concurrency_held"
+    (held,) = report["units"][3]["diagnostics"]
+    assert held["code"] == "batch_concurrency_held"
+    assert held["message"].startswith("not submitted: ")
     assert _codes(report) == {"batch_concurrency_held", "batch_poll_timeout"}
 
     fleet.decks = {}

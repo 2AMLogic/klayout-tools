@@ -1190,6 +1190,8 @@ def _submitted_job_config(
             raise ValueError("expected a job object")
         limit = _resolve_max_launch_attempts(spec)
         capacity = _resolve_capacity(spec)
+    except BatchClientInterrupted:
+        raise
     except (BatchError, ValueError, SimError) as exc:
         # This job still exists. A contract read error must not invite a paid resubmit.
         raise SimError(
@@ -2190,8 +2192,10 @@ def _run_batch_job(
     attach_target = shard_record[0].path if shard_record else attach_target or job_id
     if attach:
         snapshot = batch_netlist or BatchNetlist.capture(request, netlist_path)
-        require_recorded_job(config, job_id, runner)
-        submitted = _submitted_job_config(config, job_id, runner)
+        stoppable = job_id if launch_if_unlaunched else None
+        with launch_process.stoppable_transfers(stoppable):
+            require_recorded_job(config, job_id, runner)
+            submitted = _submitted_job_config(config, job_id, runner)
         enable_error_report()
         sim_batch_observer.notify_attached(
             config,
@@ -2858,11 +2862,8 @@ class _BatchFleetRun:
             else None
         )
         self.budget_spent = threading.Event()
-        #: Shards refused for capacity on their last attempt (#5567).
-        self.capacity_refused: set[int] = set()
-        self.capacity_history = CapacityWaitLedger()
-        self.passes = capacity_retry.CapacityRetryPasses(
-            config.capacity_retries, self.shard_indexes.values()
+        self.passes = capacity_retry.CornerRetryPasses(
+            self.config, self.shard_indexes.values(), attach_only
         )
         self.watch = _CapacityWatch(len(self.shard_indexes))
         if not attach_only:
@@ -2898,9 +2899,9 @@ class _BatchFleetRun:
                 return
             if state not in ("allocated", "launch_unknown", "launch_ended"):
                 self.watch.phase(index, state, job_id)
-            if self.manifest is None:
-                return
-            self.manifest.mark(index, state)
+                self.passes.phase(index, state, job_id)
+            if self.manifest is not None:
+                self.manifest.mark(index, state)
             if state == "launched":
                 self.watch.launched(index)
 
@@ -2909,7 +2910,7 @@ class _BatchFleetRun:
     def _launch_kwargs(
         self, shard_config: BatchConfig, index: int | None
     ) -> dict[str, Any]:
-        kwargs: dict[str, Any] = {"history": self.capacity_history}
+        kwargs: dict[str, Any] = {"history": self.watch.history}
         kwargs["abort"] = partial(_client_interrupted, self.abort)
         # The shard watch owns refusals even with no wait between launches.
         if index is not None:
@@ -2928,10 +2929,18 @@ class _BatchFleetRun:
         launch_if_unlaunched: bool = False,
         launching: bool = False,
         resumed: bool = False,
+        early: bool = False,
     ) -> _ShardResult:
         from .sim_batch_init_lines import checks_legacy_draws
 
-        shard_config = self.shard_config()
+        # A single early offer has already waited. Leave the pass deadline
+        # and every other shard's budget alone.
+        shard_config = (
+            replace(self.config, capacity_wait_s=0.0) if early else self.shard_config()
+        )
+        if attach and not launch_if_unlaunched and index is not None:
+            self.watch.launched(index)
+            self.passes.phase(index, "launched", job_id)
         if launching:
             shard_config = replace(
                 shard_config, unstarted_limit_s=_LAUNCHING_UNSTARTED_LIMIT_S
@@ -2988,7 +2997,7 @@ class _BatchFleetRun:
             )
             return _require_shard_environment(result)
         except BatchError as exc:
-            self._raise_shard_error(exc, shard_config, job_id, index)
+            self._raise_shard_error(exc, shard_config, job_id, index, early=early)
 
     def _raise_shard_error(
         self,
@@ -2996,6 +3005,8 @@ class _BatchFleetRun:
         shard_config: BatchConfig,
         job_id: str,
         index: int | None,
+        *,
+        early: bool,
     ) -> NoReturn:
         if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
             prefix = f"shard {index}: " if index is not None else ""
@@ -3003,26 +3014,33 @@ class _BatchFleetRun:
         if type(exc) is not BatchError:
             raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
-            capacity_retry.record_refusal(self, index, job_id, exc)
+            capacity_retry.record_refusal(self, index, job_id, exc, early=early)
         raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
+        self.passes.slots.take()
         return self._guarded(shard_points, self._run_one_shard)
 
-    def retry_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
-        """Re-run a shard a capacity refusal lost: launch the job this run
-        already submitted (never a second submit under another id)."""
-        return self._guarded(shard_points, self._relaunch_shard)
+    def retry_shard_points(
+        self, shard_points: list[CornerPoint], *, early: bool = False
+    ) -> _ShardResult:
+        """Launch a refused shard's submitted job (never a second submit under
+        another id). The caller holds a job slot for it."""
+        return self._guarded(shard_points, partial(self._relaunch_shard, early=early))
 
     def _relaunch_shard(
-        self, shard_points: list[CornerPoint], index: int
+        self, shard_points: list[CornerPoint], index: int, *, early: bool = False
     ) -> _ShardResult:
         manifest = self.manifest
-        job_id = None if manifest is None else manifest.planned_job_id(index)
-        if job_id is None:
-            return self._run_one_shard(shard_points, index)
+        job_id, _, _ = self.passes.refused.pop(index)
+        self.version_refusal.admit()
         result = self._run_job(
-            shard_points, job_id, attach=True, index=index, launch_if_unlaunched=True
+            shard_points,
+            job_id,
+            attach=True,
+            index=index,
+            launch_if_unlaunched=True,
+            early=early,
         )
         _mark_collected(manifest, index, result)
         return _mark_resumed(result, False)
@@ -3033,9 +3051,12 @@ class _BatchFleetRun:
         body: Callable[[list[CornerPoint], int], _ShardResult],
     ) -> _ShardResult:
         index = self.shard_indexes[_units_digest(shard_points)]
+        result = None
         try:
             with (
                 sim_batch_observer.observe_batch_jobs(self.job_observer),
+                # Recheck after recording "launching" and waiting for a spawn slot.
+                sim_batch_observer.guard_attached_launch(self.version_refusal.admit),
                 sim_batch_transport.scope_sharded_metadata_env(),
             ):
                 result = body(shard_points, index)
@@ -3055,10 +3076,8 @@ class _BatchFleetRun:
                     )
             if not self.attach_only:
                 self.version_refusal.observe(index, result)
-            self.capacity_refused.discard(index)
             return result
         except ShardHeldBack as exc:
-            self.capacity_refused.discard(index)
             return (
                 held_back_corners(shard_points, self.measurements_spec, str(exc)),
                 None,
@@ -3066,11 +3085,9 @@ class _BatchFleetRun:
             )
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
-                self.capacity_refused.add(index)
                 return capacity_retry.refused_shard_result(
                     shard_points, self.measurements_spec, exc, self._budget_note(exc)
                 )
-            self.capacity_refused.discard(index)
             if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
                 return (
                     _credential_corners(shard_points, self.measurements_spec, str(exc)),
@@ -3081,6 +3098,7 @@ class _BatchFleetRun:
                 raise BatchError(f"{exc} [{exc.code}]", code=exc.code) from exc
             raise
         finally:
+            self.passes.settle(index, result)
             self.watch.finished(index)
 
     def _budget_note(self, exc: BatchError) -> str:
@@ -3207,22 +3225,12 @@ def _run_batch_fleet(
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
-    The fleet schedules independent contracts on Spot capacity. The shared
-    :func:`sim_remote._run_sharded` runs them concurrently, merges their reports
-    by shard index, and reports lost units without aborting their siblings.
-    Each shard costs an instance, so ``hosts`` cannot exceed the unit count.
-    ``config`` may carry the caller's checked configuration (#3446).
-
-    ``shard_fingerprint`` (issue #3300) is the request's resume fingerprint;
-    given, each shard's job id is recorded in ``batch-shards.json`` under
-    ``artifacts_dir`` *before* the shard is submitted. With ``resume`` a
-    shard the manifest already maps is re-attached
-    (``_run_batch_job(attach=True)``) -- ``done`` collected, live polled --
-    and only a shard with no usable job (never submitted, outputs gone, or
-    terminally failed) is submitted again under a fresh id. A manifest from a
-    different request is refused (:data:`BATCH_SHARD_MANIFEST_CODE`) before
-    any S3 write. Every ``environment.remote.fleet[]`` entry carries
-    ``resumed: true|false``.
+    :func:`sim_remote._run_sharded` merges by shard index and isolates lost
+    shards. A refused launch can use an idle slot while siblings run. With
+    ``shard_fingerprint``, ``batch-shards.json`` records each job ID before
+    submission (#3300). Resume refuses a mismatched map before any S3 write,
+    follows live jobs, collects completed jobs and replaces unusable ones.
+    Each ``environment.remote.fleet[]`` entry carries ``resumed: true|false``.
 
     ``attach_only`` follows recorded jobs without resubmitting. A submitted
     shard still needing a launch runs the shared preflight after its probe.
@@ -3232,20 +3240,12 @@ def _run_batch_fleet(
 
     Every fresh shard uses the caller's ``batch_netlist`` snapshot (#8947).
 
-    ``resume`` with no map on disk first consults the submit receipt
-    (issue #10663): when it names a job that covered exactly ``corner_points``
-    -- a prior run dispatched as one job, whose ``--resume`` raises the host
-    count -- that job is followed for the whole dispatch set, a ``done`` one
-    collected and a live one polled, and nothing is launched. Only a job
-    that cannot be followed is shard-dispatched afresh
-    (:mod:`sim_batch_resume_receipt`).
+    ``resume`` with no map on disk first follows a submit receipt whose job
+    covered exactly these points (#10663, :mod:`sim_batch_resume_receipt`).
 
-    ``legacy_adoption`` (issue #11555) is the ``--attach <shard map>
-    --collect-partial --adopt-legacy-fingerprint`` read of a pre-#8390 map;
-    a map that records an earlier adoption supplies its own. Either way each
-    collected corner is verified against the request's drawn seeds and
-    ``environment.remote`` carries ``legacy_fingerprint``. ``read_only``
-    (that attach form) never writes the map.
+    ``legacy_adoption`` (#11555) reads a pre-#8390 map, or comes from one that
+    records an earlier adoption. Each collected corner is verified against the
+    request's drawn seeds. ``read_only`` (that attach form) never writes the map.
     """
     from . import (
         sim_batch_legacy_fingerprint,
@@ -3330,7 +3330,7 @@ def _run_batch_fleet(
         _signal_handlers_install(prev_handlers, _raise_client_interrupted)
     enable_error_report()
     try:
-        corners, engine_version, environment = _run_sharded(
+        merged = _run_sharded(
             shard_runner=launch_process.scoped(fleet.run_shard_points),
             corner_points=corner_points,
             hosts=hosts,
@@ -3338,15 +3338,13 @@ def _run_batch_fleet(
             max_concurrent=config.max_concurrent_jobs,
             on_interrupt=fleet.on_interrupt,
             shards=shards,
+            completions=capacity_retry.corner_completions(fleet, shards),
         )
         if fleet.recovery:
             fleet.recovery.raise_refusal()
         if not attach_only:
-            corners, engine_version, environment = (
-                capacity_retry.retry_capacity_refused(
-                    fleet, shards, (corners, engine_version, environment)
-                )
-            )
+            merged = capacity_retry.retry_capacity_refused(fleet, shards, merged)
+        corners, engine_version, environment = merged
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
         environment = fleet.report_environment(
             config, environment, shard_count=len(shards), resume=resume

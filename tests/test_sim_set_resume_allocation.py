@@ -95,7 +95,7 @@ def test_resume_keeps_confirmed_shards_while_inventory_is_empty(
     monkeypatch.setattr(sim_batch_harvest, "_STATUS_READ_BACKOFF_S", 0)
     request = json.loads(path.read_text())
     request["corners"] = {"temperature_c": [27, 50]}
-    request["batch"].update(max_units_per_job=1, max_concurrent_jobs=1)
+    request["batch"].update(max_units_per_job=1, max_concurrent_jobs=2)
     path.write_text(json.dumps(request))
     out = tmp_path / "out"
     directory = out / "request"

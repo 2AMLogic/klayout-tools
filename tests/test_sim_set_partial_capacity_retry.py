@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from helpers.batch_memory_fakes import deck_fleet_read
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, stub_subprocess_run
 from klayout_tools import sim, sim_batch_reattach, sim_set
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
@@ -62,7 +62,7 @@ def test_attachment_rechecks_job_allocation_after_waiting_for_spawn_slot(
             pass
 
     monkeypatch.setattr(sb, "_SPAWN_SEMAPHORE", Slot())
-    monkeypatch.setattr(sb.subprocess, "run", run)
+    stub_subprocess_run(monkeypatch, run)
     with observe_batch_jobs(owner.observer("request", owner.on_job, 1, None)):
         result = sim_batch_reattach._launch_attached_if_unlaunched(
             config,

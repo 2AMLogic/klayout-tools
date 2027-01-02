@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
@@ -17,6 +19,7 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
+from test_sim_batch_capacity_offers import _corner_run, _Run
 from test_sim_batch_capacity_provenance import _on_clock
 from test_sim_batch_capacity_retry import _fleet, _LaunchAwareRunner, _lost
 from test_sim_batch_refusal import _POOL_ROWS
@@ -137,7 +140,7 @@ def test_all_refused_samples_keep_only_each_pass_last_attempt(
     snapshots.append(_rows(out))
     assert len(snapshots) == 2
     assert err.count("vCPU already running") == 4
-    assert err.count("will retry after the other shards finish") == 2
+    assert err.count("will retry with backoff") == 2
     assert err.count("no further capacity retry pass") == 2
     assert "waiting for capacity" in err
     assert attempts[0].keys() == attempts[1].keys()
@@ -180,6 +183,61 @@ def test_retry_recovers_the_same_job_without_a_stale_refusal(
     assert row["state"] == "collected" and not row.get("last_capacity_refusal")
     assert len(runner.argvs_matching("launch", row["job_id"])) == 2
     assert remote["fleet"][0]["job_id"] == row["job_id"]
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_early_retry_replaces_the_reason_until_the_job_launches(
+    tmp_path, monkeypatch, capsys, interrupt
+):
+    scenario = _Run(_FakeClock(), monkeypatch)
+    scenario.refuse_until = 31  # initial refusal at 0, early refusal at 30
+    scenario.message = _budget(800)
+    refuse = scenario.refuse
+
+    def changing_budget(index, job):
+        reason = refuse(index, job)
+        if reason and scenario.clock.now == 30:
+            scenario.interrupt = interrupt  # stop during the next backoff
+            return _budget(900)
+        return reason
+
+    scenario.refuse = changing_budget
+    remote = _corner_run(
+        tmp_path, monkeypatch, scenario, hosts=2, cap=2, wait_s=0, retries=1
+    )
+    err = capsys.readouterr().err
+    assert "early retry after backoff" in err
+    assert _budget(800) not in err
+    assert remote["capacity_retry_passes"] == {"0": 0, "1": 0}
+    row = _rows(tmp_path / "artifacts")[0]
+    assert {job for i, job, *_ in scenario.attempts if i == 0} == {row["job_id"]}
+    if interrupt:
+        assert remote["interrupted"]
+        (last,) = [line for line in err.splitlines() if _budget(900) in line]
+        assert f"shard 0 ({row['job_id']})" in last
+        assert _budget(900) in row["last_capacity_refusal"]
+        assert remote["capacity_refusals"] == [_refusal(row)]
+    else:
+        assert _budget(900) not in err
+        assert row["state"] == "collected" and not row.get("last_capacity_refusal")
+        assert "capacity_refusals" not in remote
+
+
+def test_only_the_last_early_reason_is_printed_before_the_next_pass(
+    tmp_path, monkeypatch, capsys
+):
+    scenario = _Run(_FakeClock(), monkeypatch)
+    scenario.release_after = 3
+    scenario.message = _budget(800)
+    remote = _corner_run(
+        tmp_path, monkeypatch, scenario, hosts=2, cap=2, wait_s=0, retries=1
+    )
+    err = capsys.readouterr().err
+    assert err.count("early retry after backoff") == 2
+    assert err.count(_budget(800)) == 1
+    assert err.index(_budget(800)) < err.index("capacity retry pass 1 of 1")
+    assert remote["capacity_retry_passes"] == {"0": 1, "1": 0}
+    assert "capacity_refusals" not in remote
 
 
 def test_blocking_attach_updates_the_same_jobs_without_retry_passes(

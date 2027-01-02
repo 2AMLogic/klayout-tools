@@ -121,6 +121,8 @@ class UnlaunchedJob:
         if started or self._identified():
             raise AllocationIdentified
         if started is None:
+            # A stop that cut the reads short is not an unreadable fleet.
+            launch_process.refuse_if_stopped(self._job_id)
             raise BatchError(
                 f"Cannot confirm batch job {self._job_id} is queued without an "
                 "instance. Keeping the submission for --resume.",

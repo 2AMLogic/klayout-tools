@@ -2103,6 +2103,7 @@
         "klayout_tools.sim_batch_run_jobs",
         "klayout_tools.sim_batch_init_lines",
         "klayout_tools.sim_batch_job_lookup",
+        "klayout_tools.sim_batch_job_slots",
         "klayout_tools.sim_batch_legacy_skips",
         "klayout_tools.sim_batch_resume",
         "klayout_tools.sim_batch_resume_map",

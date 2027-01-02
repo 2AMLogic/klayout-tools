@@ -42,7 +42,7 @@ def test_report_times_the_phases_this_client_observed(
 
         monkeypatch.setattr(sb, "poll_status", timed_out)
         # The job has ended by the slot check, so the next shard gets its turn.
-        monkeypatch.setattr(sim_decks_reattach, "may_still_run", lambda *args: False)
+        monkeypatch.setattr(sim_decks_reattach, "job_keeps_slot", lambda *args: False)
 
     # The wall clock advances during each transport call, including a failed
     # job's recovery download. Stamping on the wrong side changes the value.

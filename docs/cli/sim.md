@@ -2806,22 +2806,22 @@ takes precedence when both are given; `--collect-partial` still requires
 `--attach <shard map>`. The two-command recovery (`--collect-partial`, then
 `--resume`) still works — `--resume` alone is now enough.
 
-**Retry contract, up front.** A launch refused for lack of Spot capacity is
-*not* retried unless you opt in: `batch.capacity_wait_s` defaults to `0` (one
-attempt), and the refusal then fails the request with
-`error.code: "batch_no_capacity"` — match on that code, not on the message
-text. With `capacity_wait_s > 0` the client re-launches the same job id with
+**Retry contract, up front.** For a single job, `batch.capacity_wait_s`
+defaults to `0` (one attempt). A Spot capacity refusal then fails the request
+with `error.code: "batch_no_capacity"`. Use that code to identify the refusal.
+With `capacity_wait_s > 0` the client re-launches the same job id with
 backoff until that budget is spent (see "Capacity refusal and
 `batch_no_capacity`" below). The same budget covers a launch the fleet refused
 because it could not confirm its own reservation record
 (`batch_reservation_unconfirmed`), up to 3 re-launches. A Spot **interruption** is never retried by the
 client — 2am's `reconcile` re-launches — but the wait is bounded by
 `batch.interrupted_grace_s` ([#2992](https://github.com/2AMLogic/klayout-tools/issues/2992)).
-On a sharded run a refused shard is a `lost_shard`, not a request-level
-error, and since
-[#9725](https://github.com/2AMLogic/klayout-tools/issues/9725) such shards
-are re-launched in up to three further passes by default
-(`batch.capacity_retries`; `0` turns it off).
+On a blocking sharded run, the client can retry a refused shard while
+siblings run ([#12554](https://github.com/2AMLogic/klayout-tools/issues/12554))
+and in up to three further passes by default
+([#9725](https://github.com/2AMLogic/klayout-tools/issues/9725)).
+Setting `batch.capacity_retries` to `0` disables both. A corner shard that
+remains refused is reported as a `lost_shard`.
 
 What differs from `remote` is *who acquires the machine*:
 
@@ -2988,14 +2988,14 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.interrupted_grace_s` | number ≥ 0 | How long a job may stay **continuously** `interrupted` (Spot-reclaimed, waiting for 2am's scheduled `reconcile` to re-launch it) before polling stops early ([#2992](https://github.com/2AMLogic/klayout-tools/issues/2992)). Defaults to `1800`; `0` disables the fail-fast, so an interrupted job is waited on until `poll_timeout_s`. Seeing `running` again resets the clock; an unreadable `status.json` neither starts nor resets it. On expiry every unit is reported with a `batch_job_interrupted` diagnostic (not `batch_poll_timeout`), and `environment.remote` carries `job_id`, `state: "interrupted"` and `interrupted_s`. The job may still be recoverable on the fleet — the client does not re-launch it (that would double-spend the shared fleet budget). The diagnostic `message` names the recovery command (re-run with the same `-o` and `--resume`, which also harvests the retained shard map; for the non-blocking form, `--attach <batch-shards.json> --collect-partial`, then `--resume`); the run exits 4 when every unit ended this way. A grace longer than `poll_timeout_s` never fires. A negative, non-finite, or non-numeric value is rejected before any S3 write. **Under `max_concurrent_jobs` the default is `300`** ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)): a capped run's interrupted shard holds its member's only dispatch slot for the whole grace while its unlaunched shards wait, so a fresh dispatch waits 300 s and then gives the slot to the next shard. The trade-off is that a relaunch the fleet completes between 300 s and 1800 s is no longer collected in that session -- it is harvested by a later `--resume` (the shard map keeps the job id and stamps `interrupted_at`), and the shard's units read `batch_job_interrupted` meanwhile. The 300 s is a starting point, not a measured `reconcile` latency: set the key explicitly to tune it. An explicit value (including `0`) is kept as written; an uncapped run, a single-job run, `--attach <batch-shards.json>` and the `--resume` re-attach are unchanged. |
 | `batch.runner_version_check` | `"enforce"` \| `"warn"` | Runner/client `klt` version-skew policy (default `"enforce"`), applied both to the pre-launch check against the batch image pointer's published runner version and to the runner-side preflight; see "Runner/client `klt` version skew" below. Any other value is rejected before any S3 write. |
 | `batch.image_pointer_timeout_s` | number > 0 | The budget, in seconds, for each attempt to read the published batch image pointer (`images/eda-batch-runner/current.json`) ahead of the pre-launch checks ([#11336](https://github.com/2AMLogic/klayout-tools/issues/11336)). Resolution order: this field, then `$KLT_BATCH_IMAGE_POINTER_TIMEOUT_S` (a host-wide default for a busy shared client), else `5`. A read that outlasts the budget is tried once more, so the read is bounded by twice the budget, before the runner is reported `unknown` with `published_runner.status_reason: "timeout"`; raise it on a loaded client host where the `aws` CLI child is slow to answer. A present but not positive-finite number -- a `bool`, zero, negative, non-numeric or non-finite -- is rejected before any S3 write with a message naming its source; on `--dry-run` the request field is refused the same way on a host without fleet configuration. |
-| `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)), or a launch refused for an unconfirmed reservation (at most 3 re-launches, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
+| `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)), or a launch refused for an unconfirmed reservation (at most 3 re-launches, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: no wait. A blocking sharded run still makes its `batch.capacity_retries`. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
 | `batch.capacity_backoff_cap_s` | number in `[30, 600]`, or unset | Opt-in lower ceiling on the backoff a `batch.capacity_wait_s` wait sleeps between re-launches of the same job ([#11352](https://github.com/2AMLogic/klayout-tools/issues/11352)). The schedule doubles from 30 s and otherwise stops at 10 min; with a cap it stops at the cap instead (a 60 s cap asks about once a minute), so a long wait is seldom asleep when the fleet frees a reservation. Unset (or `null`) keeps the 10-minute cap, exactly as before. The wait still ends at `capacity_wait_s`, the first re-launch is unchanged, and each delay is still jittered into 50–100 % of its nominal value. Every re-launch is a paid `launch --apply` that holds a counted reservation while the fleet decides ([#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)), so a low cap asks the fleet more often on behalf of other clients; 30 s is the floor because it is the schedule's own first retry. A value outside the range, a `bool`, a non-number or a non-finite number is rejected before any S3 write. Request only: there is no flag and no environment default. See "Capacity refusal and `batch_no_capacity`" below. |
 | `batch.launch_timeout_s` | number in `(0, 86400]` | How long **one** paid `launch --apply` command may run before the client [requests local cleanup](#paid-launch-cleanup) ([#11162](https://github.com/2AMLogic/klayout-tools/issues/11162)). Defaults to `900`; raise it when a busy fleet takes longer than that to admit a launch. It applies to every paid launch of the request (corner, deck list and sharded runs, and each re-launch during a capacity wait). `--wait-for-capacity` / `batch.capacity_wait_s` does **not** change it: that budget bounds the loop around the launch calls, not one call, so a long wait does not lengthen a call and a long call is not cut short by a short wait. It does not apply to the report-only `launch` that precedes a capped launch (`batch.max_launch_attempts`), which keeps 900 s. A call that runs out of time is reconciled as before: the job is used if the fleet shows it, else the run fails with `batch_launch_unknown`, and it is never launched again; the message states the value used. The `--batch-set` watch for a member still `pending` past `--wait-for-capacity` is separate and unchanged, so it can give up on a member whose launch command is still running. Unlike other request-only settings, it is **not** part of `request_sha256`, so a `--resume` or `--attach` may use another value. A value that is not a positive finite number up to 86400 (a `bool` or `null` included) is rejected before any S3 write. Request only: there is no flag and no environment default. |
 | `batch.image_profile` | `"sim"`, `"simlong"` or `"simxlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"` or `"simxlong"`, the fleet runs the sim image with a longer whole-job ceiling: two hours for `simlong`, four for `simxlong` ([#10889](https://github.com/2AMLogic/klayout-tools/issues/10889); see "The `simxlong` profile" below for when to use it). The client reads the selected profile's ceiling from `BATCH_SIMLONG_MAX_JOB_SECONDS` or `BATCH_SIMXLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env`, requires that key, and sends `image_profile` in every job. **Neither long profile can run SG13CMOS5L** ([#12105](https://github.com/2AMLogic/klayout-tools/issues/12105)): the `sim` image does not carry that PDK, and naming the profile overrides the PDK-based route to the CMOS5L image. `simlong` or `simxlong` with `models.pdk` `"ihp-sg13cmos5l"` or `"sg13cmos5l"` is refused before any S3 write or launch with `error.code: "batch_image_profile_invalid"` and a message naming the profile, on a submission, a `--dry-run` or a shard-map `--attach` that would launch an unstarted shard; the check does not read the image pointer. Omit `image_profile` (or select `"sim"`) and use `"ihp-sg13cmos5l"`. SG13CMOS5L has no long-running profile ([#12107](https://github.com/2AMLogic/klayout-tools/issues/12107)). |
 | `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, `BATCH_SIMXLONG_MAX_JOB_SECONDS` for `simxlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, then `3600` for `sim` only (the harness's fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit. A `--dry-run` checks the limit once the provision script and job bucket resolve. If either is missing, a corner dry run can return `valid` without `job_ceiling` and a deck-list dry run fails. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank, and `simxlong` requires its key to be a positive, finite number whatever budget the caller states (see "The comparison needs a usable fleet limit" below). Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split corner request reports `environment.remote` as an object carrying a `fleet[]` list (one block per job, even with `remote.hosts: 1`) with the `job_ids` / `runner_compatibility` / [`instance_time`](#batch-instance-time) roll-ups as sibling keys on that same object, beside `fleet`, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
 | `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` / [`instance_time`](#batch-instance-time) roll-ups beside it on `environment.remote`, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so for a corner request an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A deck list is the exception ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)): the cap slices it by count and never sizes slices by time, so every deck slice must fit the ceiling, and with a cap or `job_ceiling_check: "split"` in play a planned slice over the ceiling is refused with `batch_job_ceiling_exceeded`, even under `"warn"`, even when the cap is at least the deck count and leaves the list as one slice (the same list with no cap only warns). State a deck list's real whole-job bound with `batch.job_timeout_s`; a stated bound over the ceiling is still refused when a cap or `"split"` is in play (see "Deck-list jobs and the fleet's whole-job ceiling"). A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
-| `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. For a split deck list, a job still running when the client stops waiting for it keeps its slot, and a shard left without one reports `batch_concurrency_held`. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units (the resume's own harvest of finished shards, which launches nothing, is not bounded by it: it collects up to eight shards at a time, [#11772](https://github.com/2AMLogic/klayout-tools/issues/11772)). A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below its shard count -- a split deck list's slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)) or a corner split's (`remote.hosts`, `batch.max_units_per_job` or `job_ceiling_check: "split"`, [#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued shard. On retry the same minimum applies to the full recorded shard count, and raising the cap then resumes the map (the cap is not part of the request fingerprint); a corner shard-map `--attach` accepts a cap below the shard count and uses it to limit concurrent collection. After this check the client launches all eligible slices subject to profile capacity. A corner submit-only split must publish its initial shard map: if that write fails, the run exits `1` with `resume_fingerprint_mismatch` (the shard-map error code), launches nothing and keeps the completed run's record. |
+| `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. For a split deck list, a job still running when the client stops waiting for it keeps its slot, and a shard left without one reports `batch_concurrency_held`. For corner shards, such a job counts against every capacity retry, but a shard still waiting for its first launch does not wait for it. A refused corner shard left without a slot is not launched again: it stays a resumable `lost_shard` whose message names the cap. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units (the resume's own harvest of finished shards, which launches nothing, is not bounded by it: it collects up to eight shards at a time, [#11772](https://github.com/2AMLogic/klayout-tools/issues/11772)). A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below its shard count -- a split deck list's slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)) or a corner split's (`remote.hosts`, `batch.max_units_per_job` or `job_ceiling_check: "split"`, [#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued shard. On retry the same minimum applies to the full recorded shard count, and raising the cap then resumes the map (the cap is not part of the request fingerprint); a corner shard-map `--attach` accepts a cap below the shard count and uses it to limit concurrent collection. After this check the client launches all eligible slices subject to profile capacity. A corner submit-only split must publish its initial shard map: if that write fails, the run exits `1` with `resume_fingerprint_mismatch` (the shard-map error code), launches nothing and keeps the completed run's record. |
 | `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. Choose a bound that gives the whole job time to finish. At a ceiling kill, only units with verified completion records retain their results. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
 | `batch.capacity` | `"spot"` or `"on-demand"` | The purchase model the fleet requests for every job of a `klt sim` batch run ([#10198](https://github.com/2AMLogic/klayout-tools/issues/10198)): `"spot"`, the default, is cheap and reclaimable; `"on-demand"` runs the same profile on capacity Spot cannot reclaim, at the fleet's on-demand rates and outside the Spot vCPU budget. An omitted key and an explicit `"spot"` both run on Spot. A named value is written to each job's `job.json` as `capacity` (an omitted key writes none) and the resolved choice is echoed as `environment.remote.capacity`. Any other value -- another string, `null`, a number, a boolean, a list or an object -- is rejected before any S3 write, dry run included, with `error.code: "batch_capacity_invalid"`; `--resume` refuses it too, even when every unit is already complete. See "On-demand capacity" below. |
@@ -5525,11 +5525,10 @@ made. Things worth knowing:
     costs a later one its retry. (`--submit-only` refuses this combination
     instead: see the `batch.max_concurrent_jobs` row.)
 
-  In both cases a shard whose budget runs out is first re-launched in the
-  run's capacity-retry passes (`--capacity-retries`, default `3`,
-  [#9725](https://github.com/2AMLogic/klayout-tools/issues/9725); see
-  "Submitting a set of requests" below) and, still refused after them, is
-  reported as a `lost_shard` (see "Fleet sharding" below) whose message
+  After either budget runs out, a blocking run can retry the shard
+  while siblings run and in later passes (`--capacity-retries`,
+  default `3`, see "Submitting a set of requests" below). A corner shard
+  still refused after them is reported as a `lost_shard` whose message
   carries the refusal code (e.g. `[batch_concurrency_cap]`), not a
   request-level `error.code` -- its sibling shards' results are kept, the run
   exits non-zero, and the shard stays `submitted` in `batch-shards.json` for
@@ -5570,14 +5569,16 @@ made. Things worth knowing:
   are omitted when it printed none, and for every other limit. The counts
   are per error code and never name a subnet.
 - **The last refusal of each pass** (#12618). On a blocking corner or Monte
-  Carlo run, the shard's end-of-pass line also prints the provisioner's last
-  reason, even with `--wait-for-capacity 0`. For a shared vCPU budget, this
-  includes the running, in-flight, requested and limit figures when supplied.
+  Carlo run, the client prints the provisioner's last reason once per shard
+  that ends the pass refused, even with `--wait-for-capacity 0`. When early
+  retries are possible, the client reports each refusal briefly and prints
+  that reason when the pass ends. For a shared vCPU budget, this includes
+  the running, in-flight, requested and limit figures when supplied.
   The client fits the reason to one line, omitting the middle beyond 2000
   characters. Backoff and heartbeat lines stay brief. The matching
   `batch-shards.json` row keeps the full redacted text in
-  `last_capacity_refusal` while the job stays `submitted`. A later refused
-  pass replaces the text for that job. A successful launch clears it.
+  `last_capacity_refusal` while the job stays `submitted`. A refusal on an
+  early retry or a later pass replaces it. A successful launch clears it.
 - **A single job's wait is reported too**
   ([#10649](https://github.com/2AMLogic/klayout-tools/issues/10649)). A launch
   that runs alone -- `--submit-only` on an unsharded request, the blocking
@@ -5607,15 +5608,17 @@ made. Things worth knowing:
 - **`--wait-for-capacity SECONDS`** ([#3564](https://github.com/2AMLogic/klayout-tools/issues/3564))
   sets the effective `batch.capacity_wait_s` from the command line, for callers
   who do not own the request file. It takes a finite number `>= 0` and **wins
-  over** the request field (`--wait-for-capacity 0` forces a single attempt even
-  if the request asks for a wait). It applies to the blocking path and to
+  over** the request field. `--wait-for-capacity 0` skips the initial wait.
+  On a blocking sharded run, also pass `--capacity-retries 0` to make only
+  one attempt per shard. The wait applies to the blocking path and to
   `--submit-only`; an invalid value is refused before any S3 write, like the
   request field. It requires the `batch` backend (with the one-unit exception
   below). With `--attach` (and `--find-completed`) it is ignored with a
   `capacity_wait_ignored` note, since nothing is submitted
   ([#12097](https://github.com/2AMLogic/klayout-tools/issues/12097)). It is
   refused with `--job-status`; with `--batch-set` it is applied to every member request and
-  coexists with `--capacity-retries`. It applies to deck-list requests too. On expiry the run fails with the existing `batch_no_capacity` /
+  coexists with `--capacity-retries`. It applies to deck-list requests too.
+  On expiry an unsharded run fails with the existing `batch_no_capacity` /
   `batch_concurrency_cap` code. `--submit-only`'s reported `request_sha256`
   covers the request with every override folded in **except** the
   submission-only `batch.capacity_wait_s`, `batch.launch_timeout_s` and
@@ -5642,7 +5645,8 @@ made. Things worth knowing:
   instead of passing `--wait-for-capacity 600` on every call. Resolution
   order is `--wait-for-capacity` > `batch.capacity_wait_s` >
   `$KLT_BATCH_CAPACITY_WAIT_S` > `0`, so an explicit `0` from the flag or
-  the request still forces a single attempt. A command-list request has no
+  the request still skips the wait. On a blocking sharded run, limiting each
+  shard to one attempt also takes `--capacity-retries 0`. A command-list request has no
   flag to put first: `--wait-for-capacity` is refused for it (exit `1`,
   `--wait-for-capacity does not apply to command-list requests`, whatever
   the variable holds), so `batch.capacity_wait_s` > the variable > `0`
@@ -6432,42 +6436,63 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   the entry's `job_ids` stay empty (the id is in `shards[]` and in
   `set-manifest.json`).
 
-  On a **sharded single request** (`remote.hosts > 1`, or a split job)
+  On a **blocking sharded request** (corners or a split deck list)
   `--capacity-retries N` ([#5567](https://github.com/2AMLogic/klayout-tools/issues/5567))
-  recovers shards lost to a capacity refusal inside the same invocation: once
-  every other shard has finished and released its instance, the shards lost
-  with `batch_no_capacity` / `batch_concurrency_cap` are launched again, in up
-  to `N` further passes with doubling backoff (5s, 10s, ...), each pass with a
-  fresh `--wait-for-capacity` budget. The already-submitted job of each such
-  shard is launched (nothing is submitted twice, so `batch-shards.json` and a
-  later `--resume` stay consistent). This also applies when **every** shard of
-  a split deck list is refused. The client announces each pass on stderr.
-  The report's `environment.remote.capacity_retry_passes` gives the number of
-  extra passes for each shard index. A recovered corner shard reports its real
-  corners in global order with no `lost_shard`; a shard still refused after
-  `N` passes is reported exactly as before and stays resumable. Shards lost
-  for any other reason are never retried, and an interrupt during a backoff
-  returns the partial report. An unsharded single job has nothing to retry.
+  retries `batch_no_capacity` and `batch_concurrency_cap` after a shard spends
+  its `--wait-for-capacity` budget. Each attempt uses the submitted job ID
+  without uploading again.
+
+  - **While siblings run**, if a retry pass remains, the client keeps offering
+    the shard in free job slots ([#12554](https://github.com/2AMLogic/klayout-tools/issues/12554)).
+    Queued shards take priority. Even with `capacity_wait_s: 0`,
+    offers follow the jittered capacity backoff, its configured cap and the
+    shared vCPU headroom check described above. Each launch takes a fleet
+    reservation. These offers spend no retry passes.
+  - **When the last active shard finishes**, any outstanding backoff for an
+    early offer ends. Shards still refused get up to `N` extra passes with
+    doubling pauses (5 s, 10 s, …) and a fresh wait budget per pass. This
+    also works when every shard was refused. Early offers can resume during
+    a later pass if another pass remains.
+
+  Under a `batch.max_concurrent_jobs` cap, a job that may still be running
+  after the client stopped waiting for it keeps its slot through all of these
+  retries. That includes a job with no readable status and no `job.json`,
+  unless the fleet's inventory can be read and rules out an instance for it. If
+  such jobs hold every slot, nothing more launches and no capacity wait starts.
+  The refused shards stay submitted for `--resume`. Corner shards get no
+  further passes. Split decks can still go through one more pass, which costs
+  its pause and then reports `batch_concurrency_held`.
+
+  The client announces each extra pass on stderr. The report's
+  `environment.remote.capacity_retry_passes` counts these passes per shard
+  index. A shard recovered during the initial pass has count `0`. Results
+  keep request order. A corner shard still refused after the last pass is a
+  resumable `lost_shard`. Other failures get no capacity retries. An interrupt
+  during backoff returns the partial report.
 
   **Default `3`** (`batch.capacity_retries`;
   [#9725](https://github.com/2AMLogic/klayout-tools/issues/9725)). A sharded
-  request that sets neither the flag nor the field re-runs its
-  capacity-refused shards in up to three further passes: a refusal often
-  comes from the run's own earlier shards holding the shared vCPU budget,
-  which frees as they finish -- the condition a retry pass waits for. A run
-  whose shards stay refused therefore reports them `lost_shard` later than a
-  single pass would: up to 35 s of backoff (5 + 10 + 20) plus one
+  request that sets neither the flag nor the field gets early offers and up
+  to three further passes. Early waits overlap running jobs. A launch or
+  inventory read already in progress can still take time after a sibling
+  finishes, and the client waits for any newly admitted jobs to finish.
+  Excluding command and job runtimes, the worst-case added wait for shards
+  that stay refused is 35 s of backoff (5 + 10 + 20) plus one
   `capacity_wait_s` budget per wave of refused shards in each of the three
   passes. Without a `max_concurrent_jobs` cap below the shard count, a pass's
   shards share one run-wide deadline, so a pass is one wave (three more
   budgets in all). Under such a cap each shard has its own budget and a pass
-  re-launches the refused shards `max_concurrent_jobs` at a time, so a pass is
-  `ceil(refused / max_concurrent_jobs)` waves: with three shards refused for
-  good, `max_concurrent_jobs: 1` and `capacity_wait_s: 10`, a single pass gives
-  up after 30 s and the default after 155 s -- 35 s of backoff plus nine 10 s
-  waits. `--capacity-retries 0` (or `batch.capacity_retries: 0`) restores the
-  single-pass behaviour; an explicit `N` is still the number of passes. On
-  `--batch-set` an explicit `--capacity-retries N` (`0` included) is also each
+  re-launches the refused shards as slots allow, so a pass is
+  `ceil(refused / usable)` waves. `usable` is `max_concurrent_jobs` minus the
+  slots kept by jobs that may still be running (above). With three shards
+  refused for good, `max_concurrent_jobs: 1` and `capacity_wait_s: 10`, a
+  single pass gives up after 30 s and the default after 155 s -- 35 s of backoff
+  plus nine 10 s waits. With `max_concurrent_jobs: 2`, one slot kept and two
+  shards refused for good, the default gives up after 95 s: 35 s of backoff plus
+  six 10 s waits, one at a time. With no usable slot there are no such waits.
+  `--capacity-retries 0` (or `batch.capacity_retries: 0`) disables
+  both early offers and extra passes. On `--batch-set` an explicit
+  `--capacity-retries N` (`0` included) is also each
   sharded corner member's own pass count for that invocation, on top of the
   set's re-submit above; left out, such a member keeps its request's
   `batch.capacity_retries` or the default. A split deck-list member has no
@@ -7917,9 +7942,9 @@ the field.
 `waited_s` and `attempts` are `0` when the first launch succeeded, and under
 sharding every `fleet[]` entry reports its own values, as every `shards[]`
 entry of a split deck list does. A shard that a
-`--capacity-retries` pass recovers reports the sum over every pass that
-launched its job -- the pass that spent its budget and the one that launched
--- while the pause between passes counts towards neither. The key is omitted for
+`--capacity-retries` pass recovers reports the sum across passes, including
+backoffs that led to early offers. Pauses between passes count towards
+neither field. The key is omitted for
 a job this client only collected -- `--attach`, or a shard `--resume`
 re-attaches to, on a corner request or a deck list alike -- which has no
 original provenance, and for a shard that never launched, a split deck list's
@@ -10789,9 +10814,11 @@ klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-012345
   running. A refused or skipped launch gives its slot back, as does a
   launch command that could not be started. One that exits with an error, times
   out or is killed may have been taken by the fleet, so its job keeps the slot
-  unless it is seen to have ended or to be gone. A deck left without a slot is
-  not submitted: its unit carries `batch_concurrency_held`, and `--resume`
-  submits it once a slot is free. The cap also applies across
+  unless it is seen to have ended or to be gone. An inventory that cannot be
+  read, or that lists an instance without a job ID, does not show a job to be
+  gone. A deck left without a slot is not launched: its unit carries
+  `batch_concurrency_held`, and `--resume` launches it once a slot is free. The
+  message says whether its job was already submitted. The cap also applies across
   `--capacity-retries` passes.
 - **An edited deck** has a different digest, so it is submitted unless its
   job has an unconfirmed paid timeout. In that case resume refuses with

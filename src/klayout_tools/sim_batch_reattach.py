@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from . import sim_batch_launch_process as launch_process
 from . import (
     sim_batch_launch_receipt,
     sim_batch_launch_record,
@@ -223,8 +224,7 @@ def _launch_attached_if_unlaunched(
     identifies a launched job. Returns the launch timestamp and capacity wait
     (issue #9729), or ``(None, None)`` when no launch was needed.
 
-    ``launch_receipt`` (issue #11678) is this job's receipt, which a launch that
-    starts it completes in place and writes (``record_launch``)."""
+    A launch here completes and writes ``launch_receipt`` (issue #11678)."""
     from .sim_batch import _run_subprocess, launch_single_job
 
     kwargs = dict(launch_kwargs or {})
@@ -238,18 +238,19 @@ def _launch_attached_if_unlaunched(
         client_abort=kwargs.pop("abort", None),
     )
     try:
-        job.confirm_unstarted()
-        if admit_dispatch is not None:
-            admit_dispatch(job.confirm_unstarted)
-        with sim_batch_observer.guard_attached_launch(job.check_allocation):
-            observed = launch_single_job(
-                config,
-                job_id,
-                runner=runner,
-                on_phase=job.on_phase,
-                abort=job.queued,
-                **kwargs,
-            )
+        with launch_process.stoppable_transfers(job_id):  # its probes too
+            job.confirm_unstarted()
+            if admit_dispatch is not None:
+                admit_dispatch(job.confirm_unstarted)
+            with sim_batch_observer.guard_attached_launch(job.check_allocation):
+                observed = launch_single_job(
+                    config,
+                    job_id,
+                    runner=runner,
+                    on_phase=job.on_phase,
+                    abort=job.queued,
+                    **kwargs,
+                )
     except AllocationIdentified:
         notify("launched")  # keep polling the original job; never launch it again
         return None, None

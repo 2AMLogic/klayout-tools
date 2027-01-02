@@ -18,6 +18,6 @@ def add_wait_for_capacity_arg(parser: argparse.ArgumentParser, tail: str) -> Non
             "capacity when the launch is refused (batch_no_capacity / "
             "batch_concurrency_cap), re-launching the same job with jittered "
             "backoff; overrides the request's `batch.capacity_wait_s`. 0 "
-            "means one attempt. " + tail
+            "skips this wait. " + tail
         ),
     )

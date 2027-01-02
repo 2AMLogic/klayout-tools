@@ -36,11 +36,14 @@ def listed(config: sim_batch.BatchConfig, job_id: str) -> bool:
 
 def may_still_run(config: sim_batch.BatchConfig, job_id: str) -> bool:
     """Whether nothing shows that ``job_id`` has ended or is gone. A job with
-    no ``job.json`` can still hold a running instance."""
+    no ``job.json`` can still hold a running instance, so only an inventory
+    that rules one out settles it."""
     try:
         status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
         if status is None:
-            return sim_batch.job_exists(config, job_id) or listed(config, job_id)
+            return sim_batch.job_exists(config, job_id) or (
+                instance_listed(config, job_id, sim_batch._run_subprocess) is not False
+            )
     except sim_batch.BatchError:
         return True
     return status.get("state") not in sim_batch.BATCH_TERMINAL_STATES
