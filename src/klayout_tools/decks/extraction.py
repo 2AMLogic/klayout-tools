@@ -998,8 +998,8 @@ class ExtractionDeck:
         than ``metals``/``vias`` connectivity or bipolar/capacitor/resistor/
         diode device recognition -- ``active``/``poly``/``nwell``/
         ``contact``, the optional ``tap``/``tap_nplus``/``tap_pplus``/
-        ``tap_nplus_complement``/``well_label``/``poly_label``/``dummy``,
-        and every ``metal_labels`` entry. ``None`` optionals are skipped.
+        ``tap_nplus_complement``/``well_label``/``poly_label``/``dummy``/
+        ``substrate_isolation_wells``, and every ``metal_labels`` entry.
 
         Subtracted from :attr:`device_recognition_only_layers` (issue #619):
         a bipolar device can legitimately reuse the deck's own MOS-core
@@ -1008,8 +1008,7 @@ class ExtractionDeck:
         active region -- see ``sky130.py``'s ``bipolars`` comment), so
         without this exclusion, *any* routine PMOS/NMOS layout -- with no
         bipolar device drawn at all -- would trigger a spurious "device
-        recognition only" report from the coincidental layer-number overlap
-        alone, defeating this diagnostic's only-fire-on-a-real-gap intent.
+        recognition only" report from the coincidental layer-number overlap.
         """
         layers: set[tuple[int, int]] = {
             self.active,
@@ -1025,6 +1024,7 @@ class ExtractionDeck:
             self.well_label,
             self.poly_label,
             self.dummy,
+            self.substrate_isolation_wells,
         ):
             if optional is not None:
                 layers.add(optional)

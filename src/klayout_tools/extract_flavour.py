@@ -307,42 +307,31 @@ def _isolated_nfet_passes(
 
     ``nfet`` is the flavour's ``(sd, gate)`` NMOS pair. Returns ``(passes,
     registered)``: one ``(gate, W)`` pair per extraction pass, and the new
-    gate layers. The flavour's NMOS active (``sd + gate``) is partitioned
-    with :func:`~klayout_tools.erc_islands.partition_region_by_islands`, the
-    component test the default class uses, so a flavoured and a default
-    NMOS in one island share one body net. The source/drain layer is not
-    split: a diffusion polygon lies in one active component, so each pass
-    sees every gate that shares it and KLayout's AS/AD division is
-    unchanged.
+    gate layers. The flavour's channels are partitioned
+    with :func:`~klayout_tools.erc_islands.partition_gates_by_islands`, the
+    test the default class uses, so a flavoured and a default NMOS in one
+    island share one body net. The source/drain layer is not split. In a whole
+    island each pass sees every gate that shares a diffusion polygon, so
+    KLayout's AS/AD division is unchanged. Channels in two wells of a split
+    island can share one (#12617); :func:`apportion_shared_sd` divides it.
 
     With no island, or no flavoured NMOS touching one, the result is the
     single pass ``(gate, nfet_body)`` on the already-registered layer, so
     that path's output does not change.
     """
-    import klayout.db as kdb
 
-    from .erc_islands import partition_region_by_islands
+    from .erc_islands import partition_gates_by_islands
 
     sd, gate = nfet
     islands, bodies = isolation
-    all_islands = kdb.Region()
-    for island in islands:
-        all_islands += island
-    active = (sd + gate).merged().interacting(all_islands)
-    if active.is_empty() or gate.interacting(active).is_empty():
+    outside, isolated = partition_gates_by_islands(gate, sd + gate, islands)
+    if all(part.is_empty() for part in isolated):
         return [(gate, nfet_body)], []
-    # The broad touch test above includes active just outside a split
-    # well at the deep-well boundary. Keep unclaimed gates on the substrate.
-    unclaimed, isolated_active = partition_region_by_islands(active, islands)
     name = f"nfet_gate_{flavour.flavour}"
-    outside = gate.not_interacting(active - unclaimed)
     l2n.register(outside, f"{name}_substrate_outside")
     passes = [(outside, nfet_body)]
     registered = [outside]
-    for index, (island_active, body) in enumerate(
-        zip(isolated_active, bodies, strict=True)
-    ):
-        island_gate = gate.interacting(island_active)
+    for index, (island_gate, body) in enumerate(zip(isolated, bodies, strict=True)):
         if island_gate.is_empty():
             continue
         l2n.register(island_gate, f"{name}_iso{index}")
@@ -412,11 +401,11 @@ def _mixed_sd_region(passes: list[tuple[kdb.Region, kdb.Region]]) -> kdb.Region:
     for _g, sd in passes:
         all_sd += sd
     all_sd = all_sd.merged()
-    touched = [all_sd.interacting(g) for g, _sd in passes]
-    mixed = kdb.Region()
-    for i in range(len(touched)):
-        for j in range(i + 1, len(touched)):
-            mixed += touched[i] & touched[j]
+    seen, mixed = kdb.Region(), kdb.Region()
+    for g, _sd in passes:
+        touched = all_sd.interacting(g)
+        mixed += touched & seen
+        seen += touched
     return mixed.merged()
 
 

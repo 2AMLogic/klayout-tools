@@ -182,7 +182,8 @@ from .decks import get_parasitics_deck as get_parasitics_deck
 from .decks.parasitics import device_deck_options
 from .decks.user_deck import DeckChanged
 from .erc_islands import (
-    partition_region_by_islands,
+    add_straddling_gates,
+    partition_mos_by_islands,
     partition_substrate_taps,
     sorted_islands,
 )
@@ -5368,19 +5369,21 @@ def _extract_netlist(
         _region(layout, top_cell, deck.substrate_isolation_wells)
         + cover.isolation_wells,
     )
-    # `nfet_active_outside`/`nfet_active_isolated` feed only the device-
-    # recognition ("W" terminal) split below -- `nfet_gate`/`nfet_sd` above
-    # stay the full (unpartitioned) region for every *other* purpose
-    # (ordinary gate/SD net connectivity, the `_compute_parasitics` poly-
-    # role gate exclusion), so a transistor's signal terminals route
-    # normally regardless of which body-identity group it falls into.
-    nfet_active_outside, nfet_active_isolated = partition_region_by_islands(
-        nfet_active, isolation_islands
+    straddling_warnings = add_straddling_gates(
+        isolation_islands,
+        (nfet_active, *flavour_active),
+        nwell,
+        poly,
+        deck.substrate_net,
     )
-    nfet_gate_outside = nfet_active_outside & poly
-    nfet_sd_outside = nfet_active_outside - poly
-    nfet_gate_isolated = [region & poly for region in nfet_active_isolated]
-    nfet_sd_isolated = [region - poly for region in nfet_active_isolated]
+    # These pairs feed only the device-recognition ("W" terminal) split
+    # below -- `nfet_gate`/`nfet_sd` above stay the full (unpartitioned)
+    # region for every *other* purpose (ordinary gate/SD net connectivity,
+    # the `_compute_parasitics` poly-role gate exclusion), so a transistor's
+    # signal terminals route normally regardless of its body-identity group.
+    (nfet_gate_outside, nfet_sd_outside), *nfet_isolated = partition_mos_by_islands(
+        nfet_active, poly, isolation_islands
+    )
 
     # Same NMOS/PMOS + gate/SD split, per declared flavour (index-aligned
     # with `deck.mos_flavours`/`flavour_active` above).
@@ -5651,23 +5654,22 @@ def _extract_netlist(
     nfet_extractor = kdb.DeviceExtractorMOS4Transistor(deck.nfet_class)
     pfet_extractor = kdb.DeviceExtractorMOS4Transistor(deck.pfet_class)
     if isolation_islands:
-        # Devices whose active island overlaps no isolation component still
-        # extract through this same default pass, just against the
-        # `_outside` subset of `nfet_sd`/`nfet_gate` rather than the full
-        # region -- the per-island pass just below extracts the rest, so
-        # together they cover exactly the same geometry `nfet_sd`/
-        # `nfet_gate` do, split only by which "W" placeholder each
-        # transistor's recognised device lands on.
+        # Devices outside every isolation island still extract through this
+        # default pass, against the `_outside` subset of `nfet_sd`/`nfet_gate`.
+        # The per-island passes below extract the rest, so together they
+        # recognise every NMOS once, split by its "W" placeholder.
         l2n.register(nfet_sd_outside, "nfet_sd_substrate_outside")
         l2n.register(nfet_gate_outside, "nfet_gate_substrate_outside")
         l2n.extract_devices(
             nfet_extractor,
             {"SD": nfet_sd_outside, "G": nfet_gate_outside, "W": nfet_body},
         )
+        nfet_passes = [(nfet_gate_outside, nfet_sd_outside), *nfet_isolated]
     else:
         l2n.extract_devices(
             nfet_extractor, {"SD": nfet_sd, "G": nfet_gate, "W": nfet_body}
         )
+        nfet_passes = [(nfet_gate, nfet_sd)]
     l2n.extract_devices(pfet_extractor, {"SD": pfet_sd, "G": pfet_gate, "W": nwell})
 
     _extract_mos_capacitors(l2n, mos_capacitors)
@@ -5695,8 +5697,8 @@ def _extract_netlist(
     # scoping, only each device's own "W"/body net identity is. The
     # `mos_flavours` passes below apply the same split to flavoured NMOS
     # gates (issue #8337).
-    for index, (sd_region, gate_region, body_region) in enumerate(
-        zip(nfet_sd_isolated, nfet_gate_isolated, nfet_body_isolated, strict=True)
+    for index, ((gate_region, sd_region), body_region) in enumerate(
+        zip(nfet_isolated, nfet_body_isolated, strict=True)
     ):
         l2n.register(sd_region, f"nfet_sd_iso{index}")
         l2n.register(gate_region, f"nfet_gate_iso{index}")
@@ -5728,7 +5730,7 @@ def _extract_netlist(
     # correlation back to a device after the fact.
     #
     # A flavoured NMOS "W" terminal takes the default class's isolation
-    # split (issue #8337): a gate whose active touches `isolation_islands[i]`
+    # split (issue #8337): a gate belonging to `isolation_islands[i]`
     # binds `nfet_body_isolated[i]`, any other `nfet_body`. The gate layers
     # registered for it are connected below (`flavour_isolated_gates`).
     flavour_isolated_gates: list[kdb.Region] = []
@@ -5752,7 +5754,7 @@ def _extract_netlist(
     ):
         circuit = l2n.netlist().circuit_by_name(top_cell.name)
         before_ids = {device.id() for device in circuit.each_device()}
-        flavour_isolated_gates += _extract_flavour_devices(
+        split_gates = _extract_flavour_devices(
             l2n,
             deck,
             flavour,
@@ -5763,6 +5765,8 @@ def _extract_netlist(
             (isolation_islands, nfet_body_isolated),
             recognition,
         )
+        flavour_isolated_gates += split_gates
+        nfet_passes += [(gate, f_nfet_sd) for gate in split_gates or [f_nfet_gate]]
         for device in l2n.netlist().circuit_by_name(top_cell.name).each_device():
             if device.id() not in before_ids:
                 device.set_property(MOS_FLAVOUR_PROPERTY, flavour.flavour)
@@ -6039,6 +6043,7 @@ def _extract_netlist(
 
     warnings = (
         [str(entry.message) for entry in l2n.each_log_entry()]
+        + straddling_warnings
         + unmodelled_device_warnings
         # Declared resistor marker no spec claims (issue #3138).
         + _detect_unclaimed_resistor_markers(layout, top_cell, deck)
@@ -6101,18 +6106,17 @@ def _extract_netlist(
     # "G" regions actually passed to `extract_devices` above (issue #1128):
     # KLayout connects terminals through the exact registered layer objects.
     if isolation_islands:
-        diffusion.extend((nfet_sd_outside, *nfet_sd_isolated))
-        l2n.connect(nfet_sd_outside)
-        l2n.connect(nfet_gate_outside)
-        l2n.connect(nfet_gate_outside, poly)
-        l2n.connect(nfet_sd_outside, contact)
-        for sd_region, gate_region in zip(
-            nfet_sd_isolated, nfet_gate_isolated, strict=True
+        for gate_region, sd_region in (
+            (nfet_gate_outside, nfet_sd_outside),
+            *nfet_isolated,
         ):
+            diffusion.append(sd_region)
             l2n.connect(sd_region)
             l2n.connect(gate_region)
             l2n.connect(gate_region, poly)
             l2n.connect(sd_region, contact)
+            # A diffusion between channels in two wells is one net (#12617).
+            l2n.connect(sd_region, nfet_sd)
     l2n.connect(nwell)
     for body_region in flavour_body.values():
         l2n.connect(body_region)
@@ -6260,12 +6264,11 @@ def _extract_netlist(
         (flavour_nfet_gate, flavour_pfet_gate),
     )
     _split_terminal.orient_terminals(l2n, top_circuit, resistors, contact)  # #4312
-    # Issue #5311: re-divide S/D shared across the per-gate flavour split.
+    # #5311: re-divide S/D shared across the flavour and per-well splits.
     apportion_shared_sd(
         l2n,
         top_circuit,
-        [(nfet_gate, nfet_sd), (pfet_gate, pfet_sd)]
-        + list(zip(flavour_nfet_gate, flavour_nfet_sd, strict=True))
+        [*nfet_passes, (pfet_gate, pfet_sd)]
         + list(zip(flavour_pfet_gate, flavour_pfet_sd, strict=True)),
     )
     drop_ignored_cell_devices(

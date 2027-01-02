@@ -10,9 +10,13 @@
   an overhanging `LVPWELL`. **Names can move.** A split island shifts
   subsequent `vsubs_iso<n>` numbers. Each well needs its own tap. A tap
   touching only the well edge stays on the remainder. A tap crossing the
-  edge needs a contact reaching the part inside the well.
+  edge needs a contact reaching the part inside the well. An NMOS takes the
+  well its channel lies in, even if its source or drain reaches another. A
+  channel lying in two wells keeps an untied body net and adds a warning.
   Body assignment is unchanged for islands with at most one connected
   `LVPWELL` and for all other decks. `klt erc` uses the same bodies, so
   supplies tapping different wells of one `DNWELL` no longer raise a
   substrate-path `erc.supply_short`. New deck field
-  `ExtractionDeck.substrate_isolation_wells`.
+  `ExtractionDeck.substrate_isolation_wells`. Also fixed: inside any
+  `DNWELL`, a default and a `Dualgate` NMOS sharing an uncontacted diffusion
+  extracted it as two nets.

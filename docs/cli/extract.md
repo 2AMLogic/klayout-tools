@@ -1613,10 +1613,18 @@ inside a single `DNWELL` island. The deck declares this layer in
 | one connected component, however many boxes draw it | one, the whole island (unchanged) |
 | two or more disjoint components | one per well, plus one for the rest of the island |
 
-In a split island, a P+ tap must overlap the well by a positive area.
-If the tap crosses a well edge, only the part inside the well can connect
-its body to a contact cut. A tap outside the wells belongs to the island's
-remainder, even if it touches a well along an edge or at a corner.
+In a split island, an NMOS takes the body of the well its channel lies in,
+even if its source or drain reaches another well. A channel partly outside
+one well still belongs to that well. A channel lying in two or more wells has
+no single body: it is bound to an extra, untied `vsubs_iso<n>` net numbered
+after every island, and `warnings[]` names that net and the channel. A
+reference that ties the body therefore cannot match.
+
+A P+ tap must overlap the well by a positive area. If the tap crosses a well
+edge, only the part inside the well can connect its body to a contact cut. A
+tap crossing several wells is judged in each one separately. A tap outside
+the wells belongs to the island's remainder, even if it touches a well along
+an edge or at a corner.
 
 If just one of two wells has a contacted tap, the other well's NMOS keeps
 its own `vsubs_iso<n>` net. Inline `klt lvs` reports `mismatch` against a

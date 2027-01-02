@@ -1373,7 +1373,8 @@ see this attribution at all — is recorded in `provenance.klt_version`.
 In a gf180mcu `DNWELL` split into several bodies, a tap that only touches
 an `LVPWELL` edge or corner stays on the remainder. When a tap crosses the
 edge, the part inside the well must reach the declared conductor or a
-qualifying `through` cut to tie that well. Abutting `LVPWELL` shapes still
+qualifying `through` cut to tie that well. A tap crossing several wells is
+checked in each one. Abutting `LVPWELL` shapes still
 form one well, as in [extraction](extract.md#disjoint-isolated-wells-inside-one-island-issue-12617).
 
 When the common-substrate assertion enables the check, the report records
