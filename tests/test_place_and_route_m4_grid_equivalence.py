@@ -28,6 +28,10 @@ from klayout_tools.place_and_route_m4_grid_rules import (
     _region_sections,
     _sections,
 )
+from klayout_tools.place_and_route_v3_landing import (
+    check_v3_landings,
+    v3_landing_report,
+)
 from test_place_and_route_m4_grid import LEF_TO_GDS, M4, V3, _Builder, _nm
 
 V4 = (45, 0)
@@ -174,6 +178,9 @@ def test_repaired_geometry_and_report_are_what_the_whole_layer_implementation_dr
             "neighbour_spacing": 1,
             "other": 1,
         },
+        # The one V3 of the fixture has its edges on its wire's, and that
+        # wire is left as drawn (issue #12601).
+        "v3_landing_check": v3_landing_report("clean"),
     }
     region = kdb.Region(top.begin_shapes_rec(layout.layer(*M4))).merged()
     drawn = sorted(
@@ -245,6 +252,7 @@ def test_indexed_pass_matches_the_whole_layer_implementation_on_random_layouts()
     # Sparse seeds (16 boxes over 60 lattice steps) repair most targets;
     # crowded ones (10 over 30) leave most, with cuts and labels in the way.
     totals = {"repaired": 0, "left": 0}
+    landing_cuts = 0
     for seed in range(16):
         density = (16, 60) if seed % 2 == 0 else (10, 30)
         spec = _random_spec(
@@ -260,7 +268,18 @@ def test_indexed_pass_matches_the_whole_layer_implementation_on_random_layouts()
                 variant="asap7A",
                 lef_to_gds=LEF_TO_GDS_WITH_V4,
             )
-            results.append((report, _geometry(layout, top)))
+            # The oracle predates the V3 landing check (issue #12601):
+            # the check is measured on whatever M4 each pass left, which
+            # the geometry comparison below shows is the same.
+            landings = check_v3_landings(
+                kdb, layout=layout, top_cell=top, lef_to_gds=LEF_TO_GDS_WITH_V4
+            )
+            results.append(
+                (report | {"v3_landing_check": landings}, _geometry(layout, top))
+            )
+            if repair is repair_m4_grid:
+                assert report["v3_landing_check"] == landings, seed
+                landing_cuts += landings["cuts"]
         # The oracle predates the breakdown (issue #12571) and leaves it at
         # zero: every count it does keep is the same, and the indexed
         # pass's classes add up to what it left.
@@ -275,6 +294,8 @@ def test_indexed_pass_matches_the_whole_layer_implementation_on_random_layouts()
     # The seeds exercise both outcomes; a run that repaired or left nothing
     # would compare nothing.
     assert min(totals.values()) > 0, totals
+    # ... and leave V3 cuts over M4 for the landing check to count.
+    assert landing_cuts > 0
 
 
 def _random_polygons(rng: random.Random, shapes: int) -> kdb.Region:

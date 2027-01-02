@@ -241,6 +241,7 @@ primary clock’s ideal slew during analysis.
 | `sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive field (issue #8332). **Requires `sdf: true`.** Rewrites every written SDF into this time unit, exactly, before it is hashed and reported. Omitted (the default) leaves the SDF in the Liberty `time_unit`, byte for byte as before. Any other value, or the field without `sdf: true`, is a request error (exit 1). See "Explicit SDF time unit" below. |
 | `sdf_preset_clear_arcs` | boolean \| omitted | Additive field (issue #12089). **Requires `sdf: true`** for `true`. `true` writes the characterised delays of asynchronous set/reset arcs (`IOPATH RESET_B Q` and the like), which are otherwise written as **`0.000`**. No response timing field changes. Omitted or `false` (the default) leaves the generated Tcl and the SDF as before. A non-boolean value, or `true` without `sdf: true`, is a request error (exit 1). See "Set/reset arcs in the SDF" below. |
 | `spef_annotation_full_lists` | boolean \| omitted | Additive field (issue #11187). **Requires `spef`.** `true` adds `spef_annotation.full_lists`: every uncorrelated design net and every gating unannotated driver, where the `*_sample` fields stop at 20. Omitted or `false` (the default) adds nothing and leaves the generated Tcl and the response unchanged. Any non-boolean value, and `true` without `spef`, is a request error (exit 1). See "Complete lists" below. |
+| `min_pulse_width_census` | boolean \| omitted | Defaults to `true` for the full pulse-width census and all-check minimum slack. Set to `false` to skip that table at every corner in either `def` or `verilog` mode. Pulse-width violations are still reported. Any other value, including `null`, is a request error before engine launch (exit 1). See "Electrical limit checks" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` with or without a SPEF — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — the same shared shape `klt synthesize`/`klt place-and-route` accept, documented once in `klayout_tools.macros`. See "Hard macros" below. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
 
@@ -1007,7 +1008,7 @@ census" below). On a 22-pin sky130 design with a buffered ideal clock:
   The pair comes from the all-check report used for `limit_census` in the
   same corner and request. Both fields are `null` when the engine evaluated
   no checks (`limited_count: 0`) or the margin could not be read. A failed
-  census leaves its counts and the margin `null`. The separate violator
+  or omitted census leaves its counts and the margin `null`. The separate violator
   report determines `coverage`, `violation_count`, `worst_slack_ns` and
   `worst_pin`. Each report can succeed independently. If a readable violator
   has less slack than the all-check minimum, both margin fields are `null`
@@ -1085,6 +1086,7 @@ Liberty text for this:
 | `unlimited_count` | members with no limit of that class: nothing to compare against |
 | `unlimited_sample` | the first (at most 5) unlimited members in report order, each truncated to 200 characters; `[]` when there are none. **Not** `null` unless the census is unknown |
 | `skipped_count` | members the engine leaves out of the check altogether (see below); never counted as compared |
+| `omitted_reason` | `"disabled_by_request"` only when the request disables the pulse-width census. Absent for a complete or failed census. |
 
 The population and unit are the engine's own, established on OpenROAD
 `26Q3-1510-g6cb3f2b704`:
@@ -1128,6 +1130,22 @@ the command, a count did not add up, the session never reached it) has every
 member but `count_unit` `null` -- never `0` -- while `coverage`,
 `violation_count`, `worst_excess` / `worst_slack_ns` and `worst_pin` are
 exactly what they were. Additive; no `schema_version` bump.
+
+**Skipping the pulse-width census (issue #12641).** On a design with many
+clock sinks, listing every pulse-width check can delay the entire JSON
+response. Add `"min_pulse_width_census": false` at the top level of the
+request and run `klt sta request.json --format json` as usual. This skips
+the exhaustive pulse-width report and its population count. Setup, hold,
+power, requested SDF output and the other three electrical checks are
+unchanged.
+
+In each corner, `electrical_checks.min_pulse_width.limit_census` then has
+`count_unit: "checks"`, `omitted_reason: "disabled_by_request"` and `null`
+for `population`, all three counts and `unlimited_sample`. Both
+`min_slack_ns` and `min_slack_pin` are `null` even if a violation is known.
+The independent `-violators` report still supplies `coverage`,
+`violation_count`, `worst_slack_ns` and `worst_pin`. Omit the setting or
+set it to `true` to obtain the exact census and all-check margin.
 
 **Verilog netlists (issue #9740).** A `verilog` request runs the same four
 checks in the same session as its slack numbers, so a driver that exceeds

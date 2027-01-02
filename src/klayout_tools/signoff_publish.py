@@ -16,10 +16,11 @@ import os
 import secrets
 import stat
 import sys
-from collections.abc import Callable, Iterable, Sequence
-from contextlib import AbstractContextManager, ExitStack, suppress
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import AbstractContextManager, ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from ._file_directory import FileDirectory
 from ._warn import warn
@@ -35,6 +36,32 @@ class PublicationTarget:
         self.directory.check()
         if os.path.realpath(self.path) != str(self.resolved):
             raise OSError(None, "destination changed after it was checked", self.path)
+
+    def status(self) -> os.stat_result | None:
+        """Inspect the destination without following a newly substituted link."""
+        try:
+            status = os.stat(
+                self.directory.member(self.resolved.name),
+                dir_fd=self.directory.fd,
+                follow_symlinks=False,
+            )
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(status.st_mode):
+            raise OSError("not a regular file")
+        return status
+
+    @contextmanager
+    def stage_stream(self, path: str) -> Iterator[BinaryIO]:
+        """Stage a large file in the caller's private directory without buffering
+        the old or new contents. Keep the destination's access through replacement."""
+        previous = self.status()
+        access = _FileAccess.for_replacement(self, previous) if previous else None
+        fd = _create_staged(path, access)
+        with _staged_writer(fd, path, access) as stream:
+            yield stream
+        self.check()
+        _check_unchanged(previous, self.status())
 
     def replace(self, staged: str) -> None:
         fd = self.directory.fd
@@ -56,10 +83,12 @@ class PublicationTarget:
 
 
 def bind_publication_targets(
-    files: ExitStack, paths: Iterable[str], *, exact: bool = True
+    files: ExitStack, paths: Iterable[str], *, exact: bool = True, for_lock: bool = True
 ) -> list[PublicationTarget]:
     """Hold the parents of checked canonical paths before doing any work.
-    Ordinary signoff publication resolves links and creates missing parents."""
+    Ordinary signoff publication resolves links and creates missing parents.
+    A single streamed replacement needs no directory lock and can use a
+    search-only handle when the caller lacks directory read access."""
     directories: dict[str, FileDirectory] = {}
     targets = []
     for path in paths:
@@ -70,7 +99,7 @@ def bind_publication_targets(
             if key not in directories:
                 if not exact:
                     parent.mkdir(parents=True, exist_ok=True)
-                directories[key] = FileDirectory.bind(files, parent, for_lock=True)
+                directories[key] = FileDirectory.bind(files, parent, for_lock=for_lock)
             target = PublicationTarget(path, resolved, directories[key])
             target.check()
         except OSError as exc:
@@ -198,6 +227,20 @@ def _native_acl(fd: int) -> bytes | None:
     return None
 
 
+def _check_unchanged(
+    expected: os.stat_result | None, actual: os.stat_result | None
+) -> None:
+    """Reject a replacement or an access change since the non-truncating open."""
+    if expected is None or actual is None:
+        changed = expected is not actual
+    else:
+        changed = not os.path.samestat(expected, actual) or (
+            expected.st_ctime_ns != actual.st_ctime_ns
+        )
+    if changed:
+        raise OSError("destination changed while staging")
+
+
 @dataclass(frozen=True)
 class _FileAccess:
     status: os.stat_result
@@ -215,12 +258,7 @@ class _FileAccess:
         )
         fd = target.directory.opener(target.resolved.name, flags)
         try:
-            status = os.fstat(fd)
-            if (
-                not os.path.samestat(status, expected)
-                or status.st_ctime_ns != expected.st_ctime_ns
-            ):
-                raise OSError("destination changed while staging")
+            _check_unchanged(expected, os.fstat(fd))
             # Retain the timestamps from before reading the previous contents.
             return cls(expected, _posix_acl(fd), _native_acl(fd))
         finally:
@@ -263,40 +301,47 @@ class _FileAccess:
             raise OSError("filesystem could not preserve the file permissions")
 
 
+def _create_staged(
+    name: str, access: _FileAccess | None, dir_fd: int | None = None
+) -> int:
+    # The directory's default ACL can name different readers from the file's.
+    # Keep their effective mask empty until the replacement's access is in place.
+    permissions = 0o666 if access is None else 0o600
+    return os.open(
+        name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, permissions, dir_fd=dir_fd
+    )
+
+
+@contextmanager
+def _staged_writer(
+    fd: int, name: str, access: _FileAccess | None
+) -> Iterator[BinaryIO]:
+    with os.fdopen(fd, "wb") as handle:
+        if access is not None:
+            access.check_native_acl(fd)
+        yield handle
+        if access is not None:
+            handle.flush()
+            access.apply(fd, name)
+
+
 def _stage(
     files: ExitStack, directory: FileDirectory, data: bytes, access: _FileAccess | None
 ) -> str:
     """Create a temporary sibling; its cleanup still works if the directory moves."""
     name = _temporary_name(directory)
-    # The directory's default ACL can name different readers from the file's.
-    # Keep their effective mask empty until the replacement's access is in place.
-    permissions = 0o666 if access is None else 0o600
-    fd = os.open(
-        name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, permissions, dir_fd=directory.fd
-    )
+    fd = _create_staged(name, access, directory.fd)
     files.callback(_clean_temporary, name, directory)
-    with os.fdopen(fd, "wb") as handle:
-        if access is not None:
-            access.check_native_acl(fd)
+    with _staged_writer(fd, name, access) as handle:
         handle.write(data)
-        if access is not None:
-            handle.flush()
-            access.apply(fd, name)
     return name
 
 
 def _previous(target: PublicationTarget) -> tuple[bytes, os.stat_result] | None:
-    directory = target.directory
-    name = target.resolved.name
-    try:
-        status = os.stat(
-            directory.member(name), dir_fd=directory.fd, follow_symlinks=False
-        )
-    except FileNotFoundError:
+    status = target.status()
+    if status is None:
         return None
-    if not stat.S_ISREG(status.st_mode):
-        raise OSError("not a regular file")
-    with open(name, "rb", opener=directory.opener) as handle:
+    with open(target.resolved.name, "rb", opener=target.directory.opener) as handle:
         return handle.read(), status
 
 

@@ -354,6 +354,7 @@
         "klayout_tools.cli.parsers.env_provenance",
         "klayout_tools.env_provenance",
         "klayout_tools.env_provenance_check_engine",
+        "klayout_tools.env_provenance_home_paths",
         "klayout_tools.env_provenance_json_stream",
         "klayout_tools.env_provenance_render",
         "klayout_tools.env_provenance_repo",
@@ -1609,6 +1610,7 @@
         "klayout_tools.place_and_route_well_overlap",
         "klayout_tools.place_and_route_wire_rc",
         "klayout_tools.place_and_route_unconstrained",
+        "klayout_tools.place_and_route_v3_landing",
         "klayout_tools.place_and_route_via_enclosure",
         "klayout_tools.place_and_route_via_index",
         "klayout_tools.place_and_route_via_pad",
@@ -1683,6 +1685,14 @@
         "klayout_tools.cli.rescale_cmd",
         "klayout_tools.cli.parsers.rescale",
         "klayout_tools.rescale"
+      ]
+    },
+    "restore_cells": {
+      "kind": "verb",
+      "description": "Copy unchanged GDSII structures from a source library into a merged stream.",
+      "modules": [
+        "klayout_tools.cli.restore_cells_cmd",
+        "klayout_tools.restore_cells"
       ]
     },
     "ring_check": {
@@ -2075,6 +2085,7 @@
         "klayout_tools.sim_batch_contract_worker",
         "klayout_tools.sim_batch_contract_worker_capture",
         "klayout_tools.sim_batch_corner_recovery",
+        "klayout_tools.sim_batch_destination",
         "klayout_tools.sim_batch_attach_probe",
         "klayout_tools.sim_batch_attach_staged",
         "klayout_tools.sim_batch_read",
@@ -2115,6 +2126,7 @@
         "klayout_tools.sim_batch_shard_nonce",
         "klayout_tools.sim_batch_unstarted",
         "klayout_tools.sim_batch_unrun_signal",
+        "klayout_tools.sim_batch_unconfirmed",
         "klayout_tools.sim_batch_features",
         "klayout_tools.sim_batch_model_evidence",
         "klayout_tools.sim_batch_failure",
@@ -2338,6 +2350,8 @@
         "klayout_tools.sim_search_progress",
         "klayout_tools.sim_search_tline",
         "klayout_tools.sim_set",
+        "klayout_tools.sim_set_cancel",
+        "klayout_tools.sim_set_cancel_fleet",
         "klayout_tools.sim_set_dry_run",
         "klayout_tools.sim_set_member",
         "klayout_tools.sim_set_runtime",
@@ -3299,6 +3313,11 @@
       "consumer": "rescale",
       "exporter": "gen_compose",
       "reason": "Issue #10340: `klt rescale` runs the same exact refuse-don't-round dbu measurement and rescale `klt gen-compose` applies per block (`gen_compose_dbu.rescale_stream`), over a whole existing stream."
+    },
+    {
+      "consumer": "restore_cells",
+      "exporter": "cli-infra",
+      "reason": "The restore-cells command uses the shared text and JSON output helpers."
     },
     {
       "consumer": "ring_check",

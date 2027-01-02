@@ -49,6 +49,7 @@ def print_from_def_text(report: dict) -> None:
     _pass("min_area_repair", report["min_area_repair"])
     _pass("power_stack_repair", report["power_stack_repair"])
     _pass("m4_grid_repair", report["m4_grid_repair"])
+    _print_v3_landing_check(report["m4_grid_repair"])
     trim = report["via_pad_trim"]
     _pass("via_pad_trim", trim)
     if trim is not None:
@@ -64,6 +65,25 @@ def print_from_def_text(report: dict) -> None:
                     f", router_fill_violations={tip.get('router_fill_violations')}"
                 )
             print(line)
+
+
+def _print_v3_landing_check(m4_grid: dict | None) -> None:
+    """The ASAP7 ``V3.M4.AUX.2`` count under the ``m4_grid_repair`` line
+    (issue #12601): that pass can read ``repaired`` while V3 cuts on its M4
+    still fail the deck, so the two are printed together."""
+    landing = (m4_grid or {}).get("v3_landing_check")
+    if landing is None:
+        return
+    line = f"m4_grid_repair.v3_landing_check: {landing.get('status')}"
+    if landing.get("status") == "skipped":
+        line += f" ({landing.get('reason')})"
+    else:
+        line += (
+            f", rule={landing.get('rule')}"
+            f", cuts={landing.get('cuts')}"
+            f", edges={landing.get('edges')}"
+        )
+    print(line)
 
 
 def _print_power(power: dict) -> None:

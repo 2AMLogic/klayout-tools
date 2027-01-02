@@ -4,13 +4,13 @@ import errno
 import io
 import json
 import os
-import struct
 import subprocess
 import sys
 
 import pytest
 
 from cmos_row_cli_support import CORPUS, read_top, run_row, snapshot, write_params
+from helpers.posix_acl import set_named_group_acl
 from klayout_tools import gen_cmos_row, signoff_publish
 from klayout_tools.cli import main
 
@@ -224,29 +224,6 @@ def test_file_specific_grant_survives_a_refused_replacement(name, tmp_path, caps
     assert state(out_dir) == before
     with target.open("rb") as handle:
         assert signoff_publish._native_acl(handle.fileno()) == acl
-
-
-def set_named_group_acl(path, gid, attribute="system.posix_acl_access"):
-    """Install a Linux POSIX ACL with a read grant for a single named group."""
-    if sys.platform != "linux":
-        pytest.skip("requires Linux POSIX ACL xattrs")
-    # Linux's POSIX ACL xattr format, version 2. The owning group has no grant
-    # even though the ACL mask makes the group mode bits read as r--.
-    undefined = 0xFFFFFFFF
-    entries = [
-        (0x01, 6, undefined),  # user::rw-
-        (0x04, 0, undefined),  # group::---
-        (0x08, 4, gid),  # group:<gid>:r--
-        (0x10, 4, undefined),  # mask::r--
-        (0x20, 0, undefined),  # other::---
-    ]
-    acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
-    try:
-        os.setxattr(path, attribute, acl)
-    except OSError as exc:
-        if exc.errno == errno.ENOTSUP:
-            pytest.skip("the test filesystem does not support POSIX ACLs")
-        raise
 
 
 def access_acls(out_dir):
