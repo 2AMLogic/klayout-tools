@@ -14,8 +14,22 @@ import this shared definition.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
+import sys
+from importlib.machinery import PathFinder
 from pathlib import Path
+
+
+def record_testbench_import(module):
+    """Stand in for the simulator's entry observation without importing a bench."""
+    if "_KLT_COCOTB_IMPORT" in os.environ:
+        output, *_ = json.loads(os.environ["_KLT_COCOTB_IMPORT"])
+        entry = Path(PathFinder.find_spec(module, sys.path).origin).resolve()
+        digest = hashlib.sha256(entry.read_bytes()).hexdigest()
+        observed = {"name": module, "path": str(entry), "sha256": digest}
+        Path(output).write_text(json.dumps(observed))
 
 
 class FakeCocotbRunner:
@@ -67,6 +81,7 @@ class FakeCocotbRunner:
 
     def test(self, **kwargs):
         self.test_kwargs = kwargs
+        record_testbench_import(kwargs["test_module"])
         with open(kwargs["log_file"], "w", encoding="utf-8") as handle:
             handle.write("fake test log\n")
             handle.write(self.extra_test_log)

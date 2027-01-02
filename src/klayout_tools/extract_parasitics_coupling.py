@@ -2,22 +2,15 @@
 vertical-overlap pass (issue #760, Extract Stage 2a) and the
 critical-net-scoped lateral sidewall pass (issue #976, Epic #709 Phase 2a)
 of ``_compute_parasitics`` (:mod:`klayout_tools.extract_parasitics`), split
-out of that size-ratchet-capped module as a leaf (issue #8256) the way
-issue #6899 split the terminal-topology helpers into
-:mod:`klayout_tools.extract_terminal_topology`. The passes need nothing
-from the ground pass but each net's raw per-level ``Region`` and identity
-(its cluster id, plus its name for the lateral pass's ``--critical-net``
-check). :func:`compute_coupling` is the entry point; each pass's docstring
-carries its model.
+out of that size-ratchet-capped module as a leaf (issue #8256). The passes
+need nothing from the ground pass but each net's raw per-level ``Region`` and
+identity (its cluster id, plus its name for the lateral pass's
+``--critical-net`` check). :func:`compute_coupling` is the entry point; each
+pass's docstring carries its model.
 
-It imports only ``klayout.db``, the deck types, ``spice_safe_net_name``, the
-candidate search of :mod:`klayout_tools.extract_parasitics_neighbours`, the
-progress phases of :mod:`klayout_tools.extract_progress_phases` and the
-capacitor plate rules of :mod:`klayout_tools.extract_cap_top_plate`, never
-``extract_parasitics`` or ``extract`` (pinned by
-``tests/test_extract_base_imports.py``) -- and, like the rest of the
-parasitics subsystem, is a **private implementation module, not part of the
-public API**.
+It never imports ``extract_parasitics`` or ``extract`` (pinned by
+``tests/test_extract_base_imports.py``) and, like the rest of the parasitics
+subsystem, is a **private module, not part of the public API**.
 """
 
 from __future__ import annotations
@@ -31,7 +24,14 @@ from .extract_cap_top_plate import (
     capacitor_plate_masks,
 )
 from .extract_parasitics_neighbours import neighbour_index
-from .extract_progress_phases import phase, phase_counter
+from .extract_progress_phases import (
+    checked,
+    detail,
+    detailed,
+    phase,
+    phase_counter,
+    quoted,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -78,9 +78,12 @@ def _accumulate_level_pair(
 ) -> None:
     """Fold every coupling net pair of the adjacent level pair ``(i, i+1)``,
     whose curated ``metal_overlaps[i]`` is ``coef``, into the three
-    accumulators :func:`compute_vertical_coupling` owns."""
+    accumulators :func:`compute_vertical_coupling` owns, naming the lower net
+    and how many of its candidates are checked on the heartbeat (issue #12521)."""
     import klayout.db as kdb
 
+    pair = f"level pair [{i}, {i + 1}]"
+    detail(f"{pair}: indexing {len(upper_nets)} upper nets")
     upper_items = [
         (net_b, net_ids[net_b], region_b) for net_b, region_b in upper_nets.items()
     ]
@@ -90,17 +93,16 @@ def _accumulate_level_pair(
     # the full walk filled them, so every float sum is unchanged.
     near = neighbour_index([region_b for _net, _id, region_b in upper_items])
     for net_a, region_a in lower_nets.items():
+        # Before the first look at its geometry, which may be slow already.
+        item = f"{pair}, net {quoted(spice_safe_net_name(net_a.expanded_name()))}"
+        detail(f"{item}: finding candidates")
         bbox_a = region_a.bbox()
         id_a = net_ids[net_a]
-        for position in near(region_a, 0):
-            net_b, id_b, region_b = upper_items[position]
-            if net_a is net_b:
-                # Same-net overlap (a via stack) is excluded by
-                # construction: coupling is only ever between two
-                # *distinct* nets (issue #760's explicit edge case). Two
-                # distinct nets sharing one label are still a pair -- two
-                # nodes in the written netlist (issue #9516).
-                continue
+        # Never the net itself: its own via stack is no coupling (issue #760).
+        # A *distinct* net sharing its label still is a candidate (issue #9516).
+        found = (upper_items[position] for position in near(region_a, 0))
+        candidates = [upper for upper in found if upper[0] is not net_a]
+        for net_b, id_b, region_b in checked(item, candidates):
             if not _bbox_overlap(bbox_a, region_b.bbox()):
                 continue
             overlap = region_a & region_b
@@ -199,32 +201,30 @@ def compute_vertical_coupling(
     coupling_ff: dict[tuple[int, int], float] = {}
     coupling_levels: dict[tuple[int, int], set[tuple[int, int]]] = {}
     num_metals = len(parasitics_deck.metals)
+    overlaps = parasitics_deck.metal_overlaps
     levels: list[tuple[int, float]] = []
     for i in range(num_metals - 1):
-        coef = (
-            parasitics_deck.metal_overlaps[i]
-            if i < len(parasitics_deck.metal_overlaps)
-            else None
-        )
+        coef = overlaps[i] if i < len(overlaps) else None
         if coef is not None and metal_regions[i] and metal_regions[i + 1]:
             levels.append((i, coef))
     # One count across the level pairs, so it never restarts within the phase.
     total = sum(len(metal_regions[i]) for i, _coef in levels)
     tick = phase_counter("vertical_coupling", total, unit="net-levels")
-    for i, coef in levels:
-        _accumulate_level_pair(
-            i,
-            coef,
-            metal_regions[i],
-            metal_regions[i + 1],
-            net_ids,
-            capacitor_masks,
-            dbu,
-            deduction_regions,
-            coupling_ff,
-            coupling_levels,
-            tick,
-        )
+    with detailed():  # no item outlives the pass on the heartbeat
+        for i, coef in levels:
+            _accumulate_level_pair(
+                i,
+                coef,
+                metal_regions[i],
+                metal_regions[i + 1],
+                net_ids,
+                capacitor_masks,
+                dbu,
+                deduction_regions,
+                coupling_ff,
+                coupling_levels,
+                tick,
+            )
     return deduction_regions, coupling_ff, coupling_levels
 
 

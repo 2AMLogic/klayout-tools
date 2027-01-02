@@ -699,7 +699,8 @@ removed or retyped and `schema_version` is unchanged. See
 roll-ups to `environment.remote` beside the existing `fleet[]` array:
 `job_ids` (every non-`null` shard's `job_id`, in shard order) and a worst-of
 `runner_compatibility` (`mismatch` > `unknown` > `match`, so a lost or
-unknown shard never reads as clean). Each `fleet[]` member is typed
+unknown shard never reads as clean). Since issue #12524 an `instance_time`
+sum sits beside them (below, "Batch instance time and estimated cost"). Each `fleet[]` member is typed
 `object | null`: `null` is the slot of a shard that returned no remote block
 (lost mid-run, or submitted but never launched), at its own index -- the
 array is positional (index *i* is shard *i*, in the shard map's order), so a
@@ -2166,6 +2167,54 @@ each polled shard records its own four fields in
 or `null` for phases this client did not observe. A deck-list attach leaves
 submit and launch null. Best-effort recovery after a terminal failure leaves
 collection null.
+
+**Batch instance time and estimated cost (issue #12524).** The block of
+every job a `klt sim --backend batch` invocation followed gains
+`instance_time`: the single job's `environment.remote`, each `fleet[]` member
+of a split corner run and each `shards[i].remote` of a split deck list. A
+`run.jobs[]` entry of a `--resume` report carries the reading of the
+invocation that followed that job. It is read from the fleet's launch and
+completion records, not from `elapsed_seconds` (the runner's clock) or the
+`client_*_at` times (the client's), both of which are unchanged.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | `"complete"` \| `"partial"` \| `"unknown"` | whether every launch of the job has a valid completion record and the job is finished |
+| `reason` | string \| `null` | why `status` is not `complete` |
+| `estimated_instance_seconds` | number \| `null` | the job's total; `null` unless `status` is `complete` |
+| `known_instance_seconds` | number \| `null` | the sum over the launches that have a record; a subtotal when `partial` |
+| `source` | `"fleet_completion_record"` | where every second comes from |
+| `basis` | `"launch_request_to_last_worker_status"` | what each record measures |
+| `attempt_count`, `unknown_attempts` | integer \| `null` | launches listed, and those with no usable record |
+| `attempts` | array \| `null` | `{launch_requested_at, status, reason, estimated_instance_seconds, instances, outcome, estimated_cost_usd}` per launch, oldest first; `status` is `recorded`, `no_instance` or `unknown` |
+| `estimated_cost` | object | `{status, amount, known_amount, currency}`; `amount` is `null` unless every counted launch is priced, `currency` is `"USD"` |
+
+Beside the list of jobs of a split run (`fleet[]` or `shards[]`),
+`environment.remote.instance_time` sums them: `status`,
+`estimated_instance_seconds`, `known_instance_seconds`, `source`, `basis`,
+`estimated_cost`, plus `job_count`, `incomplete_jobs` and a positional
+`jobs[]` of `job_id` and the fields above without `source` and `basis`, whose
+member is `null` where the list has no job (a lost shard keeps its index). A
+job id counts once. On `--resume` the sum covers the whole run: the run's
+other jobs follow the listed ones in `jobs[]`, each with the reading the
+invocation that followed it kept, or as `unknown` with
+`reason: "job_not_followed"`. A resumed run that had more than its one
+unsplit job has this sum at `environment.remote.instance_time` too, in place
+of that job's own block. `status` is at most `partial` when a job may be
+missing from the list. `environment.remote.run` gets no sum.
+
+Every number is an estimate and is named as one; no field states an instance
+launch time, a termination time or billed seconds. An unknown time is `null`,
+never `0`, and a sum missing one is `null` with `status: "partial"` or
+`"unknown"`: read `status` first. The read is one bounded, best-effort call
+per job, changes no verdict or exit code, and copies no instance, image,
+region or bucket identifier. The report written at collection often predates
+the fleet's record; a later `--attach` follows the job again and reports it.
+A `--resume` that replays a finished run reads nothing: it re-emits the
+reading the run recorded. Additive fields only; no `schema_version` bump.
+Callers must treat the field as optional: a report written by an older
+client, by `--submit-only` or by another backend has none. See
+[`docs/cli/sim.md`](cli/sim.md#batch-instance-time).
 
 **Deck-list unit content hashes (issue #10397).** Each unit result in a
 `klt sim` deck report carries five additive fields in `schema_version: 4`.
@@ -4114,7 +4163,7 @@ its handle in an ordinary checkout.
 | `place-and-route` | `netlist` — the input netlist `provenance.input.content_hash` pins (additive, no bump) | 1 | #3751 |
 | `sta` | `def_path`, `verilog_path`, `spef_path` (`null` when the request does not use that input) | 2 | #2879 (moved from the plain-string table; schema-1 evidence carries absolute strings) |
 | `sta` | `sdf` / `corners[].sdf` — a written output: the envelope plus `content_hash` (`null` unless `request.sdf: true`; additive, no bump) | 2 | #2886 |
-| `functional-verification` | `environment.{results_xml,test_log,build_log}`, `environment.initial_state.runs[].results_xml`, `mutation_testing.results[].log_path` (`{path: null, scope: "absent"}` when there is none, e.g. `results_xml` on the Verilog-bench path, and every `initial_state.runs[].results_xml` there, issue #9111; `--format text` still prints the real paths), and (schema_version 3, #5784) the echoed *inputs*: `environment.sdf.file`, `environment.initial_state.netlist`, and `environment.source_defines` — the last retyped from an absolute-path-keyed object to a list of `{"source": <envelope>, "defines": {...}}` (an envelope cannot be a JSON object key, and a source outside the repo has no path to key on; `[]` when absent). The `environment.{results_xml,test_log,build_log}` and `initial_state.runs[].results_xml` envelopes also carry an additive `sha256` (`sha256:<hex>` of the file as written, `null` when it was not produced, #4931). These fields and `environment.sources[]` use the repo containing the base for relative paths in the request. By default the base is the request file's directory, or the invoking directory for stdin and inline JSON, whose envelopes can therefore differ between invocations. `--base-dir` overrides either default. The same request file with its default base, or a fixed absolute `--base-dir`, keeps the classification repo stable. A relative `-o/--outdir` follows the invoking directory, so an artifact's path or scope can still change. If the base is outside every repo, present paths have scope `external` (#6762). Version 4 adds `coverage.info_path` in the same hashed envelope, anchored to the request repo | 4 | #4279 (moved from the plain-string table; schema-1 evidence carries absolute strings), #5784 (the echoed inputs; schema-2 evidence carries absolute strings) |
+| `functional-verification` | `environment.{results_xml,test_log,build_log}`, `environment.initial_state.runs[].results_xml`, `mutation_testing.results[].log_path` (`{path: null, scope: "absent"}` when there is none, e.g. `results_xml` on the Verilog-bench path, and every `initial_state.runs[].results_xml` there, issue #9111; `--format text` still prints the real paths), and (schema_version 3, #5784) the echoed *inputs*: `environment.sdf.file`, `environment.initial_state.netlist`, and `environment.source_defines` — the last retyped from an absolute-path-keyed object to a list of `{"source": <envelope>, "defines": {...}}` (an envelope cannot be a JSON object key, and a source outside the repo has no path to key on; `[]` when absent). The `environment.{results_xml,test_log,build_log}` and `initial_state.runs[].results_xml` envelopes also carry an additive `sha256` (`sha256:<hex>` of the file as written, `null` when it was not produced, #4931). Cocotb reports also record the entry file in `environment.testbench_module` (#12505), with the same bare SHA-256 hex digest format as `environment.sources[]`. All these fields use the repo containing the base for relative paths in the request. By default the base is the request file's directory, or the invoking directory for stdin and inline JSON, whose envelopes can therefore differ between invocations. `--base-dir` overrides either default. The same request file with its default base, or a fixed absolute `--base-dir`, keeps the classification repo stable. A relative `-o/--outdir` follows the invoking directory, so an artifact's path or scope can still change. If the base is outside every repo, present paths have scope `external` (#6762). Version 4 adds `coverage.info_path` in the same hashed envelope, anchored to the request repo | 4 | #4279 (moved from the plain-string table; schema-1 evidence carries absolute strings), #5784 (the echoed inputs; schema-2 evidence carries absolute strings) |
 | `array-check` | `file` (the hashed input layout) | 2 | #5788 |
 | `abut-check` | `files[].path` (each hashed input stream) | 1 | #12141 |
 
@@ -5363,10 +5412,20 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   to match the provisioner's `batch-fleet.env`.
 - For `batch_launch_unknown`, `error.job_id` is the string ID of the job
   whose paid launch could not be confirmed. A batch-set member carries the
-  same field in its error. A split deck-list submit with any unknown launch
-  uses this code, even if an earlier shard failed another way, and the ID names
-  the first unknown launch in shard index order. The message identifies all
-  unfinished shards, including ones recorded by an earlier submit.
+  same field in its error.
+- When a split deck-list or corner `--submit-only` finishes dispatch with
+  any shards still `launching`, `error.unconfirmed_job_ids` is an array of
+  the string job IDs of exactly those shards, in shard index order. It
+  includes launches left unconfirmed by an earlier submit. This error omits
+  `error.launched_job_ids` even if other shards launched. The command exits
+  1 with `batch_launch_unknown` and sets `error.job_id` to the first ID in
+  the array, even if another shard was refused for capacity. Two cases keep
+  the array but use another code, without `error.job_id`. An interrupted submit
+  reports `batch_client_interrupted`. If the fleet refused every shard in the
+  array because its job had used all its paid launches (exit 76), the code is
+  `batch_launch_attempts_exhausted`. Those refusals launched nothing.
+  With no shards left `launching`, the array is absent. The message identifies
+  every unfinished shard and the retained map.
 - `error.collected_report` — **optional** string. When `klt sim` refuses a
   collected deck-list report with `engine_version_unmet` or
   `engine_version_unreported`, this field names the copy kept beside the
@@ -5421,7 +5480,7 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
   | `sim` | `find_completed_unsupported_request` | `klt sim --find-completed` was given a `decks` or `commands` request, which it does not search (issue #12097). See [docs/cli/sim.md](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097). |
   | `sim` | `find_completed_store_unreadable` | `klt sim --find-completed` could not list or read the batch job store, and the failure had no more specific code (issue #12097). Never reported as "no match". See [docs/cli/sim.md](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097). |
-  | `sim` | `batch_launch_unknown` | The paid launch may still start. The job status and fleet inventory could not confirm the launch after a client timeout or while resuming a receipt or shard map entry with an unknown outcome. A deck-list `--resume` also reports it when the inputs of an unconfirmed job's decks have changed. A split deck-list submit can also report this code for an unconfirmed launch in its shard map. Use the recovery commands in the message before considering a new submission. |
+  | `sim` | `batch_launch_unknown` | The paid launch may still start. The job status and fleet inventory could not confirm the launch after a client timeout or while resuming a receipt or shard map entry with an unknown outcome. A deck-list `--resume` also reports it when the inputs of an unconfirmed job's decks have changed. A split deck-list or corner submit also reports this code for unconfirmed launches in its shard map, unless the fleet refused all of them at the job's launch limit (`batch_launch_attempts_exhausted`). Use the recovery commands in the message before considering a new submission. |
   | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb refused with "nothing to cancel" -- an unknown job id, or an unfinished job with no pending or running instance -- and wrote nothing (issue #4351). A finished job (`done` / `failed` / `timeout`) is refused in other words: that error has no `error.code`, and the refusal may report that it released the job's stranded launch reservation (issue #11897). An already cancelled job is not refused. Not an infrastructure failure. A shard-map cancel (`--cancel <dir>/batch-shards.json`, #12375) reports this per job as `jobs[].outcome: "nothing_to_cancel"` in a stdout report. Only a terminal `jobs[].status_state` resolves the refusal. A pending or inconclusive status leaves the report incomplete (exit `4`). See [docs/cli/sim.md](cli/sim.md#cancel-shard-map). The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_runner_version_mismatch` | `--backend batch` under `batch.runner_version_check: "enforce"` (the default): the AMI manifest publishes a runner `klt` whose major.minor differs from this client's, for every image the request could boot. Refused once, before any upload or launch, so no report and no per-corner diagnostics exist (issue #2851). Not retryable without a matching runner image or client. A mismatch found only on the runner (refused with exit `87`) keeps reporting through per-corner `batch_job_failed` diagnostics with `runner_code` and, additively, one top-level `diagnostics[]` entry with this code (severity `error`, `accepted_client_release`, remedy in `message`; issue #5061). See [docs/cli/sim.md](cli/sim.md) "Pre-launch check from the AMI manifest". |
@@ -6697,6 +6756,44 @@ until interrupted. Under `--format json` that report is on **one line**, the
 exception noted under [Success shape](#success-shape). `broker` is the URL
 the commands under test are given. A store that cannot start exits `1` with
 the shared error envelope and `error.code: "test_store_failed"`.
+
+### `klt artifact verify` presence reports and stopped runs (issue #12599)
+
+Two additive outputs of `klt artifact verify`
+([`docs/cli/artifact.md`](cli/artifact.md#quick-presence-check---presence-issue-12599)).
+A full verify that completes is unchanged: its report, its text and its exit
+codes are what they were, and no `schema_version` moves.
+
+- **`verify --presence` report.** The shape of a verify report with `mode:
+  "presence"` and a new top-level `rehashed: false`. `mode` gains that one
+  value: it was `"store"`, `"local"` or `"test_store"`. A row's `status` is
+  `ok`, `missing`, `size_mismatch` (with `stored_size`) or `key_mismatch`,
+  and `ok` means present under the exact key with the recorded size, not
+  re-hashed. Against a test store `mode` is `"test_store"` and `rehashed:
+  false` remains. Exit `0` or `3` as for a full verify.
+- **`error.partial`.** The error envelope of a broker-backed verify that
+  stopped after checking at least one entry carries `partial: {incomplete:
+  true, entry_count, checked_count, failed_count, entries: [...]}`.
+  `entry_count` is the number of entries the run set out to check, so it
+  differs from `len(entries)`; the rows are report rows. A stopped presence
+  check adds `rehashed: false` to the block. The error's own `code`,
+  `message` and other fields are unchanged, and an error met before any
+  entry was checked has no `partial`. The standalone `artifact_verify.py`
+  writes the same envelope.
+- **`error.code: "interrupted"`.** SIGINT or SIGTERM during a broker-backed
+  verify, with `error.signal` naming it. The process exits `128` plus the
+  signal number (`130`, `143`), the status a shell reports for a process the
+  signal killed. As with exit `1`, **stdout is empty**: these two codes are
+  not the "a report was emitted" class of [Exit codes](#exit-codes), and
+  before this change the same signals ended the process with the same shell
+  status and nothing written.
+
+A consumer that takes `klt artifact verify` reports as evidence of re-hashed
+bytes must require `mode: "store"`, as `klt signoff` does for
+[offline item 2](cli/signoff.md#grading-a-store-held-layout-offline). A
+presence report and a stopped run's error both fail that test. `klt signoff`
+also rejects a document that carries `rehashed`, `incomplete`,
+`checked_count` or `partial` at its top level, whatever its `mode`.
 
 ## Static typing of the envelope
 

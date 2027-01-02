@@ -222,9 +222,9 @@ def run_functional_verification_with_mutations(
         raise _fv.FunctionalVerificationError(
             "request.hdl_toplevel must be a non-empty string"
         )
-    module, module_dirs, testcase, plusargs = _fv._resolve_testbench_target(
-        None, request_doc["testbench"], request_dir
-    )
+    target = _fv._resolve_testbench(request_doc["testbench"], request_dir)
+    assert target.module_path is not None
+    module_path = os.path.realpath(target.module_path)
     parameters = _fv._resolve_parameters(request_doc.get("parameters"))
     env = _fv._resolve_env(request_doc.get("env"))
     _fv._resolve_requires_tools(request_doc.get("requires_tools"), env)
@@ -277,6 +277,11 @@ def run_functional_verification_with_mutations(
             )
         )
     baseline_tests = baseline["tests"]
+    module_pin = _fv.ModulePin(
+        target.module,
+        module_path,
+        baseline["environment"]["testbench_module"]["sha256"],
+    )
 
     plan, doc_rejections = _resolve_mutation_proposals(
         proposal_records, scope, request_dir
@@ -310,6 +315,7 @@ def run_functional_verification_with_mutations(
             continue
 
         mutant_dir = os.path.join(mutants_dir, f"mutant_{index}")
+        target.verify_import(mutant_dir)
         try:
             os.makedirs(mutant_dir, exist_ok=True)
         except OSError as exc:
@@ -328,7 +334,11 @@ def run_functional_verification_with_mutations(
             sources, source_defines, mutant_dir
         )
 
-        with plan.applied(index):
+        # The parent owns the observation file even if it kills a hung variant.
+        with (
+            plan.applied(index),
+            module_pin.verify_import(env, mutant_results_xml) as import_check,
+        ):
             timed_out, (status_kind, detail) = _fv._run_isolated_variant(
                 timeout_s=_fv.DEFAULT_MUTATION_TIMEOUT_S,
                 engine=engine,
@@ -342,9 +352,9 @@ def run_functional_verification_with_mutations(
                 parameters=parameters,
                 env=env,
                 build_log=build_log,
-                module=module,
-                module_dirs=module_dirs,
-                testcase=testcase,
+                module=target.module,
+                module_dirs=target.module_dirs,
+                testcase=target.testcase,
                 random_seed=random_seed,
                 test_dir=mutant_dir,
                 results_xml=mutant_results_xml,
@@ -352,10 +362,13 @@ def run_functional_verification_with_mutations(
                 # Issue #6906: `testbench.plusargs` apply to the baseline and
                 # every variant alike -- a DUT that needs `+lut=` to run at
                 # all cannot pass the baseline gate otherwise.
-                plusargs=plusargs,
+                plusargs=target.plusargs,
             )
         _write_mutant_combined_log(combined_log, build_log, test_log)
 
+        timed_out, status_kind, detail = import_check.settle(
+            timed_out, status_kind, detail
+        )
         if timed_out:
             # Booley's own rule, ported verbatim (spike §1a): "a timed-out
             # mutant counts as detected because the mutation can wedge the
