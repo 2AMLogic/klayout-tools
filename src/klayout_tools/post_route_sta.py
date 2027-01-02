@@ -341,6 +341,7 @@ from ._sta_request_diag import (
     SPEF_NAME_MISMATCH_HINT,
     SPEF_NO_PIN_ATTACH_HINT,
     SPEF_SKIP_EXEMPT_NET,  # noqa: F401 -- re-exported name
+    validate_min_pulse_width_census,
 )
 from ._sta_request_diag import (  # noqa: F401 -- re-exported names
     SPEF_MISSING_NETS_BEGIN as _SPEF_MISSING_NETS_BEGIN,
@@ -728,6 +729,7 @@ def run_sta(
     full_lists = _validate_full_lists(
         request, has_spef=spef_path is not None or spef_map is not None
     )
+    min_pulse_width_census = validate_min_pulse_width_census(request)
 
     assert _ownership is not None
     output_dir = resolve_work_dir(request_dir, work_dir, ownership=_ownership)
@@ -794,6 +796,7 @@ def run_sta(
         write_sdf=write_sdf,
         **sdf_options._asdict(),
         spef_full_lists=full_lists,
+        min_pulse_width_census=min_pulse_width_census,
     )
     with (
         report_paths.scrubbing_errors(),
@@ -989,20 +992,12 @@ class _StaConstraints:
 
 @dataclass(frozen=True)
 class _StaRunConfig:
-    """Issue #7712: every request field that is identical across the corner
-    sessions of one :func:`run_sta` call, resolved and validated once and
-    carried as this one value through :func:`_dispatch_sta`,
-    :func:`_run_multi_corner`, and :func:`_run_corner_session` -- so a new
-    run-invariant request option is one field here instead of a parameter
-    on every hop.
+    """Settings resolved once for all corner sessions (#7712). Corner names,
+    clock periods and extras, SPEF selection and script/SDF names can vary
+    per session and travel separately.
 
-    Every ``*_path`` is an absolute engine path; ``report_paths`` carries what
-    the response persists and ``macro_digests`` (issue #11038) is the ledger
-    each session pins the macro files it reads to: run-scoped helpers, not
-    request fields. Explicit arguments, because each varies per corner or per
-    dispatch branch: the requested corner(s), the clock period and extras
-    (period maps are per corner), the SPEF choice (``spef_path``/``spef_map``),
-    and the per-session ``script_tag``/``sdf_stem`` (from ``basename``/``write_sdf``).
+    Each ``*_path`` is an absolute engine path. ``report_paths`` supplies the
+    persisted paths and ``macro_digests`` pins macro files across sessions (#11038).
     """
 
     report_paths: _ReportPaths
@@ -1037,6 +1032,7 @@ class _StaRunConfig:
     sdf_time_unit: str | None
     sdf_preset_clear_arcs: bool
     spef_full_lists: bool
+    min_pulse_width_census: bool
     reference_objects: dict[str, str] = _dataclass_field(default_factory=dict)  # #11037
 
 
@@ -1365,6 +1361,7 @@ def _run_corner_session(
         spef_path=spef_path,
         spef_net_names=spef_net_names,
         spef_full_lists=run.spef_full_lists,
+        min_pulse_width_census=run.min_pulse_width_census,
         tech_lef=tech_lef,
         cell_lef=cell_lef,
         liberty_path=liberty_path,
@@ -1542,7 +1539,7 @@ def _run_corner_session(
     # Additive field (issue #3005): the electrical limit checks against this
     # session's parasitics, in both input modes (issue #9740).
     corner_fields["electrical_checks"] = _electrical_checks_block(
-        completed.stdout or "", spef_path is not None
+        stdout, spef_path is not None, min_pulse_width_census=run.min_pulse_width_census
     )
     # Issue #2739: the propagated-clock evidence block -- what propagation
     # actually reached, per port clock (issue #10480) -- parsed from this
@@ -2337,6 +2334,7 @@ def _build_sta_session_lines(
     spef_path: str | None = None,
     spef_net_names: list[str] | None = None,
     spef_full_lists: bool = False,
+    min_pulse_width_census: bool = True,
     tech_lef: str,
     cell_lef: str,
     liberty_path: str,
@@ -2455,7 +2453,7 @@ def _build_sta_session_lines(
     lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
-    lines += _electrical_check_lines()
+    lines += _electrical_check_lines(min_pulse_width_census=min_pulse_width_census)
     lines += _nets.net_electrical_lines(report_nets)  # issue #11998
     lines += _generated.evidence_lines(clock_extras)
     lines += design.deferred_sdf_lines()  # issue #12089: after every report

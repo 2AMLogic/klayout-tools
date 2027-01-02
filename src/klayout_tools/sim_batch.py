@@ -105,6 +105,7 @@ from .remote_launcher import (
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
+from .sim_batch_destination import provision_script_path, resolve_batch_destination
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
@@ -540,17 +541,14 @@ def _resolve_provision_script(batch_spec: dict[str, Any]) -> str:
     partial upload must never happen because the launch script turned out
     to be unfindable.
     """
-    candidate = batch_spec.get("provision_script_path") or os.environ.get(
-        PROVISION_SCRIPT_ENV
-    )
-    if not candidate:
+    resolved = provision_script_path(batch_spec)
+    if not resolved:
         raise SimError(
             "backend 'batch' requires 2am's batch-fleet-provision.sh -- set "
             "request.batch.provision_script_path or the "
             f"${PROVISION_SCRIPT_ENV} environment variable (see "
             "docs/cli/sim.md's 'Batch backend')"
         )
-    resolved = os.path.abspath(os.path.expanduser(candidate))
     if not os.path.isfile(resolved):
         raise SimError(
             f"backend 'batch': provision script not found at {resolved} "
@@ -674,12 +672,8 @@ def resolve_batch_config(
     capacity = _resolve_capacity(batch_spec) if sim_set else None
     provision_script = _resolve_provision_script(batch_spec)
     fleet = _read_fleet_config(provision_script)
-
-    bucket = (
-        batch_spec.get("bucket")
-        or os.environ.get(BUCKET_ENV)
-        or fleet.get("BATCH_JOB_BUCKET")
-    )
+    destination = resolve_batch_destination(batch_spec, fleet)
+    bucket = destination.get("bucket")
     if not bucket:
         raise SimError(
             "backend 'batch' requires a job bucket -- set request.batch.bucket, "
@@ -709,23 +703,9 @@ def resolve_batch_config(
         image_pointer_key=f"{fleet.get('BATCH_IMAGES_PREFIX', 'images').strip('/')}/"
         f"{fleet.get('BATCH_LAUNCH_TEMPLATE', 'eda-batch-runner')}/current.json",
         bucket=bucket,
-        jobs_prefix=(
-            batch_spec.get("jobs_prefix")
-            or fleet.get("BATCH_JOBS_PREFIX")
-            or DEFAULT_BATCH_JOBS_PREFIX
-        ),
-        profile=(
-            batch_spec.get("profile")
-            or os.environ.get(PROFILE_ENV)
-            or fleet.get("BATCH_SUBMIT_PROFILE")
-            or DEFAULT_BATCH_PROFILE
-        ),
-        region=(
-            batch_spec.get("region")
-            or os.environ.get(REGION_ENV)
-            or fleet.get("BATCH_REGION")
-            or None
-        ),
+        jobs_prefix=destination["jobs_prefix"],
+        profile=destination["profile"],
+        region=destination.get("region"),
         poll_interval_s=resolve_poll_interval_s(batch_spec),
         poll_timeout_s=resolve_poll_timeout_s(batch_spec, default_poll_timeout_s),
         capacity_wait_s=wait.requested_s,
@@ -3152,7 +3132,7 @@ class _BatchFleetRun:
     ) -> dict[str, Any] | None:
         """The merged ``environment`` plus what holds for the whole run: the
         launch block, resumability, unfinished shards and a legacy adoption."""
-        from . import sim_batch_shards
+        from . import sim_batch_shards, sim_batch_unconfirmed
 
         environment = fleet_launch_environment(
             config,
@@ -3162,7 +3142,7 @@ class _BatchFleetRun:
             attach_only=self.attach_only,
             interrupted=self.abort.is_set(),
         )
-        environment = _batch_common.resumable(environment, self.manifest)
+        environment = sim_batch_unconfirmed.resumable(environment, self.manifest)
         environment = capacity_retry.with_refusals(environment, self)
         if self.unfinished:
             environment = sim_batch_shards.with_unfinished(

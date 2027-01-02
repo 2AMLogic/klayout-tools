@@ -90,7 +90,8 @@ def test_every_rebuilt_corner_uses_the_selected_profile(
 
 
 @pytest.mark.parametrize(
-    "value", ["sim", "simlong", "stage", "unknown", "heavy ", "HEAVY", None, 1, []]
+    "value",
+    ["sim", "simlong", "simxlong", "stage", "unknown", "heavy ", "HEAVY", None, 1, []],
 )
 def test_any_other_profile_is_refused_before_any_aws_call(fake, value):
     _set_batch(fake, image_profile=value)
