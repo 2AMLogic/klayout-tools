@@ -46,6 +46,10 @@ class RecordedJob:
     units: int
     job_id: str | None = None
     body: dict[str, Any] | None = None
+    #: The simulation request the job was built from, as JSON text. The same
+    #: request with its keys in another order is the same run, but would not
+    #: give the inputs the service already holds the digests of.
+    request: str | None = None
 
 
 def _read_job(entry: Any) -> RecordedJob:
@@ -56,6 +60,9 @@ def _read_job(entry: Any) -> RecordedJob:
         return RecordedJob(units)
     if not isinstance(body, dict) or not job_id or body.get("job_id") != job_id:
         raise ValueError("a job entry does not match its request")
+    request = entry.get("request")
+    if not isinstance(request, str):
+        raise ValueError("a job entry does not hold what it was built from")
     if not is_int(body["shape"]["max_seconds"]) or "estimate_usd_micros" not in body:
         raise ValueError("a recorded request is incomplete")
     if (
@@ -64,7 +71,7 @@ def _read_job(entry: Any) -> RecordedJob:
         or (body.get("idempotency_key"), body.get("units")) != (job_id, units)
     ):
         raise ValueError("a recorded request is not the one that was posted")
-    return RecordedJob(units, job_id, body)
+    return RecordedJob(units, job_id, body, request)
 
 
 def _written(job: RecordedJob) -> dict[str, Any]:
@@ -154,6 +161,20 @@ class OpenRequests:
         if jobs and sum(job.units for job in jobs) != units:
             raise self._unusable("read", "it does not cover the run's units")
         return jobs
+
+    def original(self, jobs: Sequence[RecordedJob], sent: dict[str, Any]) -> Any:
+        """``sent`` in the key order its recorded ``jobs`` were built from, or
+        as it is when none is on record."""
+        text = next((job.request for job in jobs if job.request is not None), None)
+        if text is None:
+            return sent
+        try:
+            original = json.loads(text)
+        except (ValueError, RecursionError):
+            raise self.not_this_run() from None
+        if canonical_sha256(original) != canonical_sha256(sent):
+            raise self.not_this_run()
+        return original
 
     def others(self, asked: str) -> list[str]:
         """Job ids this directory still holds open for different requests."""

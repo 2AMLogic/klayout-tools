@@ -198,40 +198,34 @@ def test_a_finished_shard_is_collected_again_not_run_again(worker, tmp_path):
 # --------------------------------------------------------------------------- #
 
 
+def _refuse_an_upload(worker, tmp_path):
+    """Inputs that cannot be staged are withdrawn: no job can have started."""
+    worker.ready = lambda job_id, body: (400, {"error": "invalid_request"})
+    path, outdir = write_request(tmp_path), tmp_path / "out"
+    return path, outdir, refused(path, outdir)
+
+
 @pytest.mark.parametrize(
     "answer", [INTERNAL, (200, {}), (200, {"id": "another", "cancel": "recorded"})]
 )
-def test_a_queue_timeout_claims_no_release_it_cannot_confirm(worker, tmp_path, answer):
-    worker.stay_queued = True
+def test_a_withdrawal_claims_no_release_it_cannot_confirm(worker, tmp_path, answer):
     worker.script("cancel", *answer)
-    outdir = tmp_path / "out"
-    path = write_request(
-        tmp_path, batch={"poll_interval_s": 0.0, "capacity_wait_s": 0.05}
-    )
+    _, outdir, error = _refuse_an_upload(worker, tmp_path)
 
-    error = refused(path, outdir)
-
-    assert error.code == "batch_concurrency_cap"
     assert "holds no budget" not in str(error)
     assert "could not be withdrawn" in str(error)
     assert open_ids(outdir) == [worker.creates[0]["job_id"]]
 
 
 def test_a_confirmed_withdrawal_lets_the_next_run_submit_anew(worker, tmp_path):
-    """The timeout's advice is to submit again later. The withdrawn request
-    is forgotten, so doing that is not answered with the cancelled one."""
-    worker.stay_queued = True
-    outdir = tmp_path / "out"
-    path = write_request(
-        tmp_path, batch={"poll_interval_s": 0.0, "capacity_wait_s": 0.05}
-    )
+    """The withdrawn request is forgotten, so submitting again is not answered
+    with the cancelled one."""
+    original = worker.ready
+    path, outdir, error = _refuse_an_upload(worker, tmp_path)
 
-    error = refused(path, outdir)
-
-    assert error.code == "batch_concurrency_cap"
     assert "withdrawn and holds no budget" in str(error)
     assert open_ids(outdir) == []
-    worker.stay_queued = False
+    worker.ready = original
 
     report = sim.run_sim(str(path), artifacts_dir=str(outdir))
 
@@ -242,14 +236,8 @@ def test_a_confirmed_withdrawal_lets_the_next_run_submit_anew(worker, tmp_path):
 
 
 def test_a_recorded_cancel_is_not_yet_a_release(worker, tmp_path):
-    worker.stay_queued = True
-    outdir = tmp_path / "out"
     worker.cancel = lambda job_id: (200, {**fixture("cancel-recorded"), "id": job_id})
-    path = write_request(
-        tmp_path, batch={"poll_interval_s": 0.0, "capacity_wait_s": 0.05}
-    )
-
-    error = refused(path, outdir)
+    _, outdir, error = _refuse_an_upload(worker, tmp_path)
 
     assert "cancel is recorded, but the service has not confirmed" in str(error)
     assert open_ids(outdir) == [worker.creates[0]["job_id"]]

@@ -61,6 +61,8 @@ from .sim_batch_service_record import OpenRequests
 from .sim_batch_service_request import (
     asked_key,
     current_options,
+    execution_request,
+    ordered_points,
     resolve_issue,
     resolve_repo,
 )
@@ -207,6 +209,7 @@ def run_batch_service(
     can be refused without the network is refused first: an unsupported PDK
     or model path, a missing issue or repo, and missing settings."""
     _refuse_locally(request, hosts, len(corner_points))
+    corner_points = ordered_points(corner_points)
     issue = resolve_issue()
     repo = resolve_repo(request_dir)
     client = _open_client()
@@ -246,7 +249,7 @@ def run_batch_service(
                 request, plan, units=len(corner_points), timeout_s=timeout_s
             ),
             limits=limits if isinstance(limits, dict) else {},
-            request=request,
+            request=open_requests.original(recorded, execution_request(request)),
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,

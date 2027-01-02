@@ -196,7 +196,7 @@ def recorded_job(job_id: str, units: int = 1) -> RecordedJob:
         "shape": {"max_seconds": 240},
     }
     body |= {"request_digest": request_digest(body), "estimate_usd_micros": 904400}
-    return RecordedJob(units, job_id, body)
+    return RecordedJob(units, job_id, body, '{"netlist": "body.spice"}')
 
 
 @pytest.mark.parametrize("directory", ["out", None])

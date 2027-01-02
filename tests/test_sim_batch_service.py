@@ -95,6 +95,7 @@ def test_replay_sends_the_same_key_and_digest(worker, tmp_path):
     assert refused.value.code == "batch_service_refused"
     open_requests = json.loads((outdir / OPEN_REQUESTS_FILENAME).read_text())["open"]
     ((job,),) = open_requests.values()
+    assert json.loads(job.pop("request"))["netlist"] == "body.spice"
     assert job == {
         "units": 1,
         "job_id": worker.creates[0]["job_id"],

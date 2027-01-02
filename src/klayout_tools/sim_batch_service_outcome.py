@@ -140,6 +140,17 @@ def released(document: dict[str, Any]) -> bool:
     return ended_unrun(document) and document.get("state") != "expired"
 
 
+def replaceable(document: dict[str, Any]) -> bool:
+    """Whether a run may submit a new job in place of the request without
+    saying how it ended. Holding no budget is not enough: after the fleet's own
+    verdict that it will not launch the job, a new one would buy the launch
+    attempts the caller limited, so that verdict is reported first."""
+    return released(document) and document.get("end_reason") not in (
+        "attempts_exhausted",
+        "launch_refused",
+    )
+
+
 def past_deadline(document: dict[str, Any]) -> bool:
     """Whether the service read the request after its queue deadline, by the
     service's own clock."""

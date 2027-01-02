@@ -40,7 +40,9 @@ def _check_aggregate_destination(
         return
     from .sim_batch import BATCH_RECEIPT_FILENAME, BATCH_SHARDS_FILENAME
     from .sim_decks_jobs import EARLIER_JOBS_FILENAME, REPORT_OUT_COLLISION_CODE
+    from .sim_report_destination import check_set_destination
 
+    check_set_destination(aggregate_path, dirs)
     protected: list[tuple[str, str, str | None]] = [
         (name, "job record", REPORT_OUT_COLLISION_CODE)
         for name in (

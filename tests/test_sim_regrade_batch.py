@@ -7,7 +7,6 @@ batch, and the CLI surface (usage errors, exit codes, the record envelope).
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import subprocess
@@ -31,6 +30,7 @@ from helpers.subprocess_fakes import (
 )
 from klayout_tools import cli, sim, sim_regrade_run
 from klayout_tools import sim_batch as sb
+from klayout_tools.cli.parser import create_parser
 from klayout_tools.sim_errors import SimError
 
 pytestmark = pytest.mark.usefixtures(
@@ -383,30 +383,10 @@ def test_swept_solver_option_clash_is_refused(tmp_path, monkeypatch):
 
 
 def _cli_args(**overrides):
-
-    args = argparse.Namespace(
-        request="r.json",
-        regrade="report.json",
-        check_id="check",
-        corners=None,
-        backend=None,
-        outdir=None,
-        timeout_s=None,
-        budget_s=None,
-        wait_for_capacity=None,
-        dry_run=False,
-        format="json",
-        check=None,
-        batch_set=None,
-        submit_only=False,
-        attach_job_id=None,
-        collect_partial=False,
-        job_status=None,
-        op_lint=False,
-        plot=None,
-        resume=None,
-        report_out=None,
+    args = create_parser().parse_args(
+        ["sim", "r.json", "--regrade", "report.json", "--check-id", "check"]
     )
+    args.format = "json"
     for key, value in overrides.items():
         setattr(args, key, value)
     return args

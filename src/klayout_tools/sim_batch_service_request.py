@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import hashlib
 import json
 import os
@@ -37,6 +38,7 @@ from .sim_errors import SimError
 if TYPE_CHECKING:
     from .sim_batch_contract_spec import BatchJobSpec
     from .sim_batch_estimate import Hold
+    from .sim_corner_point import CornerPoint
 
 ENV_REPO = "LOOM_REPO"
 ENV_ISSUE = "LOOM_ISSUE"
@@ -54,6 +56,10 @@ _CLIENT_KNOBS = (
     "capacity_wait_s",
     "max_concurrent_jobs",
     "job_ceiling_check",
+    # The bound and the split they led to are in each recorded request, which
+    # is checked against the limits of the run that replays it.
+    "max_job_seconds",
+    "max_units_per_job",
     "capacity",  # Spot, or refused before this is asked.
     "capacity_retries",
     "capacity_backoff_cap_s",
@@ -239,6 +245,19 @@ def execution_request(request: dict[str, Any]) -> dict[str, Any]:
         if key not in _CLIENT_KNOBS
     }
     return {**request, "batch": batch_spec}
+
+
+def ordered_points(points: Sequence[CornerPoint]) -> list[CornerPoint]:
+    """``points`` with the keys of their maps sorted. A job of a split run is
+    sent its points, and the order a request names its rails or parameters in
+    must not make them different ones."""
+    ordered = []
+    for point in map(copy.copy, points):
+        for name in ("supply_v", "params", "options"):
+            if value := getattr(point, name):
+                setattr(point, name, dict(sorted(value.items())))
+        ordered.append(point)
+    return ordered
 
 
 def asked_key(

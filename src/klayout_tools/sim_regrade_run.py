@@ -18,7 +18,7 @@ from .sim_regrade import (
     _validate_selection,
     validate_tightened_rerun,
 )
-from .sim_report_destination import delivery_scope
+from .sim_report_destination import delivery_scope, protect_service_record
 
 
 def _observation(corner: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -128,6 +128,7 @@ def run_regrade(
     timeout_s: float | None = None,
     budget_s: float | None = None,
     capacity_wait_s: float | None = None,
+    limits: dict[str, int | None] | None = None,
     dry_run: bool = False,
     _ownership: Any = None,
 ) -> dict[str, Any]:
@@ -225,6 +226,7 @@ def run_regrade(
     from .sim_slug import _slugify_label
 
     regrade_dir = os.path.join(base_dir, _REGRADE_DIR_NAME, _slugify_label(check_id))
+    protect_service_record(base_dir, regrade_dir)
     os.makedirs(regrade_dir, exist_ok=True)
     derived = _derived_request(
         request, declaration, ids, source_env, backend, request_dir
@@ -256,6 +258,7 @@ def run_regrade(
         budget_s=budget_s,
         timeout_s=timeout_s,
         capacity_wait_s=capacity_wait_s,
+        **(limits or {}),
         dry_run=dry_run,
         _ownership=_ownership,
     )

@@ -39,7 +39,7 @@ from .sim_batch_service_errors import (
     service_word,
 )
 from .sim_batch_service_http import ServiceClient
-from .sim_batch_service_outcome import ended, launched, released
+from .sim_batch_service_outcome import ended, launched, replaceable
 from .sim_batch_service_plan import JobPlan, Plan
 from .sim_batch_service_record import OpenRequests, RecordedJob
 from .sim_batch_service_request import (
@@ -309,7 +309,7 @@ class _Submission:
         assert job.admission is not None
         if job.changed:
             self._replace(job, "its inputs have changed since")
-        elif released(job.admission.document):
+        elif replaceable(job.admission.document):
             self._replace(job, "it ended without running")
         else:
             self._announce(job)
@@ -318,11 +318,14 @@ class _Submission:
         """Record the run, or forget it once it was ``delivered``. Jobs still
         waiting for their turn were never posted and are recorded without an
         id."""
+        sent = json.dumps(self.request)
         with self._saving:
             self.open_requests.save(
                 self.asked,
                 [
-                    RecordedJob(len(job.points), job.job_id, job.recorded or job.body)
+                    RecordedJob(
+                        len(job.points), job.job_id, job.recorded or job.body, sent
+                    )
                     if job.due and not delivered and job.outcome != RELEASED
                     else RecordedJob(len(job.points))
                     for job in self.jobs

@@ -36,19 +36,41 @@ EXIT_PASS = 0
 EXIT_MEASUREMENT_FAILED = 3
 EXIT_CORNER_ERRORED = 4
 
-#: Flags of alternate ``klt sim`` modes that cannot combine with a regrade.
-_INCOMPATIBLE = (
-    ("check", "--check"),
-    ("batch_set", "--batch-set"),
-    ("submit_only", "--submit-only"),
-    ("attach_job_id", "--attach"),
-    ("collect_partial", "--collect-partial"),
-    ("job_status", "--job-status"),
-    ("op_lint", "--op-lint"),
-    ("find_completed", "--find-completed"),
-    ("plot", "--plot"),
-    ("resume", "--resume"),
+#: What a regrade reads itself or passes on to its re-run. Any other flag would
+#: be dropped in silence, and one of them -- ``--cancel`` -- asks for the
+#: opposite of a new job.
+_SUPPORTED = frozenset(
+    {
+        "regrade",
+        "check_id",
+        "corners",
+        "backend",
+        "outdir",
+        "report_out",
+        "portable_paths",
+        "dry_run",
+        "timeout_s",
+        "budget_s",
+        "wait_for_capacity",
+        "max_workers",
+        "max_units_per_job",
+        "max_concurrent_jobs",
+        "service_repo",
+        "service_issue",
+    }
 )
+
+
+def _unsupported_flag(args: argparse.Namespace) -> str | None:
+    """The first flag given that a regrade would not act on."""
+    for dest, (flag, default) in args.request_argv_flags.items():
+        value = getattr(args, dest, default)
+        if dest in _SUPPORTED or value == default:
+            continue
+        if dest == "hosts" and value == 1:
+            continue  # What a regrade uses.
+        return flag
+    return None
 
 
 def _usage_error(args: argparse.Namespace) -> int | None:
@@ -68,14 +90,13 @@ def _usage_error(args: argparse.Namespace) -> int | None:
             args.format,
             exit_code=EXIT_USAGE_ERROR,
         )
-    for flag, name in _INCOMPATIBLE:
-        if getattr(args, flag, None):
-            return emit_error(
-                "sim",
-                f"{name} cannot be combined with --regrade",
-                args.format,
-                exit_code=EXIT_USAGE_ERROR,
-            )
+    if (flag := _unsupported_flag(args)) is not None:
+        return emit_error(
+            "sim",
+            f"{flag} cannot be combined with --regrade",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
     return None
 
 
@@ -141,6 +162,11 @@ def _run(args: argparse.Namespace, ownership: ExitStack) -> int:
             timeout_s=args.timeout_s,
             budget_s=args.budget_s,
             capacity_wait_s=args.wait_for_capacity,
+            limits={
+                "max_workers": args.max_workers,
+                "max_units_per_job": args.max_units_per_job,
+                "max_concurrent_jobs": args.max_concurrent_jobs,
+            },
             dry_run=getattr(args, "dry_run", False),
             _ownership=ownership,
         )

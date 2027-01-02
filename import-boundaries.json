@@ -2114,6 +2114,7 @@
         "klayout_tools.sim_batch_service",
         "klayout_tools.sim_batch_service_admission",
         "klayout_tools.sim_batch_service_errors",
+        "klayout_tools.sim_batch_service_evidence",
         "klayout_tools.sim_batch_service_http",
         "klayout_tools.sim_batch_service_job",
         "klayout_tools.sim_batch_service_outcome",

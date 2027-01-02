@@ -14,4 +14,7 @@
   served by the new backend yet. As a `$KLT_SIM_BACKEND` host default it
   keeps one-unit runs and one-entry deck or command lists on the host, and
   `klt place-and-route` runs on the host under it. See docs/cli/sim.md
-  "Batch service backend".
+  "Batch service backend". On every backend, `klt sim
+  --regrade` now applies `--max-workers`, `--max-units-per-job` and
+  `--max-concurrent-jobs` to its re-run and refuses (exit `2`) any flag it
+  would have ignored, `--cancel` among them.

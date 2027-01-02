@@ -222,6 +222,8 @@ class _Terms:
     ceiling: int
     #: Whose limit ``ceiling`` is, for a message.
     limit: str
+    #: ``batch.max_units_per_job``, which a recorded split may not respect.
+    max_units: int | None
 
     def _bound(self, units: int) -> int:
         return job_timeout_seconds(self.job_timeout_s, units, self.timeout_s)
@@ -234,6 +236,15 @@ class _Terms:
 
     def fresh(self, units: int) -> JobPlan:
         """A job to be posted for the first time, or the refusal of one."""
+        if self.max_units is not None and units > self.max_units:
+            raise SimError(
+                f"backend 'batch-service': an earlier run of this request recorded a "
+                f"job of {units} units, over the {self.max_units} "
+                "batch.max_units_per_job allows now. Nothing new was submitted. "
+                "Collect it under the earlier limit, or cancel it and use another "
+                "output directory",
+                code=BATCH_JOB_CEILING_CODE,
+            )
         bound = self._bound(units)
         _enforce_ceiling(self.check, units, bound, self.ceiling, self.limit)
         return self.posted(units, min(max(bound, self.floor), self.ceiling))
@@ -310,6 +321,7 @@ def plan_request(
             floor=floor,
             ceiling=ceiling,
             limit=limit,
+            max_units=asked_per_job,
         )
         split = recorded or [(n, None) for n in balanced_sizes(max(1, units), count)]
         jobs = [

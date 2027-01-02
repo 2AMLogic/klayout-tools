@@ -72,6 +72,16 @@ def _sleep(seconds: float) -> None:
     time.sleep(seconds)  # looked up per call, so a test can replace it
 
 
+def _left_open(job_id: str) -> str:
+    """What is said of a request given up on that the fleet may be starting."""
+    return (
+        "It was not cancelled, because the fleet may be launching it now, so it may "
+        "still run and hold budget. The launch service ends it at its queue "
+        "deadline if it is never launched. Run the same command again to re-attach "
+        f"to it, or withdraw it with `klt sim --cancel {job_id} --backend {BACKEND}`"
+    )
+
+
 def _queue_timeout(
     job_id: str, document: dict[str, Any], waited_s: float, ending: str
 ) -> BatchError:
@@ -87,8 +97,7 @@ def _queue_timeout(
     )
     return BatchError(
         f"job {job_id} was not launched within its capacity wait "
-        f"(queued {waited_s:.0f}s): {why}. {ending}. Wait longer with "
-        "--wait-for-capacity or submit again later",
+        f"(queued {waited_s:.0f}s): {why}. {ending}",
         code=code,
     )
 
@@ -157,15 +166,19 @@ class _Run(_Submission):
                         job.staged = True
                         continue
                 if now - began > _STAGING_LIMIT_S:
+                    # Once marked ready it can be launched at any moment.
+                    ending = _left_open(job.job_id) if uploaded else self.withdraw(job)
                     raise ServiceError(
                         f"job {job.job_id} was still being staged after "
-                        f"{_STAGING_LIMIT_S:g}s. {self.withdraw(job)}",
+                        f"{_STAGING_LIMIT_S:g}s. {ending}",
                         code=STAGING_EXPIRED_CODE,
                     )
             elif state == "queued":
                 if spent.queued_s > self.plan.queue_budget_s:
+                    # A cancel cannot be made to depend on the job still being
+                    # queued, so one sent now could stop a job just launched.
                     raise _queue_timeout(
-                        job.job_id, document, spent.queued_s, self.withdraw(job)
+                        job.job_id, document, spent.queued_s, _left_open(job.job_id)
                     )
             elif spent.launching_s > self.config.poll_timeout_s:
                 raise BatchError(
@@ -234,7 +247,10 @@ class _Run(_Submission):
             queued = waited_s > 0 or refusal_class is not None or attempts(document)
             if queued or (job.staged and past_deadline(document)):
                 raise _queue_timeout(
-                    job.job_id, document, waited_s, "The service ended it unlaunched"
+                    job.job_id,
+                    document,
+                    waited_s,
+                    "The service ended it unlaunched. Submit again later",
                 )
             raise ServiceError(
                 f"job {job.job_id} expired before its inputs were staged",

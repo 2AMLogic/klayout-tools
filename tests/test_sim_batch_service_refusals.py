@@ -134,9 +134,9 @@ def test_queue_wait_timeout_keeps_the_batch_codes(worker, tmp_path, last_refusal
     assert error.code == code
     (body,) = worker.creates
     assert body["wait_seconds"] == 1
-    # The request is withdrawn, so it holds no budget and cannot launch later.
-    assert worker.called("DELETE", body["job_id"])
-    assert worker.requests[body["job_id"]].document["state"] == "cancelled"
+    # A cancel could stop a job launched since the last read, so none is sent.
+    assert worker.called("DELETE") == []
+    assert worker.requests[body["job_id"]].document["state"] == "queued"
 
 
 def test_a_request_the_service_expired_in_the_queue_is_a_capacity_timeout(

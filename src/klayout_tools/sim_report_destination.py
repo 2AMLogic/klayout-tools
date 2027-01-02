@@ -59,11 +59,25 @@ def protect_recovery_files(*paths: str) -> None:
         destination.validate(canonical_dir(os.path.realpath(destination.path)))
 
 
-def protect_service_record(artifacts_dir: str) -> None:
-    """Every mode can share this directory, even a local dry run."""
+def protect_service_record(*artifacts_dirs: str) -> None:
+    """Every mode can share these directories, even a local dry run. A
+    destination with the record's name is refused wherever it is: another
+    run, regrade or set member may keep its own there."""
     from .sim_batch_service_record import OPEN_REQUESTS_FILENAME
 
-    protect_recovery_files(os.path.join(artifacts_dir, OPEN_REQUESTS_FILENAME))
+    records = [os.path.join(base, OPEN_REQUESTS_FILENAME) for base in artifacts_dirs]
+    if (destination := _destination.get()) is not None:
+        named = os.path.realpath(destination.path)
+        if os.path.basename(named) == OPEN_REQUESTS_FILENAME:
+            records.append(named)
+    protect_recovery_files(*records)
+
+
+def check_set_destination(aggregate_path: str | None, dirs: list[str]) -> None:
+    """Refuse a ``--batch-set`` aggregate that would replace the service record
+    of a member, or of the directory the members' own are in."""
+    with track_report_destination(aggregate_path):
+        protect_service_record(*dirs, *map(os.path.dirname, dirs))
 
 
 def protect_corner_recovery(

@@ -9915,12 +9915,14 @@ acceptance reply does not hide a new hold.
 **Waiting for capacity.** Every request queues until the fleet has room, so
 there is always a wait: `--wait-for-capacity`, `batch.capacity_wait_s` or
 `$KLT_BATCH_CAPACITY_WAIT_S` sets it, and unset or `0` takes the service's
-default. A wait that runs out withdraws the request
-and fails with the codes `batch` uses: `batch_no_capacity` when the fleet
-found no Spot capacity, `batch_concurrency_cap` when its shared headroom
-stayed in use. The message says the request holds no budget only when the
-service confirmed that it ended; otherwise it says the request may still run,
-and the next run re-attaches to it.
+default. A wait that runs out fails with the codes `batch` uses:
+`batch_no_capacity` when the fleet found no Spot capacity,
+`batch_concurrency_cap` when its shared headroom stayed in use. The service
+ends a request it has not launched by the queue deadline. If the client's own
+wait runs out first, it sends no cancel, because the fleet may have started
+the job since the last read. The message says the request may still run, the
+job ID is kept, and the next run re-attaches to it. The same holds for a job
+whose inputs were marked ready but that never left staging.
 
 Only time spent queued counts, and only until an instance has been started for
 the job. An attempt the service grants and takes back returns the request to
@@ -9957,15 +9959,23 @@ its files may hold the result.
 closed stands even if the job had finished: the command fails with
 `batch_job_cancelled`, and the next run is a new request. A job killed at its
 bound is a timeout whatever it last reported. A job that used up its launch
-attempts is reported as failed, and the same command does not buy another
-attempt on the way to reporting it.
+attempts (`batch_launch_attempts_exhausted`) or that the fleet refused to
+launch (`batch_service_launch_refused`) is reported as failed, and the same
+command does not buy another attempt on the way to reporting it, even when an
+earlier run lost contact before the job ended. Once it is reported, the next
+run submits a new job.
 
 **A failing measurement is a result.** The service reports a job whose
 `klt sim` found a failing or errored corner only as `failed`. `klt sim` then
 reads the job's own report. A complete report that explains the nonzero
 exit supplies the result. Before merging any job's results, the client
 checks for exactly one gradable row per requested corner ID in that job
-and unique measurement names within each row. For a failed job it checks
+and unique measurement names within each row. Every measurement the request
+asks for must be there unless the row is an error. Values and margins must be
+finite numbers or `null`, and grading each value against the request's limits
+must give the reported verdict and margin. A `null` value passes only where
+the request allows it (`optional`, `on_unreached: "null"`, or a margin metric
+without a crossing). For a failed job the client also checks
 that grading the rows reproduces the reported verdict. A contradictory
 verdict or an invalid row makes that job an error and leaves the run's IDs
 available for another collection.
@@ -9995,7 +10005,11 @@ original body unchanged, including the repository spelling, estimate and wait.
   again and runs nothing. To run the jobs anew, use another output directory.
 - Settings that only steer the client do not make it a different run:
   `poll_interval_s`, `poll_timeout_s`, `interrupted_grace_s`,
-  `capacity_wait_s`, `max_concurrent_jobs` and `job_ceiling_check`. Neither do
+  `capacity_wait_s`, `max_concurrent_jobs` and `job_ceiling_check`. Nor does
+  the order of the keys in the request file. Changing `max_job_seconds` or
+  `max_units_per_job` keeps the recorded jobs as they were posted; if one is
+  over the new limit, the client can still collect it but asks for no new
+  admission (`batch_job_ceiling_exceeded`). Neither do
   the `batch` settings this backend has no use for, such as
   `capacity_retries`, `launch_timeout_s`, `bucket` and `region`.
 - If the inputs have changed since, the earlier request is withdrawn first and
@@ -10006,9 +10020,10 @@ original body unchanged, including the repository spelling, estimate and wait.
   running, waiting for a retry it has paid for, or expired with its budget not
   yet released, fails the command with `batch_service_request_open`: wait for
   it or cancel it.
-- `--report-out` cannot name this file (`sim_report_out_collision`). The
-  reservation covers dry runs, estimates and local deck and command lists
-  sharing the directory.
+- `--report-out` cannot name this file, or a file of this name in any other
+  directory (`sim_report_out_collision`). The reservation covers dry runs,
+  estimates, local deck and command lists sharing the directory, `--regrade`
+  (an empty selection included) and the aggregate report of a `--batch-set`.
 - The file must be readable, and writable, before anything is submitted, and
   each request in it must be unaltered and charge the repository and issue the
   run is for: otherwise the run fails with `batch_service_record_unusable`.
@@ -21541,10 +21556,13 @@ evidence-grade parity), `--dry-run` (preview the selection without
 dispatching), and the usual `--timeout-s`/`--budget-s`/`--wait-for-capacity`.
 With `batch-service`, `--repo` and `--issue` apply to the regrade. The
 repository fallback uses the original request's directory even when the
-derived request is written elsewhere.
-`--regrade` cannot combine with `--estimate-only`, `--check`, `--batch-set`, `--submit-only`,
-`--attach`, `--collect-partial`, `--job-status`, `--op-lint`, `--plot` or
-`--resume`.
+derived request is written elsewhere. `--max-workers`, `--max-units-per-job`
+and `--max-concurrent-jobs` limit the re-run as they limit a sweep.
+Any other flag is refused with exit `2` before anything is dispatched,
+because the re-run would not act on it. That includes the flags of other modes
+(`--cancel`, `--estimate-only`, `--check`, `--batch-set`, `--submit-only`, `--attach`,
+`--collect-partial`, `--job-status`, `--list-jobs`, `--op-lint`, `--plot` and
+`--resume`), and `--hosts` above `1`, `--capacity-retries` and `--pdk-root`.
 
 `--regrade` is a re-run: it dispatches the selected corners again and keeps
 both observations. It is not the tool for a grading question that the archive

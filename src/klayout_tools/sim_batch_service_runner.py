@@ -24,6 +24,7 @@ from .sim_batch_service_errors import (
     SERVICE_UNREACHABLE_CODE,
     ServiceError,
 )
+from .sim_batch_service_evidence import check_rows
 from .sim_batch_service_outcome import failed_by_its_own_exit, status_document
 from .sim_batch_service_transfer import Transfers
 from .sim_exit_reason import status_exit_code
@@ -122,17 +123,12 @@ class _ServiceRunner:
     ) -> None:
         """Verify a job before its rows can contribute to the merged result.
 
-        The normal rollup takes the first measurement of each name. Ambiguous
-        rows must never reach it. An inferred nonzero exit also needs evidence
-        in this job's own results, including any population-wide checks.
+        The normal rollup takes each row's verdicts as they are, so a row its
+        own values do not support must never reach it. An inferred nonzero
+        exit also needs evidence in this job's own results, including any
+        population-wide checks.
         """
-        for row in corners:
-            names = [m["name"].lower() for m in row["measurements"]]
-            if len(set(names)) != len(names):
-                raise BatchError(
-                    "the batch report repeats a measurement in one corner",
-                    code=BATCH_REPORT_INVALID_CODE,
-                )
+        check_rows(corners, points, specs, capture_only=capture_only)
         if self._inferred_from is None:
             return
         measurements = sim_report_rollup.rollup_measurements(specs, corners, stats)
