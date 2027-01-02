@@ -2611,9 +2611,13 @@ the request error.
 | `require_pins_on_track` | boolean \| omitted | Additive field (issue #10922). `true` fails the `floorplan` stage, before placement starts, when a routing track crosses none of the figures of any checked pin of this macro — the condition the detailed router reports as `DRT-0418`, for a pin it may then fail to connect. The error names the macro and the pins and carries the report in `error.macro_pin_tracks` with code `macro_pins_off_track`. Omitted (`false`) reports the pins in `stages[0].macro_pin_tracks` and `warnings` and changes nothing else: the origin is never moved. See "Macro pins on routing tracks" below. |
 
 **Macros without a GDS view.** If every placement of a master omits
-`macros[].gds`, both `route` and `--from-def` add one `warnings[]` entry
-per such master placed in the DEF. The merge succeeds and leaves the master
-empty. A routed via on a LEF pin can then leave an isolated landing pad
+`macros[].gds`, the merge still succeeds, and the master is normally empty in
+the merged GDS. Both `route` and `--from-def` add one `warnings[]` entry per
+placed master left empty this way. There is no entry when the standard-cell
+library GDS draws the master itself. With `external_cells`, the merge never
+takes a macro master from an external view, so the master stays empty.
+
+A routed via on a LEF pin of an empty master can leave an isolated landing pad
 without the pin metal. On ASAP7 that can change which spacing rule applies.
 For example, the deck can flag `M3.S.6` even when `via_pad_trim.tip_check`
 is clean because that check covers only S.2–S.5. To include the pin metal,

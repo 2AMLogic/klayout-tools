@@ -56,7 +56,19 @@ END LIBRARY""",
         layer_map.write("V3 VIA 35 0\nM4 NET,SPNET,VIA 40 0\n")
 
 
-def _macro_request(tmp_path, monkeypatch, with_gds):
+def _draw_blockx(path):
+    """Add a ``BLOCKX`` whose M3 matches the LEF pin to the GDS at ``path``."""
+    layout = kdb.Layout()
+    if path.exists():
+        layout.read(str(path))
+    cell = layout.create_cell("BLOCKX")
+    pin = kdb.DBox(0.036, 0, 0.054, 0.576)
+    cell.shapes(layout.layer(30, 0)).insert(pin.to_itype(layout.dbu))
+    layout.write(str(path))
+
+
+def _macro_request(tmp_path, monkeypatch, view):
+    """``view`` names the GDS that draws ``BLOCKX``: ``macro``, ``library`` or none."""
     _install_with_via(tmp_path, monkeypatch)
     (tmp_path / "block.lef").write_text(
         """VERSION 5.7 ;
@@ -80,14 +92,14 @@ END LIBRARY
         {"instance": name, "lef": "block.lef", "x_um": x, "y_um": 3}
         for name, x in (("u_macro", 1.5), ("u_other", 2.5))
     ]
-    if with_gds:
+    if view == "macro":
         # Only the placement away from the via supplies the shared view.
-        layout = kdb.Layout()
-        layout.dbu = 0.001
-        cell = layout.create_cell("BLOCKX")
-        cell.shapes(layout.layer(30, 0)).insert(kdb.Box(36, 0, 54, 576))
-        layout.write(str(tmp_path / "block.gds"))
+        _draw_blockx(tmp_path / "block.gds")
         macros[1]["gds"] = "block.gds"
+    elif view == "library":
+        library = tmp_path / "install/asap7/libs.ref/testcell/gds/testcell.gds"
+        assert library.exists()
+        _draw_blockx(library)
     request = _base_request(
         hdl_toplevel="top",
         pdk={"cell_library": "testcell", "corner": "tt_025C_0v70"},
@@ -117,12 +129,17 @@ def _run(capsys, request_path, *extra):
     return report
 
 
-@pytest.mark.parametrize("with_gds", [False, True], ids=["lef-only", "shared-gds"])
+@pytest.mark.parametrize(
+    "view",
+    [None, "macro", "library"],
+    ids=["lef-only", "shared-gds", "library-gds"],
+)
 @pytest.mark.parametrize("passing_wire", [True, False], ids=["passing", "wire-end"])
 def test_macro_pin_metal_in_route_and_from_def(
-    tmp_path, monkeypatch, capsys, with_gds, passing_wire
+    tmp_path, monkeypatch, capsys, view, passing_wire
 ):
-    request_path = _macro_request(tmp_path, monkeypatch, with_gds)
+    request_path = _macro_request(tmp_path, monkeypatch, view)
+    drawn = view is not None
     wire_x, wire_end = (1509, 3050) if passing_wire else (1581, 3014)
     _stub_openroad_success(
         monkeypatch,
@@ -147,11 +164,11 @@ END DESIGN
 
     layout = kdb.Layout()
     layout.read(replay["gds_path"])
-    assert layout.cell("BLOCKX").is_empty() == (not with_gds)
+    assert layout.cell("BLOCKX").is_empty() == (not drawn)
     m3 = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(30, 0)))
     landing = (
         kdb.DBox(1.536, 3, 1.554, 3.576)
-        if with_gds
+        if drawn
         else kdb.DBox(1.536, 3.019, 1.554, 3.053)
     )
     assert kdb.Polygon(landing.to_itype(layout.dbu)) in list(m3.each_merged())
@@ -159,7 +176,7 @@ END DESIGN
     # The wire-end case trips only M3.S.6, outside tip_check's S.2-S.5 scope.
     tip = replay["via_pad_trim"]["tip_check"]
     assert tip == route["via_pad_trim"]["tip_check"]
-    if not with_gds and passing_wire:
+    if not drawn and passing_wire:
         assert tip["violations"] == tip["via_pad_violations"] == 1
         assert [row["rule"] for row in tip["rules"]] == ["M3.S.2"]
     else:
@@ -167,7 +184,7 @@ END DESIGN
 
     for report in (route, replay):
         warnings = [w for w in report["warnings"] if "GDS view" in w]
-        if with_gds:
+        if drawn:
             assert warnings == []
         else:
             assert len(warnings) == 1, report["warnings"]
@@ -177,7 +194,7 @@ END DESIGN
 
 
 def test_from_def_does_not_warn_for_an_unplaced_macro(tmp_path, monkeypatch, capsys):
-    request = _macro_request(tmp_path, monkeypatch, with_gds=False)
+    request = _macro_request(tmp_path, monkeypatch, view=None)
     routed = tmp_path / "top.def"
     _write_def(routed, "testcell")
 

@@ -107,7 +107,10 @@ def check_empty_and_orphan_cells(
     placed: frozenset[str],
     library: LibraryMergeInfo,
 ) -> list[str]:
-    """Validate the hierarchy and return placed LEF-only macro masters."""
+    """Validate the hierarchy and return the placed LEF-only masters left empty.
+
+    A standard-cell library GDS given as one path can draw such a master itself.
+    """
     # A shared master has a physical view if any placement declares one.
     declared = {macro["cell_name"] for macro in macros}
     physical = {macro["cell_name"] for macro in macros if macro["gds"] is not None}
@@ -143,7 +146,9 @@ def check_empty_and_orphan_cells(
         raise PlaceAndRouteError(
             "DEF/GDS merge produced orphan cells: " + ", ".join(orphans[:10])
         )
-    return sorted(placed & lef_only)
+    return sorted(
+        name for name in placed & lef_only if top_only.cell(name).bbox().empty()
+    )
 
 
 def check_die_area_bounds(

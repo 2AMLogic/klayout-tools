@@ -2,4 +2,5 @@
   Both `route` and `--from-def` name each affected master once and explain
   why routed vias can remain without the macro pin metal. LEF-only placement
   still succeeds. Supplying `macros[].gds` on one placement covers all
-  instances of that master.
+  instances of that master. A master that the standard-cell library GDS draws
+  is not reported.
