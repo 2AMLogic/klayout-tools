@@ -73,6 +73,18 @@ def _lib_pairs(entries: Any) -> set[tuple[str, str]] | None:
     return pairs or None
 
 
+def _unhashed_names(entries: Any) -> set[str]:
+    """The names of the entries that carry no digest: files their host named
+    but did not read."""
+    return {
+        entry["name"]
+        for entry in entries
+        if isinstance(entry, dict)
+        and isinstance(entry.get("name"), str)
+        and not entry.get("sha256")
+    }
+
+
 def _compare_corner_section_libs(
     runner_libs: Any, client_libs: Any, *, staged: bool = False
 ) -> dict[str, Any]:
@@ -93,7 +105,11 @@ def _compare_corner_section_libs(
     subset reads as a mismatch.
 
     Missing data is ``not_comparable``, never a proven mismatch, and klt
-    never fails a run on the verdict -- the caller decides.
+    never fails a run on the verdict -- the caller decides. That includes a
+    library the client resolved but could not hash (issue #12558: an
+    ``--attach`` from a host that does not hold it): the runner's copy of it
+    is neither matched nor mismatched, so a comparison that depends on it is
+    ``client_libs_incomplete``.
     """
     runner_pairs = _lib_pairs(runner_libs)
     if runner_pairs is None:
@@ -103,7 +119,11 @@ def _compare_corner_section_libs(
         return {"status": "not_comparable", "reason": "client_libs_unavailable"}
     if staged:
         return {"status": "not_comparable", "reason": "models_staged"}
-    unmatched = sorted({name for name, _ in runner_pairs - client_pairs})
+    unhashed = _unhashed_names(client_libs)
+    unaccounted = {name for name, _ in runner_pairs - client_pairs}
+    unmatched = sorted(unaccounted - unhashed)
+    if not unmatched and unaccounted:
+        return {"status": "not_comparable", "reason": "client_libs_incomplete"}
     if not unmatched:
         return {"status": "match"}
     return {

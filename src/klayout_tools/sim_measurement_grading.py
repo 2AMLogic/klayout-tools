@@ -30,9 +30,9 @@ from typing import Any
 #: not a failure -- it never makes its corner ``error``/``fail``.
 _ABSENT_STATUS = "absent"
 
-#: The additive measurement status for an unreached target (its diagnostic
-#: ``code``, ``NOT_REACHED_DIAGNOSTIC_CODE``, lives in ``sim_measurement_results``).
+#: An unreached target in a completed solve (card or event window).
 NOT_REACHED_STATUS = "not_reached"
+NOT_REACHED_DIAGNOSTIC_CODE = "measurement_not_reached"
 
 #: The numeric bounds that contribute coverage checks (issue #1996).
 _RECOGNISED_LIMIT_KEYS = ("min", "max")
@@ -365,6 +365,35 @@ def _stress_measurement_result(
         value_attr="peak",
         missing_noun="stress",
     )
+
+
+def not_reached_diagnostic(
+    spec: dict[str, Any], message: str | None = None
+) -> dict[str, Any]:
+    """Shared by live .meas and window misses and by offline sim-reassess."""
+    return {
+        "severity": "info",
+        "code": NOT_REACHED_DIAGNOSTIC_CODE,
+        "message": message
+        or (
+            f"measurement '{spec['name']}' target not reached: the "
+            "analysis completed but ngspice's .meas never satisfied "
+            f"its condition ({spec['spice'].strip()})"
+        ),
+    }
+
+
+def _not_reached_result(
+    spec: dict[str, Any], message: str | None = None
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    result = {
+        "name": spec["name"],
+        "value": None,
+        "unit": spec.get("unit"),
+        "status": NOT_REACHED_STATUS,
+        "margin": None,
+    }
+    return result, [not_reached_diagnostic(spec, message)]
 
 
 def _attach_not_reached_count(

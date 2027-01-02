@@ -66,7 +66,6 @@ namespace, the same way ``tests/test_sim.py`` patches ``sim.RemoteLauncher``.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -74,7 +73,7 @@ import subprocess
 import tempfile
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from functools import partial
@@ -88,6 +87,7 @@ from . import (
     sim_deck_expand,
     sim_decks_closure,
     sim_decks_host_files,
+    sim_decks_kill,
     sim_decks_launch,
     sim_decks_layout,
     sim_decks_pool_width,
@@ -105,8 +105,9 @@ from . import (
 )
 from ._jsonnum import is_int
 from .remote_launcher import RemoteLauncher
+from .sim_decks_engine import EngineSpawn as _EngineSpawn
+from .sim_decks_engine import engine_peak_rss_bytes, spawn_engine_process
 from .sim_decks_engine import grade_unit as _grade_unit
-from .sim_decks_engine import spawn_engine_process
 from .sim_decks_record import (
     DECK_STDERR_FILENAME,
     DECK_STDOUT_FILENAME,
@@ -659,6 +660,7 @@ def run_deck_unit(
     ngspice_init: tuple[str, ...] = (),
     prune_staged_includes: bool = False,
     publish_dir: str | None = None,
+    pool_context: sim_decks_kill.Context | None = None,
 ) -> dict[str, Any]:
     """Run one deck unit in isolation and return its evidence-first result.
 
@@ -682,7 +684,8 @@ def run_deck_unit(
     directory cannot be created; ``prune_staged_includes`` (issue #11730)
     removes the staged closure copies once the engine is gone. A reducing
     unit (:mod:`sim_decks_reduce`) runs in ``unit_dir`` and leaves its
-    streams, record and declared outputs in ``publish_dir``.
+    streams, record and declared outputs in ``publish_dir``. ``pool_context``
+    is the pool the unit runs in, for the evidence of :mod:`sim_decks_kill`.
     """
     from .sim import _probe_engine_version
 
@@ -710,6 +713,7 @@ def run_deck_unit(
     run_deck = sim_deck_expand.prepare_run_deck(unit, unit_dir=unit_dir)
     hosted = sim_decks_host_files.capture(unit, unit_dir=unit_dir, run_deck=run_deck)
     diagnostics: list[dict[str, str]] = []
+    watch = sim_decks_kill.Watch(pool_context)
     started = time.monotonic()
     spawn = _spawn_engine(
         [ngspice_binary, "-b", run_deck],
@@ -719,8 +723,10 @@ def run_deck_unit(
         diagnostics=diagnostics,
         binary=ngspice_binary,
         env=sim_include_env.engine_env(unit.get("pdk_root")),
+        on_reaped=watch.engine_gone,
     )
     duration_s = round(time.monotonic() - started, 3)
+    killed = watch.stop(spawn)
     if spawn.timed_out:  # the streams are final: put their observation on it
         sim_decks_timeout.observe(diagnostics, spawn.stdout)
 
@@ -732,7 +738,7 @@ def run_deck_unit(
     )
     if engine_version is None and (spawn.exit_code is not None or spawn.timed_out):
         engine_version = _probe_engine_version("ngspice", ngspice_binary)
-    status = _grade_unit(spawn, diagnostics)
+    status = _grade_unit(spawn, diagnostics, killed)
     status, reduced = sim_decks_reduce.after_engine(
         unit,
         run_dir=unit_dir,
@@ -765,6 +771,7 @@ def run_deck_unit(
         "host_resolved_files": hosted,
         "diagnostics": diagnostics,
         **reduced,
+        **watch.fields(),
     }
     sim_decks_record.write_unit_record(
         report_dir,
@@ -813,31 +820,6 @@ def _load_complete_unit(
     return {**result, "resumed": True}
 
 
-class _EngineSpawn:
-    """What one engine invocation produced: raw stream bytes (empty on a
-    spawn failure), the exit code (``None`` when it never ran), and whether
-    the unit's timeout killed it."""
-
-    def __init__(
-        self,
-        *,
-        stdout: bytes | None,
-        stderr: bytes | None,
-        exit_code: int | None,
-        timed_out: bool,
-    ) -> None:
-        self.stdout = stdout or b""
-        self.stderr = stderr or b""
-        self.stdout_sha256 = (
-            hashlib.sha256(stdout).hexdigest() if stdout is not None else None
-        )
-        self.stderr_sha256 = (
-            hashlib.sha256(stderr).hexdigest() if stderr is not None else None
-        )
-        self.exit_code = exit_code
-        self.timed_out = timed_out
-
-
 def _spawn_engine(
     argv: list[str],
     *,
@@ -847,15 +829,17 @@ def _spawn_engine(
     binary: str,
     env: Mapping[str, str] | None = None,
     stream_dir: str | None = None,
+    on_reaped: Callable[[], None] = lambda: None,
 ) -> _EngineSpawn:
     """Run ``ngspice -b <deck>`` in ``unit_dir``, its stdout and stderr going
     straight into ``stream_dir``'s (default ``unit_dir``) ``stdout.bin`` /
     ``stderr.bin`` (issue #10199):
     both are open before the engine spawns and are written as it prints, so a
     runner killed from outside still leaves the transcript in the uploaded
-    tree. Read back once it is gone, never reopened for writing. A timeout
-    keeps the partial output; a spawn failure records a diagnostic and leaves
-    both empty. Never raises for anything the engine (or its absence) did."""
+    tree. Read back once it is gone, never reopened for writing;
+    ``on_reaped`` is called in between. A timeout keeps the partial output; a
+    spawn failure records a diagnostic and leaves both empty. Never raises for
+    anything the engine (or its absence) did."""
     exit_code: int | None = None
     timed_out = False
     stream_dir = stream_dir or unit_dir
@@ -883,11 +867,13 @@ def _spawn_engine(
             if exit_code is None:  # timed out, or the runner was interrupted
                 process.kill()
                 process.wait()
+        on_reaped()
     return _EngineSpawn(
         stdout=_read_stream(stream_dir, DECK_STDOUT_FILENAME),
         stderr=_read_stream(stream_dir, DECK_STDERR_FILENAME),
         exit_code=exit_code,
         timed_out=timed_out,
+        peak_rss_bytes=engine_peak_rss_bytes(process),
     )
 
 
@@ -986,6 +972,7 @@ def _run_decks_local(
     backend: str,
     ngspice_init: tuple[str, ...] = (),
     prune_staged_includes: bool = False,
+    pool_context: sim_decks_kill.Context | None = None,
 ) -> dict[str, Any]:
     """Run every unit locally -- serially for ``backend="local"`` (one unit
     at a time, results strictly in request order) or across a bounded
@@ -1002,6 +989,7 @@ def _run_decks_local(
         ngspice_binary=ngspice_binary,
         ngspice_init=ngspice_init,
         prune_staged_includes=prune_staged_includes,
+        pool_context=pool_context,
     )
     if max_workers <= 1 or len(units) <= 1:
         for index, unit in enumerate(units):
@@ -1587,6 +1575,7 @@ def run_deck_request(
         backend=backend,
         ngspice_init=launch.init,
         prune_staged_includes=prune_staged_includes,
+        pool_context=sim_decks_kill.bind_context(workers, request),
     )
     report["environment"].update(pool_env)
     if pending:
