@@ -306,6 +306,16 @@ def _v3_exact_width_findings(
     return found
 
 
+def _v3_landing_findings(
+    kdb: Any, m4: Any, v3: Any, dbu_um: float
+) -> set[tuple[Any, ...]]:
+    """The ``V3.M4.AUX.2`` descriptors of :func:`_family_violations` alone:
+    the part of every horizontal edge of a V3 overlapping ``m4`` that lies
+    on no horizontal edge of it."""
+    _found, h_edges = _across_findings(kdb, list(m4.each()), dbu_um)
+    return _v3_exact_width_findings(kdb, v3, m4, h_edges)
+
+
 def _family_violations(
     kdb: Any, m4: Any, v3: Any, dbu_um: float
 ) -> set[tuple[Any, ...]]:

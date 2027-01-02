@@ -125,6 +125,7 @@ def _seconds(targets: int, background: int, monkeypatch) -> tuple[float, float]:
         "targets": targets,
         "repaired": targets,
         "left": 0,
+        "left_by_class": dict.fromkeys(m4_grid._LEFT_CLASSES, 0),
     }
     return total, spent["repairs"]
 

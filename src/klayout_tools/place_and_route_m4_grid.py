@@ -41,6 +41,12 @@ repair_power_stack` (#6909) repairs what it owns:
 * **Report, never force.** A target no candidate repairs safely is
   counted in ``left`` and stays exactly what the packaged ASAP7 deck
   flags (``klt drc --engine klayout --deck-file``).
+* **Say which kind is left.** ``left_by_class`` counts every unrepaired
+  target once, under the first class of :data:`_LEFT_CLASSES` that fits
+  (issue #12571): one its own V3 pins whatever stands around it -- with
+  a V4 stacked on that V3, or without -- then one a neighbouring M4
+  conductor refused a band of, then anything else. The class is read off
+  the merged geometry and changes no decision.
 
 Every question a candidate asks is about the nanometres around its target,
 so each is answered from an index of the layer near the band -- the patched
@@ -84,6 +90,7 @@ from .place_and_route_m4_grid_rules import (
     _family_violations,
     _is_target,
     _nm_to_dbu,
+    _v3_landing_findings,
 )
 from .place_and_route_post_route import post_route_count, post_route_note
 from .place_and_route_power_stack_index import PatchedLayer
@@ -98,6 +105,20 @@ _REACH_NM = 48.0
 
 _LEF_LAYERS = ("M4", "V3")
 
+#: The classes ``left_by_class`` counts an unrepaired target under, in the
+#: order :func:`_left_class` tries them; a target is counted under the
+#: first that fits, so the counts add up to ``left`` (issue #12571).
+#:
+#: * ``v3_v4_stack`` -- the target's own V3 pins it (:func:`_v3_pins`) and
+#:   a V3 and a V4 overlap each other on it: a stacked landing.
+#: * ``v3_only`` -- the target's own V3 pins it and no V4 is stacked on a
+#:   V3 of it.
+#: * ``neighbour_spacing`` -- no V3 pins it, and the ``M4.S.1``/``S.2``
+#:   ring of at least one candidate band held another M4 conductor.
+#: * ``other`` -- neither: a foreign cut or pin label under every patch,
+#:   another rule of the family, or no candidate band at all.
+_LEFT_CLASSES = ("v3_v4_stack", "v3_only", "neighbour_spacing", "other")
+
 
 def _report(status: str, reason: str | None = None) -> dict[str, Any]:
     """The pass's report with nothing counted. A skipped pass measured no
@@ -110,6 +131,7 @@ def _report(status: str, reason: str | None = None) -> dict[str, Any]:
         "targets": 0,
         "repaired": 0,
         "left": 0,
+        "left_by_class": dict.fromkeys(_LEFT_CLASSES, 0),
         "v3_landing_check": v3_landing_report(
             "skipped" if status == "skipped" else "clean", reason
         ),
@@ -204,6 +226,55 @@ def _adds_family_violation(
     return bool(after - before)
 
 
+def _v3_pins(
+    kdb: Any, *, target: Any, bands: list[Any], v3: Any, dbu_um: float
+) -> bool:
+    """True when the V3 the target carries refuses every candidate band,
+    whatever stands around the target.
+
+    A band replaces the target by the band's own rectangle, so the only
+    horizontal M4 edges left under the target's cuts are the band's two.
+    ``V3.M4.AUX.2`` wants each horizontal V3 edge on one of them: a V3
+    edge that lies on the target's edge now and inside the band afterwards
+    is a violation the layout did not have, which is what refuses the band
+    in :func:`_adds_family_violation`. This asks that one rule of the
+    target and its own V3 alone -- no neighbour, no spacing ring -- so the
+    answer is the same for a target every band of which a neighbour
+    refused first."""
+    if not bands or v3.is_empty():
+        return False
+    before = _v3_landing_findings(kdb, target, v3, dbu_um)
+    return all(
+        _v3_landing_findings(kdb, kdb.Region(band), v3, dbu_um) - before
+        for band in bands
+    )
+
+
+def _left_class(
+    kdb: Any,
+    *,
+    poly: Any,
+    bands: list[Any],
+    ring_refused: bool,
+    cuts: tuple[_CutIndex, _CutIndex],
+    dbu_um: float,
+) -> str:
+    """The one class of :data:`_LEFT_CLASSES` an unrepaired target is
+    counted under. ``bands`` are the candidates that had metal to add and
+    ``ring_refused`` says whether the spacing ring of any of them held
+    another conductor.
+
+    Every answer is read off the merged geometry: the target polygon, the
+    merged V3 and V4 polygons overlapping it, and the M4 the ring met. It
+    says nothing of the DEF statement that drew any of them."""
+    target = kdb.Region(poly)
+    v3 = cuts[0].interacting(target).overlapping(target)
+    if _v3_pins(kdb, target=target, bands=bands, v3=v3, dbu_um=dbu_um):
+        v4 = cuts[1].interacting(target)
+        return "v3_only" if (v3 & v4 & target).is_empty() else "v3_v4_stack"
+    return "neighbour_spacing" if ring_refused else "other"
+
+
 def _repair_polygon(
     kdb: Any,
     *,
@@ -214,11 +285,12 @@ def _repair_polygon(
     cuts: tuple[_CutIndex, _CutIndex],
     labels: _LabelIndex,
     dbu_um: float,
-) -> Any | None:
+) -> tuple[Any | None, str | None]:
     """Draw the first safe band for one target polygon and return the
-    patch region that was inserted (``None`` when no candidate is
-    safe). ``layer`` holds the M4 as merged plus every patch drawn so far;
-    the caller adds the returned patch to it."""
+    patch region that was inserted with ``None``, or -- when no candidate
+    is safe -- ``None`` with the class the target is left under
+    (:func:`_left_class`). ``layer`` holds the M4 as merged plus every
+    patch drawn so far; the caller adds the returned patch to it."""
     grid = _nm_to_dbu(_GRID_NM, dbu_um)
     track = 2 * grid
     wmax = _nm_to_dbu(_MAX_WIDTH_NM, dbu_um)
@@ -226,11 +298,14 @@ def _repair_polygon(
     across = _nm_to_dbu(_ACROSS_SPACE_NM, dbu_um)
     poly_region = kdb.Region(poly)
     bbox = poly.bbox()
+    bands: list[Any] = []
+    ring_refused = False
     for bottom, top in _candidate_bands(bbox, grid, track, wmax):
         band_box = kdb.Box(bbox.left, bottom, bbox.right, top)
         patch = kdb.Region(band_box) - poly_region
         if patch.is_empty():
             continue
+        bands.append(band_box)
         # The band together with the S.1/S.2 spacing ring around it must
         # hold no other M4 polygon: the patch can only ever merge with
         # the conductor it repairs, and no new spacing pair appears at
@@ -238,6 +313,7 @@ def _repair_polygon(
         # lies outside the target, so any M4 in it is another conductor's.
         zone = kdb.Region(band_box.enlarged(along, across)) - poly_region
         if not (zone & layer.near(zone.bbox())).is_empty():
+            ring_refused = True
             continue
         if (
             any(
@@ -258,8 +334,15 @@ def _repair_polygon(
             continue
         for piece in patch.each():
             top_cell.shapes(m4_index).insert(piece)
-        return patch
-    return None
+        return patch, None
+    return None, _left_class(
+        kdb,
+        poly=poly,
+        bands=bands,
+        ring_refused=ring_refused,
+        cuts=cuts,
+        dbu_um=dbu_um,
+    )
 
 
 def _contacts(kdb, layout, top_cell, lef_to_gds):
@@ -306,7 +389,7 @@ def _repair_targets(
     lookups = (_CutIndex(cuts[0]), _CutIndex(cuts[1]))
     pins = _LabelIndex(kdb, labels)
     for done, poly in enumerate(targets, start=1):
-        patch = _repair_polygon(
+        patch, left_class = _repair_polygon(
             kdb,
             top_cell=top_cell,
             m4_index=m4_index,
@@ -318,6 +401,7 @@ def _repair_targets(
         )
         if patch is None:
             report["left"] += 1
+            report["left_by_class"][left_class] += 1
         else:
             for piece in patch.each():
                 layer.add(piece)
@@ -337,7 +421,9 @@ def repair_m4_grid(
     """Repair off-grid ASAP7 M4 and count repaired and remaining targets.
 
     Each accepted band preserves clearance to other M4 conductors, existing
-    V3 and V4 connectivity and M4 pin membership. ``v3_landing_check`` then
+    V3 and V4 connectivity and M4 pin membership. ``left_by_class`` splits
+    ``left`` by :data:`_LEFT_CLASSES`; every count of it is 0 on a report
+    that left nothing, a skipped one included. ``v3_landing_check`` then
     counts the V3 cuts that fail ``V3.M4.AUX.2`` on the M4 the pass leaves,
     whether or not any of them sits on a target (issue #12601).
     """

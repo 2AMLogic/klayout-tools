@@ -172,6 +172,12 @@ def test_repaired_geometry_and_report_are_what_the_whole_layer_implementation_dr
         "targets": 8,
         "repaired": 5,
         "left": 3,
+        "left_by_class": {
+            "v3_v4_stack": 0,
+            "v3_only": 1,
+            "neighbour_spacing": 1,
+            "other": 1,
+        },
         # The one V3 of the fixture has its edges on its wire's, and that
         # wire is left as drawn (issue #12601).
         "v3_landing_check": v3_landing_report("clean"),
@@ -274,7 +280,14 @@ def test_indexed_pass_matches_the_whole_layer_implementation_on_random_layouts()
             if repair is repair_m4_grid:
                 assert report["v3_landing_check"] == landings, seed
                 landing_cuts += landings["cuts"]
-        assert results[0][0] == results[1][0], seed
+        # The oracle predates the breakdown (issue #12571) and leaves it at
+        # zero: every count it does keep is the same, and the indexed
+        # pass's classes add up to what it left.
+        classes = results[0][0]["left_by_class"]
+        assert sum(classes.values()) == results[0][0]["left"], seed
+        assert results[0][0] | {"left_by_class": None} == results[1][0] | {
+            "left_by_class": None
+        }, seed
         assert (results[0][1] ^ results[1][1]).is_empty(), seed
         for key in totals:
             totals[key] += results[0][0][key]

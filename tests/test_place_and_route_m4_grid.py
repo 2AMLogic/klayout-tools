@@ -29,6 +29,7 @@ from klayout_tools._layout import write_layout
 from klayout_tools.decks.asap7_rules import DECK_PATH
 from klayout_tools.drc import run_drc_klayout_engine
 from klayout_tools.place_and_route_m4_grid import (
+    _LEFT_CLASSES,
     repair_m4_grid,
 )
 from klayout_tools.place_and_route_m4_grid_rules import (
@@ -46,6 +47,9 @@ DBU = 0.00025
 M4 = (40, 0)
 V3 = (35, 0)
 LEF_TO_GDS = {"M4": M4, "V3": V3}
+
+#: ``left_by_class`` of a report that left nothing (issue #12571).
+NONE_LEFT = dict.fromkeys(_LEFT_CLASSES, 0)
 
 _needs_klayout = pytest.mark.skipif(
     shutil.which("klayout") is None,
@@ -159,6 +163,7 @@ def test_a_pure_w3_rectangle_is_a_target_and_is_repaired():
         "targets": 1,
         "repaired": 1,
         "left": 0,
+        "left_by_class": NONE_LEFT,
         "v3_landing_check": v3_landing_report("clean"),
     }
     # The 120 nm (5 x 24) band starting one grid step below: the most
@@ -216,6 +221,7 @@ def test_wire_merged_with_an_on_track_neighbour_becomes_one_clean_band():
         "targets": 1,
         "repaired": 1,
         "left": 0,
+        "left_by_class": NONE_LEFT,
         "v3_landing_check": v3_landing_report("clean"),
     }
     assert b.merged(M4) == [kdb.Box(0, _nm(53976), _nm(700), _nm(54048))]
@@ -372,6 +378,7 @@ def test_blocked_target_stays_what_the_deck_flags(tmp_path):
         "targets": 1,
         "repaired": 0,
         "left": 1,
+        "left_by_class": NONE_LEFT | {"neighbour_spacing": 1},
         "v3_landing_check": v3_landing_report("clean"),
     }
     after = tmp_path / "blocked-repaired.gds"

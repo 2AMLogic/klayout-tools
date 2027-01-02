@@ -235,6 +235,10 @@ def test_from_def_json_counts_each_affected_v3_once(
     repair = report["m4_grid_repair"]
     assert (repair["targets"], repair["repaired"], repair["left"]) == grid
     assert repair["targets"] == repair["repaired"] + repair["left"]
+    # What is left is the off-track V3/V4 stack (issue #12571); a repaired
+    # pad whose cut still fails is in no class of it.
+    left_classes = {name: n for name, n in repair["left_by_class"].items() if n}
+    assert left_classes == ({"v3_v4_stack": grid[2]} if grid[2] else {})
     assert repair["v3_landing_check"] == {
         "status": "violations" if cuts else "clean",
         "reason": None,

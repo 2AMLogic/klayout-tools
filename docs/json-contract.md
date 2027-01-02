@@ -5341,6 +5341,15 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   each printed Spot error code to a positive integer count for the final
   launch call. It is `{}` for other limits or when no pool rows were printed.
   See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
+- When a split deck-list or corner `--submit-only` exits 1 with
+  `batch_no_capacity` or `batch_concurrency_cap`, check `error.launched_job_ids`
+  before retrying. This array lists the string job IDs of all `launched` shards
+  in shard index order, including launches from earlier attempts. It excludes
+  `pending`, `submitted`, `launching` and `collected` rows and is absent when
+  no shard is `launched`. The IDs confirm launch only, regardless of current
+  job status. Eligible `--report-out` and implicit `report.json` copies carry
+  the same evidence. Keep the shard map and retry in the same `-o` directory
+  to avoid duplicate jobs.
 - When a single-job corner or deck-list `--submit-only` launch ends with
   `batch_no_capacity` or `batch_concurrency_cap`, `error.job_id` is the
   string ID of the uploaded job. `error.jobs_prefix` is its resolved jobs
