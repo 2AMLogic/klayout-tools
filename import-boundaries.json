@@ -1686,6 +1686,14 @@
         "klayout_tools.rescale"
       ]
     },
+    "restore_cells": {
+      "kind": "verb",
+      "description": "Copy unchanged GDSII structures from a source library into a merged stream.",
+      "modules": [
+        "klayout_tools.cli.restore_cells_cmd",
+        "klayout_tools.restore_cells"
+      ]
+    },
     "ring_check": {
       "kind": "verb",
       "description": "`klt ring_check` implementation: core modules plus CLI adapter.",
@@ -3299,6 +3307,11 @@
       "consumer": "rescale",
       "exporter": "gen_compose",
       "reason": "Issue #10340: `klt rescale` runs the same exact refuse-don't-round dbu measurement and rescale `klt gen-compose` applies per block (`gen_compose_dbu.rescale_stream`), over a whole existing stream."
+    },
+    {
+      "consumer": "restore_cells",
+      "exporter": "cli-infra",
+      "reason": "The restore-cells command uses the shared text and JSON output helpers."
     },
     {
       "consumer": "ring_check",

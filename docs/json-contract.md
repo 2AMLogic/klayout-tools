@@ -6685,6 +6685,13 @@ JSON changes — and follows the rules above:
 
 See [`cli/cut.md`](cli/cut.md).
 
+### `klt restore-cells` (issue #12614)
+
+[`klt restore-cells`](cli/restore-cells.md) returns a version 1 report with
+the merged `file`, original `source` and verified `output` paths, and `cells`
+in first-requested order. A failed check exits `1` without publishing a
+copy. The merge and DRC reports are unchanged.
+
 ### `klt rescale` (issue #10340)
 
 `klt rescale` is a new stream-writing verb: it copies a GDSII/OASIS layout

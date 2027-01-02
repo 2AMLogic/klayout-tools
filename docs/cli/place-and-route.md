@@ -2697,6 +2697,12 @@ the request error.
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. The blockage binds the placer only: `tapcell` reads neither `halo` nor `keepout`, so tap cells, and the end caps at cut row ends, can land inside it (issue #10925) — `power.placed.tapcells_in_blockage`/`endcaps_in_blockage` count them. See "Macro keep-outs" below. |
 | `require_pins_on_track` | boolean \| omitted | Additive field (issue #10922). `true` fails the `floorplan` stage, before placement starts, when a routing track crosses none of the figures of any checked pin of this macro — the condition the detailed router reports as `DRT-0418`, for a pin it may then fail to connect. The error names the macro and the pins and carries the report in `error.macro_pin_tracks` with code `macro_pins_off_track`. Omitted (`false`) reports the pins in `stages[0].macro_pin_tracks` and `warnings` and changes nothing else: the origin is never moved. See "Macro pins on routing tracks" below. |
 
+The merge can reorder elements when writing GDSII. To isolate record order
+during verification, run [`klt restore-cells`](restore-cells.md) on the
+finished layout with the macro's original `gds` view as `--source`. This
+optional step writes a separate copy after checking that the selected cells
+are unchanged and the entire layout compares equal at zero tolerance.
+
 **Macros without a GDS view.** If every placement of a master omits
 `macros[].gds`, the merge still succeeds, and the master is normally empty in
 the merged GDS. Both `route` and `--from-def` add one `warnings[]` entry per

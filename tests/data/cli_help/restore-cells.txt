@@ -1,0 +1,13 @@
+Copy named structures byte for byte from a source GDSII library into a copy of
+a merged layout. Write the result only if the entire hierarchy compares equal
+at zero tolerance. See docs/cli/restore-cells.md.
+
+positional arguments:
+  file path to the merged GDSII layout
+
+options:
+  -h, --help show this help message and exit
+  --source SOURCE path to the original GDSII library
+  --cell NAME exact cell name to restore (repeat for each structure)
+  -o, --output OUTPUT separate uncompressed GDSII output path
+  --format {text,json} output format (default: text)
