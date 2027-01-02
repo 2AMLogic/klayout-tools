@@ -154,6 +154,13 @@ optional. An unknown field or a malformed one fails the whole manifest.
   entry's `producer` becomes the current run's. `put --keep-existing-producer`
   leaves the existing entry as it is instead (see
   [Merging into an existing manifest](#merging-into-an-existing-manifest---keep-existing-producer)).
+- On POSIX, a manifest `put` creates has the permissions of any file created
+  in that directory: `0666` less the umask (`0664` under `0002`, `0644` under
+  `0022`, `0600` under `0077`), or what the directory's default ACL gives. A
+  merge keeps the permission bits of the manifest it replaces, whatever the
+  umask: a `0664` manifest stays `0664`, and one narrowed to `0640` or `0600`
+  stays narrowed. The merged manifest is a new file moved over the old one, so
+  only those bits carry over, not the old file's owner, group or ACL.
 
 ## `put`
 
@@ -254,7 +261,8 @@ manifest is written to, or that file cannot be moved over the manifest. `put`
 then exits `1` with `error.code: "write_failed"`, the same code as a `get
 --all` output that cannot be written and the counterpart of the
 `unreadable_input` of a manifest that cannot be read. The manifest is left
-exactly as it was, no temporary file is left behind, and stdout stays empty;
+exactly as it was, contents and permissions, no temporary file is left behind,
+and stdout stays empty;
 the error goes to stderr as for any other failure. Its message names the
 manifest as it was passed and the OS reason:
 
