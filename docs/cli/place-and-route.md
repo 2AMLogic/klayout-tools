@@ -7891,10 +7891,11 @@ pair, the merge checks all four conditions before filling the gap.
 
 Otherwise the hit stays in `tip_check`. No request field controls it, and
 `--from-def` applies it to a committed routed DEF. On `AO21x2` the three
-landings, upright and mirrored, go from one `M1.S.5` marker to a clean
-packaged-deck run (`82a03bff…`, KLayout 0.30.12), on the library cell with all
-its layers as well as on the M1 fixture in
-`tests/test_place_and_route_via_tip_notch.py`.
+landings, upright and mirrored, each went from one `M1.S.5` marker to a
+clean deck run. This held for the library cell with all its layers and for
+the M1 fixture in `tests/test_place_and_route_via_tip_notch.py`. The
+2027-01-02 runs used KLayout 0.30.12 and the packaged `asap7.drc`
+(SHA-256 `8f7edc4d0b4926d1234bd3d39d54a37a9fddd58779f620707a187453b8b6095d`).
 
 The rule is not specific to `M1.S.5`. A pad that faces its own conductor
 across a notch is filled the same way when the pair is `M1.S.2` or `M1.S.4`,
@@ -7995,17 +7996,18 @@ in both upright and flipped rows. Two of the three `M1.S.2` pairs are
 pad-free. The remaining `M1.S.2` pair, which is the `AOI21xp33` notch, and the
 one `M1.S.4` pair touch pads.
 
-The packaged deck (`82a03bff…`, KLayout 0.30.12) gives the following
-counts before and after `trim_via_pads`. The second row uses all six
-variants from #11090 with the public cells and top-level via instances.
+Both rows were re-measured on 2027-01-02 before and after `trim_via_pads`
+with the [#12600 notch fill](#asap7-same-pin-notch-issue-12600), KLayout
+0.30.12 and the same packaged `asap7.drc` (SHA-256 `8f7edc4d…`). The second
+row uses all six variants from #11090 with the public cells and top-level
+via instances.
 
 | Geometry | `M1.S.2` before → after | `M1.S.4` before → after | `V1.M1.EN.1` before → after |
 | --- | ---: | ---: | ---: |
 | Pin-outline fixture (each orientation) | 3 → 2 | 1 → 1 | 2 → 0 |
 | Six public-cell variants | 4 → 3 | 3 → 3 | 4 → 0 |
 
-Both rows were re-measured on 2027-01-02 with the #12600 notch fill. The
-#11085 enclosure fallback adds 2 nm of M1 beside the B cut in the fixture, and
+The #11085 enclosure fallback adds 2 nm of M1 beside the B cut in the fixture, and
 the fill of the `AOI21xp33` notch (`m1_landing_notches_filled` 1) is also the
 A2 cut's missing enclosure. Together they clear both enclosure markers and
 the A2 pin's `M1.S.2`. The other three tip boxes and their `via_pad` flags

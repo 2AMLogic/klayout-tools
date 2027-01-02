@@ -25,7 +25,7 @@ from .place_and_route_via_tip_edges import (
     _on_pad_side,
     _wire_end,
 )
-from .place_and_route_via_tip_notch import notch_fill
+from .place_and_route_via_tip_notch import landing_gap, notch_fill
 
 #: Granularity of the search for the smallest retraction of a facing wire tip.
 _RETRACT_STEP_NM = 1.0
@@ -196,6 +196,15 @@ def _repair_pair(kdb, pair, landings, sides, metal, protected, dbu, mode, lef_st
     """``(added metal, "pad" | "wire" | "edge" | "notch")`` or ``None``."""
     if not pair.first.is_parallel(pair.second):
         return None
+    full_side = pair.first.bbox() in landings or pair.second.bbox() in landings
+    # Without a full landing side only a fill can resolve S.2/S.4. Check the
+    # facing span before fetching a whole rail and every tip along it per pair.
+    if (
+        mode in ("s2", "s4")
+        and not full_side
+        and landing_gap(kdb, pair, sides.eligible) is None
+    ):
+        return None
     # Drawn lengths are whole tech LEF dbu, whatever the layout is held at.
     target = _nm_to_dbu_ceil(_SHORT_MAX_NM, dbu * lef_step) * lef_step
     window = kdb.Region(pair.bbox().enlarged(2 * target))
@@ -206,14 +215,11 @@ def _repair_pair(kdb, pair, landings, sides, metal, protected, dbu, mode, lef_st
     if pair.first not in boundary or pair.second not in boundary:
         return None
     vertical = pair.first.p1.x == pair.first.p2.x
-    full_side = pair.first.bbox() in landings or pair.second.bbox() in landings
     trials = ()
-    if mode == "s3":
-        # The other way round: neither edge is a pad side, one is what a pad
-        # left of a longer edge.
-        if not full_side:
-            trials = _cut_edge_strips(kdb, pair, sides.placed, boundary, dbu)
-    elif full_side:
+    if mode == "s3" and not full_side:
+        # Neither edge is a pad side. One is what a pad left of a longer edge.
+        trials = _cut_edge_strips(kdb, pair, sides.placed, boundary, dbu)
+    elif mode != "s3" and full_side:
         trials = _trial_sources(kdb, pair, landings, sides.placed, nearby, dbu, mode)
     elif mode == "s5":
         wire = _notch_wire(kdb, pair, sides, nearby, dbu)

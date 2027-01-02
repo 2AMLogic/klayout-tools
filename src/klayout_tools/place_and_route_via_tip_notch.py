@@ -34,6 +34,19 @@ def _facing_gap(kdb, pair):
     return gap if low < high and near < far else None
 
 
+def landing_gap(kdb, pair, eligible_sides):
+    """The facing gap if a single-cut V1 landing bounds part of it."""
+    gap = _facing_gap(kdb, pair)
+    if gap is None:
+        return None
+    # The pair holds whole edges. A pad elsewhere on a long wire cannot
+    # qualify a notch outside the pad's span.
+    spans = (edge.clipped(gap) for edge in (pair.first, pair.second))
+    if any(_on_pad_side(kdb, span, eligible_sides) for span in spans if span):
+        return gap
+    return None
+
+
 def notch_fill(kdb, pair, eligible_sides, nearby, protected):
     """The M1 that fills the notch between ``pair``'s two edges, or ``None``.
 
@@ -49,20 +62,14 @@ def notch_fill(kdb, pair, eligible_sides, nearby, protected):
     * ``protected`` accepts it: no passive marker, no M1 pin label and no cut
       other than one already inside that conductor, which it may abut.
     """
-    gap = _facing_gap(kdb, pair)
+    gap = landing_gap(kdb, pair, eligible_sides)
     if gap is None:
-        return None
-    # The pair holds whole edges. A pad elsewhere on a long wire cannot
-    # qualify a notch outside the pad's span.
-    edges = pair.first, pair.second
-    spans = (edge.clipped(gap) for edge in edges)
-    if not any(_on_pad_side(kdb, span, eligible_sides) for span in spans if span):
         return None
     fill = kdb.Region(gap)
     conductor = nearby.interacting(fill)
     if conductor.count() != 1 or not (conductor & fill).is_empty():
         return None
-    if not set(edges) <= set(conductor.edges().each()):
+    if not {pair.first, pair.second} <= set(conductor.edges().each()):
         return None
     if protected(fill, conductor):
         return None
