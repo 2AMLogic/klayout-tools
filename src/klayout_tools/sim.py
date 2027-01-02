@@ -5410,6 +5410,7 @@ def _no_value_measurement(
     meas_errors: dict[str, str],
     *,
     save_mode: str,
+    missing_helper: str | None = None,
     too_few_points: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
     """``(result, diagnostic, attributed)`` for a scalar measurement whose log
@@ -5422,7 +5423,9 @@ def _no_value_measurement(
     if spec.get("optional") is True and sim_on_absent.is_legitimately_absent(cause):
         result, diagnostic = _absent_measurement(spec)
         return result, diagnostic, cause is not None
-    message = _no_value_message(spec, save_mode=save_mode)
+    message = _no_value_message(
+        spec, save_mode=save_mode, missing_helper=missing_helper
+    )
     if cause is not None:
         message += sim_cause._cause_suffix(cause)
     elif too_few_points and spec.get("spice"):
@@ -5594,27 +5597,16 @@ def _effective_save_mode(save_mode: str, diagnostics: list[dict[str, Any]]) -> s
 
 
 def _no_value_message(
-    spec: dict[str, Any], *, save_mode: str = DEFAULT_SAVE_MODE
+    spec: dict[str, Any],
+    *,
+    save_mode: str = DEFAULT_SAVE_MODE,
+    missing_helper: str | None = None,
 ) -> str:
-    """The ``code: "measurement"`` diagnostic text for a measurement that
-    came back with no value.
+    """Keep the default ``spice`` wording stable for saved evidence. An ``expr``
+    can fail to resolve or print a table instead of a scalar (#2533).
 
-    Byte-identical to pre-#2533 for a ``spice`` (``.meas`` card)
-    measurement -- callers and committed evidence records match on that
-    string. An ``expr`` measurement gets the two causes named instead,
-    because they are *its* failure modes and neither is visible in the
-    generic wording: the expression did not resolve at all (ngspice logs its
-    own ``Error: RHS "..." invalid`` for that), or it resolved to a
-    multi-point vector, which ``print`` renders as an indexed table rather
-    than the ``<name> = <value>`` line the harvest reads. Both are the
-    single most likely first-use mistake with this field, and the raw log
-    alone does not distinguish "your expression is wrong" from "this node
-    does not exist".
-
-    Under ``options.save_mode: "netlist"`` (issue #2732) the message gains a
-    trailing hint naming the opt-out, because the most likely cause there is
-    a signal the netlist's own ``.save`` cards no longer retain. The default
-    mode's text is unchanged.
+    Under netlist saves (#2732), distinguish a missing ngspice par() helper
+    from a missing input vector using the failed card's log evidence (#12556).
     """
     name = spec["name"]
     if spec.get("expr") is None:
@@ -5630,7 +5622,10 @@ def _no_value_message(
         )
         message += unsupported_function_hint(spec["expr"])
     if save_mode == "netlist":
-        message += SAVE_MODE_NETLIST_NO_VALUE_HINT
+        hint = sim_par_call_cap.missing_helper_hint(
+            spec.get("spice") or "", missing_helper
+        )
+        message += hint or SAVE_MODE_NETLIST_NO_VALUE_HINT
     return message
 
 

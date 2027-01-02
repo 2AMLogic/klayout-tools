@@ -13157,6 +13157,24 @@ Both measurements resolve and the waveform carries `time` and `v(out)` but
 not `v(in)`; adding a measurement on `v(in)` would report it as an error.
 Without `save_mode` (or with `"all"`), `v(in)` is retained as before.
 
+**Hand-written `par()` measurements.** Even with `.save v(out)`, a card such
+as `.meas tran vout_mv FIND par('v(out)*1e3') AT=5u` reads a separate helper
+vector that ngspice generates for the expression. If the helper is unsaved,
+the `measurement` diagnostic names it. Its number depends on deck order, so
+adding `v(pa_00)` to `.save` can break when another `par()` comes first.
+
+To keep the saved set small, put the expression on a named behavioral B
+source in the netlist and save its output alongside the original signal.
+
+```spice
+Bscaled scaled 0 V = 'v(out)*1e3'
+.save v(out) v(scaled)
+```
+
+Then use `.meas tran vout_mv FIND v(scaled) AT=5u` in `measurements[].spice`.
+The divider above gives 500 mV. With no `.save` card, ngspice's default
+saved set already includes the `par()` helper.
+
 The option is honored by `local`, `local-parallel`, `hosts > 1` local shards
 and the fail-fast probe. For `remote`/`batch` it rides the forwarded request
 document (single job and every shard alike) and is applied by the worker's
