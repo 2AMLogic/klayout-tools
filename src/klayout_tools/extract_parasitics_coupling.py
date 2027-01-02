@@ -23,7 +23,7 @@ from .extract_cap_top_plate import (
     add_shielded_landing_deductions,
     capacitor_plate_masks,
 )
-from .extract_parasitics_neighbours import neighbour_index
+from .extract_parasitics_neighbours import PairOverlaps, neighbour_index
 from .extract_progress_phases import (
     checked,
     detail,
@@ -92,6 +92,8 @@ def _accumulate_level_pair(
     # Positions come back ascending: the accumulators are filled in the order
     # the full walk filled them, so every float sum is unchanged.
     near = neighbour_index([region_b for _net, _id, region_b in upper_items])
+    # Cut an operand far larger than its partner down to near it first (#12653).
+    overlaps = PairOverlaps()
     for net_a, region_a in lower_nets.items():
         # Before the first look at its geometry, which may be slow already.
         item = f"{pair}, net {quoted(spice_safe_net_name(net_a.expanded_name()))}"
@@ -105,7 +107,7 @@ def _accumulate_level_pair(
         for net_b, id_b, region_b in checked(item, candidates):
             if not _bbox_overlap(bbox_a, region_b.bbox()):
                 continue
-            overlap = region_a & region_b
+            overlap = overlaps.overlap(net_a, region_a, net_b, region_b)
             if overlap.is_empty():
                 continue
             # A fully masked overlap is empty, so the area check below
@@ -147,17 +149,14 @@ def compute_vertical_coupling(
     metal levels ``(i, i+1)`` with a curated ``parasitics_deck.metal_overlaps``
     coefficient, and each pair of *distinct* nets with geometry on that pair
     of levels, the area of ``net_a``'s shapes on level ``i`` intersected with
-    ``net_b``'s shapes on level ``i+1`` (a plain ``Region & Region`` boolean
-    on KLayout's own already-registered per-net regions, run only for the
-    pairs a box-tree query returns -- no halo) becomes a coupling capacitance
-    ``overlap_area_um2 * metal_overlaps[i]`` between ``net_a`` and ``net_b``,
-    subtracted from *both* nets' ground area term on their own respective level
-    (``net_a``'s on level ``i``, ``net_b``'s on level ``i+1``) -- charge is
-    *moved*, never duplicated. Same-net overlap (a via stack tying one net's
-    own two levels together) is excluded by construction: coupling is only ever
-    computed between two *distinct* nets, so a net's own via stack contributes
-    nothing here (it is ordinary connectivity, already merged into one net
-    upstream).
+    ``net_b``'s shapes on level ``i+1`` (a ``Region & Region`` boolean on
+    KLayout's own per-net regions, for the pairs a box-tree query returns, an
+    operand far larger than its partner cut down first to the polygons near it
+    -- the same overlap, as it can lie only on those; issues #12187, #12653)
+    becomes a coupling capacitance ``overlap_area_um2 * metal_overlaps[i]``
+    between ``net_a`` and ``net_b``, subtracted from *both* nets' ground area
+    term on their own respective level (``net_a``'s on level ``i``, ``net_b``'s
+    on level ``i+1``) -- charge is *moved*, never duplicated.
 
     The per-level deduction is the **geometric union** of every partner's
     overlap region with that net on that level, not the sum of their areas:
@@ -186,8 +185,8 @@ def compute_vertical_coupling(
 
     Pairs are keyed by net id, never by name: two *distinct* nets can share
     one layout label and are still a real pair -- a capacitor between two
-    distinct nodes (issue #9516) -- so only a net's overlap with *itself*
-    is skipped, as above.
+    distinct nodes (issue #9516). Only a net's overlap with *itself* is
+    skipped: its own via stack is ordinary connectivity, not coupling.
 
     Returns ``(deduction_regions, coupling_ff, coupling_levels)``:
     ``coupling_ff[pair_key]`` / ``coupling_levels[pair_key]`` are one
