@@ -222,7 +222,7 @@ def test_run_scoped_bus_port_source_drop_reports_the_dut_sourced_entries(
         lambda: types.SimpleNamespace(get_runner=lambda name: runner),
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
     request = tmp_path / "request.json"
     request.write_text(
         json.dumps(

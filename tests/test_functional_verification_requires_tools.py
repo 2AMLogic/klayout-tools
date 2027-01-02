@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import stat
 from pathlib import Path
 
@@ -21,6 +20,7 @@ from test_functional_verification import (
     _FakeRunner,
     _setup_inputs,
     _stub_runner,
+    _write_proposals,
     _write_request,
 )
 
@@ -164,19 +164,6 @@ def test_omitted_or_empty_requires_tools_only_adds_empty_tools(
     assert response["environment"]["tools"] == []
 
 
-def test_mutations_run_checks_tools_before_anything_else(tmp_path):
-    bindir = tmp_path / "bin"
-    bindir.mkdir()
-    request_path = _request(tmp_path, bindir, [{"name": "nope"}])
-    proposals = tmp_path / "proposals.json"
-    proposals.write_text(
-        json.dumps({"scope": ["gcd.v"], "proposals": []}), encoding="utf-8"
-    )
-    with pytest.raises(FunctionalVerificationError) as info:
-        fv.run_functional_verification_with_mutations(request_path, str(proposals))
-    assert info.value.code == "missing_tool"
-
-
 _ICARUS_BANNER = "Icarus Verilog version 13.0 (stable) (v13_0)"
 
 
@@ -198,6 +185,26 @@ def _make_icarus_stub(bindir: Path) -> Path:
     )
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
+
+
+def test_mutations_report_unmet_tools_with_supported_cocotb(tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    _make_icarus_stub(bindir)
+    request = _request(
+        tmp_path, bindir, [{"name": "nope"}, {"name": "iverilog", "version": "12.0"}]
+    )
+    proposals = _write_proposals(
+        tmp_path / "proposals.json", {"scope": ["gcd.v"], "proposals": []}
+    )
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
+
+    with pytest.raises(FunctionalVerificationError) as info:
+        fv.run_functional_verification_with_mutations(request, proposals)
+
+    assert info.value.code == "missing_tool"
+    missing, mismatched = info.value.details["unmet_tools"]
+    assert missing["name"] == "nope"
+    assert mismatched["found"]["version"] == _ICARUS_BANNER
 
 
 def test_matching_iverilog_pin_is_probed_with_dash_v(tmp_path, monkeypatch):

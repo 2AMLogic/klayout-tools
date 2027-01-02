@@ -6,15 +6,47 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from typing import Any
 
-from ._provenance import sha256_file
+from packaging.specifiers import SpecifierSet
+from packaging.version import Version
 
+from ._provenance import sha256_file
+from .functional_verification_base import FunctionalVerificationError
+
+COCOTB_SPEC = ">=2.1.0,<2.2"
 _ENGINE_VERSION_COMMANDS = {
     "icarus": (["iverilog", "-V"], re.compile(r"Icarus Verilog version (\S+)")),
     "verilator": (["verilator", "--version"], re.compile(r"Verilator (\S+)")),
 }
 _TOOL_VERSION_ARGS = {argv[0]: argv[1] for argv, _ in _ENGINE_VERSION_COMMANDS.values()}
+
+
+def _cocotb_dependency_error(reason: str) -> FunctionalVerificationError:
+    return FunctionalVerificationError(
+        f"{reason} (interpreter: {sys.executable}). Install "
+        "`klayout-tools[functional-verification]` in this environment. For "
+        "`uv tool install`, `pipx install` or `uvx --from`, include the extra "
+        "on the install spec. For a source checkout, run "
+        "`uv sync --extra functional-verification`.",
+        code="missing_optional_dependency",
+    )
+
+
+def _check_cocotb_version(installed: str | None) -> None:
+    """The simulator observer uses cocotb 2.1's zero-argument PyGPI entry."""
+    if installed is None:
+        return
+    try:
+        version = Version(installed)
+    except ValueError:
+        # InvalidVersion or a component too long for Python's integer parser.
+        return
+    if version not in SpecifierSet(COCOTB_SPEC):
+        raise _cocotb_dependency_error(
+            f"cocotb {installed} is unsupported. klt requires cocotb{COCOTB_SPEC}"
+        )
 
 
 def _check_required_tool(

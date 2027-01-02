@@ -24,6 +24,9 @@ dependencies = [
     # Backs `klt kb validate` (src/klayout_tools/kb.py), so it's a runtime
     # dependency, not dev-only -- it was dev-only before that command existed.
     "jsonschema>=4.0",
+    # Check the optional cocotb runner against its PEP 440 requirement even
+    # when installed separately (cocotb 2.0.1 does not bring in packaging).
+    "packaging>=22",
     # Backs `attest: "yaml"` hygiene entries
     # (src/klayout_tools/signoff_attest_canonical_yaml.py, issue #5862):
     # parsing a workflow to hash its canonical form, so a comment-only edit

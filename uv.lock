@@ -1220,6 +1220,7 @@ source = { editable = "." }
 dependencies = [
     { name = "jsonschema" },
     { name = "klayout" },
+    { name = "packaging" },
     { name = "pyyaml" },
 ]
 
@@ -1281,6 +1282,7 @@ requires-dist = [
     { name = "mcp", marker = "extra == 'dev'", specifier = ">=2.0,<3" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.0,<3" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4,<3" },
+    { name = "packaging", specifier = ">=22" },
     { name = "pynec", marker = "extra == 'mom-cross-validation'", specifier = ">=2.3,<3" },
     { name = "pypeec", marker = "extra == 'mom-pypeec-cross-validation'", specifier = ">=5.8,<6" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },

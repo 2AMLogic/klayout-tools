@@ -315,7 +315,7 @@ def test_consumer_error_classes_and_precedence_preserved(
         lambda: types.SimpleNamespace(get_runner=lambda _n: object()),
     )
     monkeypatch.setattr(fv, "_engine_version", lambda _engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
     bad_net = tmp_path / "bad_net.v"
     bad_net.write_text("module broken (\n", encoding="utf-8")
     tb = tmp_path / "tb_mod.py"

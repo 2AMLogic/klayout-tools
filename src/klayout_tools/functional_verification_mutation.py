@@ -227,32 +227,14 @@ def run_functional_verification_with_mutations(
     module_path = os.path.realpath(target.module_path)
     parameters = _fv._resolve_parameters(request_doc.get("parameters"))
     env = _fv._resolve_env(request_doc.get("env"))
-    _fv._resolve_requires_tools(request_doc.get("requires_tools"), env)
     build_args = list(user_build_args)
     source_defines = _fv._resolve_source_defines(
         request_doc.get("options"), sources, request_dir
     )
 
     output_dir = _fv._resolve_output_dir(request_dir, output_dir)
-    # Issue #6762: `log_path` envelopes are relative to the request's repo (as
-    # the baseline run's are), never the cwd's. The logs are outputs: they
-    # follow the request's directory (#9460), so a relocated run's are
-    # `external` (#9510) and an ignored `.klt/` keeps its handle; a withheld
-    # handle is located relative to the request's directory (#11483).
-    log_envelope = functools.partial(
-        output_path_envelope, checkout=find_checkout_root(request_dir)
-    )
-    mutants_dir = os.path.join(output_dir, "mutants")
-    try:
-        os.makedirs(mutants_dir, exist_ok=True)
-    except OSError as exc:
-        raise _fv.FunctionalVerificationError(
-            f"could not create output directory '{mutants_dir}': {exc}"
-        ) from exc
-
-    # The baseline-must-pass gate (spike §3d): the exact same request the
-    # caller already used for an ordinary (non-mutation) run, reused
-    # unchanged -- see `docs/design/mutation-testing-spike.md` §3a.
+    # Let the ordinary baseline check cocotb before probing requires_tools
+    # (which can invoke iverilog -V) or creating any output directories.
     baseline = _fv.run_functional_verification(
         request,
         output_dir,
@@ -282,6 +264,22 @@ def run_functional_verification_with_mutations(
         module_path,
         baseline["environment"]["testbench_module"]["sha256"],
     )
+
+    # Issue #6762: `log_path` envelopes are relative to the request's repo (as
+    # the baseline run's are), never the cwd's. The logs are outputs: they
+    # follow the request's directory (#9460), so a relocated run's are
+    # `external` (#9510) and an ignored `.klt/` keeps its handle; a withheld
+    # handle is located relative to the request's directory (#11483).
+    log_envelope = functools.partial(
+        output_path_envelope, checkout=find_checkout_root(request_dir)
+    )
+    mutants_dir = os.path.join(output_dir, "mutants")
+    try:
+        os.makedirs(mutants_dir, exist_ok=True)
+    except OSError as exc:
+        raise _fv.FunctionalVerificationError(
+            f"could not create output directory '{mutants_dir}': {exc}"
+        ) from exc
 
     plan, doc_rejections = _resolve_mutation_proposals(
         proposal_records, scope, request_dir

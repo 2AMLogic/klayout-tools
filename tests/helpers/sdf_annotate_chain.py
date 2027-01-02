@@ -150,7 +150,7 @@ def run_command(
         lambda: types.SimpleNamespace(get_runner=lambda name: runner),
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
     exit_code = main(
         ["functional-verification", str(tmp_path / "request.json"), "--format", "json"]
     )
