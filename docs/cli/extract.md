@@ -5983,6 +5983,31 @@ right alongside the real top-level ports" failure mode, scoped specifically
 to a `klt place-and-route`-originated layout (it needs that DEF file to
 exist).
 
+**A record named differently from its net declares one port with two
+spellings (issue #12590).** A DEF pin record is `- <pinName> [+ NET
+<netName>] ... ;`. The declared set is keyed by the **net** name, which is
+what `def_pins` echoes and what a SPEF `*PORTS` list spells. The text a
+DEF→GDS merge draws on the port's pad is the **record** name, though, and the
+two differ whenever synthesis kept a port and the net driving it apart:
+
+```
+- in  + NET in    + DIRECTION INPUT  + USE SIGNAL ;
+- out + NET u.out + DIRECTION OUTPUT + USE SIGNAL ;
+```
+
+So a conductor carrying either `out` or `u.out` is the port `u.out`. It is
+promoted under whichever name it carries, and the declaration counts once
+even when both labels sit on one conductor. Which name the net ends up with
+decides what `klt lvs` can anchor: a pad labelled `out` writes `.SUBCKT top
+in out`, which pairs with a reference port `out`; one named `u.out` (by its
+label, or by the DEF net-name property under `--def-net-names`) writes
+`u_out`, which matches the reference's internal net and not its port. Before
+this, only `u.out` was accepted, so the pad labelled `out` was demoted and
+the port was missing from the `.SUBCKT`. A net name always stands for its
+own record: `- b + NET c` does not make the label `b` a spelling of `c` when
+another record's net is `b`. `--rename-declared-pins` still renames to net
+names only.
+
 `--def-pins` reuses `--pins`'s own any-component-label reconciliation
 (issue #1687) rather than a whole-string match. KLayout's flat extraction
 joins every distinct text label found on one electrical net into a single,
@@ -6124,7 +6149,38 @@ field, `null` unless the flag was given:
 `declared` is the size of the DEF's own `PINS` set, `promoted` how many of
 those names matched a promoted net's label set, and `unmatched` (sorted) the
 residue — the same names the "matched no promoted net's label set" warning
-already lists, without parsing prose.
+already lists, without parsing prose. All three count **net** names, one per
+declaration: two records on one net are one, and so is a record whose two
+names differ.
+
+`pin_names` (issue #12590) is present **only** when the DEF has a record
+named differently from its net, so a report on any other DEF is unchanged.
+It maps each such net name to its record name(s), sorted:
+
+```json
+"def_pin_promotion": {
+  "declared": 3,
+  "promoted": 2,
+  "unmatched": ["u.extra"],
+  "findings": [],
+  "pin_names": {"u.extra": ["extra"], "u.out": ["out"]}
+}
+```
+
+Read it two ways. It says which second spelling the run accepted for a
+declaration: here a pad labelled `out` counted as `u.out`. And it turns an
+`unmatched` net name back into the DEF pin a designer knows it by: the
+unpromoted port is the record `extra`. A net name absent from `pin_names` is
+its own record name.
+
+```
+$ jq -r '.def_pin_promotion | .pin_names as $p
+         | .unmatched[] | ($p[.] // [.])[]' report.json
+extra
+```
+
+The prose warning names both (`u.extra (pin extra)`), and `--check --rerun`
+reads `pin_names` back, since the `def_pins` echo holds net names alone.
 
 **`findings` is the `error`-severity part**, and it is scoped to one specific
 defect rather than to every unmatched name: a declared port whose pin-name
