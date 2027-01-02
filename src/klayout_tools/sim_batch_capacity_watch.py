@@ -45,9 +45,7 @@ def _heartbeat_interval_s() -> float:
 
 
 def refusal_reason(exc: BatchError, capacity_wait_s: float) -> str:
-    """Why a capacity refusal ended a shard's launch with no retry to follow
-    (issue #8558): the budget ran out after waiting, the run's run-wide
-    deadline was already spent when the shard started, or no wait was set."""
+    """Why this shard stopped waiting within its current budget (#8558)."""
     if capacity_wait_s <= 0:
         return "no capacity wait budget (one attempt)"
     if "exhausted" in str(exc):
@@ -299,6 +297,8 @@ class _CapacityWatch:
                 launched_at = sim_batch._utc_now()
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
+                if self.passes is not None:
+                    self.passes.refused[index] = job_id, exc, config
                 self.launch_abandoned(index, job_id, exc, config, early=early)
             raise
         self.launched(index)
@@ -312,6 +312,7 @@ class _CapacityWatch:
         config: BatchConfig,
         *,
         early: bool = False,
+        detail: str | None = None,
     ) -> None:
         """Report every refusal that ends an attempt (#8558). An early retry
         has already waited and its internal zero budget says nothing about
@@ -324,13 +325,12 @@ class _CapacityWatch:
         evidence = _refusal_evidence(exc)
         with self._lock:
             self._forget_waiting(index)
-            if self.passes is not None:
-                self.passes.refused[index] = job_id, exc, config
             self._emit(
                 f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}]"
                 + (f" ({', '.join(evidence)})" if evidence else "")
                 + f" -- {reason}; shard left submitted, not launched"
                 + (self.passes.refusal_notice() if self.passes is not None else "")
+                + (f" -- {one_line_reason(detail)}" if detail else "")
             )
 
     def per_shard_budget(self, max_concurrent: int | None) -> bool:

@@ -38,13 +38,13 @@ _NAME_FOLLOWS = (
 _OPENING_RE = re.compile(
     r"(?<![^\s;])(?:(PROPERTYDEFINITIONS)(?!\S)"
     r"|(SITE|LAYER|MACRO|VIA|VIARULE|NONDEFAULTRULE|ARRAY)"
-    r"\s+([^\s;]+)(?=\s)(?!\s*;))",
+    r"\s+(\S+)(?=\s)(?!\s*;))",
     re.IGNORECASE,
 )
 
-#: ``END name``. The name is only looked ahead at, so that the bare ``END`` of a
-#: ``PORT`` does not use up the ``END`` which follows it.
-_CLOSING_RE = re.compile(r"[Ee](?<![^\s;].)(?i:ND)(?=\s+([^\s;]+))")
+#: ``END name``. Look ahead at the whole name, so the bare ``END`` of a ``PORT``
+#: does not consume the following ``END``, and ``END m;RECT`` cannot close ``MACRO m``.
+_CLOSING_RE = re.compile(r"[Ee](?<![^\s;].)(?i:ND)(?=\s+(\S+))")
 
 
 #: The named blocks a block nests. One named like its container closes with the
@@ -167,6 +167,37 @@ def top_level_blocks(statements: str) -> Iterator[tuple[str, str, str]]:
             continue
         yield kind, name, statements[opening.end() : end.start()]
         position = end.end(1)
+
+
+def macro_statements(
+    tokens: Iterator[str],
+) -> Iterator[tuple[str | None, str, list[str]]]:
+    """Yield each statement after ``MACRO name`` up to the macro's own ``END``.
+
+    The first field names the enclosing pin, including inside its ``PORT``
+    blocks. Outside a pin (in particular inside ``OBS``) it is ``None``.
+    """
+    blocks = ["MACRO"]
+    pin = None
+    for word in tokens:
+        keyword = word.upper()
+        if keyword == "END":
+            block = blocks.pop()
+            if block in ("MACRO", "PIN", "TIMING"):
+                next(tokens, None)
+            if block == "PIN":
+                pin = None
+            if not blocks:
+                return
+        elif keyword in ("PIN", "PORT", "OBS", "DENSITY", "TIMING"):
+            blocks.append(keyword)
+            if keyword == "PIN":
+                pin = next(tokens, "")
+        elif keyword != ";":
+            # A statement: its arguments run to the next ``;``.
+            args = list(iter(lambda: next(tokens, ";"), ";"))
+            if args:
+                yield pin, keyword, args
 
 
 def _tokens_before(text: str, index: int, start: int = 0) -> list[str]:

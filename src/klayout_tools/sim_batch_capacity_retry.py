@@ -20,6 +20,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_headroom import HeadroomWait
 from .sim_batch_job_slots import JobSlots, job_keeps_slot
+from .sim_batch_refusal import one_line_reason
 from .sim_batch_runner_version import held_back_corners
 from .sim_remote import _lost_shard_corner
 
@@ -73,12 +74,7 @@ class CapacityRetryPasses:
 
 
 class CornerRetryPasses(CapacityRetryPasses):
-    """The retries of a corner run, and the job slots they launch in.
-
-    A shard's first attempt takes a slot without waiting for one. Every retry,
-    early or in a later pass, needs a free slot. A job that may outlive its
-    collector keeps its slot through all of them.
-    """
+    """First attempts take slots without waiting. Retries need a free slot."""
 
     def __init__(
         self, config: BatchConfig, indexes: Iterable[int], attach_only: bool
@@ -87,6 +83,22 @@ class CornerRetryPasses(CapacityRetryPasses):
         self.config = config
         self.slots = JobSlots(config.max_concurrent_jobs)
         self._paid: dict[int, str] = {}  # jobs whose launch may have succeeded
+        self.deferred: set[int] = set()
+
+    def can_reoffer(self) -> bool:
+        return self.number < self.limit and self.config.max_concurrent_jobs != 1
+
+    def report_deferred(self) -> None:
+        """After early offers, print only this pass's last outstanding reasons."""
+        from .sim_batch import _progress
+
+        for index in sorted(self.deferred.intersection(self.refused)):
+            job, error, _ = self.refused[index]
+            detail = one_line_reason(_provisioner_reason(error))
+            _progress(
+                f"klt sim: shard {index} ({job}): last capacity refusal -- {detail}"
+            )
+        self.deferred.clear()
 
     def phase(self, index: int, state: str, job_id: str) -> None:
         if state in ("launching", "launched"):
@@ -113,8 +125,7 @@ class CornerRetryPasses(CapacityRetryPasses):
     def held_result(
         self, fleet: _BatchFleetRun, index: int, points: list[CornerPoint]
     ) -> Merged:
-        """Refused shard ``index`` when no slot is left to launch it in.
-        It stays refused and submitted, under its original refusal."""
+        """Keep the original refusal when there is no slot for a retry."""
         _, refusal, _ = self.refused[index]
         note = (
             f"; not launched again: batch.max_concurrent_jobs = "
@@ -231,8 +242,7 @@ def completions(
 def corner_completions(
     fleet: _BatchFleetRun, shards: list[list[CornerPoint]]
 ) -> ShardCompletions | None:
-    cap = fleet.config.max_concurrent_jobs
-    if fleet.attach_only or cap == 1 or fleet.passes.number >= fleet.passes.limit:
+    if not fleet.passes.can_reoffer():
         return None
 
     def retry(index: int) -> Merged:
@@ -241,13 +251,59 @@ def corner_completions(
     return partial(
         completions,
         watch=fleet.watch,
-        cap=cap,
+        cap=fleet.config.max_concurrent_jobs,
         stopped=lambda: (
             fleet.abort.is_set() or fleet.version_refusal.message is not None
         ),
         retry=launch_process.scoped(retry),
         reserve=fleet.passes.slots.reserve_spare,
     )
+
+
+def _provisioner_reason(error: BatchError) -> str:
+    return error.provisioner_reason or error.detail
+
+
+def record_refusal(
+    fleet: _BatchFleetRun, index: int, job_id: str, error: BatchError, *, early: bool
+) -> None:
+    """Keep the final launch error before the shard diagnostic adds probe results."""
+    from .sim_batch_shard_map import LAST_REFUSAL
+
+    reason: str | None = _provisioner_reason(error)
+    manifest = fleet.manifest
+    if manifest is not None:
+        key = str(index)
+        with manifest._lock:
+            row = manifest._entries.get(key, manifest.prior.get(key))
+            if row and row["job_id"] == job_id and row.get("state") == "submitted":
+                manifest._entries[key] = {**row, LAST_REFUSAL: reason}
+                manifest._flush_locked()
+    # A blocking attach reports refusals too, even though its watch has no passes.
+    fleet.passes.refused[index] = job_id, error, fleet.config
+    if fleet.passes.can_reoffer():
+        fleet.passes.deferred.add(index)
+        reason = None
+    fleet.watch.launch_abandoned(
+        index, job_id, error, fleet.config, early=early, detail=reason
+    )
+
+
+def with_refusals(
+    environment: dict[str, Any] | None, fleet: _BatchFleetRun
+) -> dict[str, Any] | None:
+    """Report only jobs still refused after dispatch, including a blocking attach."""
+    fleet.passes.report_deferred()
+    refused = fleet.passes.refused
+    if not refused:
+        return environment
+    return {
+        **(environment or {}),
+        "capacity_refusals": [
+            {"index": index, "job_id": job, "reason": _provisioner_reason(error)}
+            for index, (job, error, _) in sorted(refused.items())
+        ],
+    }
 
 
 def refused_shard_result(
@@ -273,8 +329,7 @@ def retry_capacity_refused(
     shards: list[list[CornerPoint]],
     merged: Merged,
 ) -> Merged:
-    """Run up to ``retries`` retry passes and return the re-merged
-    ``(corners, engine_version, remote_environment)``."""
+    """Merge each retry pass into the original shard results."""
     from . import sim_batch
 
     passes = fleet.passes
@@ -297,6 +352,7 @@ def retry_capacity_refused(
                 )
             break
         try:
+            passes.report_deferred()
             passes.begin(passes.refused, fleet.abortable_sleep)
             refused = sorted(passes.refused)
             fleet.started = sim_batch.time.monotonic()
