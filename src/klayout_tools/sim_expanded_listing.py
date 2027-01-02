@@ -5,6 +5,7 @@ and MOS voltage checks. No subcircuit or node binding is done here.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import takewhile
 
@@ -16,21 +17,32 @@ FILENAME = "netlist.expanded.listing"
 COMMAND = f"listing expand > {FILENAME}"
 _LINE = re.compile(r"^\s*\d+\s*:\s*(\S.*)$")
 _MODEL_SEPARATORS = re.compile(r"[\s(),=]+")
-# r.x1.r1 is r1 of call x1: the device's letter, the calls down to it, each
-# starting with x, and its own name. A top-level r.foo is just named that.
-_HIERARCHICAL = re.compile(r"([a-z])\.(x.*\.\1.*)")
+# In r.x1.r1.copy the first .r starts the primitive name. Everything after
+# that belongs to the same device, even more dots. Top-level r.foo stays whole.
+_HIERARCHICAL = re.compile(r"([a-z])\.((x.*?)\.\1.*)")
 
 
 @dataclass(slots=True)
 class Element:
     kind: str
     path: str
+    parent: str
     positional: list[str]
+
+    def selectors(self) -> Iterator[str]:
+        """The exact device name and its enclosing X calls, innermost first."""
+        yield self.path
+        parent = self.parent
+        while parent:
+            yield parent
+            parent = parent.rpartition(".x")[0]
 
 
 @dataclass
 class Expanded:
     elements: list[Element] = field(default_factory=list)
+    # A complete listing can consist entirely of cards ngspice ignored.
+    has_device_cards: bool = False
     model_types: dict[str, str] = field(default_factory=dict)
     #: Only NMOS and PMOS cards. An unreadable explicit level stays unknown.
     mos_levels: dict[str, float | None] = field(default_factory=dict)
@@ -68,12 +80,18 @@ def _add_card(listing: Expanded, card: str) -> None:
     if not fields:
         return
     name, *rest = fields
+    kind = name[0].lower()
+    listing.has_device_cards = True
+    # ngspice lists but ignores a passive without anything after its two
+    # nodes. Check before dropping assignments, since r=1k is a valid value.
+    if kind in "rcl" and len(rest) < 3:
+        return
     # ngspice converts a polynomial source to e.g. a$poly$e.x1.e1.
     instance = name.lower().removeprefix("a$poly$")
     nested = _HIERARCHICAL.fullmatch(instance)
-    path = nested[2] if nested else instance
+    path, parent = (nested[2], nested[3]) if nested else (instance, "")
     positional = list(takewhile(lambda token: "=" not in token, rest))
-    listing.elements.append(Element(name[0].lower(), path, positional))
+    listing.elements.append(Element(kind, path, parent, positional))
 
 
 def _mos_level(params: list[str]) -> float | None:
@@ -88,8 +106,9 @@ def _mos_level(params: list[str]) -> float | None:
 
 def _add_model(listing: Expanded, name: str, kind: str, params: list[str]) -> None:
     listing.model_types[name] = kind
-    if kind in ("nmos", "pmos"):
-        listing.mos_levels[name] = _mos_level(params)
+    if kind not in ("nmos", "pmos"):
+        return
+    listing.mos_levels[name] = _mos_level(params)
     family, _, number = name.rpartition(".")
     if number.isdigit():
         listing.bins[family] = name

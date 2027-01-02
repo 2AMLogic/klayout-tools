@@ -212,6 +212,42 @@ def test_net_named_after_a_model_stays_a_net(tmp_path):
     ]
 
 
+def test_three_node_vdmos_can_have_a_trailing_flag(tmp_path):
+    text = b"""\
+     5 : .model pm  vdmosp ( )
+     6 : m1 in in 0 pm off
+     8 : .end
+"""
+    (entry,), diagnostics = _extract(tmp_path, ("M1",), text)
+    assert not diagnostics
+    (mos,) = entry["elements"]
+    assert mos["model"] == "pm"
+    assert [t["node"] for t in mos["terminals"]] == ["in", "in", "0"]
+
+
+@pytest.mark.parametrize("kind", ["R", "C", "L"])
+def test_listing_with_only_an_ignored_passive_is_still_readable(tmp_path, kind):
+    text = f"1 : {kind}1 in 0\n2 : .end\n"
+    (entry,), (warning,) = _extract(tmp_path, (kind + "1",), text.encode())
+    assert entry["status"] == "unmatched"
+    assert warning["code"] == "terminal_instance_unmatched"
+
+
+def test_dots_in_a_primitive_never_start_a_subtree(tmp_path):
+    text = b"""\
+    1 : r.foo in 0 1k
+    2 : r.x1.x2.r1.x3.r4 in 0 2k
+    3 : .end
+"""
+    names = ("R", "R.foo", "X1", "X1.X2", "X1.X2.R1", "X1.X2.R1.X3", "X1.X2.R1.X3.R4")
+    entries, diagnostics = _extract(tmp_path, names, text)
+    assert [
+        entry["instance"] for entry in entries if entry["status"] == "unmatched"
+    ] == ["R", "X1.X2.R1", "X1.X2.R1.X3"]
+    assert len(diagnostics) == 3
+    assert entries[2]["elements"] == entries[3]["elements"] == entries[6]["elements"]
+
+
 @pytest.mark.parametrize(
     ("params", "role"),
     [

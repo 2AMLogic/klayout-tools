@@ -16702,11 +16702,15 @@ to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
 ```
 
 - Supply a non-empty array of non-empty path strings. Paths match without
-  case at dot boundaries. Each corner returns one entry per path in request
-  order. Selecting `X1` returns all three elements inside it, including any
-  nested descendants, and excludes `X10`. The `X` calls themselves disappear
-  when ngspice flattens the circuit. A dotted name is used as written:
-  `R.foo` at the top level is `r.foo`, and inside `X1` it is `x1.r.foo`.
+  regard to case. Each corner returns one entry per path in request order.
+  A subcircuit path selects all its descendants. For example, `X1` selects
+  all three elements inside it and excludes `X10`. The `X` calls themselves
+  disappear when ngspice flattens the circuit. A primitive device requires
+  its full name, including any dots. Selecting `X1.M2` excludes a sibling
+  named `X1.M2.copy`. Use `X1` to select both. The report omits resistors,
+  capacitors and inductors that ngspice ignores because their cards end
+  after the nodes. For example, `Rb sub! 0` is ignored and `Rb sub! 0 r=1k`
+  is included.
 - Each element gives its hierarchical `path`, card letter `kind`, model as
   listed (`null` for a device without a model), and all terminals in card
   order. Positions start at 1. Only fixed terminal roles get a `name`. The
@@ -16717,6 +16721,11 @@ to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
   For example, selecting `x1.xr` can return an OSDI element `x1.xr.nr1`
   whose second terminal is `{"position": 2, "node": "x1.sub!"}`. Internal
   nodes such as `x1.xr.dt` are included too.
+- An unconnected XSPICE port retains its position with a JSON `null` node.
+  For example, `A1 din clk null null dout null ff` has
+  `{"position": 3, "node": null}` and `{"position": 5, "node": "dout"}`.
+  The disconnected ports share no net. A node named `null` on a resistor
+  remains the string `"null"`.
 - An unmatched path has `status: "unmatched"`, `elements: []` and a
   `terminal_instance_unmatched` warning naming the path. If the listing is
   missing, unreadable or truncated, or the corner never ran, every path has

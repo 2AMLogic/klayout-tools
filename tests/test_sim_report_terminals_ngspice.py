@@ -169,6 +169,123 @@ X1 blk
         ]
 
 
+@pytest.mark.parametrize(
+    "other",
+    [
+        ".model body.1 d\nD1 0 in body.1",
+        ".model body.1 nmos level=54 lmin=1u lmax=2u wmin=1u wmax=2u\n"
+        "M2 in in 0 0 body w=1.5u l=1.5u",
+    ],
+)
+def test_mos_bulk_can_name_another_models_bin_family(tmp_path, other):
+    path = _write(tmp_path, names=["X1.M1"])
+    (tmp_path / "body.cir").write_text(
+        f"""\
+.model nm nmos level=1
+{other}
+V1 in 0 1
+Vb body 0 -0.3
+.subckt blk a b
+M1 a a 0 b nm w=1u l=10u
+.ends
+X1 in body blk
+"""
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    (mos,) = corner["report_terminals"][0]["elements"]
+    assert mos["model"] == "nm"
+    assert mos["terminals"][3] == {"position": 4, "name": "bulk", "node": "body"}
+
+
+@pytest.mark.parametrize("value", ["", " r=1k"])
+def test_ignored_resistor_does_not_ground_the_substrate(tmp_path, value):
+    path = _write(tmp_path, names=["X1", "X1.Rb"])
+    (tmp_path / "body.cir").write_text(
+        f"""\
+.model nm nmos level=1
+V1 in 0 1
+.subckt blk a
+M1 a a 0 sub! nm
+Rb sub! 0{value}
+.ends
+X1 in blk
+"""
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    parent, leaf = corner["report_terminals"]
+    if value:
+        mos, resistor = parent["elements"]
+        assert leaf["elements"] == [resistor]
+        assert [t["node"] for t in resistor["terminals"]] == ["x1.sub!", "0"]
+    else:
+        (mos,) = parent["elements"]
+        assert leaf == {"instance": "X1.Rb", "status": "unmatched", "elements": []}
+        (warning,) = corner["diagnostics"]
+        assert warning["code"] == "terminal_instance_unmatched"
+        assert "X1.Rb" in warning["message"]
+    assert mos["terminals"][3]["node"] == "x1.sub!"
+
+
+def test_dotted_device_names_match_only_the_full_leaf(tmp_path):
+    names = ["X1", "X1.M1", "X1.M1.copy", "X1.R2", "X1.R2.sense"]
+    path = _write(tmp_path, names=names)
+    (tmp_path / "body.cir").write_text(
+        """\
+.model nm nmos level=1
+V1 in 0 1
+.subckt blk a
+M1 a a 0 0 nm
+M1.copy a a 0 sub! nm
+R2.sense a 0 10k
+.ends
+X1 in blk
+"""
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    parent, first, copy, absent, sense = corner["report_terminals"]
+    assert [e["path"] for e in parent["elements"]] == [
+        "x1.m1",
+        "x1.m1.copy",
+        "x1.r2.sense",
+    ]
+    for entry, device in zip((first, copy, sense), parent["elements"], strict=True):
+        assert entry["elements"] == [device]
+    assert absent == {"instance": "X1.R2", "status": "unmatched", "elements": []}
+    (warning,) = corner["diagnostics"]
+    assert warning["code"] == "terminal_instance_unmatched"
+    assert "X1.R2" in warning["message"]
+
+
+def test_disconnected_xspice_ports_keep_their_positions(tmp_path):
+    path = _write(tmp_path, names=["X1.A1", "R1"])
+    (tmp_path / "body.cir").write_text(
+        """\
+.model ff d_dff
+V1 in 0 1
+R1 null 0 1k
+.subckt blk
+A1 din clk null null dout null ff
+.ends
+X1 blk
+"""
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    flip_flop, resistor = corner["report_terminals"]
+    assert flip_flop["elements"][0]["terminals"] == [
+        {"position": 1, "node": "x1.din"},
+        {"position": 2, "node": "x1.clk"},
+        {"position": 3, "node": None},
+        {"position": 4, "node": None},
+        {"position": 5, "node": "x1.dout"},
+        {"position": 6, "node": None},
+    ]
+    assert resistor["elements"][0]["terminals"][0]["node"] == "null"
+
+
 # Card, its model and its terminals as `(node, name)`. The bulk is local to X1.
 _DEVICES = {
     "m.bin d g 0 sub! nm w=1u l=1u": (

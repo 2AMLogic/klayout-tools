@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+from collections.abc import Sequence
 from typing import Any
 
 from . import sim_expanded_listing as listing
@@ -99,9 +100,9 @@ _FIXED = {
     **dict.fromkeys("egosty", 4),
     "k": 0,
 }
-# These take optional nodes (bulk, substrate, temperature). ngspice reads the
-# first token past the required ones that names a model as the model.
-_REQUIRED = {"d": 2, "m": 3, "q": 3}
+# These take optional nodes (substrate, temperature) before the model.
+# A conventional MOS needs four nodes even if its bulk names a bin family.
+_REQUIRED = {"d": 2, "m": 4, "q": 3}
 # The MOS levels whose fourth node is the bulk. It is the back gate of an SOI
 # level and the junction temperature of a VDMOS, a model type of its own.
 _BULK_LEVELS = frozenset({0, 1, 2, 3, 4, 5, 6, 8, 9, 14, 49, 54, 68, 73})
@@ -115,12 +116,16 @@ _NAMES = {
 }
 
 
-def _xspice_nodes(tokens: list[str]) -> list[str]:
+def _xspice_nodes(tokens: list[str]) -> list[str | None]:
     """An A card can group ports in vectors or differential pairs. A %vnam
     input (as on a polynomial F or H) names a source instead of a node.
-    The inversion operator can be attached to a node or a separate token."""
+    Inversion takes no position. An unconnected port takes one."""
     ports = re.sub(r"%vnam\s*(?:\[[^\]]*\]|\S+)", "", " ".join(tokens), flags=re.I)
-    return [t for t in re.split(r"[\s~\[\]()]+", ports) if t and not t.startswith("%")]
+    return [
+        None if t.lower() == "null" else t
+        for t in re.split(r"[\s~\[\]()]+", ports)
+        if t and not t.startswith("%")
+    ]
 
 
 def _model_card(name: str, kind: str, expanded: listing.Expanded) -> str | None:
@@ -132,9 +137,22 @@ def _model_card(name: str, kind: str, expanded: listing.Expanded) -> str | None:
     return expanded.bins.get(name) if kind == "m" else None
 
 
+def _model_index(kind: str, tokens: list[str], expanded: listing.Expanded) -> int:
+    # A VDMOS without temperature nodes can name its model after the source.
+    if kind == "m" and len(tokens) > 3:
+        if expanded.model_types.get(tokens[3].lower(), "").startswith("vdmos"):
+            return 3
+    if kind in _REQUIRED:
+        for i in range(_REQUIRED[kind], len(tokens)):
+            if _model_card(tokens[i], kind, expanded):
+                return i
+    # OSDI N and XSPICE A cards always end with the model.
+    return len(tokens) - 1
+
+
 def _nodes_and_model(
     element: listing.Element, expanded: listing.Expanded
-) -> tuple[list[str], str | None]:
+) -> tuple[Sequence[str | None], str | None]:
     kind, tokens = element.kind, element.positional
     if kind in _FIXED:
         count = _FIXED[kind]
@@ -147,16 +165,10 @@ def _nodes_and_model(
             at = count + int(kind == "w")  # W's controlling voltage source
             model = tokens[at] if at < len(tokens) else None
         return tokens[:count], model
-    # Every other variable-length card (an OSDI N or XSPICE A) ends with its
-    # model, so a net named after a model remains a net.
-    at = len(tokens) - 1
-    if kind in _REQUIRED:
-        optional = range(_REQUIRED[kind], len(tokens))
-        at = next((i for i in optional if _model_card(tokens[i], kind, expanded)), at)
+    at = _model_index(kind, tokens, expanded)
     nodes = tokens[:at]
-    if kind == "a":
-        nodes = _xspice_nodes(nodes)
-    return nodes, tokens[at] if tokens else None
+    model = tokens[at] if tokens else None
+    return (_xspice_nodes(nodes) if kind == "a" else nodes), model
 
 
 def _roles(kind: str, model: str | None, expanded: listing.Expanded) -> tuple[str, ...]:
@@ -193,11 +205,9 @@ def _matches(
     """Group in listing order, including both parent and child selections."""
     found: dict[str, list[dict[str, Any]]] = {name.lower(): [] for name in names}
     for element in expanded.elements:
-        path = element.path
-        while path:
+        for path in element.selectors():
             if path in found:
                 found[path].append(_element(element, expanded))
-            path = path.rpartition(".")[0]
     return found
 
 
@@ -210,7 +220,7 @@ def corner_fields(
     every selection unknown, distinct from a successful search with no hit."""
     if not names:
         return {}
-    if expanded is None or not expanded.elements:
+    if expanded is None or not expanded.has_device_cards:
         diagnostics.append(
             {
                 "severity": "warning",
