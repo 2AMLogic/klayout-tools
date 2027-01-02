@@ -52,6 +52,10 @@ _GUARDED = {
     # Stdlib-only because the job command embeds the program's source.
     ("_deck_thread_pin_program.py", "_stderr_line"): "silences stderr on EPIPE",
     ("cli/_error_envelope.py", "write_error"): "writes inside ignore_closed_stderr",
+    ("cli/_lvs_interrupt_cmd.py", "_write_stderr"): (
+        "checks accepts_line, writes with print_best_effort and silences a full "
+        "stream before the SIGINT traceback"
+    ),
     ("cli/parser.py", "_no_subcommand_handler._handler"): (
         "DocArgumentParser._print_message prints inside ignore_closed_stderr"
     ),

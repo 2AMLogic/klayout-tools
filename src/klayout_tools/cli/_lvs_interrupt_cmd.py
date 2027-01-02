@@ -98,15 +98,19 @@ def _report(exc: Interrupted, args: argparse.Namespace) -> int:
         f"{state['elapsed_seconds']:.1f}s; no LVS verdict was reached"
     )
     details = {"interrupted": state}
+    carried: tuple[str, ...] = ()
     if args.output:
         try:
             _save(error_envelope("lvs", message, CODE, details), args.output)
         except OSError as failure:
+            carried = (args.output,)
             message += (
                 f"; the partial report could not be written to "
                 f"'{args.output}': {failure}"
             )
     with contextlib.redirect_stderr(io.StringIO()) as composed:
-        code = emit_error("lvs", message, args.format, code=CODE, details=details)
+        code = emit_error(
+            "lvs", message, args.format, code=CODE, details=details, carried=carried
+        )
     _write_stderr(composed.getvalue().removesuffix("\n"), exc.signum)
     return code

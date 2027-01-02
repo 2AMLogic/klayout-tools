@@ -38,7 +38,7 @@ from klayout_tools.cli._lvs_interrupt_cmd import emit_interrupted
 from klayout_tools.lvs_base import LvsError
 from klayout_tools.lvs_interrupt import Interrupted
 from test_asap7_finfet import _lib_request, _two_cell_library
-from test_erc_progress import _full_pipe
+from test_erc_progress import _abandoned_pipe, _full_pipe
 
 needs_fork_and_signals = [
     pytest.mark.skipif(sys.platform == "win32", reason="needs fork and signals"),
@@ -220,9 +220,13 @@ def _klt_in_the_cleanup(request_path, tmp_path, out, stderr=subprocess.PIPE):
         textwrap.dedent(f"""
         import ctypes
         import os
+        import signal
         from pathlib import Path
 
         from klayout_tools import extract_finfet_steps
+
+        # Model a foreground CLI even when CI backgrounds pytest with SIGINT ignored.
+        signal.signal(signal.SIGINT, signal.default_int_handler)
 
         def held(*args, **kwargs):
             ready = Path({str(ready)!r})
@@ -294,7 +298,7 @@ def _full_device():
 
 
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
-@pytest.mark.parametrize("undeliverable", [_full_pipe, _full_device])
+@pytest.mark.parametrize("undeliverable", [_full_pipe, _full_device, _abandoned_pipe])
 def test_a_stderr_that_takes_nothing_does_not_keep_the_process_alive(
     request_path, tmp_path, undeliverable, signum
 ):
@@ -457,14 +461,22 @@ def test_neither_check_nor_signoff_takes_the_partial_report_for_a_match(
     assert (entry["kind"], entry["passed"]) == ("error", False)
 
 
-def test_an_unwritable_output_path_is_named_in_the_error(handled, tmp_path, capfd):
-    args = argparse.Namespace(output=str(tmp_path / "absent" / "r.json"), format="json")
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_an_unwritable_output_path_is_named_in_the_error(handled, tmp_path, capfd, fmt):
+    parent = tmp_path / "absent"
+    args = argparse.Namespace(output=str(parent / "one\n\x1b[31mtwo.json"), format=fmt)
 
     code = emit_interrupted(Interrupted(signal.SIGTERM, _STATE), args)
 
-    error = json.loads(capfd.readouterr().err)["error"]
+    stderr = capfd.readouterr().err
     assert code == 1
     assert handled == [signal.SIGTERM]
+    if fmt == "text":
+        (line,) = stderr.splitlines()
+        shown = parent / r"one\n\x1b[31mtwo.json"
+        assert f"partial report could not be written to '{shown}': " in line
+        return
+    error = json.loads(stderr)["error"]
     assert error["interrupted"] == _STATE
     assert error["message"].startswith(
         "interrupted by SIGTERM after 2.0s; no LVS verdict was reached; the "
