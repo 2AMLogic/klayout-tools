@@ -50,7 +50,12 @@ module tb;
     #10 d = 2'b11;
 `ifdef DUMPOFF
     // 55 ns is a clock edge: the edge and the `$dumpoff` share a time step.
-    #3 $dumpoff;
+    #3
+`ifdef DUMPALL
+    // What `$dumpall` records counts, though it shares the `$dumpoff`'s time.
+    d = 2'b00; $dumpall;
+`endif
+    $dumpoff;
     #20 d = 2'b00;
     #14 $dumpon;
 `endif

@@ -8,7 +8,8 @@ The contract is `docs/design/waveform-query-contract-spike.md`; the CLI
 surface is [`docs/cli/wave.md`](../../docs/cli/wave.md).
 
 Since 0.1.1 it also has `klt-wave vcd <trace.fst>` (issue #12585), which
-writes an FST trace as VCD text on stdout. `klt sta` reads an FST
+writes an FST trace as VCD text on stdout (`-` reads the file open as stdin).
+`klt sta` reads an FST
 switching-activity file through it
 ([`docs/cli/sta.md`](../../docs/cli/sta.md#fst-files-issue-12585)); `klt wave`
 has no verb for it.

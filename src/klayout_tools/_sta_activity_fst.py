@@ -15,6 +15,7 @@ import dataclasses
 import io
 import signal
 import tempfile
+from typing import IO
 
 from ._sta_activity_common import ActivityFileError, FileActivity
 from ._sta_activity_vcd import read_vcd
@@ -41,8 +42,9 @@ def is_fst(head: bytes) -> bool:
     return head.startswith(_WRAPPER_BLOCK) and head[_GZIP_AT:SNIFF_BYTES] == _GZIP_MAGIC
 
 
-def read_fst(path: str, scope: tuple[str, ...], clock: str) -> FileActivity:
-    """Read an FST's signals under ``scope``; ``clock`` names the clock signal.
+def read_fst(trace: IO[bytes], scope: tuple[str, ...], clock: str) -> FileActivity:
+    """Read the signals under ``scope`` of the FST file open as ``trace`` and
+    positioned at its start; ``clock`` names the clock signal.
 
     Raises :class:`ActivityFileError` when there is no ``klt-wave`` binary
     able to read it, when the file is unfinished or corrupt, and for whatever
@@ -52,7 +54,7 @@ def read_fst(path: str, scope: tuple[str, ...], clock: str) -> FileActivity:
     activity: FileActivity | None = None
     with tempfile.TemporaryFile() as errors:
         try:
-            process = start_fst_to_vcd(path, errors, "klt sta")
+            process = start_fst_to_vcd(trace, errors, "klt sta")
         except WaveError as exc:
             raise ActivityFileError(
                 f"an FST file is read through the klt-wave binary: {exc}"

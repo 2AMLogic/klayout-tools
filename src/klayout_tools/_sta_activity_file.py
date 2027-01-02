@@ -152,11 +152,10 @@ def read_activity_file(path: str, scope: str, clock: str) -> tuple[FileActivity,
     name = canonical_name(clock)
     try:
         with open(path, "rb", buffering=0) as raw:
-            opened = _file_identity(os.fstat(raw.fileno()))
             reader = _DigestingReader(raw)
             buffered = io.BufferedReader(reader)
             if is_fst(buffered.peek(SNIFF_BYTES)):
-                activity = _read_fst(path, opened, buffered, parts, name)
+                activity = _read_fst(raw, buffered, parts, name)
             else:
                 activity = _read_text(buffered, parts, name)
     except UnicodeDecodeError:
@@ -187,24 +186,26 @@ def _read_text(
     raise ActivityFileError("not a VCD, SAIF or FST file")
 
 
-def _file_identity(status: os.stat_result) -> tuple[int, int, int, int]:
-    return status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns
+def _file_version(raw: io.FileIO) -> tuple[int, int]:
+    status = os.fstat(raw.fileno())
+    return status.st_size, status.st_mtime_ns
 
 
 def _read_fst(
-    path: str,
-    opened: tuple[int, int, int, int],
+    raw: io.FileIO,
     buffered: io.BufferedReader[_DigestingReader],
     scope: tuple[str, ...],
     clock: str,
 ) -> FileActivity:
-    """An FST is parsed by ``klt-wave``, which opens ``path`` itself. The
-    bytes are digested here first, and once the parse is done the path must
-    still hold the file that was ``opened``, unmodified."""
+    """An FST is parsed by ``klt-wave``, which is handed the open file, so the
+    digest taken here first is of the same file whatever its path leads to by
+    then. Once the parse is done that file must be unmodified."""
+    version = _file_version(raw)
     while buffered.read(1 << 20):
         pass
-    activity = read_fst(path, scope, clock)
-    if _file_identity(os.stat(path)) != opened:
+    raw.seek(0)
+    activity = read_fst(raw, scope, clock)
+    if _file_version(raw) != version:
         raise ActivityFileError("the file changed while it was being read")
     return activity
 

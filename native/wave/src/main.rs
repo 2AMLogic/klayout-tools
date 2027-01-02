@@ -23,7 +23,8 @@
 //!   `klt.wave_query.response/1` JSON to stdout on success.
 //! - `klt-wave vcd <trace.fst> [--format text|json]` -- the FST trace as VCD
 //!   text on stdout (issue #12585, `vcd_export.rs`); `klt sta` reads an FST
-//!   activity file through it. `--format` only shapes the error on stderr.
+//!   activity file through it. `-` reads the file open as stdin (a file, not
+//!   a pipe). `--format` only shapes the error on stderr.
 //!
 //! Exit codes (contract sections 4 and 5):
 //!   0 -- `build`: store built successfully. `query`: every op ran and

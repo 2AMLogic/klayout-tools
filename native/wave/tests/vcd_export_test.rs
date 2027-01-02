@@ -161,6 +161,82 @@ fn dumpoff_and_dumpon_come_back_from_the_blackout_block() {
 }
 
 #[test]
+fn values_recorded_before_a_dumpoff_of_their_time_step_stay_before_it() {
+    let text = exported("activity_dumpall.fst");
+    let step = text.split("\n#55000\n").nth(1).unwrap();
+    let (recorded, rest) = step.split_once("$dumpoff\n$end\n").unwrap();
+    let window = rest.split("\n#89000\n$dumpon\n").next().unwrap();
+    let theirs = fs::read_to_string(fixture_path("activity_dumpall.vcd")).unwrap();
+    let snapshot = theirs.split("\n#55000\n$dumpall\n").nth(1).unwrap();
+    let (snapshot, _) = snapshot.split_once("$end\n").unwrap();
+    // The `$dumpall`, one value per identifier, and nothing else.
+    assert_eq!(recorded.lines().count(), snapshot.lines().count());
+    assert!(!recorded.contains("bxx"), "{recorded}");
+    // The checkpoint, and what `$dumpoff` left scheduled, are in the window.
+    assert!(window.starts_with("bxx"), "{window}");
+    assert!(window.contains("\nb00 "), "{window}");
+}
+
+/// `activity_dumpoff.fst` with its blackout block replaced by `entries`:
+/// `(dump is on, time since the previous entry)`.
+fn with_blackouts(entries: &[(bool, u64)]) -> tempfile::NamedTempFile {
+    let bytes = fs::read(fixture_path("activity_dumpoff.fst")).unwrap();
+    let mut body = vec![entries.len() as u8];
+    for &(active, mut delta) in entries {
+        body.push(active.into());
+        while delta > 0x7f {
+            body.push(delta as u8 | 0x80);
+            delta >>= 7;
+        }
+        body.push(delta as u8);
+    }
+    let mut made = Vec::new();
+    let mut offset = 0;
+    while offset < bytes.len() {
+        let length = u64::from_be_bytes(bytes[offset + 1..offset + 9].try_into().unwrap());
+        let next = offset + 1 + length as usize;
+        if bytes[offset] == 2 {
+            made.push(2);
+            made.extend((8 + body.len() as u64).to_be_bytes());
+            made.extend(&body);
+        } else {
+            made.extend(&bytes[offset..next]);
+        }
+        offset = next;
+    }
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), made).unwrap();
+    file
+}
+
+#[test]
+fn a_dumpoff_whose_place_in_its_time_step_is_open_is_a_trace_error() {
+    let same = with_blackouts(&[(false, 55_000), (true, 34_000)]);
+    let mut text = Vec::new();
+    export(same.path(), &mut text).unwrap();
+    assert_eq!(
+        String::from_utf8(text).unwrap(),
+        exported("activity_dumpoff.fst")
+    );
+
+    // Values change at 52 ns, with no checkpoint that says which side of the
+    // `$dumpoff` they belong to.
+    let unmarked = with_blackouts(&[(false, 52_000), (true, 37_000)]);
+    let message = trace_error(unmarked.path());
+    assert!(
+        message.contains("value change at time 52000 came before or after the $dumpoff"),
+        "{message}"
+    );
+
+    let twice = with_blackouts(&[(false, 55_000), (true, 0), (false, 0), (true, 34_000)]);
+    let message = trace_error(twice.path());
+    assert!(
+        message.contains("more than one $dumpoff or $dumpon at time 55000"),
+        "{message}"
+    );
+}
+
+#[test]
 fn a_gzip_wrapped_fst_reads_like_the_plain_one() {
     assert_eq!(exported("activity_wrapped.fst"), exported("activity.fst"));
 }
@@ -174,13 +250,47 @@ fn a_file_that_is_not_a_finished_fst_is_a_trace_error() {
     fs::write(&truncated, &bytes[..400]).unwrap();
     assert!(trace_error(&truncated).contains("unfinished or truncated FST file"));
 
-    let wrapped = fs::read(fixture_path("activity_wrapped.fst")).unwrap();
-    let cut = tmp.path().join("cut.fst");
-    fs::write(&cut, &wrapped[..wrapped.len() - 40]).unwrap();
-    assert!(trace_error(&cut).contains("corrupt gzip-wrapped FST file"));
+    let empty = tmp.path().join("empty.fst");
+    fs::write(&empty, b"").unwrap();
+    assert!(trace_error(&empty).contains("not a readable FST file"));
 
     assert!(trace_error(&fixture_path("activity.vcd")).contains("not a readable FST file"));
     assert!(trace_error(&tmp.path().join("absent.fst")).contains("cannot open the trace"));
+}
+
+/// `fst-reader` accepts each of these: the gzip trailer they damage is the
+/// last thing in the file, and it reads neither that nor a block's bounds.
+#[test]
+fn a_trace_that_lost_its_last_bytes_or_fails_its_checksum_is_a_trace_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let damaged = tmp.path().join("damaged.fst");
+    for (fixture, what) in [
+        ("activity.fst", "corrupt FST hierarchy block"),
+        ("activity_wrapped.fst", "corrupt gzip-wrapped FST file"),
+    ] {
+        let bytes = fs::read(fixture_path(fixture)).unwrap();
+        for cut in [1, 8, 40] {
+            fs::write(&damaged, &bytes[..bytes.len() - cut]).unwrap();
+            let message = trace_error(&damaged);
+            assert!(
+                message.contains("unfinished or truncated"),
+                "{fixture} -{cut}: {message}"
+            );
+        }
+        // Trailing bytes that are not a block.
+        fs::write(&damaged, [&bytes[..], b"\0\0"].concat()).unwrap();
+        assert!(trace_error(&damaged).contains("unfinished or truncated"));
+
+        // The trailer is the CRC-32, then the length.
+        for (from_end, why) in [(8, "checksum"), (4, "length")] {
+            let mut bytes = bytes.clone();
+            let at = bytes.len() - from_end;
+            bytes[at] ^= 1;
+            fs::write(&damaged, &bytes).unwrap();
+            let expected = format!("{what}: gzip {why} mismatch");
+            assert_eq!(trace_error(&damaged), expected);
+        }
+    }
 }
 
 fn klt_wave(arguments: &[&str]) -> std::process::Output {
@@ -200,6 +310,22 @@ fn the_binary_writes_the_export_to_stdout() {
         String::from_utf8(output.stdout).unwrap(),
         exported("activity_dumpoff.fst")
     );
+}
+
+#[test]
+fn the_binary_reads_the_file_open_as_stdin_from_its_start() {
+    use std::io::{Seek, SeekFrom};
+    for name in ["activity_dumpoff.fst", "activity_wrapped.fst"] {
+        let mut file = fs::File::open(fixture_path(name)).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_klt-wave"))
+            .args(["vcd", "-"])
+            .stdin(file)
+            .output()
+            .expect("klt-wave should run");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), exported(name));
+    }
 }
 
 #[test]

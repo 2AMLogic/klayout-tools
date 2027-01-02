@@ -10,16 +10,21 @@
 //!   (`q [1:0]`, `\u/n1`), unlike a `klt wave build` store's dotted names;
 //! - signals that share an FST handle share one identifier code;
 //! - a `$dumpoff`/`$dumpon` interval is restored from the FST's blackout
-//!   block, which `fst-reader` parses but does not expose. Each keyword is
-//!   written right after its timestamp and before that time's values, which
-//!   is where a simulator that samples at the end of a time step puts them;
+//!   block, which `fst-reader` parses but does not expose. That block holds
+//!   times only, so the order within a `$dumpoff`'s own time step comes from
+//!   the all-`x` checkpoint the simulator writes there (see
+//!   [`Changes::settle`]). A trace that leaves the order open is an error;
 //! - the header's end time closes the text, so time after the last value
 //!   change still counts.
 //!
 //! It is not a general converter: dates, versions and attributes are dropped.
+//!
+//! A trace that lost its end or whose gzip data is damaged is an error, which
+//! `fst-reader` alone does not notice in every case (see [`fst_blocks`]).
 
+use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Cursor, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use fst_reader::{
@@ -27,6 +32,7 @@ use fst_reader::{
     FstVarType, ReadSignalsError, ReaderError,
 };
 
+use crate::fst_blocks::{self, UNFINISHED};
 use crate::fst_convert::{timescale_from_exponent, var_type_str};
 
 /// Why an export stopped.
@@ -52,59 +58,49 @@ fn trace_error(what: &str, error: impl std::fmt::Display) -> ExportError {
 fn reader_error(error: ReaderError) -> ExportError {
     ExportError::Trace(match error {
         // A writer adds both blocks when the simulation ends.
-        ReaderError::MissingGeometry() | ReaderError::MissingHierarchy() => {
-            "unfinished or truncated FST file (the simulation writing it has to end first)"
-                .to_string()
-        }
+        ReaderError::MissingGeometry() | ReaderError::MissingHierarchy() => UNFINISHED.to_string(),
         ReaderError::Io(e) => format!("truncated or corrupt FST file ({e})"),
         other => format!("not a readable FST file: {other}"),
     })
 }
 
-const BLOCK_BLACKOUT: u8 = 2;
-const BLOCK_GZIP_WRAPPER: u8 = 254;
-
-/// Block type, section length, uncompressed length, then a 10-byte gzip
-/// header: where the deflate stream of a wrapped FST starts.
-const GZIP_BODY: usize = 1 + 8 + 8 + 10;
-
-/// Write the FST trace at `path` to `out` as VCD text.
+/// Write the FST trace at `path` to `out` as VCD text. `-` is the file open
+/// as standard input, for a caller that must not have the path looked up a
+/// second time.
 pub fn export(path: &Path, out: &mut impl Write) -> Result<(), ExportError> {
-    let mut file = File::open(path).map_err(|e| trace_error("cannot open the trace", e))?;
-    let mut first = [0u8; 1];
-    let wrapped = match file.read(&mut first) {
-        Ok(count) => count == 1 && first[0] == BLOCK_GZIP_WRAPPER,
-        Err(e) => return Err(trace_error("cannot read the trace", e)),
+    let opened = if path == Path::new("-") {
+        stdin_file()
+    } else {
+        File::open(path)
     };
-    if wrapped {
-        let mut bytes = vec![BLOCK_GZIP_WRAPPER];
-        file.read_to_end(&mut bytes)
-            .map_err(|e| trace_error("cannot read the trace", e))?;
-        return export_from(Cursor::new(unwrap_gzip(&bytes)?), out);
+    let mut file = BufReader::new(opened.map_err(|e| trace_error("cannot open the trace", e))?);
+    let scan = fst_blocks::scan(&mut file).map_err(ExportError::Trace)?;
+    match scan.unwrapped {
+        Some(inner) => {
+            let mut inner = Cursor::new(inner);
+            let scan = fst_blocks::scan(&mut inner).map_err(ExportError::Trace)?;
+            export_from(inner, scan.blackouts, out)
+        }
+        None => export_from(file, scan.blackouts, out),
     }
-    export_from(BufReader::new(file), out)
 }
 
-/// The FST inside a whole-file gzip wrapper (`vvp -fst-space`).
-fn unwrap_gzip(bytes: &[u8]) -> Result<Vec<u8>, ExportError> {
-    let unsupported = || ExportError::Trace("unsupported gzip-wrapped FST file".to_string());
-    if bytes.len() < GZIP_BODY {
-        return Err(unsupported());
-    }
-    let length = u64::from_be_bytes(bytes[9..17].try_into().unwrap());
-    let (magic, method, flags) = (&bytes[17..19], bytes[19], bytes[20]);
-    if magic != [0x1f, 0x8b] || method != 8 || flags != 0 {
-        return Err(unsupported());
-    }
-    let limit = usize::try_from(length).map_err(|_| unsupported())?;
-    miniz_oxide::inflate::decompress_to_vec_with_limit(&bytes[GZIP_BODY..], limit)
-        .map_err(|e| trace_error("corrupt gzip-wrapped FST file", e))
+/// Standard input as a file that can be sought in.
+fn stdin_file() -> io::Result<File> {
+    #[cfg(unix)]
+    let owned = std::os::fd::AsFd::as_fd(&io::stdin()).try_clone_to_owned()?;
+    #[cfg(windows)]
+    let owned = std::os::windows::io::AsHandle::as_handle(&io::stdin()).try_clone_to_owned()?;
+    Ok(File::from(owned))
 }
 
-fn export_from<R: BufRead + Seek>(mut input: R, out: &mut impl Write) -> Result<(), ExportError> {
-    let unreadable = |e: io::Error| trace_error("cannot read the trace", e);
-    let blackouts = read_blackouts(&mut input)?;
-    input.seek(SeekFrom::Start(0)).map_err(unreadable)?;
+fn export_from<R: BufRead + Seek>(
+    mut input: R,
+    blackouts: Vec<(u64, bool)>,
+    out: &mut impl Write,
+) -> Result<(), ExportError> {
+    let rewound = input.seek(SeekFrom::Start(0));
+    rewound.map_err(|e| trace_error("cannot read the trace", e))?;
     let mut reader = FstReader::open(input).map_err(reader_error)?;
     let header = reader.get_header();
     if !(-15..=2).contains(&header.timescale_exponent) {
@@ -136,76 +132,25 @@ fn export_from<R: BufRead + Seek>(mut input: R, out: &mut impl Write) -> Result<
         time: None,
         blackouts: blackouts.into_iter().peekable(),
         id: String::new(),
+        held: None,
     };
     match reader.read_signals(&FstFilter::all(), |time, handle, value| {
         changes.change(time, handle, value)
     }) {
         Ok(()) => {}
-        Err(ReadSignalsError::CallbackError(error)) => return Err(error.into()),
+        Err(ReadSignalsError::CallbackError(error)) => return Err(error),
         Err(ReadSignalsError::ReadError(e)) => return Err(reader_error(e)),
     }
     changes.finish(header.end_time)?;
     Ok(())
 }
 
-/// Every `(time, dump is on)` entry of the file's blackout blocks: one per
-/// `$dumpoff` and `$dumpon`. A block that does not fit the file ends the walk;
-/// opening the trace then reports what is wrong with it.
-fn read_blackouts(input: &mut (impl Read + Seek)) -> Result<Vec<(u64, bool)>, ExportError> {
-    let unreadable = |e: io::Error| trace_error("cannot read the trace", e);
-    let end = input.seek(SeekFrom::End(0)).map_err(unreadable)?;
-    let mut found = Vec::new();
-    let mut offset = 0u64;
-    while end - offset >= 9 {
-        input.seek(SeekFrom::Start(offset)).map_err(unreadable)?;
-        let mut head = [0u8; 9];
-        input.read_exact(&mut head).map_err(unreadable)?;
-        let length = u64::from_be_bytes(head[1..].try_into().unwrap());
-        if length < 8 || length > end - offset - 1 {
-            break;
-        }
-        if head[0] == BLOCK_BLACKOUT {
-            let mut body = vec![0u8; (length - 8) as usize];
-            input.read_exact(&mut body).map_err(unreadable)?;
-            parse_blackouts(&body, &mut found)
-                .ok_or_else(|| ExportError::Trace("corrupt FST blackout block".to_string()))?;
-        }
-        offset += 1 + length;
-    }
-    Ok(found)
-}
-
-/// A count, then per entry one activity byte and the time since the previous
-/// entry.
-fn parse_blackouts(mut body: &[u8], found: &mut Vec<(u64, bool)>) -> Option<()> {
-    let count = read_varint(&mut body)?;
-    let mut time = 0u64;
-    for _ in 0..count {
-        let (&active, rest) = body.split_first()?;
-        body = rest;
-        time = time.checked_add(read_varint(&mut body)?)?;
-        found.push((time, active != 0));
-    }
-    Some(())
-}
-
-fn read_varint(bytes: &mut &[u8]) -> Option<u64> {
-    let mut value = 0u64;
-    for shift in (0..64).step_by(7) {
-        let (&byte, rest) = bytes.split_first()?;
-        *bytes = rest;
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
-}
-
 /// How a handle's values are written.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Unknown,
+    /// A named event: it has no value, so nothing depends on its order.
+    Event,
     Scalar,
     Vector,
     Real,
@@ -233,6 +178,7 @@ fn declare(
             // declares them as 64 bits and 1.
             let (keyword, kind, size) = match (tpe, length) {
                 (FstVarType::GenericString, _) | (_, 0) => ("string", Kind::Text, 1),
+                (FstVarType::Event, _) => (var_type_str(tpe), Kind::Event, length),
                 _ if tpe.is_real() => (var_type_str(tpe), Kind::Real, 64),
                 (_, 1) => (var_type_str(tpe), Kind::Scalar, 1),
                 _ => (var_type_str(tpe), Kind::Vector, length),
@@ -283,6 +229,16 @@ struct Changes<'a, W: Write, B: Iterator<Item = (u64, bool)>> {
     time: Option<u64>,
     blackouts: std::iter::Peekable<B>,
     id: String,
+    /// The values of the time step being read, while it holds a `$dumpoff`.
+    held: Option<Vec<Held>>,
+}
+
+/// A value change that waits for its place relative to a `$dumpoff`.
+struct Held {
+    index: usize,
+    line: Vec<u8>,
+    /// Every bit is `x` (a real is NaN), as in a `$dumpoff`'s checkpoint.
+    unknown: bool,
 }
 
 impl<W: Write, B: Iterator<Item = (u64, bool)>> Changes<'_, W, B> {
@@ -291,51 +247,96 @@ impl<W: Write, B: Iterator<Item = (u64, bool)>> Changes<'_, W, B> {
         time: u64,
         handle: FstSignalHandle,
         value: FstSignalValue,
-    ) -> io::Result<()> {
+    ) -> Result<(), ExportError> {
         if self.time != Some(time) {
             self.dumps_until(time)?;
             self.stamp(time)?;
         }
         let index = handle.get_index();
-        identifier(index, &mut self.id);
         let kind = self.kinds.get(index).copied().unwrap_or(Kind::Unknown);
-        match (value, kind) {
-            // A handle the hierarchy never declared has no identifier.
-            (_, Kind::Unknown) => Ok(()),
-            (FstSignalValue::Real(value), _) => writeln!(self.out, "r{value:?} {}", self.id),
-            (FstSignalValue::String(text), Kind::Scalar) if text.len() == 1 => {
-                self.out.write_all(text)?;
-                writeln!(self.out, "{}", self.id)
-            }
-            (FstSignalValue::String(text), Kind::Text) => {
-                self.out.write_all(b"s")?;
-                for &byte in text {
-                    if byte.is_ascii_graphic() && byte != b'\\' {
-                        self.out.write_all(&[byte])?;
-                    } else {
-                        write!(self.out, "\\x{byte:02x}")?;
-                    }
-                }
-                writeln!(self.out, " {}", self.id)
-            }
-            (FstSignalValue::String(bits), _) => {
-                self.out.write_all(b"b")?;
-                self.out.write_all(bits)?;
-                writeln!(self.out, " {}", self.id)
+        // A handle the hierarchy never declared has no identifier.
+        if kind == Kind::Unknown {
+            return Ok(());
+        }
+        identifier(index, &mut self.id);
+        match &mut self.held {
+            None => write_value(self.out, kind, &self.id, &value)?,
+            Some(held) => {
+                let mut line = Vec::new();
+                write_value(&mut line, kind, &self.id, &value)?;
+                let unknown = match value {
+                    FstSignalValue::Real(value) => value.is_nan(),
+                    FstSignalValue::String(bits) => bits.iter().all(|b| matches!(b, b'x' | b'X')),
+                };
+                held.push(Held {
+                    index,
+                    line,
+                    unknown,
+                });
             }
         }
+        Ok(())
     }
 
-    /// Write every `$dumpoff`/`$dumpon` at or before `time`.
-    fn dumps_until(&mut self, time: u64) -> io::Result<()> {
-        while let Some(&(at, active)) = self.blackouts.peek() {
-            if at > time {
-                break;
+    /// Write every `$dumpoff`/`$dumpon` at or before `time`. The values of a
+    /// `$dumpoff` at `time` itself are then held until the step is complete.
+    fn dumps_until(&mut self, time: u64) -> Result<(), ExportError> {
+        self.settle()?;
+        while let Some((at, active)) = self.blackouts.next_if(|&(at, _)| at <= time) {
+            if self.blackouts.next_if(|&(next, _)| next == at).is_some() {
+                return Err(ExportError::Trace(format!(
+                    "more than one $dumpoff or $dumpon at time {at}: an FST file does not \
+                     record their order relative to the values of that time"
+                )));
             }
-            self.blackouts.next();
             self.stamp(at)?;
-            let keyword = if active { "$dumpon" } else { "$dumpoff" };
-            writeln!(self.out, "{keyword}\n$end")?;
+            if active {
+                writeln!(self.out, "$dumpon\n$end")?;
+            } else {
+                self.held = Some(Vec::new());
+                if at < time {
+                    self.settle()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Write a held time step with its `$dumpoff` in place.
+    ///
+    /// The FST keeps the order of one signal's values, and `$dumpoff` writes
+    /// an all-`x` checkpoint of every signal. What a signal has before that
+    /// was recorded before the `$dumpoff` (a `$dumpall`, say) and counts.
+    /// After it comes at most the value at the end of the time step, which is
+    /// inside the window. So the last all-`x` value is the checkpoint, or is
+    /// that final value right behind it, which gives the same statistics.
+    fn settle(&mut self) -> Result<(), ExportError> {
+        let Some(held) = self.held.take() else {
+            return Ok(());
+        };
+        let mut checkpoints: HashMap<usize, usize> = HashMap::new();
+        for (position, change) in held.iter().enumerate() {
+            if change.unknown {
+                checkpoints.insert(change.index, position);
+            }
+        }
+        let mut after = Vec::new();
+        for (position, change) in held.iter().enumerate() {
+            match checkpoints.get(&change.index) {
+                Some(&checkpoint) if position < checkpoint => self.out.write_all(&change.line)?,
+                None if matches!(self.kinds[change.index], Kind::Scalar | Kind::Vector) => {
+                    return Err(ExportError::Trace(format!(
+                        "the file does not record whether a value change at time {} came \
+                         before or after the $dumpoff at that time",
+                        self.time.unwrap_or(0)
+                    )));
+                }
+                _ => after.push(change),
+            }
+        }
+        writeln!(self.out, "$dumpoff\n$end")?;
+        for change in after {
+            self.out.write_all(&change.line)?;
         }
         Ok(())
     }
@@ -348,12 +349,44 @@ impl<W: Write, B: Iterator<Item = (u64, bool)>> Changes<'_, W, B> {
         Ok(())
     }
 
-    fn finish(mut self, end_time: u64) -> io::Result<()> {
+    fn finish(mut self, end_time: u64) -> Result<(), ExportError> {
         self.dumps_until(u64::MAX)?;
+        self.settle()?;
         if self.time.is_none_or(|time| end_time > time) {
             self.stamp(end_time)?;
         }
-        self.out.flush()
+        Ok(self.out.flush()?)
+    }
+}
+
+fn write_value(
+    out: &mut impl Write,
+    kind: Kind,
+    id: &str,
+    value: &FstSignalValue,
+) -> io::Result<()> {
+    match (value, kind) {
+        (FstSignalValue::Real(value), _) => writeln!(out, "r{value:?} {id}"),
+        (FstSignalValue::String(text), Kind::Scalar | Kind::Event) if text.len() == 1 => {
+            out.write_all(text)?;
+            writeln!(out, "{id}")
+        }
+        (FstSignalValue::String(text), Kind::Text) => {
+            out.write_all(b"s")?;
+            for &byte in *text {
+                if byte.is_ascii_graphic() && byte != b'\\' {
+                    out.write_all(&[byte])?;
+                } else {
+                    write!(out, "\\x{byte:02x}")?;
+                }
+            }
+            writeln!(out, " {id}")
+        }
+        (FstSignalValue::String(bits), _) => {
+            out.write_all(b"b")?;
+            out.write_all(bits)?;
+            writeln!(out, " {id}")
+        }
     }
 }
 
@@ -370,25 +403,5 @@ mod tests {
             assert!(!id.contains('$') && id.chars().all(|c| c.is_ascii_graphic()));
             assert!(seen.insert(id.clone()), "identifier {id:?} used twice");
         }
-    }
-
-    #[test]
-    fn blackout_entries_are_deltas_from_the_previous_one() {
-        // Two entries: off at 55000, on 34000 later.
-        let body = [0x02, 0x00, 0xd8, 0xad, 0x03, 0x01, 0xd0, 0x89, 0x02];
-        let mut found = Vec::new();
-        assert!(parse_blackouts(&body, &mut found).is_some());
-        assert_eq!(found, [(55_000, false), (89_000, true)]);
-    }
-
-    #[test]
-    fn a_blackout_block_that_ends_early_is_rejected() {
-        let mut found = Vec::new();
-        assert!(parse_blackouts(&[0x02, 0x00, 0xd8], &mut found).is_none());
-        assert!(parse_blackouts(
-            &[0x01, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
-            &mut found
-        )
-        .is_none());
     }
 }

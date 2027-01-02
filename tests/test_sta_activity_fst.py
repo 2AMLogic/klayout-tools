@@ -7,7 +7,8 @@ one Icarus simulation recorded both as VCD and as FST. The tests that pin how
 the Python side treats the converter (absent, too old, failing, stopped) use
 a shell script in its place and run everywhere.
 
-The live tier (Icarus, cocotb, the OpenSTA session) is in
+Damaged and changing files are in ``test_sta_activity_fst_rejected.py``, the
+live tier (Icarus, cocotb, the OpenSTA session) in
 ``test_sta_activity_fst_live.py``.
 """
 
@@ -24,11 +25,10 @@ from typing import Any
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
-from klayout_tools import _sta_activity_file, wave
+from klayout_tools import wave
 from klayout_tools._native import build_cargo_binary
 from klayout_tools._sta_activity_file import load_power_activity, read_activity_file
 from klayout_tools._sta_activity_fst import is_fst
-from klayout_tools.cli import main
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
 from klayout_tools.post_route_sta_verify import check_sta_report
 from test_post_route_sta import (
@@ -100,7 +100,7 @@ def load(tmp_path: Path, **field: str):
 
 
 @needs_cargo
-@pytest.mark.parametrize("stem", ["activity", "activity_dumpoff"])
+@pytest.mark.parametrize("stem", ["activity", "activity_dumpoff", "activity_dumpall"])
 @pytest.mark.parametrize("scope", ["tb", "tb/dut", "tb/dut/u1"])
 def test_fst_gives_what_the_same_simulation_s_vcd_gives(klt_wave, stem, scope):
     vcd, _ = read_activity_file(str(FIXTURES / f"{stem}.vcd"), scope, "clk")
@@ -150,6 +150,19 @@ def test_fst_dumpoff_window_is_left_out_as_in_the_vcd(klt_wave):
 
 
 @needs_cargo
+def test_fst_toggle_recorded_before_the_dumpoff_of_its_time_step_counts(klt_wave):
+    """The same run with `d` going from 3 to 0 and a `$dumpall` at 55 ns, just
+    before the `$dumpoff`: the snapshot is recorded, so its toggles count."""
+    path = str(FIXTURES / "activity_dumpall.fst")
+    activity, _ = read_activity_file(path, "tb/dut", "clk")
+    off, _ = read_activity_file(str(FIXTURES / "activity_dumpoff.fst"), "tb/dut", "clk")
+    assert activity.duration_ns == off.duration_ns == 102
+    for bit in ("d[0]", "d[1]", "clk"):
+        rate, duty = off.signals[bit]
+        assert activity.signals[bit] == (pytest.approx(rate + 1 / 102), duty)
+
+
+@needs_cargo
 def test_gzip_wrapped_fst_is_read(klt_wave):
     plain, _ = read_activity_file(str(FIXTURES / "activity.fst"), "tb/dut", "clk")
     path = str(FIXTURES / "activity_wrapped.fst")
@@ -187,75 +200,20 @@ def test_digest_is_of_the_fst_file_itself(klt_wave, tmp_path):
     assert source.content_hash == f"sha256:{digest}"
 
 
-# -- files that are rejected ---------------------------------------------------#
-
-
-def _truncated(data: bytes) -> bytes:
-    return data[:400]
-
-
-def _flipped(data: bytes) -> bytes:
-    return data[:380] + bytes([data[380] ^ 0xFF]) + data[381:]
-
-
 @needs_cargo
-@pytest.mark.parametrize(
-    ("damage", "scope", "match"),
-    [
-        (_truncated, "tb/dut", "'sim.fst': unfinished or truncated FST file"),
-        (_flipped, "tb/dut", "'sim.fst': corrupt FST file"),
-        (
-            None,
-            "tb/cpu",
-            r"'sim.fst': scope 'tb/cpu' is not in the file "
-            r"\(scopes: tb, tb/dut, tb/dut/u1, tb/idle\)",
-        ),
-        (
-            None,
-            "tb/idle",
-            "'sim.fst': no signal under scope 'tb/idle' ever has a 0 or 1 value",
-        ),
-    ],
-)
-def test_bad_fst_is_an_error_that_names_the_file(
-    klt_wave, tmp_path, damage, scope, match
+def test_digest_and_activity_are_of_one_file_when_dotdot_follows_a_symlink(
+    klt_wave, tmp_path
 ):
-    path = _fst_copy(tmp_path)
-    if damage is not None:
-        path.write_bytes(damage(path.read_bytes()))
-    with pytest.raises(PostRouteStaError, match=match) as raised:
-        load(tmp_path, scope=scope)
-    assert str(raised.value).startswith("constraints.power_activity_file: ")
-
-
-@needs_cargo
-def test_bad_fst_is_exit_1_from_the_cli(klt_wave, tmp_path, monkeypatch, capsys):
-    request_path = _setup_success_env(
-        tmp_path, monkeypatch, constraints=_propagated_constraints(**_field())
-    )
-    (tmp_path / "sim.fst").write_bytes(
-        _truncated((FIXTURES / "activity.fst").read_bytes())
-    )
-    assert main(["sta", request_path, "--format", "json"]) == 1
-    captured = capsys.readouterr()
-    assert "'sim.fst': unfinished or truncated FST file" in captured.err + captured.out
-
-
-def test_fst_replaced_while_it_is_read_is_rejected(tmp_path, monkeypatch):
-    """`klt-wave` opens the path itself, so a file swapped in after the
-    digest was taken must not be reported under that digest."""
-    _fst_copy(tmp_path)
-    read_fst = _sta_activity_file.read_fst
-
-    def replace_then_read(path, scope, clock):
-        shutil.copy(FIXTURES / "activity_dumpoff.fst", tmp_path / "new.fst")
-        (tmp_path / "new.fst").replace(path)
-        return read_fst(path, scope, clock)
-
-    monkeypatch.setattr(_sta_activity_file, "read_fst", replace_then_read)
-    _script_converter(tmp_path, monkeypatch, _print_fixture("activity.vcd"))
-    with pytest.raises(PostRouteStaError, match="'sim.fst': the file changed while"):
-        load(tmp_path)
+    """`latest/..` is the parent of what `latest` links to, not the directory
+    that holds `latest`, which has another `sim.fst`."""
+    (tmp_path / "run" / "output").mkdir(parents=True)
+    (tmp_path / "latest").symlink_to(Path("run", "output"))
+    meant = _fst_copy(tmp_path / "run", "activity_dumpoff.fst")
+    _fst_copy(tmp_path, "activity.fst")
+    source = load(tmp_path, path="latest/../sim.fst")
+    digest = hashlib.sha256(meant.read_bytes()).hexdigest()
+    assert source.content_hash == f"sha256:{digest}"
+    assert source.activity.duration_ns == 102
 
 
 # -- the converter -------------------------------------------------------------#
@@ -289,10 +247,13 @@ def test_without_klt_wave_the_error_names_the_file_and_the_install(
 
 @posix_only
 def test_converter_is_given_the_file_and_its_text_is_read_as_fst(tmp_path, monkeypatch):
-    record = _script_converter(tmp_path, monkeypatch, _print_fixture("activity.vcd"))
+    given = tmp_path / "given.fst"
+    body = f"dd of={given} 2>/dev/null\n{_print_fixture('activity.vcd')}"
+    record = _script_converter(tmp_path, monkeypatch, body)
     path = _fst_copy(tmp_path)
     source = load(tmp_path)
-    assert record.read_text().split() == ["vcd", str(path), "--format", "json"]
+    assert record.read_text().split() == ["vcd", "-", "--format", "json"]
+    assert given.read_bytes() == path.read_bytes()
     vcd, _ = read_activity_file(str(FIXTURES / "activity.vcd"), "tb/dut", "clk")
     assert source.activity.format == "fst"
     assert source.activity.signals == vcd.signals

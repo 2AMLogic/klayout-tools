@@ -168,21 +168,26 @@ def _binary_path(command: str = "klt wave") -> str:
 
 
 def start_fst_to_vcd(
-    path: str, stderr: IO[bytes], command: str = "klt wave"
+    trace: IO[bytes], stderr: IO[bytes], command: str = "klt wave"
 ) -> subprocess.Popen[bytes]:
-    """Start ``klt-wave vcd <path>`` (issue #12585): the FST trace at ``path``
+    """Start ``klt-wave vcd -`` (issue #12585): the FST file open as ``trace``
     as VCD text on the returned process's ``stdout`` pipe, for a caller that
     reads VCD (``klt sta``'s activity file). ``klt wave`` itself has no export
     verb. The process's own error goes to ``stderr`` as the JSON envelope
     :func:`fst_to_vcd_failure` reads.
 
+    The process gets the open file, not its path, so it reads the very file
+    the caller has. It moves ``trace``'s file position.
+
     Raises :class:`WaveError` when there is no binary (naming both remedies,
     for a ``command`` run) or it cannot be launched.
     """
     binary = _binary_path(command)
-    argv = [binary, "vcd", os.path.abspath(path), "--format", "json"]
+    argv = [binary, "vcd", "-", "--format", "json"]
     try:
-        return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=stderr)
+        return subprocess.Popen(
+            argv, stdin=trace, stdout=subprocess.PIPE, stderr=stderr
+        )
     except OSError as exc:
         raise WaveError(f"could not launch klt-wave: {exc}") from exc
 

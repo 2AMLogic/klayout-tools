@@ -63,7 +63,7 @@ def _simulate(work: Path, source: Path, *defines: str, fst: bool) -> None:
 
 @needs_cargo
 @SKIP_NO_ICARUS
-@pytest.mark.parametrize("defines", [(), ("DUMPOFF",)])
+@pytest.mark.parametrize("defines", [(), ("DUMPOFF",), ("DUMPOFF", "DUMPALL")])
 def test_live_icarus_fst_and_vcd_of_one_run_agree(klt_wave, tmp_path, defines):
     """The committed fixtures, re-made by the installed Icarus."""
     for fst in (False, True):

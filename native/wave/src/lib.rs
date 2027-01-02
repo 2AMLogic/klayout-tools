@@ -14,7 +14,8 @@
 //! `store_writer.rs` for the on-disk store shape the two sides share.
 //!
 //! `vcd_export` (issue #12585) is separate from both: `klt-wave vcd` writes
-//! an FST trace as VCD text for `klt sta`'s activity reader.
+//! an FST trace as VCD text for `klt sta`'s activity reader, with
+//! `fst_blocks` for what `fst-reader` leaves out.
 
 // `parser.rs` is ported verbatim from upstream (see its own file header) --
 // these two lints fire on upstream's own style choices, not this crate's;
@@ -29,6 +30,7 @@ pub mod cache;
 pub mod cycle;
 pub mod format;
 pub mod fst;
+mod fst_blocks;
 pub mod fst_convert;
 pub mod parser;
 pub mod query;

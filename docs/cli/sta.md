@@ -581,9 +581,14 @@ SAIF never need the binary.
 
 `klt sta` has `klt-wave` write the FST as VCD text into a pipe and reads
 that, so an FST gives the same signals, rates, duties and clock period as the
-VCD of the same simulation, and no converted file is left on disk. Scopes, vector ranges, escaped names and aliased nets are named as
-in that VCD, and a `$dumpoff` / `$dumpon` interval is taken from the FST's
-blackout block. A gzip-wrapped FST (`vvp -fst-space`) is accepted. An FST
+VCD of the same simulation, and no converted file is left on disk. Scopes,
+vector ranges, escaped names and aliased nets are named as in that VCD, and a
+`$dumpoff` / `$dumpon` interval is taken from the FST's blackout block. That
+block holds times only. A value recorded at the time of a `$dumpoff` is placed
+before or after it by the `x` values Icarus writes at the `$dumpoff`. Where
+the order cannot be told (no such `x` values, or more than one `$dumpoff` or
+`$dumpon` at one time) the request is exit 1, never a different rate. A
+gzip-wrapped FST (`vvp -fst-space`) is accepted. An FST
 whose simulation has not finished, or that is truncated or corrupt, is exit 1.
 An indexed store written by `klt wave build` is not a substitute for the
 simulator's FST: it joins scope and signal names with `.`, so `scope` is not

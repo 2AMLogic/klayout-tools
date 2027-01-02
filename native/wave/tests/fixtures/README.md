@@ -176,7 +176,7 @@ the "known handshake count" check the epic's own Test Plan calls for.
 Simulator output, not hand-written: Icarus Verilog 13.0 runs of `activity.v`
 and `activity_top.v`, each recorded once as VCD and once as FST so the two can
 be compared. Unlike the fixtures above, these FSTs are not `klt wave build`
-stores: they keep the simulator's scopes and names. Regenerate all seven with:
+stores: they keep the simulator's scopes and names. Regenerate all nine with:
 
 ```
 ./regen_activity.sh
@@ -190,6 +190,7 @@ changes; nothing else should.
 | `activity.vcd`, `activity.fst` | The whole 99 ns run. |
 | `activity_wrapped.fst` | The same run with `vvp -fst-space`, which gzip-wraps the whole file. |
 | `activity_dumpoff.vcd`, `activity_dumpoff.fst` | Built with `-DDUMPOFF`: `$dumpoff` at 55 ns (a clock edge) and `$dumpon` at 89 ns of a 136 ns run. The FST records the interval in a blackout block. |
+| `activity_dumpall.vcd`, `activity_dumpall.fst` | The same with `-DDUMPALL` as well: at 55 ns `d` changes and `$dumpall` records it before the `$dumpoff` of that time step. |
 | `activity_top.vcd`, `activity_top.fst` | `activity_top.v`, 64 ns at a 2 ns clock: the activity file of the live `klt sta` test, which has no Icarus to make one. |
 
 `activity.v` says what each scope holds for the tests: a vector, an escaped
