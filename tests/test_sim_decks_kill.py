@@ -148,7 +148,10 @@ def raw_peaks(monkeypatch):
 
 def _oom_kills_during_engine(monkeypatch, events: Path, rise: int = 2) -> None:
     """The host counts ``rise`` more OOM kills (three so far) while each
-    engine runs -- after the runner's first reading and before its second."""
+    engine runs -- after the runner's first reading and before its second.
+
+    Units and shards read the counter without this lock, so each new count
+    replaces the file whole: a rewrite in place shows them an empty one."""
     real_spawn = sd._spawn_engine
     lock = threading.Lock()
     counted = [3]
@@ -156,7 +159,9 @@ def _oom_kills_during_engine(monkeypatch, events: Path, rise: int = 2) -> None:
     def spawn(*args, **kwargs):
         with lock:
             counted[0] += rise
-            events.write_text(_events(counted[0]))
+            update = events.with_name(f"{events.name}.new")
+            update.write_text(_events(counted[0]))
+            update.replace(events)
         return real_spawn(*args, **kwargs)
 
     monkeypatch.setattr(sd, "_spawn_engine", spawn)
