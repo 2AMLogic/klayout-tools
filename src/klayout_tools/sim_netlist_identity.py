@@ -16,6 +16,7 @@ import hashlib
 import json
 from typing import Any
 
+from . import sim_regrade
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 
@@ -56,6 +57,11 @@ def request_identity(request: dict[str, Any]) -> str:
     split between merged shards), where it ran (``backend``, ``remote``,
     ``batch``) and ``options.require_pdk_match`` (a CLI flag writes it)."""
     normal = {k: v for k, v in request.items() if k not in _NOT_A_DEFINITION}
+    # A plain ``--corner`` selection (#12548) is a subset of the corner grid,
+    # not a definition: it rides ``_regrade``, which a real regrade -- with
+    # tightened settings -- keeps in the digest.
+    if sim_regrade.is_unit_selection(normal.get(sim_regrade.REGRADE_REQUEST_FIELD)):
+        del normal[sim_regrade.REGRADE_REQUEST_FIELD]
     options = dict(normal.pop("options", None) or {})
     options.pop("require_pdk_match", None)
     if options:
