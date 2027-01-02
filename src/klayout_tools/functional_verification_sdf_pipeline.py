@@ -54,6 +54,7 @@ from .functional_verification_sdf import (
     _write_sdf_annotate_shim,
     _write_sdf_dut_wrapper,
 )
+from .functional_verification_sdf_annotation_cost import warn_slow_annotation
 from .functional_verification_sdf_bounds import BOUND_REASONS, prepare_iopath_bounds
 from .functional_verification_sdf_cond_twin import SDF_COND_UNSUPPORTED_REASONS
 from .functional_verification_sdf_cond_wrapper import _carry_cond_paths
@@ -439,6 +440,7 @@ def prepare_sdf_annotation(
     sdf_paths, shim_path = _write_annotation_shim(
         output_dir, verilog_tb, sdf, annotate_source_path, sdf_ports, timescale
     )
+    warn_slow_annotation(sdf_paths, sources, sdf_module)  # before the build (#12559)
     sources, build_hdl_toplevel = _sdf_extend_sources(
         verilog_tb,
         sources,

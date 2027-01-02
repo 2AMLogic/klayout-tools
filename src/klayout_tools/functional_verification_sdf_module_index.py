@@ -17,7 +17,7 @@ by the identifier that follows it, and every ``endmodule`` -- and then
 assembles a cell's chunks from those positions exactly as the per-cell
 regex's ``finditer`` would have found them: same chunks, same order, same
 non-overlap. The head regex itself, anchored at an indexed header, still
-confirms every hit. A name the index cannot key on (anything but ``\\w+``,
+confirms every hit. A name the index cannot key on (anything but ``[\\w$]+``,
 an escaped Verilog name for instance) tries every header instead.
 
 The single-module lookups at the end (:func:`_find_toplevel_header`,
@@ -35,12 +35,16 @@ from bisect import bisect_left
 from collections.abc import Iterable, Iterator
 from functools import lru_cache
 
-from ._verilog_text import VERILOG_OPAQUE_PATTERN, strip_verilog_comments
+from ._verilog_text import (
+    VERILOG_OPAQUE_PATTERN,
+    mask_verilog_comments_and_strings,
+    strip_verilog_comments,
+)
 from .functional_verification_hdl_units import _HDL_LITERAL
 
 #: The head of a ``module <name> ... endmodule`` chunk: the keyword and the
-#: name, closed by the ``\\b`` the per-cell scan applied after it.
-_VERILOG_MODULE_HEAD_TEMPLATE = r"\bmodule\s+{name}\b"
+#: whole name. ``$`` is part of a Verilog name: ``top$0`` is not ``top``.
+_VERILOG_MODULE_HEAD_TEMPLATE = r"\bmodule\s+{name}(?![\w$])"
 
 #: A ``module <name> ... endmodule`` block for a *named* cell, matched
 #: non-greedily so the first ``endmodule`` closes it. The per-cell scan this
@@ -51,20 +55,33 @@ _VERILOG_MODULE_CHUNK_TEMPLATE = _VERILOG_MODULE_HEAD_TEMPLATE + r".*?\bendmodul
 #: Every ``module`` header of a text: the keyword, its whitespace, and --
 #: through a zero-width lookahead, so that one header never swallows the
 #: next -- the identifier that follows it (empty when none does).
-_VERILOG_MODULE_HEADER_RE = re.compile(r"\bmodule\s+(?=(\w*))")
+_VERILOG_MODULE_HEADER_RE = re.compile(r"\bmodule\s+(?=([\w$]*))")
 
 #: Every ``endmodule`` that can close a chunk.
 _VERILOG_ENDMODULE_RE = re.compile(r"\bendmodule\b")
 
-#: A cell name the header index can key on: exactly what ``\\w*`` captures
+#: A cell name the header index can key on: exactly what ``[\\w$]*`` captures
 #: after ``module``, so such a name is answered from the index and never by
 #: trying every header.
-_VERILOG_WORD_RE = re.compile(r"\w+")
+_VERILOG_WORD_RE = re.compile(r"[\w$]+")
 
 _ENDMODULE_LENGTH = len("endmodule")
 
 #: What may separate ``module`` from a name: whitespace and comments.
 _VERILOG_GAP = r"(?:\s|//[^\n]*\n|/\*[^*]*\*+(?:[^/*][^*]*\*+)*/)+"
+
+#: Every ``module`` keyword that may open a declaration in a text that was not
+#: lexed, with the identifier after it. The gap is looked at and not consumed:
+#: a comment holding ``module`` must not hide the declaration after it. The
+#: literal comes first, which lets ``re`` search for it directly.
+_MAY_DECLARE_RE = re.compile(rf"module(?<!\wmodule)(?={_VERILOG_GAP}(\\\S+|[\w$]*))")
+
+#: The ``module`` headers and ``endmodule``s of a text without comments and
+#: strings. Any other escaped identifier is consumed whole, so that neither
+#: keyword is found inside one.
+_MODULE_TOKEN_RE = re.compile(
+    r"(?<![\w$])(?:module\s+(?P<name>\\\S+|[\w$]+)|(?P<end>endmodule)(?![\w$]))|\\\S+"
+)
 
 
 def _may_declare(text: str, module: str) -> bool:
@@ -111,7 +128,7 @@ class _VerilogModuleIndex:
         the first ``endmodule`` after that header, and none overlaps the
         chunk before it.
 
-        A ``\\w+`` name is looked up among the headers (every position the
+        A ``[\\w$]+`` name is looked up among the headers (every position the
         head regex matches is a ``\\bmodule\\s+`` position whose captured
         identifier is that name); any other name tries every header. A
         header with no ``endmodule`` after it yields nothing, and neither
@@ -133,6 +150,57 @@ class _VerilogModuleIndex:
                 break
             cursor = self._ends[end] + _ENDMODULE_LENGTH
             yield text[start:cursor]
+
+
+class _ModuleSources:
+    """Several Verilog source texts, for looking up many modules in them.
+
+    Each text is searched for ``module`` headers once, and lexed at most once,
+    when it declares a name that is asked for. Looking up every child of a
+    hierarchical netlist then reads the netlist twice, not twice per child
+    (issue #12559). Modules are known by their complete Verilog identifier,
+    an escaped one without its backslash: ``top$0`` is not ``top``."""
+
+    def __init__(self, texts: list[str]) -> None:
+        self._texts = texts
+        self._names = [
+            {_identifier(token) for token in _MAY_DECLARE_RE.findall(text)}
+            for text in texts
+        ]
+        self._spans: dict[int, dict[str, tuple[int, int]]] = {}
+
+    def declaration(self, module: str) -> str | None:
+        """The source text of ``module``'s first declaration, comments and
+        strings included. One inside a comment or a string is not one."""
+        for number, text in enumerate(self._texts):
+            if module not in self._names[number]:
+                continue
+            if number not in self._spans:
+                self._spans[number] = _declaration_spans(text)
+            span = self._spans[number].get(module)
+            if span is not None:
+                return text[slice(*span)]
+        return None
+
+
+def _identifier(token: str) -> str:
+    """The name a Verilog identifier token stands for."""
+    return token.removeprefix("\\")
+
+
+def _declaration_spans(text: str) -> dict[str, tuple[int, int]]:
+    """Where each module's first declaration is in ``text``: from its header
+    to the ``endmodule`` that closes it. One that never closes is left out."""
+    spans: dict[str, tuple[int, int]] = {}
+    opened: list[tuple[str, int]] = []
+    for token in _MODULE_TOKEN_RE.finditer(mask_verilog_comments_and_strings(text)):
+        if token["name"]:
+            opened.append((_identifier(token["name"]), token.start()))
+        elif token["end"]:
+            for name, start in opened:
+                spans.setdefault(name, (start, token.end()))
+            opened.clear()
+    return spans
 
 
 def _balanced_group(text: str, start: int) -> tuple[str, int] | None:

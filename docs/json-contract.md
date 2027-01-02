@@ -5248,7 +5248,8 @@ forwarded native KLayout diagnostics (issue #10414).
 Progress is never waited for either: while stderr is a pipe that is full and
 not being read, the `klt erc`, `klt extract` and `klt lvs` heartbeats, the
 `klt sim` batch job lines and heartbeat, the `klt drc` slow-rule and
-checkpoint lines, `klt signoff --attest` item 9 progress and a `klt: warning:`
+checkpoint lines, `klt signoff --attest` item 9 progress, the
+`klt functional-verification` slow-annotation warning and a `klt: warning:`
 held back until the report is due are skipped until there is room again, and
 stdout and the exit code stay those of a run whose stderr is read (issues
 #10747, #10881). A line longer than the room left in the pipe can be cut short
@@ -5315,6 +5316,12 @@ result (issue #11825). The ngspice batch client also prints its
 before waiting for capacity (issue #12419). A dry run carries that warning
 in the report's `diagnostics[]` instead. The batch recovery hints
 (`warn_unlaunched`, `apply_unrun_signal`) also print immediately.
+`klt functional-verification`'s slow-annotation warning (issue #12559, see
+[`klt functional-verification`](cli/functional-verification.md#runtime-of-a-large-annotated-run-and-splitting-it-per-test))
+prints before the build too: the `$sdf_annotate` it announces can outlast the
+caller's time budget, and a run that is stopped writes no report to carry a
+deferred warning. A run that prints it and then fails leaves that one line
+ahead of the envelope.
 So does a `klt pex --measure-command` harness's own stderr (issue #10124, see [`klt pex`](cli/pex.md#measuring-with-a-caller-supplied-command---measure-command)),
 and this one is not rare: `klt pex` forwards progress lines to its stderr as
 `[<side>] <line>` while the command runs (overlong lines are split into

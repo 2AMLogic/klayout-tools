@@ -706,6 +706,7 @@
         "klayout_tools.functional_verification_runs",
         "klayout_tools.functional_verification_hdl_units",
         "klayout_tools.functional_verification_sdf",
+        "klayout_tools.functional_verification_sdf_annotation_cost",
         "klayout_tools.functional_verification_sdf_bound_model",
         "klayout_tools.functional_verification_sdf_bounds",
         "klayout_tools.functional_verification_sdf_cond_entries",
