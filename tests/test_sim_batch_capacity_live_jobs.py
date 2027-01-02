@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from concurrent import futures
-from threading import Event, current_thread, main_thread
+from threading import Event, Lock, current_thread, main_thread
 
 import pytest
 
@@ -102,6 +103,113 @@ def test_corner_retry_counts_a_job_that_outlives_its_poll(tmp_path, monkeypatch,
     assert remote["capacity_retry_passes"] == passes
 
 
+class _Outliving(_ShardRefusals):
+    """Every shard but ``anchor`` is refused once. The first ``outlive`` other
+    polls give up with their job still running. ``live`` lists the jobs holding
+    an instance at each launch."""
+
+    def __init__(self, hosts, anchor, outlive):
+        super().__init__()
+        self.counts = {i: 1 for i in range(hosts) if i != anchor}
+        self.anchor, self.outlive = anchor, outlive
+        self.holding, self.outlived = set(), set()
+        self.live = []
+        self.lock = Lock()
+        self.release = Event()
+
+    def __call__(self, argv, timeout_s):
+        if "--apply" in argv:
+            with self.lock:
+                result = super().__call__(argv, timeout_s)
+                if result.returncode == 0:
+                    self.holding.add(self.index_of[argv[argv.index("--job") + 1]])
+                    self.live.append(set(self.holding))
+            return result
+        path = next((a for a in argv if a.endswith("/status.json")), None)
+        if path and self.index_of[path.split("/")[-2]] in self.outlived:
+            return fake_completed(json.dumps({"state": "running"}))
+        return super().__call__(argv, timeout_s)
+
+    def poll(self, config, job_id, **kwargs):
+        index = self.index_of[job_id]
+        if index == self.anchor:
+            assert self.release.wait(10)
+        else:
+            with self.lock:
+                gives_up = len(self.outlived) < self.outlive
+                if gives_up:
+                    self.outlived.add(index)
+            if gives_up:
+                raise sb.BatchPollTimeout("still running", last_state="running")
+            time.sleep(0.3)  # time for a launch over the cap to join this job
+        with self.lock:
+            self.holding.discard(index)
+        return {"state": "done", "exit_code": "0"}
+
+
+@pytest.mark.parametrize(
+    ("hosts", "cap", "anchor", "outlive", "launches", "passes"),
+    [
+        (4, 2, 0, 1, 4, 1),  # an early retry outlives its poll; two are left
+        (3, 2, None, 1, 3, 1),  # so does a job of the last pass, with one queued
+        (3, 2, None, 2, 2, 1),  # every slot stays taken: one shard is left over
+        (2, 1, 0, 0, 2, 1),
+        (3, 1, None, 1, 1, 1),
+    ],
+)
+def test_corner_passes_never_exceed_the_cap_with_jobs_that_outlive_their_polls(
+    tmp_path, monkeypatch, hosts, cap, anchor, outlive, launches, passes
+):
+    clock = _FakeClock()
+    fleet = _Outliving(hosts, anchor, outlive)
+    finish = sb._CapacityWatch.finished
+    wait = futures.wait
+
+    def finished(watch, index):
+        finish(watch, index)
+        if index in fleet.outlived or cap == 1:
+            fleet.release.set()
+
+    def tick(fs, timeout=None, **kwargs):
+        if timeout and fleet.holding and not fleet.release.is_set():
+            clock.sleep(timeout)
+            timeout = 0
+        return wait(fs, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(corners, "_LaunchAwareRunner", lambda: fleet)
+    monkeypatch.setattr(sb._CapacityWatch, "finished", finished)
+    monkeypatch.setattr(futures, "wait", tick)
+    if cap == 1:
+        fleet.release.set()
+    _, sleeps, (rows, _, remote) = corners._fleet(
+        tmp_path,
+        monkeypatch,
+        hosts=hosts,
+        max_concurrent=cap,
+        retries=3,
+        clock=clock,
+        setup=lambda runner: monkeypatch.setattr(sb, "poll_status", runner.poll),
+    )
+    assert len(fleet.live) == launches
+    assert max(map(len, fleet.live)) <= cap, fleet.live
+    # A pass that could launch nothing is neither waited for nor counted.
+    assert max(remote["capacity_retry_passes"].values()) == passes
+    assert [s for s in sleeps if s in (5, 10, 20)] == [5] * passes
+    launched = set().union(*fleet.live)
+    (shard_map,) = tmp_path.rglob(sb.BATCH_SHARDS_FILENAME)
+    states = [s["state"] for s in json.loads(shard_map.read_text())["shards"]]
+    for index, row in enumerate(rows):
+        assert corners._lost([row]) == [
+            index in fleet.outlived or index not in launched
+        ]
+        if index not in launched:
+            assert states[index] == "submitted"
+            (diagnostic,) = row["diagnostics"]
+            assert diagnostic["cause_code"] == sb.BATCH_NO_CAPACITY_CODE
+            assert f"max_concurrent_jobs = {cap} is taken" in diagnostic["message"]
+    assert remote.get("unlaunched_shards", 0) == hosts - len(launched)
+
+
 def _interrupt_client(scenario, run, marker, timeout_s):
     """Answer a fleet read with a real command that signals only the client.
     Unless a stop ends it, its caller is blocked until it writes ``marker``."""
@@ -118,6 +226,111 @@ def _interrupt_client(scenario, run, marker, timeout_s):
     finally:
         scenario.release.set()
         scenario.interrupt = True
+
+
+def _intercept(monkeypatch, scenario, read):
+    """Let ``read`` answer either fleet's commands before the fake does."""
+    scenario.read = read
+    fleet_read = decks._Fleet.read
+    monkeypatch.setattr(
+        decks._Fleet,
+        "read",
+        lambda self, argv, timeout_s: (
+            read(argv, timeout_s) or fleet_read(self, argv, timeout_s)
+        ),
+    )
+
+
+class _SiblingStops(_Run):
+    """The client stops waiting for shard 1's job, which is still running."""
+
+    def __init__(self, monkeypatch, error=None):
+        super().__init__(_FakeClock(), monkeypatch)
+        self.unfinished = 1
+        self.gave_up = False
+        self.error = error
+
+    def install_poll(self, monkeypatch):
+        super().install_poll(monkeypatch)
+        poll = sb.poll_status
+
+        def stops(config, job_id, **kwargs):
+            status = poll(config, job_id, **kwargs)
+            if self.indices[job_id] == 1:
+                self.gave_up = True
+                if self.error is not None:
+                    raise self.error
+                sb._client_interrupted(Event())  # the abortable poll sleep
+            return status
+
+        monkeypatch.setattr(sb, "poll_status", stops)
+
+    def reads_sibling(self, argv):
+        status = next((a for a in argv if a.endswith("/status.json")), None)
+        return status is not None and self.indices.get(status.split("/")[-2]) == 1
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process supervision")
+@pytest.mark.parametrize(
+    ("run", "target"), [(_corner_run, "/job.json"), (_deck_run, "--json")]
+)
+def test_a_stopped_sibling_keeps_its_slot_without_a_status_read(
+    tmp_path, monkeypatch, run, target
+):
+    """A signal during the early retry's read also aborts shard 1's poll. The
+    report must not wait for a fresh read of that job's status."""
+    scenario = _SiblingStops(monkeypatch)
+    scenario.refuse_until = 1
+    subprocess_run = sb._run_subprocess
+    marker = tmp_path / "read-finished"
+    signalled, late = [], []
+
+    def read(argv, timeout_s):
+        if scenario.reads_sibling(argv) and scenario.gave_up:
+            late.append(argv)
+        refused = any(index == 0 for index, *_ in scenario.attempts)
+        if signalled or not refused or not any(a.endswith(target) for a in argv):
+            return None
+        signalled.append(argv)
+        return _interrupt_client(scenario, subprocess_run, marker, timeout_s)
+
+    _intercept(monkeypatch, scenario, read)
+    remote = run(tmp_path, monkeypatch, scenario, hosts=2, cap=2, wait_s=0, retries=1)
+    assert signalled and scenario.gave_up
+    assert not marker.exists() and not late
+    assert remote["interrupted"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process supervision")
+@pytest.mark.parametrize("run", [_corner_run, _deck_run])
+def test_signal_stops_the_status_read_of_a_slot_check(tmp_path, monkeypatch, run):
+    scenario = _SiblingStops(
+        monkeypatch, sb.BatchPollTimeout("still running", last_state="running")
+    )
+    scenario.refuse_until = float("inf")
+    subprocess_run = sb._run_subprocess
+    marker = tmp_path / "read-finished"
+    reads = []
+    refuse = scenario.refuse
+
+    def release_sibling(index, job):
+        refusal = refuse(index, job)
+        if index == 0:
+            scenario.release.set()
+        return refusal
+
+    def read(argv, timeout_s):
+        if not (scenario.reads_sibling(argv) and scenario.gave_up):
+            return None
+        reads.append(argv)
+        return _interrupt_client(scenario, subprocess_run, marker, timeout_s)
+
+    scenario.refuse = release_sibling
+    _intercept(monkeypatch, scenario, read)
+    remote = run(tmp_path, monkeypatch, scenario, hosts=2, cap=2, wait_s=0, retries=1)
+    assert len(reads) == 1 and not marker.exists()
+    assert remote["interrupted"]
+    assert [a[2] for a in scenario.attempts if a[0] == 0] == [0]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process supervision")
@@ -180,15 +393,7 @@ def test_signal_stops_the_reads_between_a_refusal_and_its_early_retry(
             return None
         return _interrupt_client(scenario, subprocess_run, marker, timeout_s)
 
-    scenario.read = interrupted_read
-    fleet_read = decks._Fleet.read
-    monkeypatch.setattr(
-        decks._Fleet,
-        "read",
-        lambda self, argv, timeout_s: (
-            interrupted_read(argv, timeout_s) or fleet_read(self, argv, timeout_s)
-        ),
-    )
+    _intercept(monkeypatch, scenario, interrupted_read)
     remote = run(tmp_path, monkeypatch, scenario, hosts=2, cap=2, wait_s=0, retries=1)
     assert len(reads) >= nth and main_thread() not in reads
     assert not marker.exists()

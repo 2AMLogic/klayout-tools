@@ -19,6 +19,7 @@ from .sim_batch_contract import (
     BatchError,
 )
 from .sim_batch_headroom import HeadroomWait
+from .sim_batch_job_slots import JobSlots, job_keeps_slot
 from .sim_batch_runner_version import held_back_corners
 from .sim_remote import _lost_shard_corner
 
@@ -29,7 +30,6 @@ if TYPE_CHECKING:
     from .sim_batch import BatchConfig, _BatchFleetRun
     from .sim_batch_capacity import CapacityWaitTally
     from .sim_batch_capacity_watch import _CapacityWatch
-    from .sim_decks_reattach import JobSlots
     from .sim_decks_split import ShardOutcome
     from .sim_decks_split_failure import RunnerVersionRefusal
     from .sim_decks_split_plan import DeckJob
@@ -49,10 +49,6 @@ class CapacityRetryPasses:
         # Each worker owns its index until its future completes. Both the
         # early offer and the next pass can then use the same submitted ID.
         self.refused: dict[int, tuple[str, BatchError, BatchConfig]] = {}
-        # Corner jobs whose launch may have been paid for, and those that
-        # may still run with no collector. Decks count theirs in JobSlots.
-        self._paid: dict[int, str] = {}
-        self.retained: set[int] = set()
 
     def begin(self, refused: Collection[int], sleep: Callable[[float], None]) -> None:
         from ._broken_pipe import print_diagnostic
@@ -67,31 +63,6 @@ class CapacityRetryPasses:
         for index in refused:
             self.counts[str(index)] += 1
 
-    def phase(self, index: int, state: str, job_id: str) -> None:
-        if state in ("launching", "launched"):
-            self._paid[index] = job_id
-        elif state in ("launch_refused", "launch_skipped"):
-            self._paid.pop(index, None)
-
-    def settle(self, config: BatchConfig, index: int, result: Merged | None) -> None:
-        """Before a corner's worker ends, keep its slot from early offers if its
-        job may still run: a poll can give up on a job that is still live."""
-        from .sim_decks_liveness import may_still_run
-
-        job_id = self._paid.pop(index, None)
-        environment = result[2] if result is not None else None
-        ended = (environment or {}).get("state") in BATCH_TERMINAL_STATES
-        if (
-            job_id is None
-            or ended
-            or self.number >= self.limit  # no more early offers
-            or config.max_concurrent_jobs in (None, 1)
-        ):
-            return
-        with launch_process.stoppable_transfers(job_id):
-            if launch_process.stop_requested() or may_still_run(config, job_id):
-                self.retained.add(index)
-
     def refusal_notice(self) -> str:
         if self.number < self.limit:
             return (
@@ -99,6 +70,58 @@ class CapacityRetryPasses:
                 "or the runner version is refused"
             )
         return ", no further capacity retry pass this run"
+
+
+class CornerRetryPasses(CapacityRetryPasses):
+    """The retries of a corner run, and the job slots they launch in.
+
+    A shard's first attempt takes a slot without waiting for one. Every retry,
+    early or in a later pass, needs a free slot. A job that may outlive its
+    collector keeps its slot through all of them.
+    """
+
+    def __init__(
+        self, config: BatchConfig, indexes: Iterable[int], attach_only: bool
+    ) -> None:
+        super().__init__(0 if attach_only else config.capacity_retries, indexes)
+        self.config = config
+        self.slots = JobSlots(config.max_concurrent_jobs)
+        self._paid: dict[int, str] = {}  # jobs whose launch may have succeeded
+
+    def phase(self, index: int, state: str, job_id: str) -> None:
+        if state in ("launching", "launched"):
+            self._paid[index] = job_id
+        elif state in ("launch_refused", "launch_skipped"):
+            self._paid.pop(index, None)
+
+    def settle(self, index: int, result: Merged | None) -> None:
+        """As a worker ends, release its slot unless its job may still run: a
+        poll can give up on a job that is still live."""
+        job_id = self._paid.pop(index, None)
+        environment = result[2] if result is not None else None
+        ended = (environment or {}).get("state") in BATCH_TERMINAL_STATES
+
+        def keep() -> bool:
+            if job_id is None or ended or not self.limit:
+                return False
+            # Without a cap there is no slot to keep, so no status to read.
+            capped = self.config.max_concurrent_jobs is not None
+            return capped and job_keeps_slot(self.config, job_id)
+
+        self.slots.release(keep)
+
+    def held_result(
+        self, fleet: _BatchFleetRun, index: int, points: list[CornerPoint]
+    ) -> Merged:
+        """Refused shard ``index`` when no slot is left to launch it in.
+        It stays refused and submitted, under its original refusal."""
+        _, refusal, _ = self.refused[index]
+        note = (
+            f"; not launched again: batch.max_concurrent_jobs = "
+            f"{self.config.max_concurrent_jobs} is taken by job(s) that may still "
+            "be running; run --resume once they have ended"
+        )
+        return refused_shard_result(points, fleet.measurements_spec, refusal, note)
 
 
 @dataclass
@@ -189,8 +212,8 @@ def completions(
                     by_future[future] = by_future.pop(previous)
                     active.add(future)
                     continue
-                # A retained slot can outlive its worker. Keep the offer due
-                # until a completion can free a real slot.
+                # A kept slot outlives its worker. Keep the offer due until a
+                # completion can free a real slot.
             else:
                 # Launch and stop notifications need not finish a future.
                 timeout = min(1.0, left) if left > 0 else 1.0
@@ -215,9 +238,6 @@ def corner_completions(
     def retry(index: int) -> Merged:
         return fleet.retry_shard_points(shards[index], early=True)
 
-    def reserve(active: int) -> bool:
-        return cap is None or active + len(fleet.passes.retained) < cap
-
     return partial(
         completions,
         watch=fleet.watch,
@@ -226,7 +246,7 @@ def corner_completions(
             fleet.abort.is_set() or fleet.version_refusal.message is not None
         ),
         retry=launch_process.scoped(retry),
-        reserve=reserve,
+        reserve=fleet.passes.slots.reserve_spare,
     )
 
 
@@ -268,10 +288,12 @@ def retry_capacity_refused(
     )
     while passes.number < passes.limit and passes.refused and not fleet.abort.is_set():
         message = fleet.version_refusal.message
-        if message is not None:
+        if message is not None or passes.slots.exhausted():
             for index in passes.refused:
-                corners[offsets[index] : offsets[index + 1]] = held_back_corners(
-                    shards[index], fleet.measurements_spec, message
+                corners[offsets[index] : offsets[index + 1]] = (
+                    held_back_corners(shards[index], fleet.measurements_spec, message)
+                    if message is not None
+                    else passes.held_result(fleet, index, shards[index])[0]
                 )
             break
         try:
@@ -317,9 +339,16 @@ def _run_pass(
     if max_concurrent is not None:
         workers = min(workers, max(1, max_concurrent))
     outcomes: dict[int, tuple[Any, str | None]] = {}
+
+    def run(index: int) -> Merged:
+        if fleet.passes.slots.acquire():
+            return fleet.retry_shard_points(shards[index])
+        fleet.watch.finished(index)
+        return fleet.passes.held_result(fleet, index, shards[index])
+
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        retry = launch_process.scoped(fleet.retry_shard_points)
-        by_future = {pool.submit(retry, shards[i]): i for i in refused}
+        retry = launch_process.scoped(run)
+        by_future = {pool.submit(retry, i): i for i in refused}
         complete = corner_completions(fleet, shards)
         try:
             for future in complete(pool, by_future) if complete else by_future:

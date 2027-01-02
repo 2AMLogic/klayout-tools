@@ -14,7 +14,7 @@ import test_sim_batch_capacity_retry as corners
 import test_sim_decks_split_capacity as decks
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_headroom, sim_batch_launch, sim_decks_reattach
+from klayout_tools import sim_batch_headroom, sim_batch_job_slots, sim_batch_launch
 from test_sim_batch import _VCPU_REFUSAL, _FakeClock
 from test_sim_batch_capacity_provenance import _ShardRefusals
 from test_sim_batch_capacity_retry import _NO_CAPACITY
@@ -36,6 +36,7 @@ class _Run:
         self.release_after = None
         self.refuse_first_wave = False
         self.interrupt = False
+        self.unfinished = 0  # jobs the client stopped waiting for
         self.message = _NO_CAPACITY
         self.read = lambda argv, timeout_s: None
         self.indices = {}
@@ -146,7 +147,7 @@ def _deck_run(tmp_path, monkeypatch, scenario, *, hosts, cap, wait_s, retries):
         request["batch"]["capacity_retries"] = retries
     report = _run(tmp_path, request)
     assert upload.call_count == hosts
-    assert report["passed"] == hosts - int(scenario.interrupt)
+    assert report["passed"] == hosts - int(scenario.interrupt) - scenario.unfinished
     assert [u["id"] for u in report["units"]] == [f"d{i}" for i in range(hosts)]
     assert [s["index"] for s in decks._shards(report)] == list(range(hosts))
     return report["environment"]["remote"]
@@ -350,7 +351,7 @@ def test_runner_refusal_while_corner_retry_waits_for_a_spawn_slot(
 
 
 def test_deck_offer_leaves_room_for_a_worker_that_has_yet_to_acquire():
-    slots = sim_decks_reattach.JobSlots(cap=4, followed=1, occupied=1)
+    slots = sim_batch_job_slots.JobSlots(cap=4, followed=1, occupied=1)
     # Two slots free, but the second active future has yet to take its slot.
     assert slots.reserve_spare(active=2)
     assert not slots.reserve_spare(active=3)

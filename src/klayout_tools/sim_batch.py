@@ -2876,11 +2876,10 @@ class _BatchFleetRun:
             else None
         )
         self.budget_spent = threading.Event()
-        from .sim_batch_capacity_retry import CapacityRetryPasses
+        from .sim_batch_capacity_retry import CornerRetryPasses
 
-        self.passes = CapacityRetryPasses(
-            0 if attach_only else config.capacity_retries, self.shard_indexes.values()
-        )
+        indexes = self.shard_indexes.values()
+        self.passes = CornerRetryPasses(self.config, indexes, attach_only)
         self.watch = _CapacityWatch(len(self.shard_indexes))
         if not attach_only:
             self.watch.passes = self.passes
@@ -3039,13 +3038,14 @@ class _BatchFleetRun:
         raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
+        self.passes.slots.take()
         return self._guarded(shard_points, self._run_one_shard)
 
     def retry_shard_points(
         self, shard_points: list[CornerPoint], *, early: bool = False
     ) -> _ShardResult:
-        """Re-run a shard a capacity refusal lost: launch the job this run
-        already submitted (never a second submit under another id)."""
+        """Launch a refused shard's submitted job (never a second submit under
+        another id). The caller holds a job slot for it."""
         return self._guarded(shard_points, partial(self._relaunch_shard, early=early))
 
     def _relaunch_shard(
@@ -3120,7 +3120,7 @@ class _BatchFleetRun:
                 raise BatchError(f"{exc} [{exc.code}]", code=exc.code) from exc
             raise
         finally:
-            self.passes.settle(self.config, index, result)
+            self.passes.settle(index, result)
             self.watch.finished(index)
 
     def _budget_note(self, exc: BatchError) -> str:

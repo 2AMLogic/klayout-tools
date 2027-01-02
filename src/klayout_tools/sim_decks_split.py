@@ -31,6 +31,7 @@ from . import (
 )
 from .output_lock import hold_output_dir
 from .sim_batch_capacity_retry import CapacityRetryPasses, run_deck_waves
+from .sim_batch_job_slots import JobSlots
 from .sim_batch_launch_record import RECEIPT_UNWRITABLE_CODE
 from .sim_decks_shard_map import (
     SLICES_KEY,
@@ -184,7 +185,7 @@ def _run_prepared(
     # A handled signal ends backoff/poll waits (#11158). Ctrl-C drains collectors.
     watch.sleep = sim_batch._abortable_sleep(Event())
     followed = sum(job.follow is not None for job in prepared)
-    slots = sim_decks_reattach.JobSlots(config0.max_concurrent_jobs, followed, occupied)
+    slots = JobSlots(config0.max_concurrent_jobs, followed, occupied)
 
     observer = sim_batch_observer.current_job_observer()
     # Batch-set members leave withdrawal and re-submission to the set scheduler.
