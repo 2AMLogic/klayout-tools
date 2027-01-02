@@ -305,6 +305,22 @@
       "type": "array", "items": {"type": "string"},
       "description": "Advisory extraction coverage messages. A top cell with text exclusively outside its effective label layers names those layer/datatype pairs. Issue #11715: a non-null `layout.label_layers` override for a `metal<i>` role whose conductor (the deck's `metals[i]`) draws no shape anywhere under the selected top cell adds one entry naming the role, the override layer/datatype and the absent conductor -- the override reads no net name; quiet when the conductor is drawn (including only in sub-cells), when the role is overridden with null, or when no override is given. Issue #9438: the klayout-runset engine emits the same channel (always present, `[]` when nothing to disclose) with one entry when the compared top's layout side carries 0 pins while its reference declares some -- naming the runset's own text layers and the layout's labels outside them; it never changes status, mismatches or their counts."
     },
+    "def_pin_promotion": {
+      "type": "object",
+      "description": "Issue #12590. Present only when the request gave layout.def_pins: inline extraction's own DEF port promotion block, as klt extract reports it. The compare reads only the two circuits, so a declared port that reached neither is reported here and nowhere else. It never changes status.",
+      "required": ["declared", "promoted", "unmatched", "findings"],
+      "properties": {
+        "declared": {"type": "integer", "minimum": 0, "description": "Ports the DEF PINS section declares, counted by net name: two records on one net, or one record whose own name differs from its net, count once."},
+        "promoted": {"type": "integer", "minimum": 0, "description": "How many of them a promoted top-level layout pin carries a label of."},
+        "unmatched": {"type": "array", "items": {"type": "string"}, "description": "The net names of the declared ports that promoted to no layout pin, sorted."},
+        "findings": {"type": "array", "items": {"type": "object"}, "description": "klt extract's error-severity def_pin_geometry_outside_connectivity_graph entries: a declared port whose geometry is on a layer the deck does not read. Empty for an ordinary unmatched name."},
+        "pin_names": {
+          "type": "object",
+          "additionalProperties": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+          "description": "Present only when a DEF record is named differently from its net: each such net name mapped to its record name(s), sorted. A label spelling either name promotes the port; an unmatched net name absent from this map is its own record name."
+        }
+      }
+    },
     "pin_set_difference": {
       "type": "object",
       "description": "Top-level pin-name differences after case and applied reference-port alias normalization. Each list of one-sided ports is sampled to 20 entries.",

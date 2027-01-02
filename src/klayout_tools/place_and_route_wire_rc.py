@@ -116,6 +116,22 @@ def _layer_rc_lines(library: dict[str, Any] | None) -> list[str]:
     ]
 
 
+def route_estimate() -> list[str]:
+    """The ``route`` stage's wire estimate, on the corner sweep's basis.
+
+    The sweep estimates from the route guides saved in the checkpoint. The
+    route session still holds its own global routes, and after
+    ``repair_antennas`` or a CUGR detour those no longer match the pin
+    positions, so some pins (``EST-0026``) lose their wire. Reading an empty
+    segments file clears them, and ``estimate_parasitics`` then loads the saved
+    guides as any later session does (issue #12633).
+    """
+    return [
+        "read_global_route_segments /dev/null",
+        "estimate_parasitics -global_routing",
+    ]
+
+
 def _wire_rc_lines(
     io_spec: dict[str, Any], library: dict[str, Any] | None
 ) -> list[str]:

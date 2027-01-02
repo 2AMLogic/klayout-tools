@@ -34,18 +34,20 @@ import os
 import posixpath
 import re
 import shutil
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 from typing import Any
 
 from . import sim_values_artifact
+from .sim_artifact_paths import reported_paths
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_NETLIST_FILENAME,
     BATCH_REPORT_FILENAME,
     BatchError,
 )
-from .sim_batch_hints import engine_log_not_retained
+from .sim_batch_hints import artifact_not_retained, engine_log_not_retained
+from .sim_batch_kept_reuse import JobDir, job_root
 from .sim_remote import _rewrite_remote_artifact_paths
 
 #: Top-level entries of a collected ``artifacts/`` tree that stay behind.
@@ -63,27 +65,30 @@ _INCLUDE = re.compile(
 
 def recover_remote_root(corners: list[dict[str, Any]], marker: str) -> str | None:
     """``<$EDA_OUTPUT_DIR>/artifacts`` as the job instance spelled it, read
-    off the first path-valued ``artifacts.*`` entry that contains ``marker``
-    (``"/artifacts/"``). The harness picks ``$EDA_OUTPUT_DIR`` at boot and
+    off the first path a corner reports that contains ``marker``
+    (``"/artifacts/"``). A corner can report only its ``passes[].raw`` files,
+    so those count too. The harness picks ``$EDA_OUTPUT_DIR`` at boot and
     never reports it, but every reported path lies under it."""
     for corner in corners:
-        for value in (corner.get("artifacts") or {}).values():
-            if isinstance(value, str) and marker in value:
+        for _name, entry, key in reported_paths(corner):
+            if marker in (value := entry[key]):
                 return value[: value.rindex(marker) + len(marker) - 1]
     return None
 
 
 def copy_collected_tree(
-    source: str, local_root: str, *, skip: Collection[str] = ()
+    source: str, root: Path, *, skip: Collection[str] = ()
 ) -> dict[Path, Path]:
-    """Map collected relative paths to their files under the resolved artifact root.
+    """Copy a collected tree to ``root`` and map its relative paths to the files there.
+
+    The caller resolves ``root``: a symlink there, or at any entry below it, is
+    refused, including directory links encountered during copying.
 
     A top-level entry of ``source`` whose name is in ``skip`` is not copied,
     so whatever already sits at its destination is left alone."""
     source_root = Path(source)
     installed: dict[Path, Path] = {}
-    root = Path(local_root)
-    root.mkdir(parents=True, exist_ok=True)
+    root.parent.mkdir(parents=True, exist_ok=True)
 
     def copy_entry(src: Path, dest: Path) -> None:
         if src.parent == source_root and src.name in skip:
@@ -105,9 +110,7 @@ def copy_collected_tree(
             shutil.copy2(src, dest)
             installed[src.relative_to(source_root)] = dest
 
-    # The caller may choose a symlink as the root. Pin its target once, then
-    # reject links below it, including directory links encountered during copying.
-    copy_entry(source_root, root.resolve())
+    copy_entry(source_root, root)
     return installed
 
 
@@ -283,6 +286,34 @@ def note_unretained_logs(
     return noted
 
 
+def withhold_uncollected_paths(
+    corners: list[dict[str, Any]],
+    installed_here: Callable[[str], bool],
+    *,
+    job_id: str | None = None,
+) -> None:
+    """Clear each reported path whose file this collection neither copied nor
+    verified, and say so on the corner (#12551).
+
+    Localizing such a path would only change its prefix, and the file at the
+    local destination can be anything: an edit the user made, or another run's
+    output. That file stays as it is; the report does not call it the job's.
+    The engine log keeps its path and has its own note
+    (:func:`note_unretained_logs`).
+    """
+    for corner in corners:
+        withheld = []
+        for name, entry, key in reported_paths(corner):
+            if name != "artifacts.log" and not installed_here(entry[key]):
+                entry[key] = None
+                withheld.append(name)
+        if withheld:
+            diagnostics = corner.get("diagnostics")
+            if not isinstance(diagnostics, list):
+                diagnostics = corner["diagnostics"] = []
+            diagnostics.append(artifact_not_retained(job_id, withheld))
+
+
 def install_batch_artifacts(
     corners: list[dict[str, Any]],
     *,
@@ -291,16 +322,27 @@ def install_batch_artifacts(
     client_netlist: str | None = None,
     include_sources: Callable[[], dict[str, str]] | None = None,
     job_id: str | None = None,
+    reused: Mapping[Path, Path] | None = None,
 ) -> None:
     """Install kept worker files and localize their report and deck paths (#7905).
 
     The worker's own ``report.json`` at the tree's root stays behind
-    (#11407); see :data:`_NOT_INSTALLED`."""
+    (#11407); see :data:`_NOT_INSTALLED`. ``reused`` maps the files of this
+    job that were verified in ``artifacts_dir`` and so were not collected
+    (#12551, :mod:`.sim_batch_kept_reuse`): they count as installed, exactly
+    as if the same bytes had been copied there again. A symlink at
+    ``artifacts_dir`` is followed when the user chose that directory and refused
+    when klt generated it for the job (:class:`.JobDir`)."""
     source = os.path.join(collected_dir, BATCH_ARTIFACTS_DIRNAME)
-    installed = {}
+    collected = os.path.isdir(source)
+    installed = dict(reused or {}) if artifacts_dir is not None else {}
     root = None
-    if artifacts_dir is not None and os.path.isdir(source):
-        installed = copy_collected_tree(source, artifacts_dir, skip=_NOT_INSTALLED)
+    if artifacts_dir is not None and (collected or installed):
+        generated = isinstance(artifacts_dir, JobDir)
+        local = job_root(artifacts_dir) if generated else Path(artifacts_dir).resolve()
+        if collected:
+            copied = copy_collected_tree(source, local, skip=_NOT_INSTALLED)
+            installed.update(copied)
         root = recover_remote_root(corners, f"/{BATCH_ARTIFACTS_DIRNAME}/")
 
     def installed_here(path: str) -> bool:
@@ -315,6 +357,7 @@ def install_batch_artifacts(
     if artifacts_dir is None:
         return
     note_unretained_logs(corners, installed, remote_root=root, job_id=job_id)
+    withhold_uncollected_paths(corners, installed_here, job_id=job_id)
     if root is not None:
         if client_netlist is not None:
             rewrite_job_input_includes(

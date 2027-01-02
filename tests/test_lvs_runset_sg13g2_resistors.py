@@ -215,7 +215,7 @@ def test_another_decks_reader_still_refuses_the_separator(tmp_path, model):
     """The rewrite is the SG13G2-family reader's alone: the plain reader of
     every other deck reads the backslash card as it always did."""
     with pytest.raises(RuntimeError, match="find a value"):
-        _read(tmp_path, [_CONTROLS[model][1][3]], "sky130.lvs", card_names=False)
+        _read(tmp_path, [_CONTROLS[model][1][3]], "gf180mcu.lvs", card_names=False)
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ the ports at which a MiM capacitor plate meets a modelled conductor."""
 from __future__ import annotations
 
 from collections import defaultdict
+from functools import cache
 from typing import TYPE_CHECKING, NamedTuple
 
 from ._time_budget import checked
@@ -193,24 +194,73 @@ def mos_graph_inputs(
     return roles, ports
 
 
+def _diffusion_role(layer: str, flavour: str | None) -> str:
+    """Fold only this device's flavour suffix into the physical S/D role (#5311).
+    Keep other polarities and auxiliary layers such as recognition SD apart."""
+    role = layer.removesuffix(f"_{flavour}") if flavour else layer
+    return role if role in MOS_SD_ROLES else layer
+
+
+def _same_diffusion(
+    a: Sequence[tuple[str, kdb.Region]], b: Sequence[tuple[str, kdb.Region]]
+) -> bool:
+    """Whether two terminals were extracted with the same diffusion polygons."""
+    return len(a) == len(b) and all(
+        layer == other_layer and (region ^ other).is_empty()
+        for (layer, region), (other_layer, other) in zip(a, b, strict=True)
+    )
+
+
 def mos_contact_owners(
     l2n: kdb.LayoutToNetlist, net: kdb.Net, cuts: kdb.Region, dbu: float
 ) -> list[tuple[int, int, str]]:
-    """Owners of one-sided metal0 contacts over physical MOS diffusion."""
+    """Owners of one-sided metal0 contacts over physical MOS diffusion.
+
+    The diffusion between two abutting fingers is a terminal of both cards,
+    and the extractor gives both the same polygon. A contact whose claimants
+    all have the same diffusion is theirs together, a
+    :class:`~klayout_tools.extract_network_mapping.SharedPortOwner` claim
+    each (issue #12535). A contact claimed through different polygons, such
+    as one bridging two active islands, keeps plain claims and stays
+    contested."""
     import klayout.db as kdb
 
-    owners = []
+    from .extract_network_mapping import SharedPortOwner
+
+    claims: list[tuple[tuple[int, int], str]] = []
+    diffusion: dict[tuple[int, int], list[tuple[str, kdb.Region]]] = defaultdict(list)
+    claimants: dict[str, list[tuple[int, int]]] = defaultdict(list)
     for ref in checked(net.each_terminal()):
         if ref.terminal_def().name not in ("S", "D") or not isinstance(
             ref.device().device_class(), kdb.DeviceClassMOS3Transistor
         ):
             continue
-        for index, shape in l2n.shapes_of_terminal(ref).items():
-            if l2n.layer_name(index).startswith(MOS_SD_ROLES):
+        card = (ref.device().id(), ref.terminal_id())
+        flavour = ref.device().property(MOS_FLAVOUR_PROPERTY)
+        for index, shape in sorted(l2n.shapes_of_terminal(ref).items()):
+            role = _diffusion_role(l2n.layer_name(index), flavour)
+            if role.startswith(MOS_SD_ROLES):
+                diffusion[card].append((role, shape.merged()))
                 for cut in cuts.overlapping(shape).each():
                     name = graph_port_name("via", cut.bbox(), dbu)
-                    owners.append((ref.device().id(), ref.terminal_id(), name))
-    return owners
+                    claims.append((card, name))
+                    claimants[name].append(card)
+
+    @cache
+    def same_region(a: tuple[int, int], b: tuple[int, int]) -> bool:
+        # All contacts on this net can reuse the same polygon comparison.
+        return _same_diffusion(diffusion[a], diffusion[b])
+
+    shared = {
+        name
+        for name, (first, *others) in checked(claimants.items())
+        if any(card != first for card in others)
+        and all(same_region(first, card) for card in others)
+    }
+    return [
+        SharedPortOwner(*card, name) if name in shared else (*card, name)
+        for card, name in claims
+    ]
 
 
 class PlateConductor(NamedTuple):

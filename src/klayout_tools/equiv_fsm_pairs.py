@@ -24,6 +24,7 @@ from collections.abc import Collection, Iterator
 from itertools import count
 from typing import Any
 
+from .equiv_fsm_clock import reachable
 from .equiv_fsm_encoding import _equiv_make_options
 
 #: The module of the pairing run only for its log.
@@ -79,7 +80,7 @@ def _clock_cone(cells: dict[str, Any]) -> set[Any]:
     flip-flops and latches too."""
 
     sources: dict[Any, list[Any]] = {}
-    pending: list[Any] = []
+    clocks: list[Any] = []
     for name, cell in cells.items():
         if not name.endswith("_gate"):
             continue
@@ -90,14 +91,8 @@ def _clock_cone(cells: dict[str, Any]) -> set[Any]:
             if ways[port] == "output":
                 sources.update(dict.fromkeys(ports[port], inputs))
         if "Q" in ports:  # Elsewhere ``C`` is a data input, as on ``$_AOI3_``.
-            pending += ports.get("CLK", ports.get("C", []))
-    cone: set[Any] = set()
-    while pending:
-        bit = pending.pop()
-        if bit not in cone:
-            cone.add(bit)
-            pending += sources.get(bit, [])
-    return cone
+            clocks += ports.get("CLK", ports.get("C", []))
+    return reachable(clocks, sources)
 
 
 def _comparisons(
@@ -122,13 +117,12 @@ def compare_as_assumed(
     it reports as skipped, and nothing about any other bit while the gold is
     ``x``. An output port and a ``recoded`` register are compared exactly.
 
-    Stage 1 makes the gate's readers of a paired net read the gold's ``x``. A
-    proof with that ``x`` holds for the real value, unless the gate sees the
-    ``x`` itself: through a cell of its own (``===``), or at a clock, where
-    ``clk2fflogic`` detects the edge with an ``$eqx`` and an ``x`` is no edge.
-    So every bit is compared exactly in the first case, and every bit that
-    reaches a clock in the second. A constant gate bit is safe either way,
-    because its readers hold the constant, not the net.
+    Stage 1 makes the gate's readers of a paired net read the gold's ``x``.
+    The start compares every bit exactly if the gate can detect an ``x``
+    (``===``). It also compares every bit that reaches a gate clock, since
+    the reset proof still uses ``clk2fflogic``'s exact edge detector even
+    though stage 1 propagates undefined clocks. A constant gate bit is safe
+    either way because its readers hold the constant.
     """
 
     netnames = module["netnames"]

@@ -70,6 +70,7 @@ from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
 from .sim_report_out import _track_error_report, emit_sweep_error
 from .sim_report_out import _write_report_out as _write_report_out
 from .sim_service_args import reject_estimate_only, with_service_options
+from .sim_unit_select_text import print_unit_selection
 
 EXIT_PASS = 0
 EXIT_MEASUREMENT_FAILED = 3
@@ -189,6 +190,9 @@ def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
             adopt_legacy_fingerprint=getattr(args, "adopt_legacy", False),
             timeout_s=getattr(args, "timeout_s", None),
             report_out=getattr(args, "report_out", None),
+            # A plain run's ``--corner`` selects units (#12548); ``--regrade``
+            # and ``--compare-decks`` consume the flag before reaching here.
+            select_corner_ids=getattr(args, "corners", None),
             unit_slice=sim_slice_args.selection(args),
             _ownership=ownership,
         )
@@ -432,6 +436,7 @@ def _print_text(report: dict) -> None:
         # never have to work out which corners the summary silently dropped.
         f"inconclusive: {report['inconclusive']}"
     )
+    print_unit_selection(report)
 
     print_batch_reuse(report)
     env = report["environment"]

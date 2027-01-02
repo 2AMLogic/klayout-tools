@@ -205,7 +205,10 @@ def test_runner_death_stops_a_writing_engine_on_non_linux_posix(tmp_path, signum
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux launch handshake")
-def test_interrupt_during_launch_handshake_reaps_the_child(tmp_path, monkeypatch):
+@pytest.mark.parametrize("during", ["handshake", "meter setup"])
+def test_interrupt_before_the_handle_is_returned_reaps_the_child(
+    tmp_path, monkeypatch, during
+):
     from unittest.mock import Mock
 
     from klayout_tools import sim_decks_engine
@@ -225,7 +228,11 @@ def test_interrupt_during_launch_handshake_reaps_the_child(tmp_path, monkeypatch
         with real_fdopen(fd, mode):
             yield Mock(read=Mock(side_effect=KeyboardInterrupt))
 
-    monkeypatch.setattr(sim_decks_engine.os, "fdopen", interrupted_read)
+    if during == "handshake":
+        monkeypatch.setattr(sim_decks_engine.os, "fdopen", interrupted_read)
+    else:  # the engine itself is running by now
+        setup = Mock(side_effect=KeyboardInterrupt)
+        monkeypatch.setattr(sim_decks_engine, "_PeakRss", setup)
     monkeypatch.setattr(sim_decks_engine.subprocess, "Popen", popen)
     with (
         (tmp_path / _STDOUT_NAME).open("wb") as stdout,

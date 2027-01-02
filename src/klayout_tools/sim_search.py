@@ -12,42 +12,27 @@ smallest drive that still flips the cell" -- as one scalar::
                 "predicate": {"expr": "v(q) > 0.9*vdd", "at": "end"}},
      "unit": "A", "limits": {"min": 1e-6}}
 
-The bisection runs *inside the corner's one ngspice process*, as a ``while``
-loop in the generated ``.control`` block (the same on every backend, under
-corners, ``monte_carlo``, ``limits`` and ``klt yield``, which read the ordinary
-measurement result). Each probe is ``alter <source> = <x>`` (or the ``param``
-form) and the declared analysis; a completed one evaluates the predicate at its
-last point. Both bracket ends are probed first and their outcomes must differ.
-The loop's state lives in the ``const`` plot and is printed once at the end
-(:mod:`.sim_search_progress` has the begin marker)::
-
-    klt_s<k>_lo = ...   klt_s<k>_hi = ...   klt_s<k>_n = ...
-    klt_s<k>_st = ...   klt_s<k>_x = ...
-
-``st`` is 0 (converged) or the failure state decoded by :func:`_outcome`.
-``value`` is the midpoint of the final bracket; an additive ``search`` sibling
-carries ``{iterations, lo, hi, converged}``. Every failure is
-``status: "error"``, ``value: null`` with a ``code: "measurement"`` diagnostic
-whose message starts with a ``[<reason>]`` token from :data:`ERROR_CODES`.
-
-ngspice expands ``$&name`` to 6 significant digits, so ``alter`` receives that,
-and :func:`validate_search_spec` refuses a finer ``tol``.
+The ``.control`` loop runs in the corner's one ngspice process on every
+backend. It probes both endpoints, then bisects while the bracket straddles
+the threshold. Each probe logs its input and the predicate at the last
+analysis point. The final ``const`` state determines the graded midpoint
+or failure code independently of the probe history (see :mod:`.sim_search_progress`).
 """
 
 from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import sim_measurement_kind, sim_passes, sim_search_param, sim_twoport
+from . import sim_search_progress as progress
 from ._jsonnum import is_finite_number, is_int
 from .sim_errors import SimError
 from .sim_forms import other_forms, validate_exclusive_form
 from .sim_search_analysis import no_control_chars, validate_analysis
 from .sim_search_param import TARGET_KEYS, target_name
-from .sim_search_progress import begin_line, is_complete, parse_state
 from .sim_search_tline import rebuilt_probe
 
 #: Reason tokens a failed ``search`` entry's diagnostic message leads with.
@@ -319,6 +304,7 @@ def _probe_lines(
         f"  let const.{pre}_f = ({last} ne 0)",
         "end",
         "setplot const",
+        progress.probe_line(k),
     ]
 
 
@@ -338,12 +324,13 @@ def control_lines(
         pre = f"klt_s{k}"
         lines.extend(
             [
-                begin_line(k),
+                progress.begin_line(k),
                 "setplot const",
                 f"let {pre}_lo = {body['lo']!r}",
                 f"let {pre}_hi = {body['hi']!r}",
                 f"let {pre}_tol = {body['tol']!r}",
                 f"let {pre}_n = 0",
+                f"let {pre}_round = 0",
                 f"let {pre}_st = 0",
                 f"let {pre}_f0 = -1",
                 f"let {pre}_f1 = -1",
@@ -377,6 +364,7 @@ def control_lines(
                 "end",
                 f"let {pre}_run = ({pre}_st eq 0)",
                 f"while {pre}_run eq 1",
+                f"  let {pre}_round = {pre}_n + 1",
                 f"  let {pre}_x = ({pre}_lo + {pre}_hi) / 2",
             ]
         )
@@ -404,7 +392,7 @@ def control_lines(
                 "  end",
                 "end",
                 "set numdgt=15",
-                f"print {pre}_lo {pre}_hi {pre}_n {pre}_st {pre}_x",
+                progress.state_line(k),
                 "unset numdgt",
             ]
         )
@@ -426,6 +414,7 @@ class SearchOutcome:
     iterations: int | None = None
     lo: float | None = None
     hi: float | None = None
+    probes: list[progress.Probe] = field(default_factory=list)
 
     def report(self, spec: dict[str, Any]) -> dict[str, Any]:
         body = spec["search"]
@@ -436,12 +425,13 @@ class SearchOutcome:
             "lo": self.lo,
             "hi": self.hi,
             "converged": self.value is not None,
+            "probes": self.probes,
         }
 
 
 def _outcome(spec: dict[str, Any], state: dict[str, float] | None) -> SearchOutcome:
     name = spec["name"]
-    if state is None or not is_complete(state):
+    if state is None:
         return SearchOutcome(
             code="search_no_result",
             error=(
@@ -455,8 +445,7 @@ def _outcome(spec: dict[str, Any], state: dict[str, float] | None) -> SearchOutc
     if st == 0:
         return SearchOutcome(value=(lo + hi) / 2, **common)
     if st == 1:
-        at = state.get("x")
-        where = f" at {target_name(body)} = {at:g}" if at is not None else ""
+        where = f" at {target_name(body)} = {state['x']:g}"
         return SearchOutcome(
             code="search_probe_failed",
             error=(
@@ -492,17 +481,17 @@ def extract_corner_searches(
 ) -> dict[int, SearchOutcome]:
     """``{position in measurements_spec: outcome}`` for every search entry of
     one finished corner, read from the ngspice log. Never raises."""
-    declared = search_measurements(measurements_spec)
+    declared = [(i, s) for i, s in enumerate(measurements_spec) if is_search(s)]
     if not declared:
         return {}
-    states = parse_state(log_text)
-    outcomes: dict[int, SearchOutcome] = {}
-    for position, spec in enumerate(measurements_spec):
-        if is_search(spec):
-            error = sim_search_param.rejection(spec, log_text)
-            outcomes[position] = (
-                SearchOutcome(code="search_probe_failed", error=error)
-                if error
-                else _outcome(spec, states.get(declared.index(spec)))
-            )
+    logs, states, probes = progress.search_logs(log_text)
+    outcomes = {}
+    for k, (position, spec) in enumerate(declared):
+        error = sim_search_param.rejection(spec, logs.get(k, "") if logs else log_text)
+        if error:
+            outcomes[position] = SearchOutcome(code="search_probe_failed", error=error)
+        else:
+            outcome = _outcome(spec, states.get(k))
+            outcome.probes = probes.get(k, [])
+            outcomes[position] = outcome
     return outcomes

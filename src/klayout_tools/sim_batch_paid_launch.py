@@ -9,8 +9,10 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from . import sim_batch_observer
+from ._broken_pipe import print_best_effort
 from .sim_batch_contract import SIM_IMAGE_PROFILES, BatchError
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
+from .sim_batch_launch_process import LaunchCleanupTimeout
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
 from .sim_errors import SimError
@@ -46,6 +48,29 @@ def _timed_out(exc: BaseException) -> bool:
     return isinstance(exc, BatchError) and isinstance(
         exc.__cause__, subprocess.TimeoutExpired
     )
+
+
+class IncompleteCleanup(str):
+    """The usual ``launch_unknown`` phase, with local evidence for the shard map."""
+
+    fields: dict[str, bool | int]
+
+    def __new__(cls, pid: int) -> IncompleteCleanup:
+        phase = super().__new__(cls, "launch_unknown")
+        phase.fields = {"local_cleanup_incomplete": True, "local_launcher_pid": pid}
+        return phase
+
+
+def _timeout_phase(job_id: str, exc: BatchError) -> str:
+    if not isinstance(exc.__cause__, LaunchCleanupTimeout):
+        return "launch_unknown"
+    pid = exc.__cause__.launcher_pid
+    print_best_effort(
+        f"klt sim: warning: local cleanup incomplete after launch timeout for job "
+        f"{job_id}. The launcher (PID {pid}) or its children may still request "
+        "a paid instance."
+    )
+    return IncompleteCleanup(pid)
 
 
 def run_paid_launch(
@@ -87,7 +112,7 @@ def run_paid_launch(
         if not _timed_out(exc):
             raise
         # Record the doubt first: the reads below can be interrupted.
-        on_phase("launch_unknown")
+        on_phase(_timeout_phase(job_id, exc))
         if _launch_evidence(config, job_id, run):
             return True
         hint = None

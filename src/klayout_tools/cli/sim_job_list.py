@@ -21,6 +21,12 @@ _CONFLICTS = {
 }
 # The job states the fleet counts as finished; `unknown` is not one of them.
 _FINISHED_JOB_STATES = ("done", "failed", "timeout")
+_MISSING_RESERVATIONS = {
+    "omitted": "not reported by the fleet provisioner",
+    "unavailable": "unavailable (provisioner returned null)",
+    "timeout": "reservation check timed out",
+    "read_failed": "reservation ledger read failed",
+}
 
 
 def run_job_list(args: argparse.Namespace) -> int:
@@ -61,7 +67,8 @@ def _age(report: dict, stamp: str) -> str:
 def _reservation_summary(report: dict) -> str:
     fleet = report["fleet"]
     if fleet["vcpus_reserved"] is None:
-        return "not reported by the fleet provisioner, so remaining vCPU is unknown"
+        reason = _MISSING_RESERVATIONS[fleet["reservation_status"]]
+        return f"{reason}, so remaining vCPU is unknown"
     if fleet["reservation_count"] == 0:
         return "none"
     oldest = "oldest age not reported"
@@ -154,9 +161,10 @@ def _hold_lines(report: dict) -> list[str]:
 def _print_fleet(report: dict) -> None:
     fleet = report["fleet"]
     print(f"Fleet at {report['observed_at']}")
+    headroom = fleet["instance_headroom"]
+    room = "remaining unknown" if headroom is None else f"{headroom} remaining"
     print(
-        f"Instance cap: {fleet['instance_count']} of {fleet['instance_cap']} "
-        f"({fleet['instance_headroom']} remaining, launch reservations not counted)"
+        f"Instance cap: {fleet['instance_count']} of {fleet['instance_cap']} ({room})"
     )
     used = f"{fleet['vcpus_in_use']} in use"
     if fleet["vcpus_reserved"] is not None:

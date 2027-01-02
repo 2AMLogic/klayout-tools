@@ -9,8 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import sim, sim_staging
-from .sim_osdi_pin import osdi_pdk_root_pin
-from .sim_osdi_pin import resolve_osdi_preload as _resolve_preload
+from .sim_osdi_pin import resolve_request_osdi
 
 
 def resolve_osdi_preload(
@@ -18,7 +17,7 @@ def resolve_osdi_preload(
     spec: dict[str, Any],
     request_dir: str,
     backend: str | None = None,
-) -> tuple[str, ...]:
+) -> tuple[str | dict[str, str], ...]:
     """Resolve ``options.osdi_preload``: OSDI shared libraries the simulation
     must ``pre_osdi`` before the circuit is parsed.
 
@@ -33,37 +32,37 @@ def resolve_osdi_preload(
     Delegates to ``klt sim``'s own ``options.osdi_preload`` resolver (issue
     #2513): same shape, same resolution rule, same up-front existence check,
     run before any testbench is written so a bad path is named against *this*
-    request. Resolved absolute paths are forwarded into the generated
-    ``klt sim`` request's ``options.osdi_preload``.
+    request. Request-relative paths become absolute so they still resolve
+    from the generated ``klt sim`` request's directory.
 
     Issue #4911: on an off-host backend (``remote``/``batch``) an entry the
     executing host resolves itself -- a literal ``$PDK_ROOT/<rel>`` or a path
     under ``models.pdk_root`` (see :func:`sim_staging.runner_resolved_osdi`)
-    -- is neither expanded nor existence-checked here, and is forwarded
-    **unexpanded**. Declared order is preserved across the mixed list.
+    -- is neither expanded nor existence-checked here. For ``pdk_relative``
+    objects we check file existence here only when staging is enabled.
+    Both forms are forwarded unchanged in preload order.
     """
     from .characterize import CharacterizeError
 
+    offhost = (backend or request.get("backend")) in sim.OFFHOST_BACKENDS
+    sim_request = {"models": request.get("models"), "options": spec}
     skip: dict[int, str] = {}
-    if (backend or request.get("backend")) in sim.OFFHOST_BACKENDS:
-        skip = sim_staging.runner_resolved_osdi(
-            {"models": request.get("models"), "options": spec}, request_dir
-        )
     try:
-        resolved = iter(
-            _resolve_preload(
-                spec,
-                request_dir,
-                skip_indices=frozenset(skip),
-                pdk_root=osdi_pdk_root_pin(request),
-                pdk_variant=(request.get("models") or {}).get("pdk"),
-            )
-        )
+        # Inside the `try`: for a `pdk_relative` entry this reads
+        # `options.stage_model_inputs`, and refuses a non-boolean (#12538).
+        if offhost:
+            skip = sim_staging.runner_resolved_osdi(sim_request, request_dir)
+        resolved = resolve_request_osdi(sim_request, request_dir, frozenset(skip))
     except sim.SimError as exc:
         raise CharacterizeError(str(exc)) from exc
-    if not skip:
-        return tuple(resolved)
-    return tuple(
-        entry if index in skip else next(resolved)
-        for index, entry in enumerate(spec["osdi_preload"])
-    )
+    if not offhost:
+        return resolved
+
+    # Only rebase strings. Turning a validated pdk_relative object into a
+    # path under models.pdk_root tells the stager to use the runner's copy.
+    forwarded = list(spec.get("osdi_preload") or ())
+    resolved_indices = (i for i in range(len(forwarded)) if i not in skip)
+    for index, path in zip(resolved_indices, resolved, strict=True):
+        if isinstance(forwarded[index], str):
+            forwarded[index] = path
+    return tuple(forwarded)

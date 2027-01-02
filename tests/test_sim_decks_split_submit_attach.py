@@ -15,6 +15,7 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from test_sim_batch_capacity_retry import _NO_CAPACITY
+from test_sim_batch_refusal import _CAPACITY_CASES
 from test_sim_decks import write_request
 from test_sim_decks_batch_split import _request, _run, _staged_ids
 from test_sim_decks_split_capacity import (
@@ -101,22 +102,45 @@ def test_replaying_a_split_submit_preserves_the_collected_report(
     assert report_path.read_bytes() == saved
 
 
+@_CAPACITY_CASES
 def test_retry_of_a_refused_split_submit_saves_only_shard_identities(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, refusal, code, limit
 ):
     fleet, _ = _fleet(monkeypatch)
-    fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"], refusals=1)
+    # Make shard order distinguishable from sorting by job ID.
+    first, middle, last = "klt-sim-c", "klt-sim-b", "klt-sim-a"
+    jobs = iter([first, middle, last])
+    monkeypatch.setattr(sb, "new_job_id", lambda: next(jobs))
+    fleet.launcher.refusal_exit_code = 75
+    fleet.launcher.refuse = _refuse_shard(
+        fleet, ["d2", "d3"], refusals=2, message=refusal
+    )
     path = str(write_request(tmp_path, _request(tmp_path)))
     out = tmp_path / "out"
     args = _submit_args(path, "2", "-o", str(out), "--wait-for-capacity", "0")
     report_path = out / "report.json"
 
-    assert main(args) == 1
-    capsys.readouterr()
-    assert json.loads(report_path.read_text())["error"]["code"] == "batch_no_capacity"
+    # On the second refusal both launches are from the previous submit.
+    for attempt in (1, 2):
+        assert main(args) == 1
+        output = capsys.readouterr()
+        assert output.out == ""
+        document = output.err[output.err.index("{\n") :]
+        assert report_path.read_text() == document
+        error = json.loads(document)["error"]
+        assert [s["job_id"] for s in _entries(out)] == [first, middle, last]
+        assert error["code"] == code
+        assert error["image_profile"] == "sim" and error["limit"] == limit
+        assert error["pool_error_counts"] == {}
+        assert error["launched_job_ids"] == [first, last]
+        assert f"{first}, {last}" in error["message"]
+        assert f"shard 1 (job {middle}): submitted" in error["message"]
+        assert fleet.launcher.attempts == {first: 1, middle: attempt, last: 1}
 
     assert main(args) == 0
     submitted = json.loads(capsys.readouterr().out)
+    assert [s["job_id"] for s in submitted["shards"]] == [first, middle, last]
+    assert fleet.launcher.attempts == {first: 1, middle: 3, last: 1}
     saved = report_path.read_text()
     assert submitted["bucket"] not in saved
     assert json.loads(saved) == {
@@ -282,6 +306,12 @@ def test_collect_partial_lists_the_shard_a_refused_launch_left_unlaunched(
         "error",
         "pass",
     ]
+
+    # After partial collection, neither collected sibling counts as launched.
+    with pytest.raises(sim.SimError) as err:
+        _submit(tmp_path, request)
+    assert err.value.code == sb.BATCH_NO_CAPACITY_CODE
+    assert "launched_job_ids" not in (err.value.details or {})
 
 
 @pytest.mark.parametrize(

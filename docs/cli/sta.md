@@ -434,7 +434,7 @@ bump. Reports without the field still verify, and `--check` treats
 | Field | Type | Description |
 | --- | --- | --- |
 | `schema_version` | integer | Per-command version, per `docs/json-contract.md`. Versioned independently of `klt place-and-route`'s own `schema_version` (each command owns its own). |
-| `engine` / `engine_version` | string | Always `"openroad"`, plus the resolved OpenROAD build string (`openroad -version`'s own token). `engine_version` is `null` if unresolvable. |
+| `engine` / `engine_version` | string / string \| null | Always `"openroad"`, plus the OpenROAD build string that produced this report. It is read from the run's own output first: every corner session opens with the engine's `OpenROAD <version>` banner (the same token `openroad -version` prints), and only a run whose sessions printed no banner falls back to the one-shot `openroad -version` probe. `null` when neither resolves, or when a `corners[]` run's sessions name more than one build; `warnings` then says which. See [Engine version](#engine-version-engine_version-warnings-issue-12595). |
 | `hdl_toplevel` | string \| null | Echo of the request; `null` when omitted. |
 | `status` | string | Always `"ok"` — this command has no pass/fail concept of its own; a failed run never emits this envelope. `klt signoff` grades a cited envelope carrying any other `status` `unmet` ([`signoff.md`](signoff.md)). |
 | `def_path` | object \| null | `{path, scope}` identity of the analysed DEF (issue #2879; a plain absolute string in schema 1) — see "Path field shape" above; `null` in `verilog` mode (issue #1825). |
@@ -489,6 +489,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: using the extracted parasitics with a `spef`, or the session's DEF or netlist wire model otherwise (see `wire_load`). Per `corners[]` entry on a multi-corner response. Each class carries a `limit_census` (issue #11278): how many pins or checks had a limit, how many had none, how many the engine skipped. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `engine_netlist` | object \| omitted | Additive field (issue #11854), present only when the `verilog` netlist carries instance parameter overrides and OpenSTA therefore read a derived copy (hoisted to the top level on a `corners` response). `{path, scope, content_hash, removed_parameter_overrides}`: the copy's identity and what it leaves out. `verilog_path` and `provenance.input` still name and hash the netlist you supplied. See "Parameter overrides" below. |
+| `warnings` | array\<string\> \| omitted | Additive field (issue #12595), at the top level of both response shapes. Present **only** when `engine_version` is `null`, with one entry saying why: `engine version unresolved: …` (no corner session opened with the banner and the probe failed, timed out or printed no version) or, on a `corners[]` response, `engine version mixed: …` (the sessions name more than one build; the entry names each build and its corners). A report that names its engine omits the key; it is never `[]` or `null`. `status` stays `"ok"` and the exit code stays `0`. `--format text` prints each entry as a `warning:` line under `status:`. See [Engine version](#engine-version-engine_version-warnings-issue-12595). |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. Every report also carries `request_sha256`, the digest of the request document (issue #11143) — see [`--check` / `--rerun`](#--check----rerun-issue-5841). |
 
 ### Power breakdown (`power_breakdown_mw`, issue #11113)
@@ -1902,6 +1903,67 @@ as "these slacks may omit the paths the discarded groups would have
 launched". `klt place-and-route` surfaces the same codes as one
 `warnings[]` entry ([`place-and-route.md`](place-and-route.md),
 "Measured power delivery").
+
+## Engine version (`engine_version`, `warnings`, issue #12595)
+
+`engine_version` names the OpenROAD build that timed the design, so a caller
+can bind a timing result to the engine that produced it. It is resolved in
+this order:
+
+1. **The corner sessions' own banners.** OpenROAD prints its splash before the
+   first script command runs, so each session's retained
+   `openroad-logs/<invocation_id>/stdout.log` (see
+   [Retained OpenROAD logs](#retained-openroad-logs)) opens with a line such as
+   `OpenROAD 26Q3-1510-g6cb3f2b704`. That line names the build that actually
+   ran the session. When the sessions' banners name one build, that build is
+   `engine_version` and the probe below is **not launched** — also when some
+   sessions of a `corners[]` run printed no banner, and whatever the probe
+   would have answered.
+2. **The `openroad -version` probe**, only when no session printed a banner.
+   It has a fixed 5 s budget, which is not configurable.
+
+The banner comes first because it is evidence from the run itself, and because
+the probe can fail where the run succeeds: behind a container wrapper every
+invocation pays `docker run` startup, so on a loaded host the probe alone can
+exceed its budget while every session, with its own larger one, completes.
+A report written before issue #12595 took its version from the probe alone,
+so such a run reported `engine_version: null` with nothing saying why.
+
+Only the **first line** of a session's output counts, and it must be exactly
+the banner with a real build string (a tag such as `26Q3` or `v2.0`,
+optionally followed by `git describe`'s `-<commits>-g<hash>` and `-dirty`),
+the rule `klt place-and-route` applies to its stage logs. An `OpenROAD <token>`
+line further down a transcript is never taken for the build. Only the corner
+sessions are read; the extra sessions a
+[`multicycle_paths`](#multicycle-paths-constraintsmulticycle_paths-issue-6921)
+request launches are not.
+
+`engine_version` is `null` in two cases, and the top-level `warnings` field
+then carries one entry naming which:
+
+| Case | `warnings` entry |
+| --- | --- |
+| No corner session opened with the banner **and** the probe failed, timed out or printed no version. | `engine version unresolved: engine_version is null because no corner session's output opens with the OpenROAD banner and the openroad -version probe failed, timed out or printed no version; this report does not name the engine build that produced it` |
+| `corners[]` only: the sessions' banners name more than one build (the engine changed while the run was in progress, for example a container tag that moved between sessions). No single build is true of the run, and the probe is not launched. | `engine version mixed: engine_version is null because this run's corner sessions name more than one OpenROAD build (<build>: <corner>, <corner>; <build>: <corner>); this report does not name a single engine build` |
+
+In the second entry each build is followed by the corners it timed, in
+run order; a map-form `spef` run labels a session
+`<corner>,<interconnect corner>`, as `--check` labels its entry, and sessions
+that printed no banner are listed under `no banner`. A single-corner response
+runs one session, so it can be unresolved but never mixed.
+
+`warnings` is **omitted** from a report that names its engine: the key is
+never present as `[]`. Either case is a warning, not a refusal: the analysis
+completed, so `status` stays `"ok"`, the exit code stays `0` and every timing
+field is unchanged. `--format text` prints each entry as a `warning:` line
+directly under `status:`. A caller that requires a named engine can refuse a
+report whose `engine_version` is `null`; `warnings` gives the reason.
+
+[`--check --rerun`](#--check----rerun-issue-5841) excludes `engine_version`
+from its diff but compares `warnings`. A report committed before the field
+existed has no `warnings` key, and neither has a fresh run that names its
+engine, so such a report still reads `match`. A `warnings` entry that only
+one side carries is reported as drift.
 
 ## Multi-corner characterization (`pdk.corners`, issue #1871)
 
@@ -5584,7 +5646,14 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
   `drifted` until regenerated, and comparing it is a separate decision. So
   `--rerun` does not report a changed SDF delay through this digest; compare
   the `content_hash` of two reports, or the files, directly. Only the digest
-  is left out of the `sdf` record. Everything else, including every `{path, scope}`
+  is left out of the `sdf` record. `warnings` (issue #12595) **is** compared,
+  although `engine_version` is not: the key is present only when the report
+  does not name its engine, so a report committed before the field existed
+  still reads `match` against a fresh run that names its engine, and a fresh
+  run that cannot name its engine where the committed one could (or the
+  reverse) reads `drifted` at `warnings` — see
+  [Engine version](#engine-version-engine_version-warnings-issue-12595).
+  Everything else, including every `{path, scope}`
   envelope and `provenance.request_sha256`, is compared as-is: both sides are
   produced by the same code, so a committed report needs no extra
   normalization. The fresh report is embedded as `fresh`.

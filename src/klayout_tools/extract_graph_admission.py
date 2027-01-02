@@ -12,8 +12,10 @@ reduce it.
 Over the cap, :func:`group_owned_ports` builds the contacts and faces owned
 by one extracted card terminal as one port, the way a deck with
 diffusion contacts builds a device face: an equipotential reaching the
-conductor through several patches. Unowned landings and pins keep counting
-individually. A contested port prevents grouping. A card whose ports
+conductor through several patches. The card terminals on one diffusion
+region shared by abutting fingers hold its contacts together, as one port
+(issue #12535). Unowned landings and pins keep counting individually. A port
+contested for any other reason prevents grouping. A card whose ports
 reach separate conductors retains those individual ports.
 :func:`build_admitted_graph` runs the whole admission and names both counts
 on a terminal-cap refusal, and why when the adjusted count is unknown.
@@ -27,6 +29,7 @@ from typing import TYPE_CHECKING
 from ._unionfind import UnionFind
 from .extract_graph_budget import note_graph_size
 from .extract_graph_mesh import MeshLines, exceeded_caps
+from .extract_network_mapping import SharedPortOwner, shared_port_holders
 from .extract_resistance_graph_caps import ResistanceGraphCaps, size_caps
 
 if TYPE_CHECKING:
@@ -42,6 +45,8 @@ if TYPE_CHECKING:
     )
 
 _Card = tuple[int, int]
+#: The card terminals holding a port: one, or all those on a shared region.
+_Holder = tuple[_Card, ...]
 
 
 @dataclass(frozen=True)
@@ -65,15 +70,23 @@ class PortGrouping:
         return None if self.owners is None else len(self.ports)
 
 
-def _single_owners(owners: Sequence[PortOwner]) -> dict[str, _Card] | None:
-    """Port name -> the one card terminal claiming it, or ``None`` when a
-    port has several owners."""
-    claimed: dict[str, set[_Card]] = {}
-    for device, terminal, name in owners:
-        claimed.setdefault(name, set()).add((device, terminal))
-    if any(len(cards) > 1 for cards in claimed.values()):
+def _port_holders(owners: Sequence[PortOwner]) -> dict[str, _Holder] | None:
+    """Port name -> the card terminals holding it: the one claiming it, or
+    those on its shared diffusion region. ``None`` when a port has several
+    owners for any other reason."""
+    shared = shared_port_holders(owners)
+    if shared is None:
         return None
-    return {name: next(iter(cards)) for name, cards in claimed.items()}
+    return {
+        name: shared.get(name, ((device, terminal),))
+        for device, terminal, name in owners
+    }
+
+
+def _claim(card: _Card, name: str, shared: bool) -> PortOwner:
+    """``card``'s claim on port ``name``: ``shared`` with the other card
+    terminals on its diffusion region, or its own."""
+    return SharedPortOwner(*card, name) if shared else (*card, name)
 
 
 def _card_port(members: Sequence[PortInput]) -> PortInput:
@@ -97,28 +110,34 @@ def _card_port(members: Sequence[PortInput]) -> PortInput:
 def group_owned_ports(
     ports: Sequence[PortInput], owners: Sequence[PortOwner]
 ) -> PortGrouping:
-    """Combine contacts and faces owned by the same card terminal.
+    """Combine contacts and faces owned by the same card terminal, or by
+    the card terminals on one shared diffusion region.
 
-    A port with several owners leaves every port ungrouped. A card whose
-    port name an existing port (a device-body edge) already has keeps its
-    contacts as individually owned ports."""
-    claimed = _single_owners(owners)
+    A port with several owners for any other reason leaves every port
+    ungrouped. A holder whose port name an existing port (a device-body edge)
+    already has keeps its contacts as individually owned ports."""
+    claimed = _port_holders(owners)
     if claimed is None:
         return PortGrouping(tuple(ports), None, len(ports), (), "conflicting_owners")
     by_name = {port.name: port for port in ports}
-    by_card: dict[_Card, list[PortInput]] = {}
-    for name, card in sorted(claimed.items()):
+    by_holder: dict[_Holder, list[PortInput]] = {}
+    for name, holder in sorted(claimed.items()):
         if name in by_name:
-            by_card.setdefault(card, []).append(by_name[name])
+            by_holder.setdefault(holder, []).append(by_name[name])
     merged: list[tuple[PortInput, tuple[PortInput, ...]]] = []
     card_owners: list[PortOwner] = []
-    for card, members in sorted(by_card.items()):
+    for holder, members in sorted(by_holder.items()):
         port = _card_port(members)
-        if port.name in by_name and claimed.get(port.name) != card:
-            card_owners.extend((*card, member.name) for member in members)
+        shared = len(holder) > 1
+        if port.name in by_name and claimed.get(port.name) != holder:
+            card_owners.extend(
+                _claim(card, member.name, shared)
+                for card in holder
+                for member in members
+            )
             continue
         merged.append((port, tuple(members)))
-        card_owners.append((*card, port.name))
+        card_owners.extend(_claim(card, port.name, shared) for card in holder)
     grouped = {member.name for _port, members in merged for member in members}
     return PortGrouping(
         tuple(
@@ -182,9 +201,12 @@ def split_card_ports(graph: ResistanceGraph, grouping: PortGrouping) -> PortGrou
     if not split:
         return grouping
     owners: list[PortOwner] = []
-    for device, terminal, name in grouping.owners or ():
+    for owner in grouping.owners or ():
+        device, terminal, name = owner
         owned = [member.name for member in cards[name]] if name in split else [name]
-        owners.extend((device, terminal, port) for port in owned)
+        # A shared region's terminals keep sharing each of its contacts.
+        shared = isinstance(owner, SharedPortOwner)
+        owners.extend(_claim((device, terminal), port, shared) for port in owned)
     return PortGrouping(
         tuple(
             sorted(

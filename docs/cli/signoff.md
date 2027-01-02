@@ -2736,6 +2736,16 @@ the report before trusting it.
   without the URI and mode, schema checks and the manifest alone cannot
   establish this result. Neither can `verify --local`, a regeneration
   claim, an untracked rebuild or an identical release asset.
+- Two outputs of `klt artifact verify` are weaker than this and are
+  rejected (issue #12599). A
+  [`verify --presence`](artifact.md#quick-presence-check---presence-issue-12599)
+  report has `mode: "presence"` and `rehashed: false`: it compared keys and
+  sizes and read no byte of the layout. A run that
+  [stopped early](artifact.md#a-run-that-stops-early-issue-12599) wrote an
+  error whose `partial` block lists the entries it had checked; that is not
+  a completed run, even when every listed entry is `ok`. A document that
+  carries `rehashed`, `incomplete`, `checked_count` or `partial` at its top
+  level is rejected whatever its `mode` says.
 - Offline, `citation.content_hash_basis` is `"artifact_verification"`.
   `citation.artifact_verification` identifies the report and entry and says
   `layout_read: false`. Both `citation.input_verified` and

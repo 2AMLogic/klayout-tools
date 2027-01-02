@@ -5,7 +5,7 @@ identifies the caller by its network identity. Presigned URLs stay in-process
 and are never printed.
 
 positional arguments:
-  <subcommand> put store files and emit (or merge) manifest entries get fetch one object, or every entry of a manifest with --all, writing each only if its sha256 verifies verify check manifest entries' size and sha256 against the store (every entry, or the one MANIFEST#SELECTOR names), or re-hash local files in place with --local delete delete stored objects through the broker (dry run unless --yes) test-store serve a loopback stand-in for the store, for tests of scripts that call put/get/verify (not evidence storage)
+  <subcommand> put store files and emit (or merge) manifest entries preflight check, before a long run, that the broker will take a put for the repo `put` would use (no file, no upload) get fetch one object, or every entry of a manifest with --all, writing each only if its sha256 verifies verify check manifest entries' size and sha256 against the store (every entry, or the one MANIFEST#SELECTOR names), check only that the store holds them with --presence, or re-hash local files in place with --local delete delete stored objects through the broker (dry run unless --yes) test-store serve a loopback store for testing scripts that call put, preflight, get, verify or delete (not evidence storage)
 
 options:
   -h, --help show this help message and exit
@@ -32,6 +32,24 @@ options:
   --producer-tool PRODUCER_TOOL producer.tool (default: klt)
   --producer-version PRODUCER_VERSION producer.version (default: this klt's version)
   --commit COMMIT producer.commit (default: git HEAD of the current directory)
+  --broker URL artifact broker base URL (default: $KLT_ARTIFACT_BROKER)
+  --repo OWNER/NAME repo the objects are stored under (default: $KLT_ARTIFACT_REPO, else the git origin remote)
+  --format {text,json} output format (default: text)
+
+--- klt artifact preflight ---
+
+Before submitting a long job, check whether the broker accepts an evidence put
+from this caller. No file or upload is needed. The repo is resolved as for
+`put` (--repo, then $KLT_ARTIFACT_REPO, then the git origin remote) and is
+named in the output whether the broker accepts or refuses. Exits 0 only when
+the broker accepts. Exits 1 on a refusal (with the broker's code and message),
+a missing or invalid broker or repo, an unreachable broker, or an unusable
+answer. Nothing is stored and no manifest is written. This confirms current
+access to the selected broker only. A test store cannot confirm fleet access.
+A put after the run can still fail.
+
+options:
+  -h, --help show this help message and exit
   --broker URL artifact broker base URL (default: $KLT_ARTIFACT_BROKER)
   --repo OWNER/NAME repo the objects are stored under (default: $KLT_ARTIFACT_REPO, else the git origin remote)
   --format {text,json} output format (default: text)
@@ -64,19 +82,27 @@ options:
 Against the broker: stat each entry, then fetch and re-hash it.
 MANIFEST[#SELECTOR] checks that one entry alone (SELECTOR is an entry's sha256
 or name): no other entry is stat'ed or fetched, and the report and exit code
-describe it alone. With --local no broker is contacted at all: each entry
+describe it alone. With --presence nothing is fetched: the store is asked
+which objects it holds, a page of up to 1000 at a time, and each entry must be
+there under its exact key with its recorded size. That is no proof of an
+object's contents, and the report (mode "presence") is not store verification
+for `klt signoff`. With --local no broker is contacted at all: each entry
 whose name resolves to a file under --root is re-hashed in place and its
 sha256 and size compared to the manifest, so a committed summary can be
 checked in a clean checkout with no credential. Exits 3 if any checked entry
 is missing or mismatched, 1 on a broker refusal, a bad manifest, a selector
 matching no entry, a local run in which no entry resolved, or a local entry
-name that escapes the verify root.
+name that escapes the verify root. A broker-backed run that stops early (an
+error, SIGINT or SIGTERM) writes nothing to stdout: the entries it had checked
+are in the error on stderr (--format json: error.partial), and a signal exits
+128 plus its number.
 
 positional arguments:
   MANIFEST manifest to check; MANIFEST[#SELECTOR] checks one entry (SELECTOR is an entry's sha256 or name), against the broker or with --local
 
 options:
   -h, --help show this help message and exit
+  --presence check only that the store holds each entry under its exact key with its recorded size: a few broker calls, no download, contents not re-hashed
   --local verify against files under --root instead of the store: no broker, no network, no credential
   --root DIR directory entry names resolve against (with --local; default: the manifest's git checkout root, else the current directory)
   --broker URL artifact broker base URL (default: $KLT_ARTIFACT_BROKER)
@@ -106,10 +132,10 @@ options:
 
 Serve a broker and object store over DIR on 127.0.0.1 until interrupted, and
 first print the broker URL to pass to --broker or $KLT_ARTIFACT_BROKER
-(--format json: one JSON object on one line). put, get, verify and delete then
-run against it unchanged, and every report they make says it came from a test
-store. Objects are files under DIR/objects/<key>; DIR/faults.json, read on
-every request, names the failures to produce (docs/cli/artifact.md). It is not
+(--format json: one JSON object on one line). Run put, preflight, get, verify
+and delete against it unchanged. Every report identifies the test store.
+Objects are files under DIR/objects/<key>; DIR/faults.json, read on every
+request, names the failures to produce (docs/cli/artifact.md). It is not
 evidence storage: a report made against it is no proof that the fleet store
 holds anything.
 

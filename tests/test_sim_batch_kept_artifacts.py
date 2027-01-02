@@ -302,7 +302,7 @@ def test_a_previous_jobs_log_does_not_count_as_retained(tmp_path, log_name):
     relative_log = f"tt_27C/{log_name}"
 
     def install(job_id, files):
-        corner = _corner()
+        corner = _corner(deck="corner.cir" in "".join(files))
         corner["artifacts"]["log"] = f"{REMOTE}/{relative_log}"
         sb._install_batch_artifacts(
             [corner],

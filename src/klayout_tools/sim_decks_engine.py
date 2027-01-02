@@ -3,6 +3,7 @@ it ended."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from typing import Any, BinaryIO
 _EXEC_WITH_PARENT_DEATH = """
 import ctypes
 import os
+import resource
 import signal
 import sys
 
@@ -34,6 +36,9 @@ try:
     for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
         if hasattr(signal, name):
             signal.signal(getattr(signal, name), signal.SIG_DFL)
+    # What the kernel already holds against this process, and keeps across exec.
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    os.write(error_fd, f'{peak}\\n'.encode('ascii'))
     os.execvpe(argv[0], argv, os.environ)
 except OSError as exc:
     os.write(error_fd, str(exc.errno).encode('ascii'))
@@ -58,7 +63,7 @@ def spawn_engine_process(
             )
         return subprocess.Popen(argv, cwd=cwd, stdout=stdout, stderr=stderr, env=env)
     read_fd, write_fd = os.pipe()
-    with os.fdopen(read_fd, "rb") as launch_error:
+    with os.fdopen(read_fd, "rb") as launch:
         try:
             process = subprocess.Popen(
                 [
@@ -79,17 +84,98 @@ def spawn_engine_process(
             )
         finally:
             os.close(write_fd)
+        # The caller can stop the engine only once it holds the handle.
         try:
-            error = launch_error.read()
+            # The launcher's peak and a newline, then the errno of a failed
+            # exec; the errno alone when it failed before reading its peak.
+            peak, _, error = launch.read().rpartition(b"\n")
+            if error:
+                errno = int(error)
+                raise OSError(errno, os.strerror(errno), argv[0])
+            metered: Any = process
+            metered._try_wait = _PeakRss(process.pid, _launch_peak_kib(peak))
         except BaseException:
             process.kill()
             process.wait()
             raise
-        if error:
-            process.wait()
-            errno = int(error)
-            raise OSError(errno, os.strerror(errno), argv[0])
         return process
+
+
+def _launch_peak_kib(reported: bytes) -> int | None:
+    """The peak RSS the launcher read for itself right before ``exec``, in the
+    kernel's KiB; ``None`` when it exited without reporting one."""
+    return int(reported) if reported else None
+
+
+class _PeakRss:
+    """Stands in for one Linux engine's ``Popen._try_wait``, the call every
+    ``Popen.wait`` reaps through: the same reap made with ``os.wait4``, which
+    also returns the kernel's peak RSS for that child alone (issue #12541).
+    The timeout and cancellation of ``Popen.wait`` are untouched.
+
+    The kernel starts a child's figure at the peak of the memory it was
+    launched from, and keeps it across ``exec``: an engine that stays below
+    this runner's memory reads as the runner's. ``floor`` is that starting
+    figure in KiB, read by the launcher in the engine's own process right
+    before ``exec``, and the figure is the engine's own only above it. This
+    runner's ``RUSAGE_SELF`` is not that floor: it also holds the peak of
+    whatever launched the runner, which the engine does not inherit. At or
+    below the floor, or without one, ``bytes`` stays unset, as it does for a
+    child reaped any other way, such as a ``poll`` that finds it gone."""
+
+    def __init__(self, pid: int, floor: int | None) -> None:
+        self._pid = pid
+        self._floor = floor
+        self.bytes: int | None = None
+
+    def __call__(self, wait_flags: int) -> tuple[int, int]:
+        try:
+            pid, status, usage = os.wait4(self._pid, wait_flags)
+        except ChildProcessError:  # as Popen does: the status is gone
+            return self._pid, 0
+        floor = self._floor
+        if pid == self._pid and floor is not None and usage.ru_maxrss > floor:
+            self.bytes = usage.ru_maxrss * 1024  # KiB on Linux
+        return pid, status
+
+
+def engine_peak_rss_bytes(process: Any) -> int | None:
+    """Peak resident memory of the one engine ``process`` launched, once it
+    is reaped; ``None`` where it is not known to be that engine's own. Known
+    on Linux, where the engine is this runner's own child, for an engine
+    that used more than the runner had (:class:`_PeakRss`). Elsewhere a
+    supervisor stands between the two, or the platform reports nothing per
+    child."""
+    meter = getattr(process, "_try_wait", None)
+    return meter.bytes if isinstance(meter, _PeakRss) else None
+
+
+class EngineSpawn:
+    """What one engine invocation produced: raw stream bytes (empty on a
+    spawn failure), the exit code (``None`` when it never ran), whether the
+    unit's timeout killed it, and the engine's own peak RSS where known
+    (:func:`engine_peak_rss_bytes`)."""
+
+    def __init__(
+        self,
+        *,
+        stdout: bytes | None,
+        stderr: bytes | None,
+        exit_code: int | None,
+        timed_out: bool,
+        peak_rss_bytes: int | None = None,
+    ) -> None:
+        self.stdout = stdout or b""
+        self.stderr = stderr or b""
+        self.stdout_sha256 = (
+            hashlib.sha256(stdout).hexdigest() if stdout is not None else None
+        )
+        self.stderr_sha256 = (
+            hashlib.sha256(stderr).hexdigest() if stderr is not None else None
+        )
+        self.exit_code = exit_code
+        self.timed_out = timed_out
+        self.peak_rss_bytes = peak_rss_bytes
 
 
 class _SupervisedEngine:
@@ -300,16 +386,24 @@ def engine_failure_diagnostics(spawn: Any) -> list[dict[str, str]]:
     return []
 
 
-def grade_unit(spawn: Any, diagnostics: list[dict[str, Any]]) -> str:
+def grade_unit(
+    spawn: Any,
+    diagnostics: list[dict[str, Any]],
+    killed: dict[str, str] | None = None,
+) -> str:
     """Grade how the engine ended and add the evidence its streams hold: the
     cause of a non-zero exit, then (issue #12487) a timestep abort and (issue
     #12424) a transient operating-point fallback ngspice reported on either
-    stream. Those two are evidence on any status and change none."""
+    stream. Those two are evidence on any status and change none. ``killed``
+    (issue #12541, :mod:`sim_decks_kill`) is the ``engine_killed`` diagnostic
+    of an engine a signal ended; it follows ``engine_exit``."""
     # Imported here: this file also runs as the supervisor's own script.
     from . import sim_decks_abort
     from .sim_homotopy import deck_transient_op_diagnostic
 
     status = unit_status(spawn, diagnostics)
+    if killed is not None:
+        diagnostics.append(killed)
     if status == "error" and spawn.exit_code is not None:
         diagnostics.extend(engine_failure_diagnostics(spawn))
     # ngspice reports an abort on stderr: its first line there is described.

@@ -69,16 +69,28 @@ def test_pad_faces_wire_with_another_via_further_along_its_side(rotation, crowde
     assert (_region(layout, top, 19) ^ after).is_empty()
 
 
+def _via12(layout, name="VIA_VIA12", obstruction=None):
+    via = layout.create_cell(name)
+    via.shapes(layout.layer(19, 0)).insert(kdb.Box(0, 0, 18, 22))
+    if obstruction == "v0":
+        via.shapes(layout.layer(18, 0)).insert(kdb.Box(0, 2, 18, 20))
+    elif obstruction == "multi_cut":
+        cuts = via.shapes(layout.layer(21, 0))
+        cuts.insert(kdb.Box(0, 2, 8, 20))
+        cuts.insert(kdb.Box(10, 2, 18, 20))
+    else:
+        inset = int(obstruction == "inset")
+        via.shapes(layout.layer(21, 0)).insert(kdb.Box(inset, 2, 18 - inset, 20))
+    return via
+
+
 def _notch(rotation, obstruction):
     # Relative to (3042, 34864) nm on the public slice, the 27 nm routed lip
     # faces just 9 nm of a placed pad across a 27 nm notch in the CLK metal.
     layout = kdb.Layout()
     layout.dbu = 0.001
-    top, via = layout.create_cell("top"), layout.create_cell("VIA_VIA12")
-    m1, v1 = layout.layer(19, 0), layout.layer(21, 0)
-    via.shapes(m1).insert(kdb.Box(0, 0, 18, 22))
-    inset = int(obstruction == "inset")
-    via.shapes(v1).insert(kdb.Box(inset, 2, 18 - inset, 20))
+    top, via = layout.create_cell("top"), _via12(layout, obstruction=obstruction)
+    m1 = layout.layer(19, 0)
     target = via
     if obstruction == "nested":
         target = layout.create_cell("wrapper")
@@ -101,7 +113,7 @@ def _notch(rotation, obstruction):
         top.shapes(layout.layer(19, 251)).insert(
             kdb.Text("OTHER", 46, 45).transformed(turn)
         )
-    return layout, top, route, turn, inset
+    return layout, top, route, turn
 
 
 @pytest.mark.parametrize("rotation", [0, 1])
@@ -109,7 +121,7 @@ def _notch(rotation, obstruction):
     "obstruction", [None, "cut", "passive", "label", "inset", "nested", "separate"]
 )
 def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
-    layout, top, route, turn, inset = _notch(rotation, obstruction)
+    layout, top, route, turn = _notch(rotation, obstruction)
     before, master, cuts = (
         _region(layout, top, 19),
         _region(layout, route, 19),
@@ -117,14 +129,19 @@ def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
     )
     report = _repair(layout, top)
     after = _region(layout, top, 19)
+    # Where the lip cannot grow, the notch between the pad and its own wire is
+    # filled instead (issue #12600). Via metal nested in another cell, or a pad
+    # on another conductor than the lip, leaves nothing to repair.
+    filled = obstruction in ("cut", "passive", "label", "inset")
     assert report["m1_landing_pad_wire_pairs_extended"] == int(obstruction is None)
+    assert report["m1_landing_notches_filled"] == int(filled)
     s5 = [r for r in report["tip_check"]["rules"] if r["rule"] == "M1.S.5"]
     target_box = kdb.Box(18, 54, 27, 81).transformed(turn)
     assert any(
         kdb.DBox(*m["box_um"]).to_itype(layout.dbu) == target_box
         for r in s5
         for m in r["markers"]
-    ) == (obstruction is not None)
+    ) == (obstruction in ("nested", "separate"))
     if obstruction is None:
         # The following V1 enclosure stage may independently add metal at the pad.
         wire_area = kdb.Region(kdb.Box(-20, -20, 80, 64).transformed(turn))
@@ -133,17 +150,19 @@ def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
         assert (before - after).is_empty() and after.count() == before.count()
     else:
         # The lip is never extended.
-        wire_area = kdb.Region(kdb.Box(-20, -20, 80, 64).transformed(turn))
-        assert ((after - before) & wire_area).is_empty()
         assert (before - after).is_empty()
         added = kdb.Region()
-        if obstruction != "nested":
+        if filled:
+            # The fill also gives the cut its 5 nm side, below the pad.
+            added = kdb.Region(target_box)
+        elif obstruction == "separate":
             # No pass can change the notch, so its M1.S.5 marker stays; the
             # fallback enclosure pass (issue #11085) still closes the cut's
             # top side, an addition that creates no pair.
-            added = kdb.Region(kdb.Box(18, 103, 27 - inset, 106).transformed(turn))
+            added = kdb.Region(kdb.Box(18, 103, 27, 106).transformed(turn))
         assert ((after - before) ^ added).is_empty()
-    assert report["m1_v1_enclosures_repaired"] == int(obstruction != "nested")
+        assert after.count() == before.count()
+    assert report["m1_v1_enclosures_repaired"] == int(obstruction in (None, "separate"))
     # A nested via is not an eligible landing, so it is never counted.
     assert report["m1_v1_enclosures_remaining"] == 0
     assert (_region(layout, route, 19) ^ master).is_empty()
@@ -152,13 +171,67 @@ def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
     assert (_region(layout, top, 19) ^ after).is_empty()
 
 
+@pytest.mark.parametrize("placement", ["nested", "v0", "multi_cut"])
+def test_a_distant_landing_cannot_enable_a_fill_at_an_ineligible_pad(placement):
+    layout, top, _, _ = _notch(0, placement)
+    # For the nested case even the same master has an eligible placement.
+    via = (
+        layout.cell("VIA_VIA12")
+        if placement == "nested"
+        else _via12(layout, "VIA_OTHER")
+    )
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans(1000, 1000)))
+    before = _region(layout, top, 19)
+
+    report = _repair(layout, top)
+
+    assert report["m1_landing_notches_filled"] == 0
+    assert (_region(layout, top, 19) ^ before).is_empty()
+    (rule,) = report["tip_check"]["rules"]
+    assert rule["rule"] == "M1.S.5"
+    assert rule["markers"][0]["box_um"] == [0.018, 0.054, 0.027, 0.081]
+
+
+def test_a_pad_further_along_the_wire_cannot_enable_a_notch_fill():
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top, via = layout.create_cell("top"), _via12(layout)
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans()))
+    # The pad shares the wire's x = 18 edge but ends 170 nm below the notch.
+    for box in ((0, 7, 18, 218), (18, 200, 90, 218), (39, 192, 90, 218)):
+        top.shapes(layout.layer(19, 0)).insert(kdb.Box(*box))
+    before = _region(layout, top, 19)
+
+    report = _repair(layout, top)
+
+    assert report["m1_landing_notches_filled"] == 0
+    assert (_region(layout, top, 19) ^ before).is_empty()
+    (rule,) = report["tip_check"]["rules"]
+    assert rule["rule"] == "M1.S.2"
+    (marker,) = rule["markers"]
+    assert marker["box_um"] == [0.018, 0.192, 0.039, 0.2]
+    assert marker["via_pad"] is False
+
+
 @pytest.mark.skipif(
     shutil.which("klayout") is None, reason="requires the KLayout binary"
 )
-def test_notch_obstruction_gains_its_enclosure_and_no_deck_marker(tmp_path):
-    """The fallback enclosure pass's 3 nm strip (issue #11085) removes
-    ``V1.M1.EN.1``, keeps the notch's ``M1.S.5`` and adds no marker."""
-    layout, top, _, _, _ = _notch(0, "cut")
+@pytest.mark.parametrize(
+    "obstruction, counter, cleared",
+    [
+        # The lip cannot grow over the V0, so the notch is filled (issue
+        # #12600): the fill is also the cut's missing enclosure.
+        ("cut", "m1_landing_notches_filled", {"V1.M1.EN.1": 1, "M1.S.5": 1}),
+        # The fallback enclosure pass's 3 nm strip (issue #11085) keeps the
+        # ``M1.S.5`` of a notch between two conductors.
+        ("separate", "m1_v1_enclosures_repaired", {"V1.M1.EN.1": 1}),
+    ],
+)
+def test_notch_obstruction_gains_its_enclosure_and_no_deck_marker(
+    tmp_path, obstruction, counter, cleared
+):
+    """Either repair removes ``V1.M1.EN.1`` and adds no marker."""
+    layout, top, _, _ = _notch(0, obstruction)
     path = tmp_path / "notch.gds"
 
     def deck():
@@ -170,8 +243,8 @@ def test_notch_obstruction_gains_its_enclosure_and_no_deck_marker(tmp_path):
 
     before = deck()
     assert before["V1.M1.EN.1"] == before["M1.S.5"] == 1
-    assert _repair(layout, top)["m1_v1_enclosures_repaired"] == 1
-    assert deck() == before - Counter({"V1.M1.EN.1": 1})
+    assert _repair(layout, top)[counter] == 1
+    assert deck() == before - Counter(cleared)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
