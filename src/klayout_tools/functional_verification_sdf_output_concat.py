@@ -37,13 +37,13 @@ from typing import Any
 from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from .functional_verification_sdf import (
     _SDF_BUS_PORT_TOKEN_RE,
-    _SDF_INTERCONNECT_HEAD_RE,
-    _VERILOG_BARE_IDENT_RE,
     _VERILOG_COMMENT_RE,
     _drop_sdf_interconnect_entries,
     _read_sdf_text,
-    _sdf_interconnect_is_zero_delay,
+    _sdf_interconnect_fields,
 )
+from .functional_verification_sdf_instance import _VERILOG_BARE_IDENT_RE
+from .sdf_syntax import delay_is_zero
 
 #: An ``output``/``inout`` declaration of a bus with a plain ``[N:0]``
 #: range -- the only width spelling whose concat equivalent this module
@@ -78,12 +78,10 @@ def _sdf_buses_with_nonzero_output_bit_arcs(text: str) -> set[str]:
     buses: set[str] = set()
 
     def _record(entry_text: str) -> bool:
-        head = _SDF_INTERCONNECT_HEAD_RE.match(entry_text)
-        if head is not None:
-            destination = _SDF_BUS_PORT_TOKEN_RE.fullmatch(head.group(2))
-            if destination is not None and not _sdf_interconnect_is_zero_delay(
-                entry_text
-            ):
+        fields = _sdf_interconnect_fields(entry_text)
+        if fields is not None and not delay_is_zero(fields[2]):
+            destination = _SDF_BUS_PORT_TOKEN_RE.fullmatch(fields[1])
+            if destination is not None:
                 buses.add(destination.group(1))
         return False
 

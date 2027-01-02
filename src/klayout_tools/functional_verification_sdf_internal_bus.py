@@ -15,6 +15,7 @@ from ._verilog_netlist_parse import GateLevelModule, raw_module_wiring
 from ._verilog_text import VERILOG_OPAQUE_PATTERN, split_verilog_modules
 from .functional_verification_base import FunctionalVerificationError
 from .functional_verification_sdf import (
+    _SDF_INTERCONNECT_HEAD_RE,
     _drop_sdf_interconnect_entries,
     _read_sdf_text,
     _read_verilog_source_texts,
@@ -127,12 +128,6 @@ SDF_INTERNAL_BUS_NET_REASONS: dict[str, str] = {
 #: normalization).
 _SDF_BIT_SELECT_CONN_RE = re.compile(r"^(.+)\[(\d+)\]$")
 
-#: An ``INTERCONNECT`` head in any spelling Icarus reads: any keyword case,
-#: space after the paren. Match it against a comment-masked entry.
-_SDF_ARC_HEAD_RE = re.compile(
-    r"\(\s*INTERCONNECT\s+((?:\\.|[^\s()\\])+)\s+((?:\\.|[^\s()\\])+)",
-    re.IGNORECASE,
-)
 _SDF_CELL_CLAUSE_RE = re.compile(r"\(\s*CELL\b", re.IGNORECASE)
 _SDF_ROOT_INSTANCE_RE = re.compile(r"\(\s*INSTANCE\s*\)", re.IGNORECASE)
 _SDF_DELAY_CLAUSE_RE = re.compile(r"\(\s*DELAY\b", re.IGNORECASE)
@@ -294,7 +289,7 @@ def _sdf_interconnect_is_zero_delay_internal_bus_net(
 ) -> bool:
     """True for a shared internal bus bit with zero delay at every corner."""
     entry = mask_comments(entry_text)
-    head = _SDF_ARC_HEAD_RE.match(entry)
+    head = _SDF_INTERCONNECT_HEAD_RE.match(entry)
     return (
         head is not None
         and _shared_internal_bus_net(head, internal_bus_net_pins, divider) is not None
@@ -329,7 +324,7 @@ def _classify_root_arcs(
     concat_arcs = []
     for entry in _sdf_root_interconnect_entries(text):
         masked = mask_comments(entry)
-        head = _SDF_ARC_HEAD_RE.match(masked)
+        head = _SDF_INTERCONNECT_HEAD_RE.match(masked)
         if head is None or delay_is_zero(masked[head.end() :]):
             continue
         if pins and (net := _shared_internal_bus_net(head, pins, divider)) is not None:

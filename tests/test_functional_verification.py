@@ -3840,7 +3840,7 @@ def test_integration_real_icarus_sdf_resolves_a_toplevel_port_interconnect(tmp_p
 #: gate-level grammar models), a tie cell driving `net0`, and `net0` joined
 #: to the `uio_oe[0]` output bit by an `assign` alias rather than a
 #: structural port connection.
-_TIE_ALIASES = {"uio_oe[0]": "net0"}
+_TIE_ALIASES = {"uio_oe[0]": "assign uio_oe[0] = net0"}
 _TIE_ALIAS_PORT_DUT_V = """\
 module klt_inv (input wire in, output wire out);
   assign out = ~in;
@@ -3950,8 +3950,8 @@ def test_collect_sdf_alias_port_bits_in_ansi_gate_level_module(tmp_path):
     )
 
     assert fv._collect_sdf_alias_port_bits([source], "ansi_top") == {
-        "y[0]": "net0",
-        "y[1]": "a",
+        "y[0]": "assign y[0] = net0",
+        "y[1]": "assign y[1] = a",
     }
 
 

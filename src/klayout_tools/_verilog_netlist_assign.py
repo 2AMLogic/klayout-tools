@@ -265,7 +265,7 @@ def _expand_concat_assign(
     return lhs_bits, rhs_bits
 
 
-def _parse_assign_statement(
+def parse_assign_statement(
     statement: str,
     net_widths: dict[str, list[str]],
     *,
@@ -350,7 +350,7 @@ def _module_aliases(
         else set()
     )
     for statement in statements:
-        sinks, sources, literal = _parse_assign_statement(
+        sinks, sources, literal = parse_assign_statement(
             statement, net_widths, allow_constant_names=drivers is not None
         )
         pairs = zip(sinks, sources, strict=True)

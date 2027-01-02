@@ -1827,18 +1827,21 @@ failure:
 - An entry is dropped only when *every* `min:typ:max` member of *every*
   rvalue it carries is zero, so dropping it cannot change simulated timing at
   any corner, not just the one `options.sdf.corner` selected.
-- When the right-hand side of a scalar output assignment is a plain
-  scalar net, as in `assign cell_alias_o = n_cell;`, klt refuses any nonzero
+- When the right-hand side of a scalar output assignment is a net name on its
+  own, as in `assign cell_alias_o = n_cell;`, klt refuses any nonzero
   `INTERCONNECT` **before the simulator build** (#12642). The net can be
-  an input or the output of a cell, including a tie cell. The error names
-  the SDF source, destination and assignment.
-- For a bit-select driving a scalar output, klt leaves nonzero delays
-  in the SDF. Icarus 13.0 can apply them to `assign y = ib[1];` for a
-  two-bit input `ib` and `assign y = b[1];` for a fully driven two-bit
-  internal wire `b`. If Icarus reports that it could not apply a delay,
-  klt fails the run. For both plain nets and bit-selects, all-zero arcs
-  count toward `zero_delay_alias_port_interconnect` with either ANSI or
-  non-ANSI declarations.
+  an input or the output of a cell, including a tie cell. The same applies if
+  the output is written as `\cell_alias_o ` or `{cell_alias_o}`. The error
+  names the SDF source, destination and assignment.
+- For a bit-select or a concatenation driving a scalar output, klt leaves
+  nonzero delays in the SDF. Icarus 13.0 can apply them to `assign y = ib[1];`
+  for a two-bit input `ib`, and to `assign y = b[1];` for a fully driven
+  two-bit internal wire `b`. It cannot apply them to `assign y = {i};` for a
+  scalar input `i`. If Icarus reports that it could not apply a delay, klt
+  fails the run.
+- All-zero arcs onto a scalar output driven by any of these assignments count
+  toward `zero_delay_alias_port_interconnect` with either ANSI or non-ANSI
+  declarations.
 - When an output is connected by separate bit assignments such as
   `assign y[0] = b0;`, an arc with any nonzero rise, fall, min, typ or max
   value is first rewritten to the annotatable whole-vector spelling (see the
