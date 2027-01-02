@@ -308,7 +308,8 @@ def _read(tmp_path, text, deck_name="sg13g2.lvs"):
 
 
 def test_plain_reader_still_refuses_the_valueless_cards_for_other_decks(tmp_path):
-    path, deck = _read(tmp_path, VALUELESS, "sky130.lvs")
+    # sky130.lvs has its own value-supplying reader since issue #12562.
+    path, deck = _read(tmp_path, VALUELESS, "gf180mcu.lvs")
     with pytest.raises(RuntimeError, match="find a value"):
         kdb.Netlist().read(path, reference_spice_reader(deck))
 
@@ -465,7 +466,7 @@ def test_unresolved_call_is_reported_beside_a_valueless_card(tmp_path):
     ] == [("Q9", "NPN13G2V")]
     assert json.dumps(found)  # JSON-contract: a plain, serialisable finding list
     # Another deck's reader is unchanged: it still reads the file as unreadable.
-    path, deck = _read(tmp_path, text, "sky130.lvs")
+    path, deck = _read(tmp_path, text, "gf180mcu.lvs")
     assert (
         _unresolved_reference_calls(
             path, "top", {}, deck, _unresolved_reference_subckt_calls
