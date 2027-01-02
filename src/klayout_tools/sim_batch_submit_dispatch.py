@@ -19,6 +19,7 @@ from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import BATCH_INTERRUPTED_CODE
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_refusal import (
+    RETRYABLE_LAUNCH_CODES,
     BatchLaunchUnknown,
     SplitSubmitUnconfirmed,
     unfinished_shard_cause,
@@ -189,9 +190,12 @@ def refuse_unfinished(
     failures = []
     causes = []
     unconfirmed = []
+    launched = []
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry.get("state") or "launched"
+        if state == "launched":
+            launched.append(entry["job_id"])
         if state in ("launched", "collected") and error is None:
             continue
         error = unfinished_shard_cause(error, state, entry["job_id"], manifest.path)
@@ -216,9 +220,17 @@ def refuse_unfinished(
         raise SplitSubmitUnconfirmed(
             failure, unconfirmed, manifest.path, code=code, units=units
         ) from cause
+    details = None
+    if launched and code in RETRYABLE_LAUNCH_CODES:
+        details = {"launched_job_ids": launched}
+        failure += (
+            f" Some shards already launched (job IDs {', '.join(launched)}). "
+            "A fresh directory can duplicate work and incur extra charges."
+        )
     raise SimError(
-        f"{failure} Re-run the same --submit-only to retry eligible shards, "
-        "or use --attach with --collect-partial.",
+        f"{failure} Re-run the same --submit-only in the same -o directory "
+        "to retry eligible shards, or use --attach with --collect-partial.",
         code=code,
         carried=(manifest.path,),
+        details=details,
     ) from cause
