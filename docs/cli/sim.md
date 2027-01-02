@@ -4536,7 +4536,7 @@ names the job, which may still be running on the fleet.
 
 When AWS reports a transient credential lookup or EC2 metadata failure, the
 batch client retries the same input upload, `job.json` upload, or output
-download up to twice. It waits 1 second before the second attempt and 2 seconds
+download (or the size listing before it) up to twice. It waits 1 second before the second attempt and 2 seconds
 before the third. This applies to single jobs and deck lists even when
 `--wait-for-capacity` is unset. Launch requires both uploads to succeed.
 The same bound covers two steps that only read
@@ -4575,6 +4575,28 @@ completed job. A credential failure at this stage has code
 `batch_collect_credentials`. Run `klt sim <request> --backend batch --attach
 <job_id>` with the original request to collect its outputs. For a split request,
 use its `batch-shards.json` path as the attach argument.
+
+**Large or slow downloads**
+([#12637](https://github.com/2AMLogic/klayout-tools/issues/12637)). Before it
+downloads a job's outputs, the client lists their sizes and sets the download's
+time limit to 900 s plus 1 s for every 100 kB: 700 MB of waveforms get 7900 s.
+If the sizes cannot be listed for a reason other than credentials, the limit is
+900 s. There is nothing to set, and blocking runs, `--resume` and `--attach` all
+use the same limit. It is separate from the two limits that come before it:
+
+| Limit | Covers |
+|---|---|
+| `batch.max_job_seconds`, `batch.job_timeout_s` | The job running on the fleet. Its upload to S3 is finished before the client sees a terminal status. |
+| `batch.poll_timeout_s` | The client waiting for that terminal status. |
+| Download limit | The client copying `outputs/` from S3 afterwards. Raising either limit above does not extend it. |
+
+If a `done` job's download passes its limit, it fails with the error above and
+nothing from that job is installed. The outputs stay in S3, so the same
+`--attach` command downloads them again from the start without submitting or
+launching a job. It also collects a finished job that an older `klt` gave up on
+after 900 s. An outer wall-clock limit on the `klt` command has to allow for the
+download too. To make the download smaller, declare fewer or smaller files in
+each deck's `outputs[]`.
 
 While it waits, `klt sim` writes progress to **stderr only** (so
 `--format json` stdout is unchanged):

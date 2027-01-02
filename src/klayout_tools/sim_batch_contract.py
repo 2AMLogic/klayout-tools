@@ -302,7 +302,7 @@ JOB_CEILING_BASIS = "conservative_serial_bound"
 #: by the serial formula (see ``sim_batch_job_timeout.assess_caller_job_timeout``).
 JOB_CEILING_BASIS_CALLER = "caller_job_timeout"
 
-#: Per-invocation timeout for one `aws` CLI call (upload/poll/collect).
+#: Per-invocation timeout for one `aws` CLI call; an outputs download adds to it.
 _BATCH_AWS_TIMEOUT_S = 900.0
 
 #: Timeout for the **one** ``aws s3 cp --recursive`` that uploads a job's

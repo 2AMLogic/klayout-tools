@@ -105,6 +105,7 @@ from .remote_launcher import (
 from .sim_batch_capacity import CapacityWait, CapacityWaitLedger, capacity_wait_field
 from .sim_batch_capacity import _capacity_backoff_s as _capacity_backoff_s
 from .sim_batch_capacity_watch import _CapacityWatch, launch_single_job, refusal_reason
+from .sim_batch_collect_budget import collect_timeout_s
 from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
@@ -1346,12 +1347,11 @@ def collect_outputs(
     *,
     runner: remote_transport.CommandRunner | None = None,
 ) -> str:
-    """Pull ``s3://<bucket>/<jobs>/<job-id>/outputs/`` into ``local_dir``
-    and return it. ``outputs/**`` is the only structured collection channel
-    the harness offers (``harness.log`` mixes the harness's own log lines
-    with the job command's, and is not parsed here). The directory is also
-    entered in the batch job ledger (issue #11686), so the runner identity
-    :func:`read_runner_identity` reads here is that job's."""
+    """Pull ``s3://<bucket>/<jobs>/<job-id>/outputs/`` into ``local_dir`` and return it.
+    ``outputs/**`` is the only structured collection channel the harness offers
+    (``harness.log`` mixes the harness's own log lines with the job command's, and is
+    not parsed here). The directory is also entered in the batch job ledger (issue
+    #11686), so the identity :func:`read_runner_identity` reads here is that job's."""
     run = runner if runner is not None else _run_subprocess
     os.makedirs(local_dir, exist_ok=True)
     outputs_uri = f"{job_uri(config, job_id)}/outputs/"
@@ -1366,7 +1366,7 @@ def collect_outputs(
             "--recursive",
             "--only-show-errors",
         ),
-        _BATCH_AWS_TIMEOUT_S,
+        collect_timeout_s(config, job_id, run),
         "aws s3 cp (outputs)",
         classify=partial(
             sim_batch_transport.missing_output_code,

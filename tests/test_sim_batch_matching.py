@@ -63,7 +63,7 @@ def test_default_still_launches_the_full_request(
     report = sim.run_sim(path, artifacts_dir=str(tmp_path / "new"))
 
     assert "batch_reuse" not in report["environment"]
-    assert not any("list-objects-v2" in c for c in store.calls)
+    assert not any("CommonPrefixes[].Prefix" in c for c in store.calls)
     (launch,) = [c for c in store.writes() if "launch" in c]
     new = launch[launch.index("--job") + 1]
     assert new != old
@@ -198,7 +198,7 @@ def test_all_or_nothing_fresh_fallback(tmp_path, store, monkeypatch, kind, reaso
     if kind == "unavailable":
         assert reuse["input_sha256"] is None
         assert "only the worker reads" in reuse["detail"]
-        assert not any("list-objects-v2" in c for c in store.calls)
+        assert not any("CommonPrefixes[].Prefix" in c for c in store.calls)
     if kind == "partial":
         assert reuse["missing_units"] == [p.corner_id for p in _points()[2:]]
     launches = [c[c.index("--job") + 1] for c in store.writes() if "launch" in c]

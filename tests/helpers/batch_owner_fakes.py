@@ -82,10 +82,14 @@ class FakeRecords:
 
 def answers_heartbeats(call: Callable) -> Callable:
     """Decorate a job fake's ``__call__``: heartbeat traffic (#12049) is answered
-    from a bucket of the fake's own, out of its log of job traffic."""
+    from a bucket of the fake's own, out of its log of job traffic. So is the
+    size listing before an outputs download (#12637), which finds no objects: a
+    failure queued for ``<job>/outputs/`` is the download's."""
 
     @functools.wraps(call)
     def _call(self: object, argv: list[str], timeout_s: float) -> object:
+        if "Contents[].Size" in argv:
+            return fake_completed("null")
         bucket = self.__dict__.setdefault("heartbeats", FakeRecords())
         answer = bucket.answer(argv)
         return call(self, argv, timeout_s) if answer is None else answer
