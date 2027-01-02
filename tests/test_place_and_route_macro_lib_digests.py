@@ -15,6 +15,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers.place_and_route_macro_view_fakes import SWEEP
+from helpers.place_and_route_macro_view_fakes import _setup as _view_setup
 from helpers.subprocess_fakes import patch_openroad_run
 from klayout_tools import place_and_route
 from klayout_tools import place_and_route_macro_echo as macro_echo
@@ -105,6 +107,25 @@ def test_an_edit_while_a_post_route_session_reads_the_file_fails_the_run(
     request_path = _run_env(tmp_path, monkeypatch, post_route_spef=True)
     _edit_at_stage(monkeypatch, "route_spef", tmp_path / "tt.lib")
     with pytest.raises(PlaceAndRouteError, match="tt.lib.*post-route timing sessions"):
+        run_place_and_route(request_path)
+
+
+def test_an_edit_while_a_timing_model_session_reads_the_file_fails_the_run(
+    tmp_path, monkeypatch
+):
+    """Without `post_route_spef`, the models' sessions are the only ones."""
+    _write_macro_lef(tmp_path / "analog_block.lef")
+    for name in ("tt.lib", "ss.lib"):
+        _write_macro_lib(tmp_path / name)
+    request_path, _calls = _view_setup(
+        tmp_path,
+        monkeypatch,
+        macro_views=True,
+        pdk=SWEEP,
+        macros=[_macro({TT: "tt.lib", SS: "ss.lib"})],
+    )
+    _edit_at_stage(monkeypatch, f"timing_{SS}", tmp_path / "ss.lib")
+    with pytest.raises(PlaceAndRouteError, match="ss.lib.*post-route timing sessions"):
         run_place_and_route(request_path)
 
 
