@@ -2909,9 +2909,6 @@ class _BatchFleetRun:
                     units = [point.corner_id for point in points]
                     manifest.record(index, job_id, _ids_digest(units), units=units)
                 return
-            if state == "launching":
-                # A sibling may have refused the runner while we queued.
-                self.version_refusal.admit()
             if state not in ("allocated", "launch_unknown", "launch_ended"):
                 self.watch.phase(index, state, job_id)
             if self.manifest is not None:
@@ -3015,7 +3012,7 @@ class _BatchFleetRun:
             )
             return _require_shard_environment(result)
         except BatchError as exc:
-            self._raise_shard_error(exc, shard_config, job_id, index)
+            self._raise_shard_error(exc, shard_config, job_id, index, early=early)
 
     def _raise_shard_error(
         self,
@@ -3023,6 +3020,8 @@ class _BatchFleetRun:
         shard_config: BatchConfig,
         job_id: str,
         index: int | None,
+        *,
+        early: bool,
     ) -> NoReturn:
         if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
             prefix = f"shard {index}: " if index is not None else ""
@@ -3030,7 +3029,7 @@ class _BatchFleetRun:
         if type(exc) is not BatchError:
             raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
-            self.watch.launch_abandoned(index, job_id, exc, self.config)
+            self.watch.launch_abandoned(index, job_id, exc, self.config, early=early)
         raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
@@ -3069,6 +3068,8 @@ class _BatchFleetRun:
         try:
             with (
                 sim_batch_observer.observe_batch_jobs(self.job_observer),
+                # Recheck after recording "launching" and waiting for a spawn slot.
+                sim_batch_observer.guard_attached_launch(self.version_refusal.admit),
                 sim_batch_transport.scope_sharded_metadata_env(),
             ):
                 result = body(shard_points, index)

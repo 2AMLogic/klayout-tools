@@ -266,6 +266,7 @@ class _CapacityWatch:
         *,
         on_phase: Callable[[str], None],
         attached: _ShardManifest | None = None,
+        early: bool = False,
     ) -> tuple[str | None, CapacityWaitObserved | None]:
         """Track capacity and return the launch time and wait. A retained job
         with status or allocation evidence needs neither."""
@@ -298,28 +299,28 @@ class _CapacityWatch:
                 launched_at = sim_batch._utc_now()
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
-                self.launch_abandoned(index, job_id, exc, config)
+                self.launch_abandoned(index, job_id, exc, config, early=early)
             raise
         self.launched(index)
         return launched_at, observed
 
     def launch_abandoned(
-        self, index: int, job_id: str, exc: BatchError, config: BatchConfig
+        self,
+        index: int,
+        job_id: str,
+        exc: BatchError,
+        config: BatchConfig,
+        *,
+        early: bool = False,
     ) -> None:
-        """Name a shard whose launch ended in a capacity refusal (issue
-        #8558), so it is never lost silently.
-
-        :meth:`refused` only reports a refusal being waited out; one raised
-        with no budget left to wait -- a run that set no ``capacity_wait_s``,
-        or a shard reached after the run-wide deadline -- never reaches it.
-        Every refusal that ends a shard's launch prints here, unthrottled:
-        the shard, its job id, the refusal code, the limit the refusal
-        carries when it has one (:func:`_refusal_evidence`, issue #10848),
-        and why nothing was waited for (:func:`refusal_reason`, read off the
-        run's ``config``). The shard stays ``submitted`` in the shard map, so
-        a later ``--resume`` launches it, and is no longer waiting: a
-        heartbeat printed after this line does not count it."""
-        reason = refusal_reason(exc, config.capacity_wait_s)
+        """Report every refusal that ends an attempt (#8558). An early retry
+        has already waited and its internal zero budget says nothing about
+        the configured wait. The shard stays submitted for retry or resume."""
+        reason = (
+            "early retry after backoff"
+            if early
+            else refusal_reason(exc, config.capacity_wait_s)
+        )
         evidence = _refusal_evidence(exc)
         with self._lock:
             self._forget_waiting(index)
@@ -373,10 +374,10 @@ class _CapacityWatch:
         with self._lock:
             return bool(self._running)
 
-    def reoffer(self) -> bool:
+    def reoffer(self, reserve: Callable[[], bool]) -> bool:
         """Undo one refused attempt's finished count without resetting siblings."""
         with self._lock:
-            if not self._running:
+            if not self._running or not reserve():
                 return False
             self._finished -= 1
             return True

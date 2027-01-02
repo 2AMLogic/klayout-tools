@@ -87,9 +87,23 @@ class JobSlots:
                 if not self._releasable:
                     return False
                 self._changed.wait()
-            self._free -= 1
-            self._releasable += 1
-            return True
+            return self._take()
+
+    def reserve_spare(self, active: int) -> bool:
+        """Take a slot without competing with any job already dispatched.
+
+        Of the active futures, only the releasable jobs already own slots.
+        Allow for all the others, even those yet to enter acquire().
+        """
+        with self._changed:
+            if self._free <= active - self._releasable:
+                return False
+            return self._take()
+
+    def _take(self) -> bool:
+        self._free -= 1
+        self._releasable += 1
+        return True
 
     def release(self, keep: Callable[[], bool] = lambda: False) -> None:
         """Give the slot back unless ``keep()`` says its job may still run. A

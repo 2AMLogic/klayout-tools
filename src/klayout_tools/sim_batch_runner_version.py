@@ -218,6 +218,9 @@ def _enforce_published_runner_version(
 class ShardHeldBack(Exception):
     """Dispatch stopped before the next submit or launch."""
 
+    # launch_phase restores "submitted" if admission failed after "launching".
+    not_launched = True
+
 
 def held_back_corners(
     points: list[CornerPoint], measurements_spec: list[dict[str, Any]], reason: str

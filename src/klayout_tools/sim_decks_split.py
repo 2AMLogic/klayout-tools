@@ -197,7 +197,8 @@ def _run_prepared(
     @sim_batch_observer.observe_batch_jobs(observer)
     def run_one(job: DeckJob, early: bool = False) -> ShardOutcome:
         passes.refused.pop(job.index, None)
-        if job.follow is None and not slots.acquire():
+        # Followed jobs start with a slot. Early retries reserve one at dispatch.
+        if job.follow is None and not early and not slots.acquire():
             watch.finished(job.index)
             report = sim_decks_reattach.cap_held_report(job.worker, config0, outdir)
             return (
@@ -258,6 +259,7 @@ def _run_prepared(
                     index,
                     on_phase=partial(_mark_launch, manifest, index),
                     attached=attached,
+                    early=early,
                 )
             manifest.mark(index, "launched")
             report = sim_decks_collect.collect(
@@ -304,7 +306,9 @@ def _run_prepared(
     # waves stay to report what each shard ended with (issue #11158).
     with sim_batch_launch_process.stopping_dispatch():
         worker = sim_batch_launch_process.scoped(run_one)
-        results = run_deck_waves(prepared, worker, passes, refusal, watch, interrupted)
+        results = run_deck_waves(
+            prepared, worker, passes, refusal, watch, interrupted, slots
+        )
         stopped = sim_batch_launch_process.interrupted_fields()
     manifest.flush()
     return _merge_outcomes(

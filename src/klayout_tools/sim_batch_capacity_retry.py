@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from .sim_batch import BatchConfig, _BatchFleetRun
     from .sim_batch_capacity import CapacityWaitTally
     from .sim_batch_capacity_watch import _CapacityWatch
+    from .sim_decks_reattach import JobSlots
     from .sim_decks_split import ShardOutcome
     from .sim_decks_split_failure import RunnerVersionRefusal
     from .sim_decks_split_plan import DeckJob
@@ -100,7 +101,9 @@ def _offer(
     )
     wait = HeadroomWait(
         config,
-        sim_batch._run_subprocess,
+        # A split dispatch handles signals without raising. Tie the status
+        # command to its stop scope, just like a job transfer.
+        launch_process.stoppable_transfers(job)(sim_batch._run_subprocess),
         sim_batch.time.sleep,
         sim_batch.time.monotonic,
         abort=partial(launch_process.refuse_if_stopped, job),
@@ -118,6 +121,7 @@ def completions(
     cap: int | None,
     stopped: Callable[[], bool],
     retry: Callable[[int], _T],
+    reserve: Callable[[int], bool] = lambda _: True,
 ) -> Iterator[Future[_T]]:
     """Yield each attempt and replace only refused futures, by shard index.
 
@@ -143,15 +147,20 @@ def completions(
             left = offer.due - sim_batch.time.monotonic()
             if left <= 0 and watch.running():
                 # The headroom read can outlast the last collector.
-                if offer.advance() and not stopped() and watch.reoffer():
+                if not offer.advance() or stopped():
+                    continue
+                if watch.reoffer(partial(reserve, len(active))):
                     del waiting[previous]
                     offer.tally.slept(offer.slept)
                     future = pool.submit(retry, by_future[previous])
                     by_future[future] = by_future.pop(previous)
                     active.add(future)
-                continue
-            # Launch and stop notifications need not finish a future.
-            timeout = min(1.0, left) if left > 0 else 1.0
+                    continue
+                # A retained slot can outlive its worker. Keep the offer due
+                # until a completion can free a real slot.
+            else:
+                # Launch and stop notifications need not finish a future.
+                timeout = min(1.0, left) if left > 0 else 1.0
         done, active = futures.wait(
             active, timeout=timeout, return_when=futures.FIRST_COMPLETED
         )
@@ -320,6 +329,7 @@ def run_deck_waves(
     refusal: RunnerVersionRefusal,
     watch: _CapacityWatch,
     interrupted: Event,
+    slots: JobSlots,
 ) -> dict[int, ShardOutcome]:
     """Offer refused jobs in spare slots, then retry under fresh budgets."""
     from . import sim_batch
@@ -351,6 +361,7 @@ def run_deck_waves(
                     cap=cap,
                     stopped=stopped,
                     retry=lambda i: run_one(jobs[i], True),
+                    reserve=slots.reserve_spare,
                 ):
                     results[futures[future]] = future.result()
             except (KeyboardInterrupt, BatchClientInterrupted):
