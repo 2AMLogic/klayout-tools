@@ -249,6 +249,44 @@ def test_abutting_wells_are_one_body():
     assert split_islands_by_wells(islands, wells) == islands
 
 
+def test_no_islands_with_wells_drawn_stays_empty():
+    assert split_islands_by_wells([], _boxes((0, 0, 10, 10))) == []
+    assert sorted_islands(kdb.Region(), None, _boxes((0, 0, 10, 10))) == []
+
+
+def test_indexed_split_equals_clipping_the_whole_layer_per_island():
+    """The per-island well lookup goes through a bounding-box query. It must
+    give what clipping the whole well layer against each island gives, also
+    where island bounding boxes overlap (an L-shaped island round another)."""
+    ell = _boxes((0, 0, 300, 40), (0, 0, 40, 300))
+    islands = sorted_islands(ell + _boxes((80, 80, 300, 300), (400, 0, 500, 100)))
+    assert len(islands) == 3
+    wells = _boxes(
+        (5, 5, 35, 35),  # L corner
+        (5, 200, 35, 290),  # L upright
+        (200, 5, 290, 35),  # L foot
+        (100, 100, 150, 150),  # inner island, one of two
+        (200, 200, 250, 250),
+        (30, 100, 90, 120),  # bridges the L upright and the inner island
+        (410, 10, 490, 90),  # a single well: its island is not split
+        (600, 0, 700, 100),  # outside every island
+    )
+    expected: list[kdb.Region] = []
+    for island in islands:
+        clipped = [kdb.Region(w) for w in (wells & island).merged().each()]
+        if len(clipped) < 2:
+            expected.append(island)
+            continue
+        expected += sorted(clipped, key=lambda r: _bboxes([r])[0])
+        expected.append(island - wells)
+    refined = split_islands_by_wells(islands, wells)
+    # L: four wells and a remainder. Inner: three and a remainder. Right: 1.
+    assert len(refined) == 5 + 4 + 1
+    assert [(r ^ e).is_empty() for r, e in zip(refined, expected, strict=True)] == [
+        True
+    ] * len(expected)
+
+
 def test_geometry_reaching_a_well_is_claimed_by_the_well_not_the_remainder():
     islands = split_islands_by_wells(
         sorted_islands(_boxes((0, 0, 300, 100))),
