@@ -328,10 +328,14 @@ def test_one_absent_library_among_present_ones(tmp_path, store):
 
 @pytest.mark.parametrize("lost, active", [(False, True), (True, None)])
 def test_an_unread_library_leaves_the_cmos5l_gate_undetermined(
-    tmp_path, store, lost, active
+    tmp_path, store, monkeypatch, lost, active
 ):
     """The remaining deck's ``mm_ok`` default says nothing about the one this
     host cannot read (issue #12557)."""
+    # Naming a variant looks up its install, even for absolute library paths.
+    pdk = tmp_path / "pdk"
+    (pdk / "ihp-sg13cmos5l/libs.tech/ngspice/models").mkdir(parents=True)
+    monkeypatch.setenv("PDK_ROOT", str(pdk))
     a = tmp_path / "A"
     a.mkdir()
     process = []

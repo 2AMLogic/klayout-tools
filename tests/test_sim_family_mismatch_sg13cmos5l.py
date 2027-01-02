@@ -272,6 +272,45 @@ def test_gate_across_corners(tmp_path, monkeypatch, override, declares_gate, exp
         assert "default" in row["note"]
 
 
+@pytest.mark.parametrize(
+    "deck, nested, override, expected",
+    [
+        # Only the nested definition declares the gate. The call reaches the
+        # top-level one, where the global parameter still controls the draw.
+        ("", " mm_ok=0", " mm_ok=1", None),
+        ("", " mm_ok=0", " mm_ok=0", None),
+        (None, " mm_ok=0", " mm_ok=1", None),
+        (" mm_ok=1", "", " mm_ok=0", None),
+        # Whichever definition the call reaches accepts the override.
+        (" mm_ok=1", " mm_ok=0", " mm_ok=0", False),
+        (" mm_ok=0", " mm_ok=0", " mm_ok=1", True),
+        (" mm_ok=1", " mm_ok=0", "", None),
+        (" mm_ok=1", " mm_ok=1", "", True),
+    ],
+)
+def test_nested_definition_does_not_vouch_for_the_called_model(
+    tmp_path, monkeypatch, deck, nested, override, expected
+):
+    sibling = _models(tmp_path, 0)
+    definition = ".subckt sg13_lv_nmos d g s b w=1u{}\n.ends\n"
+    (sibling / "devices.lib").write_text(
+        ".param mm_ok=0\n" + ("" if deck is None else definition.format(deck))
+    )
+    calls = (
+        f"XN out vdd 0 0 sg13_lv_nmos{override}\n"
+        f".subckt unused x y\n{definition.format(nested)}.ends\n"
+    )
+    path = _request(tmp_path, calls, "mos_tt_mismatch", include=True)
+    _stub_subprocess_run(monkeypatch)
+
+    row = _rows(path)["mosfet"]
+
+    assert row["active"] is expected
+    if expected is None:
+        reason = "declaration" if override else "no consistent literal"
+        assert "sg13_lv_nmos" in row["note"] and reason in row["note"]
+
+
 def test_resistor_body_parameter_and_mixed_mos_calls(tmp_path, monkeypatch):
     _models(tmp_path, 0)
     calls = _MOS.format(n=" mm_ok=1", p="") + "XR out 0 0 rsil\n"

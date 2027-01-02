@@ -7,7 +7,8 @@ both in the selected decks. This scan never rewrites a card.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
 
@@ -38,9 +39,19 @@ def _literal(value: str) -> float | None:
     return parse(value.strip("'\"{}"))
 
 
-def _declared_gates(cards: Iterable[Card]) -> Iterator[tuple[str, float | None]]:
+@dataclass
+class _Definition:
+    """One ``.subckt`` and the values its own cards give ``mm_ok``."""
+
+    model: str
+    nested: bool
+    gates: set[float | None] = field(default_factory=set)
+
+
+def _definitions(cards: Iterable[Card]) -> list[_Definition]:
     """Read header parameters (MOS) and subcircuit-local .param cards (poly)."""
-    stack: list[str] = []
+    found: list[_Definition] = []
+    stack: list[_Definition] = []
     for card in cards:
         code = card.code.lstrip()
         if not code.lower().startswith((".subckt", ".ends", ".param")):
@@ -48,17 +59,20 @@ def _declared_gates(cards: Iterable[Card]) -> Iterator[tuple[str, float | None]]
         tokens = split_spice_tokens(code)
         directive = tokens[0].lower()
         if directive == ".subckt":
-            stack.append(tokens[1].lower() if len(tokens) > 1 else "")
+            name = tokens[1].lower() if len(tokens) > 1 else ""
+            stack.append(_Definition(name, nested=bool(stack)))
+            found.append(stack[-1])
         elif directive == ".ends" and stack:
             stack.pop()
             continue
         elif directive != ".param":
             continue
-        if stack and stack[-1] in _SHARED:
+        if stack and stack[-1].model in _SHARED:
             pairs, _ = split_card_assignments(tokens[1:], unbraced_expressions=True)
             value = _gate(pairs)
             if value is not None:
-                yield stack[-1], _literal(value)
+                stack[-1].gates.add(_literal(value))
+    return found
 
 
 class Cmos5lCalls:
@@ -84,25 +98,33 @@ class Cmos5lCalls:
     def _declared_defaults(self) -> dict[str, float | None]:
         """Only models declaring mm_ok in every deck accept overrides (#5487).
 
+        A nested definition is local to its parent, and the first of several
+        in one scope wins. The calls carry no scope, so a deck counts only if
+        each definition of the model declares mm_ok and one is at top level.
+
         A present key with a None value still accepts an override, but its
         default is not a single verified literal across the selected decks.
         """
         param_file, decks = sim_mismatch_declarations.deck_files(*self.library_context)
         declared = set(_SHARED)
-        values: dict[str, set[float | None]] = {}
+        values: dict[str, set[float | None]] = {model: set() for model in _SHARED}
         for sections in decks:
-            found: set[str] = set()
+            top_level: set[str] = set()
             for cards in sim_mismatch_declarations.deck_regions(
                 self.netlist_path, param_file, sections
             ):
-                for name, value in _declared_gates(cards):
-                    values.setdefault(name, set()).add(value)
-                    found.add(name)
-            declared.intersection_update(found)
+                for definition in _definitions(cards):
+                    if not definition.nested:
+                        top_level.add(definition.model)
+                    if definition.gates:
+                        values[definition.model] |= definition.gates
+                    else:
+                        declared.discard(definition.model)
+            declared &= top_level
         return {
-            model: next(iter(seen)) if len(seen) == 1 else None
-            for model, seen in values.items()
-            if model in declared
+            model: next(iter(values[model])) if len(values[model]) == 1 else None
+            for model in declared
+            if values[model]
         }
 
     def _gate_result(self, family: str) -> tuple[bool | None, str]:
@@ -111,7 +133,9 @@ class Cmos5lCalls:
         unknown: set[str] = set()
         for model, override in self.calls[family]:
             if model not in self._declared_defaults:
-                unknown.add(f"missing mm_ok declaration for {model} in a selected deck")
+                unknown.add(
+                    f"mm_ok declaration for {model} unverified in a selected deck"
+                )
                 continue
             if override is None:
                 value = self._declared_defaults[model]

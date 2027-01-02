@@ -19785,7 +19785,10 @@ The CMOS5L scan reads calls and model definitions after applying
 `netlist_overrides.subckt`, including replacements in design includes.
 Each called model must declare `mm_ok` in every selected deck. A global
 `.param mm_ok` alone leaves activity unverified (`null`) because ngspice
-can ignore an instance assignment. A literal override works even when the
+can ignore an instance assignment. If a deck defines the model more than
+once, every definition must declare `mm_ok`, and at least one must be
+outside any other `.subckt`. The scan does not work out which one a call
+reaches. A literal override works even when the
 declared default is an expression or differs between corners. Calls without
 an override need a consistent literal default. Mixed gate states and
 unresolved values give `null`. The scan leaves the inputs unchanged and
