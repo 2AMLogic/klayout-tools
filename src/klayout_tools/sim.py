@@ -1654,7 +1654,7 @@ def _dispatch_command_request(
         max_workers=max_workers,
         artifacts_dir=artifacts_dir,
     )
-    return sim_list_report.scope_list_outdir(report, outdir, request_dir)
+    return sim_list_report.finish_commands(report, outdir, request_dir, request)
 
 
 def _dispatch_deck_request(
