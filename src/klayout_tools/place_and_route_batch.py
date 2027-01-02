@@ -54,6 +54,7 @@ from .place_and_route_batch_inputs import (
 from .place_and_route_batch_job import (
     BATCH_JOB_TOOL,
     BATCH_TREE_FILENAME,
+    batch_block,
     build_job_spec,
     resolve_fleet_config,
     unit_request,
@@ -102,10 +103,9 @@ def resolve_backend(flag: str | None, request: dict[str, Any], *, units: int) ->
             f"unsupported {source} '{backend}' for place-and-route "
             f"(supported: {', '.join(SUPPORTED_BACKENDS)})"
         )
-    backend = sim.yield_host_default_backend(
+    return sim.yield_host_default_backend(
         backend, from_host_default, reason_ok=units > 1
     )
-    return backend
 
 
 # --------------------------------------------------------------------------- #
@@ -151,7 +151,7 @@ def new_job_id() -> str:
 
 
 def _job_timeout_s(request: dict[str, Any]) -> float:
-    value = (request.get("batch") or {}).get("job_timeout_s", DEFAULT_JOB_TIMEOUT_S)
+    value = batch_block(request).get("job_timeout_s", DEFAULT_JOB_TIMEOUT_S)
     if not is_number(value) or value <= 0:
         raise PlaceAndRouteError(
             "request.batch.job_timeout_s must be a positive number of seconds"
