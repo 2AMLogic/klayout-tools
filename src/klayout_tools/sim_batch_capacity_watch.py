@@ -303,7 +303,13 @@ class _CapacityWatch:
         return launched_at, observed
 
     def launch_abandoned(
-        self, index: int, job_id: str, exc: BatchError, config: BatchConfig
+        self,
+        index: int,
+        job_id: str,
+        exc: BatchError,
+        config: BatchConfig,
+        *,
+        detail: str | None = None,
     ) -> None:
         """Name a shard whose launch ended in a capacity refusal (issue
         #8558), so it is never lost silently.
@@ -317,7 +323,8 @@ class _CapacityWatch:
         and why nothing was waited for (:func:`refusal_reason`, read off the
         run's ``config``). The shard stays ``submitted`` in the shard map, so
         a later ``--resume`` launches it, and is no longer waiting: a
-        heartbeat printed after this line does not count it."""
+        heartbeat printed after this line does not count it. A blocking corner
+        or sample run also supplies the final provisioner detail for this pass."""
         reason = refusal_reason(exc, config.capacity_wait_s)
         evidence = _refusal_evidence(exc)
         with self._lock:
@@ -327,6 +334,7 @@ class _CapacityWatch:
                 + (f" ({', '.join(evidence)})" if evidence else "")
                 + f" -- {reason}; shard left submitted, not launched"
                 + (self.passes.refusal_notice() if self.passes is not None else "")
+                + (f" -- {one_line_reason(detail)}" if detail else "")
             )
 
     def per_shard_budget(self, max_concurrent: int | None) -> bool:

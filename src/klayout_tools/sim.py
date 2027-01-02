@@ -439,6 +439,7 @@ from . import (
     sim_population_limits,
     sim_regrade,
     sim_step_tline,
+    sim_unit_select,
     sim_xspice_bridge,
 )
 from .sim_errors import DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S
@@ -570,6 +571,11 @@ from .sim_supply_targets import (
     _validate_supply_override_targets,
 )
 from .sim_supply_waveform import scale_supply_waveforms
+
+# Moved to ``sim_text_read`` (file-size ratchet, #12548); re-exported under
+# the names ``sim`` always used, so a test patching ``sim._read_log_file`` holds.
+from .sim_text_read import netlist_mentions_trnoise as _netlist_mentions_trnoise
+from .sim_text_read import read_log_file as _read_log_file
 
 # Issue #10314: the report-level timeout hints moved to their own module
 # (sim.py's size-ratchet pay-down); re-exported so `sim.<name>` keeps working.
@@ -720,8 +726,7 @@ WAVEFORM_TOO_LARGE_CODE = "waveform_too_large"
 #: The record ``_run_corner_with_retry`` attaches after a retry (#2973).
 CONVERGENCE_RETRY_DIAGNOSTIC_CODE = "convergence_retry"
 
-#: Grading markers and other emitted codes outside options.fail_on_diagnostic
-#: (issue #8552). See :mod:`klayout_tools.sim_fail_on_diagnostic` for the drift guard.
+#: Emitted codes options.fail_on_diagnostic cannot name (#8552); guard: test_sim.py.
 _GRADING_MARKER_CODES: frozenset[str] = frozenset(
     {
         INCONCLUSIVE_DIAGNOSTIC_CODE,
@@ -734,6 +739,7 @@ _GRADING_MARKER_CODES: frozenset[str] = frozenset(
         WAVEFORM_VECTORS_UNSUPPORTED_WORKER_CODE,
         CONVERGENCE_RETRY_DIAGNOSTIC_CODE,
         "engine_log_not_retained",  # sim_batch_kept_artifacts (#7905)
+        "artifact_not_retained",  # sim_batch_kept_artifacts (#12551)
         sim_values_artifact.WRITE_FAILED_CODE,  # issue #11324
         sim_batch_launch_fields.BATCH_CAPACITY_NOT_HONOURED_CODE,
         *sim_batch_reuse.REUSE_CODES,
@@ -1341,6 +1347,7 @@ def run_sim(
     submit_token: str | None = None,
     adopt_legacy_fingerprint: bool = False,
     retry_errored: bool = False,
+    select_corner_ids: Sequence[str] | None = None,
     unit_slice: sim_slice.UnitSlice | None = None,
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
@@ -1438,6 +1445,12 @@ def run_sim(
     - ``adopt_legacy_fingerprint``: adopt an older client's corner-request shard
       map: pre-#8390 Monte Carlo, or (resume only) pre-#11270 unknown init lines.
     - ``retry_errored`` re-runs each errored batch unit once on resume (#11689).
+    - ``select_corner_ids`` (``--corner``, issue #12548): run only these
+      ``units[].corner_id`` values of the request's own expansion (the ids
+      ``dry_run`` lists), each once; an unknown id, a repeat or an empty list
+      raises :class:`SimError` before anything is dispatched. Corner requests
+      only. The report records it under ``environment.unit_selection``
+      (``unit_selection`` in a dry run).
     - ``unit_slice`` (``--shard``/``--units``): run one contiguous slice of the
       units on a local backend (#12425). See "Running one slice per job".
     - ``dry_run`` (``--dry-run``): plan units without locking the output
@@ -1467,7 +1480,9 @@ def run_sim(
     """
     assert _ownership is not None  # supplied by `owns_run`
     check_submit_token(submit_token, submit_only=submit_only, dry_run=dry_run)
-    request = submitting(load_request(request_path))
+    request = sim_unit_select.apply(
+        submitting(load_request(request_path)), select_corner_ids, unit_slice=unit_slice
+    )
     if reuse_matching:
         sim_batch_matching.check_request(
             request,
@@ -1639,7 +1654,7 @@ def _dispatch_command_request(
         max_workers=max_workers,
         artifacts_dir=artifacts_dir,
     )
-    return sim_list_report.scope_list_outdir(report, outdir, request_dir)
+    return sim_list_report.finish_commands(report, outdir, request_dir, request)
 
 
 def _dispatch_deck_request(
@@ -1782,6 +1797,7 @@ class _ResolvedSimRequest:
     dispatch_netlist_path: Any
     engine: Any
     engine_version_pin: Any
+    expanded_unit_count: int  # before a --corner selection (#12548)
     fail_fast_probe: Any
     fail_on_diagnostic_codes: Any
     hosts: Any
@@ -2312,11 +2328,12 @@ def _prepare_sim_request(
             monte_carlo_info["k_sigma"] = k_sigma
         monte_carlo_info.update(_mc_window_scope_echo(monte_carlo_spec, window_scope))
 
-    # Issue #6778: a `--regrade` second pass rides this same request -- the
-    # internal `_regrade` field selects the re-run units (after this
-    # module's own expansion, so corner identities and Monte Carlo seeds are
-    # preserved), `options.tightened_rerun` is validated on every run, and a
-    # request without either returns the expansion unchanged.
+    # Issue #6778: a `--regrade` second pass -- or a plain `--corner` unit
+    # selection (#12548) -- rides this same request: the internal `_regrade`
+    # field selects the units (after this module's own expansion, so corner
+    # identities and Monte Carlo seeds are preserved), `options.tightened_rerun`
+    # is validated on every run, and a request without either is unchanged.
+    expanded_unit_count = len(corner_points)
     corner_points = sim_regrade.prepare_regrade(
         corner_points, request, analysis, engine
     )
@@ -2530,6 +2547,7 @@ def _prepare_sim_request(
         dispatch_netlist_path=dispatch_netlist_path,
         engine=engine,
         engine_version_pin=engine_version_pin,
+        expanded_unit_count=expanded_unit_count,
         fail_fast_probe=fail_fast_probe,
         fail_on_diagnostic_codes=fail_on_diagnostic_codes,
         hosts=hosts,
@@ -3059,6 +3077,7 @@ def _run_sim_corners(
             corner_points=corner_points,
             monte_carlo_info=monte_carlo_info,
             staged_model_environment=staged_model_environment,
+            expanded_unit_count=resolved.expanded_unit_count,
         )
 
     if submit_only:
@@ -3416,6 +3435,9 @@ def _run_sim_corners(
         sim_regrade.regrade_environment_entries(request, analysis, engine)
     )
     environment.update(
+        sim_unit_select.report_entry(request, corners, resolved.expanded_unit_count)
+    )
+    environment.update(
         sim_env_report.budget_environment(
             budget_s,
             elapsed_s=round(time.monotonic() - sweep_started, 3),
@@ -3558,6 +3580,7 @@ def _build_dry_run_report(
     corner_points: list[CornerPoint],
     monte_carlo_info: dict[str, Any] | None,
     staged_model_environment: dict[str, Any],
+    expanded_unit_count: int,
     prelaunch_diagnostics: Sequence[dict[str, Any]] = (),
     job_ceiling: dict[str, Any] | None = None,
     bin_range_diagnostic: dict[str, Any] | None = None,
@@ -3579,6 +3602,8 @@ def _build_dry_run_report(
     ``model_option_excluded`` (#10314) and ``par_call_cap`` (#12419).
     ``instance_refusal`` is the ``monte_carlo_instances_offhost`` entry (#11404)
     for a dry-run request the resolved backend would refuse on submission.
+    ``expanded_unit_count`` (the unrestricted expansion's size) is recorded
+    as ``unit_selection`` when a ``--corner`` selection narrowed the units (#12548).
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -3619,6 +3644,7 @@ def _build_dry_run_report(
     }
     if batch_fields:
         report["batch"] = batch_fields
+    report.update(sim_unit_select.report_entry(request, units, expanded_unit_count))
     if job_ceiling is not None:
         report["job_ceiling"] = job_ceiling
     if published_runner is not None:
@@ -4919,10 +4945,10 @@ def _run_corner(
         # their own report output (Xyce upper-cases, but
         # `_parse_xyce_measurements` lower-cases its keys to normalize that).
         # `_harvest_measurement_value` folds the requested `name` to lower-case
-        # on a miss for both engines and both measurement forms (#2546), so a
-        # `spice`-form `Vout` still harvests from `vout = ...`. The *response*
-        # below still echoes the caller's original `name` spelling.
-        measurement_values = _parse_engine_measurements(log_text, engine)
+        # on a miss for both engines and both forms (#2546); the *response* still
+        # echoes the caller's spelling. Output of a search is not harvested.
+        main_log = sim_search_progress.log_before_searches(measurements_spec, log_text)
+        measurement_values = _parse_engine_measurements(main_log, engine)
         # Reduce the corner's private rawfiles before cleanup. Only the
         # results leave the worker, independently of keep_artifacts.
         crossings = sim_crossings.extract_corner_crossings(
@@ -4968,7 +4994,7 @@ def _run_corner(
                 measurement_values,
                 measurements_spec,
                 analysis=analysis,
-                log_text=log_text,
+                log_text=main_log,
                 is_xyce=is_xyce,
                 save_mode=_effective_save_mode(save_mode, diagnostics),
                 crossings=crossings,
@@ -5410,6 +5436,7 @@ def _no_value_measurement(
     meas_errors: dict[str, str],
     *,
     save_mode: str,
+    missing_helper: str | None = None,
     too_few_points: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any], bool]:
     """``(result, diagnostic, attributed)`` for a scalar measurement whose log
@@ -5422,7 +5449,9 @@ def _no_value_measurement(
     if spec.get("optional") is True and sim_on_absent.is_legitimately_absent(cause):
         result, diagnostic = _absent_measurement(spec)
         return result, diagnostic, cause is not None
-    message = _no_value_message(spec, save_mode=save_mode)
+    message = _no_value_message(
+        spec, save_mode=save_mode, missing_helper=missing_helper
+    )
     if cause is not None:
         message += sim_cause._cause_suffix(cause)
     elif too_few_points and spec.get("spice"):
@@ -5594,27 +5623,16 @@ def _effective_save_mode(save_mode: str, diagnostics: list[dict[str, Any]]) -> s
 
 
 def _no_value_message(
-    spec: dict[str, Any], *, save_mode: str = DEFAULT_SAVE_MODE
+    spec: dict[str, Any],
+    *,
+    save_mode: str = DEFAULT_SAVE_MODE,
+    missing_helper: str | None = None,
 ) -> str:
-    """The ``code: "measurement"`` diagnostic text for a measurement that
-    came back with no value.
+    """Keep the default ``spice`` wording stable for saved evidence. An ``expr``
+    can fail to resolve or print a table instead of a scalar (#2533).
 
-    Byte-identical to pre-#2533 for a ``spice`` (``.meas`` card)
-    measurement -- callers and committed evidence records match on that
-    string. An ``expr`` measurement gets the two causes named instead,
-    because they are *its* failure modes and neither is visible in the
-    generic wording: the expression did not resolve at all (ngspice logs its
-    own ``Error: RHS "..." invalid`` for that), or it resolved to a
-    multi-point vector, which ``print`` renders as an indexed table rather
-    than the ``<name> = <value>`` line the harvest reads. Both are the
-    single most likely first-use mistake with this field, and the raw log
-    alone does not distinguish "your expression is wrong" from "this node
-    does not exist".
-
-    Under ``options.save_mode: "netlist"`` (issue #2732) the message gains a
-    trailing hint naming the opt-out, because the most likely cause there is
-    a signal the netlist's own ``.save`` cards no longer retain. The default
-    mode's text is unchanged.
+    Under netlist saves (#2732), distinguish a missing ngspice par() helper
+    from a missing input vector using the failed card's log evidence (#12556).
     """
     name = spec["name"]
     if spec.get("expr") is None:
@@ -5630,22 +5648,11 @@ def _no_value_message(
         )
         message += unsupported_function_hint(spec["expr"])
     if save_mode == "netlist":
-        message += SAVE_MODE_NETLIST_NO_VALUE_HINT
+        hint = sim_par_call_cap.missing_helper_hint(
+            spec.get("spice") or "", missing_helper
+        )
+        message += hint or SAVE_MODE_NETLIST_NO_VALUE_HINT
     return message
-
-
-def _read_log_file(path: str) -> str:
-    """Best-effort whole-file read of an engine log: a missing or unreadable
-    file yields empty text, never an exception (``_run_corner``'s
-    "never raises" contract -- the corner-classified diagnostics carry the
-    failure instead)."""
-    if not os.path.isfile(path):
-        return ""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            return handle.read()
-    except OSError:
-        return ""
 
 
 def _runner_work_dir(
@@ -6517,18 +6524,6 @@ _TIMESTEP_TOO_SMALL_RE = re.compile(
     r"(?:\s*:?\s*trouble with node\s*\"(?P<node>[^\"]+)\")?",
     re.IGNORECASE,
 )
-
-
-def _netlist_mentions_trnoise(netlist_path: str) -> bool:
-    """Best-effort: does the request's top-level netlist text contain a
-    ``trnoise`` source? Never raises; an unreadable/empty path is ``False``."""
-    if not netlist_path:
-        return False
-    try:
-        with open(netlist_path, encoding="utf-8", errors="replace") as handle:
-            return "trnoise" in handle.read().lower()
-    except OSError:
-        return False
 
 
 def _timestep_too_small_diagnostic(

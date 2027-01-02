@@ -20,7 +20,8 @@ alone. Without a cut layer in the layer map, or with no cut under the pad,
 nothing is shrunk. The separate M1 extension pass measures complete facing
 sides of placed V1 pads and can add metal along them when a local clearance
 and connectivity check succeeds. Its count refers to placed pairs; an edge a
-protruding pad cut to an ``M1.S.3`` tip is lengthened too (issue #12102).
+protruding pad cut to an ``M1.S.3`` tip is lengthened too (issue #12102), and
+a notch between a pad and its own conductor is filled (issue #12600).
 
 The returned report carries a ``tip_check`` sub-object
 (:mod:`~klayout_tools.place_and_route_via_tip`): what the packaged deck's own

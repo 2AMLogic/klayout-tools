@@ -4,6 +4,7 @@ and resolve the fleet config its job runs under."""
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import shlex
@@ -17,6 +18,12 @@ from .sim_errors import SimError
 #: The tree input and the per-unit request under ``inputs/``.
 BATCH_TREE_FILENAME = "tree.tar.gz"
 BATCH_REQUEST_FILENAME = "request.json"
+
+#: What a single-unit submit records about itself under ``inputs/``, for
+#: ``--attach JOB_ID`` (issue #12597): ``{"request_sha256": DIGEST}``. The
+#: uploaded request cannot stand in for it, because the upload rewrites macro
+#: file paths after the digest is taken. The runner does not read it.
+BATCH_IDENTITY_FILENAME = "submit_identity.json"
 
 #: The stage-output directory the runner writes under the extracted tree:
 #: recorded in ``_batch_common.BATCH_TREE_ROOT_FILENAME`` so collected
@@ -32,29 +39,61 @@ PAR_IMAGE_PROFILES = ("heavy", "heavylong")
 
 BATCH_THREADS_EXCEED_VCPUS_CODE = "batch_threads_exceed_vcpus"
 
+#: Request keys that tune *how* a job is submitted or run, not what flow it
+#: runs: left out of the request digest so ``--threads`` or
+#: ``--wait-for-capacity`` given on one invocation and not the other never
+#: makes a finished job uncollectable. The runner reports its effective
+#: thread count in the collected report.
+_SUBMIT_SIDE_KEYS = frozenset({"batch", "threads"})
+
+
+def flow_identity(unit: dict[str, Any]) -> dict[str, Any]:
+    """The fields of ``unit`` that define the flow it runs."""
+    return {k: v for k, v in unit.items() if k not in _SUBMIT_SIDE_KEYS}
+
+
+def request_digest(unit: dict[str, Any]) -> str:
+    """Hash the caller's unit request before rewriting macro paths for upload."""
+    encoded = json.dumps(flow_identity(unit), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def batch_block(request: dict[str, Any]) -> dict[str, Any]:
+    """``request.batch``, empty when absent, refusing one that is no object."""
+    batch = request.get("batch")
+    if batch is None:
+        return {}
+    if not isinstance(batch, dict):
+        raise PlaceAndRouteError(f"request.batch must be a JSON object (got {batch!r})")
+    return batch
+
 
 def resolve_fleet_config(
     request: dict[str, Any],
     pdk_variant: str | None,
     timeout_s: float,
     no_fallback: str,
+    *,
+    collecting: bool = False,
 ) -> sim_batch.BatchConfig:
     """:func:`sim_batch.resolve_batch_config` fed a synthetic request, so the
     fleet config resolves exactly as for ``klt sim``/``klt netlist``, except
     that ``request.batch.image_profile`` is read against
     :data:`PAR_IMAGE_PROFILES` before any S3 write. ``no_fallback`` closes
-    each error, as the calling backend phrases it."""
-    synthetic: dict[str, Any] = {}
+    each error, as the calling backend phrases it. ``collecting`` leaves out
+    the checks about a job yet to be launched: the published runner's version
+    and the job ceiling."""
+    synthetic: dict[str, Any] = {"batch": batch_block(request)}
     if pdk_variant:
         synthetic["models"] = {"pdk": pdk_variant}
-    if isinstance(request.get("batch"), dict):
-        synthetic["batch"] = request["batch"]
     try:
         return sim_batch.resolve_batch_config(
             synthetic,
             corner_count=1,
             timeout_s=timeout_s,
             image_profiles=PAR_IMAGE_PROFILES,
+            check_runner=not collecting,
+            check_budget_ceiling=not collecting,
         )
     except (SimError, sim_batch.BatchError) as exc:
         raise PlaceAndRouteError(
@@ -87,14 +126,7 @@ def with_capacity_wait_override(
         raise PlaceAndRouteError(
             f"--wait-for-capacity requires backend 'batch' (got '{backend}')"
         )
-    batch = request.get("batch")
-    return {
-        **request,
-        "batch": {
-            **(batch if isinstance(batch, dict) else {}),
-            "capacity_wait_s": value,
-        },
-    }
+    return {**request, "batch": {**batch_block(request), "capacity_wait_s": value}}
 
 
 def declared_input_fields(
@@ -173,8 +205,10 @@ def build_job_spec(
     pdk_variant: str | None,
     timeout_s: float,
     version_check: str = "enforce",
+    request_sha256: str | None = None,
 ) -> sim_batch.BatchJobSpec:
-    """One unit's job as a :class:`~klayout_tools.sim_batch.BatchJobSpec`.
+    """One unit's job as a :class:`~klayout_tools.sim_batch.BatchJobSpec`,
+    recording ``request_sha256`` as :data:`BATCH_IDENTITY_FILENAME` when given.
 
     ``cmd`` is the runner-version preflight, then: extract the tree into a
     fresh directory, record that directory's path, install the unit request
@@ -196,6 +230,17 @@ def build_job_spec(
     if pdk_variant:
         argv += ["--pdk", shlex.quote(pdk_variant)]
     argv += ["--backend local --format json"]
+    identity = (
+        ()
+        if request_sha256 is None
+        else (
+            sim_batch.BatchJobInput(
+                name=BATCH_IDENTITY_FILENAME,
+                label="submit identity",
+                content=json.dumps({"request_sha256": request_sha256}),
+            ),
+        )
+    )
     preflight = sim_batch.par_backend_preflight_lines()
     if "threads" in unit:
         preflight += _thread_preflight(unit["threads"])
@@ -238,5 +283,6 @@ def build_job_spec(
                 label="unit request",
                 content=json.dumps(unit),
             ),
+            *identity,
         ),
     )

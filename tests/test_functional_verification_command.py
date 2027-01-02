@@ -242,6 +242,7 @@ def test_offline_check_tracks_declared_files_and_request(
     from klayout_tools import functional_verification_command as command
 
     report = _cli(request_file, capsys, 0)
+    assert "testbench_module" not in report["environment"]
     command_inputs = report["environment"]["command"]["inputs"]
     for name, entry in zip(["runner.py", "score.json"], command_inputs, strict=True):
         assert (

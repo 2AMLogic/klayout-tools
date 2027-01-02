@@ -66,7 +66,7 @@ from typing import Any
 from . import build_identity
 from .artifact_fetch import fetch_to as fetch_to  # re-exported: `store.fetch_to`
 from .artifact_manifest_write import write_manifest
-from .artifact_put import upload
+from .artifact_put import presign_put, upload
 from .artifact_verify import (
     _CHUNK,
     _SHA256_RE,
@@ -360,7 +360,7 @@ def put_file(
             f"{path} is {size} bytes; the store takes 1 to {MAX_PUT_SIZE}", "bad_size"
         )
     name = name if name is not None else default_name(path)
-    answer = client.presign("put", kind, repo, sha256, size)
+    answer = presign_put(client, kind, repo, sha256, size, name=name, path=path)
     _check_key(answer.key, sha256)
     uri = uri_for_key(answer.key)
     uploaded = upload(

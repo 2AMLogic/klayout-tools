@@ -21,9 +21,9 @@ A nested timer can return its stage timings with :meth:`StageTimer.credit`
 (issue #11432).
 
 The heartbeat thread needs the interpreter lock, which KLayout holds for the
-whole of some calls, so on a descriptor stream a forked child writes the
-same line once the thread has been silent for a stage too long (issue
-#11647; :mod:`klayout_tools._stall_heartbeat`).
+whole of some calls, so on a stream like stderr a forked child writes the
+heartbeat: when the thread asks, or once it has been silent for a stage too
+long (issue #11647; :mod:`klayout_tools._stall_heartbeat`).
 """
 
 from __future__ import annotations
@@ -97,10 +97,9 @@ class StageTimer:
         self._pauses = 0
         self._closed = False
         # Issue #11647: the forked heartbeat for a stage whose native call
-        # holds the interpreter lock, `None` without a descriptor stream.
+        # holds the interpreter lock, `None` if the stream cannot be shared.
         self._stall_lock = threading.Lock()
         self._stall: Stall | None = None
-        self._count_published = 0.0
 
     def _emit(self, message: str) -> None:
         # Progress must never change a run's outcome: a line that a full,
@@ -123,15 +122,16 @@ class StageTimer:
     def _heartbeat_line(self) -> str | None:
         """The ``still running`` line for the open stage, or None if none is open.
 
-        Name, start and count come from one snapshot. Call with ``self._lock``
-        held, so the stage cannot change between the read and the clock.
+        Name, start and count come from one snapshot, read together with the
+        detail: no call in between, where the extraction thread could run.
+        Call with ``self._lock`` held, so the stage cannot change between the
+        read and the clock.
         """
-        current = self._current
+        current, detail = self._current, self._detail
         if current is None:
             return None
         name, started, count, phase = current
         now = time.monotonic()
-        detail = self._detail
         return (
             f"{name} still running "
             f"({now - started:.0f}s in stage, "
@@ -142,6 +142,10 @@ class StageTimer:
     def _heartbeat(self, stop: threading.Event) -> None:
         while not stop.wait(self._heartbeat_s):
             with self._lock:
+                # While there is a child, it alone writes: a line sampled here
+                # could land after the child's later ones (issue #12521).
+                if self._publish({"beat": True}):
+                    continue
                 line = self._heartbeat_line()
                 if line is not None and self._narrate_stages:
                     # Narrated: the extraction thread writes this stage's
@@ -160,7 +164,6 @@ class StageTimer:
                 # cannot ask) stalls only this thread and never a stage
                 # transition in the extraction thread.
                 self._emit(line)
-            self.note_reported()
 
     @contextlib.contextmanager
     def heartbeat_paused(self) -> Iterator[None]:
@@ -222,15 +225,23 @@ class StageTimer:
                 self._stall.stop()
                 self._stall = None
 
-    def _publish(self, message: dict[str, Any], *, closing: bool = False) -> None:
-        # The compare reporter may be on a different thread. Serialize pipe
-        # writes with retirement without taking the stage/output lock.
+    def _publish(
+        self, message: dict[str, Any] | None = None, *, closing: bool = False
+    ) -> bool:
+        """Share the open stage, its count and its detail with the forked
+        heartbeat, after ``message`` if any. False if there is none to tell."""
+        # The compare reporter may be on a different thread. Serialize writes
+        # with retirement without taking the stage/output lock.
         with self._stall_lock:
-            if self._stall is not None and not self._stall.send(
-                message, closing=closing
-            ):
-                self._stall.stop()
-                self._stall = None
+            stall = self._stall
+            if stall is None:
+                return False
+            sent = message is None or stall.send(message, closing=closing)
+            if sent and stall.set_state(self._current, self._detail):
+                return True
+            stall.stop()
+            self._stall = None
+            return False
 
     def note_reported(self) -> None:
         """Restart the fallback heartbeat's silence interval."""
@@ -242,10 +253,10 @@ class StageTimer:
             saved = (self._current, self._child_seconds)
             self._current = (name, time.monotonic(), count, None)
             self._child_seconds = 0.0
+            self._publish({"open": True}, closing=self._narrate_stages)
             if self._narrate_stages:
                 suffix = f" -- {note}" if note else ""
                 self._emit(f"{name} started ({self._elapsed():.0f}s total){suffix}")
-            self._publish({"current": self._current})
         return saved
 
     def _close(self, saved: _Saved) -> None:
@@ -260,7 +271,7 @@ class StageTimer:
             self._stages[name] = self._stages.get(name, 0.0) + exclusive
             self._current = previous
             self._child_seconds = previous_child + took
-            self._publish({"current": self._current}, closing=self._narrate_stages)
+            self._publish({"open": previous is not None}, closing=self._narrate_stages)
             if self._narrate_stages:
                 self._emit(
                     f"{name} finished in {took:.1f}s ({self._elapsed():.0f}s total)"
@@ -309,24 +320,17 @@ class StageTimer:
         if self._current is not None:
             name, started, _, phase = self._current
             self._current = (name, started, (done, total, unit), phase)
-            # The forked heartbeat reads the count at its next line, so a
-            # loop's per-item calls reach it a few times a second at most.
-            if self._stall is None:
-                return
-            now = time.monotonic()
-            if now - self._count_published >= 0.25:
-                self._count_published = now
-                self._publish({"count": self._current[2], "phase": phase})
+            self._publish()
 
-    def stage_phase(self, phase: str) -> None:
+    def stage_phase(self, phase: str, count: _Count | None = None) -> None:
         """Name the part of the open stage now running (issue #12168).
 
-        Drops the count, so one phase's fraction never reads as a later one's.
+        Replaces the count: no phase is ever seen with an earlier one's.
         """
         if self._current is not None:
             name, started = self._current[:2]
-            self._current = (name, started, None, phase)
-            self._publish({"count": None, "phase": phase})
+            self._current = (name, started, count, phase)
+            self._publish()
 
     def stage_took(self, seconds: float) -> None:
         """Have the open stage report ``seconds`` when it closes, for work
@@ -353,10 +357,7 @@ class StageTimer:
         narrated ``finished`` line, read as before. Prints nothing itself.
         """
         self._detail = detail
-        # The forked heartbeat reads this at its next line. No pipe write: a
-        # loop over many small nets must not fill the pipe and retire it.
-        if self._stall is not None:
-            self._stall.set_detail(detail)
+        self._publish()
 
     def credit(self, name: str, seconds: float, report: dict[str, Any]) -> None:
         """Count ``seconds`` another timer measured as stage ``name`` (#11432).

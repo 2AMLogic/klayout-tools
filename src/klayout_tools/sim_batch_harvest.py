@@ -151,6 +151,7 @@ def _collect_resume_entry(
             runner=sim_batch_resume_status.reusing_status(status, job_id),
             recorded_submission=entry.get(SUBMISSION_FIELD),
             attach_target=os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME),
+            kept_shard=keep_artifacts,  # its own directory, as dispatched (#12551)
         )
     except sim_batch.BatchError as exc:
         _reattach_notice(job_id, exc)

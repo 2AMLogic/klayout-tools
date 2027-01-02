@@ -129,6 +129,60 @@ def test_repair_comparisons_do_not_grow_with_the_block(monkeypatch):
     assert largest[0]["sides"] and largest[0]["contacts"]
 
 
+@pytest.mark.parametrize(
+    "rule, on_rail", [("M1.S.2", False), ("M1.S.2", True), ("M1.S.4", False)]
+)
+def test_wire_only_pairs_do_not_fetch_metal_for_notch_fills(monkeypatch, rule, on_rail):
+    """A distant landing must not trigger a scan of the whole rail per tip."""
+    layout = kdb.Layout()
+    layout.dbu = 0.00025
+    top, via = layout.create_cell("top"), layout.create_cell("VIA_VIA12")
+    metal, cut = layout.layer(19, 0), layout.layer(21, 0)
+
+    def box(*nm):
+        return kdb.Box(*(4 * v for v in nm))
+
+    # An eligible landing with its enclosure already complete.
+    via.shapes(metal).insert(box(-9, -11, 9, 11))
+    via.shapes(cut).insert(box(-9, -9, 9, 9))
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans(-1000 * 4, 7 * 4)))
+    wires = top.shapes(metal)
+    wires.insert(box(-1009, -28, -991, 2))
+
+    # Each tip faces the same long edge (S.2) or another narrow tip (S.4).
+    count = 100
+    row = box(0, 0, 54 * count, 18)
+    if rule == "M1.S.2":
+        wires.insert(row)
+        if on_rail:
+            # The pad shares the rail's top edge, outside every facing span.
+            wires.insert(box(-991, 0, 0, 18))
+    for i in range(count):
+        x = 9 + 54 * i
+        wires.insert(box(x, 40, x + 18, 94))
+        if rule == "M1.S.4":
+            wires.insert(box(x, -36, x + 18, 18))
+
+    fetched = 0
+    items = ShapeGrid.items
+
+    def record(grid, search):
+        nonlocal fetched
+        polygons = items(grid, search)
+        if search.touches(row):
+            fetched += len(polygons)
+        return polygons
+
+    monkeypatch.setattr(ShapeGrid, "items", record)
+    before = kdb.Region(top.begin_shapes_rec(metal)).merged()
+    report = _run(layout, top)
+    (entry,) = report["tip_check"]["rules"]
+    assert (entry["rule"], entry["violations"], entry["via_pads"]) == (rule, count, 0)
+    assert report["m1_landing_notches_filled"] == 0
+    assert (before ^ kdb.Region(top.begin_shapes_rec(metal))).is_empty()
+    assert fetched == 0
+
+
 def test_grid_finds_what_a_full_scan_finds_through_edits():
     rng = random.Random(11779)
     grid, live = ShapeGrid(0.001), {}
