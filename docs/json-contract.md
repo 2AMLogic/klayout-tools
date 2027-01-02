@@ -5363,10 +5363,20 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   to match the provisioner's `batch-fleet.env`.
 - For `batch_launch_unknown`, `error.job_id` is the string ID of the job
   whose paid launch could not be confirmed. A batch-set member carries the
-  same field in its error. A split deck-list submit with any unknown launch
-  uses this code, even if an earlier shard failed another way, and the ID names
-  the first unknown launch in shard index order. The message identifies all
-  unfinished shards, including ones recorded by an earlier submit.
+  same field in its error.
+- When a split deck-list or corner `--submit-only` finishes dispatch with
+  any shards still `launching`, `error.unconfirmed_job_ids` is an array of
+  the string job IDs of exactly those shards, in shard index order. It
+  includes launches left unconfirmed by an earlier submit. This error omits
+  `error.launched_job_ids` even if other shards launched. The command exits
+  1 with `batch_launch_unknown` and sets `error.job_id` to the first ID in
+  the array, even if another shard was refused for capacity. Two cases keep
+  the array but use another code, without `error.job_id`. An interrupted submit
+  reports `batch_client_interrupted`. If the fleet refused every shard in the
+  array because its job had used all its paid launches (exit 76), the code is
+  `batch_launch_attempts_exhausted`. Those refusals launched nothing.
+  With no shards left `launching`, the array is absent. The message identifies
+  every unfinished shard and the retained map.
 - `error.collected_report` — **optional** string. When `klt sim` refuses a
   collected deck-list report with `engine_version_unmet` or
   `engine_version_unreported`, this field names the copy kept beside the
@@ -5421,7 +5431,7 @@ See [`klt lvs`](cli/lvs.md#large-flat-designs-deadline-heartbeat-and-manual-hier
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
   | `sim` | `find_completed_unsupported_request` | `klt sim --find-completed` was given a `decks` or `commands` request, which it does not search (issue #12097). See [docs/cli/sim.md](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097). |
   | `sim` | `find_completed_store_unreadable` | `klt sim --find-completed` could not list or read the batch job store, and the failure had no more specific code (issue #12097). Never reported as "no match". See [docs/cli/sim.md](cli/sim.md#finding-completed-jobs-by-their-inputs---find-completed-12097). |
-  | `sim` | `batch_launch_unknown` | The paid launch may still start. The job status and fleet inventory could not confirm the launch after a client timeout or while resuming a receipt or shard map entry with an unknown outcome. A deck-list `--resume` also reports it when the inputs of an unconfirmed job's decks have changed. A split deck-list submit can also report this code for an unconfirmed launch in its shard map. Use the recovery commands in the message before considering a new submission. |
+  | `sim` | `batch_launch_unknown` | The paid launch may still start. The job status and fleet inventory could not confirm the launch after a client timeout or while resuming a receipt or shard map entry with an unknown outcome. A deck-list `--resume` also reports it when the inputs of an unconfirmed job's decks have changed. A split deck-list or corner submit also reports this code for unconfirmed launches in its shard map, unless the fleet refused all of them at the job's launch limit (`batch_launch_attempts_exhausted`). Use the recovery commands in the message before considering a new submission. |
   | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb refused with "nothing to cancel" -- an unknown job id, or an unfinished job with no pending or running instance -- and wrote nothing (issue #4351). A finished job (`done` / `failed` / `timeout`) is refused in other words: that error has no `error.code`, and the refusal may report that it released the job's stranded launch reservation (issue #11897). An already cancelled job is not refused. Not an infrastructure failure. A shard-map cancel (`--cancel <dir>/batch-shards.json`, #12375) reports this per job as `jobs[].outcome: "nothing_to_cancel"` in a stdout report. Only a terminal `jobs[].status_state` resolves the refusal. A pending or inconclusive status leaves the report incomplete (exit `4`). See [docs/cli/sim.md](cli/sim.md#cancel-shard-map). The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_job_cancelled` | `--backend batch`: polling (a blocking run or `--attach`) observed `status.json` state `cancelled` — the job was cancelled through the fleet; nothing is re-launched and no results are coming (issue #4351). See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |
   | `sim` | `batch_runner_version_mismatch` | `--backend batch` under `batch.runner_version_check: "enforce"` (the default): the AMI manifest publishes a runner `klt` whose major.minor differs from this client's, for every image the request could boot. Refused once, before any upload or launch, so no report and no per-corner diagnostics exist (issue #2851). Not retryable without a matching runner image or client. A mismatch found only on the runner (refused with exit `87`) keeps reporting through per-corner `batch_job_failed` diagnostics with `runner_code` and, additively, one top-level `diagnostics[]` entry with this code (severity `error`, `accepted_client_release`, remedy in `message`; issue #5061). See [docs/cli/sim.md](cli/sim.md) "Pre-launch check from the AMI manifest". |

@@ -222,6 +222,7 @@ def test_a_refusal_at_a_limit_of_one_leaves_the_job_recoverable(
     assert error["code"] == code
     assert error["image_profile"] == "sim" and error["limit"] == limit
     assert error["pool_error_counts"] == {}
+    assert "unconfirmed_job_ids" not in error
     assert [row["state"] for row in rows] == ["launched", "submitted"] + ["pending"] * (
         UNITS - 2
     )
@@ -303,6 +304,7 @@ def test_an_unreadable_status_leaves_a_launching_shard_unconfirmed(
     error = _cli_error(capsys)
     assert error["code"] == "batch_launch_unknown"
     assert error["job_id"] == job_id
+    assert error["unconfirmed_job_ids"] == [job_id]
     assert "launched_job_ids" not in error
     assert "submits the cancelled jobs' corners as new jobs" in error["message"]
     assert run.rows()[2]["state"] == "launching"
@@ -367,6 +369,8 @@ def test_an_interrupted_submit_is_finished_by_a_fresh_process(
     assert (len(started), len(unconfirmed), len(pending)) == (3, 2, 3)
     error = json.loads(err[err.index("{\n") :])["error"]
     assert error["code"] == "batch_client_interrupted"
+    assert error["unconfirmed_job_ids"] == unconfirmed
+    assert "job_id" not in error
     assert f"Unconfirmed job(s): {', '.join(unconfirmed)}." in error["message"]
     assert sorted(uploaded_jobs(fleet.root)) == sorted(started)
     _assert_launchers_end(fleet)
@@ -382,6 +386,7 @@ def test_an_interrupted_submit_is_finished_by_a_fresh_process(
     error = json.loads(err[err.index("{\n") :])["error"]
     assert error["code"] == "batch_launch_unknown"
     assert error["job_id"] == unconfirmed[0]
+    assert error["unconfirmed_job_ids"] == unconfirmed
     assert "--resume in place of --submit-only" in error["message"]
     assert all(f"--cancel {job}" in error["message"] for job in unconfirmed)
 

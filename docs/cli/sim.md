@@ -2996,7 +2996,8 @@ compute. Invalid values, including explicit `null`, produce
 If the report fails or does not confirm the requested limit, the job
 stops with `batch_launch_attempts_unsupported`. Once the job has used all its
 paid launches, the fleet refuses another launch with exit 76 and `klt sim`
-reports `batch_launch_attempts_exhausted`.
+reports `batch_launch_attempts_exhausted`. A split `--submit-only` reports
+`batch_launch_unknown` instead if another shard's launch is unconfirmed.
 `environment.remote.max_launch_attempts` records the configured limit.
 Each shard has its own job ID, so three shards capped at two permit up to six
 paid launches. Resubmitting with a fresh job ID starts a new count. Track
@@ -3030,14 +3031,20 @@ same error and job ID after a bounded wait. Without a matching receipt or
 shard map, use the original job ID with `--attach` to collect the results.
 `--resume` without that record can submit a new job and pay twice.
 
-An unconfirmed shard stays `launching` in `batch-shards.json`. The attach
-command for a sharded `--submit-only` names that map, while the status and
-cancel commands and `error.job_id` name the affected job. A split deck-list
-`--submit-only` can also report `batch_launch_unknown` when it reopens a map
-left in that state. It reports that code whenever a shard launch is unknown,
-even if an earlier shard failed another way. `error.job_id` names the first
-unknown launch in shard order, and the message lists every unfinished job and
-the [recovery steps](#split-submit-unconfirmed) for the unconfirmed ones.
+An unconfirmed shard stays `launching` in `batch-shards.json`. If a split
+deck-list or corner `--submit-only` leaves any such rows after dispatch, it
+exits 1 with `batch_launch_unknown`, even if another shard was refused for
+capacity. In JSON, `error.unconfirmed_job_ids` lists those jobs in shard
+index order, including any still unconfirmed from an earlier submit.
+`error.job_id` names the first one. An interrupted submit keeps
+`batch_client_interrupted` and the list of IDs. A shard refused with exit 76
+also stays `launching`, although nothing was launched. If that is why every
+listed shard is there, the code is `batch_launch_attempts_exhausted`, with the
+list of IDs but no `error.job_id`. Starting over without the
+map could launch a job twice. Keep the map and follow the
+[recovery steps](#split-submit-unconfirmed) in the message. Use the map
+for `--attach` and individual job IDs for
+`--job-status` and `--cancel`.
 
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
@@ -4558,6 +4565,9 @@ example `mv ~/.aws/cli/cache/<key>.json ~/.aws/cli/cache/<key>.json.empty`) and
 run the command again with the same profile. `klt` leaves the file as it is.
 The code is `batch_launch_credentials` (`batch_collect_credentials` for a
 finished job's download); `--list-jobs` keeps `batch_fleet_status_unreadable`.
+If a credential error during a paid launch leaves a split `--submit-only`
+shard `launching`, the message explains the credential error and the submit
+reports [an unconfirmed launch](#split-submit-unconfirmed).
 
 If the fleet reports `done` and the download still fails, the error names the
 completed job. A credential failure at this stage has code
@@ -5024,9 +5034,14 @@ combinations. `pool_error_counts` counts only the errors it printed during the
 **final refused launch call**. Across that call's internal attempts, each
 instance-type/subnet pair counts once per error code. A row missing either
 identifier counts as one observation. The summary omits subnet IDs and says
-when the provisioner printed no per-pool error codes. If several shards are
-refused for capacity, the first refusal in shard order supplies `error.code`,
-`image_profile`, `limit` and `pool_error_counts`.
+when the provisioner printed no per-pool error codes. When a split submit
+reports a capacity code, the first refusal in shard order supplies
+`error.code`, `image_profile`, `limit` and `pool_error_counts`.
+
+If any shard is still `launching`, the submit reports
+[`error.unconfirmed_job_ids`](#split-submit-unconfirmed) and a non-retryable
+code. Check the shard map for other jobs that already launched. The
+`error.launched_job_ids` field below appears only with a capacity code.
 
 **Partial launches on a split submit.** For a deck list or corner grid,
 either capacity code can mean that other shards already launched. The command
