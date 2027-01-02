@@ -312,6 +312,66 @@ fn the_binary_writes_the_export_to_stdout() {
     );
 }
 
+fn with_times(header: (u64, u64), block: (u64, u64)) -> tempfile::NamedTempFile {
+    // Both the header and each value-change block begin with the type,
+    // length, start time and end time. The header occupies 330 bytes.
+    let mut bytes = fs::read(fixture_path("activity.fst")).unwrap();
+    for (offset, (start, end)) in [(0, header), (330, block)] {
+        bytes[offset + 9..offset + 17].copy_from_slice(&start.to_be_bytes());
+        bytes[offset + 17..offset + 25].copy_from_slice(&end.to_be_bytes());
+    }
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), bytes).unwrap();
+    file
+}
+
+fn rejected_before_export(file: &tempfile::NamedTempFile) -> String {
+    let output = klt_wave(&["vcd", file.path().to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    String::from_utf8(output.stderr).unwrap()
+}
+
+#[test]
+fn value_change_blocks_must_fit_within_the_trace() {
+    let whole = (0, 99_000);
+    for (header, block, message) in [
+        ((1, 99_000), whole, "value-change block"),
+        ((0, 33_464), whole, "value-change block"),
+        (whole, (10, 9), "value-change block"),
+        ((10, 9), whole, "header"),
+    ] {
+        let error = rejected_before_export(&with_times(header, block));
+        assert!(error.contains(message), "{error}");
+    }
+    // A quiet interval after the last block still counts.
+    let later = with_times((0, 100_000), whole);
+    let mut text = Vec::new();
+    export(later.path(), &mut text).unwrap();
+    assert!(text.ends_with(b"#100000\n"));
+}
+
+#[test]
+fn a_value_after_the_declared_end_is_not_silently_filtered_out() {
+    // Both blocks agree, but the time table still has a change at 95000.
+    let file = with_times((0, 94_999), (0, 94_999));
+    let message = trace_error(file.path());
+    assert!(message.contains("95000"), "{message}");
+}
+
+#[test]
+fn a_blackout_can_end_at_the_trace_end_but_not_after_it() {
+    let at_end = with_blackouts(&[(false, 55_000), (true, 81_000)]);
+    let mut text = Vec::new();
+    export(at_end.path(), &mut text).unwrap();
+    assert!(text.ends_with(b"#136000\n$dumpon\n$end\n"));
+
+    let too_late = with_blackouts(&[(false, 55_000), (true, 81_001)]);
+    let error = rejected_before_export(&too_late);
+    assert!(error.contains("blackout block"), "{error}");
+    assert!(error.contains("136001"), "{error}");
+}
+
 #[test]
 fn the_binary_reads_the_file_open_as_stdin_from_its_start() {
     use std::io::{Seek, SeekFrom};

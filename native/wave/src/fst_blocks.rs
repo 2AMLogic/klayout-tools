@@ -3,15 +3,16 @@
 //! port.
 
 use std::io::{self, Read, Seek, SeekFrom};
+use std::ops::RangeInclusive;
 
 const BLOCK_HEADER: u8 = 0;
+const BLOCK_VC_DATA: u8 = 1;
 const BLOCK_BLACKOUT: u8 = 2;
 /// The hierarchy as a gzip stream. The LZ4 forms carry no checksum.
 const BLOCK_GZIP_HIERARCHY: u8 = 4;
+const BLOCK_VC_DYNAMIC_ALIAS: u8 = 5;
+const BLOCK_VC_DYNAMIC_ALIAS2: u8 = 8;
 const BLOCK_GZIP_WRAPPER: u8 = 254;
-
-/// Block type and section length, which counts itself but not the type.
-const BLOCK_HEAD: u64 = 1 + 8;
 
 /// Said of a file that ends early or lacks what a writer adds last.
 pub const UNFINISHED: &str =
@@ -27,52 +28,119 @@ pub struct Scan {
     pub unwrapped: Option<Vec<u8>>,
 }
 
-/// Walk the file's blocks, which have to fill it exactly, and check the gzip
-/// streams among them. `fst-reader` seeks past a block's end without noticing
-/// that the file is shorter, and ignores a gzip stream's length and checksum.
+/// Walk the blocks before conversion. `fst-reader` can seek past EOF, ignores
+/// gzip checksums and uses the header's end time to filter value changes, so
+/// contradictory times could silently shorten or extend the exported trace.
 pub fn scan(input: &mut (impl Read + Seek)) -> Result<Scan, String> {
-    let unreadable = |e: io::Error| format!("cannot read the trace: {e}");
     let end = input.seek(SeekFrom::End(0)).map_err(unreadable)?;
+    if end == 0 {
+        return Err("not a readable FST file: empty file".to_string());
+    }
+    let (kind, length) = block_header(input, 0, end)?;
     let mut scan = Scan::default();
-    let mut offset = 0u64;
-    while offset < end || offset == 0 {
-        input.seek(SeekFrom::Start(offset)).map_err(unreadable)?;
-        let mut head = Vec::new();
-        let mut take = input.by_ref().take(BLOCK_HEAD);
-        take.read_to_end(&mut head).map_err(unreadable)?;
-        let kind = head.first().copied();
-        if offset == 0 && !matches!(kind, Some(BLOCK_HEADER | BLOCK_GZIP_WRAPPER)) {
-            return Err(
-                "not a readable FST file: it does not start with an FST header".to_string(),
-            );
-        }
-        let Some(length) = head.get(1..9).map(be_u64) else {
-            return Err(UNFINISHED.to_string());
-        };
-        // A block still being written has length 0.
-        if length < 8 || length > end - offset - 1 {
+    if kind == BLOCK_GZIP_WRAPPER {
+        if length + 1 != end {
             return Err(UNFINISHED.to_string());
         }
-        if let Some(kind @ (BLOCK_BLACKOUT | BLOCK_GZIP_HIERARCHY | BLOCK_GZIP_WRAPPER)) = kind {
-            let mut body = Vec::new();
-            let mut take = input.by_ref().take(length - 8);
-            take.read_to_end(&mut body).map_err(unreadable)?;
-            match kind {
-                BLOCK_BLACKOUT => parse_blackouts(&body, &mut scan.blackouts)
-                    .ok_or("corrupt FST blackout block")?,
-                BLOCK_GZIP_HIERARCHY => {
-                    gunzip(&body).map_err(|e| format!("corrupt FST hierarchy block: {e}"))?;
-                }
-                _ => {
-                    let inner = gunzip(&body);
-                    scan.unwrapped =
-                        Some(inner.map_err(|e| format!("corrupt gzip-wrapped FST file: {e}"))?);
+        let inner = gunzip(&block_body(input, length)?)
+            .map_err(|e| format!("corrupt gzip-wrapped FST file: {e}"))?;
+        scan.unwrapped = Some(inner);
+        return Ok(scan);
+    }
+
+    let trace = block_times(input, length, "header")?;
+    let mut offset = 1 + length;
+    while offset < end {
+        let (kind, length) = block_header(input, offset, end)?;
+        match kind {
+            BLOCK_VC_DATA | BLOCK_VC_DYNAMIC_ALIAS | BLOCK_VC_DYNAMIC_ALIAS2 => {
+                let times = block_times(input, length, "value-change block")?;
+                // After $dumpflush, Icarus can end the trace later than the
+                // final block if no more signals change.
+                if !trace.contains(times.start()) || !trace.contains(times.end()) {
+                    return Err(format!(
+                        "corrupt FST value-change block: times {times:?} outside trace {trace:?}"
+                    ));
                 }
             }
+            BLOCK_BLACKOUT => {
+                parse_blackouts(&block_body(input, length)?, &mut scan.blackouts)
+                    .ok_or("corrupt FST blackout block")?;
+            }
+            BLOCK_GZIP_HIERARCHY => {
+                gunzip(&block_body(input, length)?)
+                    .map_err(|e| format!("corrupt FST hierarchy block: {e}"))?;
+            }
+            BLOCK_HEADER | BLOCK_GZIP_WRAPPER => {
+                return Err("corrupt FST file: unexpected second header".to_string())
+            }
+            _ => {}
         }
         offset += 1 + length;
     }
+    for (time, _) in &scan.blackouts {
+        if !trace.contains(time) {
+            return Err(format!(
+                "corrupt FST blackout block: time {time} outside trace {trace:?}"
+            ));
+        }
+    }
     Ok(scan)
+}
+
+fn unreadable(e: io::Error) -> String {
+    format!("cannot read the trace: {e}")
+}
+
+/// Read the type and length, which counts itself but not the type.
+fn block_header(
+    input: &mut (impl Read + Seek),
+    offset: u64,
+    end: u64,
+) -> Result<(u8, u64), String> {
+    let mut head = [0; 9];
+    if end - offset < head.len() as u64 {
+        return Err(UNFINISHED.to_string());
+    }
+    input.seek(SeekFrom::Start(offset)).map_err(unreadable)?;
+    input.read_exact(&mut head).map_err(unreadable)?;
+    if offset == 0 && !matches!(head[0], BLOCK_HEADER | BLOCK_GZIP_WRAPPER) {
+        return Err("not a readable FST file: it does not start with an FST header".to_string());
+    }
+    // A block still being written has length 0.
+    let length = be_u64(&head[1..]);
+    if length < 8 || length > end - offset - 1 {
+        return Err(UNFINISHED.to_string());
+    }
+    Ok((head[0], length))
+}
+
+/// The header and all three value-change block types start with the same
+/// pair of timestamps. Leave the (potentially large) value data on disk.
+fn block_times(
+    input: &mut impl Read,
+    length: u64,
+    kind: &str,
+) -> Result<RangeInclusive<u64>, String> {
+    if length < 8 + 16 {
+        return Err(UNFINISHED.to_string());
+    }
+    let mut bytes = [0; 16];
+    input.read_exact(&mut bytes).map_err(unreadable)?;
+    let times = be_u64(&bytes[..8])..=be_u64(&bytes[8..]);
+    if times.is_empty() {
+        return Err(format!("corrupt FST {kind}: reversed times {times:?}"));
+    }
+    Ok(times)
+}
+
+fn block_body(input: &mut impl Read, length: u64) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    input
+        .take(length - 8)
+        .read_to_end(&mut body)
+        .map_err(unreadable)?;
+    Ok(body)
 }
 
 fn be_u64(bytes: &[u8]) -> u64 {

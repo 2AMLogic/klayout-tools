@@ -152,10 +152,14 @@ def read_activity_file(path: str, scope: str, clock: str) -> tuple[FileActivity,
     name = canonical_name(clock)
     try:
         with open(path, "rb", buffering=0) as raw:
+            # peek() already hashes the first buffer, possibly the whole FST.
+            version = _file_version(raw)
             reader = _DigestingReader(raw)
             buffered = io.BufferedReader(reader)
             if is_fst(buffered.peek(SNIFF_BYTES)):
                 activity = _read_fst(raw, buffered, parts, name)
+                if _file_version(raw) != version:
+                    raise ActivityFileError("the file changed while it was being read")
             else:
                 activity = _read_text(buffered, parts, name)
     except UnicodeDecodeError:
@@ -199,15 +203,11 @@ def _read_fst(
 ) -> FileActivity:
     """An FST is parsed by ``klt-wave``, which is handed the open file, so the
     digest taken here first is of the same file whatever its path leads to by
-    then. Once the parse is done that file must be unmodified."""
-    version = _file_version(raw)
+    then."""
     while buffered.read(1 << 20):
         pass
     raw.seek(0)
-    activity = read_fst(raw, scope, clock)
-    if _file_version(raw) != version:
-        raise ActivityFileError("the file changed while it was being read")
-    return activity
+    return read_fst(raw, scope, clock)
 
 
 def load_power_activity(

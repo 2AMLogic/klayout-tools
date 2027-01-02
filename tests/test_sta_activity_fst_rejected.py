@@ -18,6 +18,7 @@ from test_sta_activity_fst import (
     _fst_copy,
     _print_fixture,
     _script_converter,
+    _stub_engine,
     load,
     needs_cargo,
     posix_only,
@@ -36,8 +37,10 @@ def _truncated(data: bytes) -> bytes:
     return data[:400]
 
 
-def _flipped(data: bytes) -> bytes:
-    return data[:380] + bytes([data[380] ^ 0xFF]) + data[381:]
+def _flip(data: bytes, offset: int, mask: int) -> bytes:
+    changed = bytearray(data)
+    changed[offset] ^= mask
+    return bytes(changed)
 
 
 @needs_cargo
@@ -50,21 +53,35 @@ def _flipped(data: bytes) -> bytes:
         ("activity_wrapped.fst", lambda data: data[:-8], "unfinished or truncated"),
         (
             "activity_wrapped.fst",
-            lambda data: data[:-8] + bytes([data[-8] ^ 1]) + data[-7:],
+            lambda data: _flip(data, -8, 1),
             "corrupt gzip-wrapped FST file: gzip checksum mismatch",
+        ),
+        # The header ends at 33464 ps but the value-change block ends at 99000.
+        (
+            "activity.fst",
+            lambda data: _flip(data, 22, 1),
+            "corrupt FST value-change block",
+        ),
+        # The second blackout delta puts $dumpon at 154536 ps, past 136000.
+        (
+            "activity_dumpoff.fst",
+            lambda data: _flip(data, 620, 4),
+            "corrupt FST blackout block",
         ),
     ],
 )
-def test_fst_damaged_at_its_end_is_exit_1_naming_the_file(
+def test_damaged_fst_is_exit_1_naming_the_file_before_the_engine_runs(
     klt_wave, tmp_path, monkeypatch, capsys, fixture, damage, match
 ):
     request_path = _setup_success_env(
         tmp_path, monkeypatch, constraints=_propagated_constraints(**_field())
     )
     (tmp_path / "sim.fst").write_bytes(damage((FIXTURES / fixture).read_bytes()))
+    scripts = _stub_engine(monkeypatch)
     assert main(["sta", request_path, "--format", "json"]) == 1
     captured = capsys.readouterr()
     assert f"'sim.fst': {match}" in captured.err + captured.out
+    assert not scripts
 
 
 @needs_cargo
@@ -72,7 +89,7 @@ def test_fst_damaged_at_its_end_is_exit_1_naming_the_file(
     ("damage", "scope", "match"),
     [
         (_truncated, "tb/dut", "'sim.fst': unfinished or truncated FST file"),
-        (_flipped, "tb/dut", "'sim.fst': corrupt FST file"),
+        (lambda data: _flip(data, 380, 0xFF), "tb/dut", "'sim.fst': corrupt FST file"),
         (
             None,
             "tb/cpu",
@@ -134,6 +151,23 @@ def test_path_replaced_while_the_fst_is_read_does_not_matter(
     source = load(tmp_path)
     assert source.content_hash == f"sha256:{digest}"
     assert source.activity.duration_ns == 99
+
+
+@posix_only
+def test_fst_rewritten_during_format_detection_is_rejected(tmp_path, monkeypatch):
+    """The format probe already buffered and hashed the original trace."""
+    path = _fst_copy(tmp_path, "activity_dumpoff.fst")
+    other = (FIXTURES / "activity.fst").read_bytes()
+    is_fst = _sta_activity_file.is_fst
+
+    def rewrite_then_identify(head):
+        path.write_bytes(other)
+        return is_fst(head)
+
+    monkeypatch.setattr(_sta_activity_file, "is_fst", rewrite_then_identify)
+    _script_converter(tmp_path, monkeypatch, _print_fixture("activity.vcd"))
+    with pytest.raises(PostRouteStaError, match="'sim.fst': the file changed while"):
+        load(tmp_path)
 
 
 @posix_only

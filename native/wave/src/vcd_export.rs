@@ -134,7 +134,16 @@ fn export_from<R: BufRead + Seek>(
         id: String::new(),
         held: None,
     };
-    match reader.read_signals(&FstFilter::all(), |time, handle, value| {
+    // FstFilter::all() stops at the header end. Ask for the entire time
+    // table so a late change cannot be silently clipped by that cutoff.
+    let trace = header.start_time..=header.end_time;
+    let filter = FstFilter::filter_time(0, u64::MAX);
+    match reader.read_signals(&filter, |time, handle, value| {
+        if !trace.contains(&time) {
+            return Err(ExportError::Trace(format!(
+                "corrupt FST value change: time {time} outside trace {trace:?}"
+            )));
+        }
         changes.change(time, handle, value)
     }) {
         Ok(()) => {}
@@ -350,11 +359,9 @@ impl<W: Write, B: Iterator<Item = (u64, bool)>> Changes<'_, W, B> {
     }
 
     fn finish(mut self, end_time: u64) -> Result<(), ExportError> {
-        self.dumps_until(u64::MAX)?;
+        self.dumps_until(end_time)?;
         self.settle()?;
-        if self.time.is_none_or(|time| end_time > time) {
-            self.stamp(end_time)?;
-        }
+        self.stamp(end_time)?;
         Ok(self.out.flush()?)
     }
 }
