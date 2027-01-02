@@ -97,12 +97,18 @@ def deck_regions(
     netlist_path: str | None,
     param_file: str | None,
     sections: Sequence[tuple[str, str]],
+    *,
+    fold_backslashes: bool = False,
 ) -> Iterator[Iterable[Card]]:
     """One generated deck's regions: the parameter file, the netlist, then
     each ``(library, section)``. All are read on one search in ngspice's
     order (issue #10657): every inline include first, then the ``.lib`` cards
     in deck order -- the parameter file's, the deck's, the netlist's."""
-    walk = DeckExpansion(ClosureReader(expand_variables=True), max_files=2 * MAX_FILES)
+    walk = DeckExpansion(
+        ClosureReader(expand_variables=True),
+        max_files=2 * MAX_FILES,
+        fold_backslashes=fold_backslashes,
+    )
     param, netlist = walk.deck_reads(param_file, netlist_path)
     param_region = list(walk.body_cards(param or []))
     section_regions = [list(walk.section(path, name)) for path, name in sections]

@@ -7,7 +7,8 @@ both in the selected decks. This scan never rewrites a card.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import os
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any
@@ -15,7 +16,8 @@ from typing import Any
 from . import sim_mismatch_declarations
 from ._spice_number import parse
 from ._spice_tokens import split_card_assignments, split_spice_tokens
-from .sim_include_expand import Card
+from .sim_include_expand import MAX_FILES, Card, DeckExpansion
+from .sim_include_reader import ClosureReader
 from .sim_mismatch_sg13g2 import _SG13G2_SECTION_FAMILIES, _sg13g2_section_activity
 
 # Only these subcircuits share the section and mm_ok rules. In particular,
@@ -80,8 +82,43 @@ class Cmos5lCalls:
 
     def __init__(self, netlist_path: str, library_context: tuple[Any, ...]) -> None:
         self.netlist_path = netlist_path
-        self.library_context = library_context
+        self.param_file, self.decks = sim_mismatch_declarations.deck_files(
+            *library_context
+        )
         self.calls: dict[str, set[tuple[str, str | None]]] = {}
+        self.scanned: list[str] = []
+        self.not_scanned: list[dict[str, str]] = []
+
+    def design_lines(self) -> Iterator[str]:
+        """Read the design on the same search as the declarations. Inline
+        includes precede all .lib expansion, so all corners read these same
+        calls. The parameter file contributes only search directories here.
+        """
+        walk = DeckExpansion(
+            ClosureReader(expand_variables=True),
+            max_files=2 * MAX_FILES,
+            fold_backslashes=True,
+        )
+        param, design = walk.deck_reads(self.param_file, self.netlist_path)
+        if self.param_file and (
+            param is None or any(c.kind == "unresolved" for c in param)
+        ):
+            self.not_scanned.append(
+                {"target": "models.param_file", "reason": "unresolved"}
+            )
+        if design is None:
+            self.not_scanned.append({"target": "<netlist>", "reason": "unreadable"})
+            return
+        self.scanned = list(walk.body_files)
+        for card in design:
+            if card.kind == "unresolved":
+                reason = "env_var" if "$" in card.target else "unresolved"
+                target = card.target
+                if os.path.isabs(target):
+                    target = f"<external>/{os.path.basename(target)}"
+                self.not_scanned.append({"target": target, "reason": reason})
+            else:
+                yield card.code
 
     def record(self, line: str) -> str | None:
         tokens = split_spice_tokens(line)[1:]
@@ -105,13 +142,12 @@ class Cmos5lCalls:
         A present key with a None value still accepts an override, but its
         default is not a single verified literal across the selected decks.
         """
-        param_file, decks = sim_mismatch_declarations.deck_files(*self.library_context)
         declared = set(_SHARED)
         values: dict[str, set[float | None]] = {model: set() for model in _SHARED}
-        for sections in decks:
+        for sections in self.decks:
             top_level: set[str] = set()
             for cards in sim_mismatch_declarations.deck_regions(
-                self.netlist_path, param_file, sections
+                self.netlist_path, self.param_file, sections, fold_backslashes=True
             ):
                 for definition in _definitions(cards):
                     if not definition.nested:
@@ -155,7 +191,7 @@ class Cmos5lCalls:
             return None, "The scanned calls have mixed mm_ok gate states."
         active = True in enabled
         state = "enabled" if active else "disabled"
-        note = f"Draws are {state} on all scanned calls."
+        note = f"Draws are {state} on all recognised IHP calls in this family."
         if defaults:
             note += (
                 " Model default "
@@ -174,7 +210,11 @@ class Cmos5lCalls:
         own = sorted(
             {s for s in sections or () if s.lower().startswith(spec["prefix"])}
         )
-        active, reason = self._gate_result(family)
+        if self.not_scanned:
+            active = None
+            reason = "Gate undetermined because the design include scan is incomplete."
+        else:
+            active, reason = self._gate_result(family)
         return {
             "active": active,
             "note": (

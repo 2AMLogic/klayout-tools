@@ -23,7 +23,7 @@ import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 
-from ._spice_logical import logical_lines_with_comments
+from ._spice_logical import join_backslashes, logical_lines_with_comments
 from ._spice_text import spice_lib_section, spice_lib_tokens
 from .sim_include_reader import ClosureReader
 from .sim_netlist_includes import (
@@ -76,15 +76,19 @@ class DeckExpansion:
         reader: ClosureReader,
         *,
         max_files: int = MAX_FILES,
+        fold_backslashes: bool = False,
         parsed: dict[str, list[tuple[Card, str | None]] | None] | None = None,
     ) -> None:
         self.reader = reader
         self.max_files = max_files
+        self.fold_backslashes = fold_backslashes
         self._expansions = 0
         #: Each file's own cards, parsed once however often it is included.
         self._parsed = {} if parsed is None else parsed
         self._libraries: dict[str, list[Card] | None] = {}
         self.body: str | None = None  # the netlist's real path, once read
+        #: Design files in read order, including wrappers with only .include cards.
+        self.body_files: dict[str, None] = {}
 
     def include(self, path: str) -> list[Card] | None:
         """``path`` read as an include, or ``None`` when it was not read."""
@@ -190,13 +194,13 @@ class DeckExpansion:
             except OSError:
                 self._parsed[real] = None
                 return None
-            self._parsed[real] = _cards_of(real, text)
+            self._parsed[real] = _cards_of(real, text, self.fold_backslashes)
         return self._parsed[real]
 
     def preload(self, path: str, text: str) -> None:
         """Take ``path``'s ``text`` from a caller that has read it already."""
         real = os.path.realpath(path)
-        self._parsed[real] = _cards_of(real, text)
+        self._parsed[real] = _cards_of(real, text, self.fold_backslashes)
 
     def _read(
         self, path: str, *, library: bool, active: frozenset[str]
@@ -210,6 +214,8 @@ class DeckExpansion:
         parsed = self._parse(real)
         if parsed is None:
             return None
+        if real == self.body or self.body in active:
+            self.body_files[real] = None
         directory = os.path.dirname(self.reader.open(path, library=library))
         cards: list[Card] = []
         for card, target in parsed:
@@ -228,8 +234,14 @@ class DeckExpansion:
         return cards
 
 
-def _cards_of(real: str, text: str) -> list[tuple[Card, str | None]]:
+def _cards_of(
+    real: str, text: str, fold_backslashes: bool
+) -> list[tuple[Card, str | None]]:
     """Each card of the file, with the target of an inline include."""
+    # Join within this file before folding '+' lines. Rewriters need the
+    # original physical lines, so only readers of element values opt in.
+    if fold_backslashes:
+        text = join_backslashes(text)
     raw = text.split("\n")
     parsed: list[tuple[Card, str | None]] = []
     for first, last, code, _comment, _folded in logical_lines_with_comments(text):

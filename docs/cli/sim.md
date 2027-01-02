@@ -19745,17 +19745,17 @@ family's mismatch is structurally active in the selected PDK deck:
 }
 ```
 
-The family list is built from the netlist's whole `.include`/`.inc`
-closure (the same set recorded under `environment.netlist_closure`), not only
-the top-level file, so a wrapper testbench reports the families its included
-flat netlist instantiates (issue #2928). When the closure is more than the
-lone top-level file, or part of it could not be scanned, an additive
-`environment.monte_carlo.family_mismatch_scan` object discloses
-`scanned` (repo-relative file paths) and `not_scanned` (`{target, reason}`:
-`env_var`/`pdk_root` directives left to the executing host, `unreadable`, or
-`unresolved: ...` when the closure could not be resolved and only the
-top-level file was scanned). Families defined only behind a user `.subckt`
-call whose body is in an unscanned file are not expanded.
+The family scan follows the netlist's `.include` and `.inc` directives, so
+a wrapper testbench reports the families its included netlist instantiates
+(issue #2928). It uses the same files as `environment.netlist_closure`
+except on CMOS5L, which follows the deck search described below. When
+the scan reads more than the top-level file or encounters a gap,
+`environment.monte_carlo.family_mismatch_scan` lists the files it read
+under `scanned` and any gaps under `not_scanned`. Each gap names the
+`target` and gives a `reason` such as `env_var` or `pdk_root` for directives
+left to the executing host, `unreadable` for a file it could not read, or
+`unresolved` for an incomplete search. The scan cannot identify families
+that appear only in unscanned files.
 
 - **`active: true`** — this family's per-instance mismatch is structurally
   live in the selected deck under the request's global mismatch
@@ -19777,12 +19777,19 @@ For **ihp-sg13cmos5l**, `--dry-run` reports the same rows under
 poly resistor calls, selecting `mos_tt_mismatch` and `res_typ` gives
 `active: true` for `mosfet` and `active: false` for `resistor`. Selecting
 `mos_tt` and `res_typ_mismatch` reverses those results. Under mismatch
-sections, the report gives `true` when all scanned calls enable draws
+sections, the report gives `true` when all recognised IHP calls enable draws
 and `false` when all disable them. A missing family section gives `null`.
 For a mix of plain and mismatch sections the note names both sets.
 
 The CMOS5L scan reads calls and model definitions after applying
 `netlist_overrides.subckt`, including replacements in design includes.
+It follows ngspice's include search order. Directories read through
+`models.param_file` can supply a relative include before the netlist's
+directory does. `family_mismatch_scan.scanned` lists the design files
+read on that search. An incomplete search leaves the gate undetermined
+(`active: null`). Both instance cards and model declarations can continue
+with a leading `+` or two trailing backslashes.
+
 Each called model must declare `mm_ok` in every selected deck. A global
 `.param mm_ok` alone leaves activity unverified (`null`) because ngspice
 can ignore an instance assignment. If a deck defines the model more than

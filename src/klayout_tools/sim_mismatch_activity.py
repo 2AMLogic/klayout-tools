@@ -25,10 +25,10 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Iterable
 from typing import Any
 
 from . import sim_staging
-from ._spice_logical import logical_lines_with_comments
 from .pdk_families import pdk_variant_family
 from .sim_mismatch_sg13cmos5l import Cmos5lCalls
 from .sim_mismatch_sg13g2 import _SG13G2_SECTION_FAMILIES as _SG13G2_SECTION_FAMILIES
@@ -270,22 +270,19 @@ def _classify_device_family(element_type: str, line: str) -> str | None:
     return None
 
 
-def _detect_device_families(
-    netlist_text: str, *, cmos5l: Cmos5lCalls | None = None
-) -> list[str]:
+def _detect_device_families(netlist_text: str) -> list[str]:
     """Distinct device families ``netlist_text`` instantiates, in
     first-seen order. Comment (``*``/``;``), continuation (``+``), and
     dot-command (``.subckt``/``.control``/...) lines never name a device
     and are skipped, along with blank lines."""
+    return _families_from_lines(netlist_text.splitlines())
+
+
+def _families_from_lines(
+    lines: Iterable[str], cmos5l: Cmos5lCalls | None = None
+) -> list[str]:
     families: list[str] = []
     seen: set[str] = set()
-    # Only CMOS5L needs instance parameters. A continuation can override
-    # mm_ok, while a comment containing the very same text does nothing.
-    lines = (
-        (line[2] for line in logical_lines_with_comments(netlist_text))
-        if cmos5l is not None
-        else netlist_text.splitlines()
-    )
     for raw_line in lines:
         line = raw_line.strip()
         if not line or line.startswith(("*", ";", "+", ".")):
@@ -309,12 +306,6 @@ def _mismatch_scan_closure(
     not_scanned)``; ``not_scanned`` lists directives left to the executing
     host (``env_var``/``pdk_root``) or the whole closure when it cannot be
     resolved -- the top-level file is still scanned in that case."""
-    from . import env_provenance, env_provenance_repo
-
-    top = (
-        env_provenance.repo_relative_path(netlist_path, repo_root=repo_root),
-        netlist_path,
-    )
     try:
         staged = sim_staging.stage_netlist(
             netlist_path,
@@ -324,25 +315,37 @@ def _mismatch_scan_closure(
         )
     except sim_staging.IncludeStagingError as exc:
         return (
-            [(_scan_label(top[0], netlist_path), netlist_path)],
+            _scan_files([netlist_path], repo_root),
             [{"target": "<include closure>", "reason": f"unresolved: {exc}"}],
         )
-    files: list[tuple[str, str]] = []
-    env_provenance_repo.prime_exclusions(  # one git call for the closure (#9460)
-        repo_root, [item.source_path or item.local_path for item in staged.files]
-    )
+    paths: list[str] = []
     for item in staged.files:
         source = item.source_path or item.local_path
         # stage_netlist always sets one of the two (source_path whenever
         # content rewrote the file, local_path otherwise).
         assert source is not None
-        info = env_provenance.repo_relative_path(source, repo_root=repo_root)
-        files.append((_scan_label(info, source), source))
+        paths.append(source)
     not_scanned = [
         {"target": target, "reason": reason}
         for target, reason in staged.host_resolved_detail
     ]
-    return files, not_scanned
+    return _scan_files(paths, repo_root), not_scanned
+
+
+def _scan_files(paths: list[str], repo_root: str | None) -> list[tuple[str, str]]:
+    """Pair each source with its report label, checking exclusions once (#9460)."""
+    from . import env_provenance, env_provenance_repo
+
+    env_provenance_repo.prime_exclusions(repo_root, paths)
+    return [
+        (
+            _scan_label(
+                env_provenance.repo_relative_path(path, repo_root=repo_root), path
+            ),
+            path,
+        )
+        for path in paths
+    ]
 
 
 def _scan_label(info: dict[str, Any], source: str = "") -> str:
@@ -385,14 +388,18 @@ def _mismatch_family_report(
     # netlist actually instantiates. When ``scan`` is passed it is filled
     # with ``{"scanned": [...], "not_scanned": [...]}`` for the caller.
     pdk_family = pdk_variant_family(pdk_variant) if pdk_variant else None
-    cmos5l = None
     if pdk_family == "sg13cmos5l":
-        # Read calls and declarations from the same post-override closure.
-        # Other PDKs retain their original, pre-instance-gating family scan.
-        netlist_path = dispatch_netlist_path or netlist_path
-        cmos5l = Cmos5lCalls(netlist_path, library_context)
+        cmos5l = Cmos5lCalls(dispatch_netlist_path or netlist_path, library_context)
+        families = _families_from_lines(cmos5l.design_lines(), cmos5l)
+        if scan is not None:
+            scan["scanned"] = [
+                label for label, _ in _scan_files(cmos5l.scanned, repo_root)
+            ]
+            scan["not_scanned"] = cmos5l.not_scanned
+        return _family_rows(families, pdk_family, process_sections, cmos5l)
+
     files, not_scanned = _mismatch_scan_closure(request, netlist_path, repo_root)
-    families: list[str] = []
+    families = []
     seen_families: set[str] = set()
     for _label, path in files:
         try:
@@ -401,7 +408,7 @@ def _mismatch_family_report(
         except (OSError, UnicodeDecodeError):
             not_scanned.append({"target": _label, "reason": "unreadable"})
             continue
-        for family in _detect_device_families(text, cmos5l=cmos5l):
+        for family in _detect_device_families(text):
             if family not in seen_families:
                 seen_families.add(family)
                 families.append(family)
@@ -409,7 +416,7 @@ def _mismatch_family_report(
         scan["scanned"] = [label for label, _ in files]
         scan["not_scanned"] = not_scanned
 
-    return _family_rows(families, pdk_family, process_sections, cmos5l)
+    return _family_rows(families, pdk_family, process_sections, None)
 
 
 def _family_rows(

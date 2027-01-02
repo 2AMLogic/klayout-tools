@@ -89,6 +89,8 @@ def _rows(path):
         (0, "", False),
         (1, "", True),
         (0, " ; mm_ok=0\n+ MM_OK = 1", True),
+        (0, " \\\\\nmm_ok=1", True),
+        (1, " ; mm_ok=1 \\\\\n\nmm_ok=0", False),
         (1, " mm_ok=0", False),
         (1, " mm_ok=2", False),
         (1, " mm_ok={flag}", None),
@@ -112,6 +114,109 @@ def test_gate_in_design_include(tmp_path, monkeypatch, default, override, expect
     if expected is None:
         assert "literal" in row["note"]
     assert (tmp_path / "devices.cir").read_text() == calls
+
+
+@pytest.mark.parametrize("gate", [0, 1])
+def test_backslash_continuation_on_model_header(tmp_path, monkeypatch, gate):
+    sibling = _models(tmp_path, gate)
+    models = sibling / "devices.lib"
+    models.write_text(models.read_text().replace("\n+ w=", " \\\\\nw="))
+    path = _request(tmp_path, _MOS.format(n="", p=""), "mos_tt_mismatch")
+    _stub_subprocess_run(monkeypatch)
+
+    row = _rows(path)["mosfet"]
+    assert row["active"] is bool(gate)
+    assert f"default mm_ok={gate}" in row["note"]
+
+
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("gate", [0, 1])
+def test_param_file_search_selects_the_design_include(
+    tmp_path, monkeypatch, nested, gate
+):
+    _models(tmp_path, 0)
+
+    def divider(value):
+        return _MOS.format(n=f" mm_ok={value}", p=f" mm_ok={value}")
+
+    path = _request(tmp_path, divider(1 - gate), "mos_tt_mismatch", include=True)
+    params = tmp_path / "params"
+    first = params / "sub" if nested else params
+    first.mkdir(parents=True)
+    param_file = params / "p.cir"
+    param_file.write_text(".include sub/q.cir\n" if nested else ".param zz=1\n")
+    scanned = ["body.cir", (first / "devices.cir").relative_to(tmp_path).as_posix()]
+    if nested:
+        (first / "q.cir").write_text(".param zz=1\n")
+        # The wrapper leaves no cards of its own after expansion.
+        (first / "devices.cir").write_text(".include divider.cir")
+        (first / "divider.cir").write_text(divider(gate))
+        scanned.append("params/sub/divider.cir")
+    else:
+        (first / "devices.cir").write_text(divider(gate))
+    spec = json.loads(path.read_text())
+    spec["models"]["param_file"] = str(param_file)
+    path.write_text(json.dumps(spec))
+    monkeypatch.setattr(
+        sim.env_provenance, "find_checkout_root", lambda _: str(tmp_path)
+    )
+    _stub_subprocess_run(monkeypatch)
+
+    plan = sim.run_sim(str(path), dry_run=True)["monte_carlo"]
+    local = sim.run_sim(str(path))["environment"]["monte_carlo"]
+    assert local["family_mismatch"] == plan["family_mismatch"]
+    assert plan["family_mismatch"][0]["active"] is bool(gate)
+    assert local["family_mismatch_scan"] == plan["family_mismatch_scan"]
+    assert plan["family_mismatch_scan"] == {"scanned": scanned, "not_scanned": []}
+
+
+@pytest.mark.parametrize("in_params", [False, True])
+def test_unresolved_include_leaves_gate_unknown(tmp_path, monkeypatch, in_params):
+    _models(tmp_path, 1)
+    monkeypatch.delenv("UNKNOWN_DESIGN", raising=False)
+    missing = ".include $UNKNOWN_DESIGN/more.cir\n"
+    calls = _MOS.format(n="", p="") + ("" if in_params else missing)
+    path = _request(tmp_path, calls, "mos_tt_mismatch")
+    if in_params:
+        params = tmp_path / "params.cir"
+        params.write_text(missing)
+        spec = json.loads(path.read_text())
+        spec["models"]["param_file"] = str(params)
+        path.write_text(json.dumps(spec))
+
+    plan = sim.run_sim(str(path), dry_run=True)["monte_carlo"]
+    row = plan["family_mismatch"][0]
+    assert row["active"] is None
+    assert "incomplete" in row["note"]
+    gap = (
+        {"target": "models.param_file", "reason": "unresolved"}
+        if in_params
+        else {"target": "$UNKNOWN_DESIGN/more.cir", "reason": "env_var"}
+    )
+    assert plan["family_mismatch_scan"]["not_scanned"] == [gap]
+
+
+def test_unreadable_design_and_absolute_include_disclosure(tmp_path):
+    body = tmp_path / "body.cir"
+    scan = {}
+    assert sim._mismatch_family_report(str(body), "ihp-sg13cmos5l", scan=scan) == []
+    assert scan["not_scanned"] == [{"target": "<netlist>", "reason": "unreadable"}]
+
+    body.write_text(f".include {tmp_path / 'absent.cir'}\n")
+    sim._mismatch_family_report(str(body), "ihp-sg13cmos5l", scan=scan)
+    assert scan["not_scanned"] == [
+        {"target": "<external>/absent.cir", "reason": "unresolved"}
+    ]
+
+
+def test_unfinished_continuation_stays_in_its_file(tmp_path):
+    body = tmp_path / "body.cir"
+    body.write_text(".include tail.cir\nXC out 0 cap_cmomi\n")
+    (tmp_path / "tail.cir").write_text("XR out 0 0 rsil \\\\\n")
+
+    rows = sim._mismatch_family_report(str(body), "ihp-sg13cmos5l")
+
+    assert [row["family"] for row in rows] == ["resistor", "capacitor"]
 
 
 @pytest.mark.parametrize(

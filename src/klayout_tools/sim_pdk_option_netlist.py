@@ -13,10 +13,14 @@ from collections.abc import Container, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
+from ._spice_logical import (
+    join_backslashes,
+    logical_lines_with_comments,
+    split_eol_comment,
+)
 from ._spice_text import circuit_lines
 from ._spice_tokens import split_card_assignments, split_spice_tokens
 from .sim_alter_scan import _PARAM_DECL_EXPR_RE, _PARAM_DECL_NAME_RE
-from .sim_mismatch_declarations import logical_lines_with_comments, split_eol_comment
 
 #: Where a primitive card names its model: an index into the card's
 #: positional tokens (the card name is index 0), by the card's type letter.
@@ -173,38 +177,11 @@ def _declare(scope: _Scope, card: str, depth: int) -> None:
     (scope.maybe if depth else scope.params).update(declared_names(card))
 
 
-def _join_backslashes(text: str) -> str:
-    """``text`` with each line ending in two backslashes joined to the next
-    non-blank one, as ngspice does (measured on ngspice-47): an end-of-line
-    comment before them does not stop it, and a ``*`` line never continues.
-    A joined line stays where it began, with blank lines in place of those it
-    took, so every other line keeps its number."""
-    lines: list[str] = []
-    head: str | None = None
-    taken = 0
-    for line in text.split("\n"):
-        if head is not None:
-            if not line.strip():
-                taken += 1
-                continue
-            line, head = f"{head} {line}", None
-        stripped = line.rstrip()
-        if stripped.endswith("\\\\") and not stripped.lstrip().startswith("*"):
-            head = split_eol_comment(stripped[:-2])[0]
-            taken += 1
-        else:
-            lines += [line, *[""] * taken]
-            taken = 0
-    if head is not None:
-        lines.append(head)
-    return "\n".join(lines)
-
-
 def element_lines(text: str) -> list[tuple[int, str]]:
     """``(first physical line, card)`` for each folded, comment-free logical
     line, as ngspice reads element and declaration cards. The design and the
     model libraries around it are both read through this."""
-    text = _join_backslashes(text)
+    text = join_backslashes(text)
     raw = text.split("\n")
     return [
         (first, code)
