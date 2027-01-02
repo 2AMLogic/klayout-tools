@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import shlex
 from collections.abc import Callable
 from functools import partial
 from typing import Any
@@ -38,6 +37,7 @@ from ..sim import SimError, load_request
 from ..sim_batch_cancel import BatchCancelNothingToCancel, cancel_job_with_destination
 from ..sim_batch_cancel_map import cancel_shard_map
 from ..sim_batch_contract import PROFILE_ENV, REGION_ENV
+from ..sim_batch_refusal import shell_arg
 from ..sim_decks import DECKS_FIELD
 from ..sim_request_overrides import (
     _with_capacity_retries_override,
@@ -49,6 +49,7 @@ from ..sim_request_overrides import (
 )
 from ..sim_set import MANIFEST_FILENAME
 from ..sim_set_cancel import cancel_set_manifest
+from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_PASS = 0
@@ -137,23 +138,23 @@ def _print_unterminated(
     # Keep request-level settings and pin the destination for any settings
     # that would otherwise be re-resolved from the environment or config.
     command = [
-        f"{PROFILE_ENV}={shlex.quote(profile)}",
-        f"{REGION_ENV}={shlex.quote(region or '<confirmed-region>')}",
+        f"{PROFILE_ENV}={shell_arg(profile)}",
+        f"{REGION_ENV}={shell_arg(region or '<confirmed-region>')}",
         "klt sim",
     ]
     if request is not None:
-        command.append(shlex.quote(request))
+        command.append(shell_arg(request))
     command.append("--list-jobs")
     list_jobs = " ".join(command)
     check_inventory = f"Check `{list_jobs}`."
-    fleet_region = f", region {region}"
+    fleet_region = f", region {escaped(region)}"
     if region is None:
         check_inventory = (
             "Ask a fleet captain or administrator to confirm the fleet region, "
             f"then replace <confirmed-region> in `{list_jobs}` before running it."
         )
         fleet_region = " and the confirmed region"
-    ids = ", ".join(instances)
+    ids = ", ".join(map(escaped, instances))
     print(
         "The job is marked cancelled, but the fleet could not terminate "
         f"{ids}. The job's cancellation record is written, but its "
@@ -168,7 +169,7 @@ def _print_unterminated(
         f"{check_inventory} If an instance is still listed and you need "
         "the capacity, give a fleet captain or administrator the job ID "
         f"{job_id}, the instance IDs {ids} and the fleet "
-        f"profile {profile}{fleet_region}, and ask for an authorized cancel."
+        f"profile {escaped(profile)}{fleet_region}, and ask for an authorized cancel."
     )
 
 
@@ -223,7 +224,9 @@ def _run_set_cancel(args: argparse.Namespace) -> int:
         request = load_request(args.request) if args.request is not None else None
         envelope, profile = cancel_set_manifest(request, args.cancel)
     except (SimError, OutputLockError) as exc:
-        return emit_error("sim", str(exc), args.format, code=exc.code)
+        return emit_error(
+            "sim", str(exc), args.format, code=exc.code, carried=(str(exc),)
+        )
     emit_success(
         envelope,
         args.format,
@@ -233,11 +236,14 @@ def _run_set_cancel(args: argparse.Namespace) -> int:
 
 
 def _print_set_cancel_text(payload: dict, *, request: str | None, profile: str) -> None:
-    print(f"set manifest: {payload['manifest_path']}")
+    print(f"set manifest: {escaped(payload['manifest_path'])}")
     _print_cancel_jobs(
         payload,
-        lambda job: f"member {job['index']} {job['request']}, {job['member_status']}",
-        lambda item: f"  (member {item['index']} {item['request']})",
+        lambda job: (
+            f"member {job['index']} {escaped(job['request'])}, "
+            f"{escaped(job['member_status'])}"
+        ),
+        lambda item: f"  (member {item['index']} {escaped(item['request'])})",
         request,
         profile,
     )
@@ -270,9 +276,9 @@ def _print_cancel_jobs(
         print(f"{job['outcome']}: {job['job_id']}  ({where(job)}{earlier})")
         for key in ("previous_outcome", "detail", "hint", "record_error"):
             if job.get(key):
-                print(f"  {key.replace('_', ' ')}: {job[key]}")
+                print(f"  {key.replace('_', ' ')}: {escaped(job[key])}")
         for line in job.get("warnings") or []:
-            print(f"  warning: {line}")
+            print(f"  warning: {escaped(line)}")
         if instances := job.get("unterminated_instances"):
             _print_unterminated(
                 job["job_id"], instances, request, profile, payload["region"]

@@ -42,14 +42,14 @@ def runner(tmp_path, monkeypatch):
     return install(tmp_path, monkeypatch)
 
 
-def _refused(runner, capsys, path, code):
+def _refused(runner, capsys, path, code, *args):
     """The message of a refusal that sent nothing and changed nothing."""
-    before = path.read_text()
-    assert main(["sim", "--cancel", str(path), "--format", "json"]) == 1
+    before = path.read_bytes()
+    assert main(["sim", *args, "--cancel", str(path), "--format", "json"]) == 1
     error = _stderr_json(capsys)["error"]
     assert error["code"] == code
     assert runner.cancelled == []
-    assert path.read_text() == before
+    assert path.read_bytes() == before
     return error["message"]
 
 
@@ -68,12 +68,15 @@ def _in_thread(work, started):
     assert not thread.is_alive()
 
 
-@pytest.mark.parametrize("named_by", ["bucket", "provision script"])
-def test_a_store_only_the_request_shows_is_compared(
+@pytest.mark.parametrize(
+    "named_by",
+    ["bucket", "provision script", "environment", "inherited script", "unavailable"],
+)
+def test_interrupted_corner_jobs_in_different_stores_are_refused(
     tmp_path, runner, monkeypatch, capsys, named_by
 ):
-    """The real set: both receipts confirm the region, and a corner receipt
-    omits the bucket, so only the second request shows the other store."""
+    """The real set uploads two jobs to different buckets. Both receipts
+    confirm the same region, but neither names a bucket."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv(sb.BUCKET_ENV)
     _write_body(tmp_path)
@@ -82,8 +85,14 @@ def test_a_store_only_the_request_shows_is_compared(
     script = _provision_script(tmp_path / "other", fleet_env=env)
     first, second = _batch_request(tmp_path), _batch_request(tmp_path)
     second["batch"].update(bucket="other-store", provision_script_path=str(script))
-    if named_by == "provision script":
+    if named_by in ("provision script", "environment", "inherited script"):
         del second["batch"]["bucket"]
+    if named_by == "environment":
+        monkeypatch.setenv(sb.BUCKET_ENV, "other-store")
+    if named_by in ("environment", "inherited script"):
+        monkeypatch.setenv(
+            sb.PROVISION_SCRIPT_ENV, second["batch"].pop("provision_script_path")
+        )
     for name, request in (("a", first), ("b", second)):
         (tmp_path / f"{name}.json").write_text(json.dumps(request))
 
@@ -94,19 +103,114 @@ def test_a_store_only_the_request_shows_is_compared(
 
     with monkeypatch.context() as patch:
         patch.setattr(sb, "_run_subprocess", interrupted)
-        sim_set.run_sim_set(["a.json", "b.json"], outdir="out")
+        sim_set.run_sim_set(
+            ["a.json", "b.json"], outdir=str(tmp_path / "out"), max_in_flight=1
+        )
     path = tmp_path / "out" / sim_set.MANIFEST_FILENAME
-    for member in json.loads(path.read_text())["requests"]:
+    members = json.loads(path.read_text())["requests"]
+    for member, bucket in zip(members, (FAKE_BUCKET, "other-store"), strict=True):
         kept = json.loads(Path(member["dir"], sb.BATCH_RECEIPT_FILENAME).read_text())
         assert [kept["job_id"]] == member["job_ids"]
         assert kept["region"] == HERE
         assert "bucket_sha256" not in kept
+        assert runner.argvs_matching(
+            "cp", f"s3://{bucket}/jobs/{kept['job_id']}/job.json"
+        )
     capsys.readouterr()
+    runner.calls.clear()
+    if named_by == "unavailable":
+        # Both relative request paths are now unavailable. B exists only in
+        # the other store, so a read of its job.json here returns 404.
+        monkeypatch.chdir(path.parent)
+        path = Path(path.name)
+        runner.queue(
+            f"/{members[1]['job_id']}/job.json",
+            fake_completed("", returncode=254, stderr="Not Found"),
+        )
+
+    message = _refused(
+        runner, capsys, path, SET_DESTINATION_CODE, str(tmp_path / "a.json")
+    )
+
+    if named_by == "unavailable":
+        assert members[1]["job_id"] in message
+        assert len(runner.argvs_matching("head-object")) == 2
+    else:
+        assert "for member 1, its request b.json selects" in message
+        assert "different batch bucket_sha256 " in message
+        assert runner.calls == []
+
+
+def test_a_member_inheriting_a_different_prefix_is_refused(
+    tmp_path, runner, monkeypatch, capsys
+):
+    path = write_set(tmp_path, [["A"], ["B"]], receipts=False)
+    first = tmp_path / "req0.request.json"
+    write_request(
+        first, region=HERE, provision_script_path=str(_provision_script(tmp_path))
+    )
+    write_request(tmp_path / "req1.request.json", region=HERE)
+    other = tmp_path / "other"
+    other.mkdir()
+    env = f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX=elsewhere\n"
+    monkeypatch.setenv(
+        sb.PROVISION_SCRIPT_ENV, str(_provision_script(other, fleet_env=env))
+    )
+
+    message = _refused(runner, capsys, path, SET_DESTINATION_CODE, str(first))
+
+    assert "different batch jobs_prefix" in message
+    assert runner.calls == []
+
+
+def test_a_bad_request_setting_cannot_hide_a_conflicting_bucket(
+    tmp_path, runner, capsys
+):
+    path = write_set(tmp_path, [["A"], ["B"]])
+    write_request(tmp_path / "req1.request.json", bucket="other-store", profile=1)
+
+    _refused(runner, capsys, path, SET_DESTINATION_CODE)
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize("stderr", ["Not Found", "AccessDenied"])
+def test_every_job_with_an_unproven_store_is_checked_before_cancellation(
+    tmp_path, runner, capsys, stderr
+):
+    """A corner receipt names only the last job. An older attempt of the
+    second member must also be found, even with matching current settings."""
+    path = write_set(tmp_path, [["A"], ["old", "new"]])
+    runner.queue("jobs/old/job.json", fake_completed("", returncode=254, stderr=stderr))
 
     message = _refused(runner, capsys, path, SET_DESTINATION_CODE)
 
-    assert "for member 1, its request b.json selects" in message
-    assert "different batch bucket_sha256 " in message
+    assert "old" in message
+    assert [argv[-1] for argv in runner.calls] == [
+        "jobs/A/job.json",
+        "jobs/old/job.json",
+    ]
+
+
+def test_only_a_job_with_an_incomplete_local_store_needs_a_probe(
+    tmp_path, runner, capsys
+):
+    path = write_set(tmp_path, [["explicit"], ["old", "new"]], receipts=False)
+    write_request(
+        tmp_path / "req0.request.json",
+        region=HERE,
+        bucket=FAKE_BUCKET,
+        jobs_prefix="jobs",
+    )
+    JobReceipt(
+        str(path.parent / "req1"), _config(tmp_path), "new", {}, {"deck": "0" * 64}
+    ).mark("launching")
+
+    assert cancel(path, capsys)[0] == 0
+
+    assert [argv[-1] for argv in runner.argvs_matching("head-object")] == [
+        "jobs/old/job.json"
+    ]
+    assert runner.cancelled == ["explicit", "old", "new"]
 
 
 def test_the_location_a_deck_receipt_records_is_compared(tmp_path, runner, capsys):
@@ -154,8 +258,9 @@ def test_every_state_the_set_flushes_is_cancelled_from_its_list(
     ]
 
 
+@pytest.mark.parametrize("symlink", [False, True])
 def test_a_running_set_with_members_elsewhere_is_refused(
-    tmp_path, runner, monkeypatch, capsys
+    tmp_path, runner, monkeypatch, capsys, symlink
 ):
     """Without ``-o`` the second member's directory is not below the manifest's,
     and once the first has ended nothing else shows that the set still runs."""
@@ -182,6 +287,21 @@ def test_a_running_set_with_members_elsewhere_is_refused(
         sim_set.run_sim_set(requests, run=run, max_in_flight=1)
 
     path = tmp_path / "one" / ".klt" / "sim" / sim_set.MANIFEST_FILENAME
+    if symlink:
+        archived = tmp_path / "archive.json"
+        archived.write_text("preserve this archive")
+        path.parent.mkdir(parents=True)
+        path.symlink_to(archived)
+        # The first flush would replace the link and leave the lock on the
+        # archive. Refuse this layout before either member can start.
+        release = threading.Event()
+        release.set()
+        with pytest.raises(sim_set.SimError, match="symbolic link"):
+            run_set(release)
+        assert not second.is_set()
+        assert path.is_symlink()
+        assert archived.read_text() == "preserve this archive"
+        return
     with _in_thread(run_set, second):
         _refused(runner, capsys, path, "outdir_locked")
 

@@ -4195,76 +4195,53 @@ apply. Run the command from the directory the set was run from, so that a
 relative `requests[].dir` or `requests[].request` still names the member's
 directory or request file.
 
-*Which fleet.* A version 1 manifest records no destination, so klt
-establishes it in two steps, both **before the first cancel**:
+**How klt verifies the fleet.** A version 1 set manifest records no destination.
+Before writing to the manifest or sending the first cancel, klt resolves one
+fleet as it would for a single job ID. The optional positional request,
+`$KLT_BATCH_*` settings and `batch-fleet.env` supply the destination, in that
+order. The provisioner's bucket and jobs prefix must match, and klt must know
+the region. Every member with jobs must pass the following checks.
 
-1. The destination resolves once, as for one job ID: from the request (when
-   given, which is its only use here), the `$KLT_BATCH_*` environment and
-   `batch-fleet.env`, under the same job-store check. All jobs use that
-   script, profile and region, and the region must be known to klt, as for a
-   [shard map](#cancel-shard-map).
-2. Every member that lists a job has to have been sent there. Each member
-   resolved its own destination from its request, so one member's record does
-   not place another. klt compares both of these with the resolved
-   destination, and nothing they state may differ from it:
-   - **Its record**: the `batch-receipt.json` and `batch-shards.json` in
-     `requests[].dir`, whichever exist and name one of the member's jobs.
-     Every `jobs_prefix`, `region`, `profile` and bucket digest counts, in the
-     document, in its own `location` (a deck receipt) or in a shard row's.
-   - **Its request file**: every `region`, `profile`, `jobs_prefix` and
-     `bucket` in the `batch` block of `requests[].request`. If the block names
-     a `provision_script_path` and no bucket or prefix, those in the
-     `batch-fleet.env` beside that script count. The receipt of a corner
-     request never names the bucket, so a member sent to another one shows
-     only here.
+- **Local records.** klt checks the member's `batch-receipt.json` and
+  `batch-shards.json` in `requests[].dir` if they name any of its jobs.
+  The jobs prefix, region, profile and bucket digest must agree wherever
+  recorded, including in a deck receipt's or shard's `location`.
+- **Member requests.** Each member could have selected a different fleet.
+  klt compares the `batch` settings in each readable `requests[].request`,
+  including a bucket inherited from `$KLT_BATCH_JOB_BUCKET` and defaults
+  from `batch-fleet.env` beside that member's provision script. The script
+  can come from the request or `$KLT_BATCH_PROVISION_SCRIPT`. Restore any
+  edited requests and the original settings before cancelling.
+- **Region.** A member's record or request must establish the region.
+  A launch refused for capacity leaves no receipt for that job. If the
+  request leaves the region to the environment, another member's record can
+  establish it only if that member also relied on the environment and used
+  the same provision script setting. Checking the store alone cannot tell
+  where an instance runs. In the wrong region the provisioner can report
+  `cancelled` while the instance keeps running.
+- **Job store.** A corner receipt omits the bucket. If a job's own records
+  and the member's explicit request settings together leave its bucket or
+  prefix unknown, klt checks for that job's `job.json` in the resolved store
+  with a read-only S3 `HeadObject` request. This includes earlier attempts
+  absent from the latest receipt. Current defaults alone cannot prove the
+  store used at submission. An unavailable request requires a recorded
+  region and the same store verification for each job.
 
-   The record or the request has to state the region. A launch refused for
-   capacity leaves no receipt (one from an earlier run is put back), so the
-   request alone places the members of a set stopped while the fleet was full.
-   If neither states it, the environment supplied it, and the region has to be
-   shown by the record of another member whose request has none either (and
-   names the same `provision_script_path`, if any). A member whose record
-   states the region does not need a readable request file.
+The command exits `1` without cancelling or writing anything in these cases.
 
-   The region is the one field that must be established, not only
-   uncontradicted: the provisioner marks a job `cancelled` when it sees no
-   instance of it in the region it is given, so the wrong region would record
-   a job as cancelled while its instance keeps running. A bucket that neither
-   file states (the environment supplied it) is not checked: if it was another
-   one, the provisioner finds no such job and refuses its cancel. klt reads the
-   request file as it is now; if it was edited since the set ran, restore it
-   first.
-
-The command exits `1`, having cancelled and written nothing, when:
-
-- the manifest is missing, is not JSON, has a `schema_version` other than `1`,
-  or is inconsistent: a member whose `index` is not its position, that names
-  no `request`, or whose `job_ids` is not a list; an invalid job ID in any
-  member's `job_ids`, or one listed twice by a member; a `job_id` that the
-  member's `job_ids` does not list (the set writes the list first, so a
-  stopped one never leaves this); or a saved
-  `cancel` record with a field of the wrong type, an unknown `outcome`,
-  contradicting fields, or a second record for the same job
-  (`error.code: "batch_set_manifest_invalid"`);
-- the fleet is not established (`error.code:
-  "batch_set_destination_unverified"`):
-  - no region is known to klt;
-  - a member's record or request names another `jobs_prefix`, `region` (`null`
-    in a record included), `profile` or bucket than the resolved one, as when
-    two members were sent to different fleets or the environment is not the
-    set's. Pass a request the set was submitted with or restore its
-    `$KLT_BATCH_*` settings;
-  - a member's record exists but cannot be read, or a member without a record
-    has a request file that cannot be read;
-  - a member has no record, its request has no `batch.region`, and no other
-    member shows the region the environment gave. This is the case for a whole
-    set refused for capacity whose requests leave the region to
-    `$KLT_BATCH_REGION` or `batch-fleet.env`.
-
-  Jobs whose fleet cannot be established this way are cancelled one at a time
-  with `--cancel <job-id>`, which trusts the destination you give it;
-- the resolved bucket or jobs prefix is not the provisioner's own, as for one
-  job ID.
+- `batch_set_manifest_invalid` means the supplied path cannot be opened or
+  the manifest is malformed or inconsistent. klt requires schema version
+  `1`, each member's `index` to match its position, a nonempty `request`
+  and a list of distinct valid `job_ids`. Any non-null `job_id` must occur
+  in that list. Saved `cancel` records must have valid, consistent fields
+  and at most one entry per job in a member.
+- `batch_set_destination_unverified` means a destination conflicts, a
+  required file is unreadable, a region is unknown, or a required
+  `job.json` check failed or found no job. If members used different
+  fleets, cancel each job separately with `--cancel <job-id>` on its own
+  fleet.
+- The single-job check also refuses a bucket or jobs prefix that differs
+  from the provisioner's own.
 
 Each job is cancelled through the single-job path, with the per-job store
 check before each send. One job's failure does not stop the rest, and a run
@@ -6508,7 +6485,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   set that would write the same manifest, or one started while `--cancel` is
   working through it, exits `1` with `error.code: "outdir_locked"` before it
   submits anything. Two sets that start from requests in the same directory
-  share the default manifest, so give each its own `-o`.
+  share the default manifest, so give each its own `-o`. If the manifest path
+  is a symbolic link, the set exits `1` before launching any member. Choose
+  another output directory so the set can lock and replace its manifest.
 - **After a killed client.** If the client is killed mid-wait (for example by
   a caller timeout), the manifest keeps the last state it wrote: the request
   stays `running`, and `job_id` is `null` for a request with more than one

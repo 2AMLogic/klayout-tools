@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -20,6 +19,8 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchClientInterrupted
 from .sim_batch_failure import BATCH_JOB_FAILED_CODE
 from .sim_batch_observer import FleetAllocations
+from .sim_batch_refusal import shell_arg
+from .sim_batch_staged import _escaped, _ids
 from .sim_errors import SimError
 from .sim_portable import portable_report
 from .sim_set_slot_watch import watch_held_slot
@@ -469,10 +470,10 @@ class _MemberScheduler:
                     job_ids += self.manifest.job_ids(index)
         if signalled:
             print_diagnostic(
-                f"klt sim: {cause}; jobs of unfinished members: "
-                f"{', '.join(job_ids) or 'none submitted'} (check klt sim "
+                f"klt sim: {_escaped(cause)}; jobs of unfinished members: "
+                f"{_ids(job_ids) or 'none submitted'} (check klt sim "
                 "--job-status, withdraw every job of the set with klt sim "
-                f"--cancel {shlex.quote(self.manifest.path)})"
+                f"--cancel {shell_arg(self.manifest.path)})"
             )
             launch_process.wait_for_launchers()
 

@@ -116,6 +116,27 @@ def test_a_bare_manifest_name_is_never_sent_as_a_job_id(tmp_path, monkeypatch, c
     assert runner.cancelled == []
 
 
+@pytest.mark.parametrize("component", ["absent", "file", "loop"])
+def test_an_unopenable_path_cannot_select_a_nearby_manifest(
+    tmp_path, monkeypatch, capsys, component
+):
+    runner = install(tmp_path, monkeypatch)
+    path = write_set(tmp_path, [["A"]])
+    before = path.read_bytes()
+    entry = path.parent / component
+    if component == "file":
+        entry.touch()
+    elif component == "loop":
+        entry.symlink_to(entry)
+    argument = entry / ".." / path.name
+
+    error = _refusal(runner, capsys, argument)
+
+    assert error["code"] == SET_MANIFEST_CODE
+    assert path.read_bytes() == before
+    assert runner.calls == []
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [("jobs_prefix", "other"), ("region", "eu-west-1"), ("region", None)]
@@ -148,7 +169,9 @@ def test_a_member_record_of_another_fleet_is_refused(
     assert "Nothing was cancelled" in error["message"]
 
 
-@pytest.mark.parametrize("content", ["{", "[]", '{"shards": 1}', '{"location": 1}'])
+@pytest.mark.parametrize(
+    "content", ["{", "[]", '{"shards": 1}', '{"shards": [1]}', '{"location": 1}']
+)
 @pytest.mark.parametrize("name", [sb.BATCH_RECEIPT_FILENAME, sb.BATCH_SHARDS_FILENAME])
 def test_a_member_record_that_cannot_be_read_is_refused(
     tmp_path, monkeypatch, capsys, name, content

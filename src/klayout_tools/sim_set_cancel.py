@@ -8,15 +8,8 @@ a time, through the single-job path
 (:func:`~klayout_tools.sim_batch_cancel.cancel_job_with_config`). A finished
 job comes back ``finished``; nothing is submitted or launched.
 
-The whole manifest and the fleet of every member are checked before the first
-cancel. A version 1 manifest records no destination, so the fleet is the one
-this command resolves, as for one job ID, and each member that lists a job has
-to be on it (:func:`_check_fleet`): the ``batch-receipt.json`` or
-``batch-shards.json`` in its directory and its request file are both compared
-with it, and the request alone places a member whose launch was refused for
-capacity, which leaves no record. The provisioner marks a job
-``cancelled`` when it sees no instance of it in the region it is given, so a
-member whose region is not established is refused, not assumed.
+Before the first cancel, validate the whole manifest and check every member
+against the resolved fleet (:mod:`klayout_tools.sim_set_cancel_fleet`).
 
 Each outcome is written to its member as an entry of ``cancel``, the record a
 shard map row keeps (:mod:`klayout_tools.sim_batch_cancel_map`): ``unknown``
@@ -38,13 +31,11 @@ from typing import Any
 from . import sim_batch, sim_batch_cancel_map
 from ._batch_common import is_job_id
 from ._broken_pipe import print_diagnostic
-from ._json_file import load_request_json
 from .output_lock import hold_output_dir
 from .sim_batch_cancel import resolve_cancel_config
 from .sim_batch_cancel_checks import CANCEL_FIELD, RECORD_KEYS, _valid_record, settled
-from .sim_batch_shards import _canonical_sha256
-from .sim_decks_shard_map import job_location
 from .sim_errors import SimError
+from .sim_set_cancel_fleet import check_fleet
 from .sim_set_runtime import MANIFEST_SCHEMA_VERSION
 
 #: Schema version of the set-cancel envelope (a new document, so it starts at 1).
@@ -55,27 +46,6 @@ SET_MANIFEST_CODE = "batch_set_manifest_invalid"
 
 #: The fleet the set's jobs were sent to is not established.
 SET_DESTINATION_CODE = "batch_set_destination_unverified"
-
-#: The files of a member directory that record where its jobs were sent.
-_DESTINATION_RECORDS = (
-    sim_batch.BATCH_RECEIPT_FILENAME,
-    sim_batch.BATCH_SHARDS_FILENAME,
-)
-
-#: The ``batch`` fields of a request that choose where its jobs are sent.
-_DECLARED_FIELDS = (
-    "jobs_prefix",
-    "region",
-    "profile",
-    "bucket",
-    "provision_script_path",
-)
-
-#: The job store, as a request and as ``batch-fleet.env`` name it.
-_STORE_SETTINGS = (
-    ("bucket", "BATCH_JOB_BUCKET"),
-    ("jobs_prefix", "BATCH_JOBS_PREFIX"),
-)
 
 
 def cancel_set_manifest(
@@ -96,15 +66,20 @@ def cancel_set_manifest(
     host owns the manifest's directory or one below it, or the set itself still
     runs: it owns the manifest path, wherever its members' directories are.
     """
-    target = os.path.realpath(path)
+    try:
+        target = os.path.realpath(path, strict=True)
+    except (OSError, ValueError) as exc:
+        raise _refusal(path, f"cannot be resolved ({exc})", SET_MANIFEST_CODE) from exc
     with hold_output_dir(os.path.dirname(target)):
         try:
-            document = _read(target)
+            # Open the supplied spelling too. Even strict realpath can elide
+            # a non-directory followed by ".." on some Python versions.
+            document = _read(path)
         except ValueError as exc:
             raise _refusal(path, str(exc), SET_MANIFEST_CODE) from exc
         config = resolve_cancel_config(request or {})
         try:
-            _check_fleet(document, config)
+            check_fleet(document, config)
         except ValueError as exc:
             raise _refusal(path, str(exc), SET_DESTINATION_CODE) from exc
         plan, skipped = _plan(document)
@@ -195,162 +170,6 @@ def _check_ids(index: int, member: dict[str, Any]) -> None:
     single = member.get("job_id")
     if single is not None and single not in ids:
         raise ValueError(f"member {index} job_id {single!r} is not in its job_ids")
-
-
-def _check_fleet(document: dict[str, Any], config: sim_batch.BatchConfig) -> None:
-    """Refuse unless every member that lists a job was sent to ``config``.
-
-    Each member resolved its own destination, so one member's record does not
-    speak for another. Neither its record nor its request file may contradict
-    ``config``: a corner receipt omits the bucket, which only the request then
-    shows. One of the two has to establish the region. A region the request
-    leaves to the environment is the resolved one only if a member whose
-    request leaves it there too recorded it.
-
-    The other fields need not be established. A job sent to another store has
-    no spec in this one, which the provisioner refuses, and the profile only
-    selects credentials.
-    """
-    if config.region is None:
-        # Each send would let the provisioner pick its region again.
-        raise ValueError(
-            "needs one region for all its cancels. Set request.batch.region, "
-            "KLT_BATCH_REGION or a literal BATCH_REGION in batch-fleet.env to "
-            "the region the set was launched in"
-        )
-    resolved = job_location(config)
-    unplaced = []
-    # The provision scripts (None: the environment's) whose default region a
-    # member's record shows to be the resolved one.
-    default_region_of = set()
-    for member in document["requests"]:
-        if not member["job_ids"]:
-            continue
-        recorded = "region" in _check_records(member, resolved)
-        try:
-            declared = _declared(member)
-        except ValueError:
-            if not recorded:
-                raise
-            continue  # placed by its record alone
-        script = declared.pop("provision_script_path", None)
-        _refuse_difference(
-            member,
-            f"its request {member['request']} selects",
-            [key for key in declared if declared[key] != resolved[key]],
-        )
-        if "region" in declared:
-            continue
-        if recorded:
-            default_region_of.add(script)
-        else:
-            unplaced.append((member, script))
-    for member, script in unplaced:
-        if script not in default_region_of:
-            raise ValueError(
-                "does not establish which fleet its jobs were sent to: member "
-                f"{member['index']} has no {' or '.join(_DESTINATION_RECORDS)} "
-                "that records the region of its jobs (a launch refused for "
-                "capacity leaves none), its request declares no batch.region, "
-                "and no other member recorded the region such a request was "
-                "sent to. Cancel each job with --cancel JOB_ID and the region "
-                "the set was launched in"
-            )
-
-
-def _refuse_difference(member: dict[str, Any], source: str, differ: list[str]) -> None:
-    if differ:
-        raise ValueError(
-            f"is for another fleet: for member {member['index']}, {source} a "
-            f"different batch {', '.join(sorted(differ))} from the one this "
-            "command resolves to. Pass a request file the set was submitted "
-            "with, or restore its KLT_BATCH_* settings. Members sent to "
-            "different fleets need --cancel JOB_ID for each job"
-        )
-
-
-def _check_records(member: dict[str, Any], resolved: dict[str, Any]) -> set[str]:
-    """The destination fields the member's receipt and shard map record, all
-    equal to ``resolved``. A file that names none of the member's jobs is an
-    earlier run's, put back when a launch was refused, and places no job here."""
-    recorded: set[str] = set()
-    # A manifest written before klt 0.8.0 records no member directory.
-    directory = member.get("dir")
-    for name in _DESTINATION_RECORDS if directory else ():
-        record = os.path.join(str(directory), name)
-        if not os.path.lexists(record):
-            continue
-        parts, jobs = _parts(record)
-        if not jobs.intersection(member["job_ids"]):
-            continue
-        found = {key for part in parts for key in resolved if key in part}
-        _refuse_difference(
-            member,
-            f"{record} records",
-            [
-                key
-                for key in found
-                if any(key in part and part[key] != resolved[key] for part in parts)
-            ],
-        )
-        recorded |= found
-    return recorded
-
-
-def _declared(member: dict[str, Any]) -> dict[str, str]:
-    """The destination fields the member's request file selects in ``batch``,
-    named as :func:`job_location` names them, and its provision script. A
-    script it names selects the job store in the ``batch-fleet.env`` beside it,
-    the only store that script launches from."""
-    path = member["request"]
-    try:
-        request = load_request_json(path, SimError)
-        batch = request.get("batch") or {} if isinstance(request, dict) else None
-        if not isinstance(batch, dict):
-            raise ValueError("not a request with a batch object")
-        # An empty value is left to the environment, as at submission.
-        declared = {key: batch[key] for key in _DECLARED_FIELDS if batch.get(key)}
-        if not all(isinstance(value, str) for value in declared.values()):
-            raise ValueError("a batch destination field is not a string")
-    except (SimError, ValueError) as exc:
-        raise ValueError(
-            f"does not establish which fleet its jobs were sent to: member "
-            f"{member['index']} has no record of it, and its request {path} "
-            f"cannot be read ({exc}). Run this command from the directory the "
-            "set was run from, or cancel each job with --cancel JOB_ID"
-        ) from exc
-    if script := declared.get("provision_script_path"):
-        script = os.path.abspath(os.path.expanduser(script))
-        fleet = sim_batch._read_fleet_config(script)
-        for key, name in _STORE_SETTINGS:
-            if fleet.get(name):
-                declared.setdefault(key, fleet[name])
-    if "bucket" in declared:
-        declared["bucket_sha256"] = _canonical_sha256(declared.pop("bucket"))
-    return declared
-
-
-def _parts(record: str) -> tuple[list[dict[str, Any]], set[str]]:
-    """The objects of a receipt or shard map that can record a destination (the
-    document, its own ``location`` as a deck receipt has it, and each shard
-    row's), and the jobs it names."""
-    try:
-        with open(record, encoding="utf-8") as handle:
-            document = json.load(handle)
-        if not isinstance(document, dict):
-            raise ValueError("not a JSON object")
-        rows = document.get("shards", [])
-        if not isinstance(rows, list):
-            raise ValueError("shards is not a list")
-        jobs = [document, *(row for row in rows if isinstance(row, dict))]
-        locations = [job["location"] for job in jobs if "location" in job]
-        if not all(isinstance(item, dict) for item in locations):
-            raise ValueError("a job location is not an object")
-    except (OSError, ValueError) as exc:
-        raise ValueError(
-            f"cannot be checked against {record}, which is unreadable ({exc})"
-        ) from exc
-    return [document, *locations], {str(job.get("job_id")) for job in jobs}
 
 
 def _plan(

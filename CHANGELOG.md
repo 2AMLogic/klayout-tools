@@ -23,7 +23,8 @@ not `klt --version`, if you need to detect this kind of drift. See
   into the manifest, the command exits `4` while any job is unresolved or
   unrecorded, and a repeat sends only those. Before the first cancel, every
   member's receipt or shard map and its request file are compared with the
-  resolved fleet, and any conflict is refused
+  resolved fleet. For jobs whose bucket or prefix remains uncertain, klt
+  checks for `job.json` in that store. A conflict or failed check stops the run
   (`batch_set_manifest_invalid`, `batch_set_destination_unverified`). A bare
   `set-manifest.json` argument now names that file; it was sent as a job ID
   before. The job-ID and shard-map forms are otherwise unchanged.
@@ -31,7 +32,8 @@ not `klt --version`, if you need to detect this kind of drift. See
   A second set that would write the same manifest now exits `1` with
   `outdir_locked` before it submits anything; before, each overwrote the
   other's record of its jobs. Sets started at once from requests in one
-  directory share the default manifest: give each its own `-o`.
+  directory share the default manifest, so give each its own `-o`. A set
+  also refuses to start if its manifest path is a symbolic link.
 
 ## 0.10.19 (2027-01-02)
 

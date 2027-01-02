@@ -51,7 +51,10 @@ def test_every_recorded_job_is_cancelled_once(tmp_path, monkeypatch, capsys, arg
 
     assert code == 0
     assert runner.cancelled == ["A", "B", "C"]
-    assert [call[1] for call in runner.calls] == ["cancel"] * 3  # nothing launched
+    checks = runner.argvs_matching("head-object")
+    assert [call[-1] for call in checks] == [f"jobs/{job}/job.json" for job in "ABC"]
+    assert runner.calls[:3] == checks
+    assert [call[1] for call in runner.calls[3:]] == ["cancel"] * 3  # nothing launched
     assert [
         (job["index"], job["request"], job["member_status"], job["outcome"])
         for job in payload["jobs"]
@@ -348,7 +351,7 @@ def test_the_request_can_supply_the_destination(tmp_path, monkeypatch, capsys):
     code, payload = cancel(path, capsys, request=request)
 
     assert (code, payload["region"]) == (0, "us-east-1")
-    assert runner.calls[0][-2:] == ["--region", "us-east-1"]
+    assert runner.argvs_matching("cancel")[0][-2:] == ["--region", "us-east-1"]
 
 
 def test_text_output_names_each_job_its_member_and_its_outcome(
@@ -391,8 +394,11 @@ def test_text_output_names_each_job_its_member_and_its_outcome(
     assert "still need attention" not in out
 
 
-def test_a_stopped_set_names_the_command_that_cancels_its_jobs(tmp_path, capsys):
-    path = tmp_path / "my out" / "set-manifest.json"
+@pytest.mark.parametrize("directory", ["my out", "out\x1b[2K\nstatus: incomplete\n"])
+def test_a_stopped_set_names_the_command_that_cancels_its_jobs(
+    tmp_path, capsys, directory
+):
+    path = tmp_path / directory / "set-manifest.json"
     manifest = _Manifest(str(path), ["a.json"], [str(path.parent / "a")])
     manifest.append_job(0, "j-1")
     scheduler = _MemberScheduler(["a.json"], manifest, None, 1.0, lambda *_: {})
@@ -400,10 +406,15 @@ def test_a_stopped_set_names_the_command_that_cancels_its_jobs(tmp_path, capsys)
 
     scheduler._flush_interrupted(stop)
 
+    argument = (
+        f"'{path}'"
+        if directory == "my out"
+        else (f"$'{tmp_path}/out\\x1b[2K\\nstatus: incomplete\\n/set-manifest.json'")
+    )
     assert capsys.readouterr().err == (
         "klt sim: client terminated by SIGTERM; jobs of unfinished members: j-1 "
         "(check klt sim --job-status, withdraw every job of the set with klt sim "
-        f"--cancel '{path}')\n"
+        f"--cancel {argument})\n"
     )
 
 

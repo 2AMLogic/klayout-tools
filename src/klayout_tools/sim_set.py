@@ -34,7 +34,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -84,11 +84,20 @@ DEFAULT_MAX_IN_FLIGHT = 4
 #: Name of the incrementally-updated request -> directory/job map (issue #3520).
 MANIFEST_FILENAME = "set-manifest.json"
 
-#: The remedy when another set owns the manifest this one would write.
-MANIFEST_LOCK_HINT = "when starting a different set, pass a distinct -o/--outdir"
-
 #: Seconds between the set's checks for a stalled / interrupted member.
 SET_POLL_INTERVAL_S = 1.0
+
+
+def _manifest_lock(path: str) -> AbstractContextManager[str]:
+    # The lock follows symlinks, but the first flush replaces the link itself.
+    if os.path.islink(path):
+        raise SimError(
+            f"--batch-set cannot replace a symbolic link at {path}. "
+            "Pass a distinct -o/--outdir",
+            carried=(path,),
+        )
+    hint = "when starting a different set, pass a distinct -o/--outdir"
+    return hold_output_dir(os.path.realpath(path), hint=hint)
 
 
 def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
@@ -438,9 +447,8 @@ def run_sim_set(
     workers = min(max_in_flight, len(request_paths))
     launch_budget = _launch_budget(run_kwargs.get("capacity_wait_s"))
     manifest_path = os.path.join(manifest_dir, MANIFEST_FILENAME)
-    # Members can live outside this directory, so their locks do not show
-    # --cancel, or another set with this manifest, that the set still writes it.
-    with hold_output_dir(manifest_path, hint=MANIFEST_LOCK_HINT):
+    # Members can live outside this directory, so their locks do not suffice.
+    with _manifest_lock(manifest_path):
         manifest = _Manifest(manifest_path, request_paths, dirs)
         requests = _execute_members(
             request_paths,

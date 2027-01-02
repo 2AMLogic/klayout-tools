@@ -2328,6 +2328,7 @@
         "klayout_tools.sim_search_tline",
         "klayout_tools.sim_set",
         "klayout_tools.sim_set_cancel",
+        "klayout_tools.sim_set_cancel_fleet",
         "klayout_tools.sim_set_dry_run",
         "klayout_tools.sim_set_member",
         "klayout_tools.sim_set_runtime",
