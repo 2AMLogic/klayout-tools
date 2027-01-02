@@ -14,6 +14,7 @@ import pytest
 
 from helpers.liberty_check_fixtures import (
     BUS_BIT_CELL,
+    buffer_library,
     check,
     go_offline,
     library,
@@ -326,6 +327,31 @@ def test_malformed_liberty_is_one_syntax_finding(
     assert str(path) not in message
 
 
+@pytest.mark.parametrize("name, value", [("noclose", '"A'), ("noopen", 'A"')])
+def test_unmatched_quote_stops_only_its_file(tmp_path, capsys, offline, name, value):
+    bad = write(tmp_path, f"{name}.lib", buffer_library(name, value))
+    message = "unmatched double quote on line 7"
+    code, out, err = check(capsys, str(bad))
+    assert (code, err) == (1, "")
+    assert out == f"1 file(s) checked: fail\n  syntax  {bad}: {message}\n"
+
+    quoted = write(tmp_path, "quoted.lib", buffer_library("quoted", '"A"'))
+    bare = write(tmp_path, "bare.lib", buffer_library("bare", "A"))
+    code, out, err = check(capsys, str(bad), str(quoted), str(bare), "--format", "json")
+    assert (code, err) == (1, "")
+    report = json.loads(out)
+    assert (report["status"], report["finding_count"]) == ("fail", 1)
+    [finding] = report["findings"]
+    assert (finding["path"], finding["code"]) == (str(bad), "syntax")
+    assert finding["message"] == message
+    failed, *controls = report["files"]
+    assert failed == {"path": str(bad), "status": "fail", "finding_count": 1}
+    assert [record["path"] for record in controls] == [str(quoted), str(bare)]
+    for record in controls:
+        assert record["status"] == "pass"
+        assert record["cells"][0]["timing"][0]["related_pin"] == "A"
+
+
 def test_batch_keeps_every_file_in_order_and_is_deterministic(
     tmp_path, capsys, offline
 ):
@@ -374,6 +400,22 @@ def test_matching_lef_passes_and_is_recorded_per_cell(tmp_path, capsys, offline)
         "liberty_only": [],
         "lef_only": [],
     }
+
+
+@pytest.mark.parametrize("value", ['"A', 'A"'])
+@pytest.mark.parametrize("with_lef", [False, True])
+def test_unmatched_quote_precedes_bus_checks(
+    tmp_path, capsys, offline, value, with_lef
+):
+    text = library("inv").replace('related_pin : "A";', f"related_pin : {value};", 1)
+    lib = write(tmp_path, "inv.lib", text)
+    lef = write(tmp_path, "inv.lef", _lef(["A", "Y", "VPWR", "VGND", *_BUS_BITS]))
+    args = ["--lef", str(lef)] if with_lef else []
+    code, out, err = check(capsys, str(lib), *args, "--format", "json")
+    assert (code, err) == (1, "")
+    [finding] = json.loads(out)["findings"]
+    assert (finding["path"], finding["code"]) == (str(lib), "syntax")
+    assert finding["message"] == "unmatched double quote on line 48"
 
 
 def test_lef_pin_mismatch_reports_each_direction_separately(tmp_path, capsys, offline):

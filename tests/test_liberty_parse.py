@@ -52,8 +52,48 @@ def test_compare_module_re_exports_the_split_names():
 
 
 # --------------------------------------------------------------------------- #
-# Opt-in strict mode (issue #9384): the two defects the default tolerates
+# Opt-in strict mode (issues #9384 and #12593)
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("value", ['"A', 'A"'])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_strict_unmatched_quote_names_the_original_line(value, newline):
+    text = newline.join(
+        [
+            "library (x) {",
+            '  /* a stray "',
+            "     in a comment */",
+            "  related_pin : \\",
+            f"    {value};",
+            "}",
+        ]
+    )
+    assert liberty_parse.parse_liberty_text(text).attributes["related_pin"] == "A"
+    with pytest.raises(liberty_parse.LibertyParseError) as refused:
+        liberty_parse.parse_liberty_text(text, source="bad.lib", strict=True)
+    assert str(refused.value) == "'bad.lib': unmatched double quote on line 5"
+
+
+def test_strict_quotes_respect_escapes_comments_and_continuations():
+    text = r"""library ("x") {
+  /* " */
+  comment : "a \"quote\" and \
+literal /* text */";
+  values ("a\\", "b");
+}"""
+    library = liberty_parse.parse_liberty_text(text, strict=True)
+    assert library.attributes["comment"] == r"a \"quote\" and  literal /* text */"
+    assert library.complex_attributes["values"] == ["a\\\\", "b"]
+
+
+def test_strict_unmatched_quote_cannot_pair_with_one_on_a_later_line():
+    text = 'library (x) {\n  values ("first,\n    second");\n}'
+    with pytest.raises(
+        liberty_parse.LibertyParseError, match="unmatched double quote on line 2"
+    ):
+        liberty_parse.parse_liberty_text(text, strict=True)
+
 
 _BEFORE_GROUP = (
     "library (x) {\n cell (A) {\n area : 0.23\n pg_pin (VDD) { a : 1 ; }\n }\n}\n"

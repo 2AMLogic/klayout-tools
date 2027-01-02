@@ -226,6 +226,25 @@ def library(name: str, cells: str = INV) -> str:
     return HEADER.format(name=name) + cells
 
 
+def buffer_library(name: str, related_pin: str) -> str:
+    """One timing arc with no other quoted strings to mask a missing quote."""
+    return f"""\
+library ({name}) {{
+  cell (buf) {{
+    pin (A) {{ direction : input; }}
+    pin (Y) {{
+      direction : output;
+      timing () {{
+        related_pin : {related_pin};
+        timing_type : combinational;
+      }}
+    }}
+    pin (Z) {{ direction : output; }}
+  }}
+}}
+"""
+
+
 def vendor_library(name: str) -> str:
     """A complete library ``name`` in the shape of a vendor multi-supply
     library: :data:`VENDOR_HEADER_EXTRAS` after the header and
