@@ -1,5 +1,6 @@
 """The extraction half of ``request.post_route_spef``: ``klt extract
---parasitics`` on the merged GDS, writing the SPEF the timing session reads.
+--parasitics`` on the merged GDS, or OpenRCX on the routed DEF (issue #12654),
+writing the SPEF the timing session reads.
 
 A pass of the post-route log of its own (issue #11743): on a large block it
 runs for a long time, much of it in calls that print nothing, so it is named
@@ -11,9 +12,42 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_base import (
+    PlaceAndRouteError,
+    _require_extract_deck_for_cell_library,
+)
 from .place_and_route_post_route import post_route_step
 from .place_and_route_spef_macros import abstract_cell_kwargs
+from .place_and_route_spef_openrcx import OpenRcxPass
+
+
+def write_routed_spef(
+    openrcx: OpenRcxPass | None,
+    engine_logs: list[dict[str, Any]] | None,
+    gds_path: str,
+    cell_library: str,
+    library: dict[str, Any] | None,
+    *,
+    def_path: str,
+    spef_path: str,
+    **klt_extract: Any,
+) -> tuple[list[str], dict[str, Any]]:
+    """Write the routed design's SPEF to ``spef_path`` with the request's one
+    engine: OpenRCX when ``openrcx`` is given, else :func:`extract_routed_spef`
+    with ``klt_extract``. Returns the net names the SPEF declares and the
+    fields the engine adds to ``spef_sta`` (none for ``klt extract``)."""
+    if openrcx is not None:
+        return openrcx.extract(
+            def_path=def_path, spef_path=spef_path, engine_logs=engine_logs
+        )
+    extraction = extract_routed_spef(
+        gds_path,
+        _require_extract_deck_for_cell_library(cell_library, library),
+        def_path=def_path,
+        spef_path=spef_path,
+        **klt_extract,
+    )
+    return sorted({entry["net"] for entry in extraction["parasitics"]["nets"]}), {}
 
 
 @post_route_step("spef_extraction")
@@ -34,7 +68,11 @@ def extract_routed_spef(
     """``run_extract``'s report for the routed ``gds_path``, with the SPEF at
     ``spef_path``. Each argument is explained in
     :func:`~klayout_tools.place_and_route_sta._post_route_spef_metrics`,
-    whose ``_def_pin_net_names`` is ``declared_pins_of``."""
+    whose ``_def_pin_net_names`` is ``declared_pins_of``.
+
+    ``abstract_cell_kwargs`` abstracts macros with resolvable pins (#9312) and
+    the core and I/O library cells (#9324, #12387). Macro and I/O LEF pins use
+    the resolved PDK (#9323). FinFET decks extract flat (#10309)."""
     # Local import (mirrors `_merge_def_to_gds`'s own local `klayout.db`
     # import): keeps `extract.py`'s own (heavier) import cost out of every
     # `place_and_route.py` import that never exercises this opt-in path.

@@ -72,7 +72,7 @@ _OWN_DEPRECATION = "[WARNING RCX-0514]"
 
 
 @dataclass(frozen=True)
-class _Request:
+class OpenRcxRequest:
     """A validated request: every path absolute, readable and hashed later.
     Input paths are fully resolved; ``def_stem`` names the SPEFs, as the
     request spells it."""
@@ -134,7 +134,7 @@ def _corners(value: Any, base_dir: str) -> dict[str, dict[str, str]]:
     return resolved
 
 
-def _parse_request(request: dict[str, Any], base_dir: str) -> _Request:
+def _parse_request(request: dict[str, Any], base_dir: str) -> OpenRcxRequest:
     check_known_fields(request, _REQUEST_FIELDS, verb="extract", error_cls=ExtractError)
     lefs = request.get("lefs")
     if not isinstance(lefs, list) or not lefs:
@@ -152,7 +152,7 @@ def _parse_request(request: dict[str, Any], base_dir: str) -> _Request:
     def_path = _input_file(request.get("file"), "file", base_dir)
     # Named after the file as the request spells it, not a link's target.
     def_name = os.path.basename(resolve_relative(request["file"], base_dir))
-    return _Request(
+    return OpenRcxRequest(
         def_path=def_path,
         def_stem=os.path.splitext(def_name)[0],
         lefs=tuple(
@@ -205,7 +205,7 @@ def _rcx_warnings(stdout: str) -> list[str]:
     ]
 
 
-def _engine_files(req: _Request, corner: str) -> tuple[str, str]:
+def _engine_files(req: OpenRcxRequest, corner: str) -> tuple[str, str]:
     """The Tcl script and metrics file of ``corner``'s run."""
     # OpenROAD splices the script's own name into Tcl (see `script_stem`).
     base = os.path.join(req.output_dir, f"openrcx_{script_stem(req.def_stem)}_{corner}")
@@ -213,7 +213,7 @@ def _engine_files(req: _Request, corner: str) -> tuple[str, str]:
 
 
 def _run_corner(
-    req: _Request, corner: str, *, partial: str, checkout: Any
+    req: OpenRcxRequest, corner: str, *, partial: str, checkout: Any
 ) -> dict[str, Any]:
     """Extract one corner into ``partial``; raise unless it holds nets."""
     script, metrics = _engine_files(req, corner)
@@ -324,7 +324,12 @@ def run_openrcx_extract(request: dict[str, Any], base_dir: str) -> dict[str, Any
     (or :class:`~klayout_tools.output_lock.OutputLockError` when another run
     owns ``output_dir``).
     """
-    req = _parse_request(request, base_dir)
+    return run_resolved_openrcx(_parse_request(request, base_dir), base_dir)
+
+
+def run_resolved_openrcx(req: OpenRcxRequest, base_dir: str) -> dict[str, Any]:
+    """:func:`run_openrcx_extract` for a request whose paths are already
+    resolved (``klt place-and-route``'s ``post_route_spef``, issue #12654)."""
     inputs = (
         req.def_path,
         *req.lefs,

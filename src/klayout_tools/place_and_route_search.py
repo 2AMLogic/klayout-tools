@@ -348,6 +348,7 @@ def _preflight_request(
     io_views = physical_views(checks.io_library, pdk_info, PlaceAndRouteError)
     resolve_run_decks(checks, pdk_info, corner, liberty_path, io_views)
     validate_tech_lef_track_offsets(checks.floorplan, tech_lef)
+    checks.spef_engine.openrcx_pass(pdk_info, tech_lef)
 
 
 def run_search(

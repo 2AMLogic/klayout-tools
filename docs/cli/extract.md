@@ -1340,7 +1340,9 @@ live under `$PDK_ROOT/<pdk>/libs.tech/librelane/` and
 
 The two are separate estimates of the same wires and are not expected to agree
 number for number. Neither replaces the other. `klt place-and-route`'s
-`post_route_spef` still uses the first.
+`post_route_spef` uses the first by default, and the second with
+[`post_route_spef_engine: "openrcx"`](place-and-route.md#extracting-with-openrcx-post_route_spef_engine-issue-12654),
+which also picks the rules file from the PDK when the request names none.
 
 Each corner runs in its own OpenROAD session: `read_lef` (tech LEF first),
 `read_def`, `define_process_corner -ext_model_index 0 X`, `extract_parasitics

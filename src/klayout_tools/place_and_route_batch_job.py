@@ -143,6 +143,10 @@ def declared_input_fields(
     if isinstance(floor, dict) and floor.get("method") == "def":
         if isinstance(floor.get("def_path"), str) and floor["def_path"]:
             yield floor, "def_path"
+    # Issue #12654. A ``$PDK_ROOT/`` value is relative, so it is left for the
+    # worker, which places it under its own PDK.
+    if request.get("post_route_spef") and request.get("post_route_spef_rules"):
+        yield request, "post_route_spef_rules"
 
 
 def unit_request(
