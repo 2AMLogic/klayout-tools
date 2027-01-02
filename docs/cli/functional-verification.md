@@ -3603,12 +3603,14 @@ file in the simulator's working directory, which cocotb searches first.
 Startup hooks and pytest's `pythonpath` setting can change that order
 inside the simulator. For each process, `klt` checks the imported entry
 module's path and SHA-256 against the file selected before the build.
-The check happens before the first test runs. `klt` refuses the verdict
-if it cannot verify the import or either value differs. It also refuses a
-bench that a Python startup file such as `sitecustomize.py` has already
-imported, because that copy may come from stale bytecode. For example, a run that writes a new copy into the working
-directory can cause the next run to exit **1**. Tests defined in helper
-files still use the entry module's pin.
+The check happens before the first test runs. `klt` refuses the verdict if
+it cannot verify the import or either value differs. For example, a run that
+writes a new copy into the working directory can cause the next run to exit
+**1**. Tests defined in helper files still use the entry module's pin.
+
+`klt` also exits **1** if a Python startup file such as `sitecustomize.py`
+has already imported the bench. That copy may come from stale bytecode, so
+the file on disk does not show which code ran.
 
 Offline `--check` reads the request's selected file. It ignores run
 directories, pytest configuration and startup hooks.
