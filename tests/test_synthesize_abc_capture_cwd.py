@@ -151,6 +151,34 @@ def test_run_synthesize_recovers_timing_from_the_statistics_dump(
     assert (run_dir / recovery.ABC_STIME_CAPTURE_SCRIPT).is_file()
 
 
+@pytest.mark.parametrize("native_fast", [True, False])
+def test_fast_mapping_recovers_timing_from_the_dump(tmp_path, monkeypatch, native_fast):
+    path = Path(_prepared_repo(tmp_path, monkeypatch))
+    request = json.loads(path.read_text())
+    request["synthesis"] = {"abc_fast": True}
+    request["constraints"] = {"clock_period_ns": 40}
+    path.write_text(json.dumps(request))
+    monkeypatch.setattr(
+        synthesize, "_abc_supports_option", lambda opt: opt != "-fast" or native_fast
+    )
+    _capture_stub_yosys(
+        monkeypatch,
+        abc_log_text=_SINGLE_REGION_BANNER.replace("\\top", "\\gcd"),
+        stats_dump=_SINGLE_REGION_DUMP,
+    )
+
+    report = synthesize.run_synthesize(str(path))
+
+    script = (tmp_path / report["script_path"]["path"]).read_text()
+    assert (
+        "map,-D,40000;cleanup;buffer;upsize,-D,40000;dnsize,-D,40000;stime,-pd -constr "
+        in script
+    )
+    assert report["timing"]["source"] == "abc_stime_stats_file"
+    assert report["timing"]["critical_path_ps"] == 771
+    assert report["timing"]["delay_target_ps"] == 40000
+
+
 def test_native_engine_keeps_the_repo_root_cwd_and_stages_nothing(
     tmp_path, monkeypatch
 ):

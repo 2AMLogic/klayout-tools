@@ -590,17 +590,23 @@ independent of the settings below.
 | Request | Generic mapping | Standard-cell mapping |
 | --- | --- | --- |
 | Omit `synthesis` | Yosys `synth -top` internal ABC pass | Yosys default Liberty script |
-| `{"synthesis":{"abc_fast":true}}` | `synth -noabc -top`, then generic `abc -fast` and `opt -fast` | `abc -fast -liberty` |
+| `{"synthesis":{"abc_fast":true}}` | `synth -noabc -top`, then generic `abc -fast` and `opt -fast` | `abc -liberty … -script +…` with `-constr`, otherwise `abc -fast -liberty` |
 | `{"synthesis":{"abc_script":"scripts/map.abc"}}` | Yosys `synth -top` internal ABC pass | `abc -liberty … -script` with the specified file |
 | `{"synthesis":{"abc_genlib":true}}` | Yosys `synth -top` internal ABC pass | `abc -genlib <top>_abc.genlib` — a gate library generated from the liberty ([below](#genlib-mapping-for-small-libraries-synthesisabc_genlib)) |
 
-Fast mapping reduces effort on both passes. On builds without the native
-`-fast` option, klt emits the corresponding Yosys 0.67 commands explicitly.
-With Liberty timing constraints it retains the buffer, sizing and `stime -p`
-steps — and widens the report to `stime -pd` so the run's statistics dump is
-recoverable (issue #7010). A custom script applies only to standard-cell
-mapping so it can refer to the target library, and is the supported way to
-choose a delay-oriented mapper (see "Delay-oriented mapping script" below).
+Fast mapping reduces effort on both passes. For the generic and unconstrained
+Liberty passes, builds without `-fast` use the equivalent Yosys 0.67 commands
+inline. With `-constr`, klt always supplies the fast Liberty script inline.
+It runs `strash; dretime; map; cleanup; buffer; upsize; dnsize; stime -p`.
+The `cleanup` step removes dangling gates left by `map` that would make
+`buffer` fail with `node N has no fanout` (#12647). A delay target adds
+`retime -o -D <ps>` after `dretime` and passes `-D <ps>` to `map`, `upsize`
+and `dnsize`. On WASI builds klt uses `stime -pd` to recover timing from the
+statistics dump (issue #7010).
+
+A custom script applies only to standard-cell mapping so it can refer to the
+target library. Use it to choose a delay-oriented mapper (see "Delay-oriented
+mapping script" below).
 Use `--verify-equivalence` to check the resulting gate-level netlist against
 the source RTL. To populate ABC timing with a custom script, include `stime -p`
 and enable the appropriate ABC constraints.

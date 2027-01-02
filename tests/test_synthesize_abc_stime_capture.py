@@ -313,7 +313,7 @@ def test_plan_declines_every_case_it_cannot_preserve(tmp_path, monkeypatch):
     )
     assert (
         recovery.plan_abc_stats_capture(
-            str(tmp_path), **{**kwargs, "abc_fast": "native"}
+            str(tmp_path), **{**kwargs, "abc_fast": "native", "constrained": False}
         )
         is None
     )
@@ -402,7 +402,10 @@ def test_plan_asks_the_engine_only_once_the_run_is_eligible(tmp_path, monkeypatc
     assert asked == ["-V", "-V"]
 
 
-def test_inline_plan_clears_the_dump_without_staging_a_script(tmp_path, monkeypatch):
+@pytest.mark.parametrize("fast", ["native", "inline"])
+def test_fast_plan_clears_the_dump_without_staging_a_script(
+    tmp_path, monkeypatch, fast
+):
     _patch_wasi_engine(monkeypatch)
     stale = tmp_path / recovery.ABC_STATS_DUMP_FILENAME
     stale.write_text(_SINGLE_REGION_DUMP)
@@ -411,7 +414,7 @@ def test_inline_plan_clears_the_dump_without_staging_a_script(tmp_path, monkeypa
         str(tmp_path),
         constrained=True,
         user_script=None,
-        abc_fast="inline",
+        abc_fast=fast,
         delay_target_ps=771,
     )
 

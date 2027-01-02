@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import synthesize, synthesize_abc
+from klayout_tools import pdk, synthesize, synthesize_abc
 from klayout_tools.cli import main
 from test_signoff import _synth_item_1, _synthesize_envelope
 from test_synthesize import (
@@ -54,17 +54,27 @@ def test_invalid_mapping_is_a_request_error(tmp_path, capsys, mapping, field):
     assert field in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
-def test_fast_replaces_both_mapping_passes(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("native", "generic"),
+    [(True, "abc -fast"), (False, "abc -script +strash;dretime;map")],
+)
+def test_fast_replaces_both_mapping_passes(tmp_path, monkeypatch, native, generic):
     path = _setup(tmp_path, monkeypatch, {"abc_fast": True})
-    monkeypatch.setattr(synthesize, "_abc_supports_option", lambda _: True)
+    monkeypatch.setattr(
+        synthesize, "_abc_supports_option", lambda opt: opt != "-fast" or native
+    )
     report = synthesize.run_synthesize(str(path))
     script = (tmp_path / report["script_path"]["path"]).read_text()
     assert re.search(
-        r"^synth -noabc -top gcd -encfile \S+_fsm\.enc\nabc -fast\nopt -fast\n",
+        r"^synth -noabc -top gcd -encfile \S+_fsm\.enc\n"
+        rf"{re.escape(generic)}\nopt -fast\n",
         script,
         re.MULTILINE,
     )
-    assert "abc -fast -liberty" in script
+    assert (
+        " -script +strash;dretime;map;cleanup;buffer;upsize;dnsize;stime,-p -constr "
+        in script
+    )
     assert report["synthesis"] == {
         "abc_fast": True,
         "abc_script": None,
@@ -298,15 +308,51 @@ endmodule
     assert report["netlist_sha256"]
 
 
-def test_inline_fast_mapping_with_delay_target():
-    from klayout_tools.synthesize_abc import liberty_command
+@pytest.mark.skipif(not HAVE_YOSYS, reason="requires Yosys")
+def test_fast_gf180_signed_divider(tmp_path):
+    """On Yosys 0.67, map leaves a dangling node and buffer fails (#12647)."""
+    library, corner = "gf180mcu_fd_sc_mcu7t5v0", "tt_025C_5v00"
+    variant = "gf180mcuD"
+    try:
+        root = pdk.find_pdk(variant=variant)["root"]
+    except pdk.PdkNotFoundError:
+        pytest.skip(f"requires {variant}")
+    liberty = Path(
+        root, variant, "libs.ref", library, "lib", f"{library}__{corner}.lib"
+    )
+    if not liberty.is_file():
+        pytest.skip(f"requires {library} at {corner}")
+    (tmp_path / "divider.v").write_text(
+        "module divider(input signed [7:0] a,b, output signed [15:0] y);\n"
+        "  assign y = a / b;\nendmodule\n"
+    )
+    path = tmp_path / "request.json"
+    path.write_text(
+        json.dumps(
+            _base_request(
+                sources=["divider.v"],
+                hdl_toplevel="divider",
+                pdk={"cell_library": library, "corner": corner},
+                constraints={"clock_period_ns": 40.0},
+                synthesis={"abc_fast": True},
+            )
+        )
+    )
+    report = synthesize.run_synthesize(str(path), pdk_root=root, pdk_variant=variant)
+    counts = report["instance_counts_by_type"]
+    assert counts and all(cell.startswith(f"{library}__") for cell in counts)
+    assert report["timing"]["delay_target_ps"] == 40000
+    assert report["timing"]["critical_path_ps"] > 0
 
-    command = liberty_command(
-        "cells.lib", "inline", None, constrained=True, delay_ps=400
+
+@pytest.mark.parametrize("fast", ["native", "inline"])
+def test_constrained_fast_mapping_with_delay_target(fast):
+    command = synthesize_abc.liberty_command(
+        "cells.lib", fast, None, constrained=True, delay_ps=400
     )
     assert command == (
         "abc -liberty cells.lib -script +strash;dretime;retime,-o,-D,400;"
-        "map,-D,400;buffer;upsize,-D,400;dnsize,-D,400;stime,-p"
+        "map,-D,400;cleanup;buffer;upsize,-D,400;dnsize,-D,400;stime,-p"
     )
 
 
@@ -376,10 +422,17 @@ def test_custom_script_read_and_stage_errors(tmp_path, monkeypatch):
         )
 
 
-def test_inline_fast_without_constraints_has_no_sizing():
+@pytest.mark.parametrize(
+    ("fast", "expected"),
+    [
+        ("native", "abc -fast -liberty cells.lib"),
+        ("inline", "abc -liberty cells.lib -script +strash;dretime;map"),
+    ],
+)
+def test_fast_without_constraints_has_no_sizing(fast, expected):
     assert (
         synthesize_abc.liberty_command(
-            "cells.lib", "inline", None, constrained=False, delay_ps=None
+            "cells.lib", fast, None, constrained=False, delay_ps=None
         )
-        == "abc -liberty cells.lib -script +strash;dretime;map"
+        == expected
     )
