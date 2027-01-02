@@ -122,9 +122,9 @@ def _corner_sweep_script_lines(
     (``estimate_parasitics -global_routing``) since ``write_db``/``read_db``
     does not carry Sta's own parasitics state across the process boundary
     any more than it carries SDC/linked-library state (same docstring) --
-    this reproduces the *same* global-routing RC estimate the route stage's
-    own existing ``worst_slack_ns`` is already based on, not a fidelity
-    regression or a second, differently-sourced number.
+    this is the global-routing RC estimate the route stage's own
+    ``worst_slack_ns`` uses: both load the checkpoint's saved guides
+    (``place_and_route_wire_rc.route_estimate``, issue #12633).
 
     ``report_worst_slack_metric -setup``/``-hold`` (run here for the first
     and only time in this session, so no scoping concern applies) writes

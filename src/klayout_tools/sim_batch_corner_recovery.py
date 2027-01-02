@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -196,8 +196,12 @@ def _regular(path: Path) -> bool:
 
 
 def _verified_files(
-    payload: dict[str, Any], point: CornerPoint, source: Path
-) -> dict[str, Path]:
+    payload: dict[str, Any],
+    point: CornerPoint,
+    source: Path,
+    reused: Mapping[Path, Path],
+) -> tuple[dict[str, Path], dict[Path, Path]]:
+    """Check the record's SHA-256 for every file, including any kept in place."""
     root = Path(payload["artifact_root"])
     if not root.is_absolute() or root.name != BATCH_ARTIFACTS_DIRNAME:
         raise ValueError("invalid worker artifact root")
@@ -208,18 +212,22 @@ def _verified_files(
     directory = source / point.slug
     if source.is_symlink() or directory.is_symlink():
         raise ValueError("invalid artifact directory")
-    verified = {}
+    downloaded, kept = {}, {}
     for name, digest in files.items():
-        path = directory / name
+        relative = Path(point.slug, name)
+        if relative in reused:
+            path = kept[relative] = reused[relative]
+        else:
+            path = downloaded[name] = directory / name
         if not _regular(path) or sha256_file_required(str(path)) != digest:
             raise ValueError("artifact missing or changed")
-        verified[name] = path
-    return verified
+    return downloaded, kept
 
 
 def _install(
     corner: dict[str, Any],
     files: dict[str, Path],
+    kept: dict[Path, Path],
     point: CornerPoint,
     artifacts_dir: str,
     client_netlist: str,
@@ -240,10 +248,8 @@ def _install(
             client_netlist=client_netlist,
             include_sources=include_sources,
             job_id=job_id,
+            reused=kept,
         )
-    for item in corner.get("passes", []):
-        if item["raw"]:
-            item["raw"] = str(Path(artifacts_dir, point.slug, Path(item["raw"]).name))
 
 
 def _read_completed(
@@ -286,6 +292,7 @@ def recover(
     client_netlist: str,
     include_sources: Callable[[], dict[str, str]],
     job_id: str,
+    reused: Mapping[Path, Path] | None = None,
 ) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
     """Read only this job's expected units. One bad record costs only its own corner."""
     records = Path(collected, _RECORDS)
@@ -299,14 +306,15 @@ def recover(
                 records / f"{point.slug}.json", identity, point, measurements
             )
             corner = payload["result"]
-            files = _verified_files(
-                payload, point, Path(collected, BATCH_ARTIFACTS_DIRNAME)
+            files, kept = _verified_files(
+                payload, point, Path(collected, BATCH_ARTIFACTS_DIRNAME), reused or {}
             )
             if artifacts_dir is not None:
                 try:
                     _install(
                         corner,
                         files,
+                        kept,
                         point,
                         artifacts_dir,
                         client_netlist,
@@ -342,17 +350,6 @@ def recover(
     if recovered:
         evidence["recovered_corners"] = len(recovered)
     return recovered, evidence
-
-
-def timeout_log_dirs(
-    collected: str, points: list[CornerPoint], recovered: dict[int, Any]
-) -> set[str]:
-    """Use only logs from expected unfinished units in the timeout diagnostic."""
-    return {
-        os.path.join(collected, BATCH_ARTIFACTS_DIRNAME, point.slug)
-        for i, point in enumerate(points)
-        if i not in recovered
-    }
 
 
 def reported_workers(report: dict[str, Any]) -> int | None:

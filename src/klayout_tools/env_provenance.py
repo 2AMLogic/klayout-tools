@@ -62,6 +62,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from . import _jsongz
+from .env_provenance_home_paths import find_home_paths
 from .env_provenance_repo import (
     find_checkout_root,
     find_repo_root,
@@ -130,17 +131,6 @@ UNKNOWN_HOST_ID = f"{HOST_ID_PREFIX}unknown"
 #: Shortest identifier the leak scan will match. A one- or two-character
 #: login (``ci``, ``rw``) matches everywhere and would make the scan useless.
 _MIN_IDENTIFIER_LENGTH = 3
-
-#: POSIX home-directory-shaped absolute paths: ``/Users/<name>`` (macOS) and
-#: ``/home/<name>`` (Linux, including CI runners' ``/home/runner``). The
-#: user-name segment must be a plausible name -- a documentation placeholder
-#: like ``/Users/<author>`` deliberately does not match.
-_POSIX_HOME_RE = re.compile(r"(?<![\w./~-])/(?:Users|home)/[A-Za-z0-9._-]+(?:/\S*)?")
-
-#: The Windows equivalent, in either separator style.
-_WINDOWS_HOME_RE = re.compile(
-    r"(?<![\w.-])[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+(?:[\\/]\S*)?"
-)
 
 
 class EnvironmentProvenanceError(Exception):
@@ -219,10 +209,7 @@ def find_leaks(
     committed to the repo it scanned.
     """
     leaks: list[dict[str, Any]] = []
-    patterns: list[tuple[str, re.Pattern[str]]] = [
-        ("home-path", _POSIX_HOME_RE),
-        ("home-path", _WINDOWS_HOME_RE),
-    ]
+    patterns: list[re.Pattern[str]] = []
     for identifier in extra_identifiers:
         if not identifier or len(identifier) < _MIN_IDENTIFIER_LENGTH:
             continue
@@ -235,13 +222,15 @@ def find_leaks(
             # is a genuine leak of `robb-pro`), while a hyphen *after* it may
             # (`robb-prometheus` is a different name).
             pattern = re.compile(rf"(?<!\w){quoted}(?![\w-])", re.IGNORECASE)
-        patterns.append(("identifier", pattern))
+        patterns.append(pattern)
 
     for line_number, line in enumerate(text.splitlines(), start=1):
-        for kind, pattern in patterns:
+        for path in find_home_paths(line):
+            leaks.append({"kind": "home-path", "match": path, "line": line_number})
+        for pattern in patterns:
             for match in pattern.finditer(line):
                 leaks.append(
-                    {"kind": kind, "match": match.group(0), "line": line_number}
+                    {"kind": "identifier", "match": match[0], "line": line_number}
                 )
     return leaks
 
@@ -291,7 +280,7 @@ ENVELOPE_LINT_RECOMMENDATION = (
 #: Any absolute POSIX path with at least two components -- ``/Users/rob/x``,
 #: but equally ``/opt/build/out.def``, ``/tmp/run-3/top.gds``,
 #: ``/private/var/folders/...``. Deliberately broader than
-#: :data:`_POSIX_HOME_RE`, which this module's ``scan`` subcommand uses: the
+#: :func:`find_home_paths`, which this module's ``scan`` subcommand uses: the
 #: *disclosure* question ``scan`` answers is "does this name a person", and
 #: only home-shaped paths do; the *reproducibility* question this lint answers
 #: is "does this still resolve on another checkout", and no absolute host path

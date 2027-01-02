@@ -35,7 +35,7 @@ foreach cmd {
     set_voltage_domain define_pdn_grid add_pdn_stripe pdngen set_routing_layers
     global_route repair_antennas all_registers report_worst_slack_metric
     report_tns_metric report_design_area_metrics report_fmax_metric report_power_metric
-    report_clock_skew_metric report_check_types
+    report_clock_skew_metric report_check_types read_global_route_segments
 } { proc $cmd {args} {} }
 foreach cmd {filler_placement estimate_parasitics} { proc $cmd {args} "puts $cmd" }
 namespace eval utl {

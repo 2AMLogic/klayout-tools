@@ -113,6 +113,11 @@ def _seconds(targets: int, background: int, monkeypatch) -> tuple[float, float]:
             total = time.process_time() - start
         finally:
             gc.enable()
+    # Every background V3 sits inside its 24 nm wire, 3 nm from each edge:
+    # the landing check (issue #12601) counts them all, in one pass over the
+    # layer that the total below includes.
+    landings = report.pop("v3_landing_check")
+    assert (landings["cuts"], landings["edges"]) == (background, 2 * background)
     assert report == {
         "status": "repaired",
         "reason": None,

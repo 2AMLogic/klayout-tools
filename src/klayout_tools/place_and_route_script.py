@@ -93,7 +93,7 @@ from .place_and_route_unconstrained import (
     resizer_pass_lines,
     run_is_unconstrained,
 )
-from .place_and_route_wire_rc import _layer_rc_lines, _wire_rc_lines
+from .place_and_route_wire_rc import _layer_rc_lines, _wire_rc_lines, route_estimate
 
 # --------------------------------------------------------------------------- #
 # Tcl script generation
@@ -841,7 +841,7 @@ def _stage_script_lines(
             lines += _filler_blockage_lines(macros)
             lines += [f"filler_placement {{{filler_masters}}}", "global_connect"]
             lines += _macro_blockage_lines(macros)
-        lines += ["estimate_parasitics -global_routing"]
+        lines += route_estimate()
     lines += check_fixed
     # Apply any requested switching activity before reporting power (#4914).
     lines += power_activity_lines(power_activity)

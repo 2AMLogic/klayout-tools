@@ -38,6 +38,7 @@ class CapacityRetryPasses:
         self.limit = limit
         self.number = 0
         self.counts = {str(index): 0 for index in indexes}
+        self.refusals: dict[int, dict[str, Any]] = {}
 
     def begin(self, refused: Collection[int], sleep: Callable[[float], None]) -> None:
         from ._broken_pipe import print_diagnostic
@@ -59,6 +60,39 @@ class CapacityRetryPasses:
                 "or the runner version is refused"
             )
         return ", no further capacity retry pass this run"
+
+
+def record_refusal(
+    fleet: _BatchFleetRun, index: int, job_id: str, error: BatchError
+) -> None:
+    """Keep the final launch error before the shard diagnostic adds probe results."""
+    from .sim_batch_shard_map import LAST_REFUSAL
+
+    reason = error.provisioner_reason or error.detail
+    fleet.passes.refusals[index] = {"index": index, "job_id": job_id, "reason": reason}
+    manifest = fleet.manifest
+    if manifest is not None:
+        key = str(index)
+        with manifest._lock:
+            row = manifest._entries.get(key, manifest.prior.get(key))
+            if row and row["job_id"] == job_id and row.get("state") == "submitted":
+                manifest._entries[key] = {**row, LAST_REFUSAL: reason}
+                manifest._flush_locked()
+    fleet.watch.launch_abandoned(index, job_id, error, fleet.config, detail=reason)
+
+
+def with_refusals(
+    environment: dict[str, Any] | None, fleet: _BatchFleetRun
+) -> dict[str, Any] | None:
+    """Report only jobs still refused after dispatch, including a blocking attach."""
+    latest = fleet.passes.refusals
+    refused = sorted(fleet.capacity_refused.intersection(latest))
+    if not refused:
+        return environment
+    return {
+        **(environment or {}),
+        "capacity_refusals": [latest[i] for i in refused],
+    }
 
 
 def refused_shard_result(

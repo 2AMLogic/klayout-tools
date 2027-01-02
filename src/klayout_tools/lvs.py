@@ -264,7 +264,7 @@ from .lvs_deck_module import (
 )
 from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
 from .lvs_device_bulk_replay import _require_echoed_device_bulk
-from .lvs_device_class_pairs import device_class_pairs_option
+from .lvs_device_class_pairs import bulk_layout_class, device_class_pairs_option
 from .lvs_device_identity import stamp_extracted_devices, stamp_read_devices
 from .lvs_extraction_deck import deck_hash_checks, extraction_deck_replay
 from .lvs_finfet import (
@@ -4053,29 +4053,28 @@ def _apply_reference_device_bulk(
     spec: Any,
     layout_netlist: Any,
     reference_netlist: Any,
+    class_pairs: Sequence[tuple[Any, Any]] = (),
 ) -> list[dict[str, Any]]:
-    """Reconcile a reference device class that is one terminal short of the
-    layout side's same-named class (issue #506, issue #504's option 1).
+    """Reconcile a reference device class that is one terminal short of its
+    layout-side class (issue #506, issue #504's option 1): the layout class an
+    ``options.device_class_pairs`` entry in ``class_pairs`` pairs it with
+    (issue #12622), else the layout class of the same name.
 
     ``spec`` is ``request.reference.device_bulk``:
-    ``{"<device class / model name>": "<reference net name>"}``. For each
-    entry, the reference-side class of that name is given the one terminal
-    the layout-side class declares and it does not (typically the deck's
-    bulk/well/collector terminal, e.g. the ``W`` of a
-    ``bulk_to_substrate`` resistor flavour's three-terminal ``RES_X``), and
-    every reference-side instance of that class has the new terminal tied to
-    the named net -- created on the instance's own circuit when the reference
-    netlist does not model that node at all.
+    ``{"<reference device class / model name>": "<reference net name>"}``.
+    Each named reference class is given the one terminal that layout class
+    declares and it does not (typically the deck's bulk/well/collector
+    terminal, e.g. a ``bulk_to_substrate`` resistor's ``W``), and every
+    reference instance of the class has it tied to the named net -- created
+    on the instance's own circuit when the reference does not model the node.
 
     This is the *reconciliation* :data:`CATEGORY_DEVICE_CLASS_ARITY` (issue
-    #505) deliberately stopped short of: with it, ``NetlistComparer`` can pair
-    the two sides' devices and the run can legitimately report
-    ``status: "match"``; without it, no request whose layout side uses a
-    bulk-terminal device flavour against a schematic reference that does not
-    model that terminal can ever match. Applied before the comparer is built
-    (see ``run_lvs``), so the classes are already the same arity by the time
-    ``compare()`` runs and ``_device_class_arity_mismatch`` no longer fires
-    for the reconciled class.
+    #505) deliberately stopped short of: without it, no request whose layout
+    side uses a bulk-terminal device flavour against a schematic reference
+    that does not model that terminal can ever report ``status: "match"``.
+    Applied before the comparer is built, so the classes are already the same
+    arity when ``compare()`` runs and ``_device_class_arity_mismatch`` no
+    longer fires for the reconciled class.
 
     Returns one ``severity: "warning"``
     :data:`CATEGORY_DEVICE_BULK_RECONCILED` entry per reconciled class, which
@@ -4087,11 +4086,10 @@ def _apply_reference_device_bulk(
     unverified MOS body.
 
     Every malformed or inapplicable entry is an :class:`LvsError`, never a
-    silent no-op -- the same convention ``hints.same_nets`` follows: a class
-    name that resolves on neither side, a reference class that is not
-    actually missing a terminal, and a class missing more than one terminal
-    (this hook reconciles exactly one extra terminal per class, since the
-    entry names exactly one net) all raise.
+    silent no-op (``hints.same_nets``'s convention): a class name that
+    resolves on neither side, a reference class that is not missing a
+    terminal, one missing more than one (the entry names exactly one net),
+    and paired layout classes whose terminal lists differ all raise.
     """
     entries: list[dict[str, Any]] = []
     if not spec:
@@ -4113,7 +4111,9 @@ def _apply_reference_device_bulk(
                 f"request.reference.device_bulk: device class '{model}' not "
                 f"found in the reference netlist (classes present: {present})"
             )
-        layout_class = find_device_class(layout_netlist, model)
+        layout_class = bulk_layout_class(
+            class_pairs, reference_class, layout_netlist, model
+        )
         if layout_class is None:
             present = ", ".join(_device_class_names(layout_netlist)) or "none"
             raise LvsError(

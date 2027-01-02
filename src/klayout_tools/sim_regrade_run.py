@@ -28,10 +28,7 @@ from .sim_regrade import (
 
 
 def _observation(corner: dict[str, Any] | None) -> dict[str, Any] | None:
-    """One attempt's observation for the companion record: execution status,
-    the measurement values (or waveform references, via ``artifacts``), and
-    the artifacts themselves -- the first result is never replaced, both
-    attempts' evidence is referenced."""
+    """Keep each attempt's measurements, terminal observations and artifacts."""
     if corner is None:
         return None
     return {
@@ -48,7 +45,7 @@ def _observation(corner: dict[str, Any] | None) -> dict[str, Any] | None:
             if isinstance(m, dict)
         ],
         "artifacts": corner.get("artifacts") or {},
-        **({"outdir": corner["outdir"]} if corner.get("outdir") else {}),
+        **{k: corner[k] for k in ("outdir", "report_terminals") if corner.get(k)},
     }
 
 

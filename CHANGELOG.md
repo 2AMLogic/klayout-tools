@@ -15,6 +15,48 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim --cancel <dir>/set-manifest.json` cancels every job a stopped
+  `--batch-set` recorded** (#12616, additive). Every distinct ID in
+  `requests[].job_ids` is cancelled once, so the earlier attempts of a retried
+  member and all shards of a sharded one are reached, which a per-member
+  `batch-receipt.json` does not name. Each outcome is reported and written
+  into the manifest, the command exits `4` while any job is unresolved or
+  unrecorded, and a repeat sends only those. Before the first cancel, klt
+  checks each member's receipt, shard map, archived deck jobs and effective
+  request settings against the fleet. For jobs whose bucket or prefix remains
+  uncertain, klt checks for `job.json` in that store. A conflict or failed
+  check stops the run
+  (`batch_set_manifest_invalid`, `batch_set_destination_unverified`). A bare
+  `set-manifest.json` argument now names that file; it was sent as a job ID
+  before. The job-ID and shard-map forms are otherwise unchanged.
+- **A running `klt sim --batch-set` owns its `set-manifest.json`** (#12616).
+  A second set that would write the same manifest now exits `1` with
+  `outdir_locked` before it submits anything; before, each overwrote the
+  other's record of its jobs. Sets started at once from requests in one
+  directory share the default manifest, so give each its own `-o`. A set
+  also refuses to start if its manifest path is a symbolic link.
+- **`klt sta` reads `engine_version` from its own corner sessions, and says so
+  when it cannot name the engine** (#12595, additive — `schema_version`
+  unchanged). `engine_version` came only from the one-shot `openroad -version`
+  probe, which has a fixed 5 s budget. Behind the container wrapper on a loaded
+  host the probe timed out while every corner completed, and the report was
+  `status: "ok"` with `engine_version: null` and nothing saying why. Every
+  corner session opens its output with the engine's `OpenROAD <version>`
+  banner, so that line is now read first, as `klt place-and-route` reads its
+  stage logs (#10155): when the sessions name one build, that build is
+  `engine_version` and the probe is not launched. The probe remains the
+  fallback for a run whose sessions printed no banner. A new top-level
+  `warnings` field is present only when `engine_version` is `null`, with one
+  entry: `engine version unresolved: …` when no session printed a banner and
+  the probe failed, or, on a `corners[]` response, `engine version mixed: …`
+  naming each build and its corners when the sessions name more than one.
+  `status` stays `"ok"` and the exit code `0`; `--format text` prints the entry
+  as a `warning:` line under `status:`. A report that names its engine omits
+  the key, so `--check --rerun` of a report committed before this change still
+  reads `match`; `--rerun` compares `warnings`, so a run that cannot name its
+  engine where the committed one could reads `drifted` there. See
+  [`docs/cli/sta.md`](docs/cli/sta.md), "Engine version".
+
 ## 0.10.19 (2027-01-02)
 
 ## 0.10.18 (2027-01-01)

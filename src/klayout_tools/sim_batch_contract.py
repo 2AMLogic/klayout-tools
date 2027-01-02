@@ -272,7 +272,7 @@ DEFAULT_BATCH_MAX_JOB_SECONDS = 3600.0
 #: 2am's ``batch-fleet.env`` key for the whole-job ceiling -- the value its
 #: ``launch`` tags the instance with and its harness kills the job at.
 FLEET_MAX_JOB_SECONDS_KEY = "BATCH_MAX_JOB_SECONDS"
-SIM_IMAGE_PROFILES = ("sim", "simlong")
+SIM_IMAGE_PROFILES = ("sim", "simlong", "simxlong")
 BATCH_IMAGE_PROFILE_CODE = "batch_image_profile_invalid"
 
 #: ``request.batch.job_ceiling_check`` values (issue #2833): ``"warn"``
@@ -421,10 +421,9 @@ FLEET_CONFIG_FILENAME = "batch-fleet.env"
 
 
 class BatchError(Exception):
-    """Transport, remote status or collection failure.
-
-    The sim error envelope carries the code and any capacity refusal fields.
-    The message includes manual recovery hints. Automatic recovery uses ``detail``.
+    """Transport, remote status or collection failure. Automatic recovery uses
+    ``detail`` without manual recovery hints. A capacity ``provisioner_reason``
+    excludes the client's limit and wait summaries.
     """
 
     def __init__(
@@ -434,11 +433,13 @@ class BatchError(Exception):
         code: str | None = None,
         recovery_hint: str | None = None,
         refusal: dict[str, Any] | None = None,
+        provisioner_reason: str | None = None,
     ) -> None:
         super().__init__(f"{message} {recovery_hint}" if recovery_hint else message)
         self.detail = message
         self.recovery_hint = recovery_hint
         self.refusal = refusal
+        self.provisioner_reason = provisioner_reason
         self.code = code
 
 

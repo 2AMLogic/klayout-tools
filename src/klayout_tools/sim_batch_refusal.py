@@ -79,8 +79,8 @@ def _pool_error_counts(stdout: str) -> dict[str, int]:
 
 def capacity_error(message: str, profile: str, limit: str, stdout: str) -> BatchError:
     counts = _pool_error_counts(stdout) if limit == "spot_pools" else {}
-    message = re.sub(r"\bsubnet-[A-Za-z0-9-]+", "<subnet>", message)
-    message += f" (image profile {profile}: {_DESCRIPTIONS[limit]}"
+    reason = re.sub(r"\bsubnet-[A-Za-z0-9-]+", "<subnet>", message)
+    message = f"{reason} (image profile {profile}: {_DESCRIPTIONS[limit]}"
     if limit == "spot_pools":
         summary = ", ".join(f"{code}={count}" for code, count in counts.items())
         message += (
@@ -91,6 +91,7 @@ def capacity_error(message: str, profile: str, limit: str, stdout: str) -> Batch
     return BatchError(
         message + ")",
         code=capacity_code(limit),
+        provisioner_reason=reason,
         refusal={"image_profile": profile, "limit": limit, "pool_error_counts": counts},
     )
 

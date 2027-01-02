@@ -234,10 +234,12 @@ this document (and the code) win.
   PDK. On `batch`, malformed ceiling, split, concurrency, runner policy,
   capacity and job timing settings produce the submit path's error and exit 1
   even without fleet configuration.
-  Parsing `batch.poll_interval_s` and `batch.poll_timeout_s` requires a
-  provision script and bucket, so a dry run without them can report
-  `status: "valid"` with a malformed polling value. When the configuration
-  resolves, the dry run also checks the whole-job ceiling/split plan
+  The provision script and job bucket must both resolve to check
+  `batch.poll_interval_s`, `batch.poll_timeout_s` and the fleet ceiling.
+  If either is missing, a corner dry run can report `status: "valid"` with
+  a malformed polling value and no `job_ceiling`. A batch deck-list dry run
+  fails instead. When the configuration resolves, the dry run also checks
+  the whole-job ceiling/split plan
   ([#5674](https://github.com/2AMLogic/klayout-tools/issues/5674),
   [#6437](https://github.com/2AMLogic/klayout-tools/issues/6437)). It then returns before
   the fail-fast probe, the output-directory lock and any backend, so no
@@ -2443,7 +2445,7 @@ concurrency-cap refusal with `batch.capacity_wait_s` at its default `0`),
 launched: `unlaunched_shards` (count), `resumable: true`, and `shard_map` (the
 `batch-shards.json` path, repo-relative when it lies inside a git repo and
 absolute otherwise -- the stderr hints keep the absolute path either way).
-Each unlaunched shard is also a `null` entry in `environment.remote.fleet[]`,
+When `environment.remote.fleet[]` is present, each unlaunched shard has a `null` entry
 at its own index (the shard map's shard order): a client collecting per-job
 metadata across `fleet[]` must skip the `null` slots, and read job identity
 and runner skew from the null-safe `job_ids` / `runner_compatibility`
@@ -2455,6 +2457,13 @@ the exit code stays 4; the fields only let an unattended caller tell
 callers should set `batch.capacity_wait_s` to wait out refusals before falling
 back to the command
 [that finishes the run](#incomplete-run-recovery-action).
+
+For a blocking corner or Monte Carlo run, look up the last capacity refusal
+by job in `environment.remote.capacity_refusals[]` (#12618). Each entry gives
+the shard map's zero-based `index`, the submitted `job_id` and the provisioner's
+`reason`. The list is in shard order and includes only jobs left unlaunched
+by a capacity refusal. It is present even if all launches were refused and
+there is no `fleet` array. It is omitted when no such jobs remain.
 
 **Lost and interrupted shards are resumable too.** When a batch run ends with
 any corner that never ran (`lost_shard`, `batch_launch_credentials`,
@@ -2473,6 +2482,9 @@ were never launched, so with both present `unrun_units` is the larger. A lost sh
 identified by `corners[].diagnostics[].code`, not by `status` (it stays
 `error`). The client does not re-launch these itself; fleet `reconcile` owns
 that ([#5364](https://github.com/2AMLogic/klayout-tools/issues/5364)).
+Shards whose paid launch is unconfirmed are listed by job ID in
+`unconfirmed_launches`, with their
+[recovery commands](#blocking-shard-unconfirmed) on stderr.
 Before [#10998](https://github.com/2AMLogic/klayout-tools/issues/10998)
 `unrun_units` counted only these six codes and a worker-skipped corner raised
 no signal at all.
@@ -2557,7 +2569,10 @@ Shards are collected up to eight at a time
 campaign's finished work no longer holds up its outstanding units one
 download at a time. A collection reads a job's status and downloads its
 outputs, and launches nothing, so `batch.max_concurrent_jobs` — paid jobs in
-flight — does not bound it. Whatever order the shards complete in, the report
+flight — does not bound it. With `options.keep_artifacts` it installs into the
+shard's own `<outdir>/<job_id>/`, as the run that dispatched the shard did, and
+does not download a kept file it can verify there
+([rule](#resume-kept-shard-files)). Whatever order the shards complete in, the report
 and the map follow map order, exactly as if they were collected one at a
 time. Each shard is recorded as soon as it is collected — its corners into
 `checkpoint.json`, then `collected` on its map entry — so a session stopped
@@ -2987,8 +3002,8 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)), or a launch refused for an unconfirmed reservation (at most 3 re-launches, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
 | `batch.capacity_backoff_cap_s` | number in `[30, 600]`, or unset | Opt-in lower ceiling on the backoff a `batch.capacity_wait_s` wait sleeps between re-launches of the same job ([#11352](https://github.com/2AMLogic/klayout-tools/issues/11352)). The schedule doubles from 30 s and otherwise stops at 10 min; with a cap it stops at the cap instead (a 60 s cap asks about once a minute), so a long wait is seldom asleep when the fleet frees a reservation. Unset (or `null`) keeps the 10-minute cap, exactly as before. The wait still ends at `capacity_wait_s`, the first re-launch is unchanged, and each delay is still jittered into 50–100 % of its nominal value. Every re-launch is a paid `launch --apply` that holds a counted reservation while the fleet decides ([#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)), so a low cap asks the fleet more often on behalf of other clients; 30 s is the floor because it is the schedule's own first retry. A value outside the range, a `bool`, a non-number or a non-finite number is rejected before any S3 write. Request only: there is no flag and no environment default. See "Capacity refusal and `batch_no_capacity`" below. |
 | `batch.launch_timeout_s` | number in `(0, 86400]` | How long **one** paid `launch --apply` command may run before the client [requests local cleanup](#paid-launch-cleanup) ([#11162](https://github.com/2AMLogic/klayout-tools/issues/11162)). Defaults to `900`; raise it when a busy fleet takes longer than that to admit a launch. It applies to every paid launch of the request (corner, deck list and sharded runs, and each re-launch during a capacity wait). `--wait-for-capacity` / `batch.capacity_wait_s` does **not** change it: that budget bounds the loop around the launch calls, not one call, so a long wait does not lengthen a call and a long call is not cut short by a short wait. It does not apply to the report-only `launch` that precedes a capped launch (`batch.max_launch_attempts`), which keeps 900 s. A call that runs out of time is reconciled as before: the job is used if the fleet shows it, else the run fails with `batch_launch_unknown`, and it is never launched again; the message states the value used. The `--batch-set` watch for a member still `pending` past `--wait-for-capacity` is separate and unchanged, so it can give up on a member whose launch command is still running. Unlike other request-only settings, it is **not** part of `request_sha256`, so a `--resume` or `--attach` may use another value. A value that is not a positive finite number up to 86400 (a `bool` or `null` included) is rejected before any S3 write. Request only: there is no flag and no environment default. |
-| `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. **`simlong` cannot run SG13CMOS5L** ([#12105](https://github.com/2AMLogic/klayout-tools/issues/12105)): the `sim` image does not carry that PDK, and naming the profile overrides the PDK-based route to the CMOS5L image. `simlong` with `models.pdk` `"ihp-sg13cmos5l"` or `"sg13cmos5l"` is refused before any S3 write or launch with `error.code: "batch_image_profile_invalid"`, on a submission, a `--dry-run` or a shard-map `--attach` that would launch an unstarted shard; the check does not read the image pointer. Omit `image_profile` (or select `"sim"`) and use `"ihp-sg13cmos5l"`. SG13CMOS5L has no long-running profile ([#12107](https://github.com/2AMLogic/klayout-tools/issues/12107)). |
-| `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
+| `batch.image_profile` | `"sim"`, `"simlong"` or `"simxlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"` or `"simxlong"`, the fleet runs the sim image with a longer whole-job ceiling: two hours for `simlong`, four for `simxlong` ([#10889](https://github.com/2AMLogic/klayout-tools/issues/10889); see "The `simxlong` profile" below for when to use it). The client reads the selected profile's ceiling from `BATCH_SIMLONG_MAX_JOB_SECONDS` or `BATCH_SIMXLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env`, requires that key, and sends `image_profile` in every job. **Neither long profile can run SG13CMOS5L** ([#12105](https://github.com/2AMLogic/klayout-tools/issues/12105)): the `sim` image does not carry that PDK, and naming the profile overrides the PDK-based route to the CMOS5L image. `simlong` or `simxlong` with `models.pdk` `"ihp-sg13cmos5l"` or `"sg13cmos5l"` is refused before any S3 write or launch with `error.code: "batch_image_profile_invalid"` and a message naming the profile, on a submission, a `--dry-run` or a shard-map `--attach` that would launch an unstarted shard; the check does not read the image pointer. Omit `image_profile` (or select `"sim"`) and use `"ihp-sg13cmos5l"`. SG13CMOS5L has no long-running profile ([#12107](https://github.com/2AMLogic/klayout-tools/issues/12107)). |
+| `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, `BATCH_SIMXLONG_MAX_JOB_SECONDS` for `simxlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, then `3600` for `sim` only (the harness's fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit. A `--dry-run` checks the limit once the provision script and job bucket resolve. If either is missing, a corner dry run can return `valid` without `job_ceiling` and a deck-list dry run fails. An equal or lower value is accepted and is the budget the bound is compared with. `$KLT_BATCH_MAX_JOB_SECONDS` is held to the same limit when it supplies the budget ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)): a value above the selected profile's configured limit is refused the same way, with a message naming the variable, its value, the profile and its limit, and an equal or lower one is the budget, reported with source `"env"`. A valid request value is used before the variable is read, so it takes precedence even when the variable is above the limit. The budget from the selected source must be a positive, finite number. When the request or the environment supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank, and `simxlong` requires its key to be a positive, finite number whatever budget the caller states (see "The comparison needs a usable fleet limit" below). Only a submission or a dry run is compared: `--attach` and collection are not, and a `--resume` with units still to dispatch is refused (see "Only a submission or a dry run is compared" below). |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split corner request reports `environment.remote` as an object carrying a `fleet[]` list (one block per job, even with `remote.hosts: 1`) with the `job_ids` / `runner_compatibility` / [`instance_time`](#batch-instance-time) roll-ups as sibling keys on that same object, beside `fleet`, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
 | `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` / [`instance_time`](#batch-instance-time) roll-ups beside it on `environment.remote`, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so for a corner request an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A deck list is the exception ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)): the cap slices it by count and never sizes slices by time, so every deck slice must fit the ceiling, and with a cap or `job_ceiling_check: "split"` in play a planned slice over the ceiling is refused with `batch_job_ceiling_exceeded`, even under `"warn"`, even when the cap is at least the deck count and leaves the list as one slice (the same list with no cap only warns). State a deck list's real whole-job bound with `batch.job_timeout_s`; a stated bound over the ceiling is still refused when a cap or `"split"` is in play (see "Deck-list jobs and the fleet's whole-job ceiling"). A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
 | `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. For a split deck list, a job still running when the client stops waiting for it keeps its slot, and a shard left without one reports `batch_concurrency_held`. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units (the resume's own harvest of finished shards, which launches nothing, is not bounded by it: it collects up to eight shards at a time, [#11772](https://github.com/2AMLogic/klayout-tools/issues/11772)). A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below its shard count -- a split deck list's slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)) or a corner split's (`remote.hosts`, `batch.max_units_per_job` or `job_ceiling_check: "split"`, [#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued shard. On retry the same minimum applies to the full recorded shard count, and raising the cap then resumes the map (the cap is not part of the request fingerprint); a corner shard-map `--attach` accepts a cap below the shard count and uses it to limit concurrent collection. After this check the client launches all eligible slices subject to profile capacity. A corner submit-only split must publish its initial shard map: if that write fails, the run exits `1` with `resume_fingerprint_mismatch` (the shard-map error code), launches nothing and keeps the completed run's record. |
@@ -3058,6 +3073,67 @@ map could launch a job twice. Keep the map and follow the
 for `--attach` and individual job IDs for
 `--job-status` and `--cancel`.
 
+<a id="blocking-shard-unconfirmed"></a>
+**A blocking sharded run names its unconfirmed jobs**
+([#12626](https://github.com/2AMLogic/klayout-tools/issues/12626)). A blocking
+run split over several jobs (corner `--hosts`, or a deck list under
+`max_units_per_job`) reports the shards that finished and exits `4`, so it has
+no error message to carry recovery commands. Its report lists every job left
+`launching` with `launch_outcome_unknown: true` in
+`environment.remote.unconfirmed_launches`, as `{"index", "job_id"}` objects in
+shard order. `index` is the row's index in `batch-shards.json` as this run left
+it. A corner `--resume` plans the unfinished units again and can renumber the
+row, so match a job across runs by its ID. The field is absent when no launch is
+unconfirmed. That includes a timed-out launch that the inventory or a status
+confirmed: the job is polled and collected as usual.
+
+After the report, stderr carries one notice, under `--format json` and `text`
+alike:
+
+```text
+klt sim: notice: 2 batch job(s) of this run have an unconfirmed paid launch: the launch command's outcome is unknown, and neither the fleet inventory nor a job status confirmed it. Each may still start: klt sim neither cancelled it nor launched it again. --resume with the same request, flags and -o directory checks each recorded job again and collects it once it is confirmed. While a launch stays unconfirmed, --resume submits nothing in its place.
+klt sim: notice: batch job klt-sim-0123456789ab (shard 0): check it with `klt sim grid.json --job-status klt-sim-0123456789ab`. To abandon it, run `klt sim grid.json --cancel klt-sim-0123456789ab`: that cancels this job only.
+klt sim: notice: batch job klt-sim-ba9876543210 (shard 3): check it with `klt sim grid.json --job-status klt-sim-ba9876543210`. To abandon it, run `klt sim grid.json --cancel klt-sim-ba9876543210`: that cancels this job only.
+klt sim: notice: after a cancel, repeat --job-status until the job reads cancelled, done, failed or timeout, then repeat the run with --resume, which submits a cancelled job's units as a new job. For later submissions, KLT_BATCH_MAX_LAUNCHES (for instance KLT_BATCH_MAX_LAUNCHES=1) sets how many launch commands one klt process runs at once: the shards of one request and the members of one --batch-set share it, and separate klt processes each have their own. A launch timeout alone does not show that this host was short of CPU or that the fleet refused the launch for capacity.
+```
+
+- **One line per job.** Each line names one job and its two commands, with the
+  request path quoted for a shell. Both commands read the fleet (bucket,
+  region, profile) from the request file, so they reach the fleet the job was
+  submitted to. If a flag overrode a `batch` field of that file, see the note
+  on a request copy in the [steps below](#split-submit-unconfirmed). No line
+  names a collected or running sibling, and none passes the shard map to
+  `--cancel`, which [cancels every uncollected job](#cancel-shard-map).
+- **Nothing is cancelled or launched again.** The exit code, the map rows and
+  the units' diagnostics (`lost_shard` for corners, `batch_launch_unknown` for
+  decks) are unchanged. The stderr hint to rerun with `--resume` still
+  prints for corners; this notice says what that resume does for these jobs.
+- **`--resume` keeps the job.** It checks the inventory and the job's status
+  again and collects the job once either confirms it. Until then it reports the
+  shard's units as errored, prints the notice again and submits nothing in
+  the job's place. A shard-map `--attach` that reads no state for the job
+  prints the notice too. After a cancel, a corner resume
+  [submits the shard's units as a new job](#resume-cancelled-shard) and a deck
+  resume [submits the cancelled job's decks](#resume-deck). A cancelled job
+  [can come back `running`](#cancel-can-come-back), so recheck `--job-status`
+  before resuming.
+- **A map `--resume` refuses**
+  ([which command](#incomplete-run-recovery-action)). The notice then names
+  the plain `--attach` of the map: it checks each recorded job, collects one
+  that ran and never submits a job in its place. Run a cancelled job's units
+  from a request narrowed to them.
+- **The launch limit.** The last line names `$KLT_BATCH_MAX_LAUNCHES`
+  ([launch limit](#launch-limit)). The limit is per `klt` process: the shards
+  of one request and the members of one `--batch-set` share it, and requests
+  started as separate `klt` processes are not held to one another's limit.
+  Submit them as one `--batch-set` to bound their launches together. A timeout
+  shows only that the launch command did not finish within
+  `batch.launch_timeout_s`. It does not show that the submitting host was
+  short of CPU, and it is not a capacity refusal, which has its own codes.
+- **`--batch-set`** prints no such notice. The set names each uncollected job
+  itself ([below](#submitting-a-set-of-requests---batch-set-2869)), and a
+  member's report still carries `unconfirmed_launches`.
+
 The shard map or single-job receipt records `launch_outcome_unknown: true`
 before the paid `launch` command runs, and clears it once the command reports
 success, a refusal, or a failure other than a timeout. A later write that
@@ -3123,7 +3199,10 @@ cannot reclaim
   `BATCH_MAX_CONCURRENT_INSTANCES` and the daily budget still do, so a
   launch can still be refused for the instance cap --
   `batch.capacity_wait_s` / `--wait-for-capacity` and
-  `--capacity-retries` apply to that refusal as to any other. The
+  `--capacity-retries` apply to that refusal as to any other. No profile
+  slice paces a set of on-demand jobs as it paces Spot ones, so **the
+  caller limits how many run at once** (see "The `simxlong` profile" below
+  for the multi-hour case). The
   pre-submit instance-memory assessment asks the fleet's `admission` for
   the job's own capacity, so its admitted set is the one `launch` would
   see, and its read cache is kept per capacity: a Spot assessment is never
@@ -4095,7 +4174,9 @@ klt checks that the resolved bucket and jobs prefix match the provisioner's lite
 If it cannot confirm the match, it exits before invoking the provisioner.
 `--cancel` conflicts (exit `2`) with `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`, a
 non-`batch` `--backend`, and `--batch-set`. To cancel every job of a sharded
-run at once, pass its shard map ([below](#cancel-shard-map)). A cancelled job read with `--job-status` reports
+run at once, pass its shard map ([below](#cancel-shard-map)); for every job of
+a stopped `--batch-set`, pass its set manifest
+([below](#cancel-set-manifest)). A cancelled job read with `--job-status` reports
 `terminal: true, known_state: true`; `--attach <job id>` or a blocking run on
 one fails fast with `error.code: "batch_job_cancelled"` instead of waiting on
 or collecting a job whose results will never come. `--attach <shard map>` on
@@ -4109,7 +4190,9 @@ the other shards' results ("Collecting a partial result",
 `klt sim [request.json] --cancel <dir>/batch-shards.json` cancels, one at a
 time, every job the map of a split corner or `decks` run records as possibly
 live. The bare name `batch-shards.json` or a path with a directory selects
-the map form. The file must be named `batch-shards.json`. Other bare names,
+the map form. The file must be named `batch-shards.json`. A file named
+`set-manifest.json`, with or without a directory, selects the
+[set form](#cancel-set-manifest) instead. Other bare names,
 including `nightly.json`, are job IDs. The flag conflicts above apply, and no
 `--list-jobs` is needed first. Stop the run that owns the map before cancelling: while a `klt
 sim` run on this host owns the map's directory, the command exits `1` with
@@ -4220,6 +4303,139 @@ authorizes nothing: `--resume` still reads each job's status, and replaces a
 cancelled one only while the fleet inventory lists no instance for it
 ([below](#resume-cancelled-shard)). Exit `0` here has the same limit as for one
 job ([a cancelled job can come back `running`](#cancel-can-come-back)).
+
+<a id="cancel-set-manifest"></a>
+**Cancelling every job of a stopped set**
+([#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)).
+A `--batch-set` client that is stopped leaves its jobs on the fleet. A
+member's `batch-receipt.json` names one job, so collecting job IDs from the
+receipts misses every earlier attempt of a retried member and all but one
+shard of a sharded one. The set's manifest lists them all in
+`requests[].job_ids`:
+
+```bash
+klt sim --cancel out/set-manifest.json --format json
+```
+
+`klt sim [request.json] --cancel <dir>/set-manifest.json` cancels, one at a
+time, every distinct job ID the manifest lists, whatever its member's `status`
+(`error`, `running`, `pass`, ...). A finished job is reported `finished` and
+keeps its result. Nothing is submitted or launched. The file must be named
+`set-manifest.json`; the bare name selects the file in the current directory
+and is never sent as a job ID. Stop the set first: a running set owns its
+manifest, wherever its members' directories are, and while it does, or while
+another `klt sim` run on this host owns the manifest's directory or one under
+it, the command exits `1` with `error.code: "outdir_locked"`. The flag conflicts above
+apply. Run the command from the directory the set was run from, so that a
+relative `requests[].dir` or `requests[].request` still names the member's
+directory or request file.
+
+**How klt verifies the fleet.** A version 1 set manifest records no destination.
+Before writing to the manifest or sending the first cancel, klt resolves one
+fleet as it would for a single job ID. The optional positional request,
+`$KLT_BATCH_*` settings and `batch-fleet.env` supply the destination, in that
+order. The provisioner's bucket and jobs prefix must match, and klt must know
+the region. Every member with jobs must pass the following checks.
+
+- **Local records.** In each member's `requests[].dir`, klt checks
+  `batch-receipt.json`, `batch-shards.json` and the earlier deck jobs in
+  `batch-deck-jobs.json`. A newer run can replace a receipt or shard map,
+  leaving the archive as the only record of a job's region. For jobs in
+  that member's `job_ids`, the jobs prefix, region, profile and bucket
+  digest must agree wherever recorded, including in each job's `location`.
+  Unrelated archived jobs do not select the fleet.
+- **Member requests.** klt resolves each readable `requests[].request` as
+  it did for submission. For example, a member without a `batch.profile`
+  inherits `$KLT_BATCH_PROFILE`, then `BATCH_SUBMIT_PROFILE` from
+  `batch-fleet.env`, then the default profile. A positional request cannot
+  override a conflicting member profile. The bucket can come from
+  `$KLT_BATCH_JOB_BUCKET`. klt reads fleet defaults beside each member's
+  provision script, set in the request or by `$KLT_BATCH_PROVISION_SCRIPT`.
+  Restore any edited requests and the original settings before cancelling.
+- **Region.** A member's record or request must establish the region.
+  A launch refused for capacity leaves no receipt for that job. If the
+  request leaves the region to the environment, another member's record can
+  establish it only if that member also relied on the environment and used
+  the same provision script setting. Checking the store alone cannot tell
+  where an instance runs. In the wrong region the provisioner can report
+  `cancelled` while the instance keeps running.
+- **Job store.** A corner receipt omits the bucket. If a job's own records
+  and the member's explicit request settings together leave its bucket or
+  prefix unknown, klt checks for that job's `job.json` in the resolved store
+  with a read-only S3 `HeadObject` request. This includes earlier attempts
+  absent from the latest receipt. Current defaults alone cannot prove the
+  store used at submission. An unavailable request requires a recorded
+  region and the same store verification for each job.
+
+The command exits `1` without cancelling or writing anything in these cases.
+
+- `batch_set_manifest_invalid` means the supplied path cannot be opened or
+  the manifest is malformed or inconsistent. klt requires schema version
+  `1`, each member's `index` to match its position, a nonempty `request`
+  and a list of distinct valid `job_ids`. Both a non-null `job_id` and
+  every saved `cancel` record's ID must occur in that member's list.
+  Saved records must have valid, consistent fields and at most one entry
+  per job in a member. Duplicate JSON keys and non-finite numbers are
+  rejected throughout the manifest.
+- `batch_set_destination_unverified` means a destination conflicts, a
+  required file is unreadable, a region is unknown, or a required
+  `job.json` check failed or found no job. If members used different
+  fleets, cancel each job separately with `--cancel <job-id>` on its own
+  fleet.
+- The single-job check also refuses a bucket or jobs prefix that differs
+  from the provisioner's own.
+
+Each job is cancelled through the single-job path, with the per-job store
+check before each send. One job's failure does not stop the rest, and a run
+sends each cancel once. `jobs[].outcome` and `resolved` mean what they do for
+a [shard map](#cancel-shard-map): `cancelled` and `finished` are resolved,
+`nothing_to_cancel` only with a terminal `status_state`, and `unterminated`,
+`failed` and `unknown` are not. The envelope (stdout, for exit `0` and `4`
+alike):
+
+| Field | Description |
+| ----- | ----------- |
+| `schema_version` | `1` |
+| `manifest_path` | The manifest path as given |
+| `status` | `"complete"` when every job is resolved and recorded, else `"incomplete"` |
+| `bucket`, `region` | The resolved destination |
+| `attempted`, `unresolved` | Cancels sent by this run; entries of `jobs[]` not resolved |
+| `unresolved_job_ids`, `unrecorded_job_ids` | The jobs that still need attention: not resolved, and those whose outcome could not be written to the manifest |
+| `jobs[]` | One per distinct job ID, in manifest order: `index` and `request` (the first member listing it), `member_status` (that member's `status`), `job_id`, `job_uri`, `outcome`, `attempted` (`false` if this run sent no cancel), `resolved`, `recorded`; and when present `attempted_at`, `detail`, `error_code`, `status_state`, `hint`, `warnings`, `unterminated_instances`, `previous_outcome`, `record_error` |
+| `skipped[]` | A later member's listing of a job an earlier member lists: `index`, `request`, `member_status`, `job_id`, `reason` (`"listed by member N"`). The job is sent once |
+
+Exit `0` means `status: "complete"`; exit `4` means `"incomplete"`; `1` is a
+refusal before any cancel; `2` a usage error. The text format prints one line
+per job with its member and outcome, the totals, and the IDs that still need
+attention.
+
+**The manifest keeps the outcomes.** Each member gains a `cancel` list with
+one record per job of its `job_ids` that was sent (`job_id`, `attempted_at`,
+`outcome` and the detail fields), written as `unknown` before the command is
+sent and again with the result, so an interrupted cancel leaves a true record.
+No other field changes: `status`, `job_id`, `job_ids`, `attempts` and `dir`
+stay as the set left them, as do the file's permissions, and each write starts
+from the manifest on disk. If a write fails, the remaining jobs are still cancelled, and the report names
+the unrecorded IDs with their outcomes. Before each send klt rereads the
+manifest. If it no longer lists the job under the same member and request,
+because the set was run again, the job is reported `failed` with
+`attempted: false` and `record_error`, and nothing is sent for it. A new run
+of the set writes a new manifest, without the `cancel` records of the old
+one's jobs.
+
+**Running it again** sends nothing for a job whose record is resolved and
+sends the cancel again for every other one, `unknown` included, with the
+earlier result as `previous_outcome`. For a set whose job A had finished,
+whose job B was refused with nothing to cancel while still `pending`, and
+whose job C was cancelled, the first run exits `4` and names B; a repeat
+sends only B; and once B is resolved, a further repeat sends nothing and
+exits `0`. Exit `0` has the same limit as for one job
+([a cancelled job can come back `running`](#cancel-can-come-back)), and the
+records authorize nothing: `--resume` of the set reads each member's own
+state as before.
+
+Jobs a member's `batch-shards.json` names but the manifest does not are not
+covered; cancel such a member's map [as above](#cancel-shard-map).
 
 **List jobs on the fleet.** Run `klt sim --list-jobs --format json` to see
 which jobs have pending or running instances and how much fleet capacity
@@ -5186,7 +5402,9 @@ made. Things worth knowing:
   say, and `--batch-set` members share the limit. The default is half of the
   process's subprocess slots, which number the host's CPU count held between 2
   and 8: **1** on a host with up to 3 CPUs, **2** on 4 or 5, **3** on 6 or 7,
-  and **4** from 8 CPUs up. `$KLT_BATCH_MAX_LAUNCHES` (a positive integer;
+  and **4** from 8 CPUs up. The count is the host's (`os.cpu_count()`), not a
+  cgroup CPU quota, so set the variable yourself on a client limited to fewer
+  cores. `$KLT_BATCH_MAX_LAUNCHES` (a positive integer;
   blank counts as unset) overrides it. A value above one less than the
   subprocess slots is lowered to that, so a status poll always has a slot. A
   value that is not a positive integer is a configuration error, reported before
@@ -5197,6 +5415,8 @@ made. Things worth knowing:
   trade-off:** a launch command can take minutes, so with capacity free a large
   `--hosts` or `--batch-set` run now launches its jobs more slowly (up to 8
   commands ran at once before). Raise the variable on a host with CPU to spare.
+  A blocking sharded run that ends with unconfirmed launches
+  [names the variable](#blocking-shard-unconfirmed) beside its recovery commands.
   Time queued counts against `capacity_wait_s`, but the queue never ends a
   launch: a job whose budget ran out while queued still gets its attempt. Under
   `--batch-set`, a job queued before its first attempt is not counted as stuck
@@ -5359,8 +5579,16 @@ made. Things worth knowing:
   `error.pool_error_counts`: `(limit spot_pools, pool errors:
   InsufficientInstanceCapacity=2, SpotInstanceCountLimitExceeded=1)`. They
   are omitted when it printed none, and for every other limit. The counts
-  are per error code and never name a subnet. A refusal that carries no such
-  evidence leaves both lines as they were.
+  are per error code and never name a subnet.
+- **The last refusal of each pass** (#12618). On a blocking corner or Monte
+  Carlo run, the shard's end-of-pass line also prints the provisioner's last
+  reason, even with `--wait-for-capacity 0`. For a shared vCPU budget, this
+  includes the running, in-flight, requested and limit figures when supplied.
+  The client fits the reason to one line, omitting the middle beyond 2000
+  characters. Backoff and heartbeat lines stay brief. The matching
+  `batch-shards.json` row keeps the full redacted text in
+  `last_capacity_refusal` while the job stays `submitted`. A later refused
+  pass replaces the text for that job. A successful launch clears it.
 - **A single job's wait is reported too**
   ([#10649](https://github.com/2AMLogic/klayout-tools/issues/10649)). A launch
   that runs alone -- `--submit-only` on an unsharded request, the blocking
@@ -6416,13 +6644,28 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `klt sim: batch job <id> (<request>): submitted`, and a resume announces
   itself the same way (`klt sim: <request>: job interrupted (Spot reclaimed);
   resuming member (retry 1 of 2) in 5s`). The aggregate envelope is
-  unchanged.
+  unchanged. The set owns this file until it ends
+  ([#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)): a second
+  set that would write the same manifest, or one started while `--cancel` is
+  working through it, exits `1` with `error.code: "outdir_locked"` before it
+  submits anything. Two sets that start from requests in the same directory
+  share the default manifest, so give each its own `-o`. If the manifest path
+  is a symbolic link, the set exits `1` before launching any member. Choose
+  another output directory so the set can lock and replace its manifest.
 - **After a killed client.** If the client is killed mid-wait (for example by
   a caller timeout), the manifest keeps the last state it wrote: the request
   stays `running`, and `job_id` is `null` for a request with more than one
   shard job (the ids are in `job_ids`). The manifest is not rewritten on
   resume-time inspection; `--resume` ignores the manifest status and
   re-derives each request's state from its own `batch-shards.json`.
+- **Cancelling a stopped set.** A stopped client leaves its jobs on the
+  fleet, and a retried or sharded member has more jobs than its
+  `batch-receipt.json` names. `klt sim --cancel <outdir>/set-manifest.json`
+  cancels every job in `requests[].job_ids`, records each outcome in the
+  manifest and exits `4` until all are settled; repeating it retries only the
+  unsettled ones
+  ([Cancelling every job of a stopped set](#cancel-set-manifest),
+  [#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)).
 - **Batch only, never local.** The backend is forced to `batch` (`--backend`
   other than `batch` is a usage error, exit `2`); a refused or failed request is
   reported, never re-run on local ngspice. `--plot` and `--op-lint` cannot be
@@ -6705,18 +6948,21 @@ the fleet's own, and that one is the limit that loses results when it is hit
 | --- | --- | --- | --- |
 | `options.timeout_s` (default `120`) | The request | **One unit** (one corner or Monte Carlo sample) on the job instance | That unit is killed and reported with its own timeout diagnostic. The other units still run. |
 | `options.wall_clock_budget_s` | The request | The **in-worker dispatch loop**: the job's own `klt sim --backend local-parallel` stops starting units once the budget is spent, and writes a complete report with the rest marked `budget_exceeded` | Only applies if the worker reaches that point. It does **not** save a report when the fleet kills the enclosing job first. `--budget-s` overrides it and is written into the request the job receives ([#3167](https://github.com/2AMLogic/klayout-tools/issues/3167)). |
-| Fleet whole-job ceiling (reported as `max_job_seconds`) | 2am's fleet: the selected `batch.image_profile`'s `MaxJobSeconds` (`BATCH_MAX_JOB_SECONDS` for `sim`, `BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`; `3600` when the tag is absent) | The **whole job**. The harness kills the job command at this age, and the instance powers off soon after. | `status.json` reports `state: "timeout"`, `exit_code: 124`. The client recovers graded corners, Monte Carlo samples and decks whose completion records verify. Other units receive `batch_job_timeout`. See “Failed jobs” below. |
+| Fleet whole-job ceiling (reported as `max_job_seconds`) | 2am's fleet: the selected `batch.image_profile`'s `MaxJobSeconds` (`BATCH_MAX_JOB_SECONDS` for `sim`, `BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, `BATCH_SIMXLONG_MAX_JOB_SECONDS` for `simxlong`; `3600` when the tag is absent) | The **whole job**. The harness kills the job command at this age, and the instance powers off soon after. | `status.json` reports `state: "timeout"`, `exit_code: 124`. The client recovers graded corners, Monte Carlo samples and decks whose completion records verify. Other units receive `batch_job_timeout`. See “Failed jobs” below. |
 
 **The request field is the client's budget; the fleet's profile is the kill.**
 `batch.max_job_seconds` only changes the number the pre-submit check compares
 the bound against. The kill is the fleet's: the harness stops the job at the
 selected `batch.image_profile`'s `MaxJobSeconds`, which 2am's fleet writes
 from that profile's `batch-fleet.env` key (`BATCH_MAX_JOB_SECONDS` for `sim`,
-3,600 s; `BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, 7,200 s). No request
-key raises it, so `simlong` is the longest ceiling a `klt sim` job can run
+3,600 s; `BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, 7,200 s;
+`BATCH_SIMXLONG_MAX_JOB_SECONDS` for `simxlong`, 14,400 s). No request
+key raises it, so `simxlong` is the longest ceiling a `klt sim` job can run
 under, and a one-unit job's bound (`options.timeout_s + 120`) fits it only
-with `options.timeout_s` at most `7200 − 120` s
-([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)). A unit
+with `options.timeout_s` at most `14400 − 120` s (`7200 − 120` s under
+`simlong`;
+[#10328](https://github.com/2AMLogic/klayout-tools/issues/10328),
+[#10889](https://github.com/2AMLogic/klayout-tools/issues/10889)). A unit
 that needs longer is killed at the ceiling and reports no measurement values,
 whatever `options.timeout_s` or `max_job_seconds` say: what can change that
 is the deck (a shorter transient, relaxed tolerances). For a clocked RC deck,
@@ -6726,31 +6972,43 @@ Because a higher request value could only hide it, a `batch.max_job_seconds`
 above the selected profile's configured limit is refused before any S3 write
 or launch, under every `job_ceiling_check`, with `error.code:
 "batch_image_profile_invalid"` and a message naming the request value, the
-profile and its limit. A `--dry-run` on a host with the fleet config refuses
-the same way; an equal or lower value is accepted and is the budget the bound
-is compared with.
+profile and its limit. A `--dry-run` applies the same limit when the provision
+script and job bucket resolve. The client uses an equal or lower value
+as the budget for the comparison.
 
 **The environment fallback is held to the same limit**
 ([#10357](https://github.com/2AMLogic/klayout-tools/issues/10357)).
 `$KLT_BATCH_MAX_JOB_SECONDS` changes the same client-side number and nothing
-on the fleet. When it supplies the budget -- the request sets no
-`batch.max_job_seconds` -- and it is above the selected profile's configured
-limit, the submission and a `--dry-run` on a host with the fleet config are
-refused the same way, with the same `error.code` and a message naming the
-variable, its value, the profile and its limit. An equal or lower value is
-the budget, reported with `max_job_seconds_source: "env"`. A valid request
-value is used before the variable is read, so it takes precedence even when
-the variable is above the limit.
+on the fleet. When the request omits `batch.max_job_seconds`, the client
+checks the environment budget against the same limit. A higher value raises
+the same error naming the variable, its value, the profile and its limit.
+The client reports an equal or lower budget with
+`max_job_seconds_source: "env"`. A valid request value takes precedence
+even when the variable is above the limit.
 
-**The comparison needs a usable fleet limit.** That is the selected
-profile's key in the `batch-fleet.env` beside the provision script
-(`BATCH_MAX_JOB_SECONDS` for `sim`, `BATCH_SIMLONG_MAX_JOB_SECONDS` for
-`simlong`) giving a positive, finite number. Where there is none -- a host
-without the fleet config, a `sim` profile whose key is absent, or a key whose
-value is not a positive, finite number -- a request or environment budget is
-compared with no limit and accepted (`simlong` still requires its key to be
-present and nonblank). The other batch verbs select no `klt sim` profile and
-are unchanged.
+**The comparison needs a usable fleet limit.** The client first resolves
+the provision script and job bucket (see `batch.provision_script_path` and
+`batch.bucket` above). If either is missing, a corner `--dry-run` checks the
+request and can report `status: "valid"` without `job_ceiling`. In that case
+the client has not checked the fleet ceiling. A deck-list `--dry-run` and
+any submission fail with an error naming the missing setting.
+
+Once both settings resolve, the client reads the selected profile's limit
+from `batch-fleet.env` beside the provision script. For `sim` and `simlong`,
+it compares a request or environment budget against the limit only when
+the profile's key (`BATCH_MAX_JOB_SECONDS` for `sim` or
+`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`) gives a positive, finite
+number. `simlong` still requires a nonblank value.
+
+**Planning a `simxlong` job requires a positive, finite limit**
+([#10889](https://github.com/2AMLogic/klayout-tools/issues/10889)). Once the
+script and bucket resolve, submissions and both kinds of dry run reject a
+missing, blank or invalid `BATCH_SIMXLONG_MAX_JOB_SECONDS`, even when the
+request or environment supplies a budget. The error names the key and has
+`error.code: "batch_image_profile_invalid"`. Update the fleet checkout
+beside the provision script. Older checkouts lack this key and run an
+unknown profile under the 3,600 s `sim` ceiling, which would cut a four-hour
+job short after one hour.
 
 **Only a submission or a dry run is compared.** A job already submitted stays
 collectable from a shell whose budget is above the limit. `--attach` (a job id
@@ -6887,12 +7145,13 @@ report that carries `job_ceiling` carries it:
 | `observed_at` | the admission document's own timestamp; the inventory at query time, not a reservation |
 | `warning` | present unless `fits` is `"all"`: names the demand, the pool and its origin, and the admitted range with its largest type |
 
-The fleet sets the `simlong` ceiling to 7,200 seconds and the ordinary sim ceiling
-to 3,600 seconds. With one corner at `options.timeout_s: 4000`, the 4,120-second
+The fleet sets the ordinary sim ceiling to 3,600 seconds, the `simlong` ceiling
+to 7,200 seconds and the `simxlong` ceiling to 14,400 seconds. With one corner at
+`options.timeout_s: 4000`, the 4,120-second
 bound fits `simlong`. With `batch.job_ceiling_check: "enforce"`, the default
 profile refuses that request. `job_ceiling.image_profile` identifies the selected
 profile in preflight, and `environment.remote.image_profile` records the selection
-in the simulation report. It identifies the request’s profile, and `simlong`
+in the simulation report. It identifies the request’s profile, and `simxlong`
 is the longest ceiling the verb can select: a `batch.max_job_seconds` above
 the selected profile's limit is refused rather than accepted as a larger
 ceiling ("Three budgets, and the fleet's whole-job ceiling"). Longer jobs have
@@ -6900,6 +7159,48 @@ more exposure to Spot reclaim, which has been observed after 60–70 minutes.
 For a run that must not be lost to a reclaim, `batch.capacity: "on-demand"`
 keeps it on capacity Spot cannot reclaim ("On-demand capacity" under "Batch
 backend").
+
+**The `simxlong` profile** ([#10889](https://github.com/2AMLogic/klayout-tools/issues/10889)) is for **one unsplit
+transient that does not fit `simlong`**: a single unit that needs more than
+`simlong`'s 7,080 seconds. With the client's 120-second reserve, one unit can
+run for up to 14,280 seconds (`options.timeout_s: 14280`); under
+`batch.job_ceiling_check: "enforce"`, `14281` is refused with
+`batch_job_ceiling_exceeded`.
+
+```json
+{
+  "backend": "batch",
+  "batch": {"image_profile": "simxlong", "capacity": "on-demand", "job_ceiling_check": "enforce"},
+  "options": {"timeout_s": 14280}
+}
+```
+
+- **It is not for a grid of short points.** Under this profile a job may
+  hold a whole instance for up to four hours; a grid of short points belongs
+  on `sim` or `simlong`, split across jobs.
+- **The ceiling is a limit, not an expected run time.** A job that finishes
+  in two hours costs two hours. A unit that needs more than 14,280 seconds is
+  killed at the ceiling and reports no measurement values; no request key
+  raises it.
+- **A Spot reclaim restarts the run from its first point**, and a longer run
+  has more exposure to one. Spot remains the default for this profile as for
+  the others. For a multi-hour run that must not be lost, set
+  `batch.capacity: "on-demand"`.
+- **On-demand jobs are not paced by the fleet's vCPU bounds.** The profile's
+  own vCPU slice and the shared vCPU budget apply to Spot launches only, so a
+  caller starting several on-demand `simxlong` jobs must limit how many run
+  at once itself. `batch.max_concurrent_jobs` does that only within one
+  sharded run; it does not bound separate `klt sim` calls. `klt sim` adds no
+  limit of its own.
+- **SG13CMOS5L still has no long-running profile**
+  ([#12107](https://github.com/2AMLogic/klayout-tools/issues/12107)):
+  `simxlong` runs on the `sim` image, as `simlong` does, and is refused with
+  that PDK (see `batch.image_profile` above).
+- **Check `job_ceiling` in the `--dry-run --format json` output.** With a
+  provision script, a job bucket and no request or environment budget,
+  a fleet limit of 14,400 seconds yields `image_profile: "simxlong"`,
+  `max_job_seconds: 14400` and `max_job_seconds_source: "fleet_config"`.
+  A corner report without `job_ceiling` leaves the fleet limit unverified.
 
 **Stating the bound: `batch.job_timeout_s`**
 ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). The serial
@@ -7045,8 +7346,8 @@ before its first S3 write
   ([#2727](https://github.com/2AMLogic/klayout-tools/issues/2727)). So
   `ihp-sg13cmos5l` is accepted on `batch` but still refused on `remote`.
   **SG13CMOS5L on `batch` needs `models.pdk: "ihp-sg13cmos5l"`** to select
-  its separate image profile; **`batch.image_profile: "simlong"` cannot run
-  SG13CMOS5L** and is refused (see that key above). The default image pointer's
+  its separate image profile; **`batch.image_profile: "simlong"` or
+  `"simxlong"` cannot run SG13CMOS5L** and is refused (see that key above). The default image pointer's
   variant inventory omits SG13CMOS5L. When that inventory is available, submission with the
   family name `sg13cmos5l` is refused before any upload or launch and the
   message recommends `ihp-sg13cmos5l`
@@ -8306,6 +8607,7 @@ release segment:
 | `options.osdi_preload` | `options.osdi_preload` is set and non-empty | `0.7.0` |
 | `osdi_pdk_relative` | The worker receives a PDK-relative preload object. The mandatory preflight checks the installed CLI. | `0.9.3` release segment |
 | `filesource_data` ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656)) | The job ships a `filesource` data file. The mandatory preflight checks that the installed CLI links it. | `0.10.15` release segment |
+| `options.report_terminals` ([#12543](https://github.com/2AMLogic/klayout-tools/issues/12543)) | The request selects [flattened device terminals](#flattened-device-terminals). Batch and remote also probe the worker CLI because older builds silently ignore the option. | `0.10.19` release segment (**mandatory**) |
 | `checks.terminal_voltage` ([#12146](https://github.com/2AMLogic/klayout-tools/issues/12146)) | `checks.terminal_voltage` is declared; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would not run the check). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `decks[].reduce` ([#12336](https://github.com/2AMLogic/klayout-tools/issues/12336)) | a `decks[]` entry declares `reduce`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would skip the reduction and return the rawfiles). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `options.require_model_library_closure` ([#12406](https://github.com/2AMLogic/klayout-tools/issues/12406)) | `options.require_model_library_closure` is `true`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`). A development build can share the release segment, so the worker's own report is also probed for `environment.model_library_closure` before launch. See [Requiring closure reporting](#requiring-closure-reporting) | `0.10.17` release segment (**mandatory**) |
@@ -8491,9 +8793,9 @@ re-run the request or raise the budget rather than to update the image.
   A `mismatch` under the default `enforce` is refused as
   `batch_runner_version_mismatch` instead, with no `published_runner`; the
   client and published runner versions are in the error message
-  ([#4680](https://github.com/2AMLogic/klayout-tools/issues/4680)). A host with no resolvable
-  batch configuration (no bucket or provision script) skips the check and
-  dry-runs as before. Since [#5674](https://github.com/2AMLogic/klayout-tools/issues/5674) the
+  ([#4680](https://github.com/2AMLogic/klayout-tools/issues/4680)). If the bucket or
+  provision script cannot be resolved, a corner dry run skips the check
+  and a deck-list dry run fails. Since [#5674](https://github.com/2AMLogic/klayout-tools/issues/5674) the
   dry run is not limited to the runner gate: when the batch configuration
   resolves it also runs the submit path's own ceiling/split plan
   (`plan_batch_job`), so a malformed `max_units_per_job` (or one combined
@@ -8511,7 +8813,7 @@ re-run the request or raise the budget rather than to update the image.
   value produces the submit path's error even without a bucket or provision
   script (for example, `batch_max_concurrent_jobs_invalid`)
   ([#6437](https://github.com/2AMLogic/klayout-tools/issues/6437)).
-  A host without fleet configuration skips the plan and can report
+  A corner dry run without fleet configuration skips the plan and can report
   `status: "valid"` with malformed `poll_interval_s` or `poll_timeout_s`.
   These two fields are parsed only after the provision script and bucket resolve.
   `options.initial_conditions` has no
@@ -9152,6 +9454,53 @@ copies under `DIR` (one `DIR/<job_id>/` subdirectory per shard when
 `--portable-paths`. This works for any run that produced a simulator report,
 including failed corners and exit-3/4 jobs.
 
+<a id="resume-kept-shard-files"></a>
+**A shard's directory is the same on every run**
+([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). A partial
+sharded run without `--resume` writes no checkpoint, so `--resume` reads an
+already collected shard's results again. The resumed report and later
+replays from `batch-complete.json` keep the original paths under
+`DIR/<job_id>/`. No second copy appears at `DIR/<corner-dir>/`. An unsharded
+job still installs directly under `DIR`.
+
+Before downloading a shard's outputs, klt lists the keys, sizes and ETags in
+the job's `outputs/artifacts/` and hashes the local files. It skips up to
+2000 files whose sizes and hashes match. It downloads the job's report and
+all other files, including missing or unverifiable ones. For example, klt
+usually downloads `corner.cir` again because localizing the netlist include
+for this host changed the deck.
+
+For a single upload, klt compares the file's MD5 to the object's ETag. For a
+multipart upload, it tries common part sizes (starting with the AWS CLI's
+8 MiB default) and compares the MD5 of the parts' MD5s. If the listing is
+unavailable, the ETag uses another format, or no part size matches, klt
+downloads the affected files into the same directory.
+
+After the transfer, klt checks the excluded files again against the same
+listing. If one changed or disappeared, klt retries the download once with
+that file included. If a replacement is missing or another excluded file
+changes during the retry, collection fails before klt saves the shard's
+results. Reused engine logs still supply abort causes for errored corners.
+
+`DIR` itself may be a symlink. `DIR/<job_id>/` may not: klt creates that
+directory, and a symlink there could lead to another run's output. If klt finds
+one before, during or after a download, it does not install files through it.
+The shard's units are reported as not collected and its finished job is not run
+again. Move the link away and re-run with `--resume` to collect them.
+
+If a file the job reported is no longer in the job's outputs, klt does not
+report a local file at the same path as the job's, because it has nothing to
+check it against. The path becomes `null` and the corner carries an
+`artifact_not_retained` warning. The local file is left unchanged.
+
+This also applies to completed corners recovered from a timed-out shard.
+Each corner still needs a valid completion record, and every file it names
+must match the recorded SHA-256, including files reused in place.
+
+A client older than this change installed a harvested shard's files at
+`DIR/<corner-dir>/`. Those files are neither moved nor removed, and a report
+or completed-run record that client wrote keeps naming them.
+
 What comes back for a kept corner, per corner directory: `corner.cir`, the
 engine log (`ngspice.log` / `xyce.log`) and, when the request needs them,
 `.spiceinit`, a generated netlist, the waveform files and, for a corner
@@ -9184,6 +9533,16 @@ the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/79
   started an engine (`budget_exceeded`, `lost_shard`, ...) does not get one.
   The tail of the engine log for a *failed job* is still surfaced in the job's
   `batch_job_failed` message as before.
+
+- **Any other missing file is stated too**
+  ([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). A deck,
+  waveform or other reported file that this collection neither downloaded nor
+  verified in place is reported as `null`, in `artifacts.*` and in
+  `passes[].raw`. The corner carries one `warning` diagnostic,
+  `artifact_not_retained`, whose `fields` lists the cleared paths. Its
+  measurements and `status` do not change. A missing log keeps its path and
+  the `engine_log_not_retained` note above. A missing `values.json` is
+  cleared without a diagnostic (see "Values artifact").
 
 - **The worker's own `report.json` is not installed**
   ([#11407](https://github.com/2AMLogic/klayout-tools/issues/11407)). The job
@@ -17154,6 +17513,106 @@ only a rawfile whose extraction failed stays, as the evidence behind its
 - Inside `analysis_steps[]` (exit 1): no per-step stress is implemented.
 - AC/noise/DC analyses; one window per entry.
 
+## Flattened device terminals
+
+Use `options.report_terminals` to see which nodes ngspice connects to a device
+inside a subcircuit. For example, save this body as `body.cir`. The top-level
+source `Vsub` drives `sub!`, but the name inside `blk` is local to each call.
+
+```spice
+.model nm nmos level=1
+.subckt blk a b
+R1 a b 10k
+C1 b 0 1p
+M2 a b 0 sub! nm w=1u l=10u
+.ends
+V1 n1 0 1
+X1 n1 n2 blk
+RL n2 0 1k
+Vsub sub! 0 0
+```
+
+Save the request as `request.json` and run `klt sim request.json --format json`.
+
+```json
+{
+  "netlist": "body.cir",
+  "analysis": {"kind": "op"},
+  "options": {"report_terminals": ["X1.M2"]}
+}
+```
+
+The first entry in `corners[0].report_terminals` shows that the bulk resolves
+to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
+`sub!`. Passing it as a port also works. Change the declaration to
+`.subckt blk a b sub!` and the call to `X1 n1 n2 sub! blk`.
+
+```json
+{
+  "instance": "X1.M2",
+  "status": "matched",
+  "elements": [{
+    "path": "x1.m2", "kind": "m", "model": "nm",
+    "terminals": [
+      {"position": 1, "name": "drain", "node": "n1"},
+      {"position": 2, "name": "gate", "node": "n2"},
+      {"position": 3, "name": "source", "node": "0"},
+      {"position": 4, "name": "bulk", "node": "x1.sub!"}
+    ]
+  }]
+}
+```
+
+- Supply a non-empty array of non-empty path strings. Paths match without
+  regard to case. Each corner returns one entry per path in request order.
+  A subcircuit path selects all its descendants. For example, `X1` selects
+  all three elements inside it and excludes `X10`. The `X` calls themselves
+  disappear when ngspice flattens the circuit. Calls and primitive devices
+  require their full names, including any dots. Selecting `X1.M2` excludes a
+  sibling named `X1.M2.copy`. Use `X1` to select both. A separate call named
+  `X1.mos` is not part of `X1`. The report omits resistors, capacitors and
+  inductors that ngspice ignores because their cards end after the nodes.
+  For example, `Rb sub! 0` is ignored and `Rb sub! 0 r=1k` is included.
+- Each element gives its hierarchical `path`, card letter `kind`, model as
+  listed (`null` for a device without a model), and all terminals in card
+  order. Positions start at 1. Only fixed terminal roles get a `name`. The
+  fourth node of a MOS is named `bulk` for a planar `nmos`/`pmos` level, and
+  has no name for an SOI level (the back gate), a VDMOS (the junction
+  temperature) or an unrecognized level. A diode's optional temperature
+  node has no name either.
+  For example, selecting `x1.xr` can return an OSDI element `x1.xr.nr1`
+  whose second terminal is `{"position": 2, "node": "x1.sub!"}`. Internal
+  nodes such as `x1.xr.dt` are included too.
+- An unconnected XSPICE port retains its position with a JSON `null` node.
+  For example, `A1 din clk null null dout null ff` has
+  `{"position": 3, "node": null}` and `{"position": 5, "node": "dout"}`.
+  The disconnected ports share no net. A node named `null` on a resistor
+  remains the string `"null"`.
+- An unmatched path has `status: "unmatched"`, `elements: []` and a
+  `terminal_instance_unmatched` warning naming the path. If the listing is
+  missing, unreadable or truncated, or the corner never ran, every path has
+  `status: "listing_unavailable"` and `elements: null`. The corner emits a
+  `terminal_listing_unavailable` warning. The same happens when a flattened
+  name fits two different calls, such as a call `X1.X2` beside a call `X2`
+  inside `X1`, both to the same subcircuit.
+
+The report observes connectivity without grading the tie. Compare the
+returned nodes with the expected ones. The example has no graded checks,
+so a successful solve gives a passing corner and an overall `not_checked`
+(exit 4). The runner takes `listing expand` after corner setup and before the
+analysis, so nodes remain available if the solve fails. It also takes
+`listing logical`, which shows the calls and device names before flattening.
+It removes both after reading them, even with `options.keep_artifacts`.
+
+Use one ngspice `op`, `dc`, `ac` or `tran` analysis. Invalid selections,
+`analysis_steps`, `analysis.passes`, `twoport`, `decks`, `commands` and
+`engine: "xyce"` are refused before launch (exit 1). Batch and remote
+workers must support the option. Changing the selection invalidates
+`--resume` reuse. `klt sim-merge` keeps each corner's observations and
+`--regrade` records them for both attempts. Omitting the option adds nothing
+to the deck or report. `checks.terminal_voltage` still takes its own listing,
+now named `netlist.expanded.listing` instead of `terminal_voltage.listing`.
+
 ## Peak MOS terminal voltages against model ratings (`checks.terminal_voltage`)
 
 Issue [#12146](https://github.com/2AMLogic/klayout-tools/issues/12146).
@@ -17332,8 +17791,12 @@ expanded circuit listing:
 ```
 set filetype=ascii
 write terminal_voltage.raw all
-listing expand > terminal_voltage.listing
+listing expand > netlist.expanded.listing
 ```
+
+With `options.report_terminals`, the two features share a single
+`listing expand` taken before the analysis. The rawfile still uses the
+solver's samples before any `linearize`.
 
 The peaks are reduced from these inside the corner run. No `par()` expression or
 behavioral source is added, so ngspice's limit on probe expressions does not
@@ -22214,6 +22677,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `measurement_unevaluated` | **Emitted, never selectable.** A fourth route to `status: "inconclusive"` ([#11903](https://github.com/2AMLogic/klayout-tools/issues/11903)): an `optional` measurement that declared `on_absent: "inconclusive"` produced no value at this corner, so its `limits` were never evaluated; the message names the measurement(s). The entry itself stays `status: "absent"` with its `info` `measurement_absent` diagnostic, and no other measurement on the corner is distrusted. `severity: "warning"`, never `"error"`. See "Absence that must not read as a pass". |
 | `values_artifact_failed` | **Emitted, never selectable.** With `options.keep_artifacts`, the corner's `values.json` could not be written, so `artifacts.values` is `null` ([#11324](https://github.com/2AMLogic/klayout-tools/issues/11324)). The message carries the operating system error. `severity: "warning"`; measurements and `status` are unaffected. See "Values artifact" above. |
 | `engine_log_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, the corner reported no log or its reported log was absent from this job's collected files ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)). Added by the client after collection, so it never reaches `options.fail_on_diagnostic` matching. `severity: "info"`, never regrades the corner; additive `job_id` names the job (one per shard) whose `outputs/` prefix to inspect. Not emitted for a unit that never started an engine. See "Getting the per-corner deck and ngspice log through klt". |
+| `artifact_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, a file the corner reported (deck, waveform or another `artifacts.*` path, or a `passes[].raw`) was neither downloaded by this collection nor verified in the output directory ([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). Each such path is set to `null` and named in the additive `fields` array, e.g. `["artifacts.raw"]`. A local file at that path is left unchanged. Added by the client after collection. `severity: "warning"`, never regrades the corner; additive `job_id` names the job. The engine log has its own code, `engine_log_not_retained`. |
 
 **The `measurement` code's lookup is case-insensitive** (issue #2546): a
 `.meas`/`.measure` card's own name is folded to lower-case by both engines
@@ -23353,8 +23817,8 @@ that is not on it follows its own entry in the tables above, and one is
 known to take these literals where the fields above do not:
 
 - `batch.poll_interval_s` and `batch.poll_timeout_s` are refused when the
-  batch configuration resolves, before any S3 write. A `--dry-run` on a host
-  without a provision script and bucket does not parse them and can report
+  batch configuration resolves, before any S3 write. A corner `--dry-run`
+  missing the provision script or bucket skips these fields and can report
   `status: "valid"` (see the `--dry-run` flag above).
 
 ### Response
@@ -23532,6 +23996,7 @@ corner-sweep rollup fields above are declared.
 | `engine_killed_by_signal` | string \| null | Additive (issue #2848): the signal name (e.g. `"SIGKILL"`) when the engine process was killed by a signal the harness did not send; such a corner also carries an `engine_killed` error diagnostic. `null` otherwise, including on a harness `timeout`. |
 | `memory_kill`    | object           | Additive/optional (issue #8357): present only when `engine_killed_by_signal` is `"SIGKILL"` and a basis applied. Every record includes `basis`, `workers` and `host_memory_bytes`. Either basis includes `mem_per_worker_mb` when the request declares `options.mem_per_worker_mb`. Only `kernel_oom_counter` includes `oom_kill_delta`, the observed increase in the host cgroup's `oom_kill` count. The `declared_footprint_exceeds_host` basis records a probable memory kill when `workers x mem_per_worker_mb` exceeds `host_memory_bytes`. `workers` is the pool width (`environment.max_workers`); `host_memory_bytes` is `MemAvailable` (fallback `MemTotal`) as read when the pool was bound, `null` when unreadable. Neither basis names a victim unit or an RSS. See "Memory-kill classification" under "Execution backends". |
 | `measurements[]` | array\<object\>  | `name`, `value` (number, or `null` when unextractable), `unit`, `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` for an `optional` measurement with no value — issue #2925, `value`/`margin` `null`, info diagnostic `measurement_absent`; the entry stays `absent` under `on_absent: "inconclusive"` too, while the corner grades `inconclusive` — issue #11903 — and `"inconclusive"` when this value fell outside its declared plausibility bound — issue #2493), `margin` (`null` on that `"inconclusive"` path — `limits` never ran). An `options.fail_on_diagnostic` disqualification (issue #2492) leaves each measurement's own `status` alone — it applies to the whole corner — so a `pass` measurement inside an `inconclusive` corner is expected, and is exactly what the corner's marker diagnostic explains. Additive/optional (issue #2482, `analysis_steps[]` requests only): a step-scoped entry also carries `step` (its source step's name; its `name` is `<step>.<measurement>`), and any entry computed from other results carries `derived_from` (the `name`s of its inputs, in first-reference order). Absent for every scalar-`analysis` request. Additive/optional (issue #5731): a measurement expanded from a `{case}` template (`options.measurement_cases`) carries `case` (its scope string) on every result entry; absent for every request that declares neither the option nor a placeholder. Additive/optional (issue #2868): an entry declared with `crossings` carries `value` = the crossing count and a `crossings` object `{times, edges, truncated}` (see "Threshold-crossing time series" above); absent on every other entry and when no series was extracted. Additive/optional (issue #2947): an entry declared with `cycle_mean` carries `value` = the cycle-aligned mean and a `cycle_mean` object `{t_start, t_end, cycles_used}` (see "Cycle-aligned mean" above); absent on every other entry and when no mean was computed. Additive/optional (issue #3033): an entry declared with `energy` carries `value` = the net energy (J) and an `energy` object `{net, gross, recovered, charge, from, to}` (see "Source energy over a transient window" above); absent on every other entry and when nothing was extracted. |
+| `report_terminals` | array of objects | Present with `options.report_terminals`. One [flattened device terminal report](#flattened-device-terminals) per selected path. |
 | `steps`          | array\<object\>  | Additive/optional (issue #2482): present only on a corner of an `analysis_steps[]` request that was dispatched to the engine — one `{name, kind, status}` per declared step, in declaration order, `status` `"ok"` when that step's analysis produced its own plot and `"error"` otherwise (it failed, or the run was killed before reaching it). Absent for scalar-`analysis` requests and for corners that never started (`budget_exceeded`, `orphaned`, …). |
 | `diagnostics`    | array\<object\>  | `{ "severity": "error"\|"warning"\|"info", "code": "...", "message": "..." }` — see the classification table above. `"warning"` occurs for a recovered `singular_matrix`/`nonconvergence` (does not affect `status`) and for the two grading markers, `inconclusive` and `implausible_solution` (issues #2492/#2493) — neither marker *causes* the status by itself; each records which of the two reasons graded this corner `inconclusive`. `waveform_too_large` (issue #3211) and `noise_mechanism_incomplete` (issue #5553) are also always warnings. `dc_homotopy_recovery` records a completed DC stepping method at `"info"` severity. A few codes carry additional code-specific fields beside these three (additive, no `schema_version` bump): `timeout_budget_unreachable`'s `reached_s`/`fraction`, `timestep_too_small`'s `time_s`/`timestep_s`/`node` (issue #2918). Empty for a clean run. |
 | `artifacts`      | object           | `{"log": ..., "raw": ..., "waveform": ..., "deck": ...}`, each an absolute path or `null` (under `--portable-paths`, a path relative to the report's `outdir`, [#10968](https://github.com/2AMLogic/klayout-tools/issues/10968) — see `--portable-paths` above). All `null` unless `options.keep_artifacts` is true; `raw`/`waveform` additionally require `options.waveforms`. `deck` is the exact per-corner ngspice deck synthesized for this corner (`.lib`/`.temp`/`alter` lines included) -- the file ngspice actually consumed, not a hash of the unexpanded source netlist (see `environment.netlist_sha256` for that). Raw log text is **never** inlined into the JSON. Additive/optional (issue #5622): `raw_bytes` (integer, the rawfile's size in bytes) is present only when a rawfile was kept. Additive/optional (issue #1723): also carries `plots` (array of `{signal, path}`) when `--plot` was used and this corner's waveform rendered at least one signal. Additive/optional (issue #7866): `waveform_spectrum` (path to `waveform_spectrum.raw.json`, the per-frequency `Noise Spectral Density Curves` plot) on a `noise` corner whose rawfile was kept (`options.waveforms` + `options.keep_artifacts`); `null` when it was not produced, absent for every other corner -- see "Noise spectrum: `artifacts.waveform_spectrum`". |
@@ -23657,7 +24122,8 @@ the full reasoning):
 persistent artifacts -- `options.keep_artifacts`, `--resume` (the
 checkpoint), `--plot` (the plot directory, also owned), or the
 `remote`/`batch` backends that collect results locally -- owns `--outdir`
-(default `.klt/sim/` next to the request) for the whole run. A second
+(default `.klt/sim/` next to the request) for the whole run. A `--batch-set`
+owns its `set-manifest.json`, and each member its own directory. A second
 cooperating run on the same directory (any relative or symlink alias of it)
 -- or on an ancestor or descendant of it -- fails immediately with error
 code `outdir_locked`: exit `1`, empty stdout, the standard error envelope on

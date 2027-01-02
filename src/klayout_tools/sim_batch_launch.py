@@ -227,6 +227,7 @@ class RefusalWait:
             f"{exc.detail} ({spent} after {attempts} launch attempt(s))",
             code=exc.code,
             recovery_hint=hint,
+            provisioner_reason=exc.provisioner_reason,
         ) from exc
 
     def backoff(self, exc: BatchError, delay: float) -> float:
