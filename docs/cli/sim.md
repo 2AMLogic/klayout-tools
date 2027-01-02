@@ -8530,6 +8530,7 @@ release segment:
 | `options.osdi_preload` | `options.osdi_preload` is set and non-empty | `0.7.0` |
 | `osdi_pdk_relative` | The worker receives a PDK-relative preload object. The mandatory preflight checks the installed CLI. | `0.9.3` release segment |
 | `filesource_data` ([#11656](https://github.com/2AMLogic/klayout-tools/issues/11656)) | The job ships a `filesource` data file. The mandatory preflight checks that the installed CLI links it. | `0.10.15` release segment |
+| `options.report_terminals` ([#12543](https://github.com/2AMLogic/klayout-tools/issues/12543)) | The request selects [flattened device terminals](#flattened-device-terminals). Batch and remote also probe the worker CLI because older builds silently ignore the option. | `0.10.19` release segment (**mandatory**) |
 | `checks.terminal_voltage` ([#12146](https://github.com/2AMLogic/klayout-tools/issues/12146)) | `checks.terminal_voltage` is declared; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would not run the check). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `decks[].reduce` ([#12336](https://github.com/2AMLogic/klayout-tools/issues/12336)) | a `decks[]` entry declares `reduce`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`, since an older worker would skip the reduction and return the rawfiles). A development build can share the release segment, so the worker's own CLI is also probed before launch | `0.10.17` release segment (**mandatory**) |
 | `options.require_model_library_closure` ([#12406](https://github.com/2AMLogic/klayout-tools/issues/12406)) | `options.require_model_library_closure` is `true`; checked before launch against the published batch image (**mandatory**: refused even under `runner_version_check: warn`). A development build can share the release segment, so the worker's own report is also probed for `environment.model_library_closure` before launch. See [Requiring closure reporting](#requiring-closure-reporting) | `0.10.17` release segment (**mandatory**) |
@@ -17435,6 +17436,106 @@ only a rawfile whose extraction failed stays, as the evidence behind its
 - Inside `analysis_steps[]` (exit 1): no per-step stress is implemented.
 - AC/noise/DC analyses; one window per entry.
 
+## Flattened device terminals
+
+Use `options.report_terminals` to see which nodes ngspice connects to a device
+inside a subcircuit. For example, save this body as `body.cir`. The top-level
+source `Vsub` drives `sub!`, but the name inside `blk` is local to each call.
+
+```spice
+.model nm nmos level=1
+.subckt blk a b
+R1 a b 10k
+C1 b 0 1p
+M2 a b 0 sub! nm w=1u l=10u
+.ends
+V1 n1 0 1
+X1 n1 n2 blk
+RL n2 0 1k
+Vsub sub! 0 0
+```
+
+Save the request as `request.json` and run `klt sim request.json --format json`.
+
+```json
+{
+  "netlist": "body.cir",
+  "analysis": {"kind": "op"},
+  "options": {"report_terminals": ["X1.M2"]}
+}
+```
+
+The first entry in `corners[0].report_terminals` shows that the bulk resolves
+to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
+`sub!`. Passing it as a port also works. Change the declaration to
+`.subckt blk a b sub!` and the call to `X1 n1 n2 sub! blk`.
+
+```json
+{
+  "instance": "X1.M2",
+  "status": "matched",
+  "elements": [{
+    "path": "x1.m2", "kind": "m", "model": "nm",
+    "terminals": [
+      {"position": 1, "name": "drain", "node": "n1"},
+      {"position": 2, "name": "gate", "node": "n2"},
+      {"position": 3, "name": "source", "node": "0"},
+      {"position": 4, "name": "bulk", "node": "x1.sub!"}
+    ]
+  }]
+}
+```
+
+- Supply a non-empty array of non-empty path strings. Paths match without
+  regard to case. Each corner returns one entry per path in request order.
+  A subcircuit path selects all its descendants. For example, `X1` selects
+  all three elements inside it and excludes `X10`. The `X` calls themselves
+  disappear when ngspice flattens the circuit. Calls and primitive devices
+  require their full names, including any dots. Selecting `X1.M2` excludes a
+  sibling named `X1.M2.copy`. Use `X1` to select both. A separate call named
+  `X1.mos` is not part of `X1`. The report omits resistors, capacitors and
+  inductors that ngspice ignores because their cards end after the nodes.
+  For example, `Rb sub! 0` is ignored and `Rb sub! 0 r=1k` is included.
+- Each element gives its hierarchical `path`, card letter `kind`, model as
+  listed (`null` for a device without a model), and all terminals in card
+  order. Positions start at 1. Only fixed terminal roles get a `name`. The
+  fourth node of a MOS is named `bulk` for a planar `nmos`/`pmos` level, and
+  has no name for an SOI level (the back gate), a VDMOS (the junction
+  temperature) or an unrecognized level. A diode's optional temperature
+  node has no name either.
+  For example, selecting `x1.xr` can return an OSDI element `x1.xr.nr1`
+  whose second terminal is `{"position": 2, "node": "x1.sub!"}`. Internal
+  nodes such as `x1.xr.dt` are included too.
+- An unconnected XSPICE port retains its position with a JSON `null` node.
+  For example, `A1 din clk null null dout null ff` has
+  `{"position": 3, "node": null}` and `{"position": 5, "node": "dout"}`.
+  The disconnected ports share no net. A node named `null` on a resistor
+  remains the string `"null"`.
+- An unmatched path has `status: "unmatched"`, `elements: []` and a
+  `terminal_instance_unmatched` warning naming the path. If the listing is
+  missing, unreadable or truncated, or the corner never ran, every path has
+  `status: "listing_unavailable"` and `elements: null`. The corner emits a
+  `terminal_listing_unavailable` warning. The same happens when a flattened
+  name fits two different calls, such as a call `X1.X2` beside a call `X2`
+  inside `X1`, both to the same subcircuit.
+
+The report observes connectivity without grading the tie. Compare the
+returned nodes with the expected ones. The example has no graded checks,
+so a successful solve gives a passing corner and an overall `not_checked`
+(exit 4). The runner takes `listing expand` after corner setup and before the
+analysis, so nodes remain available if the solve fails. It also takes
+`listing logical`, which shows the calls and device names before flattening.
+It removes both after reading them, even with `options.keep_artifacts`.
+
+Use one ngspice `op`, `dc`, `ac` or `tran` analysis. Invalid selections,
+`analysis_steps`, `analysis.passes`, `twoport`, `decks`, `commands` and
+`engine: "xyce"` are refused before launch (exit 1). Batch and remote
+workers must support the option. Changing the selection invalidates
+`--resume` reuse. `klt sim-merge` keeps each corner's observations and
+`--regrade` records them for both attempts. Omitting the option adds nothing
+to the deck or report. `checks.terminal_voltage` still takes its own listing,
+now named `netlist.expanded.listing` instead of `terminal_voltage.listing`.
+
 ## Peak MOS terminal voltages against model ratings (`checks.terminal_voltage`)
 
 Issue [#12146](https://github.com/2AMLogic/klayout-tools/issues/12146).
@@ -17613,8 +17714,12 @@ expanded circuit listing:
 ```
 set filetype=ascii
 write terminal_voltage.raw all
-listing expand > terminal_voltage.listing
+listing expand > netlist.expanded.listing
 ```
+
+With `options.report_terminals`, the two features share a single
+`listing expand` taken before the analysis. The rawfile still uses the
+solver's samples before any `linearize`.
 
 The peaks are reduced from these inside the corner run. No `par()` expression or
 behavioral source is added, so ngspice's limit on probe expressions does not
@@ -23814,6 +23919,7 @@ corner-sweep rollup fields above are declared.
 | `engine_killed_by_signal` | string \| null | Additive (issue #2848): the signal name (e.g. `"SIGKILL"`) when the engine process was killed by a signal the harness did not send; such a corner also carries an `engine_killed` error diagnostic. `null` otherwise, including on a harness `timeout`. |
 | `memory_kill`    | object           | Additive/optional (issue #8357): present only when `engine_killed_by_signal` is `"SIGKILL"` and a basis applied. Every record includes `basis`, `workers` and `host_memory_bytes`. Either basis includes `mem_per_worker_mb` when the request declares `options.mem_per_worker_mb`. Only `kernel_oom_counter` includes `oom_kill_delta`, the observed increase in the host cgroup's `oom_kill` count. The `declared_footprint_exceeds_host` basis records a probable memory kill when `workers x mem_per_worker_mb` exceeds `host_memory_bytes`. `workers` is the pool width (`environment.max_workers`); `host_memory_bytes` is `MemAvailable` (fallback `MemTotal`) as read when the pool was bound, `null` when unreadable. Neither basis names a victim unit or an RSS. See "Memory-kill classification" under "Execution backends". |
 | `measurements[]` | array\<object\>  | `name`, `value` (number, or `null` when unextractable), `unit`, `status` (`"pass"`/`"fail"`/`"error"`, plus `"absent"` for an `optional` measurement with no value — issue #2925, `value`/`margin` `null`, info diagnostic `measurement_absent`; the entry stays `absent` under `on_absent: "inconclusive"` too, while the corner grades `inconclusive` — issue #11903 — and `"inconclusive"` when this value fell outside its declared plausibility bound — issue #2493), `margin` (`null` on that `"inconclusive"` path — `limits` never ran). An `options.fail_on_diagnostic` disqualification (issue #2492) leaves each measurement's own `status` alone — it applies to the whole corner — so a `pass` measurement inside an `inconclusive` corner is expected, and is exactly what the corner's marker diagnostic explains. Additive/optional (issue #2482, `analysis_steps[]` requests only): a step-scoped entry also carries `step` (its source step's name; its `name` is `<step>.<measurement>`), and any entry computed from other results carries `derived_from` (the `name`s of its inputs, in first-reference order). Absent for every scalar-`analysis` request. Additive/optional (issue #5731): a measurement expanded from a `{case}` template (`options.measurement_cases`) carries `case` (its scope string) on every result entry; absent for every request that declares neither the option nor a placeholder. Additive/optional (issue #2868): an entry declared with `crossings` carries `value` = the crossing count and a `crossings` object `{times, edges, truncated}` (see "Threshold-crossing time series" above); absent on every other entry and when no series was extracted. Additive/optional (issue #2947): an entry declared with `cycle_mean` carries `value` = the cycle-aligned mean and a `cycle_mean` object `{t_start, t_end, cycles_used}` (see "Cycle-aligned mean" above); absent on every other entry and when no mean was computed. Additive/optional (issue #3033): an entry declared with `energy` carries `value` = the net energy (J) and an `energy` object `{net, gross, recovered, charge, from, to}` (see "Source energy over a transient window" above); absent on every other entry and when nothing was extracted. |
+| `report_terminals` | array of objects | Present with `options.report_terminals`. One [flattened device terminal report](#flattened-device-terminals) per selected path. |
 | `steps`          | array\<object\>  | Additive/optional (issue #2482): present only on a corner of an `analysis_steps[]` request that was dispatched to the engine — one `{name, kind, status}` per declared step, in declaration order, `status` `"ok"` when that step's analysis produced its own plot and `"error"` otherwise (it failed, or the run was killed before reaching it). Absent for scalar-`analysis` requests and for corners that never started (`budget_exceeded`, `orphaned`, …). |
 | `diagnostics`    | array\<object\>  | `{ "severity": "error"\|"warning"\|"info", "code": "...", "message": "..." }` — see the classification table above. `"warning"` occurs for a recovered `singular_matrix`/`nonconvergence` (does not affect `status`) and for the two grading markers, `inconclusive` and `implausible_solution` (issues #2492/#2493) — neither marker *causes* the status by itself; each records which of the two reasons graded this corner `inconclusive`. `waveform_too_large` (issue #3211) and `noise_mechanism_incomplete` (issue #5553) are also always warnings. `dc_homotopy_recovery` records a completed DC stepping method at `"info"` severity. A few codes carry additional code-specific fields beside these three (additive, no `schema_version` bump): `timeout_budget_unreachable`'s `reached_s`/`fraction`, `timestep_too_small`'s `time_s`/`timestep_s`/`node` (issue #2918). Empty for a clean run. |
 | `artifacts`      | object           | `{"log": ..., "raw": ..., "waveform": ..., "deck": ...}`, each an absolute path or `null` (under `--portable-paths`, a path relative to the report's `outdir`, [#10968](https://github.com/2AMLogic/klayout-tools/issues/10968) — see `--portable-paths` above). All `null` unless `options.keep_artifacts` is true; `raw`/`waveform` additionally require `options.waveforms`. `deck` is the exact per-corner ngspice deck synthesized for this corner (`.lib`/`.temp`/`alter` lines included) -- the file ngspice actually consumed, not a hash of the unexpanded source netlist (see `environment.netlist_sha256` for that). Raw log text is **never** inlined into the JSON. Additive/optional (issue #5622): `raw_bytes` (integer, the rawfile's size in bytes) is present only when a rawfile was kept. Additive/optional (issue #1723): also carries `plots` (array of `{signal, path}`) when `--plot` was used and this corner's waveform rendered at least one signal. Additive/optional (issue #7866): `waveform_spectrum` (path to `waveform_spectrum.raw.json`, the per-frequency `Noise Spectral Density Curves` plot) on a `noise` corner whose rawfile was kept (`options.waveforms` + `options.keep_artifacts`); `null` when it was not produced, absent for every other corner -- see "Noise spectrum: `artifacts.waveform_spectrum`". |

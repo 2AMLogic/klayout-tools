@@ -142,6 +142,7 @@ def _checkpoint_fingerprint(
     corner_section_libs: tuple[str, ...] = (),
     save_mode: str = DEFAULT_SAVE_MODE,
     save_vectors: tuple[str, ...] = (),
+    report_terminals: tuple[str, ...] = (),
     complex_vectors: tuple[str, ...] = (),
     ngspice_options: dict[str, Any] | None = None,
     transient_noise_seed: int | None = None,
@@ -207,6 +208,7 @@ def _checkpoint_fingerprint(
     # top deck only); it is empty for a deck without includes.
     for key, values in (
         ("save_vectors", save_vectors),
+        ("report_terminals", report_terminals),
         ("complex_vectors", complex_vectors),
         ("stimulus", stimulus_lines),
         ("netlist_closure", netlist_closure),

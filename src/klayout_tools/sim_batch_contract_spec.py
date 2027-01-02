@@ -20,6 +20,7 @@ from . import (
     sim_model_closure_requirement,
     sim_op_check,
     sim_post_commands,
+    sim_report_terminals,
     sim_search,
     sim_settled,
     sim_slope_band_meas,
@@ -185,12 +186,9 @@ def _runner_gate_release(version: str) -> str | None:
 #: (analysis.passes / measurements[].tian, #3159/#3160/#3161), complex_vectors
 #: (#3337), twoport (#3338), twoport_noise (#3339), snm (#3895) and search
 #: (#4121). Eye (#4292) and stress (#4592/#4858) first ship in 0.8.1.
-#: ``search_param`` (``measurements[].search.param``, #5391) landed after
-#: ``v0.9.1``, so its first release segment is ``0.9.2``; an older runner would
-#: reject the key or silently search nothing, hence mandatory. ``slope_band``
-#: (``measurements[].slope_band``, #5518) missed the ``v0.9.2`` tag (it was not
-#: in that release), so ``0.9.3`` is its first release segment; an older runner
-#: would reject the unknown form or drop the measurement, hence mandatory.
+#: ``search_param`` (#5391) first shipped in 0.9.2 and ``slope_band`` (#5518)
+#: in 0.9.3. Both are mandatory because older workers could silently skip
+#: the search or measurement.
 #: ``crossings_value_from`` (``measurements[].crossings.value_from``, #6913)
 #: likewise first ships in ``0.9.3``; an older runner would reject the unknown
 #: key (at best) or grade the raw crossing count, hence mandatory.
@@ -295,6 +293,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     "mismatch_params": ((0, 9, 3), sim_mismatch_scale.wire_uses_scanned_cards),
     "filesource_data": ((0, 10, 15), lambda r: bool(r.get("_staged_data_files"))),
     "checks.terminal_voltage": ((0, 10, 17), sim_terminal_voltage.is_declared),
+    sim_report_terminals.FEATURE: ((0, 10, 19), sim_report_terminals.declared),
     "decks[].reduce": ((0, 10, 17), sim_decks_reduce.declared),
     sim_model_closure_requirement.FEATURE: sim_model_closure_requirement.ROW,
     # No entry for `options.measurement_cases` (#5731): `load_request` expands it
@@ -332,6 +331,7 @@ _MANDATORY_RUNNER_FEATURES = frozenset(
         "mismatch_params",
         "filesource_data",
         "checks.terminal_voltage",
+        sim_report_terminals.FEATURE,  # #12543: older workers ignore this option
         "decks[].reduce",  # #12336: an older worker would skip the reduction
         sim_model_closure_requirement.FEATURE,  # #12406: never run without it
         "_regrade",
