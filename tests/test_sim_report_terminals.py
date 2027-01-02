@@ -114,6 +114,7 @@ def test_polynomial_sources_retain_their_paths_and_only_node_ports(tmp_path):
      8 : a$poly$f.x1.f1 %vnam [ v.x1.vref ] %id ( x1.fout 0 ) a$poly$f.x1.f1
      8 : .model a$poly$f.x1.f1 spice2poly coef = [ 1 2 ]
     15 : a$poly$e2 %vd [ n1 0 n2 0 ] %vd ( out 0 ) a$poly$e2
+    16 : .end
 """
     (cell, top), diagnostics = _extract(tmp_path, ("x1", "e2"), text)
     assert not diagnostics
@@ -152,6 +153,7 @@ def test_models_values_control_sources_and_extra_nodes(tmp_path):
    15 : .model binned.12 pmos level=   5.400000000000000e+01
    16 : m.x.m3 d g 0 np.1 unlisted
    17 : q.x.q3 c b np np
+   18 : .end
 """
     (entry,), diagnostics = _extract(tmp_path, ("X",), text)
     assert not diagnostics
@@ -211,7 +213,39 @@ def test_net_named_after_a_model_stays_a_net(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "text", [None, b"", b"bad data", b"3 : .end\n", b"1 : r1 a b 1k\n\xff"]
+    ("params", "role"),
+    [
+        ("", "bulk"),
+        ("(level 1)", "bulk"),
+        ("level = +10", None),
+        ("level=unknown", None),
+        ("level=1+9", None),
+        ("level=", None),
+    ],
+)
+def test_only_a_known_planar_level_names_the_bulk(tmp_path, params, role):
+    text = f"1 : .model nm nmos {params}\n2 : m1 d g s b nm\n3 : .end\n"
+    (entry,), diagnostics = _extract(tmp_path, ("M1",), text.encode())
+    assert not diagnostics
+    fourth = entry["elements"][0]["terminals"][3]
+    assert fourth["node"] == "b"
+    assert fourth.get("name") == role
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        None,
+        b"",
+        b"bad data",
+        b"1 : ,\n2 : .end\n",
+        b"3 : .end\n",
+        b"1 : r1 a b 1k\n\xff\n3 : .end\n",
+        # A short write may leave a complete match before the cutoff.
+        b"1 : r1 a b 1k\n2 : r.x2.",
+        b"1 : r1 a b 1k\n2 : .ends\n",
+        b"1 : r1 a b 1k\n.end\n",
+    ],
 )
 def test_unavailable_is_distinct_from_no_match(tmp_path, text):
     entries, diagnostics = _extract(tmp_path, ("R1", "X2"), text)

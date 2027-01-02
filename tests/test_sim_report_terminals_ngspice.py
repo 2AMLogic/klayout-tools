@@ -116,6 +116,59 @@ def test_presolves_including_aborted_sweep(tmp_path, analysis, status):
     assert not list(deck_path.parent.glob("*.listing"))
 
 
+def test_commas_separate_device_fields(tmp_path):
+    path = _write(tmp_path, names=["M1", "R1", "R2"])
+    (tmp_path / "body.cir").write_text(
+        """\
+.model nm nmos level=1
+V1 in 0 1
+Vb sub! 0 -0.3
+M1 in in 0,sub! nm w=1u l=10u
+R1 in,0 1k
+R2,in,0,1k
+"""
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    mos, *resistors = corner["report_terminals"]
+    assert mos["elements"][0]["terminals"] == [
+        {"position": 1, "name": "drain", "node": "in"},
+        {"position": 2, "name": "gate", "node": "in"},
+        {"position": 3, "name": "source", "node": "0"},
+        {"position": 4, "name": "bulk", "node": "sub!"},
+    ]
+    for resistor in resistors:
+        assert resistor["elements"][0]["terminals"] == [
+            {"position": 1, "name": "positive", "node": "in"},
+            {"position": 2, "name": "negative", "node": "0"},
+        ]
+
+
+def test_xspice_inversion_is_not_a_terminal(tmp_path):
+    # ngspice leaves ~din attached at the top level and emits ~ x1.din inside X1.
+    path = _write(tmp_path, names=["A2", "X1.A2"])
+    (tmp_path / "body.cir").write_text(
+        """\
+V1 in 0 1
+.model inv d_inverter
+A2 ~din dout inv
+.subckt blk
+A2 ~din dout inv
+.ends
+X1 blk
+"""
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    for entry, prefix in zip(corner["report_terminals"], ("", "x1."), strict=True):
+        (element,) = entry["elements"]
+        assert element["model"] == "inv"
+        assert element["terminals"] == [
+            {"position": 1, "node": prefix + "din"},
+            {"position": 2, "node": prefix + "dout"},
+        ]
+
+
 # Card, its model and its terminals as `(node, name)`. The bulk is local to X1.
 _DEVICES = {
     "m.bin d g 0 sub! nm w=1u l=1u": (
@@ -144,7 +197,8 @@ _DEVICES = {
 }
 
 
-def test_ngspice_cards_resolve_models_and_roles(tmp_path):
+@pytest.mark.parametrize("soi_level", ["level=10", "level 10", "level,10"])
+def test_ngspice_cards_resolve_models_and_roles(tmp_path, soi_level):
     """The model card of a binned MOS is `nm.1`. Two devices carry temperature
     nodes, and every name is dotted like ngspice's own hierarchy prefix.
 
@@ -154,9 +208,9 @@ def test_ngspice_cards_resolve_models_and_roles(tmp_path):
     that collision from a captured listing."""
     path = _write(tmp_path, names=["X1", "R.foo", "foo"])
     (tmp_path / "body.cir").write_text(
-        """\
+        f"""\
 .model nm.1 nmos level=54 lmin=0.1u lmax=2u wmin=0.1u wmax=2u
-.model soi nmos level=10
+.model soi nmos {soi_level}
 .model pm vdmos (vto=0.7 kp=1 rthjc=0.1)
 .model dn d
 .model dm d (is=1e-14 rth0=100)

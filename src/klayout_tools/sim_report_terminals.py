@@ -117,9 +117,10 @@ _NAMES = {
 
 def _xspice_nodes(tokens: list[str]) -> list[str]:
     """An A card can group ports in vectors or differential pairs. A %vnam
-    input (as on a polynomial F or H) names a source instead of a node."""
+    input (as on a polynomial F or H) names a source instead of a node.
+    The inversion operator can be attached to a node or a separate token."""
     ports = re.sub(r"%vnam\s*(?:\[[^\]]*\]|\S+)", "", " ".join(tokens), flags=re.I)
-    return [t for t in re.split(r"[\s,\[\]()]+", ports) if t and not t.startswith("%")]
+    return [t for t in re.split(r"[\s~\[\]()]+", ports) if t and not t.startswith("%")]
 
 
 def _model_card(name: str, kind: str, expanded: listing.Expanded) -> str | None:
@@ -163,8 +164,7 @@ def _roles(kind: str, model: str | None, expanded: listing.Expanded) -> tuple[st
     names = _NAMES.get(kind, ())
     if kind == "m":
         card = _model_card(model or "", kind, expanded) or ""
-        planar = expanded.model_types.get(card) in ("nmos", "pmos")
-        if not planar or expanded.model_levels.get(card, 1) not in _BULK_LEVELS:
+        if expanded.mos_levels.get(card) not in _BULK_LEVELS:
             return names[:3]
     return names
 
@@ -215,7 +215,7 @@ def corner_fields(
             {
                 "severity": "warning",
                 "code": "terminal_listing_unavailable",
-                "message": f"{FEATURE}: expanded listing is missing or unreadable",
+                "message": f"{FEATURE}: listing missing, incomplete or unreadable",
             }
         )
         return {

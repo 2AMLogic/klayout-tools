@@ -239,10 +239,10 @@ def read_listing(
     path: str, expanded: sim_expanded_listing.Expanded | None = None
 ) -> Listing | None:
     """The circuit ngspice simulated, reusing the pre-solve listing when
-    requested, or ``None`` when no numbered cards could be read."""
+    requested, or ``None`` without a complete listing of elements."""
     if expanded is None:
         expanded = sim_expanded_listing.read(path, errors="replace")
-    if not expanded.has_cards:
+    if not expanded.elements:
         return None
     listing = Listing([])
     for element in expanded.elements:

@@ -16711,14 +16711,15 @@ to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
   listed (`null` for a device without a model), and all terminals in card
   order. Positions start at 1. Only fixed terminal roles get a `name`. The
   fourth node of a MOS is named `bulk` for a planar `nmos`/`pmos` level, and
-  has no name for an SOI level (the back gate) or a VDMOS (the junction
-  temperature). A diode's optional temperature node has no name either.
+  has no name for an SOI level (the back gate), a VDMOS (the junction
+  temperature) or an unrecognized level. A diode's optional temperature
+  node has no name either.
   For example, selecting `x1.xr` can return an OSDI element `x1.xr.nr1`
   whose second terminal is `{"position": 2, "node": "x1.sub!"}`. Internal
   nodes such as `x1.xr.dt` are included too.
 - An unmatched path has `status: "unmatched"`, `elements: []` and a
-  `terminal_instance_unmatched` warning naming the path. If ngspice produces
-  no readable listing or the corner never ran, every path has
+  `terminal_instance_unmatched` warning naming the path. If the listing is
+  missing, unreadable or truncated, or the corner never ran, every path has
   `status: "listing_unavailable"` and `elements: null`. The corner emits a
   `terminal_listing_unavailable` warning.
 
