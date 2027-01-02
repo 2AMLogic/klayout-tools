@@ -51,15 +51,16 @@ def test_a_job_lost_while_active_keeps_its_place(worker, tmp_path):
 
     worker.read = lose_the_active_one
     report = sim.run_sim(str(path), artifacts_dir=str(outdir), max_concurrent_jobs=1)
-    first, second = (body["job_id"] for body in worker.creates[:2])
+    (first,) = (body["job_id"] for body in worker.creates)
     assert report["errored"] == 2
-    assert readied(worker) == [first] and open_ids(outdir) == [first, second]
+    assert readied(worker) == [first] and open_ids(outdir) == [first, None]
     worker.read = original
 
     report = sim.run_sim(str(path), artifacts_dir=str(outdir), max_concurrent_jobs=1)
 
     assert report["passed"] == 2
-    assert readied(worker) == [first, second] and len(worker.requests) == 2
+    assert readied(worker) == [first, worker.creates[-1]["job_id"]]
+    assert len(worker.requests) == 2
 
 
 def test_an_unconfirmed_ready_keeps_its_place(worker, tmp_path):
@@ -75,33 +76,32 @@ def test_an_unconfirmed_ready_keeps_its_place(worker, tmp_path):
 
     report = sim.run_sim(str(path), artifacts_dir=str(outdir), max_concurrent_jobs=1)
 
-    first, second = (body["job_id"] for body in worker.creates[:2])
+    (first,) = (body["job_id"] for body in worker.creates)
     assert report["errored"] == 2
-    assert readied(worker) == [first] and open_ids(outdir) == [first, second]
+    assert readied(worker) == [first] and open_ids(outdir) == [first, None]
 
 
 def test_a_budget_refusal_while_waiting_stops_the_run(worker, tmp_path):
-    """The second job expired behind the first, and its renewal no longer fits
-    the budget: that is the run's answer, not one lost shard, and the first
-    job's result is kept for the next run."""
+    """The second job no longer fits the budget when its turn comes: that is
+    the run's answer, not one lost shard, and the first job's result is kept
+    for the next run."""
     path, outdir = split(worker, tmp_path, units=3), tmp_path / "out"
     original = worker.create
 
-    def refuse_the_renewal(body):
-        if len(worker.creates) == 5:
-            worker.requests[body["job_id"]].document["state"] = "expired"
+    def refuse_the_second(body):
+        if len(worker.creates) == 2:
             return 402, fixture("error-budget-exceeded")
         return original(body)
 
-    worker.create = refuse_the_renewal
+    worker.create = refuse_the_second
 
     error = refused(path, outdir, max_concurrent_jobs=1)
 
-    first, _, third = (body["job_id"] for body in worker.creates[:3])
+    first, _refused = (body["job_id"] for body in worker.creates)
     assert error.code == "batch_budget_exceeded"
     assert error.details["budget"]["limit_usd_micros"] == 9000000
     assert readied(worker) == [first]
-    assert open_ids(outdir) == [first, None, third]
+    assert open_ids(outdir) == [first, None, None]
     worker.create = original
 
     report = sim.run_sim(str(path), artifacts_dir=str(outdir), max_concurrent_jobs=1)

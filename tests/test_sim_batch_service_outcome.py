@@ -108,8 +108,9 @@ def test_only_an_attempt_with_an_instance_is_paid():
         attempt("rejected", n=2, paid=False),
         attempt("launching", n=2, paid=False),
     ]
-    assert paid_attempts({"attempts": [lost, *unpaid]}) == [lost]
-    assert not launched({"state": "active", "attempts": unpaid})
+    for later in unpaid:
+        assert paid_attempts({"attempts": [lost, later]}) == [lost]
+        assert not launched({"state": "active", "attempts": [later]})
     assert launched(fixture("request-queued-after-reclaim"))
     assert not launched(fixture("request-queued-not-launched"))
 

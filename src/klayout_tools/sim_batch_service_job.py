@@ -29,9 +29,16 @@ from .sim_batch_service_errors import (
     SERVICE_REFUSED_CODE,
     UPLOAD_FAILED_CODE,
     ServiceError,
+    service_month,
     service_word,
 )
-from .sim_batch_service_outcome import attempts, ended, ended_unrun, launched
+from .sim_batch_service_outcome import (
+    attempts,
+    ended,
+    ended_unrun,
+    launched,
+    past_deadline,
+)
 from .sim_batch_service_runner import _ServiceRunner
 from .sim_batch_service_submit import (
     COLLECTED,
@@ -112,11 +119,6 @@ class _Run(_Submission):
     #: Why no further job of the run may start.
     halted: str | None = None
 
-    @property
-    def _bounded(self) -> bool:
-        """Whether some of the run's jobs wait for others to finish."""
-        return (self.plan.max_concurrent or len(self.jobs)) < len(self.jobs)
-
     # -- stage and queue --------------------------------------------------- #
 
     def _await_start(
@@ -150,6 +152,7 @@ class _Run(_Submission):
                         job, transfers, document, ask=polls % REASK_EVERY == 0
                     )
                     if uploaded:
+                        job.staged = True
                         continue
                 if now - began > _STAGING_LIMIT_S:
                     raise ServiceError(
@@ -207,7 +210,8 @@ class _Run(_Submission):
         )
         if state == "expired":
             # Kept open: the service evaluates a replay of an expired request anew.
-            if waited_s > 0 or refusal_class is not None or attempts(document):
+            queued = waited_s > 0 or refusal_class is not None or attempts(document)
+            if queued or (job.staged and past_deadline(document)):
                 raise _queue_timeout(
                     job.job_id, document, waited_s, "The service ended it unlaunched"
                 )
@@ -257,7 +261,9 @@ class _Run(_Submission):
             "replayed": job.recorded is not None,
             "state": service_word(document.get("state")),
             "end_reason": service_word(document.get("end_reason")),
-            "shape": shape.get("name") if isinstance(shape, dict) else None,
+            "shape": service_word(shape.get("name"))
+            if isinstance(shape, dict)
+            else None,
             "max_seconds": job.plan.max_seconds,
             "hold_usd_micros": document.get("hold_usd_micros"),
             "attempts_allowed": document.get("attempts_allowed"),
@@ -266,7 +272,9 @@ class _Run(_Submission):
             "cost_usd_micros": sum(known)
             if len(known) == len(costs) and costs
             else None,
-            "month": budget.get("month") if isinstance(budget, dict) else None,
+            "month": service_month(budget.get("month"))
+            if isinstance(budget, dict)
+            else None,
         }
 
     def run(self, job: _Job) -> ShardResult:
@@ -288,7 +296,7 @@ class _Run(_Submission):
             raise
         finally:
             unresolved = job.admission is None or not ended(job.admission.document)
-            if self._bounded and job.outcome == OPEN and unresolved:
+            if self._limit < len(self.jobs) and job.outcome == OPEN and unresolved:
                 self.halted = self.halted or (
                     f"job {job.job_id} may still be running and counts against "
                     "the limit on concurrent jobs. Run the same command again to "
@@ -299,10 +307,8 @@ class _Run(_Submission):
         """Stage, wait for and collect one submitted job."""
         assert job.spec is not None
         spec = job.spec
-        if self._bounded:
-            # This job waited for others, perhaps past its staging limit. The
-            # same body again renews an expired request and is a read otherwise.
-            job.admission = self._post(job)
+        if job.admission is None:
+            self._submit([job])  # It waited for others; its turn starts here.
         assert job.admission is not None
         runner: _ServiceRunner | None = None
         transfers = Transfers(job.admission, interval_s=self.config.poll_interval_s)

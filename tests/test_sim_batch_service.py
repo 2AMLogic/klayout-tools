@@ -17,6 +17,7 @@ from helpers.spot_launch_fake import KEY, fixture, schema, sim_report
 from klayout_tools import sim
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_service_record import OPEN_REQUESTS_FILENAME
+from klayout_tools.sim_batch_service_request import canonical_sha256
 
 # The fake launch service, and the guard that no subprocess is run.
 worker = spot_launch_client.worker
@@ -94,6 +95,7 @@ def test_replay_sends_the_same_key_and_digest(worker, tmp_path):
         "units": 1,
         "job_id": worker.creates[0]["job_id"],
         "body": worker.creates[0],
+        "body_sha256": canonical_sha256(worker.creates[0]),
     }
 
     report = sim.run_sim(str(path), artifacts_dir=str(outdir))

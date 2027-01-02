@@ -36,6 +36,7 @@ Not served yet, and refused by name: deck-list and command-list requests,
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from . import sim_batch
@@ -91,6 +92,16 @@ def read_config(client: ServiceClient) -> dict[str, Any]:
     return client.call("GET", "/v1/config", what="read its configuration")[1]
 
 
+def _refuse_locally(request: dict[str, Any], hosts: int, units: int) -> None:
+    """Every refusal that needs neither the network nor the charge, so that an
+    estimate is refused for what the run itself would be."""
+    sim_batch._validate_batch_request_knobs(request.get("batch") or {})
+    sim_batch._validate_batch_pdk(request, True)
+    _validate_batch_models_lib(request)
+    _validate_batch_pdk_root(request)
+    sim_batch.refuse_hosts_over_units(hosts, units)
+
+
 def with_estimate(
     report: dict[str, Any], request: dict[str, Any], timeout_s: float, hosts: int
 ) -> dict[str, Any]:
@@ -104,6 +115,7 @@ def with_estimate(
             "--estimate-only requires backend 'batch-service' "
             f"(got '{report.get('backend')}')"
         )
+    _refuse_locally(request, hosts, report["unit_count"])
     try:
         config = read_config(_open_client())
     except BatchError as exc:
@@ -183,10 +195,7 @@ def run_batch_service(
     only steer a run on this host are accepted and unused. Everything that
     can be refused without the network is refused first: an unsupported PDK
     or model path, a missing issue or repo, and missing settings."""
-    sim_batch._validate_batch_pdk(request, True)
-    _validate_batch_models_lib(request)
-    _validate_batch_pdk_root(request)
-    sim_batch.refuse_hosts_over_units(hosts, len(corner_points))
+    _refuse_locally(request, hosts, len(corner_points))
     issue = resolve_issue()
     repo = resolve_repo(request_dir)
     client = _open_client()
@@ -254,21 +263,44 @@ def run_batch_service(
 def _run_jobs(run: _Run, measurements_spec: list[dict[str, Any]]) -> ShardResult:
     """Record and submit the run's jobs, then run them: one directly, several
     side by side (``batch.max_concurrent_jobs`` at once) and merged in unit
-    order."""
+    order, whatever order they ran in."""
+    by_points = {id(job.points): job for job in run.jobs}
+    answers: dict[int, ShardResult | Exception] = {}
+
+    def run_shard(points: list[CornerPoint]) -> ShardResult:
+        try:
+            answer = answers[id(points)] = run.run(by_points[id(points)])
+        except Exception as exc:
+            answers[id(points)] = exc
+            raise
+        return answer
+
+    def replay_shard(points: list[CornerPoint]) -> ShardResult:
+        answer = answers[id(points)]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def merge(
+        runner: Callable[[list[CornerPoint]], ShardResult], jobs: list[_Job]
+    ) -> ShardResult:
+        return _run_sharded(
+            shard_runner=runner,
+            corner_points=[point for job in jobs for point in job.points],
+            hosts=len(jobs),
+            measurements_spec=measurements_spec,
+            max_concurrent=run.plan.max_concurrent,
+            shards=[job.points for job in jobs],
+        )
+
     try:
         run.prepare()
         run.submit_all()
         if len(run.jobs) == 1:
             return run.run(run.jobs[0])
-        by_points = {id(job.points): job for job in run.jobs}
-        merged = _run_sharded(
-            shard_runner=lambda points: run.run(by_points[id(points)]),
-            corner_points=[point for job in run.jobs for point in job.points],
-            hosts=len(run.jobs),
-            measurements_spec=measurements_spec,
-            max_concurrent=run.plan.max_concurrent,
-            shards=[job.points for job in run.jobs],
-        )
+        merged = merge(run_shard, run.order)
+        if run.order != run.jobs:
+            merged = merge(replay_shard, run.jobs)
         if run.refused is not None:
             # A merged report would call it one lost shard among good ones. The
             # finished jobs keep their ids, so a re-run collects them again.

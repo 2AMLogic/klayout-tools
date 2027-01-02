@@ -14,21 +14,40 @@ one is made here, so that staging, replay, polling and collection agree:
 
 from __future__ import annotations
 
+import re
+from datetime import datetime
 from typing import Any
 
-from .sim_batch_contract import BATCH_TERMINAL_STATES
-from .sim_batch_service_errors import service_word
+from ._jsonnum import is_int
+from .sim_batch_contract import BATCH_TERMINAL_STATES, BATCH_WAITING_STATES
+from .sim_batch_service_errors import BAD_RESPONSE_CODE, ServiceError, service_word
 
 REQUEST_TERMINAL = ("done", "failed", "cancelled", "expired", "refused")
 #: How a released attempt ends when no instance was ever started for it.
 _UNPAID_ENDINGS = (None, "not_sent", "not_launched")
+#: The guest states the shared collector knows. The contract leaves the
+#: mirrored one free-form, so any other is replaced before it is repeated.
+_GUEST_STATES = (*BATCH_WAITING_STATES, *BATCH_TERMINAL_STATES)
+_UNKNOWN_GUEST_STATE = "unrecognized"
+_TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z")
 
 
 def attempts(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """The request's attempts by number, lowest first. The contract gives the
+    list no order, and which attempt was the last decides whose outputs are
+    the result, so a history that does not say is refused."""
     listed = document.get("attempts")
     if not isinstance(listed, list):
         return []
-    return [attempt for attempt in listed if isinstance(attempt, dict)]
+    numbers = [a.get("n") if isinstance(a, dict) else None for a in listed]
+    if not all(is_int(n) and n > 0 for n in numbers) or len(set(numbers)) < len(
+        numbers
+    ):
+        raise ServiceError(
+            "the launch service's list of attempts does not say which came last",
+            code=BAD_RESPONSE_CODE,
+        )
+    return sorted(listed, key=lambda attempt: int(attempt["n"]))
 
 
 def paid_attempts(document: dict[str, Any]) -> list[dict[str, Any]]:
@@ -62,6 +81,26 @@ def ended_unrun(document: dict[str, Any]) -> bool:
     return ended(document) and not launched(document)
 
 
+def released(document: dict[str, Any]) -> bool:
+    """Whether the request ended unrun and holds no budget. An expired one may
+    still hold it: the service closes the request first and releases its hold
+    after, and shows the same expired request until it has."""
+    return ended_unrun(document) and document.get("state") != "expired"
+
+
+def past_deadline(document: dict[str, Any]) -> bool:
+    """Whether the service read the request after its queue deadline, by the
+    service's own clock."""
+    try:
+        observed, deadline = (
+            datetime.fromisoformat(str(document.get(key)).replace("Z", "+00:00"))
+            for key in ("observed_at", "deadline")
+        )
+        return observed >= deadline
+    except (ValueError, TypeError):
+        return False
+
+
 def may_hide_an_admission(document: dict[str, Any]) -> bool:
     """Whether a newer admission of this id can hold budget although this
     document does not show it. The service admits an expired or refused
@@ -84,11 +123,25 @@ def _decided_state(document: dict[str, Any]) -> str:
     return "timeout" if document.get("end_reason") == "timeout" else "failed"
 
 
+def _guest_status(mirrored: Any) -> dict[str, Any] | None:
+    """The mirrored job status, limited to what the contract admits. The
+    collector repeats the state in messages and reports, so free-form text --
+    a signed URL above all -- must not pass for one."""
+    if not isinstance(mirrored, dict):
+        return None
+    state, updated = mirrored.get("state"), mirrored.get("updated_at")
+    status: dict[str, Any] = {
+        "state": state if state in _GUEST_STATES else _UNKNOWN_GUEST_STATE
+    }
+    if isinstance(updated, str) and _TIMESTAMP_RE.fullmatch(updated):
+        status["updated_at"] = updated
+    return status
+
+
 def status_document(document: dict[str, Any]) -> dict[str, Any] | None:
     """The request as the fleet's ``status.json``, for the shared collector.
     ``None`` while there is no status to read yet."""
-    mirrored = document.get("job_status")
-    status = dict(mirrored) if isinstance(mirrored, dict) else None
+    status = _guest_status(document.get("job_status"))
     if ended(document):
         decided = _decided_state(document)
         if status is not None and status.get("state") == decided:

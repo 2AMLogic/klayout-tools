@@ -17,6 +17,7 @@ from .sim_batch_service_errors import (
     service_word,
 )
 from .sim_batch_service_http import ServiceClient
+from .sim_batch_service_outcome import attempts
 
 
 def _admission_number(job_id: str, document: dict[str, Any]) -> int:
@@ -30,6 +31,7 @@ def _admission_number(job_id: str, document: dict[str, Any]) -> int:
         raise ServiceError(
             "the launch service returned no valid admission", code=BAD_RESPONSE_CODE
         )
+    attempts(document)  # Refused here rather than in the middle of a decision.
     return number
 
 

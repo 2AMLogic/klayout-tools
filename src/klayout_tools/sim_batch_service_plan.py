@@ -21,8 +21,8 @@ the request this module decides, before anything is sent:
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from ._jsonnum import is_int
@@ -52,6 +52,7 @@ from .sim_batch_knobs import (
     _resolve_capacity,
     _resolve_image_profile,
     _resolve_max_concurrent_jobs,
+    _resolve_max_job_seconds,
     _resolve_max_launch_attempts,
     resolve_capacity_wait_s,
 )
@@ -87,6 +88,9 @@ class Plan:
     wait_seconds: int | None
     #: How long this client lets a job sit queued before withdrawing it.
     queue_budget_s: float
+    #: Plans a new job of so many units under the request's own limits, for one
+    #: that replaces a recorded job. Raises where a first submission would.
+    fresh: Callable[[int], JobPlan] = field(repr=False, compare=False)
     #: The most jobs staged, queued or running at once; ``None`` for no bound.
     max_concurrent: int | None = None
     notices: tuple[str, ...] = ()
@@ -156,19 +160,83 @@ def _capacity_wait(
     return wait, math.ceil(asked_s), asked_s, notices
 
 
-def _enforce_ceiling(check: str, units: int, bound: int, ceiling: int) -> None:
-    """Refuse a job whose bound is over the shape's longest, unless the
+def _ceiling(
+    batch_spec: dict[str, Any], shape: str, longest: int, floor: int
+) -> tuple[int, str]:
+    """The longest a job may run, and whose limit that is: the shape's, or the
+    caller's own where ``batch.max_job_seconds`` / its environment variable
+    asks for less. The caller's cannot raise the shape's."""
+    value, source = _resolve_max_job_seconds(batch_spec, {})
+    if source not in ("request", "env") or value >= longest:
+        return longest, f"shape {shape!r} allows"
+    if value < floor:
+        raise SimError(
+            f"backend 'batch-service': batch.max_job_seconds {value:g} is under the "
+            f"{floor}s the launch service sets as a job's shortest bound",
+            code=BATCH_JOB_CEILING_CODE,
+        )
+    return int(value), "batch.max_job_seconds allows"
+
+
+def _enforce_ceiling(
+    check: str, units: int, bound: int, ceiling: int, limit: str
+) -> None:
+    """Refuse a job whose bound is over the longest it may run, unless the
     request settles for a notice (``job_ceiling_check: "warn"``)."""
     if bound <= ceiling or check == "warn":
         return
     raise SimError(
         f"backend 'batch-service' refused before submission: a job of {units} "
-        f"unit(s) is bounded at {bound}s, over the {ceiling}s its shape allows, and "
+        f"unit(s) is bounded at {bound}s, over the {ceiling}s {limit}, and "
         f"request.batch.job_ceiling_check is {check!r}. Lower options.timeout_s or "
         "batch.job_timeout_s, use request.batch.image_profile 'simlong', or set "
         f'job_ceiling_check to "warn" to have the job killed at {ceiling}s',
         code=BATCH_JOB_CEILING_CODE,
     )
+
+
+@dataclass(frozen=True)
+class _Terms:
+    """What bounds and prices each job of one request."""
+
+    config: dict[str, Any]
+    shape: str
+    attempts: int | None
+    job_timeout_s: float | None
+    timeout_s: float
+    check: str
+    floor: int
+    ceiling: int
+    #: Whose limit ``ceiling`` is, for a message.
+    limit: str
+
+    def _bound(self, units: int) -> int:
+        return job_timeout_seconds(self.job_timeout_s, units, self.timeout_s)
+
+    def posted(self, units: int, max_seconds: int) -> JobPlan:
+        """A job bounded at ``max_seconds``. One an earlier run posted is
+        re-attached to with the bound it has, not decided again."""
+        hold = compute_hold(self.config, self.shape, max_seconds, self.attempts)
+        return JobPlan(units, max_seconds, hold)
+
+    def fresh(self, units: int) -> JobPlan:
+        """A job to be posted for the first time, or the refusal of one."""
+        bound = self._bound(units)
+        _enforce_ceiling(self.check, units, bound, self.ceiling, self.limit)
+        return self.posted(units, min(max(bound, self.floor), self.ceiling))
+
+    def notices(self, sizes: Sequence[int]) -> list[str]:
+        """What to say of jobs bounded over the ceiling, once for all."""
+        over = [bound for bound in map(self._bound, sizes) if bound > self.ceiling]
+        if not over:
+            return []
+        return [
+            f"a job bounded at {over[0]}s is over the {self.ceiling}s {self.limit} "
+            f"and is killed at {self.ceiling}s; units without "
+            "a completion record by then are reported batch_job_timeout "
+            "(lower options.timeout_s or batch.job_timeout_s, or use "
+            "request.batch.image_profile 'simlong')"
+        ]
 
 
 def plan_request(
@@ -208,8 +276,10 @@ def plan_request(
                 "through the launch service",
                 code=SHAPE_UNAVAILABLE_CODE,
             )
-        ceiling = shape_max_seconds(config, priced)
         floor = _limit(limits, "min_max_seconds") or 1
+        ceiling, limit = _ceiling(
+            batch_spec, priced, shape_max_seconds(config, priced), floor
+        )
         per_job = _limit(limits, "max_units") or max(1, units)
         if asked_per_job is not None:
             per_job = min(per_job, asked_per_job)
@@ -217,30 +287,23 @@ def plan_request(
             fit = int((ceiling - _BATCH_JOB_OVERHEAD_S) // timeout_s)
             per_job = max(1, min(per_job, fit))
         count = min(max(1, units), max(hosts, math.ceil(units / per_job)))
-        notices: list[str] = []
-        jobs = []
+        terms = _Terms(
+            config=config,
+            shape=priced,
+            attempts=attempts,
+            job_timeout_s=job_timeout_s,
+            timeout_s=timeout_s,
+            check=ceiling_check,
+            floor=floor,
+            ceiling=ceiling,
+            limit=limit,
+        )
         split = recorded or [(n, None) for n in balanced_sizes(max(1, units), count)]
-        for size, posted_bound in split:
-            bound = job_timeout_seconds(job_timeout_s, size, timeout_s)
-            # A job an earlier run posted is re-attached to, not decided again.
-            check = "warn" if posted_bound else ceiling_check
-            _enforce_ceiling(check, size, bound, ceiling)
-            if bound > ceiling and not notices:
-                notices.append(
-                    f"a job bounded at {bound}s is over the {ceiling}s shape "
-                    f"{priced!r} allows and is killed at {ceiling}s; units without "
-                    "a completion record by then are reported batch_job_timeout "
-                    "(lower options.timeout_s or batch.job_timeout_s, or use "
-                    "request.batch.image_profile 'simlong')"
-                )
-            max_seconds = posted_bound or min(max(bound, floor), ceiling)
-            jobs.append(
-                JobPlan(
-                    size,
-                    max_seconds,
-                    compute_hold(config, priced, max_seconds, attempts),
-                )
-            )
+        jobs = [
+            terms.fresh(size) if posted is None else terms.posted(size, posted)
+            for size, posted in split
+        ]
+        notices = terms.notices([size for size, _posted in split])
     except EstimateError as exc:
         raise SimError(
             f"backend 'batch-service': {exc}", code=BAD_RESPONSE_CODE
@@ -268,6 +331,7 @@ def plan_request(
         capacity_wait=wait,
         wait_seconds=wait_seconds,
         queue_budget_s=queue_budget_s,
+        fresh=terms.fresh,
         max_concurrent=max_concurrent,
         notices=(*notices, *wait_notices),
     )

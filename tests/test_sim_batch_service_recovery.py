@@ -405,28 +405,16 @@ def test_the_worker_and_unit_limits_reach_the_jobs(worker, tmp_path):
 
 
 def test_the_concurrency_limit_bounds_the_jobs_in_flight(worker, tmp_path):
-    """One at a time: the second job is staged after the first is done, and
-    an expiry while it waited is renewed by posting the same body."""
+    """One at a time: the second job is submitted after the first is done."""
     path = split_in_two(worker, tmp_path)
-    original = worker.create
-
-    def expire_while_waiting(body):
-        if len(worker.creates) == 4:  # the second job's renewal
-            worker.requests[body["job_id"]].document["state"] = "expired"
-        return original(body)
-
-    worker.create = expire_while_waiting
 
     report = sim.run_sim(str(path), max_concurrent_jobs=1)
 
     assert report["errored"] == 0 and len(worker.requests) == 2
-    first, second = (body["job_id"] for body in worker.creates[:2])
-    assert worker.requests[second].document["admission"] == 2
-    assert worker.creates[2:] == worker.creates[:2]
+    first, _second = (body["job_id"] for body in worker.creates)
     calls = [(method, path) for method, path, _ in worker.calls]
-    assert calls.index(("POST", f"/v1/requests/{first}/outputs")) < calls.index(
-        ("POST", f"/v1/requests/{second}/ready")
-    )
+    submits = [i for i, c in enumerate(calls) if c == ("POST", "/v1/requests")]
+    assert calls.index(("POST", f"/v1/requests/{first}/outputs")) < submits[1]
 
 
 def test_a_replay_the_service_disputes_is_replaced_once_it_is_over(worker, tmp_path):

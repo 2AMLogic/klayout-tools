@@ -45,8 +45,8 @@ ISSUE_REQUIRED_CODE = "batch_service_issue_required"
 INPUT_LIMIT_CODE = "batch_service_input_limit"
 
 #: ``request.batch`` knobs that say how this client waits or what it refuses,
-#: not what is run: changing one between runs still re-attaches to the same
-#: requests.
+#: and those only ``batch``'s own launch path reads: not what is run. Changing
+#: one between runs still re-attaches to the same requests.
 _CLIENT_KNOBS = (
     "poll_interval_s",
     "poll_timeout_s",
@@ -54,7 +54,20 @@ _CLIENT_KNOBS = (
     "capacity_wait_s",
     "max_concurrent_jobs",
     "job_ceiling_check",
+    "capacity",  # Spot, or refused before this is asked.
+    "capacity_retries",
+    "capacity_backoff_cap_s",
+    "launch_timeout_s",
+    "image_pointer_timeout_s",
+    "provision_script_path",
+    "bucket",
+    "jobs_prefix",
+    "profile",
+    "region",
 )
+#: Body keys outside ``request_digest``: what the run may cost and how long it
+#: may queue, neither of which changes what is run.
+_TERMS = ("request_digest", "estimate_usd_micros", "wait_seconds")
 
 _REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
 _REMOTE_RE = re.compile(r"[:/]([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]+?)/?$")
@@ -159,6 +172,12 @@ def canonical_sha256(document: Any) -> str:
     """Hex digest of ``document`` as canonical JSON."""
     text = json.dumps(document, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def request_digest(body: dict[str, Any]) -> str:
+    """The ``request_digest`` of a request body: everything the job is."""
+    job = {key: value for key, value in body.items() if key not in _TERMS}
+    return f"sha256:{canonical_sha256(job)}"
 
 
 def _file_sha256(path: str) -> str:
@@ -270,7 +289,7 @@ def create_body(
             for item in inputs
         ],
     }
-    body["request_digest"] = f"sha256:{canonical_sha256(body)}"
+    body["request_digest"] = request_digest(body)
     body["estimate_usd_micros"] = hold.hold_usd_micros
     if wait_seconds is not None:
         body["wait_seconds"] = wait_seconds

@@ -63,14 +63,17 @@ def protect_corner_recovery(
     dry_run: bool,
     attach_job_id: str | None,
 ) -> None:
-    if dry_run or _destination.get() is None:
+    if _destination.get() is None:
+        return
+    from .sim_batch_service_record import OPEN_REQUESTS_FILENAME
+
+    # Requests may be open whatever this invocation runs, and a dry run or an
+    # estimate writes its report too.
+    protect_recovery_files(os.path.join(artifacts_dir, OPEN_REQUESTS_FILENAME))
+    if dry_run:
         return
     if resume:
         protect_recovery_files(checkpoint_path)
-    if backend == "batch-service":
-        from .sim_batch_service_record import OPEN_REQUESTS_FILENAME
-
-        protect_recovery_files(os.path.join(artifacts_dir, OPEN_REQUESTS_FILENAME))
     if backend == "batch":
         from . import sim_batch_complete, sim_batch_history
 

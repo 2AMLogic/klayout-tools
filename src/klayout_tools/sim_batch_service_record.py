@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._jsonnum import is_int
+from .sim_batch_service_request import canonical_sha256, request_digest
 from .sim_errors import SimError
 
 RECORD_UNUSABLE_CODE = "batch_service_record_unusable"
@@ -57,7 +58,22 @@ def _read_job(entry: Any) -> RecordedJob:
         raise ValueError("a job entry does not match its request")
     if not is_int(body["shape"]["max_seconds"]) or "estimate_usd_micros" not in body:
         raise ValueError("a recorded request is incomplete")
+    if (
+        entry.get("body_sha256") != canonical_sha256(body)
+        or body.get("request_digest") != request_digest(body)
+        or (body.get("idempotency_key"), body.get("units")) != (job_id, units)
+    ):
+        raise ValueError("a recorded request is not the one that was posted")
     return RecordedJob(units, job_id, body)
+
+
+def _written(job: RecordedJob) -> dict[str, Any]:
+    """``job`` as the record holds it. The body names the repo and issue that
+    are charged and the command that is run, and it is posted again as it is,
+    so its own digest goes with it."""
+    if job.body is None:
+        return dict(vars(job))
+    return {**vars(job), "body_sha256": canonical_sha256(job.body)}
 
 
 class OpenRequests:
@@ -108,7 +124,8 @@ class OpenRequests:
         document = {
             "schema_version": _OPEN_REQUESTS_SCHEMA,
             "open": {
-                asked: [vars(job) for job in jobs] for asked, jobs in entries.items()
+                asked: [_written(job) for job in jobs]
+                for asked, jobs in entries.items()
             },
         }
         scratch = f"{self._path}.{os.getpid()}.tmp"
@@ -123,6 +140,11 @@ class OpenRequests:
             with contextlib.suppress(OSError):
                 os.unlink(scratch)
             raise self._unusable("written", exc.strerror or "unwritable") from None
+
+    def not_this_run(self) -> SimError:
+        """A recorded request that charges or sizes the job differently from
+        the run it is recorded for."""
+        return self._unusable("used", "a recorded request is not this run's")
 
     def recorded(self, asked: str, units: int) -> list[RecordedJob]:
         """The jobs of the open run keyed ``asked``; empty when there is none.

@@ -23,6 +23,7 @@ from klayout_tools.sim_batch_service_http import (
 from klayout_tools.sim_batch_service_record import OpenRequests, RecordedJob
 from klayout_tools.sim_batch_service_request import (
     canonical_sha256,
+    request_digest,
     resolve_issue,
     resolve_repo,
     service_options,
@@ -188,9 +189,11 @@ def test_repo_must_be_owner_slash_name(monkeypatch, tmp_path):
 def recorded_job(job_id: str, units: int = 1) -> RecordedJob:
     body = {
         "job_id": job_id,
+        "idempotency_key": job_id,
+        "units": units,
         "shape": {"max_seconds": 240},
-        "estimate_usd_micros": 904400,
     }
+    body |= {"request_digest": request_digest(body), "estimate_usd_micros": 904400}
     return RecordedJob(units, job_id, body)
 
 

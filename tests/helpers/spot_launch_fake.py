@@ -58,6 +58,8 @@ class _Request:
         self.uploaded: dict[str, bytes] = {}
         self.outputs_asked = 0
         self.outputs_generation = 0
+        #: Reads to go before the uploaded inputs are verified.
+        self.verify_in: int | None = None
 
 
 class FakeWorker:
@@ -79,6 +81,11 @@ class FakeWorker:
         self.active_reads = 1
         self.termination_reads = 3
         self.stay_queued = False
+        #: Reads a request stays in ``staging`` after its inputs are marked
+        #: uploaded, while the launcher verifies them.
+        self.verify_reads = 0
+        #: Check the queue deadline on entry to ``queued``, as the contract does.
+        self.check_deadline = False
         self.last_refusal: dict[str, Any] | None = None
         self.end_state = "done"
         self.end_reason: str | None = "done"
@@ -149,6 +156,8 @@ class FakeWorker:
             },
             hold_usd_micros=body["estimate_usd_micros"],
             estimate_usd_micros=body["estimate_usd_micros"],
+            created_at=self._stamp(0),
+            deadline=self._stamp(body.get("wait_seconds", 3600)),
         )
         stored = self.requests[body["job_id"]] = _Request(body, document)
         return 201, self._view(stored)
@@ -197,21 +206,29 @@ class FakeWorker:
                 state=state, end_reason=reason, attempts=[attempt("released", reason)]
             )
 
+    def _advance_staging(self, stored: _Request) -> None:
+        if stored.verify_in is not None:
+            stored.verify_in -= 1
+            if stored.verify_in <= 0:
+                self._enqueue(stored)
+            return
+        # The launcher mints once per ask: an expired or refused set stays
+        # as it is until the client asks for another.
+        if stored.mint_in is None and stored.generation == 0:
+            stored.mint_in = self.mint_after
+        if stored.mint_in is not None:
+            stored.mint_in -= 1
+            if stored.mint_in <= 0:
+                stored.mint_in = None
+                stored.generation += 1
+                stored.document["uploads"] = self._upload_entries(stored)
+
     def _advance(self, stored: _Request) -> None:
         document = stored.document
         state = document["state"]
         stored.reads += 1
         if state == "staging":
-            # The launcher mints once per ask: an expired or refused set stays
-            # as it is until the client asks for another.
-            if stored.mint_in is None and stored.generation == 0:
-                stored.mint_in = self.mint_after
-            if stored.mint_in is not None:
-                stored.mint_in -= 1
-                if stored.mint_in <= 0:
-                    stored.mint_in = None
-                    stored.generation += 1
-                    document["uploads"] = self._upload_entries(stored)
+            self._advance_staging(stored)
         elif state == "queued":
             document["last_refusal"] = self.last_refusal
             if not self.stay_queued and stored.reads >= self.queue_reads:
@@ -260,7 +277,7 @@ class FakeWorker:
     def ask_uploads(self, job_id: str, body: Any) -> tuple[int, dict[str, Any]]:
         stored = self.requests[job_id]
         document = stored.document
-        if document["state"] != "staging":
+        if document["state"] != "staging" or stored.verify_in is not None:
             return 409, fixture("error-uploads-closed")
         listed = document.get("uploads")
         if body is not None:
@@ -282,9 +299,20 @@ class FakeWorker:
         }
         if not (declared == sent == held):
             return 400, {"error": "invalid_request"}
-        stored.document.update(state="queued", uploads=None)
-        stored.reads = 0
+        stored.document["uploads"] = None
+        if self.verify_reads:
+            stored.verify_in = self.verify_reads
+        else:
+            self._enqueue(stored)
         return 200, self._view(stored)
+
+    def _enqueue(self, stored: _Request) -> None:
+        stored.verify_in, stored.reads = None, 0
+        late = self._stamp(0) >= stored.document["deadline"]
+        if self.check_deadline and late:
+            stored.document.update(state="expired", end_reason="expired")
+        else:
+            stored.document["state"] = "queued"
 
     def ask_outputs(self, job_id: str) -> tuple[int, dict[str, Any]]:
         stored = self.requests[job_id]

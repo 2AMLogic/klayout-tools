@@ -91,6 +91,11 @@ def service_word(value: Any) -> str | None:
     return None if value is None else _safe(value, _WORD_RE) or _UNREADABLE
 
 
+def service_month(value: Any) -> str | None:
+    """A ``YYYY-MM`` month the service sent, or ``None``."""
+    return _safe(value, _MONTH_RE)
+
+
 _BUDGET_FIGURES = (
     "limit_usd_micros",
     "month_to_date_usd_micros",
@@ -112,7 +117,7 @@ def _budget_refusal(payload: dict[str, Any]) -> ServiceError:
         return format_usd(figure(source.get(key)))
 
     repo = _safe(payload.get("repo"), _REPO_RE)
-    month = _safe(payload.get("month"), _MONTH_RE)
+    month = service_month(payload.get("month"))
     issue = figure(request.get("issue"))
     flagged = f" The refusal is recorded on issue #{issue}." if issue else ""
     details: dict[str, Any] = {"repo": repo, "month": month}

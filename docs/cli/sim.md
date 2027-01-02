@@ -9141,16 +9141,29 @@ queued or running at once. All of them simulate the netlist as it was read
 when the run started. `options.max_workers` / `--max-workers` reaches each
 job, as on `batch`. A single unit, or a `batch.job_timeout_s`,
 whose own bound exceeds the shape's longest job is bounded there, with a
-notice; `batch.image_profile: "simlong"` selects the longer shape. With
-`batch.job_ceiling_check` set to `"enforce"` or `"split"` the run is refused
-with `batch_job_ceiling_exceeded` instead, before anything is submitted.
+notice; `batch.image_profile: "simlong"` selects the longer shape.
+`batch.max_job_seconds` / `$KLT_BATCH_MAX_JOB_SECONDS` sets a lower ceiling
+than the shape's, never a higher one. With `batch.job_ceiling_check` set to
+`"enforce"` or `"split"` a run over the ceiling is refused with
+`batch_job_ceiling_exceeded` instead, before anything is submitted. That also
+applies to a job that would replace one an earlier run left open: the earlier
+request is not touched.
 
-The concurrency limit counts jobs the fleet may be running, not only those
-the client still watches. If the client loses a job whose request is not over,
-no further job of the run is started; the report marks them errored and the
-next run continues with the same IDs. A budget or repository refusal met while
-a job waited its turn stops the run with that refusal's own code, and the jobs
-already finished are collected again by the next run.
+Under a concurrency limit each job is submitted when its turn comes, because
+its queue deadline runs from the submission. Jobs an earlier run left with the
+fleet take up the limit first, whatever their place in the unit order. One
+that was submitted but not started, and now has to wait, is withdrawn and
+submitted again at its turn.
+
+The limit counts jobs the fleet may be running, not only those the client
+still watches. If the client loses a job whose request is not over, no further
+job of the run is started; the report marks the rest errored and the next run
+continues from there. A budget or repository refusal met when a job's turn
+comes stops the run with that refusal's own code, and the jobs already
+finished are collected again by the next run. Without a limit every job is
+submitted before any is started, so such a refusal launches nothing: requests
+this command was just granted are withdrawn, and those of an earlier run are
+left alone.
 
 **Waiting for capacity.** Every request queues until the fleet has room, so
 there is always a wait: `--wait-for-capacity`, `batch.capacity_wait_s` or
@@ -9180,8 +9193,9 @@ URLs, up to four times. No URL is printed or logged.
 
 The fleet can report a finished job while the service still shows an active
 request. `klt sim` waits for the service to confirm termination before it
-asks for outputs. It collects the last paid attempt's files and ignores
-partial files from earlier attempts. If the service replies
+asks for outputs. It collects the files of the paid attempt with the highest
+number and ignores partial files from earlier ones; a list of attempts that
+does not say which came last is `batch_service_bad_response`. If the service replies
 `outputs_unavailable`, the client retries within its usual retry limit.
 If the files cannot be fetched, for whatever reason, the command fails and the
 job ID is kept for another run. That includes a job that failed or timed out:
@@ -9212,17 +9226,24 @@ polling leaves the request with the service.
   not run them again.
 - Settings that only steer the client do not make it a different run:
   `poll_interval_s`, `poll_timeout_s`, `interrupted_grace_s`,
-  `capacity_wait_s`, `max_concurrent_jobs` and `job_ceiling_check`.
+  `capacity_wait_s`, `max_concurrent_jobs` and `job_ceiling_check`. Neither do
+  the `batch` settings this backend has no use for, such as
+  `capacity_retries`, `launch_timeout_s`, `bucket` and `region`.
 - If the inputs have changed since, the earlier request is withdrawn first and
   the new one is submitted only once the service confirms the earlier one
   ended. An earlier request that expired is sent once more first, because the
-  service may hold budget for it that it does not show. One that is already
-  running, or waiting for a retry it has paid for, fails the command with
-  `batch_service_request_open`: wait for it or cancel it.
-- `--report-out` cannot name this file (`sim_report_out_collision`).
-- The file must be readable, and writable, before anything is submitted:
-  otherwise the run fails with `batch_service_record_unusable`. Restore it, or
-  move it away once the requests it names are finished or cancelled.
+  service may hold budget for it that it does not show. A budget refusal of
+  that request ends the run with `batch_budget_exceeded`. One that is already
+  running, waiting for a retry it has paid for, or expired with its budget not
+  yet released, fails the command with `batch_service_request_open`: wait for
+  it or cancel it.
+- `--report-out` cannot name this file (`sim_report_out_collision`), in a dry
+  run or an estimate either.
+- The file must be readable, and writable, before anything is submitted, and
+  each request in it must be unaltered and charge the repository and issue the
+  run is for: otherwise the run fails with `batch_service_record_unusable`.
+  Restore it, or move it away once the requests it names are finished or
+  cancelled.
 - A changed request is a different run. Requests the output directory still
   records for another run are named in a notice.
 
