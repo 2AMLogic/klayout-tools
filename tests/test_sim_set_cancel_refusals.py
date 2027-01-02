@@ -1,6 +1,9 @@
 """What ``klt sim --cancel <dir>/set-manifest.json`` refuses before it sends
 any cancel (issue #12616): an unusable manifest, a fleet the members' records
-do not establish, a conflicting flag and a directory a run still owns."""
+do not establish, a conflicting flag and a directory a run still owns.
+
+A member that left no record is in test_sim_set_cancel_unrecorded.py.
+"""
 
 from __future__ import annotations
 
@@ -137,7 +140,8 @@ def test_a_member_record_of_another_fleet_is_refused(
     error = _refusal(runner, capsys, path)
 
     assert error["code"] == SET_DESTINATION_CODE
-    assert f"of member 1 records a different batch {field}" in error["message"]
+    assert "for member 1, " in error["message"]
+    assert f"records a different batch {field} from" in error["message"]
     assert "Nothing was cancelled" in error["message"]
 
 
@@ -181,17 +185,6 @@ def test_a_set_with_no_member_record_is_refused(tmp_path, monkeypatch, capsys, k
     assert error["code"] == SET_DESTINATION_CODE
     assert "does not establish which fleet" in error["message"]
     assert "--cancel JOB_ID" in error["message"]
-
-
-def test_one_member_record_establishes_the_fleet_of_the_set(
-    tmp_path, monkeypatch, capsys
-):
-    runner = install(tmp_path, monkeypatch)
-    path = write_set(tmp_path, [["A"], ["B"]])
-    (path.parent / "req0" / sb.BATCH_RECEIPT_FILENAME).unlink()
-
-    assert cancel(path, capsys)[0] == 0
-    assert runner.cancelled == ["A", "B"]
 
 
 def test_a_member_shard_map_establishes_the_fleet(tmp_path, monkeypatch, capsys):

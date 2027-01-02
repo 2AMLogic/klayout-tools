@@ -19,9 +19,16 @@ def receipt(job, **fields):
     return {"job_id": job, **location, "state": None, **fields}
 
 
+def write_request(path, **batch):
+    """A member request whose ``batch`` block declares ``batch``."""
+    document = {"netlist": "amp.spice", "analysis": {"type": "op"}}
+    path.write_text(json.dumps({**document, "batch": batch} if batch else document))
+
+
 def write_set(tmp_path, id_lists, statuses=(), *, receipts=True):
     """A manifest as a stopped set leaves it: one member per list of job IDs,
-    each with the receipt of its last job. ``statuses`` default to ``error``."""
+    each with the receipt of its last job and a request that leaves the
+    destination to the environment. ``statuses`` default to ``error``."""
     out = tmp_path / "out"
     members = []
     for index, ids in enumerate(id_lists):
@@ -31,10 +38,12 @@ def write_set(tmp_path, id_lists, statuses=(), *, receipts=True):
             (directory / sb.BATCH_RECEIPT_FILENAME).write_text(
                 json.dumps(receipt(ids[-1]))
             )
+        request = tmp_path / f"req{index}.request.json"
+        write_request(request)
         status = statuses[index] if index < len(statuses) else "error"
         member = {
             "index": index,
-            "request": str(tmp_path / f"req{index}.request.json"),
+            "request": str(request),
             "dir": str(directory),
             "status": status,
             "job_id": ids[0] if len(ids) == 1 else None,

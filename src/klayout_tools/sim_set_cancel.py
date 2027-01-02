@@ -8,12 +8,14 @@ a time, through the single-job path
 (:func:`~klayout_tools.sim_batch_cancel.cancel_job_with_config`). A finished
 job comes back ``finished``; nothing is submitted or launched.
 
-The whole manifest and the fleet it was run on are checked before the first
+The whole manifest and the fleet of every member are checked before the first
 cancel. A version 1 manifest records no destination, so the fleet is the one
-this command resolves, as for one job ID, and it has to agree with every
-``batch-receipt.json`` and ``batch-shards.json`` the members left in their
-directories. With no such record at all, nothing says which fleet the set
-used, and the command refuses.
+this command resolves, as for one job ID, and each member that lists a job has
+to be on it (:func:`_check_fleet`): by the ``batch-receipt.json`` or
+``batch-shards.json`` in its directory, or, where a launch refused for
+capacity left neither, by its request file. The provisioner marks a job
+``cancelled`` when it sees no instance of it in the region it is given, so a
+member whose region is not established is refused, not assumed.
 
 Each outcome is written to its member as an entry of ``cancel``, the record a
 shard map row keeps (:mod:`klayout_tools.sim_batch_cancel_map`): ``unknown``
@@ -33,9 +35,11 @@ from typing import Any
 from . import sim_batch, sim_batch_cancel_map
 from ._batch_common import is_job_id
 from ._broken_pipe import print_diagnostic
+from ._json_file import load_request_json
 from .output_lock import hold_output_dir
 from .sim_batch_cancel import resolve_cancel_config
 from .sim_batch_cancel_checks import CANCEL_FIELD, RECORD_KEYS, _valid_record, settled
+from .sim_batch_shards import _canonical_sha256
 from .sim_decks_shard_map import job_location
 from .sim_errors import SimError
 from .sim_set_runtime import MANIFEST_SCHEMA_VERSION
@@ -55,6 +59,15 @@ _DESTINATION_RECORDS = (
     sim_batch.BATCH_SHARDS_FILENAME,
 )
 
+#: The ``batch`` fields of a request that choose where its jobs are sent.
+_DECLARED_FIELDS = (
+    "jobs_prefix",
+    "region",
+    "profile",
+    "bucket",
+    "provision_script_path",
+)
+
 
 def cancel_set_manifest(
     request: dict[str, Any] | None, path: str
@@ -67,8 +80,9 @@ def cancel_set_manifest(
 
     Raises :class:`SimError` before any fleet mutation or manifest write for a
     manifest that is missing, malformed, unsupported or inconsistent, or when
-    the fleet is not established: no region, a member record naming another
-    destination or unreadable, or no member record at all. Raises
+    the fleet is not established: no region, a member record or request naming
+    another destination or unreadable, or a member whose region nothing shows.
+    Raises
     :class:`~klayout_tools.output_lock.OutputLockError` while a run on this
     host owns the manifest's directory or one below it.
     """
@@ -175,7 +189,17 @@ def _job_ids(member: dict[str, Any]) -> list[str]:
 
 
 def _check_fleet(document: dict[str, Any], config: sim_batch.BatchConfig) -> None:
-    """Refuse unless the members' own records place the set on ``config``."""
+    """Refuse unless every member that lists a job was sent to ``config``.
+
+    Each member resolved its own destination, so one member's record does not
+    speak for another. A member without a record is placed by its request
+    file. A region that file leaves to the environment is the resolved one only
+    if a member whose request leaves it there too recorded it.
+
+    Only the region has to be established; the other fields must not contradict
+    ``config``. A job sent to another store has no spec in this one, which the
+    provisioner refuses, and the profile only selects credentials.
+    """
     if config.region is None:
         # Each send would let the provisioner pick its region again.
         raise ValueError(
@@ -184,42 +208,108 @@ def _check_fleet(document: dict[str, Any], config: sim_batch.BatchConfig) -> Non
             "the region the set was launched in"
         )
     resolved = job_location(config)
-    confirmed = False
-    members = [member for member in document["requests"] if _job_ids(member)]
-    for member in members:
-        # A manifest written before klt 0.8.0 records no member directory.
-        directory = member.get("dir")
-        for name in _DESTINATION_RECORDS if directory else ():
-            record = os.path.join(directory, name)
-            if not os.path.lexists(record):
-                continue
-            parts = _parts(record)
-            recorded = {key for part in parts for key in resolved if key in part}
-            differ = sorted(
-                key
-                for key in recorded
-                if any(key in part and part[key] != resolved[key] for part in parts)
+    unrecorded = []
+    # The provision scripts (None: the environment's) whose default region a
+    # member's record shows to be the resolved one.
+    default_region_of = set()
+    for member in document["requests"]:
+        if not _job_ids(member):
+            continue
+        if "region" not in _check_records(member, resolved):
+            unrecorded.append(member)
+            continue
+        # Its record places this member, whether or not its request is readable.
+        with contextlib.suppress(ValueError):
+            declared = _declared(member)
+            if "region" not in declared:
+                default_region_of.add(declared.get("provision_script_path"))
+    for member in unrecorded:
+        declared = _declared(member)
+        script = declared.pop("provision_script_path", None)
+        _refuse_difference(
+            member,
+            f"its request {member['request']} declares",
+            [key for key in declared if declared[key] != resolved[key]],
+        )
+        if "region" not in declared and script not in default_region_of:
+            raise ValueError(
+                "does not establish which fleet its jobs were sent to: member "
+                f"{member['index']} has no {' or '.join(_DESTINATION_RECORDS)} "
+                "that records the region of its jobs (a launch refused for "
+                "capacity leaves none), its request declares no batch.region, "
+                "and no other member recorded the region such a request was "
+                "sent to. Cancel each job with --cancel JOB_ID and the region "
+                "the set was launched in"
             )
-            if differ:
-                raise ValueError(
-                    f"is for another fleet: {record} of member {member['index']} "
-                    f"records a different batch {', '.join(differ)} from the one "
-                    "this command resolves to. Pass a request file the set was "
-                    "submitted with, or restore its KLT_BATCH_* settings"
-                )
-            confirmed = confirmed or bool(recorded)
-    if members and not confirmed:
+
+
+def _refuse_difference(member: dict[str, Any], source: str, differ: list[str]) -> None:
+    if differ:
         raise ValueError(
-            "does not establish which fleet its jobs were sent to: no member "
-            f"directory holds a {' or '.join(_DESTINATION_RECORDS)} that "
-            "records a destination. Run this command from the directory the "
-            "set was run from, or cancel each job with --cancel JOB_ID"
+            f"is for another fleet: for member {member['index']}, {source} a "
+            f"different batch {', '.join(sorted(differ))} from the one this "
+            "command resolves to. Pass a request file the set was submitted "
+            "with, or restore its KLT_BATCH_* settings. Members sent to "
+            "different fleets need --cancel JOB_ID for each job"
         )
 
 
-def _parts(record: str) -> list[dict[str, Any]]:
-    """The objects of a receipt or shard map that can record a destination: the
-    document and each shard row's ``location``."""
+def _check_records(member: dict[str, Any], resolved: dict[str, Any]) -> set[str]:
+    """The destination fields the member's receipt and shard map record, all
+    equal to ``resolved``. A file that names none of the member's jobs is an
+    earlier run's, put back when a launch was refused, and places no job here."""
+    recorded: set[str] = set()
+    # A manifest written before klt 0.8.0 records no member directory.
+    directory = member.get("dir")
+    for name in _DESTINATION_RECORDS if directory else ():
+        record = os.path.join(str(directory), name)
+        if not os.path.lexists(record):
+            continue
+        parts, jobs = _parts(record)
+        if not jobs.intersection(_job_ids(member)):
+            continue
+        found = {key for part in parts for key in resolved if key in part}
+        _refuse_difference(
+            member,
+            f"{record} records",
+            [
+                key
+                for key in found
+                if any(key in part and part[key] != resolved[key] for part in parts)
+            ],
+        )
+        recorded |= found
+    return recorded
+
+
+def _declared(member: dict[str, Any]) -> dict[str, str]:
+    """The destination fields the member's request file declares in ``batch``,
+    named as :func:`job_location` names them, and its provision script."""
+    path = member["request"]
+    try:
+        request = load_request_json(path, SimError)
+        batch = request.get("batch") or {} if isinstance(request, dict) else None
+        if not isinstance(batch, dict):
+            raise ValueError("not a request with a batch object")
+        # An empty value is left to the environment, as at submission.
+        declared = {key: batch[key] for key in _DECLARED_FIELDS if batch.get(key)}
+        if not all(isinstance(value, str) for value in declared.values()):
+            raise ValueError("a batch destination field is not a string")
+    except (SimError, ValueError) as exc:
+        raise ValueError(
+            f"does not establish which fleet its jobs were sent to: member "
+            f"{member['index']} has no record of it, and its request {path} "
+            f"cannot be read ({exc}). Run this command from the directory the "
+            "set was run from, or cancel each job with --cancel JOB_ID"
+        ) from exc
+    if "bucket" in declared:
+        declared["bucket_sha256"] = _canonical_sha256(declared.pop("bucket"))
+    return declared
+
+
+def _parts(record: str) -> tuple[list[dict[str, Any]], set[str]]:
+    """The objects of a receipt or shard map that can record a destination (the
+    document and each shard row's ``location``), and the jobs it names."""
     try:
         with open(record, encoding="utf-8") as handle:
             document = json.load(handle)
@@ -232,8 +322,12 @@ def _parts(record: str) -> list[dict[str, Any]]:
         raise ValueError(
             f"cannot be checked against {record}, which is unreadable ({exc})"
         ) from exc
-    locations = [row.get("location") for row in rows if isinstance(row, dict)]
-    return [document, *(item for item in locations if isinstance(item, dict))]
+    rows = [row for row in rows if isinstance(row, dict)]
+    locations = [row.get("location") for row in rows]
+    return (
+        [document, *(item for item in locations if isinstance(item, dict))],
+        {str(item.get("job_id")) for item in (document, *rows)},
+    )
 
 
 def _plan(

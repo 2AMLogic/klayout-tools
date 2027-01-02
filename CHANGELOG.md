@@ -21,8 +21,9 @@ not `klt --version`, if you need to detect this kind of drift. See
   member and all shards of a sharded one are reached, which a per-member
   `batch-receipt.json` does not name. Each outcome is reported and written
   into the manifest, the command exits `4` while any job is unresolved or
-  unrecorded, and a repeat sends only those. The fleet must be the one the
-  members' receipts and shard maps record
+  unrecorded, and a repeat sends only those. Every member must be
+  on the resolved fleet, by its receipt or shard map or, where a capacity
+  refusal left none, by its request file
   (`batch_set_manifest_invalid`, `batch_set_destination_unverified`). A bare
   `set-manifest.json` argument now names that file; it was sent as a job ID
   before. The job-ID and shard-map forms are otherwise unchanged.
