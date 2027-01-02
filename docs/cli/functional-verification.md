@@ -2788,8 +2788,9 @@ The count leaves three things out:
 - A scope whose module klt cannot read as a gate-level netlist has no instance
   list. klt then counts nothing and prints nothing. An ANSI port header
   (`module top (input a, ...)`), one parameterized instance
-  (`buf1 #(.W(2)) u1 (...)`) or one instance array (`buf1 u [1:0] (...)`) in
-  the module is enough for that.
+  (`buf1 #(.W(2)) u1 (...)`), one instance array (`buf1 u [1:0] (...)`), one
+  attribute (`(* keep *)`) or one compiler directive (`` `ifdef ``) in the
+  module is enough for that.
 
 The count follows the size of each scope, not of the design, so two changes
 to the netlist shorten the annotation. A netlist written with its hierarchy

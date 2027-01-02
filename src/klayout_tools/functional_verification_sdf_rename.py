@@ -59,8 +59,9 @@ _SDF_INTERCONNECT_RE = re.compile(
     r"(\(INTERCONNECT\s+)" + _SDF_PATH_TOKEN + r"(\s+)" + _SDF_PATH_TOKEN
 )
 
-#: The ``(DIVIDER <char>)`` header, searched for in comment-masked text.
-_SDF_DIVIDER_RE = re.compile(r"\(\s*DIVIDER\s+([^\s()]+)\s*\)", re.IGNORECASE)
+#: The ``(DIVIDER <char>)`` header, searched for in comment-masked text. The
+#: character is a token of its own, so ``(DIVIDER/)`` needs no space.
+_SDF_DIVIDER_RE = re.compile(r"\(\s*DIVIDER(?!\w)\s*([^\s()]+)\s*\)", re.IGNORECASE)
 
 #: A Verilog escaped identifier: a backslash, then everything up to the
 #: terminating whitespace.

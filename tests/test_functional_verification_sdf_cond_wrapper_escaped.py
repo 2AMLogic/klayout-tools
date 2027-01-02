@@ -166,6 +166,9 @@ def test_a_slash_divider_header_keeps_a_hierarchical_path_uncovered(tmp_path, he
         ("/* (DIVIDER /) */", "."),
         ("(DIVIDER . )", "."),
         ("(DIVIDER / )", "/"),
+        ("(DIVIDER/)", "/"),
+        ("(divider/* */.)", "."),
+        ("(DIVIDERS /)", "."),
     ],
 )
 def test_only_the_active_divider_header_is_read(text, divider):

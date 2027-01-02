@@ -439,6 +439,9 @@ def test_live_run_reports_the_violation_past_a_continued_string(
             ["macromodule m; endmodule", "module mm; endmodule"], None, id="no"
         ),
         pytest.param(["module m;", "module m; endmodule"], 1, id="never-closed"),
+        pytest.param(["module m$0; endmodule module m; endmodule"], 0, id="m$0-first"),
+        pytest.param(["module m$0; endmodule", "module m; endmodule"], 1, id="m$0"),
+        pytest.param(["module m$0; endmodule"], None, id="only-m$0"),
         pytest.param([], None, id="no-source"),
     ],
 )

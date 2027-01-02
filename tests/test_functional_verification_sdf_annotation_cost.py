@@ -28,6 +28,7 @@ from helpers.sdf_annotate_chain import (
     chain_comparisons,
     chain_sdf,
     sdf_file,
+    slash_chain,
 )
 from helpers.tool_probes import SKIP_NO_ICARUS as needs_icarus
 from klayout_tools import functional_verification_sdf_annotation_cost as annotation_cost
@@ -253,6 +254,46 @@ def test_spelling_of_the_sdf_does_not_change_the_estimate(tmp_path, changes, ins
     assert interconnect_delay_counts(respelled) == (29, 29, 0)
 
 
+@pytest.mark.parametrize(
+    "header", ["(DIVIDER /)", "(DIVIDER/)", "( divider/ )", "(DIVIDER/* */ /)"]
+)
+def test_divider_needs_no_space_after_its_keyword(tmp_path, header):
+    """Read as ``.``, the default, each ``u_0_/Y`` was a port of the scope
+    and cost nothing."""
+    assert _estimate(tmp_path, *slash_chain(30, header)) == chain_comparisons(30)
+
+
+@pytest.mark.parametrize(
+    ("declared", "looked_up"),
+    [("top$0", "top$0"), ("$top$", "$top$"), ("\\top/x ", "top/x")],
+)
+def test_scope_is_known_by_its_verilog_name(tmp_path, declared, looked_up):
+    """The netlist parser names a module for SPICE, ``top_0`` for ``top$0``.
+    The scope is looked up by the name the source gives it."""
+    netlist = chain(30, name=declared)
+    cost = _estimate(tmp_path, netlist, chain_sdf(30), scope=looked_up)
+    assert cost == chain_comparisons(30)
+
+
+@pytest.mark.parametrize("child", ["blk$0", "\\$paramod\\blk\\W=4 "])
+def test_child_module_is_known_by_its_verilog_name(tmp_path, child):
+    """Yosys names a parameterized module with an escaped identifier."""
+    top = (
+        "module top (a, y);\n input a;\n output y;\n"
+        f" {child} blk (.a(a), .y(y));\nendmodule\n"
+    )
+    netlist = chain(30, name=child) + top
+    assert _estimate(tmp_path, netlist, chain_sdf(30, prefix="blk.")) == (
+        chain_comparisons(30) + 2 * 29
+    )
+
+
+def test_module_whose_name_starts_with_the_scopes_does_not_hide_it(tmp_path):
+    other = "module top$0 (a);\n input a;\nendmodule\n"
+    netlist = chain(30, modules=other)
+    assert _estimate(tmp_path, netlist, chain_sdf(30)) == chain_comparisons(30)
+
+
 def test_quoted_and_root_level_entries_are_counted_as_the_report_does(tmp_path):
     """An entry in a string is not one. One in a ``DELAY`` outside every
     ``CELL`` is, and its endpoints start at the scope."""
@@ -264,15 +305,17 @@ def test_quoted_and_root_level_entries_are_counted_as_the_report_does(tmp_path):
     assert _estimate(tmp_path, chain(3), sdf) == 1 + 2
 
 
+@pytest.mark.parametrize("name", ["child{}", "child${}", "\\child/{} "])
 def test_each_source_is_lexed_once_however_many_modules_are_looked_up(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, name
 ):
     """A hierarchical netlist asks for one module per child. Each lookup used
     to lex the whole source again, which grew with the square of the number of
     children. A source that declares none of them is not lexed at all."""
     children = 40
-    blocks = "".join(chain(2, name=f"child{k}") for k in range(children))
-    cells = "".join(f" child{k} blk{k} (.a(a));\n" for k in range(children))
+    names = [name.format(k) for k in range(children)]
+    blocks = "".join(chain(2, name=child) for child in names)
+    cells = "".join(f" {child} blk{k} (.a(a));\n" for k, child in enumerate(names))
     netlist = f"{blocks}module top (a);\n input a;\n{cells}endmodule\n"
     sdf = sdf_file(
         "".join(

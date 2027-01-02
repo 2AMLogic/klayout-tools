@@ -81,6 +81,15 @@ def chain_sdf(n: int, *, prefix: str = "") -> str:
     )
 
 
+def slash_chain(n: int, header: str = "(DIVIDER /)") -> tuple[str, str]:
+    """:func:`chain` with plain instance names, and its SDF under a ``/``
+    divider written as ``header``: ``u_0_/Y``, ``u_1_/A``."""
+    sdf = chain_sdf(n).replace("(DIVIDER .)", header)
+    for written, other in (("u\\/_", "u_"), ("_.Y", "_/Y"), ("_.A", "_/A")):
+        sdf = sdf.replace(written, other)
+    return chain(n).replace("\\u/_", "u_"), sdf
+
+
 def chain_comparisons(n: int) -> int:
     """What the chain's entries cost when only its own cells are siblings:
     each endpoint's 1-based place among the instance names in byte order."""
@@ -113,6 +122,7 @@ def run_command(
     *,
     cells=CELLS,
     sdf_options=None,
+    hdl_toplevel="top",
     **runner_kwargs,
 ):
     """Run the command on ``netlist`` annotated with ``sdf_text``; return its
@@ -124,7 +134,7 @@ def run_command(
     request = {
         "engine": "icarus",
         "sources": ["flat.v", "cells.v"],
-        "hdl_toplevel": "top",
+        "hdl_toplevel": hdl_toplevel,
         "testbench": {"module": "test_top", "testcase": None},
         "options": {
             "coverage": False,

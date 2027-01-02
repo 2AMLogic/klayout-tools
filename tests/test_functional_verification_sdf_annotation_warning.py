@@ -29,6 +29,7 @@ from helpers.sdf_annotate_chain import (
     chain_sdf,
     run_command,
     sdf_file,
+    slash_chain,
 )
 from helpers.tool_probes import SKIP_NO_ICARUS as needs_icarus
 from klayout_tools import functional_verification_sdf_annotation_cost as annotation_cost
@@ -96,6 +97,52 @@ def test_line_is_the_same_for_every_spelling_of_the_sdf(
     assert report["environment"]["sdf"]["interconnect_delays"]["total"] == 49
 
 
+#: The chain and its SDF with a design named ``top$0``.
+_DOLLAR = (chain(30, name="top$0"), chain_sdf(30).replace('"top"', '"top$0"'))
+_OTHER = "module {} (a);\n input a;\nendmodule\n"
+_WRAPPER = "module tb (input a, output y);\n top dut (.a(a), .y(y));\nendmodule\n"
+
+
+@pytest.mark.parametrize(
+    ("netlist", "sdf", "options"),
+    [
+        pytest.param(*slash_chain(30), {}, id="slash-divider"),
+        pytest.param(*slash_chain(30, "(DIVIDER/)"), {}, id="compact-slash-divider"),
+        pytest.param(
+            *_DOLLAR,
+            {"hdl_toplevel": "top$0"},
+            id="dollar-in-the-module-name",
+        ),
+        pytest.param(
+            chain(30, modules=_OTHER.format("top$0")),
+            chain_sdf(30),
+            {},
+            id="after-a-longer-name",
+        ),
+        pytest.param(
+            _OTHER.format("tb$0") + _WRAPPER + chain(30),
+            chain_sdf(30),
+            {"hdl_toplevel": "tb", "sdf_options": {"scope": "dut"}},
+            id="scope-of-a-bench-after-a-longer-name",
+        ),
+    ],
+)
+def test_line_does_not_depend_on_the_divider_or_the_module_names(
+    tmp_path, monkeypatch, capsys, netlist, sdf, options
+):
+    """One chain of 30 buffers, 907 comparisons however it is written."""
+    assert chain_comparisons(30) == 907
+    monkeypatch.setattr(annotation_cost, "SLOW_ANNOTATION_COMPARISONS", 906)
+    exit_code, runner, final = run_command(
+        tmp_path, monkeypatch, capsys, netlist, sdf, **options
+    )
+
+    assert exit_code == 0, final.err
+    assert runner.at_build is not None
+    assert runner.at_build[1].startswith(WARNING)
+    assert "the 29 INTERCONNECT entries" in runner.at_build[1]
+
+
 def test_small_netlist_is_not_announced(tmp_path, monkeypatch, capsys):
     exit_code, runner, final = run_command(
         tmp_path, monkeypatch, capsys, chain(50), chain_sdf(50)
@@ -142,7 +189,8 @@ module tb;
   top dut (.a(a), .y(y));
   initial begin
     #5 a = 1;
-    #5 if (y === 1'b1) $display("PASS"); else $display("FAIL y=%b", y);
+    #0.028 if (y === 1'b1) $display("FAIL: early");
+    #0.002 if (y === 1'b1) $display("PASS"); else $display("FAIL y=%b", y);
     $finish;
   end
 endmodule
@@ -150,21 +198,32 @@ endmodule
 
 
 @needs_icarus
-def test_verilog_bench_run_prints_the_same_line(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("top", "netlist", "sdf"),
+    [
+        pytest.param("top", chain(30), chain_sdf(30), id="as-routed"),
+        pytest.param("top", *slash_chain(30, "(DIVIDER/)"), id="compact-divider"),
+        pytest.param("top$0", *_DOLLAR, id="dollar"),
+    ],
+)
+def test_verilog_bench_run_prints_the_same_line(
+    tmp_path, monkeypatch, capsys, top, netlist, sdf
+):
     """Both kinds of bench prepare the SDF in one place. Here the bench is
-    Verilog and the DUT one level down; the count is the DUT's own."""
+    Verilog and the DUT one level down; the count is the DUT's own. Icarus
+    annotates every spelling: ``y`` changes 29 net delays of 1 ps after ``a``."""
     monkeypatch.setattr(annotation_cost, "SLOW_ANNOTATION_COMPARISONS", 0)
     for name, text in (
-        ("flat.v", chain(30)),
+        ("flat.v", netlist),
         ("cells.v", CELLS),
-        ("tb.v", _CHAIN_BENCH),
-        ("flat.sdf", chain_sdf(30)),
+        ("tb.v", _CHAIN_BENCH.replace("  top dut", f"  {top} dut")),
+        ("flat.sdf", sdf),
     ):
         (tmp_path / name).write_text(text, encoding="utf-8")
     request = {
         "engine": "icarus",
         "sources": ["cells.v", "flat.v", "tb.v"],
-        "hdl_toplevel": "top",
+        "hdl_toplevel": top,
         "testbench": {
             "verilog_top": "tb",
             "pass_marker": "PASS",

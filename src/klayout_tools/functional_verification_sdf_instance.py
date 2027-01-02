@@ -109,12 +109,13 @@ def _parse_gate_level_declaration(
     """``module``'s description from the source text of its declaration, or
     ``None`` -- never an exception -- when ``parse_module`` cannot read it (a
     hand-written RTL top, a construct outside verilog_netlist's narrow
-    grammar)."""
+    grammar). It keeps the Verilog name: the parser's own is the SPICE-legal
+    one, ``top_0`` for ``top$0``."""
     try:
         modules = parse_module(declaration)
     except Exception:
         return None
-    return next((found for found in modules if found["name"] == module), None)
+    return {**modules[0], "name": module} if modules else None
 
 
 def _find_gate_level_module(
