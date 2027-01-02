@@ -38,6 +38,7 @@ class CapacityRetryPasses:
         self.limit = limit
         self.number = 0
         self.counts = {str(index): 0 for index in indexes}
+        self.refusals: dict[int, dict[str, Any]] = {}
 
     def begin(self, refused: Collection[int], sleep: Callable[[float], None]) -> None:
         from ._broken_pipe import print_diagnostic
@@ -59,6 +60,25 @@ class CapacityRetryPasses:
                 "or the runner version is refused"
             )
         return ", no further capacity retry pass this run"
+
+
+def record_refusal(
+    fleet: _BatchFleetRun, index: int, job_id: str, error: BatchError
+) -> None:
+    """Keep the final launch error before the shard diagnostic adds probe results."""
+    from .sim_batch_shard_map import LAST_REFUSAL
+
+    reason = error.provisioner_reason or error.detail
+    fleet.passes.refusals[index] = {"index": index, "job_id": job_id, "reason": reason}
+    manifest = fleet.manifest
+    if manifest is not None:
+        key = str(index)
+        with manifest._lock:
+            row = manifest._entries.get(key, manifest.prior.get(key))
+            if row and row["job_id"] == job_id and row.get("state") == "submitted":
+                manifest._entries[key] = {**row, LAST_REFUSAL: reason}
+                manifest._flush_locked()
+    fleet.watch.launch_abandoned(index, job_id, error, fleet.config, detail=reason)
 
 
 def refused_shard_result(
@@ -86,13 +106,25 @@ def retry_capacity_refused(
 ) -> Merged:
     """Run up to ``retries`` retry passes and return the re-merged
     ``(corners, engine_version, remote_environment)``."""
+    passes = fleet.passes
+    if fleet.capacity_refused and passes.limit:
+        merged = _retry_passes(fleet, shards, merged)
+    corners, engine_version, environment = merged
+    environment = {**(environment or {}), "capacity_retry_passes": passes.counts}
+    refused = sorted(fleet.capacity_refused.intersection(passes.refusals))
+    if refused:
+        environment["capacity_refusals"] = [passes.refusals[i] for i in refused]
+    return corners, engine_version, environment
+
+
+def _retry_passes(
+    fleet: _BatchFleetRun, shards: list[list[CornerPoint]], merged: Merged
+) -> Merged:
     from . import sim_batch
 
     passes = fleet.passes
     corners, engine_version, environment = merged
-    environment = {**(environment or {}), "capacity_retry_passes": passes.counts}
-    if not fleet.capacity_refused or passes.limit == 0:
-        return corners, engine_version, environment
+    environment = dict(environment or {})
     offsets = list(accumulate(map(len, shards), initial=0))
     fleet_entries: list[dict[str, Any] | None] = (
         list(environment["fleet"]) if "fleet" in environment else [None] * len(shards)
