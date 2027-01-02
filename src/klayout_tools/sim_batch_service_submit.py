@@ -23,7 +23,7 @@ import re
 import tempfile
 import threading
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from . import sim_batch
@@ -91,10 +91,12 @@ class _Job:
     due: bool = False
     #: This invocation created the request's admission, so it may take it back.
     acquired: bool = False
+    previous_admission: int = 0
     #: This invocation marked the inputs uploaded.
     staged: bool = False
     outcome: str = OPEN
     spec: BatchJobSpec | None = None
+    explicit_points: bool = False
     inputs: list[StagedInput] = field(default_factory=list)
     body: dict[str, Any] = field(default_factory=dict)
     admission: Admission | None = None
@@ -112,22 +114,6 @@ def _holds_nothing(refused: ServiceError, known: bool) -> bool:
     if known or refused.unsettled or refused.error == "idempotency_conflict":
         return False
     return 400 <= (refused.status or 0) < 500 or refused.error in _POOL_REFUSALS
-
-
-def _withdrawal(job: _Job, recorded: bool) -> str:
-    """What is known of a withdrawn request, for the message that reports it."""
-    if job.outcome == RELEASED:
-        return "It was withdrawn and holds no budget"
-    known = (
-        "Its cancel is recorded, but the service has not confirmed that it ended"
-        if recorded
-        else "It could not be withdrawn"
-    )
-    return (
-        f"{known}, so it may still run and hold budget: run the same command "
-        f"again to re-attach to it, or withdraw it with `klt sim --cancel "
-        f"{job.job_id} --backend {BACKEND}`"
-    )
 
 
 @dataclass
@@ -168,6 +154,10 @@ class _Submission:
         """Build the job's inputs and request body from the run's one netlist
         snapshot, so every job of a run simulates the same circuit."""
         job.job_id = job.job_id or sim_batch.new_job_id()
+        explicit = _points_to_push(
+            self.request, job.points, job.points if len(self.jobs) > 1 else None
+        )
+        job.explicit_points = explicit is not None
         job.spec = sim_batch._prepare_batch_job_spec(
             self.request,
             self.netlist_path,
@@ -177,9 +167,7 @@ class _Submission:
             timeout_s=self.timeout_s,
             keep_artifacts=self.keep_artifacts,
             want_waveforms=self.want_waveforms,
-            explicit_points=_points_to_push(
-                self.request, job.points, job.points if len(self.jobs) > 1 else None
-            ),
+            explicit_points=explicit,
             request_dir=self.request_dir,
             captured_netlist=self.netlist.require_staged(),
         )
@@ -217,32 +205,42 @@ class _Submission:
         job.sent = True
         enable_error_report()  # From here on the run has reached the service.
         try:
-            status, document = self.client.call(
+            _, document = self.client.call(
                 "POST", "/v1/requests", job.body, what="submit the request"
             )
         except ServiceError as exc:
             if _holds_nothing(exc, known):
                 job.outcome = RELEASED
             raise
-        # A replay the service had not stored, or had let go of, is new too.
-        job.acquired = job.acquired or not known or status == 201
-        return Admission(self.client, job.job_id, document)
+        # A lost 201 can be followed by a 200 for the very same new hold.
+        admission = Admission(self.client, job.job_id, document)
+        job.acquired = (
+            admission.number > job.previous_admission
+            and document["state"] == "staging"
+            and not launched(document)
+        )
+        return admission
+
+    def _previous(self, job: _Job) -> Admission | None:
+        prior = Admission.visible(self.client, job.job_id)
+        job.previous_admission = prior.number if prior else 0
+        return prior.confirmed() if prior else None
 
     def _inspect(self, job: _Job) -> None:
         """Count prior admissions without buying one. A missing or expired
-        row can hide a hold. Only a replay in an available slot can settle it.
-        An unrestricted run may go straight to that replay when policy allows."""
+        row can hide a hold. Only a replay in an available slot can settle it."""
+        # Even a single replay may need rollback if saving the record fails.
+        previous = self._previous(job)
         try:
             self.plan.check_replay(job.plan)
         except SimError:
-            job.admission = Admission.lookup(self.client, job.job_id)
-            if job.admission is None:
+            if previous is None:
                 raise
         else:
             if not job.changed and self._limit == len(self.jobs):
                 return
-            job.admission = Admission.lookup(self.client, job.job_id)
-        if job.admission is not None:
+        if previous is not None:
+            job.admission = previous
             job.submitted_at = sim_batch._utc_now()
             enable_error_report()
 
@@ -277,6 +275,7 @@ class _Submission:
                 code=REQUEST_OPEN_CODE,
             )
         job.changed = False
+        job.previous_admission = 0
         job.job_id, job.recorded, job.sent, job.outcome = "", None, False, OPEN
         job.admission, job.due, job.acquired, job.plan = None, False, False, plan
         self._build(job)
@@ -368,7 +367,7 @@ class _Submission:
         except ServiceError as exc:
             if exc.error != "idempotency_conflict":
                 raise
-            job.admission = Admission.lookup(self.client, job.job_id)
+            job.admission = self._previous(job)
             if job.admission is None:
                 raise
             self._replace(job, "the service holds a different request under its id")
@@ -384,23 +383,32 @@ class _Submission:
         jobs = [job for job in jobs if job.admission is None]
         for job in jobs:
             job.due = True
+        self._update_estimate()
         self._save()
         for job in jobs:
             job.submitted_at = sim_batch._utc_now()
             job.admission = self._post(job)
             self._announce(job)
 
+    def _update_estimate(self) -> None:
+        """Reconciliation may replace a recorded bound, even in a later slot."""
+        with self._saving:
+            plans = tuple(job.plan for job in self.jobs)
+            if plans != self.plan.jobs:
+                self.plan = replace(self.plan, jobs=plans, notices=())
+                print_diagnostic("klt sim: revised estimate after replacing jobs")
+                for line in self.plan.lines():
+                    print_diagnostic(line)
+
     def _announce(self, job: _Job) -> None:
         assert job.admission is not None
         document = job.admission.document
-        held, expected = (
-            document.get("hold_usd_micros"),
-            job.body["estimate_usd_micros"],
-        )
+        held = document["hold_usd_micros"]
+        expected = job.body["estimate_usd_micros"]
         if held != expected:
             print_diagnostic(
                 f"klt sim: notice: the launch service holds "
-                f"{format_usd(held if is_int(held) else None)} for job {job.job_id}, "
+                f"{format_usd(held)} for job {job.job_id}, "
                 f"not the {format_usd(expected)} computed here; its figure is the "
                 "one charged"
             )
@@ -471,17 +479,10 @@ class _Submission:
         assert job.admission is not None
         enable_error_report()
         job.acquired = False  # Asked for once, however it is answered.
-        try:
-            job.admission.cancel()
-        except BatchError:
-            return _withdrawal(job, recorded=False)
-        try:
-            document = job.admission.read()
-        except BatchError:
-            return _withdrawal(job, recorded=True)
-        if released(document):
+        unrun, message = job.admission.withdraw()
+        if unrun:
             job.outcome = RELEASED
-        return _withdrawal(job, recorded=True)
+        return message
 
     def _abandon(self, job: _Job, failure: ServiceError) -> ServiceError:
         """``failure``, after withdrawing the job it stopped and saying how

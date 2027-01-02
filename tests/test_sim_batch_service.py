@@ -227,7 +227,15 @@ def test_estimate_only_text_and_a_plain_dry_run_reads_nothing(worker, tmp_path, 
 
 
 @pytest.mark.parametrize(
-    "mode", [["--batch-set"], ["--find-completed"], ["--list-jobs"], ["--op-lint"]]
+    "mode",
+    [
+        ["--batch-set"],
+        ["--find-completed"],
+        ["--list-jobs"],
+        ["--op-lint"],
+        ["--check"],
+        ["--compare-decks", "other.json"],
+    ],
 )
 def test_estimate_only_is_refused_before_a_mode_that_ignores_it(
     worker, tmp_path, monkeypatch, capsys, mode

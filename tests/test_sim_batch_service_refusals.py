@@ -221,6 +221,12 @@ def test_repo_and_issue_flags_override_the_environment(worker, tmp_path):
     assert (body["repo"], body["issue"]) == ("other-org/other", 7)
 
 
+def test_empty_explicit_repo_cannot_charge_the_environment(worker, tmp_path):
+    path = write_request(tmp_path)
+    assert main(["sim", str(path), "--repo", "", "--issue", "7"]) == 1
+    assert not worker.calls
+
+
 def test_repo_falls_back_to_the_origin_remote(worker, tmp_path, monkeypatch):
     import subprocess
 

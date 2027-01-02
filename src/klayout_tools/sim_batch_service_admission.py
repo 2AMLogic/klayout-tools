@@ -10,14 +10,21 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_int
+from .sim_batch_contract import BatchError
 from .sim_batch_service_errors import (
+    BACKEND,
     BAD_RESPONSE_CODE,
     SERVICE_REFUSED_CODE,
     ServiceError,
     service_word,
 )
 from .sim_batch_service_http import ServiceClient
-from .sim_batch_service_outcome import REQUEST_TERMINAL, attempts, may_hide_an_admission
+from .sim_batch_service_outcome import (
+    REQUEST_TERMINAL,
+    attempts,
+    may_hide_an_admission,
+    released,
+)
 
 
 def _admission_number(job_id: str, document: dict[str, Any]) -> int:
@@ -35,6 +42,16 @@ def _admission_number(job_id: str, document: dict[str, Any]) -> int:
         raise ServiceError(
             "the launch service returned no valid request state", code=BAD_RESPONSE_CODE
         )
+    for field, minimum in (
+        ("hold_usd_micros", 0),
+        ("estimate_usd_micros", 0),
+        ("attempts_allowed", 1),
+    ):
+        value = document.get(field)
+        if not is_int(value) or value < minimum:
+            raise ServiceError(
+                f"the launch service returned no valid {field}", code=BAD_RESPONSE_CODE
+            )
     attempts(document)  # Refused here rather than in the middle of a decision.
     return number
 
@@ -51,6 +68,10 @@ class Admission:
         self._number = _admission_number(job_id, document)
         self.document = document
 
+    @property
+    def number(self) -> int:
+        return self._number
+
     @classmethod
     def current(cls, client: ServiceClient, job_id: str) -> Admission:
         document = client.call(
@@ -59,15 +80,18 @@ class Admission:
         return cls(client, job_id, document)
 
     @classmethod
-    def lookup(cls, client: ServiceClient, job_id: str) -> Admission | None:
-        """The known admission, or None when only a submit can settle it."""
+    def visible(cls, client: ServiceClient, job_id: str) -> Admission | None:
+        """The last admission the service can show, even if expired."""
         try:
-            admission = cls.current(client, job_id)
+            return cls.current(client, job_id)
         except ServiceError as exc:
             if exc.error != "not_found":
                 raise
             return None
-        return None if may_hide_an_admission(admission.document) else admission
+
+    def confirmed(self) -> Admission | None:
+        """Only a submit can settle a missing or expired row (§15.7)."""
+        return None if may_hide_an_admission(self.document) else self
 
     def _changed(self, state: str | None, status: int | None = None) -> ServiceError:
         return ServiceError(
@@ -128,3 +152,25 @@ class Admission:
                 f"job {self._job_id}. The job may still run and hold budget",
                 code=BAD_RESPONSE_CODE,
             )
+
+    def withdraw(self) -> tuple[bool, str]:
+        """Ask once, then read back whether this admission ended unrun."""
+        try:
+            self.cancel()
+        except BatchError:
+            known = "It could not be withdrawn"
+        else:
+            known = (
+                "Its cancel is recorded, but the service has not confirmed "
+                "that it ended"
+            )
+            try:
+                if released(self.read()):
+                    return True, "It was withdrawn and holds no budget"
+            except BatchError:
+                pass
+        return False, (
+            f"{known}, so it may still run and hold budget: run the same command "
+            f"again to re-attach to it, or withdraw it with `klt sim --cancel "
+            f"{self._job_id} --backend {BACKEND}`"
+        )

@@ -69,7 +69,6 @@ from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
 from .sim_report_out import _track_error_report, emit_sweep_error
 from .sim_report_out import _write_report_out as _write_report_out
-from .sim_service_args import reject_estimate_only, with_service_options
 from .sim_unit_select_text import print_unit_selection
 
 EXIT_PASS = 0
@@ -134,8 +133,6 @@ def _reject_single_request_misuse(args: argparse.Namespace) -> int | None:
 
 
 def run(args: argparse.Namespace) -> int:
-    if (misuse := reject_estimate_only(args)) is not None:
-        return misuse
     if getattr(args, "check_models", None) is not None:
         return _run_check_models(args)
     if getattr(args, "batch_set", None) is not None:
@@ -157,7 +154,6 @@ def run(args: argparse.Namespace) -> int:
         return _run_sweep(args, ownership)
 
 
-@with_service_options
 @keeping_request_strings()
 def _run_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
     try:

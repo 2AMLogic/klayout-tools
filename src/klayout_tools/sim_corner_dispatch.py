@@ -50,6 +50,7 @@ def dispatch_corners(
             hosts=fleet_hosts,
             capacity_wait_flag=capacity_wait_s,
             batch_netlist=netlist,
+            monte_carlo_stats=resolved.monte_carlo_stats,
         )
     if service or hosts == 1 or attach is not None:
         if backend == "batch":

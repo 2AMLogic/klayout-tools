@@ -21,10 +21,12 @@ Exit codes mirror the sweep's own meanings:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 
 from ..output_lock import OutputLockError
 from ..sim_errors import SimError, keeping_request_strings
 from ..sim_regrade_run import run_regrade
+from ..sim_report_destination import report_delivered, track_report_destination
 from . import _sim_portable
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_error import emit_sim_error
@@ -123,6 +125,11 @@ def _print_regrade_text(record: dict) -> None:
 def run(args: argparse.Namespace) -> int:
     if (failure := _usage_error(args)) is not None:
         return failure
+    with ExitStack() as ownership, track_report_destination(args.report_out):
+        return _run(args, ownership)
+
+
+def _run(args: argparse.Namespace, ownership: ExitStack) -> int:
     try:
         record = run_regrade(
             args.request,
@@ -135,7 +142,10 @@ def run(args: argparse.Namespace) -> int:
             budget_s=args.budget_s,
             capacity_wait_s=args.wait_for_capacity,
             dry_run=getattr(args, "dry_run", False),
+            _ownership=ownership,
         )
+    except OSError as exc:
+        return emit_error("sim", f"could not write regrade: {exc}", args.format)
     except (SimError, OutputLockError) as exc:
         return emit_sim_error(exc, args.format, requests=(args.request,))
     if record.get("dry_run"):
@@ -154,7 +164,8 @@ def run(args: argparse.Namespace) -> int:
         write_failure := _write_report_out(record, args, implicit_outdir=False)
     ) is not None:
         return write_failure
-    emit_success(record, args.format, _print_regrade_text)
+    if emit_success(record, args.format, _print_regrade_text):
+        report_delivered()
     if record["status"] == "pass":
         return EXIT_PASS
     if record["status"] == "fail":

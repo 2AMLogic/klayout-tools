@@ -7,7 +7,8 @@ import pytest
 from helpers import spot_launch_client
 from helpers.spot_launch_client import open_ids, readied, refused, write_request
 from helpers.spot_launch_fake import fixture
-from klayout_tools import sim
+from klayout_tools import sim, sim_batch_service_record
+from klayout_tools.sim_batch_estimate import format_usd
 from test_sim_batch_service_replay import INTERNAL, change_the_netlist, left_open, split
 
 worker = spot_launch_client.worker
@@ -23,6 +24,107 @@ def _unstarted(worker, path, outdir):
     assert len(open_ids(outdir)) == 2
     for stored in worker.requests.values():
         stored.document.update(state="expired", end_reason="expired")
+
+
+@pytest.mark.parametrize("prior", ["expired", "missing", "staging"])
+@pytest.mark.parametrize("lost", [True, False])
+def test_rollback_distinguishes_readmission_from_an_existing_hold(
+    worker, tmp_path, prior, lost
+):
+    path, outdir = split(worker, tmp_path), tmp_path / "out"
+    _unstarted(worker, path, outdir)
+    first, second = open_ids(outdir)
+    if prior == "missing":
+        del worker.requests[first]
+    elif prior == "staging":
+        worker.create(worker.requests[first].body)
+    create = worker.create
+    attempts = []
+
+    def uncertain(body):
+        if body["job_id"] == second:
+            return 402, fixture("error-budget-exceeded")
+        status, document = create(body)
+        attempts.append(status)
+        if lost and len(attempts) == 1:
+            return 503, fixture("error-request-unknown")
+        return status, document
+
+    worker.create = uncertain
+    assert refused(path, outdir).code == "batch_budget_exceeded"
+    earlier = prior == "staging"
+    assert attempts == [200 if earlier else 201] + ([200] if lost else [])
+    assert not readied(worker)
+    assert worker.requests[first].document["state"] == (
+        "staging" if earlier else "cancelled"
+    )
+    assert len(worker.called("DELETE")) == int(not earlier)
+    assert open_ids(outdir) == ([first, None] if earlier else [])
+
+
+@pytest.mark.parametrize("mode", ["replay", "changed", "split", "late"])
+def test_the_hold_shown_before_post_matches_the_replacement(
+    worker, tmp_path, monkeypatch, capsys, mode
+):
+    outdir = tmp_path / "out"
+    batch = {"job_timeout_s": 3600, "poll_interval_s": 0.0}
+    monkeypatch.setenv("KLT_BATCH_MAX_JOB_SECONDS", "150")
+    if mode == "split":
+        path = split(worker, tmp_path, batch=batch)
+        _unstarted(worker, path, outdir)
+        for stored in worker.requests.values():
+            stored.document.update(state="staging", end_reason=None)
+    else:
+        path = write_request(tmp_path, batch=batch)
+        left_open(worker, path, outdir)
+    old = list(worker.creates)
+    assert all(body["shape"]["max_seconds"] == 150 for body in old)
+    capsys.readouterr()
+    monkeypatch.delenv("KLT_BATCH_MAX_JOB_SECONDS")
+    if mode == "late":
+        # Only replaying the body reveals that this job must be replaced.
+        worker.script("create", 409, fixture("error-idempotency-conflict"))
+    elif mode != "replay":
+        change_the_netlist(tmp_path)
+    create = worker.create
+    before = []
+
+    def capture(body):
+        before.append(capsys.readouterr().err)
+        return create(body)
+
+    worker.create = capture
+    report = sim.run_sim(str(path), artifacts_dir=str(outdir))
+    assert report["passed"] == len(old)
+    posts = worker.creates[len(old) :]
+    if mode == "replay":
+        assert posts == old and "bound 150s" in before[0]
+        assert "bound 3600s" not in before[0]
+        return
+    first_new = len(posts) - len(old)
+    shown = "".join(before[: first_new + 1])
+    fresh = posts[first_new:]
+    assert all(body["shape"]["max_seconds"] == 3600 for body in fresh)
+    assert "bound 3600s" in shown and "holds up to $3.57" in shown
+    if mode == "split":
+        total = sum(body["estimate_usd_micros"] for body in fresh)
+        assert f"2 jobs hold up to {format_usd(total)} in all" in shown
+
+
+def test_rollback_on_record_failure_keeps_a_single_earlier_hold(
+    worker, tmp_path, monkeypatch
+):
+    path, outdir = write_request(tmp_path), tmp_path / "out"
+    earlier = left_open(worker, path, outdir)
+
+    def full(*args):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(sim_batch_service_record.os, "fsync", full)
+    assert refused(path, outdir).code == "batch_service_record_unusable"
+    assert not worker.called("DELETE")
+    assert open_ids(outdir) == [earlier.body["job_id"]]
+    assert earlier.document["state"] == "staging"
 
 
 @pytest.mark.parametrize("other", ["expired", "missing", "live"])

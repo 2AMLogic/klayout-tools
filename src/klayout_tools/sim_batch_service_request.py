@@ -82,6 +82,8 @@ class ServiceOptions:
     repo: str | None = None
     issue: int | None = None
     estimate_only: bool = False
+    # A derived regrade request may be written outside the original checkout.
+    request_dir: str | None = None
 
 
 _NO_OPTIONS = ServiceOptions()
@@ -96,10 +98,14 @@ def current_options() -> ServiceOptions:
 
 @contextlib.contextmanager
 def service_options(
-    repo: str | None = None, issue: int | None = None, estimate_only: bool = False
+    repo: str | None = None,
+    issue: int | None = None,
+    estimate_only: bool = False,
+    *,
+    request_dir: str | None = None,
 ) -> Iterator[None]:
     """Scope the invocation's ``--repo`` / ``--issue`` / ``--estimate-only``."""
-    token = _OPTIONS.set(ServiceOptions(repo, issue, estimate_only))
+    token = _OPTIONS.set(ServiceOptions(repo, issue, estimate_only, request_dir))
     try:
         yield
     finally:
@@ -127,11 +133,12 @@ def _origin_repo(cwd: str | None) -> str | None:
 
 def resolve_repo(cwd: str | None) -> str:
     """The repo the request is charged to, as ``owner/name``."""
-    repo = (
-        current_options().repo
-        or os.environ.get(ENV_REPO, "").strip()
-        or _origin_repo(cwd)
-    )
+    options = current_options()
+    repo = options.repo
+    if repo is None:
+        repo = os.environ.get(ENV_REPO, "").strip() or _origin_repo(
+            options.request_dir or cwd
+        )
     if not repo:
         raise SimError(
             "backend 'batch-service' needs the repo the run is for: pass --repo "

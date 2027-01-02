@@ -1,12 +1,4 @@
-"""The regrade second pass: dispatch, and the companion record (issue #6778).
-
-Split out of :mod:`klayout_tools.sim_regrade` (that module holds the
-manifest declaration, the selection seam ``sim.py`` calls and their
-validation; this one owns :func:`run_regrade` -- the derived request, the
-re-run through the ordinary ``run_sim`` machinery, and the companion record
-that keeps **both** attempts' observations with the grade taken from the
-tightened run).
-"""
+"""Regrade selected units and record both attempts with the tightened grade (#6778)."""
 
 from __future__ import annotations
 
@@ -15,6 +7,7 @@ import os
 from typing import Any
 
 from ._report_verify import load_committed_report
+from .output_lock import owns_run
 from .sim_errors import SimError
 from .sim_regrade import (
     _REGRADE_DIR_NAME,
@@ -25,6 +18,7 @@ from .sim_regrade import (
     _validate_selection,
     validate_tightened_rerun,
 )
+from .sim_report_destination import delivery_scope
 
 
 def _observation(corner: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -121,6 +115,8 @@ def _drift_warnings(
     return warnings
 
 
+@owns_run
+@delivery_scope()
 def run_regrade(
     request_path: str,
     source_report_path: str,

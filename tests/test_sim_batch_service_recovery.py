@@ -256,10 +256,10 @@ def test_a_recorded_cancel_is_not_yet_a_release(worker, tmp_path):
 
 
 def test_a_lost_ready_answer_keeps_the_id_to_replay(worker, tmp_path):
-    """The service took the ready and queued the job, but neither that answer
-    nor the cancel got through."""
+    """The service took the ready but the launcher is still verifying inputs."""
     outdir = tmp_path / "out"
     path = write_request(tmp_path)
+    worker.verify_reads = 2
     original = worker.ready
 
     def accept_then_fail(job_id, body):
@@ -267,9 +267,9 @@ def test_a_lost_ready_answer_keeps_the_id_to_replay(worker, tmp_path):
         return INTERNAL
 
     worker.ready = accept_then_fail
-    worker.script("cancel", *INTERNAL)
     error = refused(path, outdir)
     assert "may still run and hold budget" in str(error)
+    assert not worker.called("DELETE")
     worker.ready = original
 
     sim.run_sim(str(path), artifacts_dir=str(outdir))
@@ -357,21 +357,30 @@ def test_a_failing_corner_is_a_result_not_an_infrastructure_failure(worker, tmp_
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "keep_id"),
     [
-        sim_report(),  # a pass does not explain a non-zero exit
-        "{not json",
-        json.dumps({"schema_version": 2, "error": {"command": "sim", "message": "x"}}),
+        (sim_report(), True),  # a pass does not explain a non-zero exit
+        ("{not json", True),
+        ("{}", True),
+        (
+            json.dumps(
+                {"schema_version": 2, "error": {"command": "sim", "message": "x"}}
+            ),
+            False,
+        ),
     ],
 )
 def test_a_failed_job_without_a_report_that_explains_it_stays_failed(
-    worker, tmp_path, text
+    worker, tmp_path, text, keep_id
 ):
     worker.end_state, worker.end_reason = "failed", "failed"
     worker.job_status = job_status("failed")
     worker.outputs = {"report.json": text.encode()}
 
-    assert sim.run_sim(str(write_request(tmp_path)))["errored"] == 1
+    outdir = tmp_path / "out"
+    report = sim.run_sim(str(write_request(tmp_path)), artifacts_dir=str(outdir))
+    assert report["errored"] == 1
+    assert open_ids(outdir) == ([worker.creates[0]["job_id"]] if keep_id else [])
 
 
 def test_every_job_of_a_run_simulates_the_same_netlist(worker, tmp_path):

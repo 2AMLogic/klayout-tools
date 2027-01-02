@@ -197,6 +197,7 @@ def run_batch_service(
     capacity_wait_flag: float | None = None,
     hosts: int = 1,
     batch_netlist: BatchNetlist | None = None,
+    monte_carlo_stats: dict[str, Any] | None = None,
     **_local_only: Any,
 ) -> ShardResult:
     """Run the matrix on the batch fleet through the launch service.
@@ -252,6 +253,7 @@ def run_batch_service(
             want_waveforms=want_waveforms,
             artifacts_dir=artifacts_dir,
             measurements_spec=measurements_spec,
+            monte_carlo_stats=monte_carlo_stats,
             request_dir=request_dir,
             netlist=job_netlist(request, netlist_path, batch_netlist, None),
             asked=asked,

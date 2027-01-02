@@ -115,7 +115,28 @@ def test_only_an_attempt_with_an_instance_is_paid():
     assert not launched(fixture("request-queued-not-launched"))
 
 
-def test_used_up_attempts_are_reported_not_bought_again(worker, tmp_path):
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        None,
+        lambda doc: doc.pop("attempts"),
+        lambda doc: doc.update(attempts=None),
+        lambda doc: doc.update(attempts=[{"n": 1}]),
+        lambda doc: doc["attempts"][0].pop("instance_ids"),
+        lambda doc: doc["attempts"][0].update(state="unknown"),
+        lambda doc: doc["attempts"][0].update(cost_usd_micros="bad"),
+    ],
+    ids=[
+        "valid",
+        "missing",
+        "null",
+        "incomplete",
+        "no_instances",
+        "bad_state",
+        "bad_cost",
+    ],
+)
+def test_used_up_attempts_are_reported_not_bought_again(worker, tmp_path, corrupt):
     """The only attempt was lost with its instance: no mirror, no cost. The
     replay reports that, and buys nothing."""
     outdir = tmp_path / "out"
@@ -139,6 +160,20 @@ def test_used_up_attempts_are_reported_not_bought_again(worker, tmp_path):
     stored.document.update(
         state="failed", end_reason="attempts_exhausted", attempts=[lost]
     )
+    if corrupt:
+        view = worker._view
+
+        def broken(row):
+            document = view(row)
+            if row is stored:
+                corrupt(document)
+            return document
+
+        worker._view = broken
+        assert refused(path, outdir).code == "batch_service_bad_response"
+        assert open_ids(outdir) == [stored.body["job_id"]]
+        assert not worker.called("DELETE")
+        worker._view = view
 
     report = sim.run_sim(str(path), artifacts_dir=str(outdir))
 

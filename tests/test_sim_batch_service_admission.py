@@ -9,7 +9,7 @@ import signal
 import pytest
 
 from helpers import spot_launch_client
-from helpers.spot_launch_client import write_request
+from helpers.spot_launch_client import open_ids, readied, refused, write_request
 from helpers.spot_launch_fake import fixture, job_status, sim_report
 from klayout_tools import sim, sim_batch_service_job
 from klayout_tools.cli import main
@@ -104,6 +104,61 @@ def test_a_stale_ready_neither_stages_nor_withdraws_the_new_admission(worker, tm
     report = sim.run_sim(str(path), artifacts_dir=str(out))
     assert report["passed"] == 1
     assert worker.creates[0] == worker.creates[1]
+
+
+@pytest.mark.parametrize("stage", ["active", "reclaimed", "verifying", "unreadable"])
+def test_losing_every_ready_acknowledgement_never_cancels_the_job(
+    worker, tmp_path, stage
+):
+    path, outdir = write_request(tmp_path), tmp_path / "out"
+    original = worker.ready
+    if stage == "verifying":
+        worker.verify_reads = 3
+
+    def lost(job_id, body):
+        if len(readied(worker)) == 1:
+            original(job_id, body)
+            stored = worker.requests[job_id]
+            if stage == "active":
+                worker._advance(stored)
+            elif stage == "reclaimed":
+                stored.document["attempts"] = fixture("request-queued-after-reclaim")[
+                    "attempts"
+                ]
+                # Stay queued through the first reconciliation read.
+                worker.queue_reads = 2
+            elif stage == "unreadable":
+                worker.script("read", 500, {"error": "internal"})
+        return 504, {"error": "gateway_timeout"}
+
+    worker.ready = lost
+    if stage in ("unreadable", "verifying"):
+        refused(path, outdir)
+        assert open_ids(outdir) == [worker.creates[0]["job_id"]]
+        assert not worker.called("DELETE")
+        worker.ready = original
+    assert sim.run_sim(str(path), artifacts_dir=str(outdir))["passed"] == 1
+    assert not worker.called("DELETE")
+    assert len(worker.requests) == 1 and not open_ids(outdir)
+    assert readied(worker) == [worker.creates[0]["job_id"]] * RETRY_ATTEMPTS
+
+
+def test_ready_reconciliation_cannot_cross_admissions(worker, tmp_path):
+    path, outdir = write_request(tmp_path), tmp_path / "out"
+
+    def lost(job_id, body):
+        if len(readied(worker)) == RETRY_ATTEMPTS:
+            stored = worker.requests[job_id]
+            stored.document.update(state="expired", end_reason="expired")
+            worker.create(stored.body)
+        return 504, {"error": "gateway_timeout"}
+
+    worker.ready = lost
+    assert "admission_changed" in str(refused(path, outdir))
+    (first,) = worker.creates
+    assert open_ids(outdir) == [first["job_id"]]
+    assert not worker.called("DELETE")
+    assert worker.requests[first["job_id"]].document["admission"] == 2
 
 
 def test_losing_the_read_after_a_412_does_not_trigger_cleanup(worker, tmp_path):

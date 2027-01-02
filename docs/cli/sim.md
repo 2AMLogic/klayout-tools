@@ -9571,7 +9571,8 @@ klt sim: batch-service: the job (12 unit(s), bound 1560s) holds up to $1.96 of t
 `--estimate-only` validates the request as `--dry-run` does, prints that
 figure and exits without submitting anything. It needs the two settings but
 no issue. It is a usage error (exit 2) with a mode it does not estimate, such
-as `--batch-set`, `--list-jobs` or `--op-lint`. In JSON the dry-run report gains `batch_service.estimate`, with
+as `--regrade`, `--check`, `--compare-decks`, `--batch-set`, `--list-jobs` or
+`--op-lint`. In JSON the dry-run report gains `batch_service.estimate`, with
 `hold_usd_micros` (integer millionths of a dollar) and one entry per job.
 When the run ends, what was held beyond the actual cost is released.
 
@@ -9598,7 +9599,9 @@ than the shape's, never a higher one. With `batch.job_ceiling_check` set to
 `"enforce"` or `"split"` a run over the ceiling is refused with
 `batch_job_ceiling_exceeded` instead, before anything is submitted. That also
 applies to a job that would replace one an earlier run left open. The earlier
-request keeps its original bound.
+request keeps its original bound. If a replacement changes the bound or
+hold, the client prints the revised estimate before submitting it, including
+the new total for a split run.
 
 The service can grant a new admission when a request expires before launch.
 The client checks the current ceiling before asking for another admission.
@@ -9623,7 +9626,8 @@ comes stops the run with that refusal's own code, and the jobs already
 finished are collected again by the next run. Without a limit every job is
 submitted before any is started, so such a refusal launches nothing: requests
 this command was just granted are withdrawn, and those of an earlier run are
-left alone.
+left alone. The client compares admission numbers across retries, so a lost
+acceptance reply does not hide a new hold.
 
 **Waiting for capacity.** Every request queues until the fleet has room, so
 there is always a wait: `--wait-for-capacity`, `batch.capacity_wait_s` or
@@ -9651,11 +9655,16 @@ than one URL lives still completes. Each failed upload is reported to the
 service by its status and error code only, and is retried with the next set of
 URLs, up to four times. No URL is printed or logged.
 
+If the acknowledgement that inputs are ready is lost, the job may already
+be running. The client reads the same admission again. If readiness is
+still uncertain, it stops and keeps the job ID without requesting a cancel.
+
 The fleet can report a finished job while the service still shows an active
 request. `klt sim` waits for the service to confirm termination before it
 asks for outputs. It collects the files of the paid attempt with the highest
-number and ignores partial files from earlier ones; a list of attempts that
-does not say which came last is `batch_service_bad_response`. If the service replies
+number and ignores partial files from earlier ones. A missing, malformed or
+ambiguous attempt history or invalid billing fields cause
+`batch_service_bad_response`. The client keeps the job ID. If the service replies
 `outputs_unavailable`, the client retries within its usual retry limit.
 If the files cannot be fetched, for whatever reason, the command fails and the
 job ID is kept for another run. That includes a job that failed or timed out:
@@ -9672,9 +9681,11 @@ attempt on the way to reporting it.
 `klt sim` found a failing or errored corner only as `failed`. `klt sim` then
 reads the job's own report. A complete report that explains the nonzero
 exit supplies the result. Before merging any job's results, the client
-checks for exactly one gradable row per requested corner ID in that job.
-A missing, repeated, unexpected or unusable row makes that job an error
-and leaves the run's IDs available for another collection.
+checks for exactly one gradable row per requested corner ID in that job
+and unique measurement names within each row. For a failed job it checks
+that grading the rows reproduces the reported verdict. A contradictory
+verdict or an invalid row makes that job an error and leaves the run's IDs
+available for another collection.
 
 **Re-running the same command** re-attaches instead of submitting twice. Each
 run not yet seen to finish is kept in `<outdir>/batch-service-requests.json`
@@ -9692,7 +9703,9 @@ original body unchanged, including the repository spelling, estimate and wait.
   If one job is lost, the next run collects the finished ones again and does
   not run them again.
 - The IDs are dropped only once the report is written (`report.json` or
-  `--report-out`, and stdout) or, from Python, once `run_sim` returns it.
+  `--report-out`, and stdout) or, from Python, once the run returns it.
+  A regrade keeps its IDs through publication of `regrade.json`, any
+  explicit `--report-out` and stdout.
   Missing stdout or a closed pipe keeps the IDs and preserves the verdict's
   exit code. If the report cannot be written, or the result is refused, a notice
   says the IDs stay on record. The same command then collects the result
@@ -21239,7 +21252,10 @@ first pass does not require this feature.
 report's backend adds a `warnings[]` note that the record is not
 evidence-grade parity), `--dry-run` (preview the selection without
 dispatching), and the usual `--timeout-s`/`--budget-s`/`--wait-for-capacity`.
-It cannot combine with `--check`, `--batch-set`, `--submit-only`,
+With `batch-service`, `--repo` and `--issue` apply to the regrade. The
+repository fallback uses the original request's directory even when the
+derived request is written elsewhere.
+`--regrade` cannot combine with `--estimate-only`, `--check`, `--batch-set`, `--submit-only`,
 `--attach`, `--collect-partial`, `--job-status`, `--op-lint`, `--plot` or
 `--resume`.
 

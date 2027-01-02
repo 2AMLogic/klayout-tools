@@ -115,6 +115,7 @@ class _Spent:
 class _Run(_Submission):
     """One ``batch-service`` invocation."""
 
+    monte_carlo_stats: dict[str, Any] | None = None
     #: A refusal that ends the whole run, raised once its jobs have stopped.
     refused: BatchError | None = None
     #: Why no further job of the run may start.
@@ -190,15 +191,31 @@ class _Run(_Submission):
                 return document, False
             self.plan.check_replay(job.plan)
             transfers.upload_inputs(job.inputs, document)
-            return transfers.ready(job.inputs), True
         except ServiceError as exc:
             if exc.error == "uploads_closed":
                 return document, True
             if exc.error == "admission_changed" or exc.code == BAD_RESPONSE_CODE:
-                # A malformed ready reply can hide an already queued job.
-                # Keep its ID and never cancel an unconfirmed admission.
                 raise
             raise self._abandon(job, exc) from None
+        try:
+            return transfers.ready(job.inputs), True
+        except ServiceError as exc:
+            if exc.error == "admission_changed" or exc.code == BAD_RESPONSE_CODE:
+                raise
+            if not exc.unsettled and exc.status is not None and 400 <= exc.status < 500:
+                raise self._abandon(job, exc) from None
+            # The acknowledgement may be lost after the fleet started work.
+            # Read under the same admission fence. Even staging is ambiguous:
+            # the launcher could still be verifying inputs after accepting ready.
+            current = transfers.read()
+            if current["state"] == "staging":
+                raise ServiceError(
+                    f"{exc.detail}. Job {job.job_id} may still run and hold budget. "
+                    "Run the same command again to re-attach",
+                    code=exc.code or UPLOAD_FAILED_CODE,
+                    details=exc.details,
+                ) from None
+            return current, True
 
     def _refuse_unstarted(
         self, job: _Job, document: dict[str, Any], waited_s: float
@@ -269,8 +286,8 @@ class _Run(_Submission):
             if isinstance(shape, dict)
             else None,
             "max_seconds": job.plan.max_seconds,
-            "hold_usd_micros": document.get("hold_usd_micros"),
-            "attempts_allowed": document.get("attempts_allowed"),
+            "hold_usd_micros": document["hold_usd_micros"],
+            "attempts_allowed": document["attempts_allowed"],
             "attempts": len(tried),
             # ``None`` when any attempt's cost is unread: never a partial sum.
             "cost_usd_micros": sum(known)
@@ -315,10 +332,10 @@ class _Run(_Submission):
     def _run(self, job: _Job) -> ShardResult:
         """Stage, wait for and collect one submitted job."""
         self.client.stop.check()
-        assert job.spec is not None
-        spec = job.spec
         if job.admission is None:
             self._submit([job])  # It waited for others; its turn starts here.
+        assert job.spec is not None
+        spec = job.spec
         assert job.admission is not None
         runner: _ServiceRunner | None = None
         transfers = Transfers(
@@ -381,8 +398,16 @@ class _Run(_Submission):
             if runner is not None:
                 runner.close()
         corners, engine_version, environment = attribute_to_job(collected, job.job_id)
+        runner.check_result(
+            corners,
+            job.points,
+            self.measurements_spec,
+            capture_only=(self.request.get("options") or {}).get("capture_only", False),
+            # Explicit points replace the population axes in the worker request.
+            stats=None if job.explicit_points else self.monte_carlo_stats,
+        )
         last = runner.last
-        if ended(last):
+        if ended(last) and not runner.invalid_report:
             job.outcome = COLLECTED
         fields = self._service_fields(job, last)
         return corners, engine_version, {**(environment or {}), "service": fields}

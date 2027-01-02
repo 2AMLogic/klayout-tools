@@ -30,6 +30,58 @@ _UNPAID_ENDINGS = (None, "not_sent", "not_launched")
 _GUEST_STATES = (*BATCH_WAITING_STATES, *BATCH_TERMINAL_STATES)
 _UNKNOWN_GUEST_STATE = "unrecognized"
 _TIMESTAMP_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z")
+_RESERVATION = re.compile(r"r-[0-9A-HJKMNP-TV-Z]{26}")
+_INSTANCE = re.compile(r"i-[0-9a-f]{8,17}")
+_ATTEMPT_STATES = (
+    "granted",
+    "launching",
+    "running",
+    "releasing",
+    "released",
+    "rejected",
+    "uncertain",
+)
+_ATTEMPT_ENDINGS = (
+    *_UNPAID_ENDINGS,
+    "done",
+    "failed",
+    "timeout",
+    "spot_reclaim",
+    "cancelled",
+    "lost",
+)
+
+
+def _matches(value: Any, pattern: re.Pattern[str]) -> bool:
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _valid_attempt(attempt: Any) -> bool:
+    """Missing evidence is not proof that no instance was paid for. Even
+    nullable fields in the request schema must be present."""
+    if not isinstance(attempt, dict):
+        return False
+    try:
+        number, instances = attempt["n"], attempt["instance_ids"]
+        cost = attempt["cost_usd_micros"]
+        return (
+            is_int(number)
+            and number > 0
+            and _matches(attempt["reservation_id"], _RESERVATION)
+            and attempt["state"] in _ATTEMPT_STATES
+            and attempt["end_reason"] in _ATTEMPT_ENDINGS
+            and attempt["refusal_class"]
+            in (None, "quota", "capacity", "auth", "other", "uncertain")
+            and isinstance(instances, list)
+            and all(_matches(item, _INSTANCE) for item in instances)
+            and all(
+                value is None or _matches(value, _TIMESTAMP_RE)
+                for value in (attempt["started_at"], attempt["ended_at"])
+            )
+            and (cost is None or (is_int(cost) and cost >= 0))
+        )
+    except KeyError:
+        return False
 
 
 def attempts(document: dict[str, Any]) -> list[dict[str, Any]]:
@@ -37,17 +89,17 @@ def attempts(document: dict[str, Any]) -> list[dict[str, Any]]:
     list no order, and which attempt was the last decides whose outputs are
     the result, so a history that does not say is refused."""
     listed = document.get("attempts")
-    if not isinstance(listed, list):
-        return []
-    numbers = [a.get("n") if isinstance(a, dict) else None for a in listed]
-    if not all(is_int(n) and n > 0 for n in numbers) or len(set(numbers)) < len(
-        numbers
-    ):
+    if not isinstance(listed, list) or not all(map(_valid_attempt, listed)):
+        raise ServiceError(
+            "the launch service returned an invalid attempt history",
+            code=BAD_RESPONSE_CODE,
+        )
+    if len({a["n"] for a in listed}) != len(listed):
         raise ServiceError(
             "the launch service's list of attempts does not say which came last",
             code=BAD_RESPONSE_CODE,
         )
-    return sorted(listed, key=lambda attempt: int(attempt["n"]))
+    return sorted(listed, key=lambda attempt: attempt["n"])
 
 
 def paid_attempts(document: dict[str, Any]) -> list[dict[str, Any]]:

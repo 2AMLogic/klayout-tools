@@ -10,10 +10,15 @@ import json
 import shutil
 import subprocess
 import tempfile
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from . import sim_probit_sigma, sim_report_rollup
 from .sim_batch_contract import BatchError
-from .sim_batch_failure import classify_collected_report, read_collected_report
+from .sim_batch_failure import (
+    BATCH_REPORT_INVALID_CODE,
+    classify_collected_report,
+    read_collected_report,
+)
 from .sim_batch_service_errors import (
     SERVICE_UNAVAILABLE_CODE,
     SERVICE_UNREACHABLE_CODE,
@@ -22,6 +27,9 @@ from .sim_batch_service_errors import (
 from .sim_batch_service_outcome import failed_by_its_own_exit, status_document
 from .sim_batch_service_transfer import Transfers
 from .sim_exit_reason import status_exit_code
+
+if TYPE_CHECKING:
+    from .sim_corner_point import CornerPoint
 
 #: The ``klt sim`` exit code each completed report's own status stands for.
 #: A passing report is absent: the harness marks a job ``failed`` on a
@@ -52,6 +60,8 @@ class _ServiceRunner:
         #: shared collector reads a failed job's outputs only to explain it
         #: and carries on without them, so its caller has to check this.
         self.unread: ServiceError | None = None
+        self._inferred_from: str | None = None
+        self.invalid_report = False
         self.last = document
 
     def close(self) -> None:
@@ -86,12 +96,56 @@ class _ServiceRunner:
         outputs = self._fetch()
         try:
             report = read_collected_report(outputs)
-        except BatchError:
+        except BatchError as exc:
+            self.invalid_report = exc.code == BATCH_REPORT_INVALID_CODE
             return status
-        if classify_collected_report(report)[0] != "report":
+        kind, _ = classify_collected_report(report)
+        if kind != "report":
+            self.invalid_report = kind == "unusable"
             return status
-        code = _REPORT_EXIT_CODES.get(str(report.get("status")))
-        return status if code is None else {**status, "exit_code": str(code)}
+        verdict = str(report.get("status"))
+        code = _REPORT_EXIT_CODES.get(verdict)
+        if code is None:
+            self.invalid_report = True
+            return status
+        self._inferred_from = verdict
+        return {**status, "exit_code": str(code)}
+
+    def check_result(
+        self,
+        corners: list[dict[str, Any]],
+        points: list[CornerPoint],
+        specs: list[dict[str, Any]],
+        *,
+        capture_only: bool,
+        stats: dict[str, Any] | None,
+    ) -> None:
+        """Verify a job before its rows can contribute to the merged result.
+
+        The normal rollup takes the first measurement of each name. Ambiguous
+        rows must never reach it. An inferred nonzero exit also needs evidence
+        in this job's own results, including any population-wide checks.
+        """
+        for row in corners:
+            names = [m["name"].lower() for m in row["measurements"]]
+            if len(set(names)) != len(names):
+                raise BatchError(
+                    "the batch report repeats a measurement in one corner",
+                    code=BATCH_REPORT_INVALID_CODE,
+                )
+        if self._inferred_from is None:
+            return
+        measurements = sim_report_rollup.rollup_measurements(specs, corners, stats)
+        grid = sim_probit_sigma.rollup(stats, points, corners)
+        coverage = sim_report_rollup.build_coverage(
+            measurements, corners, capture_only=capture_only, grid_stats=grid
+        )
+        grade = sim_report_rollup.grade_corners(corners, measurements + grid, coverage)
+        if grade["status"] != self._inferred_from:
+            raise BatchError(
+                "the collected results do not explain the failed job's verdict",
+                code=BATCH_REPORT_INVALID_CODE,
+            )
 
     def __call__(
         self, argv: list[str], timeout_s: float
