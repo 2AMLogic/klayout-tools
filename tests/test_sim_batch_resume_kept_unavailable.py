@@ -133,3 +133,26 @@ def test_each_uncollected_path_is_named_and_collected_ones_are_localized(tmp_pat
     assert (local / "tt" / "pass2.raw").read_text() == "another run"
     # Added after grading, so reassessment does not grade it.
     assert sim_reassess_corner._split_post_grade([note], []) == ([], [note])
+
+
+def test_a_corner_that_reports_only_its_passes_keeps_their_paths(tmp_path):
+    """The passes alone then show where the worker kept its files."""
+    local = tmp_path / "local"
+    corner = {
+        "status": "pass",
+        "diagnostics": [],
+        "artifacts": dict.fromkeys(FILES),
+        "passes": [{"raw": f"{REMOTE}/tt/pass{n}.raw"} for n in (1, 2)],
+    }
+    files = {"tt/pass1.raw": "1", "tt/pass2.raw": "2"}
+
+    sb._install_batch_artifacts(
+        [corner],
+        collected_dir=str(_collected(tmp_path, files)),
+        artifacts_dir=str(local),
+    )
+
+    raws = [Path(p["raw"]) for p in corner["passes"]]
+    assert raws == [local / "tt/pass1.raw", local / "tt/pass2.raw"]
+    assert [raw.read_text() for raw in raws] == ["1", "2"]
+    assert CODE not in [d["code"] for d in corner["diagnostics"]]

@@ -32,7 +32,9 @@ the job's copy, so it is fetched and localized again.
 
 Reuse never weakens what the installer refuses: a file reached through a
 symlink, or with more than one hard link, is not verified here and meets the
-installer's own refusal.
+installer's own refusal. Nor does it follow the job's directory itself when that
+is a link: only the output directory above it is the user's to point elsewhere
+(:func:`job_root`).
 """
 
 from __future__ import annotations
@@ -77,11 +79,39 @@ _MD5 = re.compile(r"[0-9a-f]{32}")
 _MULTIPART = re.compile(r"(?P<md5>[0-9a-f]{32})-(?P<parts>[1-9][0-9]*)")
 
 
+def job_root(kept_dir: str) -> Path:
+    """Where a job's own directory (:func:`shard_dir`) really is: directly below
+    the output directory the user chose, which may be a symlink and is resolved.
+
+    The job's directory is generated, and the run's lock covers the output
+    directory only. A link in its place leads to files this run does not own,
+    so it is refused, like a link anywhere below it."""
+    path = Path(kept_dir)
+    root = path.parent.resolve() / path.name
+    if root.is_symlink() or (root.exists() and not root.is_dir()):
+        raise BatchError(
+            f"{path.name}/ in the output directory is a symlink or not a directory; "
+            "move it away and re-run to collect the job's files there"
+        )
+    return root
+
+
+class JobDir(str):
+    """A job's own directory. The type tells the installer that klt generated
+    this path, so that a symlink there is refused. It follows one at an output
+    directory the user chose, which is a plain ``str``."""
+
+
 def shard_dir(artifacts_dir: str, job_id: str, keep_artifacts: bool = True) -> str:
     """Where one job of a split request keeps its files: its own directory
     under ``artifacts_dir``, which maps back to that job's S3 prefix. A run
-    that keeps nothing has no such directory and uses ``artifacts_dir``."""
-    return os.path.join(artifacts_dir, job_id) if keep_artifacts else artifacts_dir
+    that keeps nothing has no such directory and uses ``artifacts_dir``.
+    Raises ``BatchError`` when a link is in its place (:func:`job_root`)."""
+    if not keep_artifacts:
+        return artifacts_dir
+    own = JobDir(os.path.join(artifacts_dir, job_id))
+    job_root(own)
+    return own
 
 
 def _stored_objects(
@@ -217,9 +247,8 @@ def verified_files(
     the collected tree gives them, each verified against the stored object's
     size and hash. Empty -- and the store is not asked -- when there is no
     such directory yet."""
-    if kept_dir is None or not os.path.isdir(kept_dir):
+    if kept_dir is None or not (root := job_root(kept_dir)).is_dir():
         return {}
-    root = Path(kept_dir).resolve()
     verified: dict[Path, _VerifiedFile] = {}
     for name, size, etag in _stored_objects(config, job_id, run):
         relative = _installable(name)
@@ -242,9 +271,14 @@ def exclude_filters(reused: Iterable[os.PathLike[str]]) -> list[str]:
     return filters
 
 
-def _invalidated(kept_dir: str, files: dict[Path, _VerifiedFile]) -> set[Path]:
-    """Repeat both the path safety checks and the hash against the same listing."""
-    root = Path(kept_dir).resolve()
+def _invalidated(
+    kept_dir: str, root: Path, files: dict[Path, _VerifiedFile]
+) -> set[Path]:
+    """Repeat both the path safety checks and the hash against the same listing.
+    A directory that is no longer at ``root`` fails the collection: another
+    transfer would only install the files wherever it leads now."""
+    if job_root(kept_dir) != root:
+        raise BatchError(f"{root.name}/ moved to another directory during collection")
     return {
         name
         for name, (path, size, etag) in files.items()
@@ -264,21 +298,23 @@ def collect_with_reuse(
 
     External edits can race a long download. Retry once without excluding
     changed files. If a replacement is missing or another file changed during
-    the retry, fail collection before recording any results.
+    the retry, fail collection before recording any results. ``kept_dir`` itself
+    is checked each time, whether or not any file is reused (:func:`job_root`).
     """
     from .sim_batch import collect_outputs
 
+    root = None if kept_dir is None else job_root(kept_dir)
     files = verified_files(config, job_id, kept_dir, runner)
     collect_outputs(config, job_id, collected, runner=runner, reused=files)
-    if not files or kept_dir is None:
+    if kept_dir is None or root is None:
         return {}
-    changed = _invalidated(kept_dir, files)
+    changed = _invalidated(kept_dir, root, files)
     if changed:
         for name in changed:
             del files[name]
         collect_outputs(config, job_id, collected, runner=runner, reused=files)
         source = Path(collected, BATCH_ARTIFACTS_DIRNAME)
-        if _invalidated(kept_dir, files) or any(
+        if _invalidated(kept_dir, root, files) or any(
             _plain_file(source, PurePosixPath(name)) is None for name in changed
         ):
             raise BatchError(f"kept files for job {job_id} changed during collection")

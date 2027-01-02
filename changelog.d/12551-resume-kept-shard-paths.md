@@ -8,3 +8,5 @@
   A reported file that a batch collection neither downloads nor verifies in
   place now has a `null` path and an `artifact_not_retained` warning. Before,
   the report named whatever file was at that path locally.
+  A symlink in place of `<outdir>/<job_id>/` is refused, so a collection cannot
+  overwrite another directory's files. `<outdir>` itself may still be a symlink.

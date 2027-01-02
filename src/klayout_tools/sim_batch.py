@@ -2952,7 +2952,6 @@ class _BatchFleetRun:
     ) -> _ShardResult:
         from .sim_batch_init_lines import checks_legacy_draws
 
-        shard_artifacts_dir = shard_dir(self.artifacts_dir, job_id, self.keep_artifacts)
         shard_config = self.shard_config()
         if launching:
             shard_config = replace(
@@ -2964,6 +2963,7 @@ class _BatchFleetRun:
                 shard_config, _RESUME_INTERRUPTED_GRACE_S
             )
         try:
+            kept_dir = shard_dir(self.artifacts_dir, job_id, self.keep_artifacts)
             recorded = (
                 self.manifest.prior.get(str(index), {})
                 if self.manifest is not None
@@ -2980,7 +2980,7 @@ class _BatchFleetRun:
                 timeout_s=self.timeout_s,
                 keep_artifacts=self.keep_artifacts,
                 want_waveforms=self.want_waveforms,
-                artifacts_dir=shard_artifacts_dir,
+                artifacts_dir=kept_dir,
                 request=self.request,
                 measurements_spec=self.measurements_spec,
                 explicit_points=shard_points,

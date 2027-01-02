@@ -250,9 +250,6 @@ def _install(
             job_id=job_id,
             reused=kept,
         )
-    for item in corner.get("passes", []):
-        if item["raw"]:
-            item["raw"] = str(Path(artifacts_dir, point.slug, Path(item["raw"]).name))
 
 
 def _read_completed(

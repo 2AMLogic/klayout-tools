@@ -132,15 +132,68 @@ def test_a_file_the_installer_would_refuse_is_not_verified(tmp_path):
     assert _verified(tmp_path, root, rows) == {}
 
 
-def test_the_kept_directory_itself_may_be_a_symlink(tmp_path):
+def test_the_output_directory_may_be_a_symlink(tmp_path):
     files = {"tt/ngspice.log": b"log"}
     root = _kept(tmp_path, files)
     link = tmp_path / "link"
-    link.symlink_to(root)
+    link.symlink_to(root.parent)
 
-    assert _verified(tmp_path, link, _rows(files)) == {
+    assert _verified(tmp_path, link / JOB, _rows(files)) == {
         Path("tt/ngspice.log"): root.resolve() / "tt" / "ngspice.log"
     }
+
+
+@pytest.mark.parametrize("kind", ["link", "dangling", "file"])
+def test_a_job_directory_that_leads_elsewhere_is_refused(tmp_path, kind):
+    files = {"tt/ngspice.log": b"log"}
+    other = _kept(tmp_path, files)
+    chosen = tmp_path / "chosen"
+    chosen.mkdir()
+    job_dir = reuse.shard_dir(str(chosen), JOB)
+    if kind == "file":
+        Path(job_dir).write_text("not a directory")
+    else:
+        Path(job_dir).symlink_to(other if kind == "link" else tmp_path / "absent")
+    collected = _collected(tmp_path, {"tt/ngspice.log": "new log"})
+    runner = _listing(_rows(files))
+
+    with pytest.raises(sb.BatchError, match="symlink or not a directory"):
+        reuse.shard_dir(str(chosen), JOB)
+    with pytest.raises(sb.BatchError, match="symlink or not a directory"):
+        reuse.verified_files(_config(tmp_path), JOB, job_dir, runner)
+    with pytest.raises(sb.BatchError, match="symlink or not a directory"):
+        sb._install_batch_artifacts(
+            [_corner()], collected_dir=str(collected), artifacts_dir=job_dir
+        )
+
+    assert runner.calls == []
+    assert (other / "tt/ngspice.log").read_bytes() == b"log"
+    assert not (tmp_path / "absent").exists()
+
+
+def test_an_output_directory_retargeted_during_the_transfer_is_refused(
+    tmp_path, monkeypatch
+):
+    root = _kept(tmp_path, {"tt/ngspice.log": b"log"})
+    chosen = tmp_path / "chosen"
+    chosen.symlink_to(root.parent)
+    attempts = []
+
+    def transfer(*args, **kwargs):
+        attempts.append(kwargs["reused"])
+        chosen.unlink()
+        chosen.symlink_to(tmp_path)
+
+    monkeypatch.setattr(sb, "collect_outputs", transfer)
+    with pytest.raises(sb.BatchError, match="moved to another directory"):
+        reuse.collect_with_reuse(
+            _config(tmp_path),
+            JOB,
+            str(tmp_path / "collected"),
+            _listing([]),
+            str(chosen / JOB),
+        )
+    assert attempts == [{}]  # no file was reused, and there is no second transfer
 
 
 def test_reuse_is_bounded(tmp_path, monkeypatch):

@@ -10,6 +10,7 @@ import pytest
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_corner_recovery as recovery
+from klayout_tools.sim_batch_hints import ARTIFACT_NOT_RETAINED_CODE
 from test_sim_batch_corner_recovery import setup_job
 from test_sim_batch_resume_kept_paths import _Fleet
 
@@ -121,3 +122,36 @@ def test_timeout_diagnostic_reads_only_the_unfinished_units_reused_log(tmp_path)
     )
     assert "models.spice" in note and "already finished" not in note
     assert cause["code"] == "missing_include"
+
+
+def test_a_recovered_corner_keeps_pass_files_when_it_reports_no_other(
+    tmp_path, monkeypatch
+):
+    """The worker lost the deck and log before it recorded the corner, so its
+    verified pass rawfiles are the only paths in the completion record."""
+    worker, request = setup_job(tmp_path, monkeypatch, temps=(27,), backend="local")
+    grade = worker.grade
+
+    def grade_passes(**kwargs):
+        result, version = grade(**kwargs)
+        directory = Path(result["artifacts"]["log"]).parent
+        for name in ("ngspice.log", "corner.cir"):
+            (directory / name).unlink()
+        result["artifacts"] = dict.fromkeys(result["artifacts"])
+        result["passes"] = []
+        for name in ("inj_a", "inj_b"):
+            raw = directory / f"{name}.raw"
+            raw.write_text(f"{name} data")
+            result["passes"].append({"name": name, "status": "ok", "raw": str(raw)})
+        return result, version
+
+    worker.grade = grade_passes
+    out = tmp_path / "out"
+
+    (corner,) = sim.run_sim(str(request), artifacts_dir=str(out))["corners"]
+
+    assert corner["status"] == "pass"
+    raws = [Path(p["raw"]) for p in corner["passes"]]
+    assert [raw.read_text() for raw in raws] == ["inj_a data", "inj_b data"]
+    assert all(raw.is_relative_to(out) for raw in raws)
+    assert ARTIFACT_NOT_RETAINED_CODE not in [d["code"] for d in corner["diagnostics"]]

@@ -8824,6 +8824,12 @@ that file included. If a replacement is missing or another excluded file
 changes during the retry, collection fails before klt saves the shard's
 results. Reused engine logs still supply abort causes for errored corners.
 
+`DIR` itself may be a symlink. `DIR/<job_id>/` may not: klt creates that
+directory, and a symlink there could lead to another run's output. If klt finds
+one before, during or after a download, it does not install files through it.
+The shard's units are reported as not collected and its finished job is not run
+again. Move the link away and re-run with `--resume` to collect them.
+
 If a file the job reported is no longer in the job's outputs, klt does not
 report a local file at the same path as the job's, because it has nothing to
 check it against. The path becomes `null` and the corner carries an
