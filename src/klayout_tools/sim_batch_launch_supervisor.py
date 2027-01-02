@@ -23,9 +23,10 @@ to end: a child that inherited a stream may hold it open for good.
 The launcher's output is relayed rather than inherited, so that a launcher
 whose client is gone does not die of SIGPIPE half-way through its cleanup.
 
-One line goes to the status pipe: ``done <returncode>``, ``stopped``,
-``not-started`` or ``error <errno>``. Standard library only: this file runs
-outside the package.
+The forked launcher writes its PID and a newline to the status pipe before
+admission. The supervisor writes the final result after cleanup: ``done
+<returncode>``, ``stopped``, ``not-started`` or ``error <errno>``. Standard
+library only: this file runs outside the package.
 """
 
 from __future__ import annotations
@@ -161,18 +162,24 @@ def _catch_signals() -> list[int]:
     return signalled
 
 
-def _admit(lifeline: int, signalled: list[int]) -> None:
+def _admit(lifeline: int, signalled: list[int], status_fd: int | None = None) -> None:
     """Refuse a launch that was withdrawn: ``preexec_fn``, so this runs in the
     forked launcher as its last step before ``exec``. A lifeline cut by now is
     ordered before the launch, which then never runs; one cut later stops a
     launcher that had started."""
+    if status_fd is not None:
+        # Even if the supervisor stalls during Popen, no launcher can pass
+        # the lifeline check without first identifying its process group.
+        os.write(status_fd, f"{os.getpid()}\n".encode("ascii"))
     poller = select.poll()
     poller.register(lifeline, select.POLLIN)
     if signalled or poller.poll(0):
         raise RuntimeError("launch withdrawn")
 
 
-def supervise(lifeline: int, grace_s: float, argv: list[str]) -> str:
+def supervise(
+    lifeline: int, grace_s: float, argv: list[str], status_fd: int | None = None
+) -> str:
     """Run ``argv`` until it ends or the lifeline closes; return the status."""
     signalled = _catch_signals()
     selector = selectors.DefaultSelector()
@@ -183,7 +190,7 @@ def supervise(lifeline: int, grace_s: float, argv: list[str]) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
-            preexec_fn=functools.partial(_admit, lifeline, signalled),
+            preexec_fn=functools.partial(_admit, lifeline, signalled, status_fd),
         )
     except subprocess.SubprocessError:  # what a raising ``preexec_fn`` becomes
         return "not-started"
@@ -194,7 +201,7 @@ def supervise(lifeline: int, grace_s: float, argv: list[str]) -> str:
 
 if __name__ == "__main__":
     lifeline_fd, status_fd = int(sys.argv[1]), int(sys.argv[2])
-    status = supervise(lifeline_fd, float(sys.argv[3]), sys.argv[4:])
+    status = supervise(lifeline_fd, float(sys.argv[3]), sys.argv[4:], status_fd)
     try:
         os.write(status_fd, status.encode("ascii"))
     except BrokenPipeError:  # nobody is left to tell
