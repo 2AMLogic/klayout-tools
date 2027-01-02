@@ -14,6 +14,7 @@ The geometry, the probe script and the report are in
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -121,6 +122,7 @@ def macro_gap_fields(
     timeout_s: float | None,
     engine_logs: list[dict[str, Any]],
     repo_root: RepoRoot,
+    unchanged_decks: AbstractContextManager[None] | None = None,
 ) -> dict[str, Any]:
     """The floorplan stage entry's ``macro_pin_gaps`` field; ``{}`` for every
     other stage. ``null``, with no OpenROAD run, when no macro signal pin sits
@@ -128,6 +130,7 @@ def macro_gap_fields(
 
     ``script_path`` is the finished floorplan stage's script, which the
     probe's own is written beside, and ``checkpoint`` the database it wrote.
+    ``unchanged_decks`` guards the Liberty files around the probe's run.
     Each warning is written to stderr here, before placement starts: a route
     that fails never assembles a response to carry it.
     """
@@ -144,21 +147,22 @@ def macro_gap_fields(
         )
     else:
         stage_script = Path(script_path)
-        stdout, failure = _run_probe(
-            stage_script.with_name(f"{stage_script.stem}{PROBE_SCRIPT_SUFFIX}"),
-            partial(
-                gap_probe_lines,
-                gaps,
-                checkpoint,
-                liberty_paths,
-                route_layers,
-                signal_range,
-            ),
-            threads=threads,
-            timeout_s=timeout_s,
-            engine_logs=engine_logs,
-            repo_root=repo_root,
-        )
+        with unchanged_decks or nullcontext():
+            stdout, failure = _run_probe(
+                stage_script.with_name(f"{stage_script.stem}{PROBE_SCRIPT_SUFFIX}"),
+                partial(
+                    gap_probe_lines,
+                    gaps,
+                    checkpoint,
+                    liberty_paths,
+                    route_layers,
+                    signal_range,
+                ),
+                threads=threads,
+                timeout_s=timeout_s,
+                engine_logs=engine_logs,
+                repo_root=repo_root,
+            )
     block = gap_report(gaps, stdout, failure)
     for warning in _block_warnings(block):
         _warn.warn(format_warning_line(warning))

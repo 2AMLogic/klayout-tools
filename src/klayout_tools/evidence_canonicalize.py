@@ -42,13 +42,15 @@ on serialized reports. :data:`_KIND_SOURCES` names them by module attribute and
 module imports this one at module scope, so a module-scope import back the
 other way would be a cycle.
 
-``lvs``/``equiv`` caveat: ``klt lvs --check … --rerun`` additionally
-tolerates fields the *committed* report never carried (``lvs.py``'s
+``lvs``/``equiv``/``place-and-route`` caveat: ``klt lvs --check … --rerun``
+additionally tolerates fields the *committed* report never carried (``lvs.py``'s
 pair-dependent exclusions, issues #1952/#2692), and so does ``klt equiv``
 for the additive evidence fields an older report lacks
-(``equiv_rerun.RERUN_TOLERATED_ABSENT_PATHS``).
+(``equiv_rerun.RERUN_TOLERATED_ABSENT_PATHS``) and ``klt place-and-route``
+for its macro Liberty digests
+(``place_and_route_rerun.unrecorded_macro_lib_hash_paths``).
 That tolerance is a property of a *pair* of reports and cannot be expressed
-on one, so the canonical ``lvs`` and ``equiv`` views apply only the static
+on one, so those kinds' canonical views apply only the static
 set -- see ``docs/cli/evidence.md``.
 """
 
@@ -290,8 +292,9 @@ def canonicalize(report: Mapping[str, Any], kind: str) -> dict[str, Any]:
     committed report carries is ``match`` (surfaced as ``not_compared``,
     issue #5866) while the two views differ; ``klt drc`` across the #5660
     ``klayout_version_mismatch`` redefinition drops the flag from the
-    fresh view only (``match``, views differ); and the ``lvs``/``equiv``
-    pair-dependent tolerance (this module's caveat of that name). A
+    fresh view only (``match``, views differ); and the ``lvs``/``equiv``/
+    ``place-and-route`` pair-dependent tolerance (this module's caveat of
+    that name). A
     whole-file diff of canonical views is therefore the *stricter* check.
     Verdict-bearing fields are untouched: nothing outside the kind's
     exclusion set / canonicalizer is removed or rewritten.

@@ -18,6 +18,8 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from .place_and_route_corner_decks import extra_corner_liberties
+
 if TYPE_CHECKING:
     from .place_and_route_clock import ClockConstraints
     from .place_and_route_corner_decks import RepairCorners
@@ -28,11 +30,23 @@ if TYPE_CHECKING:
     Compose = Callable[[str, ClockConstraints, str | None, int | None], list[str]]
 
 
-def sweep_io_inputs(stage: str, corners: list[dict[str, Any]]) -> list[str]:
-    """The route checkpoint includes the sweep results for these pad models."""
+def sweep_inputs(
+    stage: str,
+    corners: list[dict[str, Any]],
+    macros: list[dict[str, Any]],
+    nominal: list[str],
+) -> list[str]:
+    """The pad and macro models the post-route sweep reads, whose results the
+    route checkpoint includes. A macro model that is one of ``nominal`` is
+    already an input of every stage."""
     if stage != "route":
         return []
-    return [path for corner in corners for path in corner.get("io_liberties", ())]
+    return [
+        path
+        for corner in corners
+        for path in extra_corner_liberties(corner, macros)
+        if path in corner.get("io_liberties", ()) or path not in nominal
+    ]
 
 
 def script_composer(
