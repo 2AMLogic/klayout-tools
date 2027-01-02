@@ -127,11 +127,9 @@ class MappingContext:
     read, the engine options the control script was built with, and every
     other script input :func:`klayout_tools.synthesize._write_script` takes.
 
-    ``repo_root`` is the as-written run's own Yosys ``cwd`` when no
-    statistics capture is staged (relative `` `include ``/``$readmemh``
-    paths then resolve exactly as they did); ``out_root`` is the root
-    :func:`~klayout_tools.env_provenance.repo_relative_path` normalises
-    every reported path against.
+    ``repo_root`` is the as-written run's original Yosys ``cwd``, also
+    used for a separate frontend when capturing ABC statistics.
+    Reported paths are relative to ``out_root``.
     """
 
     sources: tuple[str, ...]
@@ -450,7 +448,8 @@ def _measure_variant(
         entry["script_path"] = relative(script_path)
         run_mapping(
             scripts,
-            cwd=trial_dir if capture is not None else context.repo_root,
+            cwd=context.repo_root,
+            capture=capture,
             abc_log_path=abc_log_path,
         )
         _read_produced_netlist(netlist_path)

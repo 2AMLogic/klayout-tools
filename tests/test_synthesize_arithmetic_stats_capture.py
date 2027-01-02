@@ -27,7 +27,7 @@ from test_synthesize_abc_stime_capture import (
 )
 
 
-def _measure(tmp_path, monkeypatch, label):
+def _measure(tmp_path, monkeypatch, label, *, fast=None):
     """An unavailable whole-netlist STA path selects the actual ABC reader."""
     monkeypatch.setattr(synthesize, "_read_sta_timing", lambda *args: (None, "absent"))
     measured = _measure_candidate(
@@ -36,6 +36,7 @@ def _measure(tmp_path, monkeypatch, label):
         resolved_sources=["/abs/design.v"],
         hdl_toplevel="gcd",
         engine_options=_EngineOptions(
+            abc_fast=fast,
             liberty_path="/abs/lib.lib",
             cell_library="sky130_fd_sc_hd",
             delay_target_ps=2000,
@@ -77,6 +78,21 @@ def test_wasi_trial_runs_from_its_own_trial_directory(tmp_path, monkeypatch):
     assert _mapping_cwd(spawns, "synth_gcd") == [str(trial_dir)]
     assert (trial_dir / ABC_STATS_DUMP_FILENAME).is_file()
     assert (trial_dir / ABC_STIME_CAPTURE_SCRIPT).is_file()
+
+
+def test_fast_wasi_trial_keeps_the_callers_cwd_for_elaboration(tmp_path, monkeypatch):
+    _capture_stub_yosys(
+        monkeypatch, abc_log_text=_SINGLE_REGION_BANNER, stats_dump=_SINGLE_REGION_DUMP
+    )
+    spawns = _record_spawns(monkeypatch)
+    measured = _measure(tmp_path, monkeypatch, "trial", fast="native")
+
+    trial_dir = tmp_path / "trial"
+    assert _mapping_cwd(spawns, "synth_gcd") == [None, str(trial_dir)]
+    assert measured["delay_ns"] == 0.771
+    script = (trial_dir / "synth_gcd.ys").read_text()
+    assert f"read_rtlil {trial_dir}/gcd_frontend.il" in script
+    assert "read_verilog" not in script
 
 
 def test_native_trial_keeps_no_cwd_and_stages_nothing(tmp_path, monkeypatch):

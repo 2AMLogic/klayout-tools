@@ -15,15 +15,11 @@ stages the engine's *own* constrained mapping script (parsed verbatim from
 ``stime -pd``, and the caller runs Yosys from the run directory so the dump
 lands beside this invocation's own artifacts.
 
-Issue #9249 narrows that to the engines that need it. The dump is a
-fallback, and collecting it costs the caller its working directory (ABC
-opens the file in its own cwd, so "run from the repo root" and "run from
-the run directory" cannot both hold in one Yosys invocation) -- which
-breaks every RTL whose ``$readmemh`` is relative to the documented
-repo-root cwd. :func:`yosys_loses_abc_stdout` therefore identifies the
-engine by its own ``yosys -V`` line, and :func:`plan_abc_stats_capture`
-returns ``None`` for anything but a WASI build, so both callers fall back
-to their pre-#7010 ``cwd`` with no change at either site.
+Issue #9249 narrows capture to WASI builds, identified by their own
+``yosys -V`` line. ABC opens the dump in its own cwd. Changing that cwd
+during RTL elaboration can silently change which file ``$readmemh`` reads.
+Fast mapping therefore checkpoints the elaborated design before switching
+directories (#12647). A generic ABC timeout already splits the stages.
 """
 
 from __future__ import annotations
@@ -312,10 +308,8 @@ def plan_abc_stats_capture(
     """Stage the statistics-dump recovery for one synthesis run, or return
     ``None`` when it does not apply (issue #7010).
 
-    Applies only on a WASI-sandboxed engine (:func:`yosys_loses_abc_stdout`,
-    issue #9249 -- collecting the dump costs the caller its repo-root
-    ``cwd``, which a native engine's log-only parse never has to pay), and
-    only when ``-constr`` is resolved and there is no user ``abc_script``.
+    Requires a WASI-sandboxed engine (:func:`yosys_loses_abc_stdout`,
+    issue #9249), a resolved ``-constr`` and no user ``abc_script``.
     For default mapping, klt parses the engine's constrained script from
     ``help abc``, substitutes the delay target, widens the report and stages
     the script in the run directory for ``abc -script``. With ``abc_fast``,

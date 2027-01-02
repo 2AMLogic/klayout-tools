@@ -407,7 +407,7 @@ def _measure_candidate(
     )
 
     try:
-        run_mapping(scripts, cwd=trial_dir if capture else None)
+        run_mapping(scripts, capture=capture)
         _read_produced_netlist(netlist_path)
         module_stats = _read_stats(
             stats_path, hdl_toplevel, abc_script_path=engine_options.abc_script_path

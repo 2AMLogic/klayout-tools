@@ -42,6 +42,8 @@ def _capture_stub_yosys(
             return fake_completed(stdout=_HELP_ABC)
         if cmd[:2] == ["yosys", "-V"]:
             return fake_completed(stdout=version_line)
+        if cmd[:2] == ["yosys", "-s"] and ".frontend." in Path(cmd[2]).name:
+            return fake_completed(stdout="elaboration\n")
 
         def write(path, text):
             Path(path).write_text(text, encoding="utf-8")
@@ -166,9 +168,12 @@ def test_fast_mapping_recovers_timing_from_the_dump(tmp_path, monkeypatch, nativ
         abc_log_text=_SINGLE_REGION_BANNER.replace("\\top", "\\gcd"),
         stats_dump=_SINGLE_REGION_DUMP,
     )
+    spawns = _record_spawns(monkeypatch)
 
     report = synthesize.run_synthesize(str(path))
 
+    run_dir = _run_dir_of(report, tmp_path)
+    assert _mapping_cwd(spawns, "synth_gcd") == [str(tmp_path), str(run_dir)]
     script = (tmp_path / report["script_path"]["path"]).read_text()
     assert (
         "map,-D,40000;cleanup;buffer;upsize,-D,40000;dnsize,-D,40000;stime,-pd -constr "

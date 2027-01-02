@@ -1053,12 +1053,10 @@ def run_synthesize(
     )
 
     try:
-        # During capture, the runnable Yosys script uses absolute paths so
-        # ABC can write stats.txt in this run's directory. Otherwise keep
-        # repo_root for relative paths, including filenames in $readmemh.
         executed_script_path, yosys_log = abc_stages.run_mapping(
             scripts,
-            cwd=output_dir if stats_capture is not None else repo_root,
+            cwd=repo_root,
+            capture=stats_capture,
             abc_log_path=abc_log_path,
         )
     except AbcTimeout as exc:
@@ -2272,7 +2270,7 @@ def _write_script(
     state: synthesize_abc.StateOptions = synthesize_abc.DEFAULT_MAPPING.state,
     genlib_path: str | None = None,
     flatten_command: str | None = None,
-) -> str | abc_stages.StagedMapping:
+) -> abc_stages.MappingScripts:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
     ``dfflibmap`` -> ``abc -liberty`` -> ``clean`` -> ``setundef`` ->
@@ -2427,20 +2425,15 @@ def _write_script(
     outside ``pdk_root``, no token is written, no sibling is emitted, and the
     return value is ``script_path`` itself: the pre-#1870 behaviour exactly.
 
-    ``stats_capture`` (issue #7010, :func:`~klayout_tools.synthesize_abc_
-    timing.plan_abc_stats_capture`'s plan) adds one exception to that
-    sibling rule: the caller executes Yosys from the run directory so
-    ABC's ``stime -d`` statistics dump lands there, so the runnable
-    sibling's paths are **absolute** wherever the commit form keeps
-    repo-relative ones (a sibling is emitted for that reason alone when no
-    token was written), and the ``abc`` line carries the staged capture
-    script via ``-script`` -- the engine's own constrained mapping
-    commands with the ``stime`` tail widened to also dump statistics.
+    With ``stats_capture`` (#7010), the mapping script runs from the run
+    directory so ABC writes its ``stime -pd`` dump there. Emit a runnable
+    sibling with absolute paths whenever the commit form uses repo-relative
+    ones, even without a PDK token.
 
-    With an ABC budget, return the three staged scripts and checkpoint paths.
-    Otherwise return the path of the script to execute (``script_path``, or its
-    rehydrated sibling) -- never the artifact to commit, which is always
-    ``script_path``.
+    Return three scripts with an ABC budget, two for fast mapping with
+    capture, otherwise the one script to execute. In a multi-script run
+    the frontend keeps the original cwd so ``$readmemh`` sees the same files
+    as it would without capture (#12647).
 
     ``include_dirs`` (issue #10226) maps a ``sources`` entry to the ``-I<dir>``
     arguments its ``read_verilog`` line carries: `` `include `` search
@@ -2510,6 +2503,7 @@ def _write_script(
         abc_timeout_s,
         repo_root=repo_root,
         pdk_root=pdk_root,
+        split_frontend=stats_capture is not None and abc_fast is not None,
         run_frontend=run_frontend,
         run_tail=run_tail,
         encfile_path=synthesize_abc.fsm_encoding_path(netlist_path, hdl_toplevel),

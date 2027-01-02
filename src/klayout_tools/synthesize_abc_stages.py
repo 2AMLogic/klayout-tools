@@ -1,4 +1,4 @@
-"""Checkpoint generic gates and bound the generic ABC invocation."""
+"""Stage Yosys runs for ABC timing capture and the generic ABC timeout."""
 
 from __future__ import annotations
 
@@ -15,11 +15,20 @@ from .synthesize_abc import (
     record_mapping,
     synth_lines,
 )
+from .synthesize_abc_timing import AbcStatsCapture
 from .synthesize_state import DEFAULT_STATE, StateOptions
 
 
 class SynthesizeError(Exception):
     """A request, engine or artifact error during synthesis."""
+
+
+@dataclass(frozen=True)
+class SplitMapping:
+    """Elaborate in the original cwd, then map in ABC's dump directory."""
+
+    frontend: str
+    tail: str
 
 
 @dataclass(frozen=True)
@@ -116,6 +125,9 @@ class AbcTimeout(SynthesizeError):
         return response
 
 
+MappingScripts = str | SplitMapping | StagedMapping
+
+
 def write_mapping(
     script_path: str,
     frontend: list[str],
@@ -126,11 +138,12 @@ def write_mapping(
     *,
     repo_root: str | None,
     pdk_root: str | None,
+    split_frontend: bool = False,
     run_frontend: list[str] | None = None,
     run_tail: list[str] | None = None,
     encfile_path: str | None = None,
     state: StateOptions = DEFAULT_STATE,
-) -> str | StagedMapping:
+) -> MappingScripts:
     """Write the mapping scripts. ``encfile_path`` (issue #10176) is the
     absolute FSM encoding map path ``synth -encfile`` writes; it takes the
     same path form as every other embedded output path (repo-relative in the
@@ -148,29 +161,50 @@ def write_mapping(
         encfile_path = None
 
     def encfile(repo: str | None) -> str | None:
-        if encfile_path is None:
-            return None
-        return _script_path_text(encfile_path, repo_root=repo)
+        return (
+            _script_path_text(encfile_path, repo_root=repo)
+            if encfile_path is not None
+            else None
+        )
+
+    script = Path(script_path)
+
+    def path_text(path: Path, repo: str | None) -> str:
+        return _script_path_text(str(path), repo_root=repo)
 
     if timeout_s is None:
+        # The fast WASI path needs two working directories. Checkpoint just
+        # after elaboration, before synth expands the design into gates.
+        pre_script = None
+        if split_frontend:
+            checkpoint = script.parent / f"{top}_frontend.il"
+            relative = path_text(checkpoint, repo_root)
+            pre_script = _publish_script(
+                str(script.with_suffix(".frontend.ys")),
+                [*frontend, f"write_rtlil {relative}"],
+                pdk_root,
+            )
+            frontend = [f"read_rtlil {relative}"]
+            run_frontend = (
+                [f"read_rtlil {path_text(checkpoint, None)}"]
+                if run_frontend is not None
+                else None
+            )
         synth = synth_lines(top, fast, encfile(repo_root), **asdict(state))
         run_lines = None
         if run_frontend is not None:
             run_synth = synth_lines(top, fast, encfile(None), **asdict(state))
             run_lines = run_frontend + run_synth + (run_tail or [])
-        return _publish_script(
+        tail_script = _publish_script(
             script_path,
             frontend + synth + tail,
             pdk_root,
             run_lines=run_lines,
         )
+        return SplitMapping(pre_script, tail_script) if pre_script else tail_script
 
-    script = Path(script_path)
     netlist = script.parent / f"{top}_pre_abc.v"
     stats = script.parent / f"{top}_pre_abc.json"
-
-    def path_text(path: Path, repo: str | None) -> str:
-        return _script_path_text(str(path), repo_root=repo)
 
     def script_lines(
         active_frontend: list[str], active_tail: list[str], repo: str | None
@@ -222,23 +256,38 @@ def write_mapping(
 
 
 def run_mapping(
-    scripts: StagedMapping | str,
+    scripts: MappingScripts,
     *,
     cwd: str | None = None,
+    capture: AbcStatsCapture | None = None,
     abc_log_path: str | None = None,
 ) -> tuple[str, str]:
     """Return the mapped-output script and the logs from the executed stages.
 
-    ``abc_log_path`` belongs to the stage that runs the liberty ``abc`` pass."""
+    Only the script with the Liberty ``abc`` pass needs the capture directory.
+    Run a separate frontend in the original cwd so relative RTL inputs like
+    ``$readmemh`` resolve the same way as they do without capture.
+    """
     from .synthesize import _run_yosys
 
+    mapping_cwd = str(Path(capture.stats_path).parent) if capture else cwd
     if isinstance(scripts, str):
-        return scripts, _run_yosys(scripts, cwd=cwd, abc_log_path=abc_log_path)
+        return scripts, _run_yosys(scripts, cwd=mapping_cwd, abc_log_path=abc_log_path)
 
     frontend_log = _run_yosys(scripts.frontend, cwd=cwd)
+    logs = [frontend_log]
+    if isinstance(scripts, StagedMapping):
+        logs.append(_run_generic(scripts, cwd, frontend_log))
+    logs.append(_run_yosys(scripts.tail, cwd=mapping_cwd, abc_log_path=abc_log_path))
+    return scripts.tail, "\n".join(logs)
+
+
+def _run_generic(scripts: StagedMapping, cwd: str | None, frontend_log: str) -> str:
+    from .synthesize import _run_yosys
+
     scripts.check_checkpoint()
     try:
-        generic_log = _run_yosys(scripts.generic, timeout_s=scripts.timeout_s, cwd=cwd)
+        return _run_yosys(scripts.generic, timeout_s=scripts.timeout_s, cwd=cwd)
     except SynthesizeError as exc:
         if not isinstance(exc.__cause__, subprocess.TimeoutExpired):
             raise
@@ -246,5 +295,3 @@ def run_mapping(
         if isinstance(output, bytes):
             output = output.decode("utf-8", errors="replace")
         raise AbcTimeout(scripts, frontend_log + "\n" + output) from exc
-    tail_log = _run_yosys(scripts.tail, cwd=cwd, abc_log_path=abc_log_path)
-    return scripts.tail, "\n".join([frontend_log, generic_log, tail_log])
