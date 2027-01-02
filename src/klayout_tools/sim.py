@@ -2465,7 +2465,7 @@ def _prepare_sim_request(
         engine_version_pin,
         settle=yielded_on_host,
     )
-    if resume and backend in ("remote", sim_batch_service.BACKEND):
+    if resume and backend == "remote":
         raise SimError(
             f"options.resume is not yet supported for backend {backend!r} -- "
             f"wiring the {backend} backend into the same checkpoint machinery "

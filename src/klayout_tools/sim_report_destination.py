@@ -67,6 +67,10 @@ def protect_corner_recovery(
         return
     if resume:
         protect_recovery_files(checkpoint_path)
+    if backend == "batch-service":
+        from .sim_batch_service_record import OPEN_REQUESTS_FILENAME
+
+        protect_recovery_files(os.path.join(artifacts_dir, OPEN_REQUESTS_FILENAME))
     if backend == "batch":
         from . import sim_batch_complete, sim_batch_history
 

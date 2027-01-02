@@ -451,7 +451,11 @@ def resume_yield(
     On resume, a ``remote`` default yields to ``local``. A ``batch`` default
     stays on the fleet for retained batch state or a fresh multi-unit grid.
     A fresh single corner needs the local fingerprint for its next resume.
+    ``batch-service`` cannot resume, and must not yield the grid to this host.
     """
+    if resume and backend == "batch-service":
+        message = "options.resume is not yet supported for backend 'batch-service'"
+        raise SimError(f"{message}; use 'local', 'local-parallel' or 'batch'")
     return _yield_host_default(
         backend,
         from_host_default,

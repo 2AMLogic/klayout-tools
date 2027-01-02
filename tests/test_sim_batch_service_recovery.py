@@ -436,27 +436,32 @@ def test_a_refused_replay_keeps_the_id_it_says_nothing_about(worker, tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("status", "body", "kept"),
+    ("status", "body", "code"),
     [
-        (409, {"error": "uploads_closed"}, False),
-        (409, {"error": "outputs_unavailable"}, True),
-        (503, fixture("error-budget-unavailable"), True),
+        (409, {"error": "uploads_closed"}, "batch_service_refused"),
+        (409, {"error": "outputs_unavailable"}, "batch_service_unavailable"),
+        (503, fixture("error-budget-unavailable"), "batch_service_unavailable"),
     ],
 )
+@pytest.mark.parametrize("reason", ["failed", "timeout"])
 def test_a_failed_job_whose_outputs_cannot_be_fetched(
-    worker, tmp_path, status, body, kept
+    worker, tmp_path, status, body, code, reason
 ):
-    """Outputs the service will not give leave the job failed. Ones it cannot
-    give now may hold the result, so the id is kept for the next run."""
-    worker.end_state, worker.end_reason = "failed", "failed"
-    worker.job_status = job_status("failed")
+    """Outputs nobody could read may hold the result, so the id is kept for
+    the next run, whatever kept them from being read."""
+    worker.end_state, worker.end_reason = "failed", reason
+    worker.job_status = job_status(reason)
+    worker.outputs = {"report.json": sim_report(status="fail").encode()}
+    original = worker.ask_outputs
     worker.ask_outputs = lambda job_id: (status, body)
     outdir = tmp_path / "out"
     path = write_request(tmp_path)
 
-    if kept:
-        assert refused(path, outdir).code == "batch_service_unavailable"
-    else:
-        report = sim.run_sim(str(path), artifacts_dir=str(outdir))
-        assert report["errored"] == 1
-    assert bool(open_ids(outdir)) is kept
+    assert refused(path, outdir).code == code
+    assert open_ids(outdir) == [worker.creates[0]["job_id"]]
+    worker.ask_outputs = original
+    report = sim.run_sim(str(path), artifacts_dir=str(outdir))
+
+    assert report["failed"] + report["errored"] == 1
+    assert len(worker.requests) == 1 and len(worker.called("POST", "/ready")) == 1
+    assert open_ids(outdir) == []

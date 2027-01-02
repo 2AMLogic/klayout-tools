@@ -261,7 +261,7 @@ def _run_jobs(run: _Run, measurements_spec: list[dict[str, Any]]) -> ShardResult
         if len(run.jobs) == 1:
             return run.run(run.jobs[0])
         by_points = {id(job.points): job for job in run.jobs}
-        return _run_sharded(
+        merged = _run_sharded(
             shard_runner=lambda points: run.run(by_points[id(points)]),
             corner_points=[point for job in run.jobs for point in job.points],
             hosts=len(run.jobs),
@@ -269,5 +269,10 @@ def _run_jobs(run: _Run, measurements_spec: list[dict[str, Any]]) -> ShardResult
             max_concurrent=run.plan.max_concurrent,
             shards=[job.points for job in run.jobs],
         )
+        if run.refused is not None:
+            # A merged report would call it one lost shard among good ones. The
+            # finished jobs keep their ids, so a re-run collects them again.
+            raise run.refused
+        return merged
     finally:
         run.finish()

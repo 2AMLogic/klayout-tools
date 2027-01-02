@@ -344,7 +344,8 @@ this document (and the code) win.
   `limit` and `pool_error_counts`. A terminal error still exits 1.
   Request validation, destination conflicts and lock refusals during setup
   leave existing reports intact. An error is saved once the run has started
-  work: running its first unit, writing to the batch fleet, provisioning a
+  work: running its first unit, writing to the batch fleet, submitting to the
+  launch service, provisioning a
   remote host, or attaching to a verified job. An `engine_version` refusal of a
   deck report that `--resume` assembled wholly from verified records is saved
   too. Choose a destination distinct from the run's recovery files, such as
@@ -9138,9 +9139,18 @@ order. `remote.hosts` / `--hosts` sets the least number of jobs,
 `batch.max_concurrent_jobs` / `--max-concurrent-jobs` how many are staged,
 queued or running at once. All of them simulate the netlist as it was read
 when the run started. `options.max_workers` / `--max-workers` reaches each
-job, as on `batch`. A single unit
+job, as on `batch`. A single unit, or a `batch.job_timeout_s`,
 whose own bound exceeds the shape's longest job is bounded there, with a
-notice; `batch.image_profile: "simlong"` selects the longer shape.
+notice; `batch.image_profile: "simlong"` selects the longer shape. With
+`batch.job_ceiling_check` set to `"enforce"` or `"split"` the run is refused
+with `batch_job_ceiling_exceeded` instead, before anything is submitted.
+
+The concurrency limit counts jobs the fleet may be running, not only those
+the client still watches. If the client loses a job whose request is not over,
+no further job of the run is started; the report marks them errored and the
+next run continues with the same IDs. A budget or repository refusal met while
+a job waited its turn stops the run with that refusal's own code, and the jobs
+already finished are collected again by the next run.
 
 **Waiting for capacity.** Every request queues until the fleet has room, so
 there is always a wait: `--wait-for-capacity`, `batch.capacity_wait_s` or
@@ -9151,6 +9161,14 @@ found no Spot capacity, `batch_concurrency_cap` when its shared headroom
 stayed in use. The message says the request holds no budget only when the
 service confirmed that it ended; otherwise it says the request may still run,
 and the next run re-attaches to it.
+
+Only time spent queued counts, and only until an instance has been started for
+the job. An attempt the service grants and takes back returns the request to
+the queue. Once an attempt was paid for, a reclaimed job's retry belongs to
+the service: the client waits for it as `batch` waits for a relaunch
+(`batch.interrupted_grace_s`) and never withdraws it. If the service cannot
+say within `batch.poll_timeout_s` whether a launch happened, the run fails
+with `batch_service_launch_unconfirmed` and keeps the job ID.
 
 **Inputs and outputs** travel by short-lived presigned URLs the service
 relays: one upload per input, bound to that input's name and size, and one
@@ -9165,7 +9183,16 @@ request. `klt sim` waits for the service to confirm termination before it
 asks for outputs. It collects the last paid attempt's files and ignores
 partial files from earlier attempts. If the service replies
 `outputs_unavailable`, the client retries within its usual retry limit.
-If the files stay unavailable, the job ID is kept for another run.
+If the files cannot be fetched, for whatever reason, the command fails and the
+job ID is kept for another run. That includes a job that failed or timed out:
+its files may hold the result.
+
+**The service decides how a job ended.** A cancel recorded before the request
+closed stands even if the job had finished: the command fails with
+`batch_job_cancelled`, and the next run is a new request. A job killed at its
+bound is a timeout whatever it last reported. A job that used up its launch
+attempts is reported as failed, and the same command does not buy another
+attempt on the way to reporting it.
 
 **A failing measurement is a result.** The service reports a job whose
 `klt sim` found a failing or errored corner only as `failed`. `klt sim` then
@@ -9183,10 +9210,16 @@ polling leaves the request with the service.
 - A run split into several jobs keeps every ID until the whole result is in.
   If one job is lost, the next run collects the finished ones again and does
   not run them again.
+- Settings that only steer the client do not make it a different run:
+  `poll_interval_s`, `poll_timeout_s`, `interrupted_grace_s`,
+  `capacity_wait_s`, `max_concurrent_jobs` and `job_ceiling_check`.
 - If the inputs have changed since, the earlier request is withdrawn first and
   the new one is submitted only once the service confirms the earlier one
-  ended. One that is already running fails the command with
+  ended. An earlier request that expired is sent once more first, because the
+  service may hold budget for it that it does not show. One that is already
+  running, or waiting for a retry it has paid for, fails the command with
   `batch_service_request_open`: wait for it or cancel it.
+- `--report-out` cannot name this file (`sim_report_out_collision`).
 - The file must be readable, and writable, before anything is submitted:
   otherwise the run fails with `batch_service_record_unusable`. Restore it, or
   move it away once the requests it names are finished or cancelled.
@@ -9213,7 +9246,9 @@ not repeated.
 
 **Not served yet.** These are refused by name on `batch-service`: deck-list
 and command-list requests, `--resume`, `--attach`, `--submit-only`,
-`--reuse-matching` and `batch.capacity: "on-demand"`. `--shard` and `--units`
+`--reuse-matching` and `batch.capacity: "on-demand"`. `--resume` is refused
+however the backend was selected: with `$KLT_SIM_BACKEND` too, it does not run
+the grid on this host instead. `--shard` and `--units`
 run one slice on a local backend, so they are refused here as they are on
 `batch`. `--job-status`, `--list-jobs` and `--find-completed` read the fleet's job store directly and
 are not available to a host without that access. `--batch-set` always submits

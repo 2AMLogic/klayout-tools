@@ -7,7 +7,7 @@ A request holds budget until the service says otherwise, so each job ends an
 invocation in one of three ways and only the last two let go of its id:
 ``open`` (it may still hold budget, run, or have results to fetch),
 ``collected`` (its result is in) or ``released`` (the service refused it
-outright, or confirmed that it ended without running).
+outright, or confirmed that it ended and no result of it is coming).
 """
 
 from __future__ import annotations
@@ -31,13 +31,24 @@ from .sim_batch_service_errors import (
     service_word,
 )
 from .sim_batch_service_http import ServiceClient
+from .sim_batch_service_outcome import (
+    ended,
+    ended_unrun,
+    launched,
+    may_hide_an_admission,
+)
 from .sim_batch_service_plan import JobPlan, Plan
 from .sim_batch_service_record import OpenRequests, RecordedJob
-from .sim_batch_service_request import INPUT_LIMIT_CODE, create_body, stage_inputs
-from .sim_batch_service_runner import _REQUEST_TERMINAL
+from .sim_batch_service_request import (
+    INPUT_LIMIT_CODE,
+    create_body,
+    execution_request,
+    stage_inputs,
+)
 from .sim_batch_service_transfer import StagedInput
 from .sim_errors import SimError
 from .sim_remote import _points_to_push
+from .sim_report_destination import enable_error_report
 
 if TYPE_CHECKING:
     from .sim_batch_contract_spec import BatchJobSpec
@@ -76,19 +87,6 @@ class _Job:
     admission: Admission | None = None
     submitted_at: str = ""
     staging: Any = None
-
-
-def _job_ran(document: dict[str, Any]) -> bool:
-    """Whether an instance ever reported for the request's job."""
-    return (
-        document.get("state") in ("active", "done")
-        or isinstance(document.get("job_status"), dict)
-        or document.get("end_reason") in ("done", "failed", "timeout")
-    )
-
-
-def _ended_unrun(document: dict[str, Any]) -> bool:
-    return document.get("state") in _REQUEST_TERMINAL and not _job_ran(document)
 
 
 def _holds_nothing(refused: ServiceError, known: bool) -> bool:
@@ -143,6 +141,9 @@ class _Submission:
     jobs: list[_Job] = field(default_factory=list)
     saved: bool = False
 
+    def __post_init__(self) -> None:
+        self.request = execution_request(self.request)
+
     def _build(self, job: _Job) -> None:
         """Build the job's inputs and request body from the run's one netlist
         snapshot, so every job of a run simulates the same circuit."""
@@ -190,6 +191,7 @@ class _Submission:
     def _post(self, job: _Job) -> Admission:
         known = job.recorded is not None or job.sent
         job.sent = True
+        enable_error_report()  # From here on the run has reached the service.
         try:
             document = self.client.call(
                 "POST", "/v1/requests", job.body, what="submit the request"
@@ -200,16 +202,19 @@ class _Submission:
             raise
         return Admission(self.client, job.job_id, document)
 
-    def _replace(self, job: _Job, why: str) -> None:
-        """Give ``job`` a new id, once its recorded request is known to be
-        over. Until then a second request would hold budget beside it."""
+    def _settle(self, job: _Job) -> Any:
+        """Read the recorded request and return its state. Budget may be held
+        for an admission no read shows -- of a request never seen stored, or
+        of one that expired and was sent again -- and sending the same body
+        again is how the service settles that. If it cannot, its refusal is
+        raised and the recorded id is kept."""
+        job.admission = None
         try:
             job.admission = Admission.current(self.client, job.job_id)
         except ServiceError as exc:
             if exc.error != "not_found":
                 raise
-            # Never seen stored, but budget may be held for it: posting the
-            # same body again is how the service settles which.
+        if job.admission is None or may_hide_an_admission(job.admission.document):
             job.body = job.recorded or job.body
             job.admission = None
             try:
@@ -217,11 +222,21 @@ class _Submission:
             except ServiceError:
                 if job.outcome != RELEASED:
                     raise
-        state = job.admission.document.get("state") if job.admission else "refused"
+        return job.admission.document.get("state") if job.admission else "refused"
+
+    def _replace(self, job: _Job, why: str) -> None:
+        """Give ``job`` a new id, once its recorded request is known to be
+        over. Until then a second request would hold budget beside it."""
+        state = self._settle(job)
         ending = ""
-        if state in ("staging", "queued"):
+        if (
+            state in ("staging", "queued")
+            and job.admission is not None
+            and not launched(job.admission.document)
+        ):
             ending = f" {self.withdraw(job)}."
-        if state not in _REQUEST_TERMINAL and job.outcome != RELEASED:
+        over = job.admission is None or ended(job.admission.document)
+        if not over and job.outcome != RELEASED:
             raise BatchError(
                 f"job {job.job_id}, left open by an earlier run of this request, is "
                 f"{service_word(state)} and {why}. Nothing new was submitted.{ending} "
@@ -280,7 +295,7 @@ class _Submission:
         replaced = ""
         try:
             job.admission = self._post(job)
-            if job.recorded is not None and _ended_unrun(job.admission.document):
+            if job.recorded is not None and ended_unrun(job.admission.document):
                 if job.admission.document.get("state") != "expired":
                     replaced = "it ended without running"
         except ServiceError as exc:
@@ -336,6 +351,7 @@ class _Submission:
         """Cancel a request that will not be collected and say what is known
         of it. Only a request read back as ended, unrun, is released."""
         assert job.admission is not None
+        enable_error_report()
         try:
             job.admission.cancel()
         except BatchError:
@@ -344,7 +360,7 @@ class _Submission:
             document = job.admission.read()
         except BatchError:
             return _withdrawal(job, recorded=True)
-        if _ended_unrun(document):
+        if ended_unrun(document):
             job.outcome = RELEASED
         return _withdrawal(job, recorded=True)
 

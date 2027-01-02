@@ -44,14 +44,16 @@ REPO_REQUIRED_CODE = "batch_service_repo_required"
 ISSUE_REQUIRED_CODE = "batch_service_issue_required"
 INPUT_LIMIT_CODE = "batch_service_input_limit"
 
-#: ``request.batch`` knobs that say how this client waits, not what is run:
-#: changing one between runs still re-attaches to the same requests.
+#: ``request.batch`` knobs that say how this client waits or what it refuses,
+#: not what is run: changing one between runs still re-attaches to the same
+#: requests.
 _CLIENT_KNOBS = (
     "poll_interval_s",
     "poll_timeout_s",
     "interrupted_grace_s",
     "capacity_wait_s",
     "max_concurrent_jobs",
+    "job_ceiling_check",
 )
 
 _REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}")
@@ -200,19 +202,27 @@ def stage_inputs(
     return staged
 
 
+def execution_request(request: dict[str, Any]) -> dict[str, Any]:
+    """``request`` without the knobs that only steer this client. Looking a run
+    up, building its jobs and recovering their results all use this one: the
+    job's command carries a digest of the request, so a knob left in there
+    would make the same simulation look like a changed one."""
+    batch_spec = {
+        key: value
+        for key, value in (request.get("batch") or {}).items()
+        if key not in _CLIENT_KNOBS
+    }
+    return {**request, "batch": batch_spec}
+
+
 def asked_key(
     repo: str, issue: int, request: dict[str, Any], hosts: int, corner_ids: list[str]
 ) -> str:
     """What a run asks for, as the key its open requests are recorded under.
     Nothing the service publishes is part of it: a changed rate or limit
     between two runs must not hide the first one's requests."""
-    batch_spec = {
-        key: value
-        for key, value in (request.get("batch") or {}).items()
-        if key not in _CLIENT_KNOBS
-    }
     return canonical_sha256(
-        [repo, issue, hosts, corner_ids, {**request, "batch": batch_spec}]
+        [repo, issue, hosts, corner_ids, execution_request(request)]
     )
 
 

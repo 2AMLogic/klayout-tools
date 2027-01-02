@@ -24,20 +24,20 @@ from .sim_batch_interrupt import interruptible_wait
 from .sim_batch_service_errors import (
     BACKEND,
     BUDGET_EXCEEDED_CODE,
+    ISSUE_NOT_FOUND_CODE,
+    NO_LIVE_DISPATCH_CODE,
     SERVICE_REFUSED_CODE,
     UPLOAD_FAILED_CODE,
     ServiceError,
     service_word,
 )
-from .sim_batch_service_runner import (
-    _REQUEST_TERMINAL,
-    _ServiceRunner,
-)
+from .sim_batch_service_outcome import attempts, ended, ended_unrun, launched
+from .sim_batch_service_runner import _ServiceRunner
 from .sim_batch_service_submit import (
     COLLECTED,
+    OPEN,
     RELEASED,
     _Job,
-    _job_ran,
     _Submission,
 )
 from .sim_batch_service_transfer import REASK_EVERY, Transfers
@@ -46,6 +46,14 @@ from .sim_remote import ShardResult
 
 STAGING_EXPIRED_CODE = "batch_service_staging_expired"
 LAUNCH_REFUSED_CODE = "batch_service_launch_refused"
+LAUNCH_UNCONFIRMED_CODE = "batch_service_launch_unconfirmed"
+#: Refusals that hold for every job of a run, not only the one that met them:
+#: the repo's budget is spent, or the run may not be charged to it.
+_RUN_ENDING_CODES = (
+    BUDGET_EXCEEDED_CODE,
+    NO_LIVE_DISPATCH_CODE,
+    ISSUE_NOT_FOUND_CODE,
+)
 
 #: The service expires a request left in ``staging`` after this long; the
 #: client stops waiting a little later, so the service's own verdict wins.
@@ -78,26 +86,64 @@ def _queue_timeout(
 
 
 @dataclass
+class _Spent:
+    """Where a request's time before its launch went: queued in all, and in
+    the launch attempt it is in now."""
+
+    since: float
+    state: Any = None
+    queued_s: float = 0.0
+    launching_s: float = 0.0
+
+    def note(self, state: Any, now: float) -> None:
+        """Book the time since the last read to the state that read found."""
+        elapsed = now - self.since
+        self.queued_s += elapsed if self.state == "queued" else 0.0
+        self.launching_s += elapsed if self.state == "active" else -self.launching_s
+        self.since, self.state = now, state
+
+
+@dataclass
 class _Run(_Submission):
     """One ``batch-service`` invocation."""
+
+    #: A refusal that ends the whole run, raised once its jobs have stopped.
+    refused: BatchError | None = None
+    #: Why no further job of the run may start.
+    halted: str | None = None
+
+    @property
+    def _bounded(self) -> bool:
+        """Whether some of the run's jobs wait for others to finish."""
+        return (self.plan.max_concurrent or len(self.jobs)) < len(self.jobs)
 
     # -- stage and queue --------------------------------------------------- #
 
     def _await_start(
         self, job: _Job, transfers: Transfers
     ) -> tuple[dict[str, Any], float]:
-        """Upload the inputs, then wait until the request leaves the queue.
-        Returns the request and the seconds it spent queued."""
+        """Upload the inputs, then wait until an instance was started for the
+        job or the request is over. Returns the request and the seconds it
+        spent queued.
+
+        ``active`` alone is neither: the service can grant an attempt and take
+        it back, so the request may return to the queue and expire there. Only
+        queued time counts against the capacity wait, and only until the first
+        instance: after that the service holds the job's retry, whatever the
+        wait was, and it is the collector's to follow."""
         assert job.admission is not None
         document = job.admission.document
         uploaded = False
         began = time.monotonic()
-        queued_at: float | None = None
+        spent = _Spent(began)
         # An earlier run's URLs may be gone, so its jobs ask for new ones first.
         polls = 0 if job.recorded is not None else 1
         while True:
             state = document.get("state")
             now = time.monotonic()
+            spent.note(state, now)
+            if launched(document) or ended(document):
+                return document, spent.queued_s
             if state == "staging":
                 if not uploaded:
                     document, uploaded = self._stage(
@@ -112,13 +158,17 @@ class _Run(_Submission):
                         code=STAGING_EXPIRED_CODE,
                     )
             elif state == "queued":
-                queued_at = now if queued_at is None else queued_at
-                if now - queued_at > self.plan.queue_budget_s:
+                if spent.queued_s > self.plan.queue_budget_s:
                     raise _queue_timeout(
-                        job.job_id, document, now - queued_at, self.withdraw(job)
+                        job.job_id, document, spent.queued_s, self.withdraw(job)
                     )
-            else:
-                return document, 0.0 if queued_at is None else now - queued_at
+            elif spent.launching_s > self.config.poll_timeout_s:
+                raise BatchError(
+                    f"job {job.job_id}: the launch service did not say within "
+                    f"{spent.launching_s:.0f}s whether its instance was started. The "
+                    "request is left open: run the same command again to re-attach",
+                    code=LAUNCH_UNCONFIRMED_CODE,
+                )
             _sleep(self.config.poll_interval_s)
             document = transfers.read()
             polls += 1
@@ -148,7 +198,7 @@ class _Run(_Submission):
     ) -> None:
         """Raise for a request that ended without its job ever running."""
         state = document.get("state")
-        if state not in _REQUEST_TERMINAL or _job_ran(document):
+        if not ended_unrun(document):
             return
         reason = service_word(document.get("end_reason"))
         refusal = document.get("last_refusal")
@@ -157,7 +207,7 @@ class _Run(_Submission):
         )
         if state == "expired":
             # Kept open: the service evaluates a replay of an expired request anew.
-            if waited_s > 0 or refusal_class is not None:
+            if waited_s > 0 or refusal_class is not None or attempts(document):
                 raise _queue_timeout(
                     job.job_id, document, waited_s, "The service ended it unlaunched"
                 )
@@ -195,9 +245,8 @@ class _Run(_Submission):
     # -- run and collect --------------------------------------------------- #
 
     def _service_fields(self, job: _Job, document: dict[str, Any]) -> dict[str, Any]:
-        attempts = document.get("attempts")
-        attempts = attempts if isinstance(attempts, list) else []
-        costs = [a.get("cost_usd_micros") for a in attempts if isinstance(a, dict)]
+        tried = attempts(document)
+        costs = [attempt.get("cost_usd_micros") for attempt in tried]
         known = [cost for cost in costs if is_int(cost)]
         budget = document.get("budget")
         shape = document.get("shape")
@@ -212,7 +261,7 @@ class _Run(_Submission):
             "max_seconds": job.plan.max_seconds,
             "hold_usd_micros": document.get("hold_usd_micros"),
             "attempts_allowed": document.get("attempts_allowed"),
-            "attempts": len(attempts),
+            "attempts": len(tried),
             # ``None`` when any attempt's cost is unread: never a partial sum.
             "cost_usd_micros": sum(known)
             if len(known) == len(costs) and costs
@@ -221,10 +270,36 @@ class _Run(_Submission):
         }
 
     def run(self, job: _Job) -> ShardResult:
+        """Run one submitted job, unless an earlier one left no room for it.
+
+        The concurrency limit counts what the fleet runs, not what this client
+        still watches. A job given up on while its request is not over keeps
+        its place, so nothing more is started; the rest keep their ids."""
+        if self.halted is not None:
+            raise BatchError(f"job {job.job_id} was not started: {self.halted}")
+        try:
+            return self._run(job)
+        except BatchError as exc:
+            if exc.code in _RUN_ENDING_CODES and self.refused is None:
+                self.refused = exc
+                self.halted = (
+                    f"the launch service refused job {job.job_id} ({exc.code})"
+                )
+            raise
+        finally:
+            unresolved = job.admission is None or not ended(job.admission.document)
+            if self._bounded and job.outcome == OPEN and unresolved:
+                self.halted = self.halted or (
+                    f"job {job.job_id} may still be running and counts against "
+                    "the limit on concurrent jobs. Run the same command again to "
+                    "continue"
+                )
+
+    def _run(self, job: _Job) -> ShardResult:
         """Stage, wait for and collect one submitted job."""
         assert job.spec is not None
         spec = job.spec
-        if (self.plan.max_concurrent or len(self.jobs)) < len(self.jobs):
+        if self._bounded:
             # This job waited for others, perhaps past its staging limit. The
             # same body again renews an expired request and is a read otherwise.
             job.admission = self._post(job)
@@ -273,14 +348,20 @@ class _Run(_Submission):
                 cause = exc.__cause__
                 if isinstance(cause, ServiceError):
                     raise cause from None
+                if runner.last.get("state") == "cancelled":
+                    job.outcome = RELEASED  # Reported now; nothing is left to fetch.
                 raise
+            if runner.unread is not None:
+                # The collector explains a failed job without its outputs. They
+                # may hold the result, so the job stays open until they are read.
+                raise runner.unread
         finally:
             job.staging.cleanup()
             if runner is not None:
                 runner.close()
         corners, engine_version, environment = attribute_to_job(collected, job.job_id)
         last = runner.last
-        if last.get("state") in _REQUEST_TERMINAL:
+        if ended(last):
             job.outcome = COLLECTED
         fields = self._service_fields(job, last)
         return corners, engine_version, {**(environment or {}), "service": fields}

@@ -27,7 +27,11 @@ from typing import Any
 
 from ._jsonnum import is_int
 from .sim_batch_capacity import CapacityWait
-from .sim_batch_contract import _BATCH_JOB_OVERHEAD_S, SIM_IMAGE_PROFILES
+from .sim_batch_contract import (
+    _BATCH_JOB_OVERHEAD_S,
+    BATCH_JOB_CEILING_CODE,
+    SIM_IMAGE_PROFILES,
+)
 from .sim_batch_contract_jobspec import job_timeout_seconds
 from .sim_batch_estimate import (
     EstimateError,
@@ -40,6 +44,7 @@ from .sim_batch_estimate import (
     shape_max_seconds,
 )
 from .sim_batch_job_timeout import (
+    _resolve_job_ceiling_check,
     _resolve_max_units_per_job,
     resolve_job_timeout_s,
 )
@@ -151,6 +156,21 @@ def _capacity_wait(
     return wait, math.ceil(asked_s), asked_s, notices
 
 
+def _enforce_ceiling(check: str, units: int, bound: int, ceiling: int) -> None:
+    """Refuse a job whose bound is over the shape's longest, unless the
+    request settles for a notice (``job_ceiling_check: "warn"``)."""
+    if bound <= ceiling or check == "warn":
+        return
+    raise SimError(
+        f"backend 'batch-service' refused before submission: a job of {units} "
+        f"unit(s) is bounded at {bound}s, over the {ceiling}s its shape allows, and "
+        f"request.batch.job_ceiling_check is {check!r}. Lower options.timeout_s or "
+        "batch.job_timeout_s, use request.batch.image_profile 'simlong', or set "
+        f'job_ceiling_check to "warn" to have the job killed at {ceiling}s',
+        code=BATCH_JOB_CEILING_CODE,
+    )
+
+
 def plan_request(
     request: dict[str, Any],
     config: dict[str, Any],
@@ -176,7 +196,8 @@ def plan_request(
         )
     attempts = _resolve_max_launch_attempts(batch_spec)
     job_timeout_s = resolve_job_timeout_s(batch_spec)
-    asked_per_job = _resolve_max_units_per_job(batch_spec, "warn")
+    ceiling_check = _resolve_job_ceiling_check(batch_spec)
+    asked_per_job = _resolve_max_units_per_job(batch_spec, ceiling_check)
     max_concurrent = _resolve_max_concurrent_jobs(batch_spec)
     priced = resolved_shape(shape, (request.get("models") or {}).get("pdk"))
     limits = config.get("limits")
@@ -201,6 +222,9 @@ def plan_request(
         split = recorded or [(n, None) for n in balanced_sizes(max(1, units), count)]
         for size, posted_bound in split:
             bound = job_timeout_seconds(job_timeout_s, size, timeout_s)
+            # A job an earlier run posted is re-attached to, not decided again.
+            check = "warn" if posted_bound else ceiling_check
+            _enforce_ceiling(check, size, bound, ceiling)
             if bound > ceiling and not notices:
                 notices.append(
                     f"a job bounded at {bound}s is over the {ceiling}s shape "

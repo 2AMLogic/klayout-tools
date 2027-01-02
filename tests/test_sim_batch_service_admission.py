@@ -19,8 +19,8 @@ from klayout_tools.sim_batch_service_http import (
     ServiceClient,
     load_settings,
 )
+from klayout_tools.sim_batch_service_outcome import status_document
 from klayout_tools.sim_batch_service_record import OPEN_REQUESTS_FILENAME
-from klayout_tools.sim_batch_service_runner import status_document
 
 worker = spot_launch_client.worker
 no_subprocess = spot_launch_client.no_subprocess
@@ -141,7 +141,8 @@ def test_a_terminal_mirror_waits_for_request_closure(state):
     assert status_document(active)["state"] == "running"
     assert active["job_status"]["state"] == state
     ended = "failed" if state == "timeout" else state
-    assert status_document({**active, "state": ended})["state"] == state
+    closed = {**active, "state": ended, "end_reason": state}
+    assert status_document(closed)["state"] == state
 
 
 @pytest.mark.parametrize("failed", [False, True])

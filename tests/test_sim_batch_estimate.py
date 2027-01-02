@@ -11,7 +11,7 @@ import re
 import jsonschema
 import pytest
 
-from helpers.spot_launch_fake import FIXTURES, fixture, schema
+from helpers.spot_launch_documents import FIXTURES, fixture, schema
 from klayout_tools import sim
 from klayout_tools.sim_batch_estimate import (
     EstimateError,

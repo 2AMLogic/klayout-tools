@@ -12,54 +12,21 @@ import subprocess
 import tempfile
 from typing import Any
 
-from .sim_batch_contract import (
-    BATCH_TERMINAL_STATES,
-    BatchError,
-)
+from .sim_batch_contract import BatchError
 from .sim_batch_failure import classify_collected_report, read_collected_report
 from .sim_batch_service_errors import (
     SERVICE_UNAVAILABLE_CODE,
     SERVICE_UNREACHABLE_CODE,
     ServiceError,
-    service_word,
 )
+from .sim_batch_service_outcome import failed_by_its_own_exit, status_document
 from .sim_batch_service_transfer import Transfers
 from .sim_exit_reason import status_exit_code
 
-_REQUEST_TERMINAL = ("done", "failed", "cancelled", "expired", "refused")
 #: The ``klt sim`` exit code each completed report's own status stands for.
 #: A passing report is absent: the harness marks a job ``failed`` on a
 #: non-zero exit, which a pass does not explain.
 _REPORT_EXIT_CODES = {"fail": 3, "error": 4, "inconclusive": 4, "not_checked": 4}
-
-
-def status_document(document: dict[str, Any]) -> dict[str, Any] | None:
-    """The request as a ``status.json``: the fleet's own mirrored status
-    while the job runs, and a terminal one as soon as the request is over --
-    whatever the last mirrored state was, since a job the service killed or
-    gave up on never writes its own."""
-    mirrored = document.get("job_status")
-    status = dict(mirrored) if isinstance(mirrored, dict) else None
-    state = document.get("state")
-    if state not in _REQUEST_TERMINAL:
-        # A finished guest can still be awaiting termination. The service
-        # cannot offer the final attempt's outputs until the request ends.
-        if status is not None and status.get("state") in BATCH_TERMINAL_STATES:
-            status["state"] = "running"
-        return status
-    if status is not None and status.get("state") in BATCH_TERMINAL_STATES:
-        return status
-    reason = document.get("end_reason")
-    ended = reason if reason in BATCH_TERMINAL_STATES else None
-    if ended is None:
-        ended = state if state in ("done", "cancelled") else "failed"
-    return {
-        **(status or {}),
-        "state": ended,
-        "detail": (
-            f"the launch service ended the request ({service_word(reason or state)})"
-        ),
-    }
 
 
 class _ServiceRunner:
@@ -71,7 +38,8 @@ class _ServiceRunner:
     ``outputs/`` copy. Anything else is refused: this backend has no other
     fleet command to run.
 
-    The mirrored status says only ``state``, and the fleet marks a job
+    What ended, and how, is :mod:`klayout_tools.sim_batch_service_outcome`'s to
+    say. The mirrored status says only ``state``, and the fleet marks a job
     ``failed`` on any non-zero exit -- including a sweep that ran to the end
     and found a failing corner. So for a ``failed`` job with no exit code the
     outputs are fetched first, and a complete report among them says which
@@ -83,7 +51,10 @@ class _ServiceRunner:
         self._transfers = transfers
         self._units = units
         self._outputs: tempfile.TemporaryDirectory[str] | None = None
-        self._unread: ServiceError | None = None
+        #: The transfer failure that kept the outputs from being read. The
+        #: shared collector reads a failed job's outputs only to explain it
+        #: and carries on without them, so its caller has to check this.
+        self.unread: ServiceError | None = None
         self.last = document
 
     def close(self) -> None:
@@ -94,34 +65,31 @@ class _ServiceRunner:
 
     def _fetch(self) -> str:
         """The directory holding the job's outputs, fetched at most once."""
-        if self._unread is not None:
-            raise self._unread
+        if self.unread is not None:
+            raise self.unread
         if self._outputs is None:
             self._outputs = tempfile.TemporaryDirectory(prefix="klt-batch-service-")
             try:
                 self._transfers.download_outputs(self._outputs.name)
             except ServiceError as exc:
                 self.close()
-                self._unread = exc
+                self.unread = exc
                 raise
         return self._outputs.name
 
     def _with_result(self, status: dict[str, Any]) -> dict[str, Any]:
         """``status`` with the exit code its job's own report stands for, when
-        the mirror did not say and the report covers every unit."""
-        mirrored = self.last.get("job_status")
-        failed = isinstance(mirrored, dict) and mirrored.get("state") == "failed"
-        if not failed or status_exit_code(status) is not None:
+        the service closed the request on that job's failure and the report
+        covers every unit. Outputs that could not be fetched may hold the
+        result, so that failure is raised: a re-run can still collect them."""
+        if (
+            not failed_by_its_own_exit(self.last)
+            or status_exit_code(status) is not None
+        ):
             return status
+        outputs = self._fetch()
         try:
-            report = read_collected_report(self._fetch())
-        except ServiceError as exc:
-            if exc.error == "admission_changed" or exc.code in (
-                SERVICE_UNREACHABLE_CODE,
-                SERVICE_UNAVAILABLE_CODE,
-            ):
-                raise  # the result may be there: a re-run can still collect it
-            return status
+            report = read_collected_report(outputs)
         except BatchError:
             return status
         complete = (

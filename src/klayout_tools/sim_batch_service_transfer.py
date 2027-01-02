@@ -39,6 +39,7 @@ from .sim_batch_service_errors import (
     service_word,
 )
 from .sim_batch_service_http import get_file, post_file
+from .sim_batch_service_outcome import paid_attempts
 
 #: A URL this close to its expiry is not started on: ask for a fresh one.
 EXPIRY_MARGIN_S = 30.0
@@ -147,20 +148,17 @@ def output_destination(root: str, path: str) -> str:
 
 def _final_outputs(document: dict[str, Any]) -> Any:
     """A concurrent reader can ask for a reclaimed attempt's partial files.
-    Only use URLs for the last paid attempt, including on refresh."""
+    Only use URLs for the last paid attempt, including on refresh. A later
+    attempt that never started an instance has no outputs to wait for."""
     listing = document.get("outputs")
     if listing is None:
         return None
-    attempts = document.get("attempts")
-    if isinstance(attempts, list):
-        for attempt in reversed(attempts):
-            if isinstance(attempt, dict) and attempt.get("state") == "released":
-                reservation = attempt.get("reservation_id")
-                if reservation and reservation == document.get(
-                    "outputs_reservation_id"
-                ):
-                    return listing
-                break
+    paid = paid_attempts(document)
+    if not paid or paid[-1].get("state") != "released":
+        return None
+    reservation = paid[-1].get("reservation_id")
+    if reservation and reservation == document.get("outputs_reservation_id"):
+        return listing
     return None
 
 

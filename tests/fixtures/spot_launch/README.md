@@ -9,7 +9,8 @@ and the golden cases for the hold arithmetic). The source revision is
 - `schema/` holds the JSON Schemas, unchanged.
 - `fixtures/` holds the example documents, with identifying values replaced
   by placeholders: the repository is `example-org/example-oscillator`, the
-  seat is `sim-example-1-codex`, the pool is `example-pool`, the store host is
+  seat is `sim-example-1-codex`, job IDs are made
+  up, the pool is `example-pool`, the store host is
   `s3.example.invalid`, and the monthly limit and month-to-date totals are
   made-up figures that keep the documents consistent with one another. Shape
   rates and the hold cases are unchanged, because the hold arithmetic is

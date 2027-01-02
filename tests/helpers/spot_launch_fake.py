@@ -29,59 +29,16 @@ from typing import Any
 
 import jsonschema
 
-FIXTURES = Path(__file__).resolve().parent.parent / "fixtures" / "spot_launch"
+from helpers.spot_launch_documents import (
+    attempt,
+    fixture,
+    job_status,
+    schema,
+    sim_report,
+)
+
 KEY = "test-key-0123456789abcdef"
 URL_LIFETIME_S = 900
-
-
-def fixture(name: str) -> dict[str, Any]:
-    return json.loads((FIXTURES / "fixtures" / f"{name}.json").read_text())
-
-
-def schema(name: str) -> dict[str, Any]:
-    return json.loads((FIXTURES / "schema" / f"{name}.json").read_text())
-
-
-def job_status(state: str = "done", **overrides: Any) -> dict[str, Any]:
-    """The mirrored job status: the two fields the contract admits."""
-    document: dict[str, Any] = {"state": state, "updated_at": "2027-01-06T12:13:55Z"}
-    document.update(overrides)
-    return document
-
-
-def sim_report(
-    corner_ids: tuple[str, ...] = ("tt_1.800_27",), status: str = "pass"
-) -> str:
-    """A minimal ``klt sim --format json`` report, as the job leaves it in
-    its ``report.json`` output."""
-    corners = [
-        {
-            "corner_id": corner_id,
-            "process": "tt",
-            "supply_v": {"vdd": 1.8},
-            "temperature_c": 27,
-            "status": status,
-            "runtime_s": 1.0,
-            "measurements": [],
-            "diagnostics": [],
-            "artifacts": {"log": None, "raw": None, "waveform": None, "deck": None},
-            "monte_carlo": None,
-        }
-        for corner_id in corner_ids
-    ]
-    return json.dumps(
-        {
-            "schema_version": 2,
-            "status": status,
-            "corner_count": len(corners),
-            "passed": len(corners) if status == "pass" else 0,
-            "failed": len(corners) if status == "fail" else 0,
-            "errored": 0,
-            "environment": {"engine": "ngspice", "engine_version": "46"},
-            "measurements": [],
-            "corners": corners,
-        }
-    )
 
 
 _REQUEST_VALIDATOR = jsonschema.Draft202012Validator(schema("request"))
@@ -233,10 +190,11 @@ class FakeWorker:
         else:
             document["job_status"] = dict(self.job_status)
         if stored.reads >= self.active_reads + self.termination_reads:
-            attempt = fixture("request-done-after-reclaim")["attempts"][-1]
-            attempt.update(n=1, end_reason=self.end_reason)
+            state, reason = self.end_state, self.end_reason
+            if document["cancel_requested"]:  # decided before how the job ended
+                state = reason = "cancelled"
             document.update(
-                state=self.end_state, end_reason=self.end_reason, attempts=[attempt]
+                state=state, end_reason=reason, attempts=[attempt("released", reason)]
             )
 
     def _advance(self, stored: _Request) -> None:
@@ -257,7 +215,11 @@ class FakeWorker:
         elif state == "queued":
             document["last_refusal"] = self.last_refusal
             if not self.stay_queued and stored.reads >= self.queue_reads:
-                document.update(state="active", job_status=job_status("running"))
+                document.update(
+                    state="active",
+                    job_status=job_status("running"),
+                    attempts=[attempt("running")],
+                )
                 stored.reads = 0
         elif state == "active" and stored.reads >= self.active_reads:
             self._finish(stored)
