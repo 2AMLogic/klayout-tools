@@ -325,7 +325,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             collect_partial=bool(getattr(args, "collect_partial", False)),
             adopt_legacy_fingerprint=getattr(args, "adopt_legacy", False),
         )
-    except SimError as exc:
+    except (SimError, OutputLockError) as exc:
         return emit_sim_error(exc, args.format, requests=args.batch_set)
 
     if (write_failure := _write_report_out(report, args)) is not None:

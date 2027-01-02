@@ -21,12 +21,17 @@ not `klt --version`, if you need to detect this kind of drift. See
   member and all shards of a sharded one are reached, which a per-member
   `batch-receipt.json` does not name. Each outcome is reported and written
   into the manifest, the command exits `4` while any job is unresolved or
-  unrecorded, and a repeat sends only those. Every member must be
-  on the resolved fleet, by its receipt or shard map or, where a capacity
-  refusal left none, by its request file
+  unrecorded, and a repeat sends only those. Before the first cancel, every
+  member's receipt or shard map and its request file are compared with the
+  resolved fleet, and any conflict is refused
   (`batch_set_manifest_invalid`, `batch_set_destination_unverified`). A bare
   `set-manifest.json` argument now names that file; it was sent as a job ID
   before. The job-ID and shard-map forms are otherwise unchanged.
+- **A running `klt sim --batch-set` owns its `set-manifest.json`** (#12616).
+  A second set that would write the same manifest now exits `1` with
+  `outdir_locked` before it submits anything; before, each overwrote the
+  other's record of its jobs. Sets started at once from requests in one
+  directory share the default manifest: give each its own `-o`.
 
 ## 0.10.19 (2027-01-02)
 

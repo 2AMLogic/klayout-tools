@@ -4187,9 +4187,10 @@ time, every distinct job ID the manifest lists, whatever its member's `status`
 (`error`, `running`, `pass`, ...). A finished job is reported `finished` and
 keeps its result. Nothing is submitted or launched. The file must be named
 `set-manifest.json`; the bare name selects the file in the current directory
-and is never sent as a job ID. Stop the set first: while a `klt sim` run on
-this host owns the manifest's directory or a member directory under it, the
-command exits `1` with `error.code: "outdir_locked"`. The flag conflicts above
+and is never sent as a job ID. Stop the set first: a running set owns its
+manifest, wherever its members' directories are, and while it does, or while
+another `klt sim` run on this host owns the manifest's directory or one under
+it, the command exits `1` with `error.code: "outdir_locked"`. The flag conflicts above
 apply. Run the command from the directory the set was run from, so that a
 relative `requests[].dir` or `requests[].request` still names the member's
 directory or request file.
@@ -4204,33 +4205,44 @@ establishes it in two steps, both **before the first cancel**:
    [shard map](#cancel-shard-map).
 2. Every member that lists a job has to have been sent there. Each member
    resolved its own destination from its request, so one member's record does
-   not place another:
-   - **From its record.** klt reads the `batch-receipt.json` and
-     `batch-shards.json` in `requests[].dir`, whichever exist and name one of
-     the member's jobs. Every `jobs_prefix`, `region`, `profile` and bucket
-     digest they record, in the document or in a shard row's `location`, must
-     be the resolved one.
-   - **From its request file**, when no such file records a region. A launch
-     refused for capacity leaves no receipt (one from an earlier run is put
-     back), so this is the usual state of a set stopped while the fleet was
-     full. Every `region`, `profile`, `jobs_prefix` and `bucket` in the
-     `batch` block of `requests[].request` must be the resolved one. If the
-     block has no `region`, the environment supplied it, and that region has
-     to be shown by the record of another member whose request has none either
-     (and names the same `provision_script_path`, if any).
+   not place another. klt compares both of these with the resolved
+   destination, and nothing they state may differ from it:
+   - **Its record**: the `batch-receipt.json` and `batch-shards.json` in
+     `requests[].dir`, whichever exist and name one of the member's jobs.
+     Every `jobs_prefix`, `region`, `profile` and bucket digest counts, in the
+     document, in its own `location` (a deck receipt) or in a shard row's.
+   - **Its request file**: every `region`, `profile`, `jobs_prefix` and
+     `bucket` in the `batch` block of `requests[].request`. If the block names
+     a `provision_script_path` and no bucket or prefix, those in the
+     `batch-fleet.env` beside that script count. The receipt of a corner
+     request never names the bucket, so a member sent to another one shows
+     only here.
+
+   The record or the request has to state the region. A launch refused for
+   capacity leaves no receipt (one from an earlier run is put back), so the
+   request alone places the members of a set stopped while the fleet was full.
+   If neither states it, the environment supplied it, and the region has to be
+   shown by the record of another member whose request has none either (and
+   names the same `provision_script_path`, if any). A member whose record
+   states the region does not need a readable request file.
 
    The region is the one field that must be established, not only
    uncontradicted: the provisioner marks a job `cancelled` when it sees no
    instance of it in the region it is given, so the wrong region would record
-   a job as cancelled while its instance keeps running. klt reads the request
-   file as it is now; if it was edited since the set ran, restore it first.
+   a job as cancelled while its instance keeps running. A bucket that neither
+   file states (the environment supplied it) is not checked: if it was another
+   one, the provisioner finds no such job and refuses its cancel. klt reads the
+   request file as it is now; if it was edited since the set ran, restore it
+   first.
 
 The command exits `1`, having cancelled and written nothing, when:
 
 - the manifest is missing, is not JSON, has a `schema_version` other than `1`,
   or is inconsistent: a member whose `index` is not its position, that names
   no `request`, or whose `job_ids` is not a list; an invalid job ID in any
-  member's `job_ids` or `job_id`, or one listed twice by a member; or a saved
+  member's `job_ids`, or one listed twice by a member; a `job_id` that the
+  member's `job_ids` does not list (the set writes the list first, so a
+  stopped one never leaves this); or a saved
   `cancel` record with a field of the wrong type, an unknown `outcome`,
   contradicting fields, or a second record for the same job
   (`error.code: "batch_set_manifest_invalid"`);
@@ -4283,8 +4295,8 @@ one record per job of its `job_ids` that was sent (`job_id`, `attempted_at`,
 `outcome` and the detail fields), written as `unknown` before the command is
 sent and again with the result, so an interrupted cancel leaves a true record.
 No other field changes: `status`, `job_id`, `job_ids`, `attempts` and `dir`
-stay as the set left them, and each write starts from the manifest on disk. If
-a write fails, the remaining jobs are still cancelled, and the report names
+stay as the set left them, as do the file's permissions, and each write starts
+from the manifest on disk. If a write fails, the remaining jobs are still cancelled, and the report names
 the unrecorded IDs with their outcomes. Before each send klt rereads the
 manifest. If it no longer lists the job under the same member and request,
 because the set was run again, the job is reported `failed` with
@@ -6491,7 +6503,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   `klt sim: batch job <id> (<request>): submitted`, and a resume announces
   itself the same way (`klt sim: <request>: job interrupted (Spot reclaimed);
   resuming member (retry 1 of 2) in 5s`). The aggregate envelope is
-  unchanged.
+  unchanged. The set owns this file until it ends
+  ([#12616](https://github.com/2AMLogic/klayout-tools/issues/12616)): a second
+  set that would write the same manifest, or one started while `--cancel` is
+  working through it, exits `1` with `error.code: "outdir_locked"` before it
+  submits anything. Two sets that start from requests in the same directory
+  share the default manifest, so give each its own `-o`.
 - **After a killed client.** If the client is killed mid-wait (for example by
   a caller timeout), the manifest keeps the last state it wrote: the request
   stays `running`, and `job_id` is `null` for a request with more than one
@@ -23315,7 +23332,8 @@ the full reasoning):
 persistent artifacts -- `options.keep_artifacts`, `--resume` (the
 checkpoint), `--plot` (the plot directory, also owned), or the
 `remote`/`batch` backends that collect results locally -- owns `--outdir`
-(default `.klt/sim/` next to the request) for the whole run. A second
+(default `.klt/sim/` next to the request) for the whole run. A `--batch-set`
+owns its `set-manifest.json`, and each member its own directory. A second
 cooperating run on the same directory (any relative or symlink alias of it)
 -- or on an ancestor or descendant of it -- fails immediately with error
 code `outdir_locked`: exit `1`, empty stdout, the standard error envelope on

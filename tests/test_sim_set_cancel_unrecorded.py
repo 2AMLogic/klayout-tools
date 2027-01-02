@@ -164,7 +164,7 @@ def test_a_set_refused_for_capacity_is_placed_by_its_requests(
     capsys.readouterr()
 
     if second == ELSEWHERE:
-        _refused(runner, capsys, path, "its request b.json declares a different batch")
+        _refused(runner, capsys, path, "its request b.json selects a different batch")
         return
     code, payload = cancel(path, capsys)
     assert (code, payload["status"]) == (0, "complete")

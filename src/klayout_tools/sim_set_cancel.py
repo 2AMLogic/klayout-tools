@@ -11,9 +11,10 @@ job comes back ``finished``; nothing is submitted or launched.
 The whole manifest and the fleet of every member are checked before the first
 cancel. A version 1 manifest records no destination, so the fleet is the one
 this command resolves, as for one job ID, and each member that lists a job has
-to be on it (:func:`_check_fleet`): by the ``batch-receipt.json`` or
-``batch-shards.json`` in its directory, or, where a launch refused for
-capacity left neither, by its request file. The provisioner marks a job
+to be on it (:func:`_check_fleet`): the ``batch-receipt.json`` or
+``batch-shards.json`` in its directory and its request file are both compared
+with it, and the request alone places a member whose launch was refused for
+capacity, which leaves no record. The provisioner marks a job
 ``cancelled`` when it sees no instance of it in the region it is given, so a
 member whose region is not established is refused, not assumed.
 
@@ -29,6 +30,8 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
+import tempfile
 from datetime import UTC, datetime
 from typing import Any
 
@@ -68,6 +71,12 @@ _DECLARED_FIELDS = (
     "provision_script_path",
 )
 
+#: The job store, as a request and as ``batch-fleet.env`` name it.
+_STORE_SETTINGS = (
+    ("bucket", "BATCH_JOB_BUCKET"),
+    ("jobs_prefix", "BATCH_JOBS_PREFIX"),
+)
+
 
 def cancel_set_manifest(
     request: dict[str, Any] | None, path: str
@@ -84,7 +93,8 @@ def cancel_set_manifest(
     another destination or unreadable, or a member whose region nothing shows.
     Raises
     :class:`~klayout_tools.output_lock.OutputLockError` while a run on this
-    host owns the manifest's directory or one below it.
+    host owns the manifest's directory or one below it, or the set itself still
+    runs: it owns the manifest path, wherever its members' directories are.
     """
     target = os.path.realpath(path)
     with hold_output_dir(os.path.dirname(target)):
@@ -160,15 +170,7 @@ def _check_member(position: int, member: dict[str, Any]) -> None:
         raise ValueError(f"member {index} names no request")
     if not isinstance(member.get("dir", ""), str):
         raise ValueError(f"member {index} has an invalid dir")
-    ids = member["job_ids"]
-    if not isinstance(ids, list):
-        raise ValueError(f"member {index} job_ids must be a list")
-    single = member.get("job_id")
-    for job_id in ids if single is None else [*ids, single]:
-        if not is_job_id(job_id):
-            raise ValueError(f"member {index} records invalid job ID {job_id!r}")
-    if len(set(ids)) != len(ids):
-        raise ValueError(f"member {index} lists a job ID twice")
+    _check_ids(index, member)
     records = member.get(CANCEL_FIELD, [])
     if not isinstance(records, list) or not all(
         # A record is checked as its own job's, so none is passed over as foreign.
@@ -180,25 +182,34 @@ def _check_member(position: int, member: dict[str, Any]) -> None:
         raise ValueError(f"member {index} has two cancel records for one job")
 
 
-def _job_ids(member: dict[str, Any]) -> list[str]:
-    """Every job the member records. ``job_id`` repeats the single entry of
-    ``job_ids``, but the two are written in separate steps."""
-    ids = list(member["job_ids"])
+def _check_ids(index: int, member: dict[str, Any]) -> None:
+    ids = member["job_ids"]
+    if not isinstance(ids, list):
+        raise ValueError(f"member {index} job_ids must be a list")
+    for job_id in ids:
+        if not is_job_id(job_id):
+            raise ValueError(f"member {index} records invalid job ID {job_id!r}")
+    if len(set(ids)) != len(ids):
+        raise ValueError(f"member {index} lists a job ID twice")
+    # The set writes job_ids first, so job_id can lag the list, never lead it.
     single = member.get("job_id")
-    return ids if single is None or single in ids else [*ids, single]
+    if single is not None and single not in ids:
+        raise ValueError(f"member {index} job_id {single!r} is not in its job_ids")
 
 
 def _check_fleet(document: dict[str, Any], config: sim_batch.BatchConfig) -> None:
     """Refuse unless every member that lists a job was sent to ``config``.
 
     Each member resolved its own destination, so one member's record does not
-    speak for another. A member without a record is placed by its request
-    file. A region that file leaves to the environment is the resolved one only
-    if a member whose request leaves it there too recorded it.
+    speak for another. Neither its record nor its request file may contradict
+    ``config``: a corner receipt omits the bucket, which only the request then
+    shows. One of the two has to establish the region. A region the request
+    leaves to the environment is the resolved one only if a member whose
+    request leaves it there too recorded it.
 
-    Only the region has to be established; the other fields must not contradict
-    ``config``. A job sent to another store has no spec in this one, which the
-    provisioner refuses, and the profile only selects credentials.
+    The other fields need not be established. A job sent to another store has
+    no spec in this one, which the provisioner refuses, and the profile only
+    selects credentials.
     """
     if config.region is None:
         # Each send would let the provisioner pick its region again.
@@ -208,30 +219,34 @@ def _check_fleet(document: dict[str, Any], config: sim_batch.BatchConfig) -> Non
             "the region the set was launched in"
         )
     resolved = job_location(config)
-    unrecorded = []
+    unplaced = []
     # The provision scripts (None: the environment's) whose default region a
     # member's record shows to be the resolved one.
     default_region_of = set()
     for member in document["requests"]:
-        if not _job_ids(member):
+        if not member["job_ids"]:
             continue
-        if "region" not in _check_records(member, resolved):
-            unrecorded.append(member)
-            continue
-        # Its record places this member, whether or not its request is readable.
-        with contextlib.suppress(ValueError):
+        recorded = "region" in _check_records(member, resolved)
+        try:
             declared = _declared(member)
-            if "region" not in declared:
-                default_region_of.add(declared.get("provision_script_path"))
-    for member in unrecorded:
-        declared = _declared(member)
+        except ValueError:
+            if not recorded:
+                raise
+            continue  # placed by its record alone
         script = declared.pop("provision_script_path", None)
         _refuse_difference(
             member,
-            f"its request {member['request']} declares",
+            f"its request {member['request']} selects",
             [key for key in declared if declared[key] != resolved[key]],
         )
-        if "region" not in declared and script not in default_region_of:
+        if "region" in declared:
+            continue
+        if recorded:
+            default_region_of.add(script)
+        else:
+            unplaced.append((member, script))
+    for member, script in unplaced:
+        if script not in default_region_of:
             raise ValueError(
                 "does not establish which fleet its jobs were sent to: member "
                 f"{member['index']} has no {' or '.join(_DESTINATION_RECORDS)} "
@@ -266,7 +281,7 @@ def _check_records(member: dict[str, Any], resolved: dict[str, Any]) -> set[str]
         if not os.path.lexists(record):
             continue
         parts, jobs = _parts(record)
-        if not jobs.intersection(_job_ids(member)):
+        if not jobs.intersection(member["job_ids"]):
             continue
         found = {key for part in parts for key in resolved if key in part}
         _refuse_difference(
@@ -283,8 +298,10 @@ def _check_records(member: dict[str, Any], resolved: dict[str, Any]) -> set[str]
 
 
 def _declared(member: dict[str, Any]) -> dict[str, str]:
-    """The destination fields the member's request file declares in ``batch``,
-    named as :func:`job_location` names them, and its provision script."""
+    """The destination fields the member's request file selects in ``batch``,
+    named as :func:`job_location` names them, and its provision script. A
+    script it names selects the job store in the ``batch-fleet.env`` beside it,
+    the only store that script launches from."""
     path = member["request"]
     try:
         request = load_request_json(path, SimError)
@@ -302,6 +319,12 @@ def _declared(member: dict[str, Any]) -> dict[str, str]:
             f"cannot be read ({exc}). Run this command from the directory the "
             "set was run from, or cancel each job with --cancel JOB_ID"
         ) from exc
+    if script := declared.get("provision_script_path"):
+        script = os.path.abspath(os.path.expanduser(script))
+        fleet = sim_batch._read_fleet_config(script)
+        for key, name in _STORE_SETTINGS:
+            if fleet.get(name):
+                declared.setdefault(key, fleet[name])
     if "bucket" in declared:
         declared["bucket_sha256"] = _canonical_sha256(declared.pop("bucket"))
     return declared
@@ -309,7 +332,8 @@ def _declared(member: dict[str, Any]) -> dict[str, str]:
 
 def _parts(record: str) -> tuple[list[dict[str, Any]], set[str]]:
     """The objects of a receipt or shard map that can record a destination (the
-    document and each shard row's ``location``), and the jobs it names."""
+    document, its own ``location`` as a deck receipt has it, and each shard
+    row's), and the jobs it names."""
     try:
         with open(record, encoding="utf-8") as handle:
             document = json.load(handle)
@@ -318,16 +342,15 @@ def _parts(record: str) -> tuple[list[dict[str, Any]], set[str]]:
         rows = document.get("shards", [])
         if not isinstance(rows, list):
             raise ValueError("shards is not a list")
+        jobs = [document, *(row for row in rows if isinstance(row, dict))]
+        locations = [job["location"] for job in jobs if "location" in job]
+        if not all(isinstance(item, dict) for item in locations):
+            raise ValueError("a job location is not an object")
     except (OSError, ValueError) as exc:
         raise ValueError(
             f"cannot be checked against {record}, which is unreadable ({exc})"
         ) from exc
-    rows = [row for row in rows if isinstance(row, dict)]
-    locations = [row.get("location") for row in rows]
-    return (
-        [document, *(item for item in locations if isinstance(item, dict))],
-        {str(item.get("job_id")) for item in (document, *rows)},
-    )
+    return [document, *locations], {str(job.get("job_id")) for job in jobs}
 
 
 def _plan(
@@ -338,7 +361,7 @@ def _plan(
     plan: dict[str, dict[str, Any]] = {}
     skipped: list[dict[str, Any]] = []
     for member in document["requests"]:
-        for job_id in _job_ids(member):
+        for job_id in member["job_ids"]:
             item = {
                 "index": member["index"],
                 "request": member["request"],
@@ -359,7 +382,7 @@ def _member(document: dict[str, Any], item: dict[str, Any]) -> dict[str, Any]:
     if (
         member is None
         or member["request"] != item["request"]
-        or item["job_id"] not in _job_ids(member)
+        or item["job_id"] not in member["job_ids"]
     ):
         raise ValueError("the set manifest no longer lists this job under its member")
     return member
@@ -453,16 +476,19 @@ def _persist(path: str, item: dict[str, Any], record: dict[str, Any]) -> str | N
 
 
 def _publish(path: str, document: dict[str, Any]) -> None:
-    """Replace the manifest through a temp file and a rename, in the layout
-    the set writes, so a reader sees no half-written file. An :class:`OSError`
-    propagates after cleanup."""
-    tmp_path = f"{path}.tmp.{os.getpid()}"
+    """Replace the manifest through a new temp file and a rename, in the layout
+    the set writes and with the permissions it has, so a reader sees no
+    half-written file. An error propagates after cleanup."""
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    directory, name = os.path.split(path)
+    fd, tmp_path = tempfile.mkstemp(prefix=f"{name}.tmp.", dir=directory)
     try:
-        with open(tmp_path, "w", encoding="utf-8") as handle:
+        with open(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), mode)
             json.dump(document, handle, indent=2)
             handle.write("\n")
         os.replace(tmp_path, path)
-    except OSError:
+    except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(tmp_path)
         raise

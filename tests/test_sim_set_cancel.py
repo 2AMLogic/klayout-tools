@@ -318,20 +318,6 @@ def test_a_job_two_members_list_is_sent_once(tmp_path, monkeypatch, capsys):
     assert skipped["reason"] == "listed by member 0"
 
 
-def test_a_single_job_id_the_list_has_not_caught_up_with_is_cancelled(
-    tmp_path, monkeypatch, capsys
-):
-    """The set writes ``job_ids`` and ``job_id`` in two steps."""
-    runner = install(tmp_path, monkeypatch)
-    path = write_set(tmp_path, [["A"]])
-    document = json.loads(path.read_text())
-    document["requests"][0].update(job_id="B")
-    path.write_text(json.dumps(document))
-
-    assert cancel(path, capsys)[0] == 0
-    assert runner.cancelled == ["A", "B"]
-
-
 def test_a_set_that_submitted_nothing_succeeds(tmp_path, monkeypatch, capsys):
     runner = install(tmp_path, monkeypatch)
     path = write_set(tmp_path, [[], []], ["pending", "pending"])

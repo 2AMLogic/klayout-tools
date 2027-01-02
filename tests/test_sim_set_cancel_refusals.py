@@ -68,7 +68,10 @@ def _record(**fields):
         (_set_later(job_ids="B"), "job_ids must be a list"),
         (_set_later(job_ids=["a b"]), "invalid job ID 'a b'"),
         (_set_later(job_ids=[None]), "invalid job ID None"),
-        (_set_later(job_id="a/b"), "invalid job ID 'a/b'"),
+        (_set_later(job_id="another-live-job"), "is not in its job_ids"),
+        (_set_later(job_id="a/b"), "job_id 'a/b' is not in its job_ids"),
+        (_set_later(job_id=""), "job_id '' is not in its job_ids"),
+        (_set_later(job_ids=[]), "job_id 'B' is not in its job_ids"),
         (_set_later(job_ids=["B", "B"]), "lists a job ID twice"),
         (_set_later(cancel={}), "invalid cancel record"),
         (_set_later(cancel=["cancelled"]), "invalid cancel record"),
@@ -145,7 +148,7 @@ def test_a_member_record_of_another_fleet_is_refused(
     assert "Nothing was cancelled" in error["message"]
 
 
-@pytest.mark.parametrize("content", ["{", "[]", '{"shards": 1}'])
+@pytest.mark.parametrize("content", ["{", "[]", '{"shards": 1}', '{"location": 1}'])
 @pytest.mark.parametrize("name", [sb.BATCH_RECEIPT_FILENAME, sb.BATCH_SHARDS_FILENAME])
 def test_a_member_record_that_cannot_be_read_is_refused(
     tmp_path, monkeypatch, capsys, name, content
