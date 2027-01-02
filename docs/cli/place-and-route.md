@@ -2614,8 +2614,9 @@ the request error.
 `macros[].gds`, the merge still succeeds, and the master is normally empty in
 the merged GDS. Both `route` and `--from-def` add one `warnings[]` entry per
 placed master left empty this way. There is no entry when the standard-cell
-library GDS draws the master itself. With `external_cells`, the merge never
-takes a macro master from an external view, so the master stays empty.
+library GDS draws the master itself. With `external_cells` or
+`pdk.io_library`, the merge never takes a macro master from a cell library
+view, so the master stays empty and is reported.
 
 A routed via on a LEF pin of an empty master can leave an isolated landing pad
 without the pin metal. On ASAP7 that can change which spacing rule applies.
