@@ -217,26 +217,37 @@ class Watch:
     when the run ends (the shape of :class:`sim_peak_rss.RunWatch`).
 
     Construct it right before the engine launches; that reading fixes the
-    file. :meth:`stop` re-reads **that file**, never the nearest readable one
-    then, so the delta is always one counter's own.
+    file. The second reading re-reads **that file**, never the nearest
+    readable one then, so the delta is always one counter's own. :meth:`stop`
+    takes it, unless :meth:`engine_gone` already did: a caller with work
+    between the engine's end and its classification calls that first, so a
+    kill counted during that work is not read as one during the run.
     """
 
     def __init__(self, context: Context | None) -> None:
         self._context = context
         self._first = read_oom_counter()
+        self._after: int | None = None
+        self._gone = False
         self._signal: str | None = None
         self.report: Report | None = None
 
+    def engine_gone(self) -> None:
+        """Take the second reading: the engine has just been reaped."""
+        self._gone = True
+        if self._first is not None:
+            self._after = _read_counter(self._first.path)
+
     def stop(self, killed_by_signal: str | None) -> None:
-        """Take the second reading and classify the run; ``report`` stays
-        ``None`` unless ``SIGKILL`` ended it and a basis applies."""
-        first = self._first
-        before, after = (
-            (None, None) if first is None else (first.kills, _read_counter(first.path))
-        )
+        """Classify the run, taking the second reading if it is still due;
+        ``report`` stays ``None`` unless ``SIGKILL`` ended it and a basis
+        applies."""
+        if not self._gone:
+            self.engine_gone()
+        before = None if self._first is None else self._first.kills
         self._signal = killed_by_signal
         self.report = classify(
-            killed_by_signal, before=before, after=after, context=self._context
+            killed_by_signal, before=before, after=self._after, context=self._context
         )
 
     def engine_killed(self, engine_name: str, tail_suffix: str) -> dict[str, str]:

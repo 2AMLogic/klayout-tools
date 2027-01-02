@@ -30,6 +30,7 @@ _STAGE1_EVIDENCE = (
     "equiv_seq_stage1.log",
     "equiv_seq_netlist.v",
     "equiv_seq_blacklist.txt",
+    "equiv_seq_pair.json",
 )
 _RECORD = "stage1.commit.json"
 

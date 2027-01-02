@@ -27,7 +27,8 @@ TAIL = (
     "These budgets do not show Spot capacity or whether a job fits "
     "its profile vCPU slice."
 )
-CAP = "Instance cap: 1 of 10 (9 remaining, launch reservations not counted)"
+CAP = "Instance cap: 1 of 10 (remaining unknown)"
+CAP_EMPTY = "Instance cap: 1 of 10 (9 remaining)"
 NOT_REPORTED = "  Waiting launches: not reported by the fleet provisioner"
 OTHER = (
     "  Other reservations: {count} holding {vcpus} vCPU (admitted launches not "
@@ -90,11 +91,12 @@ def test_groups_rows_and_keeps_mixed_states_and_missing_tags(runner, capsys):
     runner.default = fake_completed(json.dumps(inventory(late, missing, alone, early)))
     assert main(LIST) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["schema_version"] == 2 and result["observed_at"] == AT
+    assert result["schema_version"] == 3 and result["observed_at"] == AT
     assert result["fleet"] == dict(
         instance_count=4,
         instance_cap=10,
-        instance_headroom=6,
+        instance_headroom=None,
+        reservation_status="omitted",
         vcpus_in_use=64,
         **UNREPORTED,
         vcpu_budget=96,
@@ -154,7 +156,8 @@ def test_empty_fleet_and_no_budget(runner, capsys):
     assert result["fleet"] == dict(
         instance_count=0,
         instance_cap=10,
-        instance_headroom=10,
+        instance_headroom=None,
+        reservation_status="omitted",
         vcpus_in_use=0,
         **UNREPORTED,
         vcpu_budget=None,
@@ -164,36 +167,39 @@ def test_empty_fleet_and_no_budget(runner, capsys):
 
 
 @pytest.mark.parametrize(
-    "held, budget, headroom",
+    "held, budget, vcpus_left, instances_left",
     [
-        (reservations(48, 3, EARLY), 96, 32),
-        (reservations(0, 0, None), 96, 80),
+        (reservations(48, 3, EARLY), 96, 32, None),
+        (reservations(0, 0, None), 96, 80, 9),
+        (reservations(0, 0, None), None, None, 9),
+        (reservations(0, 1, None), 96, 80, None),
         # Reservations can push the total past the budget. Keep the difference.
-        (reservations(192, 6, EARLY), 96, -112),
-        (reservations(48, 3, EARLY), None, None),
+        (reservations(192, 6, EARLY), 96, -112, None),
+        (reservations(48, 3, EARLY), None, None, None),
         # The headroom does not depend on the age, so an undated hold is usable.
-        (reservations(48, 3, None), 96, 32),
+        (reservations(48, 3, None), 96, 32, None),
         # A waiting launch holds its vCPU like any other reservation: the split
         # does not change the headroom, and a null split is kept apart.
-        (waiting(reservations(48, 3, EARLY), 32, 2), 96, 32),
-        (waiting(reservations(48, 3, EARLY), 48, 3), 96, 32),
-        (waiting(reservations(48, 3, EARLY), 0, 0), 96, 32),
-        (waiting(reservations(0, 0, None), 0, 0), 96, 80),
-        (waiting(reservations(48, 3, EARLY), None, None), 96, 32),
+        (waiting(reservations(48, 3, EARLY), 32, 2), 96, 32, None),
+        (waiting(reservations(48, 3, EARLY), 48, 3), 96, 32, None),
+        (waiting(reservations(48, 3, EARLY), 0, 0), 96, 32, None),
+        (waiting(reservations(0, 0, None), 0, 0), 96, 80, 9),
+        (waiting(reservations(48, 3, EARLY), None, None), 96, 32, None),
     ],
 )
-def test_reservations_reduce_vcpu_headroom(runner, capsys, held, budget, headroom):
+def test_fleet_headroom(runner, capsys, held, budget, vcpus_left, instances_left):
     listed = inventory(instance("i-example", "job-a", EARLY), budget=budget)
     runner.default = fake_completed(json.dumps(listed | held))
     assert main(LIST) == 0
     assert json.loads(capsys.readouterr().out)["fleet"] == dict(
         instance_count=1,
         instance_cap=10,
-        instance_headroom=9,
+        instance_headroom=instances_left,
+        reservation_status="reported",
         vcpus_in_use=16,
         **(UNLISTED | SPLIT_UNREPORTED | held),
         vcpu_budget=budget,
-        vcpu_headroom=headroom,
+        vcpu_headroom=vcpus_left,
     )
 
 
@@ -202,6 +208,7 @@ def test_reservations_reduce_vcpu_headroom(runner, capsys, held, budget, headroo
     [
         {},
         UNREPORTED,
+        reservations(None, 0, None),
         reservations(None, 3, EARLY),
         # A split beside an unknown total describes nothing and is dropped.
         waiting(UNREPORTED, 256, 8),
@@ -209,12 +216,13 @@ def test_reservations_reduce_vcpu_headroom(runner, capsys, held, budget, headroo
     ],
     ids=str,
 )
-def test_unreported_reservations_leave_vcpu_headroom_unknown(runner, capsys, held):
+def test_unreported_reservations_leave_both_headrooms_unknown(runner, capsys, held):
     listed = inventory(instance("i-example", "job-a", EARLY)) | held
     runner.default = fake_completed(json.dumps(listed))
     assert main(LIST) == 0
     result = json.loads(capsys.readouterr().out)
     assert {key: result["fleet"][key] for key in UNREPORTED} == UNREPORTED
+    assert result["fleet"]["instance_headroom"] is None
     assert result["fleet"]["vcpu_budget"] == 96
     assert result["fleet"]["vcpu_headroom"] is None
     assert [job["job_id"] for job in result["jobs"]] == ["job-a"]
@@ -365,7 +373,7 @@ def test_invalid_reservations_are_a_typed_error(runner, capsys, held):
             reservations(0, 0, None),
             96,
             [
-                "@CAP@",
+                CAP_EMPTY,
                 "Shared vCPU budget: 16 in use + 0 reserved of 96 (80 remaining)",
                 "Launch reservations: none",
                 "@TAIL@",
@@ -375,7 +383,7 @@ def test_invalid_reservations_are_a_typed_error(runner, capsys, held):
             waiting(reservations(0, 0, None), 0, 0),
             96,
             [
-                "@CAP@",
+                CAP_EMPTY,
                 "Shared vCPU budget: 16 in use + 0 reserved of 96 (80 remaining)",
                 "Launch reservations: none",
                 "@TAIL@",
@@ -399,7 +407,7 @@ def test_invalid_reservations_are_a_typed_error(runner, capsys, held):
             [
                 "@CAP@",
                 "Shared vCPU budget: 16 in use of 96 (remaining unknown)",
-                "Launch reservations: not reported by the fleet provisioner, "
+                "Launch reservations: unavailable (provisioner returned null), "
                 "so remaining vCPU is unknown",
                 "@TAIL@",
             ],
@@ -430,7 +438,7 @@ def test_request_supplies_region_and_profile(tmp_path, monkeypatch, runner, caps
     assert main(["sim", str(path), "--list-jobs", "--format", "text"]) == 0
     text = capsys.readouterr().out
     assert "job-a" in text and AT in text
-    assert "Instance cap: 1 of 10 (9 remaining" in text
+    assert CAP in text
     assert "Shared vCPU budget: 16 in use of 96" in text
     assert "Spot capacity" in text and "profile vCPU slice" in text
     assert sum("status" in call for call in runner.calls) == 1
