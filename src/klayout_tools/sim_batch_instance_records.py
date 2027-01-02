@@ -25,13 +25,13 @@ result onto a report.
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 
+from ._jsonnum import is_finite_number
 from .sim_batch_contract import BATCH_TERMINAL_STATES
 
 #: The report field, on a job's block and on the roll-up over several.
@@ -74,9 +74,7 @@ def _number(value: Decimal) -> int | float:
 
 def _finite(value: Any, limit: int) -> Decimal | None:
     """``value`` as a decimal when it is a JSON number in ``[0, limit]``."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    if isinstance(value, float) and not math.isfinite(value):
+    if not is_finite_number(value):
         return None
     number = Decimal(repr(value))
     return number if 0 <= number <= limit else None
@@ -285,17 +283,56 @@ def ledger_attempts(job_id: str, directory: str) -> list[dict[str, Any]] | None:
     ]
 
 
+# --- one job's reading, kept between invocations ---
+
+
+def reading_of(block: Any) -> dict[str, Any] | None:
+    """The job's own reading on ``block``, a reported or a retained one;
+    ``None`` when it has none, when what it has is a roll-up over several
+    jobs, or when it is not a reading this can sum."""
+    reading = block.get(FIELD) if isinstance(block, dict) else None
+    if not isinstance(reading, dict) or not unknown_job("").keys() <= reading.keys():
+        return None
+    cost = reading["estimated_cost"]
+    if (
+        not isinstance(cost, dict)
+        or not _cost(UNKNOWN, (), False).keys() <= cost.keys()
+    ):
+        return None
+    for status, amount in (
+        (reading["status"], reading["known_instance_seconds"]),
+        (cost["status"], cost["known_amount"]),
+    ):
+        if not (status != COMPLETE if amount is None else is_finite_number(amount)):
+            return None
+    return reading
+
+
+def better_reading(
+    new: dict[str, Any] | None, kept: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """The one of two readings of a job to go by: the newer, unless it knows
+    nothing and the kept one does. A record the ledger held stays true."""
+    if new is None or kept is None:
+        return new or kept
+    return kept if new["status"] == UNKNOWN != kept["status"] else new
+
+
 # --- several jobs ---
 
 
 def summarize_jobs(
-    jobs: Sequence[tuple[str, dict[str, Any]] | None],
+    jobs: Sequence[tuple[str, dict[str, Any]] | None], *, covered: bool = True
 ) -> dict[str, Any]:
     """The roll-up over ``jobs`` -- ``(job_id, block)`` in report order, a
-    position without a job ``None`` and kept. Each job id counts once."""
+    position without a job ``None`` and kept. Each job id counts once.
+    ``covered`` is false when a job may be missing from the list: the sum is
+    then no total, whatever the listed jobs say."""
     unique = dict(job for job in jobs if job is not None)
-    whole = bool(jobs) and all(
-        job is not None and job[1]["status"] == COMPLETE for job in jobs
+    whole = (
+        covered
+        and bool(jobs)
+        and all(job is not None and job[1]["status"] == COMPLETE for job in jobs)
     )
     known = _total(
         [
@@ -321,10 +358,7 @@ def summarize_jobs(
             if job is None
             else {
                 "job_id": job[0],
-                "status": job[1]["status"],
-                "estimated_instance_seconds": job[1]["estimated_instance_seconds"],
-                "known_instance_seconds": job[1]["known_instance_seconds"],
-                "estimated_cost": job[1]["estimated_cost"],
+                **{k: v for k, v in job[1].items() if k not in ("source", "basis")},
             }
             for job in jobs
         ],

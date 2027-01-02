@@ -7563,23 +7563,26 @@ Amounts are estimates at the fleet's recorded rate, not invoice lines.
 | Report | Each job | The sum |
 |---|---|---|
 | one job: a corner grid, a deck list or a command list | `environment.remote.instance_time` | the same block |
+| one job of a resumed run that had others | `environment.remote.instance_time.jobs[]`, and `environment.remote.run.jobs[]` when the report has it | `environment.remote.instance_time` |
 | split corners | `environment.remote.fleet[i].instance_time` | `environment.remote.instance_time` |
 | split deck list | `environment.remote.shards[i].remote.instance_time` | `environment.remote.instance_time` |
 
 `environment.remote.instance_time.estimated_instance_seconds` is therefore
-the time of the jobs this invocation followed, whichever shape the report
-takes. The sum over several jobs carries `status`,
+the time of every job the report accounts for, whichever shape it takes: the
+jobs this invocation followed and, on `--resume`, the run's earlier ones. The
+sum over several jobs carries `status`,
 `estimated_instance_seconds`, `known_instance_seconds`, `source`, `basis` and
 `estimated_cost` with the meanings above, and:
 
 | Field | Meaning |
 |---|---|
-| `job_count` | positions in the list it sums: `fleet[]` or `shards[]` |
-| `incomplete_jobs` | positions whose time is not `complete`, lost shards included |
-| `jobs[]` | one entry per position, in the list's own order: `{job_id, status, estimated_instance_seconds, known_instance_seconds, estimated_cost}`, or `null` where the list has no job (a lost shard keeps its index) |
+| `job_count` | entries of `jobs[]` |
+| `incomplete_jobs` | entries whose time is not `complete`, lost shards included |
+| `jobs[]` | one entry per position of `fleet[]` or `shards[]`, in that list's own order, then the run's other jobs on `--resume`: `job_id` and the job's block above without `source` and `basis`, or `null` where the list has no job (a lost shard keeps its index) |
 
 A lost shard names no job, so its time is unknown and the sum is at best
-`partial`. `status` is `complete` only when every position is.
+`partial`. `status` is `complete` only when every entry is and no job can be
+missing from the list.
 
 #### Retries, `--attach` and `--resume`
 
@@ -7599,11 +7602,22 @@ it dispatched, or attached to with `--attach`.
 - **`--attach <job-id>` or `--attach <shard map>`** follows every job it
   names, so it is the way to read a job's ledger again.
 - **`--resume` that dispatches the outstanding units** reads the jobs it
-  dispatches. A job an earlier invocation finished is not touched again: its
-  `fleet[]` block stays as it was restored, and it counts as `unknown` in
-  `environment.remote.instance_time` (which is then `partial`). In
+  dispatches. A job an earlier invocation finished is not read again. In
   `run.jobs[]`, each job keeps the `instance_time` of the invocation that
-  followed it. `environment.remote.run` gets no sum of its own.
+  followed it, and `environment.remote.instance_time` sums those: **every job
+  of the run, each once**, a failed job that was replaced included.
+  `environment.remote.run` gets no sum of its own.
+  - A job with no reading kept counts as `unknown`
+    (`reason: "job_not_followed"`), so the sum is `partial`.
+  - A reading that was still open when it was taken stays so. Follow that job
+    with `--attach` to read it again. An `--attach` report covers the jobs it
+    names, not the rest of the run.
+  - The sum is also `partial`, whatever its entries say, when the run's own
+    record has gaps: `run.history_coverage` is `partial`, or restored units
+    name no job (`run.unattributed_units`).
+- **`--resume` of a deck list** keeps no readings of earlier jobs. The jobs
+  recorded in the output directory count as `unknown`, so the sum is
+  `partial` once an earlier job or a restored unit exists.
 - **`--resume` of a run that is already complete** is a replay. It makes no
   fleet call and does not resolve the fleet configuration: the report
   carries the `instance_time` the run recorded, unchanged.
@@ -7631,9 +7645,7 @@ records written since.
 | `ledger_unreadable` | the read failed, timed out, or returned more than a job's ledger holds |
 | `ledger_read_skipped` | an earlier read timed out, the report's read budget was spent, or the client was interrupted |
 | `ledger_not_located` | no fleet configuration names the ledger, or the job id is not one |
-
-In a sum, a job the invocation did not follow is an `unknown` entry of
-`jobs[]` (`job_not_followed` is its reason); no block is written for it.
+| `job_not_followed` | only in a sum's `jobs[]`: this invocation did not follow the job and no reading of it was kept. No block is written for it |
 
 An unknown attempt is never counted as `0`, and a sum that lacks one is
 never reported as a total: read `status` before
@@ -7641,8 +7653,9 @@ never reported as a total: read `status` before
 
 The read is best effort and bounded: one `aws s3 sync` per followed job of
 that job's own records into a temporary directory, 30 s each, no retry, a few
-at a time, within 120 s for the whole report. A read that times out or cannot start ends the rest. None of this
-changes a corner's verdict, the report's `status` or the exit code, and no
+at a time, within 120 s for the whole report: a read that starts late gets
+only the time left. A read that times out or cannot start ends the rest. None
+of this changes a corner's verdict, the report's `status` or the exit code, and no
 job is launched for it. The records live under `BATCH_RECORDS_PREFIX`
 (default `_records`) of the job bucket, read from the `batch-fleet.env`
 beside the provision script, with the same profile that polls `status.json`.

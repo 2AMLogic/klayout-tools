@@ -1459,7 +1459,7 @@ def _run_decks_offhost(
         sim_decks_resume._apply_resume(report, units, resumed)
     environment = report.setdefault("environment", {})
     apply_engine_host(environment, backend=backend, deck_units=report["units"])
-    return sim_batch_instance_time.attached(report, request, backend)  # #12524
+    return sim_batch_instance_time.attached(report, request, backend, outdir)
 
 
 def run_deck_request(

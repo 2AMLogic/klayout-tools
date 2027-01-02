@@ -2134,12 +2134,15 @@ Beside the list of jobs of a split run (`fleet[]` or `shards[]`),
 `environment.remote.instance_time` sums them: `status`,
 `estimated_instance_seconds`, `known_instance_seconds`, `source`, `basis`,
 `estimated_cost`, plus `job_count`, `incomplete_jobs` and a positional
-`jobs[]` of `{job_id, status, estimated_instance_seconds,
-known_instance_seconds, estimated_cost}` whose member is `null` where the list
-has no job (a lost shard keeps its index). A job id counts once. A job the
-invocation did not follow -- one an earlier invocation finished, on
-`--resume` -- keeps its block as it was and counts as `unknown` in the sum.
-`environment.remote.run` gets no sum.
+`jobs[]` of `job_id` and the fields above without `source` and `basis`, whose
+member is `null` where the list has no job (a lost shard keeps its index). A
+job id counts once. On `--resume` the sum covers the whole run: the run's
+other jobs follow the listed ones in `jobs[]`, each with the reading the
+invocation that followed it kept, or as `unknown` with
+`reason: "job_not_followed"`. A resumed run that had more than its one
+unsplit job has this sum at `environment.remote.instance_time` too, in place
+of that job's own block. `status` is at most `partial` when a job may be
+missing from the list. `environment.remote.run` gets no sum.
 
 Every number is an estimate and is named as one; no field states an instance
 launch time, a termination time or billed seconds. An unknown time is `null`,

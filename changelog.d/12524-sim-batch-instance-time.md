@@ -16,8 +16,9 @@
   Jobs that ran side by side add up, the gap between two attempts is nobody's,
   and a job named twice counts once. Nothing is accumulated on the client, so
   `--attach` and `--resume` never count an attempt twice. An invocation reads
-  the ledger only for the jobs it followed: a `--resume` does not touch a job
-  an earlier invocation finished (it counts as unknown in the sum), and a
+  the ledger only for the jobs it followed. A `--resume` does not read a job an
+  earlier invocation finished again: its sum covers every job of the run from
+  the readings the run kept, and is `partial` when one has none. A
   `--resume` that replays a finished run makes no fleet call and re-emits the
   reading the run recorded. An attempt without a
   valid completion record of its own -- not written yet, unreadable,

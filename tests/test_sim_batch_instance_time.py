@@ -450,8 +450,9 @@ def test_a_resume_reads_the_jobs_it_followed_and_a_replay_reads_none(
 ):
     """Three jobs, one of which fails and is replaced. The resume reads the
     ledger of the job it dispatched and of no job an earlier invocation
-    finished, and reporting the finished run again re-emits what the run
-    recorded: no read, no fleet configuration, the same report."""
+    finished. Its total still covers the run: four jobs of 60 s, from the
+    readings the run kept. Reporting the finished run again re-emits what the
+    run recorded: no read, no fleet configuration, the same report."""
     ledger = FleetLedger()
     ledger.populate = lambda job_id: ledger.launch(job_id, wall=60, cost="0.0100")
     runner, run, _, _ = _harvest_run_fixture(
@@ -473,8 +474,14 @@ def test_a_resume_reads_the_jobs_it_followed_and_a_replay_reads_none(
     assert len(earlier) == 3 and sorted(ledger.reads) == sorted(
         [*earlier, new["job_id"]]
     )
-    assert remote["instance_time"]["estimated_instance_seconds"] == 60
-    assert remote["instance_time"]["estimated_cost"]["amount"] == 0.01
+    total = remote["instance_time"]
+    assert (total["status"], total["estimated_instance_seconds"]) == ("complete", 240)
+    assert total["estimated_cost"]["amount"] == 0.04
+    assert (total["job_count"], total["incomplete_jobs"]) == (4, 0)
+    # The listed jobs keep their positions; the run's other jobs follow them.
+    assert total["jobs"][0]["job_id"] == new["job_id"]
+    assert sorted(job["job_id"] for job in total["jobs"][1:]) == earlier
+    assert new["instance_time"]["estimated_instance_seconds"] == 60
     # Every job of the run keeps the reading of the invocation that followed it.
     listed = remote["run"]["jobs"]
     assert len(listed) == 4 and "instance_time" not in remote["run"]

@@ -406,6 +406,7 @@ def test_only_the_followed_jobs_are_read_and_the_rest_are_unknown(tmp_path):
     assert "instance_time" not in theirs  # its block is not this invocation's
     rollup = remote["instance_time"]
     assert [job["status"] for job in rollup["jobs"]] == ["unknown", "complete"]
+    assert [job["reason"] for job in rollup["jobs"]] == ["job_not_followed", None]
     assert (rollup["status"], rollup["estimated_instance_seconds"]) == ("partial", None)
     assert (rollup["known_instance_seconds"], rollup["incomplete_jobs"]) == (120, 1)
 
