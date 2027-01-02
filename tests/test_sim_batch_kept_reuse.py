@@ -56,7 +56,8 @@ def _kept(tmp_path: Path, files: dict[str, bytes]) -> Path:
 
 
 def _verified(tmp_path, root, rows) -> dict[Path, Path]:
-    return reuse.verified_files(_config(tmp_path), JOB, str(root), _listing(rows))
+    files = reuse.verified_files(_config(tmp_path), JOB, str(root), _listing(rows))
+    return {name: file.path for name, file in files.items()}
 
 
 # --- where a shard keeps its files --------------------------------------------
@@ -78,7 +79,9 @@ def test_files_with_the_stored_size_and_hash_are_verified(tmp_path):
 
     verified = reuse.verified_files(_config(tmp_path), JOB, str(root), runner)
 
-    assert verified == {Path(name): root / name for name in files}
+    assert {name: file.path for name, file in verified.items()} == {
+        Path(name): root / name for name in files
+    }
     (argv,) = runner.calls  # one metadata read, and no transfer
     assert argv[argv.index("s3api") :] == [
         *("s3api", "list-objects-v2", "--bucket", _config(tmp_path).bucket),
@@ -353,3 +356,32 @@ def test_reuse_installs_nothing_without_retention(tmp_path):
 
     assert corners[0]["artifacts"]["log"] == f"{REMOTE}/tt_27C/ngspice.log"
     assert corners[0]["diagnostics"] == []
+
+
+@pytest.mark.parametrize(
+    "missing", [True, False], ids=["missing-replacement", "second-edit"]
+)
+def test_failed_recollection_does_not_accept_stale_files(
+    tmp_path, monkeypatch, missing
+):
+    files = {"tt/waveform.raw": b"raw", "tt/ngspice.log": b"log"}
+    root = _kept(tmp_path, files)
+    collected = tmp_path / "collected"
+    attempts = []
+
+    def transfer(config, job_id, destination, *, runner, reused):
+        attempts.append(set(reused))
+        if len(attempts) == 1:
+            (root / "tt/waveform.raw").unlink()
+        elif not missing:
+            replacement = collected / "artifacts/tt/waveform.raw"
+            replacement.parent.mkdir(parents=True)
+            replacement.write_bytes(b"raw")
+            (root / "tt/ngspice.log").write_bytes(b"xxx")
+
+    monkeypatch.setattr(sb, "collect_outputs", transfer)
+    with pytest.raises(sb.BatchError, match="changed during collection"):
+        reuse.collect_with_reuse(
+            _config(tmp_path), JOB, str(collected), _listing(_rows(files)), str(root)
+        )
+    assert attempts == [set(map(Path, files)), {Path("tt/ngspice.log")}]

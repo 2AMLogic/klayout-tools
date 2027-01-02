@@ -19,6 +19,8 @@ there is not fetched again when it can be shown to be the job's:
 * :func:`exclude_filters` turns the reused files into ``aws s3 cp`` filters,
   so the collection that follows transfers everything else: the job's report,
   and each file that is missing, changed or could not be verified.
+* :func:`collect_with_reuse` checks the excluded files again after the
+  transfer, before a report or timeout record can rely on them.
 
 The hash is the store's own: an ETag that is the object's MD5, or for a
 multipart upload the MD5 of its parts' MD5s, recomputed here for the part
@@ -43,13 +45,18 @@ import re
 import stat
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_REPORT_FILENAME,
     BatchClientInterrupted,
+    BatchError,
 )
+
+if TYPE_CHECKING:
+    from .remote_transport import CommandRunner
+    from .sim_batch import BatchConfig
 
 #: The listing is one metadata call; a slow one is given up on, not waited out.
 _LIST_TIMEOUT_S = 120.0
@@ -194,9 +201,18 @@ def _matches(path: Path, size: int, etag: str) -> bool:
     return False
 
 
+class _VerifiedFile(NamedTuple):
+    path: Path
+    size: int
+    etag: str
+
+
 def verified_files(
-    config: Any, job_id: str, kept_dir: str | None, run: Any = None
-) -> dict[Path, Path]:
+    config: BatchConfig,
+    job_id: str,
+    kept_dir: str | None,
+    run: CommandRunner | None = None,
+) -> dict[Path, _VerifiedFile]:
     """The job's artifact files already in ``kept_dir``, by the relative path
     the collected tree gives them, each verified against the stored object's
     size and hash. Empty -- and the store is not asked -- when there is no
@@ -204,14 +220,14 @@ def verified_files(
     if kept_dir is None or not os.path.isdir(kept_dir):
         return {}
     root = Path(kept_dir).resolve()
-    verified: dict[Path, Path] = {}
+    verified: dict[Path, _VerifiedFile] = {}
     for name, size, etag in _stored_objects(config, job_id, run):
         relative = _installable(name)
         if relative is None or len(verified) >= MAX_REUSED:
             continue
         local = _plain_file(root, relative)
         if local is not None and _matches(local, size, etag):
-            verified[Path(*relative.parts)] = local
+            verified[Path(*relative.parts)] = _VerifiedFile(local, size, etag)
     return verified
 
 
@@ -224,3 +240,46 @@ def exclude_filters(reused: Iterable[os.PathLike[str]]) -> list[str]:
         name = glob.escape(PurePath(relative).as_posix())
         filters += ["--exclude", f"{BATCH_ARTIFACTS_DIRNAME}/{name}"]
     return filters
+
+
+def _invalidated(kept_dir: str, files: dict[Path, _VerifiedFile]) -> set[Path]:
+    """Repeat both the path safety checks and the hash against the same listing."""
+    root = Path(kept_dir).resolve()
+    return {
+        name
+        for name, (path, size, etag) in files.items()
+        if _plain_file(root, PurePosixPath(name)) != path
+        or not _matches(path, size, etag)
+    }
+
+
+def collect_with_reuse(
+    config: BatchConfig,
+    job_id: str,
+    collected: str,
+    runner: CommandRunner | None,
+    kept_dir: str | None,
+) -> dict[Path, Path]:
+    """Collect this job and return only files still verified after the transfer.
+
+    External edits can race a long download. Retry once without excluding
+    changed files. If a replacement is missing or another file changed during
+    the retry, fail collection before recording any results.
+    """
+    from .sim_batch import collect_outputs
+
+    files = verified_files(config, job_id, kept_dir, runner)
+    collect_outputs(config, job_id, collected, runner=runner, reused=files)
+    if not files or kept_dir is None:
+        return {}
+    changed = _invalidated(kept_dir, files)
+    if changed:
+        for name in changed:
+            del files[name]
+        collect_outputs(config, job_id, collected, runner=runner, reused=files)
+        source = Path(collected, BATCH_ARTIFACTS_DIRNAME)
+        if _invalidated(kept_dir, files) or any(
+            _plain_file(source, PurePosixPath(name)) is None for name in changed
+        ):
+            raise BatchError(f"kept files for job {job_id} changed during collection")
+    return {name: file.path for name, file in files.items()}

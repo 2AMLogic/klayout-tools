@@ -15,6 +15,7 @@ import json
 
 import pytest
 
+from helpers.subprocess_fakes import job_id_of
 from test_sim_batch_resume_kept_paths import FILES, _corner, _Fleet, _Run
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
@@ -105,3 +106,45 @@ def test_a_downloaded_log_is_not_taken_for_the_only_one_beside_a_reused_log(
     assert logs == [f"artifacts/{units[lost]}/{FILES['log']}"]
     assert _codes(second, units) == causes
     assert _codes(third, units) == causes
+
+
+@pytest.mark.parametrize("field", ["raw", "log"])
+def test_reuse_is_checked_again_after_the_transfer(
+    tmp_path, monkeypatch, capsys, field
+):
+    """An external cleanup or same-size edit after the exclusions were chosen
+    must not put a missing file or the wrong abort cause in the replay."""
+    fleet = _ErroredFleet(aborted=0)
+    run = _Run(tmp_path, monkeypatch, capsys, fleet=fleet)
+    _, first = run()
+    (job,) = fleet.launches()
+    (unit,) = fleet.units[job]
+    corner = _corner(first, unit)
+    path = run.artifact(corner, field)
+    original = path.read_bytes()
+    fetch = fleet._outputs_for
+    disturbed = False
+
+    def during_transfer(uri):
+        nonlocal disturbed
+        sent = fetch(uri)
+        if job_id_of(uri) == job and not disturbed:
+            assert f"artifacts/{unit}/{path.name}" not in sent
+            disturbed = True
+            if field == "raw":
+                path.unlink()
+            else:
+                path.write_bytes(b"x" * len(original))
+        return sent
+
+    monkeypatch.setattr(fleet, "_outputs_for", during_transfer)
+    run.release()
+    for _ in range(2):
+        _, report = run("--resume")
+        assert disturbed
+        resumed = _corner(report, unit)
+        assert resumed["diagnostics"] == corner["diagnostics"]
+        assert run.artifact(resumed, field) == path
+        assert path.read_bytes() == original
+    assert fleet.fetched(job).count(f"artifacts/{unit}/{path.name}") == 2
+    assert fleet.fetched(job).count(f"artifacts/{unit}/{FILES['waveform']}") == 1

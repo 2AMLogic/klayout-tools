@@ -7,7 +7,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import sim_cause
 from .sim_batch_contract import BATCH_ARTIFACTS_DIRNAME
@@ -21,6 +21,9 @@ from .sim_batch_hints import (
     with_runner_hints,
 )
 from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
+
+if TYPE_CHECKING:
+    from .sim_corner_point import CornerPoint
 
 
 def _late_evidence(log: mmap.mmap, limit: int) -> str:
@@ -100,6 +103,20 @@ def _fatal_log_diagnostic(
     return None
 
 
+def _job_logs(collected: str, reused: Mapping[Path, Path]) -> dict[str, str]:
+    """Map the job's log locations in the collected tree to readable copies.
+
+    Match and order by the original location even for logs kept in place.
+    """
+    logs = {
+        os.path.join(collected, BATCH_ARTIFACTS_DIRNAME, rel): str(path)
+        for rel, path in reused.items()
+        if rel.name in _BATCH_ENGINE_LOG_NAMES
+    }
+    logs.update((p, p) for p in _find_engine_logs(collected))
+    return logs
+
+
 def _corner_log(
     corner: dict[str, Any], collected: str, reused: Mapping[Path, Path]
 ) -> str | None:
@@ -137,8 +154,7 @@ def _surface_log_fatal(
     #12551) to their local copies: they are the job's logs like any other, both
     for the match and for the count that decides whether there is exactly one."""
     kept = reused or {}
-    logs = _find_engine_logs(collected)
-    logs += [str(p) for rel, p in kept.items() if rel.name in _BATCH_ENGINE_LOG_NAMES]
+    logs = _job_logs(collected, kept)
     if not logs:
         return
     for corner in corners:
@@ -149,7 +165,7 @@ def _surface_log_fatal(
             continue
         log_path = _corner_log(corner, collected, kept)
         if log_path is None and len(logs) == 1:
-            log_path = logs[0]
+            log_path = next(iter(logs.values()))
         if log_path is None:
             continue
         _, evidence = read_collected_log(log_path, _BATCH_ENGINE_LOG_HEAD_BYTES)
@@ -158,18 +174,32 @@ def _surface_log_fatal(
             diagnostics.append(found)
 
 
+def timeout_log_dirs(
+    collected: str, points: list[CornerPoint], recovered: dict[int, Any]
+) -> set[str]:
+    """Use only logs from expected unfinished units in the timeout diagnostic."""
+    return {
+        os.path.join(collected, BATCH_ARTIFACTS_DIRNAME, point.slug)
+        for i, point in enumerate(points)
+        if i not in recovered
+    }
+
+
 def _engine_log_note(
     collected: str,
     worker_environment: dict[str, Any] | None = None,
     unit_dirs: set[str] | None = None,
+    reused: Mapping[Path, Path] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Return a readable engine-log tail and its worker-attributed fatal cause.
     A job without a collected log gets an explanation and no diagnostic."""
-    logs = found = _find_engine_logs(collected)
-    if unit_dirs is not None:
-        logs = [
-            p for p in logs if os.path.dirname(p) in unit_dirs and not os.path.islink(p)
-        ]
+    found = _job_logs(collected, reused or {})
+    logs = [
+        path
+        for name, path in sorted(found.items())
+        if unit_dirs is None
+        or (os.path.dirname(name) in unit_dirs and not os.path.islink(path))
+    ]
     if not logs:
         return engine_log_unavailable_note(len(found)), None
     text, evidence = read_collected_log(logs[0], _BATCH_ENGINE_LOG_HEAD_BYTES)

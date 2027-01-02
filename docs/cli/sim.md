@@ -8689,28 +8689,33 @@ including failed corners and exit-3/4 jobs.
 **A shard's directory is the same on every run**
 ([#12551](https://github.com/2AMLogic/klayout-tools/issues/12551)). A partial
 sharded run without `--resume` writes no checkpoint, so `--resume` reads an
-already collected shard's results again. That second collection installs into
-the shard's own `DIR/<job_id>/`: the resumed report, and every later report
-replayed from `batch-complete.json`, names the paths the first report named,
-and no second copy appears at `DIR/<corner-dir>/`. An unsharded job has no job
-directory and installs under `DIR` itself, as before.
+already collected shard's results again. The resumed report and later
+replays from `batch-complete.json` keep the original paths under
+`DIR/<job_id>/`. No second copy appears at `DIR/<corner-dir>/`. An unsharded
+job still installs directly under `DIR`.
 
-Before that download, klt lists the job's `outputs/artifacts/` objects (one
-metadata request: keys, sizes and ETags) and hashes the files already in the
-shard's directory. A file whose size and hash equal the stored object's stays
-where it is and is excluded from the transfer. The job's report and every file
-that is missing, changed or not verifiable are downloaded and installed as
-usual. The hash is the store's ETag: the object's MD5, or for a multipart
-upload the MD5 of its parts' MD5s, which klt recomputes for the common part
-sizes (8 MiB, the `aws` CLI default, first). An ETag that is neither (an
-object encrypted with a KMS key has one), a part size klt does not try, or a
-listing that cannot be read verifies nothing: those files are downloaded again,
-into the same directory. `corner.cir` is normally among them, because klt
-rewrote its netlist include for this host (below) and it no longer equals the
-job's copy. At most 2000 files are reused per collection; the rest are
-downloaded. A reused engine log is read for an errored corner's abort cause
-exactly as a downloaded one is, so the corner's `diagnostics` are the same on
-every run.
+Before downloading a shard's outputs, klt lists the keys, sizes and ETags in
+the job's `outputs/artifacts/` and hashes the local files. It skips up to
+2000 files whose sizes and hashes match. It downloads the job's report and
+all other files, including missing or unverifiable ones. For example, klt
+usually downloads `corner.cir` again because localizing the netlist include
+for this host changed the deck.
+
+For a single upload, klt compares the file's MD5 to the object's ETag. For a
+multipart upload, it tries common part sizes (starting with the AWS CLI's
+8 MiB default) and compares the MD5 of the parts' MD5s. If the listing is
+unavailable, the ETag uses another format, or no part size matches, klt
+downloads the affected files into the same directory.
+
+After the transfer, klt checks the excluded files again against the same
+listing. If one changed or disappeared, klt retries the download once with
+that file included. If a replacement is missing or another excluded file
+changes during the retry, collection fails before klt saves the shard's
+results. Reused engine logs still supply abort causes for errored corners.
+
+This also applies to completed corners recovered from a timed-out shard.
+Each corner still needs a valid completion record, and every file it names
+must match the recorded SHA-256, including files reused in place.
 
 A client older than this change installed a harvested shard's files at
 `DIR/<corner-dir>/`. Those files are neither moved nor removed, and a report

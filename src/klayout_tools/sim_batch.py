@@ -133,7 +133,7 @@ from .sim_batch_job_lookup import require_recorded_job
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
-from .sim_batch_kept_reuse import exclude_filters, shard_dir, verified_files
+from .sim_batch_kept_reuse import collect_with_reuse, exclude_filters, shard_dir
 from .sim_batch_launch import (
     SPAWN_SLOTS,
     RefusalWait,
@@ -146,7 +146,7 @@ from .sim_batch_launch_seen import (
     lost_shard_error,
 )
 from .sim_batch_log import _BATCH_ENGINE_LOG_TAIL_CHARS as _BATCH_ENGINE_LOG_TAIL_CHARS
-from .sim_batch_log import _engine_log_note, _surface_log_fatal
+from .sim_batch_log import _engine_log_note, _surface_log_fatal, timeout_log_dirs
 from .sim_batch_log import _fatal_log_diagnostic as _fatal_log_diagnostic
 from .sim_batch_model_evidence import collected_model_evidence
 from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist, receipt_for
@@ -1348,13 +1348,8 @@ def collect_outputs(
     runner: remote_transport.CommandRunner | None = None,
     reused: Iterable[os.PathLike[str]] = (),
 ) -> str:
-    """Pull ``s3://<bucket>/<jobs>/<job-id>/outputs/`` into ``local_dir``
-    and return it. ``outputs/**`` is the only structured collection channel
-    the harness offers (``harness.log`` mixes the harness's own log lines
-    with the job command's, and is not parsed here). The directory is also
-    entered in the batch job ledger (issue #11686), so the runner identity
-    :func:`read_runner_identity` reads here is that job's. ``reused`` names
-    kept files already verified in place, which are not transferred (#12551)."""
+    """Download the job's ``outputs/`` to ``local_dir``, excluding ``reused`` files.
+    Record the directory in the ledger for runner identity (#11686) and return it."""
     run = runner if runner is not None else _run_subprocess
     os.makedirs(local_dir, exist_ok=True)
     outputs_uri = f"{job_uri(config, job_id)}/outputs/"
@@ -1700,6 +1695,7 @@ def _recover_failed_job_corners(
     request: dict[str, Any],
     expected_inputs: Callable[[], tuple[str, list[str]]],
     artifacts_dir: str | None,
+    kept_dir: str | None,
     client_netlist: str,
     include_sources: Callable[[], dict[str, str]],
     recorded_submission: object,
@@ -1715,7 +1711,10 @@ def _recover_failed_job_corners(
     report = None
     try:
         with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-            collect_outputs(config, job_id, collected, runner=runner)
+            timeout = status.get("state") == "timeout"
+            reused = collect_with_reuse(
+                config, job_id, collected, runner, kept_dir if timeout else None
+            )
             try:
                 report = read_collected_report(collected)
                 kind, report_error = classify_collected_report(report)
@@ -1728,7 +1727,7 @@ def _recover_failed_job_corners(
                 note = str(exc)
             identity = _read_job_identity(collected, request, report=report)
             comparison = identity["worker_environment"]["pdk_stamp_comparison"]
-            if status.get("state") == "timeout" and not (
+            if timeout and not (
                 comparison.get("required") and comparison["status"] != "match"
             ):
                 recovered, evidence = corner_recovery.recover(
@@ -1747,14 +1746,16 @@ def _recover_failed_job_corners(
                     client_netlist=client_netlist,
                     include_sources=include_sources,
                     job_id=job_id,
+                    reused=reused,
                 )
                 identity.update(evidence)
             log_note, log_diagnostic = _engine_log_note(
                 collected,
                 identity.get("worker_environment"),
-                corner_recovery.timeout_log_dirs(collected, corner_points, recovered)
-                if status.get("state") == "timeout"
+                timeout_log_dirs(collected, corner_points, recovered)
+                if timeout
                 else None,
+                reused,
             )
             if runner_error is None:
                 runner_error, stderr_note = read_stderr_envelope(collected)
@@ -2438,9 +2439,8 @@ def _poll_and_collect(
     )
     environment = {**batch_environment(config, job_id, status), **timestamps}
     environment.update(capacity_wait_field(config, capacity_wait))
-    environment["requested_max_workers"] = (request.get("options") or {}).get(
-        "max_workers"
-    )
+    options = request.get("options") or {}
+    environment["requested_max_workers"] = options.get("max_workers")
     environment["worker_max_workers"] = None
     if status.get("state") != "done" and (
         status_exit_code(status) not in _BATCH_SIM_SUCCESS_EXIT_CODES
@@ -2455,6 +2455,7 @@ def _poll_and_collect(
             request=request,
             expected_inputs=expected_inputs,
             artifacts_dir=(kept_dir or artifacts_dir) if keep_artifacts else None,
+            kept_dir=kept_dir,
             client_netlist=client_netlist,
             include_sources=include_sources,
             recorded_submission=recorded_submission,
@@ -2467,11 +2468,10 @@ def _poll_and_collect(
         )
 
     with tempfile.TemporaryDirectory(prefix="klt-batch-outputs-") as collected:
-        reused = verified_files(config, job_id, kept_dir, runner)
         with sim_batch_transport.collecting_outputs(
             job_id, status.get("state"), attach_target
         ):
-            collect_outputs(config, job_id, collected, runner=runner, reused=reused)
+            reused = collect_with_reuse(config, job_id, collected, runner, kept_dir)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
         if getattr(config, "reuse_matching", False):
