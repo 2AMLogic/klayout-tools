@@ -1682,6 +1682,50 @@ The cause is in the KLayout engine (`Region#drc(separation(...))` in 0.30.12
 builds), **is not diagnosed, and has not been reported upstream**. klt's part
 is detection and provenance; an upstream report is an operator step.
 
+<a id="macro-record-order"></a>
+
+**Macro record order and coincident placements (issue #12614).** A user
+reported that a GDSII rewrite with KLayout Python 0.30.14 changed a
+deep-mode enclosure count from zero to two in the KLayout 0.30.12
+application. Flat mode gave zero for both orders. One via was placed
+directly and through a child at the same location. The original macro
+and rule were unavailable, so the marker change remains unverified.
+
+A synthetic DEF merge reproduced the order change. A boundary followed
+by references to `CHILD` and `VIA` became `VIA`, `CHILD`, then the boundary.
+A reduced enclosure check with `one_side_allowed` and
+`two_opposite_sides_allowed` ran with two threads and gave zero findings
+in both modes for both orders. With less metal enclosure it found one
+violation in each mode.
+
+If your deck **explicitly supports** `run_mode=deep` and `run_mode=flat`,
+hold the input bytes, deck, KLayout binary, thread count and other
+variables fixed for each pair. For a one-category deck that reads this
+variable, run both commands and keep both reports, including any with
+exit code `3` (violations).
+
+```bash
+klt drc merged.gds --engine klayout --deck-file probe.drc \
+  --deck-var run_mode=deep --expect-rule-categories 1 --format json > merged-deep.json
+klt drc merged.gds --engine klayout --deck-file probe.drc \
+  --deck-var run_mode=flat --expect-rule-categories 1 --format json > merged-flat.json
+```
+
+Use your deck's actual mode switch and expected category count. Native
+`--rules` is unsupported. To isolate stored order, [restore the unchanged
+structures](restore-cells.md) and repeat the pair on `restored.gds` with
+separate report names. Check the binary digest and rule coverage, then
+compare the same rule and physical locations. In the under-enclosed
+control, deep mode reported a child-local `VIA` marker with
+`placement_count` 2. Its `top_bbox` matched the flat marker's `bbox` under
+`TOP`. For distinct placements, `top_bbox` shows only one of them.
+
+Equal geometry says nothing about whether the enclosure meets the rule.
+Flat processing can combine coincident geometry, and one local marker
+can represent multiple placements. **Neither equal geometry nor fewer flat
+markers justifies a waiver.** Keep the original verdict and investigate
+the measured enclosure and the deck's handling of the hierarchy.
+
 <a name="sky130a-m3-enclosure"></a>
 
 **A diagnosed, fixed counterpart: false `m3.4` on clean sky130A geometry with
