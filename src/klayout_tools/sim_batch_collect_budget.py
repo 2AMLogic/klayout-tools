@@ -16,10 +16,13 @@ from .sim_batch_transport import BatchCredentialError, _run_checked
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
 
-#: The slowest average download rate collection accepts. The budget is a
-#: runaway guard, so this is far below a working link: a 700 MB tree gets
-#: 7900 s, where the fixed 900 s it replaces needed about 780 kB/s.
+#: Rate used to budget a download until it hits the ceiling. A 700 MB tree
+#: gets 7900 s, where the fixed 900 s it replaces needed about 780 kB/s.
 MIN_COLLECT_BYTES_PER_S = 100_000
+
+#: The subprocess wait can pass the timeout to poll() in signed 32-bit
+#: milliseconds. Leave headroom below its limit even for very large jobs.
+MAX_COLLECT_TIMEOUT_S = 2_000_000
 
 
 def _outputs_bytes(
@@ -46,11 +49,16 @@ def _outputs_bytes(
             aws_transfer=True,
             redact=config.bucket,
         )
-        return sum(json.loads(result.stdout))
+        sizes = json.loads(result.stdout)
     except (BatchClientInterrupted, BatchCredentialError):
         raise
     except (BatchError, TypeError, ValueError):
         return None
+    if not isinstance(sizes, list) or any(
+        type(size) is not int or size < 0 for size in sizes
+    ):
+        return None
+    return sum(sizes)
 
 
 def collect_timeout_s(
@@ -58,8 +66,8 @@ def collect_timeout_s(
 ) -> float:
     """The limit for the one ``aws s3 cp --recursive`` that downloads the
     job's outputs: the shared per-command limit, plus the whole seconds the
-    listed bytes take at :data:`MIN_COLLECT_BYTES_PER_S`. An unreadable
-    listing adds nothing: the download still runs and reports its own failure.
-    Only what :func:`_outputs_bytes` raises stops the collection here."""
+    listed bytes take at :data:`MIN_COLLECT_BYTES_PER_S`, capped at
+    :data:`MAX_COLLECT_TIMEOUT_S`. An unreadable listing adds nothing."""
     size = _outputs_bytes(config, job_id, run) or 0
-    return _BATCH_AWS_TIMEOUT_S + size // MIN_COLLECT_BYTES_PER_S
+    seconds = int(_BATCH_AWS_TIMEOUT_S) + size // MIN_COLLECT_BYTES_PER_S
+    return float(min(seconds, MAX_COLLECT_TIMEOUT_S))

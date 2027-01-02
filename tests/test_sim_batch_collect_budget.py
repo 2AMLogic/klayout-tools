@@ -36,8 +36,9 @@ _collect_outputs = sb.collect_outputs
 class _SlowLink:
     """A finished deck job whose outputs take ``seconds`` to download."""
 
-    def __init__(self, monkeypatch, *, seconds: float) -> None:
+    def __init__(self, monkeypatch, *, seconds: float, omit: str | None = None) -> None:
         self.seconds = seconds
+        self.omit = omit
         self.fleet = _FakeFleet({"state": "done", "exit_code": "0"})
         self.calls = _AsyncFlow.install(monkeypatch, self.fleet)
         self.budgets: list[float] = []
@@ -64,6 +65,8 @@ class _SlowLink:
         self.fleet.collect(None, None, local_dir)
         artifacts = Path(local_dir) / sb.BATCH_ARTIFACTS_DIRNAME
         self.uploaded = _tree(artifacts)
+        if self.omit:
+            (Path(local_dir) / self.omit).unlink()
         return fake_completed()
 
 
@@ -118,6 +121,48 @@ def test_attach_collects_a_finished_job_without_submitting_or_launching(
     assert [source.split("/")[-3] for source in link.sources] == [job_id]
 
 
+@pytest.mark.parametrize("omit", ["artifacts/tt_27c/out/measure.raw", "report.json"])
+def test_attach_refuses_an_incomplete_download_before_installing(
+    tmp_path, monkeypatch, omit
+):
+    link = _SlowLink(monkeypatch, seconds=_FIXED_S + 1, omit=omit)
+    request = batch_deck_request(tmp_path)
+    request["decks"].reverse()  # A missing file in the last deck blocks both.
+    job_id = _AsyncFlow.run(tmp_path, request, submit_only=True)["job_id"]
+    link.calls.clear()
+    outdir = tmp_path / "attached"
+    stale = outdir / "tt_27c" / "out" / "measure.raw"
+    stale.parent.mkdir(parents=True)
+    stale.write_bytes(b"previous run")
+
+    with pytest.raises(SimError) as err:
+        _AsyncFlow.run(
+            tmp_path, request, attach_job_id=job_id, artifacts_dir=str(outdir)
+        )
+
+    message = str(err.value)
+    assert f"Batch job {job_id} is done. Download failed" in message
+    assert omit in message
+    assert f"klt sim <request> --backend batch --attach {job_id}" in message
+    assert link.calls == ["poll"]
+    assert _tree(outdir / "tt_27c") == {"out/measure.raw": b"previous run"}
+    assert not (outdir / "ss_125c").exists()
+
+
+def test_output_the_worker_reported_missing_is_not_a_download_failure(
+    tmp_path, monkeypatch
+):
+    link = _SlowLink(monkeypatch, seconds=_FIXED_S + 1)
+    request = batch_deck_request(tmp_path)
+    request["decks"][0]["outputs"].append("not-written.raw")
+    outdir = tmp_path / "out"
+
+    report = _AsyncFlow.run(tmp_path, request, artifacts_dir=str(outdir))
+
+    _assert_collected(report, link, outdir)
+    assert report["units"][0]["missing_outputs"] == ["not-written.raw"]
+
+
 def test_download_past_the_scaled_limit_names_the_job_and_its_attach_command(
     tmp_path, monkeypatch
 ):
@@ -159,6 +204,28 @@ def test_limit_adds_the_listed_bytes_of_this_job(tmp_path):
     (argv,) = calls
     assert argv[argv.index("--bucket") + 1] == FAKE_BUCKET
     assert argv[argv.index("--prefix") + 1] == "jobs/job-1/outputs/"
+
+
+@pytest.mark.parametrize(
+    "sizes, expected",
+    [
+        ([199_909_999_999], 1_999_999),
+        ([199_910_000_000], 2_000_000),
+        ([214_658_400_000], 2_000_000),  # first overflow in poll(timeout_ms)
+        ([110_000_000_000, 110_000_000_000], 2_000_000),
+        ([10**400], 2_000_000),  # overflows even a float
+    ],
+)
+def test_limit_fits_the_subprocess_wait(tmp_path, sizes, expected):
+    assert _listing(tmp_path, fake_completed(json.dumps(sizes)))[0] == expected
+
+
+@pytest.mark.parametrize(
+    "listing",
+    ["[-90000001]", "[200000, -1]", "[1e309]", "[100000.0]", "[100000, true]"],
+)
+def test_invalid_size_discards_the_whole_listing(tmp_path, listing):
+    assert _listing(tmp_path, fake_completed(listing))[0] == _FIXED_S
 
 
 def test_download_that_skips_reused_files_gets_the_scaled_limit(tmp_path):

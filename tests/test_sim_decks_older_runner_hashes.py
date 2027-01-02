@@ -142,7 +142,11 @@ class _RepeatableFleet(_OldRunnerFleet):
 def _older_batch_job(tmp_path, monkeypatch):
     fleet = _RepeatableFleet()
     install_fake_batch(monkeypatch, fleet)
-    return batch_deck_request(tmp_path), fleet.drop
+    request = batch_deck_request(tmp_path)
+    # Exercise hash recovery with a worker-reported missing output. Losing a
+    # file the worker reported present now fails collection before this step.
+    (tmp_path / "deck.spice").write_text("* no waveform\n", encoding="utf-8")
+    return request, fleet.drop
 
 
 def _older_remote_job(tmp_path, monkeypatch):

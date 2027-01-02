@@ -195,10 +195,22 @@ def install_report_trees(
     collected: str,
     outdir: str,
 ) -> None:
-    """Install the unit trees of a job that left a deck report, first
-    completing any row without content hashes from this same download --
-    never from ``outdir``, which earlier runs share (issue #11902)."""
+    """Check the reported outputs and fill missing hashes from the fresh
+    download before replacing any unit tree in the shared ``outdir``."""
     source_root = os.path.join(collected, sim_batch.BATCH_ARTIFACTS_DIRNAME)
+    # Only use paths from the validated request. A file the worker listed in
+    # missing_outputs was never available to download.
+    reported = {row.get("id"): row.get("outputs", ()) for row in report["units"]}
+    for unit in units:
+        unit_id = unit["id"]
+        for name in unit.get("outputs", ()):
+            if name in reported.get(unit_id, ()) and not os.path.isfile(
+                os.path.join(source_root, unit_id, name)
+            ):
+                raise sim_batch.BatchError(
+                    f"worker reported {sim_batch.BATCH_ARTIFACTS_DIRNAME}/{unit_id}/"
+                    f"{name} but the download did not contain it."
+                )
     fill_missing_row_hashes(report, units, collected_root=source_root)
     sim_decks._install_unit_trees(units, outdir=outdir, source_root=source_root)
 
