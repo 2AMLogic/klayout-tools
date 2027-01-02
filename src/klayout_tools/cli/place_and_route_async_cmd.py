@@ -79,7 +79,7 @@ def add_async_arguments(parser: argparse.ArgumentParser) -> None:
             "printed, and the request given here must hash to it. The bucket, "
             "region and jobs prefix resolve as for --job-status; the image "
             "profile and job timeout are read from the job's own job.json, "
-            "and its uploaded request must match this one. The Liberty deck "
+            "and the digest the job recorded must be this one. The Liberty deck "
             "is checked against the one this host resolves. See "
             "docs/cli/place-and-route.md, 'Collecting without the manifest'"
         ),

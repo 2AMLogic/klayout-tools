@@ -22,7 +22,6 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import place_and_route_batch_async as par_async
-from klayout_tools import place_and_route_batch_attach_job as by_id
 from klayout_tools import sim_batch
 from klayout_tools.cli import main
 from klayout_tools.place_and_route import PlaceAndRouteError
@@ -49,7 +48,7 @@ BY_ID = ("--attach", "klt-par-1", "--request-sha256", OTHER_DIGEST)
 @pytest.fixture
 def jobs(fake, tmp_path) -> _FakeRunner:
     """The fake fleet, also answering reads of a job's own record -- its
-    `job.json` and uploaded `inputs/request.json` -- with what the submit
+    `job.json` and its uploaded `inputs/` documents -- with what the submit
     uploaded, and a fleet config that offers `heavylong`."""
     scripted = fake._download
 
@@ -57,6 +56,7 @@ def jobs(fake, tmp_path) -> _FakeRunner:
         for key, kept in (
             ("/job.json", "job.json"),
             ("/inputs/request.json", "request.json"),
+            ("/inputs/submit_identity.json", "submit_identity.json"),
         ):
             if source.endswith(key):
                 path = fake.upload(source.removesuffix(key).rsplit("/", 1)[-1], kept)
@@ -244,8 +244,8 @@ def test_a_profile_other_than_the_submitted_one_is_refused(jobs, tmp_path, capsy
 def test_another_submits_job_is_refused_although_the_digest_matches(
     jobs, tmp_path, capsys
 ):
-    """The digest ties the request to *a* submit. Only the job's uploaded
-    request says the id is that submit's job."""
+    """The digest ties the request to *a* submit. Only the digest the job
+    itself recorded says the id is that submit's job."""
     first = _submit(jobs, capsys)
     request = json.loads(Path(jobs.request_path).read_text(encoding="utf-8"))
     collector = _second_checkout(jobs, tmp_path)
@@ -258,7 +258,7 @@ def test_another_submits_job_is_refused_although_the_digest_matches(
 
     error = _error(capsys)
     assert error["code"] == MISMATCH
-    assert "differs in `seed`" in error["message"]
+    assert f"recorded request_sha256 {first['request_sha256'][:12]}" in error["message"]
     _refused_before_polling(jobs, collector)
 
 
@@ -274,10 +274,11 @@ def _rewrite(jobs: _FakeRunner, job_id: str, name: str, **fields: Any) -> None:
         ("job.json", {"tool": "ngspice"}, "names tool 'ngspice'"),
         ("job.json", {"image_profile": "sim"}, "image_profile 'sim'"),
         ("job.json", {"timeout_seconds": 0}, "timeout_seconds 0"),
-        ("job.json", "[]", "names tool None"),
+        ("job.json", "[]", "job.json is not a JSON object"),
         ("job.json", "{not json", "job.json is not JSON"),
-        ("request.json", "[]", "inputs/request.json is not a JSON object"),
-        ("request.json", None, "has no uploaded inputs/request.json"),
+        ("job.json", None, "names tool None"),
+        ("submit_identity.json", "[]", "submit_identity.json is not a JSON object"),
+        ("submit_identity.json", "{}", "recorded request_sha256 None"),
     ],
 )
 def test_a_job_that_is_not_a_place_and_route_submit_is_refused(
@@ -360,25 +361,6 @@ def test_an_unresolvable_fleet_is_an_error_before_any_read(
 
     assert "requires a job bucket" in _error(capsys)["message"]
     assert len(jobs.calls) == calls
-
-
-def test_macro_file_paths_are_not_part_of_the_uploaded_comparison():
-    """The upload rewrites macro files to archive members; everything else
-    a macro names, and every other flow field, must still agree."""
-    given = {
-        "seed": 1,
-        "threads": 2,
-        "macros": [{"name": "ram", "lef": "/abs/ram.lef", "lib": {"tt": "a.lib"}}, 3],
-    }
-    uploaded = {
-        "seed": 1,
-        "batch": {"poll_interval_s": 0},
-        "macros": [{"name": "ram", "lef": "ram.lef", "gds": "ram.gds"}, 3],
-    }
-
-    assert by_id._flow_identity(given) == by_id._flow_identity(uploaded)
-    renamed = {**uploaded, "macros": [{"name": "rom", "lef": "ram.lef"}, 3]}
-    assert by_id._flow_identity(given) != by_id._flow_identity(renamed)
 
 
 # --------------------------------------------------------------------------- #

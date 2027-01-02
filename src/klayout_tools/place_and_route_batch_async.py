@@ -10,7 +10,6 @@ backend raises ``par_async_unsupported`` before upload.
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -30,6 +29,9 @@ from .place_and_route import (
 )
 from .place_and_route_batch_job import (
     PAR_IMAGE_PROFILES,
+    batch_block,
+    request_digest,
+    resolve_fleet_config,
     with_capacity_wait_override,
 )
 from .sim_errors import SimError
@@ -45,13 +47,6 @@ ASYNC_UNSUPPORTED_CODE = "par_async_unsupported"
 MANIFEST_INVALID_CODE = "par_manifest_invalid"
 MANIFEST_MISMATCH_CODE = "par_manifest_mismatch"
 MANIFEST_WRITE_FAILED_CODE = "par_manifest_write_failed"
-
-#: Request keys that tune *how* a job is submitted or run, not what flow it
-#: runs: left out of the request digest so ``--threads`` or
-#: ``--wait-for-capacity`` given on one invocation and not the other never
-#: makes a finished job uncollectable. The runner reports its effective
-#: thread count in the collected report.
-_SUBMIT_SIDE_KEYS = frozenset({"batch", "threads"})
 
 #: ``sim_batch_async.new_job_id``'s alphabet: the only ids that can name a job.
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -124,13 +119,6 @@ def _refuse_unsupported(
 # --------------------------------------------------------------------------- #
 # Manifest
 # --------------------------------------------------------------------------- #
-
-
-def request_digest(unit: dict[str, Any]) -> str:
-    """Hash the caller's unit request before rewriting macro paths for upload."""
-    identity = {k: v for k, v in unit.items() if k not in _SUBMIT_SIDE_KEYS}
-    encoded = json.dumps(identity, sort_keys=True).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _utc_now() -> str:
@@ -278,10 +266,6 @@ def submit_only(
         )
     config, job_id = submitted.config, submitted.job_id
     launched_at = _utc_now()
-    # Attach compares the caller's request without reopening submit-host inputs.
-    digest = request_digest(
-        _single.single_unit_request(request, corner, submitted.request_dir)
-    )
     manifest_path = os.path.join(submitted.unit_dir, MANIFEST_NAME)
     _write_manifest(
         manifest_path,
@@ -295,7 +279,7 @@ def submit_only(
             "jobs_prefix": config.jobs_prefix,
             "launched_at": launched_at,
             "request": os.path.basename(request_path),
-            "request_sha256": digest,
+            "request_sha256": submitted.request_sha256,
             "deck_content_hash": submitted.deck_content_hash,
             "repair_deck_hashes": submitted.repair_deck_hashes,
             "hdl_toplevel": request.get("hdl_toplevel"),
@@ -311,7 +295,7 @@ def submit_only(
         "jobs_prefix": config.jobs_prefix,
         "job_uri": sim_batch.job_uri(config, job_id),
         "launched_at": launched_at,
-        "request_sha256": digest,
+        "request_sha256": submitted.request_sha256,
         "manifest_path": manifest_path,
         "target_stage": request.get("target_stage", "route"),
     }
@@ -330,12 +314,20 @@ def attach(
 ) -> dict[str, Any]:
     """Wait for the manifest's job, install its artifacts and return its report."""
     # Deferred for the same reason as in `submit_only`.
+    from . import place_and_route_batch as _par_batch
     from . import place_and_route_batch_single as _single
 
     manifest = read_manifest(manifest_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
-    request, config = _single.submitted_config(
-        request, pdk_variant, manifest["image_profile"], manifest.get("job_timeout_s")
+    batch = {"image_profile": manifest["image_profile"]}
+    if manifest.get("job_timeout_s") is not None:
+        batch["job_timeout_s"] = manifest["job_timeout_s"]
+    request = {**request, "batch": {**batch, **batch_block(request)}}
+    config = resolve_fleet_config(
+        request,
+        pdk_variant,
+        _par_batch._job_timeout_s(request),
+        _par_batch._NO_FALLBACK,
     )
     unit = _single.single_unit_request(request, corner, request_dir)
     _check_manifest_matches(manifest, manifest_path, unit, config)
