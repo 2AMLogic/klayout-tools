@@ -70,6 +70,21 @@ def _print_worker_pdk(report: dict) -> None:
     pdk = worker.get("pdk")
     if isinstance(pdk, dict):
         print(f"models_staged: {str(pdk.get('models_staged') is True).lower()}")
+    _print_unverified_model_inputs(report)
+
+
+def _print_unverified_model_inputs(report: dict) -> None:
+    """Name the declared model inputs an ``--attach`` collected without
+    reading them on this host (issue #12558), so a text reader does not take
+    the comparisons above for a check of those files. No-op otherwise."""
+    entries = (report.get("environment") or {}).get("unverified_model_inputs")
+    fields = [
+        entry["field"]
+        for entry in (entries if isinstance(entries, list) else ())
+        if isinstance(entry, dict) and isinstance(entry.get("field"), str)
+    ]
+    if fields:
+        print(f"model_inputs: unverified (not on this host): {', '.join(fields)}")
 
 
 def _print_comparison(label: str, comparison: object) -> None:

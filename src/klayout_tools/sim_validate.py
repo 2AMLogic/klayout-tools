@@ -62,10 +62,7 @@ _SUPPORTED_MEAS_TYPES = frozenset({"dc", "ac", "tran", "sp"})
 #: surface as the unhelpfully generic "produced no value".
 _EXPR_MEAS_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-#: ``measurements[].on_unreached`` (issue #3108): what a ``spice`` ``.meas``
-#: card that the completed analysis never satisfied (a ``WHEN``/``AT`` target
-#: outside the swept range) is graded as. ``"error"`` (the default) is today's
-#: behaviour byte-for-byte; ``"null"`` opts into :data:`NOT_REACHED_STATUS`.
+#: Policy for a .meas target or window event a completed analysis missed.
 ON_UNREACHED_VALUES = ("error", "null")
 
 
@@ -172,12 +169,7 @@ def _validate_noise_measurement(
 
 
 def _validate_measurement_forms(measurements_spec: list[dict[str, Any]]) -> None:
-    """Validate the *form* of every ``request.measurements[]`` entry: that it
-    declares exactly one of ``spice`` (a verbatim top-level ``.meas`` card --
-    the only form before issue #2533) or ``expr`` (an ngspice expression
-    ``klt sim`` evaluates after the analysis, inside its own ``.control``
-    block), and that an ``expr`` entry's name/expression are emittable and
-    harvestable.
+    """Validate every measurement's form, flags and name before dispatch.
 
     Why ``expr`` exists at all (issue #2533): a top-level ``.meas`` card is the
     *only* measurement shape ngspice's batch mode accepts at file scope, and
@@ -224,6 +216,13 @@ def _validate_measurement_forms(measurements_spec: list[dict[str, Any]]) -> None
     """
     for spec in validate_measurement_shapes(measurements_spec):
         _validate_measurement_form(spec)
+        if sim_windowed.is_windowed(spec):
+            sim_on_absent.validate_flags(spec["name"], spec)
+            if spec.get("optional"):
+                raise SimError(
+                    f"measurement '{spec['name']}': an event window cannot be optional"
+                )
+            _validate_on_unreached(spec["name"], spec)
     _validate_expr_names_unique(measurements_spec)
     validate_case_variant_names(measurements_spec)
 
@@ -341,7 +340,7 @@ def _validate_measurement_form(spec: dict[str, Any]) -> None:
         or has_energy
         or has_stress,
     )
-    _validate_on_unreached(name, spec, has_spice=has_spice)
+    _validate_on_unreached(name, spec)
     if _validate_rawfile_form(
         name,
         spec,
@@ -377,10 +376,8 @@ def _validate_measurement_form(spec: dict[str, Any]) -> None:
         )
 
 
-def _validate_on_unreached(name: Any, spec: dict[str, Any], *, has_spice: bool) -> None:
-    """``measurements[].on_unreached`` (issue #3108): ``"error"`` | ``"null"``, and only
-    on a ``spice`` (``.meas``) measurement -- an ``expr`` or ``crossings`` entry has no
-    "target" to leave unreached, so it is rejected rather than silently ignored."""
+def _validate_on_unreached(name: Any, spec: dict[str, Any]) -> None:
+    """Only a .meas card or an event window has a target to leave unreached."""
     if "on_unreached" not in spec:
         return
     value = spec["on_unreached"]
@@ -389,11 +386,10 @@ def _validate_on_unreached(name: Any, spec: dict[str, Any], *, has_spice: bool) 
             f"measurement '{name}' has on_unreached={value!r}: must be one of "
             + ", ".join(repr(v) for v in ON_UNREACHED_VALUES)
         )
-    if not has_spice:
+    if spec.get("spice") is None and not sim_windowed.is_windowed(spec):
         raise SimError(
             f"measurement '{name}' declares 'on_unreached' without 'spice': "
-            "it only applies to a .meas card whose WHEN/AT target may go "
-            "unreached"
+            "it only applies to a .meas card or a windowed event bound"
         )
 
 

@@ -29,6 +29,11 @@ from .lvs_runset_top import (
     rename_top_subckt,
     resolve_relative_includes,
 )
+from .lvs_runset_value_slots import (
+    convert_for_runset,
+    is_sky130_runset,
+    sky130_spice_reader,
+)
 from .lvs_source_cards import filter_source_cards, parse_source_cards
 from .runset_deck_vars import normalize_deck_vars
 
@@ -109,35 +114,6 @@ def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
         f"sets {{reserved}} itself",
         not_scalar="deck_vars['{name}'] must be a string, number or boolean",
     )
-
-
-def _drop_capacitor_placeholder(text: str, placeholder_classes: dict[str, str]) -> str:
-    """Remove the positional ``0`` value from converted capacitor cards.
-
-    The ``"klayout"`` engine ignores the placeholder, but a PDK runset's own
-    SPICE reader takes it literally: against the real sky130 ``sky130.lvs`` the
-    card ``C1 a b 0 <model> A= P=`` reads ``0`` as an extra net and drops
-    ``A``/``P`` (live-verified, issue #4817), while ``C1 a b <model> A= P=``
-    compares ``match``."""
-    classes = {
-        name.lower()
-        for name, kind in placeholder_classes.items()
-        if kind == "capacitor"
-    }
-    if not classes:
-        return text
-    lines = []
-    for line in text.split("\n"):
-        tokens = line.split()
-        if (
-            len(tokens) > 4
-            and tokens[0][:1] in "Cc"
-            and tokens[3] == "0"
-            and tokens[4].lower() in classes
-        ):
-            line = " ".join(tokens[:3] + tokens[4:])
-        lines.append(line)
-    return "\n".join(lines)
 
 
 _SG13G2_RF_CARDS = {"INDUCTOR", "SG13_HV_SVARICAP"}
@@ -250,7 +226,7 @@ def prepare_reference(
     filter, applied net ties and gate-level evidence (``None`` for SPICE);
     ``request_dir`` resolves a gate-level ``pin_order_files`` (#11284)."""
     from .lvs_runset import RUNSET_ENGINE, _deck_device_list
-    from .netlist_normalize import NormalizeError, convert_reference_netlist
+    from .netlist_normalize import NormalizeError
 
     ref_spec = request["reference"]
     layout_top = request["layout"].get("top")
@@ -291,10 +267,7 @@ def prepare_reference(
             sg13g2_reference=reference if is_sg13g2_runset(deck_file) else None,
         )
         try:
-            result = convert_reference_netlist(text, deck=deck, device_map=device_map)
-            converted = _drop_capacitor_placeholder(
-                result.text, result.placeholder_value_classes
-            )
+            converted = convert_for_runset(text, deck, device_map, deck_file)
             for marker, original in saved.items():
                 converted = converted.replace(marker, original)
         except NormalizeError as exc:
@@ -331,13 +304,16 @@ def reference_spice_reader(
     *,
     mos_modes: dict[tuple[str, str], float] | None = None,
 ) -> Any:
-    """Use the tolerant reader for SG13G2-family decks, plain SPICE otherwise."""
+    """The tolerant reader for SG13G2-family decks, the value-supplying one
+    for ``sky130.lvs`` (issue #12562), plain SPICE otherwise."""
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
         return tolerant_spice_reader(
             card_names, deck_file=deck_file, mos_modes=mos_modes
         )
+    if deck_file and is_sky130_runset(deck_file):
+        return sky130_spice_reader()
     return kdb.NetlistSpiceReader()
 
 
@@ -476,10 +452,11 @@ def _unresolved_reference_calls(
     calls the runset neither converted nor could resolve.
 
     The reference is re-read with the plain SPICE reader (hierarchy intact);
-    for ``sg13g2.lvs`` one that also keeps the valueless native ``R``/``C``/
-    ``L`` cards the runset's own reader keeps (:func:`reference_spice_reader`,
-    issue #7855: a raise on one used to hide every unresolved call in the
-    file). A callee the runset itself converts
+    for ``sg13g2.lvs`` and ``sky130.lvs`` one that also keeps the valueless
+    ``R``/``C``/``L`` cards the runset's own reader keeps
+    (:func:`reference_spice_reader`, issues #7855 and #12562: a raise on one
+    used to hide every unresolved call in the file). A callee the runset
+    itself converts
     (:func:`_converted_call_names`: its ``declared`` device classes plus the
     deck's ``DEVICE_LIST``) is not reported. ``[]`` when the reference cannot
     be re-read: the runset's own verdict stands."""

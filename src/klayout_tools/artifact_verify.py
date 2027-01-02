@@ -99,6 +99,13 @@ class Presigned:
     url: str | None = field(default=None, repr=False)
     headers: dict[str, str] = field(default_factory=dict, repr=False)
 
+    def transfer_url(self, method: str) -> SplitResult:
+        """Validate the presign for a transfer or a preflight without connecting."""
+        if self.url is None or (self.method or method).upper() != method:
+            message = f"the artifact broker returned no presigned {method} URL"
+            raise ArtifactError(message, "broker_bad_response")
+        return _split_http_url(self.url, "the presigned URL")
+
 
 # --- HTTP plumbing (stdlib http.client: exact headers, no implicit Content-Type) ---
 def _split_http_url(url: str, what: str) -> SplitResult:
@@ -293,13 +300,16 @@ def _optional_str(payload: dict[str, Any], name: str) -> str | None:
 def _parse_headers(raw: Any, op: str) -> dict[str, str]:
     if raw is None:
         return {}
+    # HTTP field names are tokens. http.client encodes values as Latin-1.
     if not isinstance(raw, dict) or not all(
-        isinstance(k, str) and isinstance(v, str) for k, v in raw.items()
+        isinstance(k, str)
+        and re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", k)
+        and isinstance(v, str)
+        and re.fullmatch(r"[\t\x20-\x7e\x80-\xff]*", v)
+        for k, v in raw.items()
     ):
-        raise ArtifactError(
-            f"the artifact broker's {op} answer has malformed headers",
-            "broker_bad_response",
-        )
+        message = f"the artifact broker's {op} answer has malformed headers"
+        raise ArtifactError(message, "broker_bad_response")
     return dict(raw)
 
 
@@ -309,11 +319,10 @@ def _is_int(value: Any) -> TypeGuard[int]:
 
 
 def _parse_presigned(payload: dict[str, Any], op: str) -> Presigned:
-    key = payload.get("key")
-    if not isinstance(key, str) or not key:
-        raise ArtifactError(
-            f"the artifact broker's {op} answer names no key", "broker_bad_response"
-        )
+    key = _optional_str(payload, "key")
+    if key is None:
+        message = f"the artifact broker's {op} answer names no key"
+        raise ArtifactError(message, "broker_bad_response")
     size = payload.get("size")
     return Presigned(
         key=key,
@@ -333,17 +342,8 @@ def _transfer(
     sink: Callable[[bytes], object] | None,
     first: int = 1,  # the wire attempt to start at, when the caller has spent some
 ) -> None:
-    """Send a presigned request with the broker's headers and add Content-Length
-    for uploads as needed. Stream into ``sink`` and keep the URL out of errors.
-    Retry PUT transport failures on a fresh connection after rewinding ``body``."""
-    if presigned.url is None:
-        raise ArtifactError(
-            f"the artifact broker returned no URL for {method}", "broker_bad_response"
-        )
-    if (presigned.method or method).upper() != method:
-        message = f"the artifact broker presigned {presigned.method}, not {method}"
-        raise ArtifactError(message, "broker_bad_response")
-    parts = _split_http_url(presigned.url, "the presigned URL")
+    """Stream with the broker's headers. Rewind the body before retrying a PUT."""
+    parts = presigned.transfer_url(method)
     target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
     headers = {k: v for k, v in presigned.headers.items() if k.lower() != "host"}
     if body is not None and not any(k.lower() == "content-length" for k in headers):

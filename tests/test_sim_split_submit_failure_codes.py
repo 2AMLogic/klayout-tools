@@ -1,5 +1,5 @@
-"""Which error a split ``--submit-only`` reports when its two paid launches
-fail in different ways (issue #12569)."""
+"""Which error a split ``--submit-only`` reports for mixed launch outcomes
+(issues #12569 and #12586)."""
 
 import json
 import threading
@@ -23,35 +23,42 @@ from test_sim_batch_launch_timeout import timed_out
 from test_sim_decks_batch_split import _request
 
 
-def _submit_pair(tmp_path, monkeypatch, capsys, decks, outcomes):
-    """Let both paid launches start before either failure can stop dispatch."""
+def _submit_shards(tmp_path, monkeypatch, capsys, decks, outcomes):
+    """Let all paid launches start before any failure can stop dispatch."""
     runner = _FakeRunner()
-    pair = threading.Barrier(2, timeout=20)
+    count = len(outcomes)
+    barrier = threading.Barrier(count, timeout=20)
 
     def serve(argv, timeout_s):
         if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
-            pair.wait()
+            barrier.wait()
         return runner(argv, timeout_s)
 
     monkeypatch.setattr(sb, "_run_subprocess", serve)
-    monkeypatch.setattr(sim_batch_submit_dispatch, "dispatch_width", lambda: 2)
-    names = ["klt-sim-z", "klt-sim-a"]  # shard order differs from lexical order
+    monkeypatch.setattr(sim_batch_submit_dispatch, "dispatch_width", lambda: count)
+    # Shard order differs from lexical order.
+    names = [f"klt-sim-{i}" for i in reversed(range(count))]
     jobs = iter(names)
     monkeypatch.setattr(sb, "new_job_id", lambda: next(jobs))
     for name, outcome in zip(names, outcomes, strict=True):
         runner.queue(f"launch --job {name} --apply", outcome)
     if decks:
-        request = _request(tmp_path, count=2)
+        request = _request(tmp_path, count=count)
     else:
         _write_body(tmp_path)
-        request = _batch_request(tmp_path, corners={"temperature_c": [-40, 27]})
+        request = _batch_request(
+            tmp_path, corners={"temperature_c": list(range(count))}
+        )
     path = _write_request(tmp_path, request)
     outdir = tmp_path / "out"
     args = ["sim", str(path), "-o", str(outdir), "--submit-only", "--format", "json"]
     args += ["--max-units-per-job", "1", "--wait-for-capacity", "0"]
+    report = tmp_path / "submission.json"
+    args += ["--report-out", str(report)]
 
     assert main(args) == 1
     error = _stderr_json(capsys)["error"]
+    assert json.loads(report.read_text())["error"] == error
     manifest = outdir / "batch-shards.json"
     shards = json.loads(manifest.read_text())["shards"]
     assert [row["job_id"] for row in shards] == names
@@ -74,7 +81,7 @@ def test_unknown_shard_outranks_a_capacity_refusal_in_either_order(
 ):
     outcomes = [fake_completed(returncode=75, stderr=refusal)]
     outcomes.insert(unknown, failure())
-    error, shards = _submit_pair(tmp_path, monkeypatch, capsys, decks, outcomes)
+    error, shards = _submit_shards(tmp_path, monkeypatch, capsys, decks, outcomes)
     job = shards[unknown]["job_id"]
     refused = shards[1 - unknown]["job_id"]
     assert error["code"] == "batch_launch_unknown"
@@ -91,7 +98,7 @@ def test_unknown_shard_outranks_a_capacity_refusal_in_either_order(
 def test_first_unconfirmed_job_precedes_a_later_explicit_unknown(
     tmp_path, monkeypatch, capsys, decks
 ):
-    error, shards = _submit_pair(
+    error, shards = _submit_shards(
         tmp_path, monkeypatch, capsys, decks, [_credentials_failure(), timed_out()]
     )
     jobs = [row["job_id"] for row in shards]
@@ -113,6 +120,21 @@ def _out_of_capacity():
 
 
 @pytest.mark.parametrize("decks", [False, True], ids=["corners", "decks"])
+def test_confirmed_launch_and_capacity_refusal_do_not_hide_an_unconfirmed_job(
+    tmp_path, monkeypatch, capsys, decks
+):
+    outcomes = [fake_completed(), _out_of_capacity(), _credentials_failure()]
+    error, shards = _submit_shards(tmp_path, monkeypatch, capsys, decks, outcomes)
+    assert [row["state"] for row in shards] == ["launched", "submitted", "launching"]
+    job = shards[2]["job_id"]
+    assert error["code"] == "batch_launch_unknown"
+    assert error["job_id"] == job
+    assert error["unconfirmed_job_ids"] == [job]
+    assert "launched_job_ids" not in error
+    assert "limit" not in error
+
+
+@pytest.mark.parametrize("decks", [False, True], ids=["corners", "decks"])
 @pytest.mark.parametrize(
     ("launches", "code"),
     [
@@ -129,7 +151,7 @@ def test_a_launch_ceiling_refusal_is_not_an_unknown_launch(
 ):
     """Exit 76 launches nothing, so it keeps its own code unless another
     shard's launch may still start. Its row stays ``launching`` either way."""
-    error, shards = _submit_pair(
+    error, shards = _submit_shards(
         tmp_path, monkeypatch, capsys, decks, [launch() for launch in launches]
     )
     left = [row["job_id"] for row in shards if row["state"] == "launching"]

@@ -135,6 +135,16 @@ def test_batch_set_member_keeps_refusal_fields(tmp_path, monkeypatch, capsys):
     assert member["error"]["pool_error_counts"] == {}
 
 
+_CAPACITY_CASES = pytest.mark.parametrize(
+    ("refusal", "code", "limit"),
+    [
+        (_CAPACITY_REFUSAL, "batch_no_capacity", "spot_pools"),
+        (_CAP_REFUSAL, "batch_concurrency_cap", "instance_cap"),
+    ],
+    ids=["spot", "instance-cap"],
+)
+
+
 @pytest.mark.parametrize("case", CASES)
 @pytest.mark.parametrize(
     ("prefix", "reported_prefix"),
@@ -144,14 +154,7 @@ def test_batch_set_member_keeps_refusal_fields(tmp_path, monkeypatch, capsys):
     ],
     ids=["plain-prefix", "bucket-in-prefix"],
 )
-@pytest.mark.parametrize(
-    ("refusal", "code", "limit"),
-    [
-        (_CAPACITY_REFUSAL, "batch_no_capacity", "spot_pools"),
-        (_CAP_REFUSAL, "batch_concurrency_cap", "instance_cap"),
-    ],
-    ids=["spot", "instance-cap"],
-)
+@_CAPACITY_CASES
 @pytest.mark.parametrize(
     ("wait", "region", "attempts"),
     [(5, "us-west-2", 2), (0, None, 1)],
@@ -204,6 +207,7 @@ def test_submit_only_refusal_identifies_the_staged_job(
     assert FAKE_BUCKET not in document
     error = json.loads(document)["error"]
     job_id = error["job_id"]
+    assert "launched_job_ids" not in error
     assert isinstance(job_id, str)
     assert error["jobs_prefix"] == reported_prefix and error["region"] == region
     assert error["code"] == code and error["limit"] == limit
@@ -381,22 +385,26 @@ def test_report_only_refusal_counts_rows_without_pool_identity(
         assert receipt["launch_state"] == "submitted"
 
 
+@_CAPACITY_CASES
 def test_split_submit_reports_pool_counts_for_the_shard_supplying_the_code(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, refusal, code, limit
 ):
     runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
     for _ in range(2):
-        runner.queue(
-            "launch", fake_completed(_POOL_ROWS, returncode=1, stderr=_CAPACITY_REFUSAL)
-        )
+        runner.queue("launch", fake_completed(_POOL_ROWS, returncode=1, stderr=refusal))
     path = write_request(tmp_path, _request(tmp_path, count=2, max_units_per_job=1))
 
     assert main(["sim", str(path), "--submit-only", "--format", "json"]) == 1
     error = _stderr_json(capsys)["error"]
     assert "shard 0" in error["message"] and "shard 1" in error["message"]
-    assert error["code"] == "batch_no_capacity"
-    assert error["image_profile"] == "sim" and error["limit"] == "spot_pools"
-    assert error["pool_error_counts"]["InsufficientInstanceCapacity"] == 2
+    assert error["code"] == code
+    assert "launched_job_ids" not in error
+    assert error["image_profile"] == "sim" and error["limit"] == limit
+    assert error["pool_error_counts"] == (
+        {"InsufficientInstanceCapacity": 2, "SpotInstanceCountLimitExceeded": 1}
+        if limit == "spot_pools"
+        else {}
+    )
 
 
 @pytest.mark.parametrize("written", ["out/report.json", "r.json"])

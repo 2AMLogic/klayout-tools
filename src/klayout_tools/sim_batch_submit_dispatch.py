@@ -20,6 +20,7 @@ from .sim_batch_contract import BATCH_INTERRUPTED_CODE
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_refusal import (
     LAUNCH_UNKNOWN,
+    RETRYABLE_LAUNCH_CODES,
     SplitSubmitUnconfirmed,
     unfinished_shard_cause,
 )
@@ -177,6 +178,25 @@ def _launch_shard(
     manifest.mark(index, "launched")
 
 
+def _submit_failure(
+    causes: Mapping[str, sim_batch.BatchError | SimError], unconfirmed: list[str]
+) -> tuple[sim_batch.BatchError | SimError, str]:
+    """Select the cause and public code from failures in shard order."""
+    if not unconfirmed:
+        first = next(iter(causes.values()))
+        return first, first.code or "batch_error"
+
+    # Even an ordinary launcher error can leave a paid job outstanding.
+    # Preserve an interruption, and distinguish exit 76, which launches nothing.
+    for cause in causes.values():
+        if cause.code == BATCH_INTERRUPTED_CODE:
+            return cause, BATCH_INTERRUPTED_CODE
+    first = causes[unconfirmed[0]]
+    if all(causes[job].code == LAUNCH_LIMIT_EXHAUSTED for job in unconfirmed):
+        return first, LAUNCH_LIMIT_EXHAUSTED
+    return first, LAUNCH_UNKNOWN
+
+
 def refuse_unfinished(
     manifest: sim_batch._ShardManifest,
     errors: Mapping[int, sim_batch.BatchError | SimError | None],
@@ -190,9 +210,12 @@ def refuse_unfinished(
     failures = []
     causes = {}
     unconfirmed = []
+    launched = []
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry.get("state") or "launched"
+        if state == "launched":
+            launched.append(entry["job_id"])
         if state in ("launched", "collected") and error is None:
             continue
         error = unfinished_shard_cause(error, state, entry["job_id"], manifest.path)
@@ -207,28 +230,24 @@ def refuse_unfinished(
             causes[entry["job_id"]] = error
     if not failures:
         return
+    cause, code = _submit_failure(causes, unconfirmed)
     listed = "\n".join(failures)
     failure = f"--submit-only: {listed}\nShard map '{manifest.path}' retained."
     if unconfirmed:
-        # Even an ordinary launcher error can leave a paid job outstanding.
-        # An interruption of this submit takes precedence over that risk, and
-        # the fleet's launch ceiling (exit 76) rules it out: nothing launched.
-        cause = causes[unconfirmed[0]]
-        code = LAUNCH_UNKNOWN
-        interrupt = next(
-            (e for e in causes.values() if e.code == BATCH_INTERRUPTED_CODE), None
-        )
-        if interrupt is not None:
-            cause, code = interrupt, BATCH_INTERRUPTED_CODE
-        elif all(causes[job].code == LAUNCH_LIMIT_EXHAUSTED for job in unconfirmed):
-            code = LAUNCH_LIMIT_EXHAUSTED
         raise SplitSubmitUnconfirmed(
             failure, unconfirmed, manifest.path, code=code, units=units
         ) from cause
-    cause = next(iter(causes.values()))
+    details = None
+    if launched and code in RETRYABLE_LAUNCH_CODES:
+        details = {"launched_job_ids": launched}
+        failure += (
+            f" Some shards already launched (job IDs {', '.join(launched)}). "
+            "A fresh directory can duplicate work and incur extra charges."
+        )
     raise SimError(
-        f"{failure} Re-run the same --submit-only to retry eligible shards, "
-        "or use --attach with --collect-partial.",
-        code=cause.code or "batch_error",
+        f"{failure} Re-run the same --submit-only in the same -o directory "
+        "to retry eligible shards, or use --attach with --collect-partial.",
+        code=code,
         carried=(manifest.path,),
+        details=details,
     ) from cause

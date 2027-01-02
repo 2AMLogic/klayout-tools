@@ -28,6 +28,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
 )
 from .equiv_elaboration import ELABORATION_HASH, prepare_sequential_inputs
 from .equiv_errors import EquivError
+from .equiv_fsm_clock import clock_port_diagnostics, paired_clock_nets
 from .equiv_fsm_encoding import FsmEncodingInput
 from .equiv_opaque_check import OpaqueStop, opaque_check
 from .equiv_opaque_sources import PlanningInputs
@@ -82,11 +83,9 @@ from .equiv_yosys import _run_yosys_subprocess, _write_yosys_log
 from .equiv_yosys import _side_prep_lines as _side_prep_lines
 
 #: How many times stage 1 may re-run `equiv_make` with a widened
-#: `-blacklist` before giving up and falling through to stage 2 (issue
-#: #1353's cut-point refinement loop -- see this module's docstring). The
-#: real post-route netlists this engine targets converge in a single
-#: refinement pass; the cap exists so a pathological design cannot spin, and
-#: every pass shares the one `timeout_s` budget regardless.
+#: `-blacklist` before falling through to stage 2 (issue #1353's cut-point
+#: refinement loop). Real post-route netlists converge in a single pass; the
+#: cap stops a pathological design, and every pass shares one `timeout_s`.
 _MAX_STAGE1_REFINEMENTS = 3
 
 
@@ -95,6 +94,7 @@ def _new_blacklist_candidates(
     netlist_path: str,
     blacklisted: set[str],
     protected: frozenset[str] = frozenset(),
+    encfile: str | None = None,
 ) -> set[str] | None:
     """The next ``equiv_make -blacklist`` widening for stage 1's cut-point
     refinement loop (issue #1353): the names ``equiv_status`` reported
@@ -106,20 +106,21 @@ def _new_blacklist_candidates(
 
     ``protected`` (issue #10176) names the mapped state registers of an
     FSM encoding map: dropping one would drop the very correspondence the
-    map supplies, so a retry never blacklists them."""
+    map supplies, so a retry never blacklists them. With ``encfile`` nets that
+    pass an ``x`` to the clock behind a failure (#12502) go first: a register
+    may need both their removal and its own pairing."""
 
     try:
         ports = _parse_module_ports(netlist_path, "gold")
     except EquivError:
         return None
-    candidates = {
-        name
-        for name in _parse_unproven_equiv_signals(stdout)
-        if name.removeprefix("\\") not in ports and name not in protected
-    }
-    if candidates <= blacklisted:
-        return None
-    return candidates - blacklisted
+    failed = _parse_unproven_equiv_signals(stdout)
+    clocked = paired_clock_nets(netlist_path, stdout, failed) if encfile else set()
+    for names in (clocked, failed):
+        names = names - blacklisted - protected
+        if new := {name for name in names if name.removeprefix("\\") not in ports}:
+            return new
+    return None
 
 
 def _run_stage1_refinement(
@@ -187,7 +188,7 @@ def _run_stage1_refinement(
             break
 
         candidates = _new_blacklist_candidates(
-            stage1.stdout, netlist_path, blacklisted, protected
+            stage1.stdout, netlist_path, blacklisted, protected, encfile
         )
         if candidates is None:
             break
@@ -397,7 +398,7 @@ def _run_sequential(
         total_elapsed_s = round(total_elapsed_s + stage1_elapsed_s, 3)
 
         refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
-            refinements, blacklisted
+            refinements, blacklisted, encfile
         )
 
         if stage1.timed_out:
@@ -452,8 +453,9 @@ def _run_sequential(
 
     # A resumed checkpoint and a live refinement report the same fallback.
     refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
-        refinements, blacklisted
+        refinements, blacklisted, encfile
     )
+    refinement_diagnostics += clock_port_diagnostics(netlist_path, encfile)
 
     # An unproven cell permits a bounded search if transition did not prove.
     transition, total_elapsed_s, proven = _run_transition_stage(

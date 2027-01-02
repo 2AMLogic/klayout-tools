@@ -27,7 +27,6 @@ from klayout_tools import sim_batch_launch, sim_batch_launch_record
 from klayout_tools import sim_batch_submit_dispatch as dispatch
 from klayout_tools.cli import main
 from test_sim_batch import (
-    _CAP_REFUSAL,
     _SET_MEASUREMENT,
     _batch_request,
     _grade_shard_reports,
@@ -35,6 +34,7 @@ from test_sim_batch import (
     _write_body,
 )
 from test_sim_batch_fleet_status import EARLY, instance, inventory
+from test_sim_batch_refusal import _CAPACITY_CASES
 
 fleet = harness.fleet  # its fixture
 
@@ -198,18 +198,13 @@ def test_the_receipt_is_in_shard_order_however_the_launches_finish(
     assert run.launched() == launched
 
 
-@pytest.mark.parametrize(
-    ("refusal", "code", "limit"),
-    [
-        (_NO_CAPACITY, "batch_no_capacity", "spot_pools"),
-        (_CAP_REFUSAL, "batch_concurrency_cap", "instance_cap"),
-    ],
-    ids=["spot", "cap"],
-)
+@_CAPACITY_CASES
 def test_a_refusal_at_a_limit_of_one_leaves_the_job_recoverable(
     tmp_path, monkeypatch, capsys, refusal, code, limit
 ):
     run = _Submit(tmp_path, monkeypatch, limit=1)
+    report = tmp_path / "submission.json"
+    run.cli += ["--report-out", str(report)]
     refusing = [True]
 
     def launch(row):
@@ -234,10 +229,17 @@ def test_a_refusal_at_a_limit_of_one_leaves_the_job_recoverable(
     assert f"shard 1 (job {jobs[1]}): submitted" in error["message"]
     assert "Re-run the same --submit-only" in error["message"]
     assert str(run.map) in error["message"]
+    assert error["launched_job_ids"] == [jobs[0]]
+    assert jobs[0] in error["message"]
+    assert "same -o directory" in error["message"]
+    assert "fresh directory" in error["message"] and "duplicate" in error["message"]
+    assert "--attach with --collect-partial" in error["message"]
+    assert json.loads(report.read_text())["error"] == error
 
     refusing.clear()
     assert run.submit() == 0, capsys.readouterr().err
     receipt = json.loads(capsys.readouterr().out)
+    assert json.loads(report.read_text()) == receipt
     assert [s["job_id"] for s in receipt["shards"]] == jobs
     # Shard 1 alone was asked for twice: once refused, once launched.
     assert run.asked == [jobs[0], jobs[1], *jobs[1:]]
@@ -251,7 +253,12 @@ def test_no_shard_starts_after_one_is_refused(tmp_path, monkeypatch, capsys):
     def launch(row):
         if row["index"] == 1:
             refused.set()
-            return fake_completed(returncode=75, stderr=_NO_CAPACITY)
+            return fake_completed(
+                "pools that refused\n"
+                "InsufficientInstanceCapacity c7i.4xlarge/subnet-aaaa",
+                returncode=75,
+                stderr=_NO_CAPACITY,
+            )
         # Still in flight while its sibling's refusal is handled.
         assert refused.wait(20)
         _until(lambda: run.rows()[1]["state"] == "submitted")
@@ -262,6 +269,8 @@ def test_no_shard_starts_after_one_is_refused(tmp_path, monkeypatch, capsys):
     assert run.submit() == 1
     error = _cli_error(capsys)
     assert error["code"] == "batch_no_capacity"
+    assert error["launched_job_ids"] == [run.rows()[0]["job_id"]]
+    assert error["pool_error_counts"] == {"InsufficientInstanceCapacity": 1}
     assert [row["state"] for row in run.rows()] == ["launched", "submitted"] + [
         "pending"
     ] * (UNITS - 2)
@@ -295,6 +304,8 @@ def test_an_unreadable_status_leaves_a_launching_shard_unconfirmed(
     error = _cli_error(capsys)
     assert error["code"] == "batch_launch_unknown"
     assert error["job_id"] == job_id
+    assert error["unconfirmed_job_ids"] == [job_id]
+    assert "launched_job_ids" not in error
     assert "submits the cancelled jobs' corners as new jobs" in error["message"]
     assert run.rows()[2]["state"] == "launching"
     assert run.launched() == launched
