@@ -1694,8 +1694,9 @@ plain `global_route` call runs. The after session is a fresh `read_db` of
 the repaired ODB with the same constraints, the global-routing estimate and
 a second `check_antennas`:
 after an incremental session the router's own route state under-reports
-the pins its routes reach (`EST-0026`, which the route stage's own log
-carries after `repair_antennas`), and a fresh process never does.
+the pins its routes reach (`EST-0026`), and a fresh process loads the saved
+guides instead. The route stage avoids the same problem by [reloading the saved
+guides](#nominal-route-timing-and-the-sweep-issue-12633) before its estimate.
 
 **Artifacts.** Everything the repair writes takes the `<hdl_toplevel>_eco`
 stem under the stage root (`outputs.dir` honored, a populated directory
@@ -4304,8 +4305,9 @@ corner names define the sweep. A list of Liberty members forms one merged
 deck for that corner, including when the members live outside the library's
 `lib/` directory. Other libraries use the conventional filename discovery.
 The session loads each selected corner's deck into that corner and re-estimates
-parasitics (`estimate_parasitics -global_routing`, the same estimate the
-single-corner `worst_slack_ns` is already based on) before calling
+parasitics (`estimate_parasitics -global_routing`, on the
+[same basis](#nominal-route-timing-and-the-sweep-issue-12633) as the
+single-corner `worst_slack_ns`) before calling
 `report_worst_slack_metric -setup`/`-hold`. Its clocks are in the `route`
 stage's own [clock mode](#clock-mode-clock_mode-issue-10681). Along with each
 corner's deck it loads every `request.macros[].lib` resolved for that corner
@@ -4411,6 +4413,51 @@ aggregates come from" below).
   sessions alone, over hand-written DEFs — the full flow was not run. The
   one-arc form of both is the `live_openroad` test in
   `tests/test_place_and_route_corner_sweep_macro_lib_live.py`.
+
+### Nominal route timing and the sweep (issue #12633)
+
+The `route` stage's own timing and the sweep use one wire estimate: the route
+guides saved in the stage's checkpoint, timed by `estimate_parasitics
+-global_routing`. So with the nominal corner (`pdk.corner`) swept alone,
+`worst_slack_ns` equals `worst_setup_slack_ns` and `nominal_hold_slack_ns`
+equals `worst_hold_slack_ns`, to the reported 1e-5 ns. `fmax_mhz` is the
+engine's Fmax on that same basis. The stage's total negative slack,
+setup/hold violation counts, clock skew and power use it too. All of them describe `pdk.corner`
+whatever `pdk.sweep_corners` names, including `[]`.
+
+Before this fix the route session estimated from the router's in-memory routes.
+After `repair_antennas` those no longer match the positions of some pins.
+OpenROAD warns `EST-0026 Missing route to pin` and times the net without all of
+its wire, so a path could read as if it had no parasitics. The script now
+empties the in-memory routes first (`read_global_route_segments /dev/null`), and
+OpenROAD loads the saved guides, as it does in every later session. The DEF,
+netlist and guides do not change.
+
+Measured on 2027-01-02 with OpenROAD `26Q3-1510-g6cb3f2b704`. Each design is
+one routed checkpoint. The first is sky130A with 60 flops and a timed hard macro
+(3 diodes inserted), and is the `live_openroad` test in
+`tests/test_place_and_route_nominal_timing_live.py`. The other two are a
+120-flop sky130A ring. The last was forced onto the CUGR detour that `klt`
+falls back to when the first global route uses a fully blocked GCell. On the
+first design `fmax_mhz` moved from 889.186 to 872.555, the value the engine
+reports in the sweep's session:
+
+| Design | Setup / hold WNS (ns) | Route, before | Route, now | Nominal-only sweep | No parasitics |
+|---|---|---:|---:|---:|---:|
+| With a macro, antenna repair | setup | 3.87538 | 3.85394 | 3.85394 | 3.88202 |
+| | hold | 0.44006 | 0.43500 | 0.43500 | 0.42454 |
+| Ring, no repair | setup | 4.23246 | 4.23259 | 4.23259 | 4.33967 |
+| | hold | 0.43206 | 0.43206 | 0.43206 | 0.42701 |
+| Ring, CUGR detour | setup | 4.23814 | 4.25934 | 4.25934 | 4.33967 |
+| | hold | 0.43286 | 0.43218 | 0.43218 | 0.42701 |
+
+On OpenROAD `26Q4-4490-g51b519df38` the first design's route went from 3.86030
+and 0.43613 to 3.85826 and 0.42757, again equal to the sweep's session.
+
+The CUGR row is a limit of the shared basis. OpenROAD does not recover every pin
+from CUGR's saved guides (47 drivers were only partly annotated), so after a
+detour the route stage and the sweep agree but both miss some wire. Use
+`post_route_spef` for timing on the real wires.
 
 ### Per-corner breakdown (`corners`) and request-scoped sweeping (`pdk.sweep_corners`, issue #1092)
 
@@ -4658,6 +4705,20 @@ the engine's raw values:
   and stays separate from instance terminals in the SPEF connection list.
   The check follows each labeled pin to alternate metal pads through the
   master's own conductors.
+  For a `request.macros` signal pin without a usable label, the audit looks
+  for metal overlapping the placed LEF `PORT` shapes on their mapped routing
+  layers. For a `PORT` `VIA`, the audit uses the last via definition the merge
+  reads, including definitions in LEFs beside the routed DEF. Only the pin's
+  own via landings count. A `PATH` without a `WIDTH` takes its layer's width
+  from the technology LEF. With a GDS view, the macro must supply that
+  metal. A wire that stops short of an isolated pad
+  leaves an open. For a LEF-only macro, the routed metal itself must reach the
+  port. A gap leaves the pin unresolved.
+  The fallback requires a single metal and via island. Conflicting labels
+  or overlaps on disconnected islands leave the net unchecked. The audit
+  never adds the LEF shapes to the stream or uses them to join islands.
+  The macro LEF may have any filename. If its `PORT` geometry cannot be used,
+  `reason` names the file and the error.
   - `checked` means all eligible nets were compared and physically connected.
     `checked_net_count` gives the number compared. A checked clean
     `partially_routed_net_count` is zero.
@@ -7814,6 +7875,7 @@ uncapped.
 | `via_pad_trim.m1_landing_pairs_extended` | integer | On ASAP7, the number of pairs of placed V1 landing pads extended along their facing M1 edges to resolve `M1.S.4`. The pass adds top-level metal only where the complete narrow edges belong to these pads and the edit preserves nearby conductor isolation and M1 spacing. Unresolved pairs remain in `tip_check`. |
 | `via_pad_trim.m1_landing_pad_wire_pairs_extended` | integer | Counts repaired ASAP7 M1 spacing pairs between a placed V1 landing and a wire. For `M1.S.2`, the pass grows a cut-flush short landing face opposite a long wire. A via elsewhere along the wire is clear of the edit when it lies outside the facing span. For `M1.S.4` and `M1.S.5`, the pass tries growing a cut-flush landing and then both faces if needed. An `M1.S.5` notch in one conductor can also be repaired by extending the routed edge when it faces an exposed segment of a recessed pad side and the full 18 nm wire strip is already metal. Each edit adds only top-level M1, preserves conductor isolation, clears the local M1 width and spacing checks, and avoids V0/V1 cuts, passive markers and M1 labels. Unresolved pairs remain in `tip_check`. |
 | `via_pad_trim.m1_landing_cut_edges_extended` | integer | Additive field (issue #12102); no `schema_version` bump. On ASAP7, the number of M1 edges a placed `VIA_*` pad had cut to a tip (`M1.S.3`) that the merge lengthened past 36 nm again, by adding top-level M1 at the edge's free end. An edit count; a pair it could not safely repair remains in `tip_check`. See [A landing that cuts a library pin edge to a tip](#asap7-cut-edge-tip-issue-12102). |
+| `via_pad_trim.m1_landing_notches_filled` | integer | This additive field leaves `schema_version` unchanged (issue #12600). On ASAP7, it counts notches between a top-level `VIA_*` landing and its own conductor that the merge filled with M1. If no extension resolves a tip pair (`M1.S.2`–`M1.S.5`), the merge can fill the gap where the edges face each other. Both edges must bound the same M1 polygon, and part of a single-cut V1 pad side must lie along the gap. The fill must preserve conductor isolation and hole count, avoid passive markers, M1 labels and cuts outside that conductor, and leave the local `M1.W.1` and `M1.S.1`–`S.6` checks clear. Unresolved notches remain in `tip_check`. See [A landing pad that re-enters its own pin's notch](#asap7-same-pin-notch-issue-12600). |
 | `via_pad_trim.m1_landing_wire_tips_retracted` | integer | Additive field (issue #9335); no `schema_version` bump. On ASAP7, the number of routed wire tips cut back to resolve a landing refused by both M1 repairs at once: a placed V1 landing whose `V1.M1.EN.1` addition the local spacing refused because a tip pair (`M1.S.2`–`M1.S.5`) sits in its window, and whose tip repair also refused because the landing's face cannot grow alone and the facing wire's end cannot widen. Once the two add-only repairs settle, the short end (36 nm or less) of a top-level wire facing such a landing is retracted by the smallest amount that leaves the local M1 width and spacing clear (from the deck's own threshold for the pair, in 1 nm steps, at most 36 nm further), and the enclosure repair then runs again. The end is cut only when the removed strip is a dangling tip: entirely within that one conductor, meeting no cut (V0 or V1), passive marker, M1 label, library-cell M1 or other conductor, and leaving one polygon above the deck's 504 nm² minimum M1 area, so every extracted net is unchanged. A long facing edge (a wire's side), via metal, a library-cell wire and a bare pad are never touched; such landings stay in `m1_v1_enclosures_remaining` and `tip_check` as before. Unlike the other `m1_*` counters' repairs it removes metal, never adding any. See [the paired case](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122). |
 | `via_pad_trim.tip_check` | object | Additive sub-object (issue #4495), always present whenever `via_pad_trim` is. The **deck-vs-router disagreement, reported**: a count of the packaged ASAP7 deck's length-conditioned tip rules (`M1`–`M3` `S.2`–`S.5`, Table 3.12.1) in the merged GDS, and of how many of those hits touch router-inserted `VIA_*` landing geometry. `route_drc_violation_count` cannot report them — it is TritonRoute's own count, and TritonRoute's ASAP7 rule set does not carry those rules — so a routed block can read `route_drc_violation_count: 0` while the deck flags hundreds of tip violations against the geometry the router inserted. Measured inside `trim_via_pads` — **after** the trim, **before** `_refine_dbu` — i.e. on the in-memory layout at the tech LEF's dbu (or already at `gds_dbu_um`, when library cells the LEF grid rounded were recovered, issue #12174) rather than on the written `gds_path` (the dbu refinement is a lossless integer scale whose class bounds land in the same inter-multiple gaps, so no count changes), and it writes no geometry: the merged GDS is byte-identical whether this pass runs or not, on every PDK. `status` — `"violations"`, `"clean"` (ran, none) or `"skipped"` (`reason` says why; every non-ASAP7 PDK reports `"skipped"`). `violations` / `via_pad_violations` / `router_fill_violations` (issue #5740, additive) — totals over every rule: all hits, the `VIA_*`-attributed subset, and the subset attributable to the router's own `SHAPE DRCFILL` patch metal — the min-area patches OpenROAD's PDN builder inserts on via-stack intermediate layers (`pdn/src/via.cpp`), which KLayout's reader draws into the merged GDS without preserving the SHAPE annotation. The patch region is reconstructed from the routed DEF's own text (`place_and_route_def_drcfill.scan_def_drcfill`, the same targeted-text-scan convention as the die-area parse) whenever the merge runs on ASAP7; a pair touching both a landing pad and a patch counts in both subsets, and the total is unchanged by the attribution. A DEF whose router wrote no DRCFILL, a scan that could not run, and a run with no DEF at all all read `router_fill` 0 — `router_fill_scan` (issue #6100, additive; no `schema_version` bump) is what tells them apart: the DEF scan's own `status` (`"scanned"`, or `"skipped"` with `reason` saying why — unreadable file, no `UNITS DISTANCE MICRONS` statement), `reason` and `unresolved` (items the scan saw but could not reconstruct into geometry — e.g. a width-less `NETS`-section item, which this pass never supplies tech-LEF widths for) whenever the scan was attempted, and `null` when it was not — no DEF was handed in, or the PDK family is not ASAP7 (`status`/`reason` above then say so), so "measured, zero patches" stays distinguishable from "never measured" the way `min_area_repair` keeps a `"skipped"` pass from reading as clean. `rules` — one entry per deck rule id with a non-zero count: `rule`, `layer`, `threshold_nm`, `violations`, the `via_pads`/`router_fill` subsets, and `markers`/`markers_truncated` (issue #7405, additive; no `schema_version` bump, the same additive-field precedent as `router_fill`/`router_fill_scan`): one marker per hit — `box_um` (`[left, bottom, right, top]`: the edge pair's bounding box, clipped by the check's own projection metric to the fragments that face each other, in **microns** in top-cell coordinates and therefore independent of the layout dbu) plus that pair's own `via_pad`/`router_fill` flags, evaluated by the same interacting predicates as the subset counts so per-marker flags and counts cannot disagree — sorted by box for determinism and capped at 200 per rule entry, with `markers_truncated: true` when the cap cut the list; `violations` and the subset counts stay full and uncapped, so a hit-heavy report carries a bounded, attributable sample instead of a bare count. This is a **targeted measurement, not a deck run** (it loads no `.drc` script and needs no `klayout` binary): only `M1`–`M3` and only the tip family — not `S.1` (side-to-side), `S.6` (corner-to-corner), widths, areas or enclosures — and attribution is geometric, so it cannot tell a pad's own tip edge from a routed wire edge abutting that pad. The packaged ASAP7 deck ([`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) stays the signoff verdict; the two agree rule-for-rule on the tip family (`tests/test_place_and_route_via_tip.py` runs the real deck as the oracle). Cost is a few edge checks per layer: 2.1 s on the in-repo ASAP7 canary block (`blocks/asap7-ucie-phy`, 23 x 44 um, 52,747 instances), where it counts 142 tip violations, 135 of them on `VIA_*` landing pads — the same counts the real deck reports for those four rules on that layout. Because the rules are conditioned on a 36.25 nm edge length, a layout coarser than the deck's own 0.25 nm dbu cannot express the bound exactly — the asap7 default `gds_path` is written at that dbu (issue #12081); a request that overrides `output_dbu_um` coarser gets counts rounded to the coarser grid. |
 | `pin_conductor` | object \| null | Additive field (issue #5700); no `schema_version` bump. `null` unless `stage_reached` is `"route"`. Reports whether the DEF→GDS merge drew each top-level DEF `PINS` rectangle on its routing layer's **conductor** `(layer, datatype)` as well as its pin purpose — see "Top-level pins on the conductor layer" below. `status` — `"staged"` (a derived layer map was applied; `layers[]` lists each affected layer as `layer_name`, `layer`, `datatype` — the conductor pair the pin is now also drawn on), `"unchanged"` (no layer declares `NET` and `PIN` purposes on separate lines, so the PDK map was applied as-is) or `"skipped"` (`reason` says why, e.g. no layer map resolved). The derived map is a throwaway file: `layer_map.path`/`resolution` keep naming the PDK's own map, byte-identical to before, and no host path is added to the response, so `--portable-paths` needs no rewriting for this field. |
@@ -7961,14 +8023,71 @@ other `tip_check` rule count and repair counter was unchanged, only M1 differed
 and no M1 polygon was joined or split. Packaged-deck runs on windows reaching
 400 nm past each of the 77 stubs differed in `M1.S.3` alone.
 
+<a id="asap7-same-pin-notch-issue-12600"></a>
+**A landing pad that re-enters its own pin's notch (`M1.S.5`, issue
+[#12600](https://github.com/2AMLogic/klayout-tools/issues/12600)), repaired at
+the merge.** On `AO21x2_ASAP7_75t_R` the output pin's arm leaves its foot
+31 nm above the foot's lower end, so the foot has a 31 nm edge at x = 294 nm
+(cell coordinates) under the arm's underside at y = 69 nm. A `VIA12` M1 pad on
+the arm, at x 315–333 nm, y 61–83 nm, hangs 8 nm below the arm and leaves an
+8 nm edge facing that foot edge 21 nm away, where `M1.S.5` requires 31 nm.
+Landings 9 nm and 18 nm further west give the same pair 12 nm and 3 nm apart.
+The router does not see it, and the pad cannot give way: trimmed to the arm it
+uncovers the V1 cut (`V1.AUX.1`), and trimmed to the cut it keeps the pair and
+loses the cut's enclosure (`V1.M1.EN.1`).
+
+Both edges bound the one pin, so the merge fills the gap between them, the
+marker's own box, with top-level M1 and counts it in
+`via_pad_trim.m1_landing_notches_filled`. When no extension resolves a tip
+pair, the merge checks all four conditions before filling the gap.
+
+- A rectangular pad on a top-level via encloses one V1 cut. Its side must
+  overlap one of the two edges for a positive length where they face each
+  other. A pad farther along the wire, a single point of contact, a nested
+  via, a V0-only pad or a multi-cut pad cannot qualify the notch.
+- Both edges belong to the same M1 polygon. The fill must meet no other
+  conductor and enclose no hole.
+- The fill meets no passive marker, M1 label or cut, except that it may abut
+  a V0 or V1 already inside that polygon (here the V0 under the foot and the
+  landing's own V1).
+- The local `M1.W.1` and `M1.S.1`–`S.6` checks are clear afterwards.
+
+Otherwise the hit stays in `tip_check`. No request field controls it, and
+`--from-def` applies it to a committed routed DEF. On `AO21x2` the three
+landings, upright and mirrored, each went from one `M1.S.5` marker to a
+clean deck run. This held for the library cell with all its layers and for
+the M1 fixture in `tests/test_place_and_route_via_tip_notch.py`. The
+2027-01-02 runs used KLayout 0.30.12 and the packaged `asap7.drc`
+(SHA-256 `8f7edc4d0b4926d1234bd3d39d54a37a9fddd58779f620707a187453b8b6095d`).
+
+The rule is not specific to `M1.S.5`. A pad that faces its own conductor
+across a notch is filled the same way when the pair is `M1.S.2` or `M1.S.4`,
+which covers the `AOI21xp33` shape of the pin-flange class below and a routed
+notch whose lip cannot be extended
+(`tests/test_place_and_route_via_pad_neighbors.py`). A pair whose two edges
+are on different conductors is never filled.
+
+Running the via-pad pass over the committed `blocks/asap7-riscv-core`
+`cve2_top.gds` with `via_pad_max_placements` raised, before and after this
+change on the same input (2027-01-02): `m1_landing_notches_filled` 156, with
+`M1.S.2` 572 → 448 (pad-attributed 124 → 0), `M1.S.4` 1,543 → 1,542 and
+`M1.S.5` 31 → 0. No `tip_check` rule count rose and `M3.S.2` was unchanged.
+M1 kept its 165,551 polygons and no holes, so nothing was joined, split or
+enclosed, and V1 was unchanged. `m1_v1_enclosures_repaired` fell from 65,554 to
+65,399 with `m1_v1_enclosures_remaining` unchanged at 1,383; in the fixtures
+a fill is also its cut's missing enclosure. The other repair counters were
+unchanged.
+
 **A landing pad's overhang on a library pin: the pin-flange tip class (issue
 [#11090](https://github.com/2AMLogic/klayout-tools/issues/11090)), an accepted
-remainder.** The reporter of the second data point read its 23 tip markers
+remainder where the overhang faces another pin.** The reporter of the second data point read its 23 tip markers
 one by one in the merged GDS. Each lies inside one library cell instance,
-with a placed `VIA_VIA12` within 60 nm, and none has a merge-time repair. The
-class is recorded here as a remainder of the routed stream: `tip_check`
-reports it, `via_pad_trim` leaves it, and the place to prevent it is the
-router's choice of landing.
+with a placed `VIA_VIA12` within 60 nm, and at that pin none had a merge-time
+repair. The class is recorded here as a remainder of the routed stream:
+`tip_check` reports it, `via_pad_trim` leaves the pairs that face another pin,
+and the place to prevent them is the router's choice of landing. The third
+shape below faces its own pin, and since
+[issue #12600](#asap7-same-pin-notch-issue-12600) the merge fills that notch.
 
 *How the landing gets there.* An 18 nm cell pin bar has an edge, not its
 centre, on an M1 track (site 54, M1 pitch 36). Pin access centres the V1 cut
@@ -7982,22 +8101,24 @@ figures ASAP7):
 | ---: | --- | --- |
 | 20 | `NAND2xp33`, `M1.S.2`, 1 × 18 nm, touches no pad | the output pin's flange edge, which the overhang cuts from 37 nm to 28 nm, 18 nm from the input pin's 37 nm bottom edge (25 nm required) |
 | 2 | `NAND2xp33`, `NOR2xp33`, `M1.S.4`, 27 × 2 nm, pad-touching | the output landing pad's 20 nm overhang edge and the 16 nm stub of the input pin's edge below its own landing pad, 27 nm apart (31 nm required) |
-| 1 | `AOI21xp33`, `M1.S.2`, 9 × 24 nm, pad-touching | the A2 landing pad's overhang edge and the underside of the same pin's arm, 24 nm apart (25 nm required) |
+| 1 | `AOI21xp33`, `M1.S.2`, 9 × 24 nm, pad-touching | the A2 landing pad's overhang edge and the underside of the same pin's arm, 24 nm apart (25 nm required); filled at the merge since #12600 |
 
 In the library the first row's two edges are 37 nm side edges 18 nm apart, a
 legal `M1.S.1`; the landing is what turns the flange edge into a tip edge.
 `NOR2xp33` draws a longer flange below its output bar, 77 nm after the cut,
 so it shows only the second marker.
 
-*Why the tip markers survive the merge.* The 18 × 22 nm M1 pad around the
-18 × 18 nm cut leaves at most 2 nm per side, so the shrink pass has no
-excess pad to remove. For `M1.S.2` and `M1.S.4`, the landing repair
+*Why the first two shapes survive the merge.* The 18 × 22 nm M1 pad around
+the 18 × 18 nm cut leaves at most 2 nm per side, so the shrink pass has no
+excess pad to remove. For `M1.S.2` and `M1.S.4`, the landing extension
 requires a complete side of a placed pad, as drawn in its `VIA_*` master.
 The pad-free pair consists of two library edges. In each pad-touching
 pair, the pad has merged into its pin and only part of its side faces the
 other edge. All three shapes also lack the top-level wire end that the
-wire-tip pass could retract. The enclosure fallback can still extend M1
-beside a cut where the addition preserves those edge pairs.
+wire-tip pass could retract. The notch fill needs both edges on one
+conductor: that holds for the `AOI21xp33` pair, which it fills, and not for
+the other two, whose edges belong to two pins. The enclosure fallback can
+still extend M1 beside a cut where the addition preserves those edge pairs.
 
 *Why not a repair that moves or adds metal.* One M2 track further along the
 bar the output landing leaves the flange edge whole and reports nothing; but
@@ -8035,23 +8156,28 @@ library itself is not vendored -- and places the tech LEF's `VIA12` at the
 issue's landings, as top-level instances. The pins alone report clean. With
 the landings, `tip_check` reports the three marker shapes in the table,
 in both upright and flipped rows. Two of the three `M1.S.2` pairs are
-pad-free. The remaining `M1.S.2` pair and the one `M1.S.4` pair touch pads.
+pad-free. The remaining `M1.S.2` pair, which is the `AOI21xp33` notch, and the
+one `M1.S.4` pair touch pads.
 
-The packaged deck (`82a03bff…`, KLayout 0.30.12) gives the following
-counts before and after `trim_via_pads`. The second row uses all six
-variants from #11090 with the public cells and top-level via instances.
+Both rows were re-measured on 2027-01-02 before and after `trim_via_pads`
+with the [#12600 notch fill](#asap7-same-pin-notch-issue-12600), KLayout
+0.30.12 and the same packaged `asap7.drc` (SHA-256 `8f7edc4d…`). The second
+row uses all six variants from #11090 with the public cells and top-level
+via instances.
 
 | Geometry | `M1.S.2` before → after | `M1.S.4` before → after | `V1.M1.EN.1` before → after |
 | --- | ---: | ---: | ---: |
-| Pin-outline fixture (each orientation) | 3 → 3 | 1 → 1 | 2 → 0 |
-| Six public-cell variants | 4 → 4 | 3 → 3 | 4 → 0 |
+| Pin-outline fixture (each orientation) | 3 → 2 | 1 → 1 | 2 → 0 |
+| Six public-cell variants | 4 → 3 | 3 → 3 | 4 → 0 |
 
-The #11085 enclosure fallback adds 2 nm of M1 beside the B and A2 cuts in
-the fixture. The two additions clear both enclosure markers. All four tip
-boxes and their `via_pad` flags survive, and the deck reports no other rule.
-The six-variant stream likewise keeps its seven tip boxes, four pad-touching
-and three pad-free. The pad-shrink, landing-pair extension and wire-tip
-retraction counters are zero on both geometries.
+The #11085 enclosure fallback adds 2 nm of M1 beside the B cut in the fixture, and
+the fill of the `AOI21xp33` notch (`m1_landing_notches_filled` 1) is also the
+A2 cut's missing enclosure. Together they clear both enclosure markers and
+the A2 pin's `M1.S.2`. The other three tip boxes and their `via_pad` flags
+survive, and the deck reports no other rule. The six-variant stream likewise
+loses only the `AOI21xp33` box and keeps six tip boxes, three pad-touching
+`M1.S.4` and three pad-free `M1.S.2`. The pad-shrink, landing-pair extension
+and wire-tip retraction counters are zero on both geometries.
 
 **Why a refused edit remains.** Both enclosure counters cover only eligible
 placements: top-level instances of a `VIA_*` master whose one rectangular V1
@@ -8071,8 +8197,8 @@ left, gains only the 2 nm right end (`m1_v1_enclosures_repaired` 1,
 drops exactly that landing's `V1.M1.EN.1` marker. With an M1 neighbour, a
 V0, a V1, a resistor marker, a capacitor marker or an M1 label on each
 candidate site, it gains nothing (`repaired` 0, `remaining` 2) and its M1 is
-unchanged. The tip extensions are refused by the same guards. `M1.S.2` and
-`M1.S.4` pairs are eligible only on complete sides of such landings:
+unchanged. The same guards apply to tip extensions. Extending a landing for
+`M1.S.2` or `M1.S.4` requires a complete side of the landing.
 `tests/test_place_and_route_via_tip_repair.py` leaves an `M1.S.4` pair in
 `tip_check` with `m1_landing_pairs_extended: 0` when a V0 sits on each side
 the landing could grow toward, and on the public UCIe slice all 24 `M1.S.4`
@@ -8086,8 +8212,12 @@ just part of a recessed pad side. In
 (`tests/test_place_and_route_via_pad_neighbors.py`), a lip opposite 9 nm of
 exposed pad gains one extension (`m1_landing_pad_wire_pairs_extended` 1) and
 loses its target `M1.S.5` marker. If a V0 cut, passive marker or M1 label
-sits on the extension, or the pad's cut is inset, its via is nested under
-another cell, or the wire is split, M1 is unchanged and the marker stays.
+blocks the extension, or the pad's cut is inset, the merge instead fills
+the notch (`m1_landing_notches_filled` 1). The fill clears both `M1.S.5`
+and the cut's enclosure violation. With a nested via, M1 stays unchanged
+and the marker remains. With a split wire, the edges belong to separate
+conductors, so the marker remains even though the enclosure repair adds
+a 3 nm strip above the cut (`m1_v1_enclosures_repaired` 1).
 
 **The paired case (issue #9335): a tip marker that blocks the enclosure.**
 The two refusals can be one failure. The enclosure check is "no local M1
@@ -8133,7 +8263,7 @@ the retraction its turn: a landing the relaxed check repaired would leave
 `tests/test_place_and_route_via_tip_repair_paired.py` pins that order: with a
 wire end 22 nm above the landing, the tip is still cut back and the deck is
 clean. But when the marker in the window is between two pins of one master,
-or between a landing pad's edge and a master pin's edge, neither add-only
+or between a landing pad's edge and a different pin's edge, neither add-only
 repair takes the pair and no top-level wire end faces the landing, so the
 refusal never lifts although the enclosure addition is legal on its own
 ([reported in #11085](https://github.com/2AMLogic/klayout-tools/issues/11085)
@@ -8156,9 +8286,10 @@ pair between two pins of one master. The strict repair refuses it
 2 nm its right side is short of (`m1_v1_enclosures_repaired` 1,
 `m1_v1_enclosures_remaining` 0, `m1_landing_wire_tips_retracted` 0), and the
 packaged deck reports `V1.M1.EN.1` and `M1.S.2` before and the same
-`M1.S.2` after. Likewise, in `test_routed_notch_opposite_exposed_part_of_via`
-an obstructed notch now gains the pad's 5 nm side beside it while the lip
-stays with its `M1.S.5` marker, and the deck gains nothing.
+`M1.S.2` after. In the split-wire case of
+`test_routed_notch_opposite_exposed_part_of_via`, the pad likewise gains
+its 5 nm enclosure while the lip keeps its `M1.S.5` marker. The deck
+reports no new marker.
 
 The reported block's geometry was not available here, so which guard left
 each of its 269 remaining placements short is not attributed:
@@ -10231,6 +10362,11 @@ klt place-and-route request.json --job-status klt-par-21e626e21a04 --format json
 # 3. Wait for the job, install its artifacts, report as a blocking run would.
 klt place-and-route request.json --backend batch \
     --attach .klt/place-and-route/par-submit.json
+
+# 3b. The same from another checkout or host, which has no manifest: the job
+#     id and the `request_sha256` that step 1 printed.
+klt place-and-route request.json --backend batch \
+    --attach klt-par-21e626e21a04 --request-sha256 REQUEST_SHA256
 ```
 
 | Flag | Does | Never |
@@ -10238,6 +10374,7 @@ klt place-and-route request.json --backend batch \
 | `--submit-only` | The blocking run's preflight, upload and launch (and `--wait-for-capacity`), then writes `.klt/place-and-route/par-submit.json` and exits `0`. | Poll, collect or install anything. |
 | `--job-status JOB_ID` | One status read, the one `klt sim --job-status` makes. The payload is `klt sim --job-status`'s (`state`, `terminal`, `instance`, `running_seconds`, `stale`, ...). Exit `0` whenever the read succeeded, whatever state the *job* is in. | Submit, launch or collect. |
 | `--attach MANIFEST` | Waits for the manifest's job (bounded by `request.batch.poll_timeout_s`), installs its artifacts into `.klt/place-and-route/` — a failed job's partial stage tree into `failed-<job_id>/` there, see below — and emits the report a blocking run emits, `environment.remote` included; the exit code is the blocking run's (`0` ok, `1` failed or a confirmed open). | Launch a job, or run OpenROAD here. |
+| `--attach JOB_ID --request-sha256 DIGEST` | The same collection where the manifest is not available: the job is named by its id, and the request must hash to the digest the submit printed (issue #12597; see "Collecting without the manifest" below). | Launch a job, run OpenROAD here, or write a manifest. |
 
 `--submit-only` and `--attach` take the **same request** and `--backend batch`
 (`--pdk` too, when the submit used it); `--job-status` takes the request for
@@ -10252,12 +10389,16 @@ the bucket, region and profile it resolves.
 | `job_id`, `job_uri` | The fleet job; read it with `--job-status`. |
 | `bucket`, `region`, `jobs_prefix` | Where it was submitted. |
 | `launched_at` | UTC launch time. |
-| `request_sha256` | Digest of the flow-defining request (below). |
+| `request_sha256` | Digest of the flow-defining request (below). Save it with `job_id` to collect from another checkout. |
 | `manifest_path` | The `par-submit.json` to pass to `--attach`. |
 | `target_stage` | The stage the job runs through. |
 
-**The manifest** is the only state the two sessions share, so a new session
-needs nothing but it and the request file. It holds `schema_version`, `job_id`,
+The text output prints the same `job_id` and `request_sha256`, and both
+collect commands.
+
+**The manifest** holds everything a later session in the same checkout needs
+besides the request file. A session that cannot reach it collects with the job
+id and the digest instead ("Collecting without the manifest" below). It holds `schema_version`, `job_id`,
 `bucket`, `region`, `jobs_prefix`, `launched_at`, `request` (the request's file
 name), `request_sha256`, `deck_content_hash`, `repair_deck_hashes`, `hdl_toplevel`, `target_stage`,
 `image_profile` and the requested `job_timeout_s` (`null` for the default).
@@ -10291,15 +10432,92 @@ the bucket, region and jobs prefix must match the submitted job.
 
 | `error.code` | When |
 | --- | --- |
-| `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
-| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, `repair_deck_hashes`, `image_profile` or `job_timeout_s`, or names a job id outside `[A-Za-z0-9._-]`. |
-| `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. |
+| `par_async_unsupported` | Refused before anything is uploaded: `--submit-only` with `--attach`, `--job-status`, `--check`/`--rerun`, `--from-def` or `--resume`; `--request-sha256` without `--attach`, or with `--submit-only` or `--job-status`; either flag with a multi-corner `pdk.rebuild_corners`, `request.outputs.dir`, or a run that resolves to the local backend (an explicit `--backend local`, or a host-default `$KLT_SIM_BACKEND=batch` keeping a single unit local: pass `--backend batch`); `--attach` or `--job-status` with `--wait-for-capacity` (they launch nothing); `--job-status` with a local backend. |
+| `par_manifest_invalid` | The manifest cannot be read, is not JSON, has another `schema_version`, lacks a required field, has an invalid `deck_content_hash`, `repair_deck_hashes`, `image_profile` or `job_timeout_s`, or names a job id outside `[A-Za-z0-9._-]`. Also a `--request-sha256` value that is not 64 lowercase hex digits. |
+| `par_manifest_mismatch` | The request's `request_sha256` or the resolved fleet config differs from the manifest's. With `--request-sha256`: the request does not hash to the digest, it names another image profile than the job was submitted with, the digest the job recorded at submit is another one, or the job's own record is not a place-and-route submit of this request (or, for a job that recorded no digest, does not settle that). |
+| `batch_job_id_invalid` | `--job-status`, or `--attach` with `--request-sha256`, was given an id outside `[A-Za-z0-9._-]` (a manifest path, for one). |
+| `batch_unknown_job` | `--attach` with `--request-sha256`: the resolved bucket and jobs prefix hold no `job.json` for the id (never submitted, another bucket, profile or region, or expired). |
 | `par_manifest_write_failed` | The job launched but its manifest could not be written. |
 | `batch_poll_timeout` | `--attach` waited out `request.batch.poll_timeout_s`; the job may still finish and the manifest stays valid, so attach again later. |
 
 Every other batch failure (`batch_job_failed`, `batch_deck_mismatch`,
 `batch_no_capacity`, ...) carries its usual code, from `--submit-only` or
 `--attach` alike, and nothing ever falls back to a local OpenROAD run.
+
+##### Collecting without the manifest (`--attach JOB_ID --request-sha256 DIGEST`, issue #12597)
+
+`par-submit.json` is written under the submitting checkout's
+`.klt/place-and-route/`, which is neither uploaded nor committed. A job that
+runs for hours is often collected somewhere else: on another host, or in a
+fresh worktree that has the request and fleet access but not that file.
+Collect it there with two values from the submit:
+
+```bash
+# Session 1, checkout A: submit, and save `job_id` and `request_sha256`.
+klt place-and-route request.json --backend batch --submit-only --format json
+
+# Session 2, checkout B: the same request and fleet settings, no `.klt/`.
+klt place-and-route request.json --job-status klt-par-21e626e21a04
+klt place-and-route request.json --backend batch --format json \
+    --attach klt-par-21e626e21a04 --request-sha256 REQUEST_SHA256
+```
+
+**Save at submit:** `job_id` and `request_sha256`. Nothing else is needed: not
+the bucket, region, jobs prefix or `job_uri`, and no hand-written manifest.
+
+**Session 2 needs** the request document, the fleet settings the submit used
+(`request.batch`, `KLT_BATCH_*` or `batch-fleet.env`, as for `--job-status`),
+and `--pdk` when the submit passed it. The request's input files are not
+read, but its paths are hashed. Absolute `netlist`, macro `lef` and `gds`, and
+floorplan `def_path` values are hashed relative to the request file's
+directory, so a byte-for-byte copy that names checkout A's absolute paths is
+another request in checkout B and fails with `par_manifest_mismatch`. Write
+them relative to the request file, or rebase them onto checkout B. Every other
+path, a macro's `lib` or `liberty` included, is hashed as written: leave it
+unchanged. Artifacts are installed under checkout B's `.klt/place-and-route/`, the
+report, `environment.remote` and exit code are those of the manifest form,
+and no manifest is written. Without `--request-sha256`, `--attach` still
+takes a manifest path and nothing else; an id is not guessed at.
+
+Every check below runs before the job is polled or anything is installed:
+
+1. **The request against the digest.** The request's digest, computed as
+   described above, must equal `DIGEST`. That value comes from the submitting
+   session and is not recomputed from the job, so a changed `seed` or another
+   submit's digest fails with `par_manifest_mismatch` before the fleet is
+   read. `threads`, the poll interval and the other `batch` fields may differ.
+2. **The job exists.** The bucket, region and jobs prefix resolve from the
+   request and the environment. An id they do not hold fails at once with
+   `batch_unknown_job`, instead of being polled until the budget runs out.
+   The settings are resolved once: the job is polled and collected from where
+   its record was read, even if `batch-fleet.env` changes meanwhile. Nothing is
+   launched, so the published runner's klt version is not checked. An image
+   published after the submit does not stop collection.
+3. **Profile and timeout.** The digest leaves `batch` out, so the image
+   profile and the job timeout are read from the job's own `job.json`
+   (`image_profile`, `timeout_seconds`). They apply where the request omits
+   them, as a manifest's saved values do: the report names the profile the
+   job ran on, and the default poll budget covers the submitted timeout. A
+   request that names another `batch.image_profile` fails with
+   `par_manifest_mismatch`. A `batch.job_timeout_s` it names is used as
+   given, as with a manifest.
+4. **The job is this request's.** The submit records its `request_sha256` with
+   the job, as `inputs/submit_identity.json`. It must equal `DIGEST`, so a job
+   id paired with another submit's digest fails with `par_manifest_mismatch`,
+   even when the two submits differ only in a macro file. So does an id that
+   names another verb's job. A job submitted by a klt that did not record the
+   digest is matched on its uploaded `inputs/request.json` instead: every
+   flow-defining field must agree. The upload rewrites macro file paths
+   (`./ram.lef` to `ram.lef`, for one), so if only `macros` differs the job is
+   refused as undecided. Collect it with the manifest.
+5. **Liberty decks.** There is no saved `deck_content_hash` or
+   `repair_deck_hashes`, so both are resolved on the collecting host with
+   `--pdk-root` or normal PDK discovery, as for a blocking run and for an
+   older manifest without those fields. A host that cannot resolve a deck
+   skips that comparison. A host whose PDK install differs from the fleet
+   image's fails with `batch_deck_mismatch` after the job ends: point
+   `--pdk-root` at the matching install, or collect with the manifest. The
+   runner's confirmation of `pdk.repair_corners` is checked either way.
 
 #### What a failed job recovers (issue #11572)
 
