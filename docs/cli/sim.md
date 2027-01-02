@@ -10021,6 +10021,10 @@ original body unchanged, including the repository spelling, estimate and wait.
 current admission for that ID and asks the service to cancel it. It prints
 `cancel recorded` only after the service acknowledges that job's cancel.
 The fleet's launcher handles stopping the job.
+A shard map or set manifest lists jobs of the `batch` backend only, so
+`--cancel <dir>/batch-shards.json` and `--cancel <dir>/set-manifest.json` go to
+the fleet even where `$KLT_SIM_BACKEND` is `batch-service`. They need the access
+`batch` needs, and are a usage error (exit `2`) with `--backend batch-service`.
 
 An expired request can be admitted again under the same ID. Every change
 names the admission it applies to. If the service reports
