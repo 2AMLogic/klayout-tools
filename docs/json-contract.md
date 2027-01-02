@@ -6689,6 +6689,44 @@ exception noted under [Success shape](#success-shape). `broker` is the URL
 the commands under test are given. A store that cannot start exits `1` with
 the shared error envelope and `error.code: "test_store_failed"`.
 
+### `klt artifact verify` presence reports and stopped runs (issue #12599)
+
+Two additive outputs of `klt artifact verify`
+([`docs/cli/artifact.md`](cli/artifact.md#quick-presence-check---presence-issue-12599)).
+A full verify that completes is unchanged: its report, its text and its exit
+codes are what they were, and no `schema_version` moves.
+
+- **`verify --presence` report.** The shape of a verify report with `mode:
+  "presence"` and a new top-level `rehashed: false`. `mode` gains that one
+  value: it was `"store"`, `"local"` or `"test_store"`. A row's `status` is
+  `ok`, `missing`, `size_mismatch` (with `stored_size`) or `key_mismatch`,
+  and `ok` means present under the exact key with the recorded size, not
+  re-hashed. Against a test store `mode` is `"test_store"` and `rehashed:
+  false` remains. Exit `0` or `3` as for a full verify.
+- **`error.partial`.** The error envelope of a broker-backed verify that
+  stopped after checking at least one entry carries `partial: {incomplete:
+  true, entry_count, checked_count, failed_count, entries: [...]}`.
+  `entry_count` is the number of entries the run set out to check, so it
+  differs from `len(entries)`; the rows are report rows. A stopped presence
+  check adds `rehashed: false` to the block. The error's own `code`,
+  `message` and other fields are unchanged, and an error met before any
+  entry was checked has no `partial`. The standalone `artifact_verify.py`
+  writes the same envelope.
+- **`error.code: "interrupted"`.** SIGINT or SIGTERM during a broker-backed
+  verify, with `error.signal` naming it. The process exits `128` plus the
+  signal number (`130`, `143`), the status a shell reports for a process the
+  signal killed. As with exit `1`, **stdout is empty**: these two codes are
+  not the "a report was emitted" class of [Exit codes](#exit-codes), and
+  before this change the same signals ended the process with the same shell
+  status and nothing written.
+
+A consumer that takes `klt artifact verify` reports as evidence of re-hashed
+bytes must require `mode: "store"`, as `klt signoff` does for
+[offline item 2](cli/signoff.md#grading-a-store-held-layout-offline). A
+presence report and a stopped run's error both fail that test. `klt signoff`
+also rejects a document that carries `rehashed`, `incomplete`,
+`checked_count` or `partial` at its top level, whatever its `mode`.
+
 ## Static typing of the envelope
 
 The envelope modules (`klayout_tools.cli.output`,
