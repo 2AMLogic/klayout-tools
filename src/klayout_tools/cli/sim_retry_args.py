@@ -49,4 +49,20 @@ def add_resume_args(sim_parser: argparse.ArgumentParser) -> None:
             "every request. See docs/cli/sim.md."
         ),
     )
+    sim_parser.add_argument(
+        "--refresh-instance-time",
+        dest="refresh_instance_time",
+        action="store_true",
+        default=False,
+        help=(
+            "with --resume, re-report a completed batch corner run and read the "
+            "fleet's launch and completion records again for every job of the "
+            "run, replaced ones included, so environment.remote.instance_time "
+            "covers records written since the run was collected (issue #12613). "
+            "Launches nothing and changes no corner or verdict; refused unless "
+            "-o holds a completed run (batch-complete.json). The readings are "
+            "saved there for a later plain --resume, which makes no fleet call. "
+            "See docs/cli/sim.md 'Instance time and estimated cost'."
+        ),
+    )
     add_slice_args(sim_parser)

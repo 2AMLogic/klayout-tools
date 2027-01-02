@@ -328,6 +328,7 @@ def submit_batch_shards(
     keep_artifacts: bool,
     want_waveforms: bool,
     manifest: sim_batch._ShardManifest,
+    declared_hosts: int,
     staged: sim_staging.StagedNetlist,
     job_bound_s: float,
     request_dir: str | None = None,
@@ -342,7 +343,8 @@ def submit_batch_shards(
     (:func:`~.sim_batch_submit_dispatch.dispatch_corner_shards`); shards already
     launched stay recorded and keep running.
     """
-    from .sim_batch_complete import discard_record
+    from .sim_batch_complete import record_path
+    from .sim_batch_history import begin_submit
 
     refuse_unknown_states(manifest)
 
@@ -422,7 +424,12 @@ def submit_batch_shards(
                 "so this submit launched nothing; make it writable and retry",
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
-        discard_record(os.path.dirname(manifest.path))
+        begin_submit(
+            manifest,
+            request,
+            declared_hosts,
+            record_path(os.path.dirname(manifest.path)),
+        )
         enable_error_report()  # also when every upload is already there
         dispatch_corner_shards(config, manifest, shards, upload_copies, runner)
     identities = [

@@ -24,6 +24,7 @@ _OTHER_MODES = (
     ("--op-lint", "op_lint"),
     ("--resume", "resume"),
     ("--retry-errored", "retry_errored"),
+    ("--refresh-instance-time", "refresh_instance_time"),
 )
 _LOOKUP_CONFLICTS = (
     *_OTHER_MODES,

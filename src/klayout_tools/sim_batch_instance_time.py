@@ -17,7 +17,9 @@ result as ``instance_time``.
   and reports records written since.
 - **Only for the jobs an invocation followed.** A job an earlier invocation
   finished is not touched again, and a run replayed from its completion
-  record is re-emitted as recorded, with no fleet access at all.
+  record is re-emitted as recorded, with no fleet access at all --
+  unless the caller asks for the run's records again
+  (:mod:`klayout_tools.sim_batch_instance_refresh`).
 - **A resumed run sums the whole run.** The jobs earlier invocations followed
   count with the reading each of those kept, and one without a reading is
   unknown, so a resume never presents its own jobs as the run's total.
@@ -214,10 +216,7 @@ def attach(
     wanted = {j: s for j, s in states.items() if only is None or j in only}
     if not wanted:
         return None
-    try:
-        read = _read_all(wanted, resolve, runner, bool(remote.get("interrupted")))
-    except Exception:  # accounting never decides a run
-        read = {job_id: unknown_job("ledger_unreadable") for job_id in wanted}
+    read = _read_ledgers(wanted, resolve, runner, bool(remote.get("interrupted")))
     jobs: _Jobs = []
     for position, block in zip(positions, blocks, strict=True):
         job_id = _job_id(position)
@@ -293,6 +292,19 @@ def _own_reading(entry: Any, kept: dict[str, dict[str, Any] | None]) -> Any:
     own = {key: value for key, value in entry.items() if key != FIELD}
     reading = kept.get(entry.get("job_id", ""))
     return own if reading is None else {**own, FIELD: copy.deepcopy(reading)}
+
+
+def _read_ledgers(
+    states: dict[str, Any],
+    resolve: Callable[[], BatchConfig] | None,
+    runner: remote_transport.CommandRunner | None,
+    interrupted: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """The reading of each job in ``states``, by job id. Never raises."""
+    try:
+        return _read_all(states, resolve, runner, interrupted)
+    except Exception:  # accounting never decides a run
+        return {job_id: unknown_job("ledger_unreadable") for job_id in states}
 
 
 def _read_all(

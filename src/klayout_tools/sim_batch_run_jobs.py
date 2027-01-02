@@ -65,7 +65,8 @@ def retain(row: dict[str, Any], observed: dict[str, Any]) -> None:
     record = {k: v for k, v in observed.items() if k not in _NOT_JOB_FIELDS}
     prior = row.get(RECORD)
     record.pop(FIELD, None)
-    reading = better_reading(reading_of(observed), reading_of(prior))
+    kept = reading_of(prior) or reading_of(row)
+    reading = better_reading(reading_of(observed), kept)
     if reading is not None:
         record[FIELD] = copy.deepcopy(reading)
     if isinstance(prior, dict):
@@ -79,6 +80,15 @@ def retain(row: dict[str, Any], observed: dict[str, Any]) -> None:
                 record.pop("client_status_terminal_at", None)
         record = {**prior, **{k: v for k, v in record.items() if v is not None}}
     row[RECORD] = copy.deepcopy(record)
+
+
+def keep_reading(row: dict[str, Any], reading: dict[str, Any]) -> None:
+    """Keep a later instance-time ``reading`` of ``row``'s job (issue #12613).
+    A reading is no record of the job: one without a record keeps it beside,
+    and stays ``record_status: "unknown"``."""
+    record = row.get(RECORD)
+    target = record if isinstance(record, dict) else row
+    target[FIELD] = copy.deepcopy(reading)
 
 
 def _named_units(corners: list[dict[str, Any]]) -> tuple[Counter[str], int]:
@@ -111,7 +121,9 @@ def listing(
         row = rows.get(job_id, {})
         record, status = row.get(RECORD), RECORD_OBSERVED
         if not isinstance(record, dict):
-            record, status = _UNKNOWN_RECORD, RECORD_UNKNOWN
+            reading = reading_of(row)
+            record = _UNKNOWN_RECORD | ({FIELD: reading} if reading else {})
+            status = RECORD_UNKNOWN
         jobs.append(
             {
                 **copy.deepcopy(record),

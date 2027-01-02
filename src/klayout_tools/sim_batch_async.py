@@ -150,10 +150,8 @@ def submit_only(
     With ``artifacts_dir``, a single job needs a receipt before launch
     (#10591). Until then the submit record keeps the job ID. The token is
     stored with the job (#10745), and receipt completion is best-effort.
-    A split from the batch config or hosts writes a shard map and returns
-    ``sharded``, ``shards`` and ``manifest_path`` in place of ``job_id``.
-    A retry uses the map's recorded plan. The ceiling assessment describes
-    the largest shard, and either receipt can carry runner diagnostics.
+    A split (batch config or hosts) writes a shard map and returns ``sharded``,
+    ``shards`` and ``manifest_path`` for ``job_id``. A retry uses the map's plan.
     """
     sim_batch_submit_record.check_submit_token(  # before anything is staged
         submit_token, submit_only=True, dry_run=False
@@ -161,6 +159,7 @@ def submit_only(
     config = resolve_batch_config(
         request, corner_count=len(corner_points), timeout_s=timeout_s, for_launch=True
     )
+    declared_hosts = hosts or 1
     manifest = open_submit_manifest(
         artifacts_dir, shard_fingerprint, config, request, runner=runner
     )
@@ -201,6 +200,7 @@ def submit_only(
             want_waveforms=want_waveforms,
             request_dir=request_dir,
             manifest=manifest,
+            declared_hosts=declared_hosts,
             runner=runner,
             job_ceiling=job_ceiling,
             staged=staged,
@@ -255,6 +255,7 @@ def _submit_sharded(
     want_waveforms: bool,
     request_dir: str | None,
     manifest: sim_batch._ShardManifest,
+    declared_hosts: int,
     runner: remote_transport.CommandRunner | None,
     job_ceiling: dict[str, Any],
     staged: StagedNetlist,
@@ -271,6 +272,7 @@ def _submit_sharded(
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
             manifest=manifest,
+            declared_hosts=declared_hosts,
             request_dir=request_dir,
             runner=runner,
             staged=staged,

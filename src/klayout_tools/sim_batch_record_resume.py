@@ -44,12 +44,16 @@ def prepare(
     artifacts_dir: str,
     corner_points: list[CornerPoint],
     pre_completed: dict[str, dict[str, Any]],
+    refresh: bool = False,
     **resume_kwargs: Any,
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
-    """Recover earlier results, select retries, and capture their report fields."""
+    """Recover earlier results, select retries, and capture their report fields.
+    ``refresh`` marks a completed run's replay to read its instance time again
+    (issue #12613)."""
     from .sim_batch_complete import reuse_or_harvest
     from .sim_batch_errored_retry import environment, record_error, reopen
     from .sim_batch_history import REDISPATCH
+    from .sim_batch_instance_refresh import REFRESH
     from .sim_checkpoint_file import CheckpointWriteError
 
     try:
@@ -60,6 +64,7 @@ def prepare(
             artifacts_dir=artifacts_dir,
             corner_points=corner_points,
             pre_completed=pre_completed,
+            refresh=refresh,
             **resume_kwargs,
         )
         selected = reopen(
@@ -79,6 +84,8 @@ def prepare(
     if record is not None and not offline:
         # Units are dispatched, so this is the run's next round (#10610).
         history = {**(history or {}), REDISPATCH: True}
+    if refresh:
+        history = {**(history or {}), REFRESH: True}
     return version, remote, history, environment(retry_errored, selected, checkpoint)
 
 
