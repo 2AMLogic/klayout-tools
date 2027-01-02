@@ -18,6 +18,7 @@ from .sim_measurement_kind import discard_rawfile
 
 OPTION = "report_terminals"
 FEATURE = f"options.{OPTION}"
+_FILENAMES = (listing.FILENAME, listing.LOGICAL_FILENAME)
 
 # An older development build can have the same release prefix but silently
 # ignore the option. Require the worker to reject a malformed selection.
@@ -73,36 +74,30 @@ def _validate_paths(names: Any) -> tuple[str, ...]:
 
 
 def control_lines(names: tuple[str, ...]) -> list[str]:
-    return [listing.COMMAND] if names else []
+    return [listing.COMMAND, listing.LOGICAL_COMMAND] if names else []
 
 
 def clear_stale(names: tuple[str, ...], corner_dir: str) -> None:
     """Never report an old listing if a new run fails before .control."""
-    if names:
+    for name in _FILENAMES if names else ():
         with contextlib.suppress(FileNotFoundError):
-            os.remove(os.path.join(corner_dir, listing.FILENAME))
+            os.remove(os.path.join(corner_dir, name))
 
 
 def capture(names: tuple[str, ...], corner_dir: str) -> listing.Expanded | None:
     if not names:
         return None
-    path = os.path.join(corner_dir, listing.FILENAME)
-    expanded = listing.read(path)
-    discard_rawfile(path)
+    paths = [os.path.join(corner_dir, name) for name in _FILENAMES]
+    expanded = listing.read(paths[0])
+    expanded.hierarchy = listing.read_hierarchy(paths[1])
+    for path in paths:
+        discard_rawfile(path)
     return expanded
 
 
-# Fixed node counts exclude values, gains, controlling source names, etc.
-# A coupling K references inductors and has no node terminals of its own.
-_FIXED = {
-    **dict.fromkeys("bcfhilrvw", 2),
-    **dict.fromkeys("juz", 3),
-    **dict.fromkeys("egosty", 4),
-    "k": 0,
-}
 # These take optional nodes (substrate, temperature) before the model.
 # A conventional MOS needs four nodes even if its bulk names a bin family.
-_REQUIRED = {"d": 2, "m": 4, "q": 3}
+_OPTIONAL_NODES = "dmq"
 # The MOS levels whose fourth node is the bulk. It is the back gate of an SOI
 # level and the junction temperature of a VDMOS, a model type of its own.
 _BULK_LEVELS = frozenset({0, 1, 2, 3, 4, 5, 6, 8, 9, 14, 49, 54, 68, 73})
@@ -137,25 +132,27 @@ def _model_card(name: str, kind: str, expanded: listing.Expanded) -> str | None:
     return expanded.bins.get(name) if kind == "m" else None
 
 
-def _model_index(kind: str, tokens: list[str], expanded: listing.Expanded) -> int:
+def _model_index(element: listing.Element, expanded: listing.Expanded) -> int:
+    kind, tokens = element.kind, element.fields
     # A VDMOS without temperature nodes can name its model after the source.
     if kind == "m" and len(tokens) > 3:
         if expanded.model_types.get(tokens[3].lower(), "").startswith("vdmos"):
             return 3
-    if kind in _REQUIRED:
-        for i in range(_REQUIRED[kind], len(tokens)):
+    if kind in _OPTIONAL_NODES:
+        # Like ngspice, take the first model after the required nodes.
+        for i in range(listing.NODE_COUNTS[kind], len(tokens)):
             if _model_card(tokens[i], kind, expanded):
                 return i
     # OSDI N and XSPICE A cards always end with the model.
-    return len(tokens) - 1
+    return len(element.positional) - 1
 
 
 def _nodes_and_model(
     element: listing.Element, expanded: listing.Expanded
 ) -> tuple[Sequence[str | None], str | None]:
     kind, tokens = element.kind, element.positional
-    if kind in _FIXED:
-        count = _FIXED[kind]
+    if kind in listing.NODE_COUNTS and kind not in _OPTIONAL_NODES:
+        count = listing.NODE_COUNTS[kind]
         model = None
         if kind in "rcl":
             # A passive may carry a value, a model, or both in either order.
@@ -165,9 +162,9 @@ def _nodes_and_model(
             at = count + int(kind == "w")  # W's controlling voltage source
             model = tokens[at] if at < len(tokens) else None
         return tokens[:count], model
-    at = _model_index(kind, tokens, expanded)
-    nodes = tokens[:at]
-    model = tokens[at] if tokens else None
+    at = _model_index(element, expanded)
+    nodes = element.fields[:at]
+    model = element.fields[at] if tokens else None
     return (_xspice_nodes(nodes) if kind == "a" else nodes), model
 
 
@@ -181,11 +178,13 @@ def _roles(kind: str, model: str | None, expanded: listing.Expanded) -> tuple[st
     return names
 
 
-def _element(element: listing.Element, expanded: listing.Expanded) -> dict[str, Any]:
+def _element(
+    path: str, element: listing.Element, expanded: listing.Expanded
+) -> dict[str, Any]:
     nodes, model = _nodes_and_model(element, expanded)
     names = _roles(element.kind, model, expanded)
     return {
-        "path": element.path,
+        "path": path,
         "kind": element.kind,
         "model": model,
         "terminals": [
@@ -200,14 +199,20 @@ def _element(element: listing.Element, expanded: listing.Expanded) -> dict[str, 
 
 
 def _matches(
-    names: tuple[str, ...], expanded: listing.Expanded
-) -> dict[str, list[dict[str, Any]]]:
-    """Group in listing order, including both parent and child selections."""
+    names: tuple[str, ...], expanded: listing.Expanded | None
+) -> dict[str, list[dict[str, Any]]] | None:
+    """Group in listing order, including both parent and child selections.
+    None if any device has no known place, as it could belong to any of them."""
+    if expanded is None or not expanded.has_device_cards:
+        return None
     found: dict[str, list[dict[str, Any]]] = {name.lower(): [] for name in names}
     for element in expanded.elements:
-        for path in element.selectors():
+        paths = expanded.hierarchy.paths(element)
+        if not paths:
+            return None
+        for path in paths:
             if path in found:
-                found[path].append(_element(element, expanded))
+                found[path].append(_element(paths[-1], element, expanded))
     return found
 
 
@@ -220,12 +225,13 @@ def corner_fields(
     every selection unknown, distinct from a successful search with no hit."""
     if not names:
         return {}
-    if expanded is None or not expanded.has_device_cards:
+    found = _matches(names, expanded)
+    if found is None:
         diagnostics.append(
             {
                 "severity": "warning",
                 "code": "terminal_listing_unavailable",
-                "message": f"{FEATURE}: listing missing, incomplete or unreadable",
+                "message": f"{FEATURE}: listing missing, incomplete or ambiguous",
             }
         )
         return {
@@ -234,7 +240,6 @@ def corner_fields(
                 for name in names
             ]
         }
-    found = _matches(names, expanded)
     results = []
     for name in names:
         elements = found[name.lower()]

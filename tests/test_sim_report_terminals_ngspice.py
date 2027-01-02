@@ -113,7 +113,7 @@ def test_presolves_including_aborted_sweep(tmp_path, analysis, status):
     deck_path = Path(corner["artifacts"]["deck"])
     deck = deck_path.read_text()
     assert deck.index("listing expand") < deck.index(f"\n{analysis['kind']} ")
-    assert not list(deck_path.parent.glob("*.listing"))
+    assert not list(deck_path.parent.glob("netlist.expanded.l*"))
 
 
 def test_commas_separate_device_fields(tmp_path):
@@ -142,6 +142,43 @@ R2,in,0,1k
             {"position": 1, "name": "positive", "node": "in"},
             {"position": 2, "name": "negative", "node": "0"},
         ]
+
+
+def test_equals_signs_separate_device_fields(tmp_path):
+    """ngspice ends a node at "=" too, so `show rb` gives 1k for `Rb sub! 0=1k`."""
+    nodes = {
+        "M1 in in=0 sub! nm w=1u l=10u": ["in", "in", "0", "sub!"],
+        "M2 in in=0 7 pm": ["in", "in", "0", "7"],
+        "D1 0=7 dm": ["0", "7"],
+        "Rb sub! 0=1k": ["sub!", "0"],
+        "Rc sub! 0 = 1k": ["sub!", "0"],
+        "Rd in 0=1k rmod l=1u w=1u": ["in", "0"],
+        "Re 7 0 r = 1k": ["7", "0"],
+        "Cb in 0=1p": ["in", "0"],
+        "A1 11=12 inv": ["11", "12"],
+    }
+    models = ["nm", "pm", "dm", None, None, "rmod", None, None, "inv"]
+    path = _write(tmp_path, names=[card.split()[0] for card in nodes])
+    (tmp_path / "body.cir").write_text(
+        """\
+.model nm nmos level=1
+.model pm vdmos (vto=0.7 kp=1)
+.model dm d
+.model rmod r rsh=1
+.model inv d_inverter
+V1 in 0 1
+Vb sub! 0 -0.3
+"""
+        + "\n".join(nodes)
+        + "\n"
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    assert not corner["diagnostics"]
+    elements = [entry["elements"][0] for entry in corner["report_terminals"]]
+    found = [[t["node"] for t in e["terminals"]] for e in elements]
+    assert found == list(nodes.values())
+    assert [e["model"] for e in elements] == models
 
 
 def test_xspice_inversion_is_not_a_terminal(tmp_path):
@@ -257,6 +294,80 @@ X1 in blk
     (warning,) = corner["diagnostics"]
     assert warning["code"] == "terminal_instance_unmatched"
     assert "X1.R2" in warning["message"]
+
+
+def test_dotted_call_names_are_not_split(tmp_path):
+    """`X1.mos` holds `m.x1.mos.m1`, which also starts like an M inside X1, and
+    `X1.xtal` looks like a call inside X1."""
+    names = ["X1.mos", "X1", "X1.mos.M1", "X1.xtal", "X2", "X2.X3.y"]
+    path = _write(tmp_path, names=names)
+    (tmp_path / "body.cir").write_text(
+        """\
+.model nm nmos level=1
+V1 in 0 1
+.subckt blk a
+M1 a a 0 sub! nm
+R1 a 0 1k
+.ends
+.subckt outer a
+X3.y a blk
+.ends
+X1.mos in blk
+X1.xtal in blk
+X2 in outer
+"""
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    found = {
+        entry["instance"]: [e["path"] for e in entry["elements"]]
+        for entry in corner["report_terminals"]
+    }
+    assert found == {
+        "X1.mos": ["x1.mos.m1", "x1.mos.r1"],
+        "X1": [],
+        "X1.mos.M1": ["x1.mos.m1"],
+        "X1.xtal": ["x1.xtal.m1", "x1.xtal.r1"],
+        "X2": ["x2.x3.y.m1", "x2.x3.y.r1"],
+        "X2.X3.y": ["x2.x3.y.m1", "x2.x3.y.r1"],
+    }
+    bulk = corner["report_terminals"][0]["elements"][0]["terminals"][3]
+    assert bulk == {"position": 4, "name": "bulk", "node": "x1.mos.sub!"}
+    (warning,) = corner["diagnostics"]
+    assert warning["code"] == "terminal_instance_unmatched"
+    assert "'X1'" in warning["message"]
+
+
+def test_nested_definitions_keep_the_path_of_their_calls(tmp_path):
+    # ngspice flattens these to r.x1.r.x7.r1.b, r.x1.x7.x5.r1 and r.x1.rn.
+    path = _write(tmp_path, names=["X1", "X1.X7", "X1.X7.X5", "X1.X7.R1.b"])
+    (tmp_path / "body.cir").write_text(
+        """\
+V1 in 0 1
+.subckt leaf a
+R1 a 0 1k
+.ends
+.subckt outer a
+.subckt nest b
+R1.b b local 1k
+X5 b leaf
+.ends
+X7 a nest
+Rn a 0 1k
+.ends
+X1 in outer
+"""
+    )
+    (corner,) = sim.run_sim(path, backend="local")["corners"]
+    assert corner["status"] == "pass", corner["diagnostics"]
+    assert not corner["diagnostics"]
+    found = [[e["path"] for e in x["elements"]] for x in corner["report_terminals"]]
+    assert found == [
+        ["x1.x7.r1.b", "x1.x7.x5.r1", "x1.rn"],
+        ["x1.x7.r1.b", "x1.x7.x5.r1"],
+        ["x1.x7.x5.r1"],
+        ["x1.x7.r1.b"],
+    ]
 
 
 def test_disconnected_xspice_ports_keep_their_positions(tmp_path):
@@ -434,7 +545,12 @@ def test_option_off_leaves_deck_and_report_unchanged(tmp_path):
     deck_off = Path(off["artifacts"]["deck"]).read_text()
     assert "listing expand" not in deck_off
     assert (
-        deck_on.replace("listing expand > netlist.expanded.listing\n", "") == deck_off
+        deck_on.replace(
+            "listing expand > netlist.expanded.listing\n"
+            "listing logical > netlist.expanded.logical\n",
+            "",
+        )
+        == deck_off
     )
 
 

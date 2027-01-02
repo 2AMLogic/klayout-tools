@@ -246,7 +246,9 @@ def read_listing(
         return None
     listing = Listing([])
     for element in expanded.elements:
-        path = element.path
+        # `m.x1.m1` is element `m1` of instance `x1`; a top-level `m1` has no prefix.
+        name = element.name
+        path = name[2:] if name[1:2] == "." else name
         positional = [token.lower() for token in element.positional]
         listing.links.append((path, tuple(positional[:2])))
         listing.literal_gnd = listing.literal_gnd or _keeps_gnd(path, positional)

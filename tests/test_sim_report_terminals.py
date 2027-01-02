@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -59,12 +60,24 @@ def test_incompatible_request_refused_by_name(tmp_path, shape, refused):
         sim.run_sim(str(path), backend="local", dry_run=True)
 
 
-def _extract(tmp_path, names, text):
-    path = tmp_path / listing.FILENAME
-    if text is not None:
-        path.write_bytes(text)
+def _unflatten(text, call):
+    """The logical listing of cards that are all either at the top level or
+    directly in one X call."""
+    prefix = re.compile(rb"(:\s+)(?:a\$poly\$)?[a-z]\.%s\." % call)
+    inside = [prefix.sub(rb"\1", c) for c in text.splitlines() if prefix.search(c)]
+    top = [c for c in text.splitlines() if not prefix.search(c)]
+    wrapper = [b"0 : %s blk" % call, b"0 : .subckt blk", *inside, b"0 : .ends"]
+    return b"\n".join([*wrapper, *top, b""])
+
+
+def _extract(tmp_path, names, text, logical=None):
+    """Without ``logical``, every card of ``text`` is at the top level."""
+    paths = [tmp_path / listing.FILENAME, tmp_path / listing.LOGICAL_FILENAME]
+    for path, content in zip(paths, (text, logical or text), strict=True):
+        if content is not None:
+            path.write_bytes(content)
     expanded = terminals.capture(names, str(tmp_path))
-    assert not path.exists()
+    assert not any(path.exists() for path in paths)
     diagnostics = []
     fields = terminals.corner_fields(names, expanded, diagnostics)
     return fields["report_terminals"], diagnostics
@@ -80,7 +93,30 @@ def test_osdi_wrapper_lists_every_node_in_card_order(tmp_path):
     22 : r.x10.xr.rl n1 0 1k
     23 : .end
 """
-    entries, diagnostics = _extract(tmp_path, ("X1.XR", "x1.xr.nr1", "X1"), text)
+    logical = b"""\
+    10 : x1 n1 n2 cell
+    11 : x10 n1 pair
+    12 : .subckt cell a b
+    13 : xr a sub! b res
+    14 : xr2 a sub! b res2
+    15 : .ends
+    18 : .subckt res p s n
+    19 : nr1 p s n dt res_rppd l= 1e-5 w= 1e-6
+    20 : rth dt 0 1e-3
+    20 : .ends
+    20 : .subckt res2 p s n
+    21 : nr1 p s n dt other
+    21 : .ends
+    21 : .subckt pair p
+    21 : xr p load
+    21 : .ends
+    21 : .subckt load p
+    22 : rl p 0 1k
+    22 : .ends
+    23 : .end
+"""
+    names = ("X1.XR", "x1.xr.nr1", "X1")
+    entries, diagnostics = _extract(tmp_path, names, text, logical)
     assert not diagnostics
     wrapper, direct, parent = entries
     assert wrapper["instance"] == "X1.XR"
@@ -116,7 +152,8 @@ def test_polynomial_sources_retain_their_paths_and_only_node_ports(tmp_path):
     15 : a$poly$e2 %vd [ n1 0 n2 0 ] %vd ( out 0 ) a$poly$e2
     16 : .end
 """
-    (cell, top), diagnostics = _extract(tmp_path, ("x1", "e2"), text)
+    logical = _unflatten(text, b"x1").replace(b"a$poly$e2 %vd", b"e2 %vd")
+    (cell, top), diagnostics = _extract(tmp_path, ("x1", "e2"), text, logical)
     assert not diagnostics
     voltage, current = cell["elements"]
     assert voltage["path"] == "x1.e1"
@@ -155,7 +192,7 @@ def test_models_values_control_sources_and_extra_nodes(tmp_path):
    17 : q.x.q3 c b np np
    18 : .end
 """
-    (entry,), diagnostics = _extract(tmp_path, ("X",), text)
+    (entry,), diagnostics = _extract(tmp_path, ("X",), text, _unflatten(text, b"x"))
     assert not diagnostics
     elements = entry["elements"]
     assert [(e["model"], [t["node"] for t in e["terminals"]]) for e in elements] == [
@@ -197,7 +234,7 @@ def test_net_named_after_a_model_stays_a_net(tmp_path):
      9 : d.x1.d1 0 d d
     12 : .end
 """
-    (cell,), diagnostics = _extract(tmp_path, ("X1",), text)
+    (cell,), diagnostics = _extract(tmp_path, ("X1",), text, _unflatten(text, b"x1"))
     assert not diagnostics
     assert [
         (e["path"], e["model"], [(t["node"], t["name"]) for t in e["terminals"]])
@@ -237,15 +274,67 @@ def test_dots_in_a_primitive_never_start_a_subtree(tmp_path):
     text = b"""\
     1 : r.foo in 0 1k
     2 : r.x1.x2.r1.x3.r4 in 0 2k
-    3 : .end
+    3 : r.x1.r1 in 0 3k
+    4 : .end
+"""
+    # A top-level resistor can look exactly like one inside X1.
+    logical = b"""\
+    1 : r.foo in 0 1k
+    1 : x1 in outer
+    1 : .subckt outer a
+    1 : x2 a inner
+    1 : .ends
+    1 : .subckt inner a
+    2 : r1.x3.r4 a 0 2k
+    2 : .ends
+    3 : r.x1.r1 in 0 3k
+    4 : .end
 """
     names = ("R", "R.foo", "X1", "X1.X2", "X1.X2.R1", "X1.X2.R1.X3", "X1.X2.R1.X3.R4")
-    entries, diagnostics = _extract(tmp_path, names, text)
+    entries, diagnostics = _extract(tmp_path, names, text, logical)
     assert [
         entry["instance"] for entry in entries if entry["status"] == "unmatched"
     ] == ["R", "X1.X2.R1", "X1.X2.R1.X3"]
     assert len(diagnostics) == 3
     assert entries[2]["elements"] == entries[3]["elements"] == entries[6]["elements"]
+    assert len(entries[2]["elements"]) == 1
+
+
+_TWO_READINGS = b"""\
+    1 : x1 in outer
+    2 : x1.xtal in cell
+    3 : .subckt outer a
+    4 : xtal a cell
+    5 : .ends
+    6 : .subckt cell a
+    7 : r1 a 0 1k
+    8 : .ends
+    9 : .end
+"""
+
+
+@pytest.mark.parametrize(
+    "logical",
+    [
+        # Both X1.xtal and the xtal in X1 give this name.
+        _TWO_READINGS,
+        # No call gives it.
+        _TWO_READINGS.replace(b"xtal", b"x3"),
+        # The card on this line has another name, or there is none.
+        _TWO_READINGS.replace(b"r1 a", b"r2 a"),
+        _TWO_READINGS.replace(b"7 :", b"70 :"),
+        _TWO_READINGS.removesuffix(b"    9 : .end\n"),
+        b"\xff",
+    ],
+)
+def test_a_device_without_one_known_place_makes_the_report_unavailable(
+    tmp_path, logical
+):
+    text = b"7 : r.x1.xtal.r1 in 0 1k\n9 : .end\n"
+    (entry,), (warning,) = _extract(tmp_path, ("X1",), text, logical)
+    assert entry["status"] == "listing_unavailable"
+    assert entry["elements"] is None
+    assert warning["code"] == "terminal_listing_unavailable"
 
 
 @pytest.mark.parametrize(
@@ -295,12 +384,13 @@ def test_unavailable_is_distinct_from_no_match(tmp_path, text):
 
 
 def test_reused_directory_and_disabled_deck(tmp_path):
-    path = tmp_path / listing.FILENAME
-    path.write_text("1 : r.x1.r1 a b 1k\n")
+    paths = [tmp_path / listing.FILENAME, tmp_path / listing.LOGICAL_FILENAME]
+    for path in paths:
+        path.write_text("1 : r.x1.r1 a b 1k\n")
     terminals.clear_stale((), str(tmp_path))
-    assert path.is_file()
+    assert all(path.is_file() for path in paths)
     terminals.clear_stale(("X1",), str(tmp_path))
-    assert not path.exists()
+    assert not any(path.exists() for path in paths)
     lines = sim._corner_deck_control_lines(
         point=sim.CornerPoint(None, {}, 27),
         analysis={"kind": "dc", "args": "v1 0 1 0.1"},

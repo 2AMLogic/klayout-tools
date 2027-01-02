@@ -1,11 +1,10 @@
 """The circuit ngspice prints with `listing expand`, shared by terminal reports
-and MOS voltage checks. No subcircuit or node binding is done here.
+and MOS voltage checks, and the calls above each device from `listing logical`.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from itertools import takewhile
 
@@ -15,27 +14,87 @@ from itertools import takewhile
 # otherwise be linked here and read back as the listing's text.
 FILENAME = "netlist.expanded.listing"
 COMMAND = f"listing expand > {FILENAME}"
-_LINE = re.compile(r"^\s*\d+\s*:\s*(\S.*)$")
+# The cards before flattening, which keep their line numbers through it.
+LOGICAL_FILENAME = "netlist.expanded.logical"
+LOGICAL_COMMAND = f"listing logical > {LOGICAL_FILENAME}"
+_LINE = re.compile(r"^\s*(\d+)\s*:\s*(\S.*)$")
 _MODEL_SEPARATORS = re.compile(r"[\s(),=]+")
-# In r.x1.r1.copy the first .r starts the primitive name. Everything after
-# that belongs to the same device, even more dots. Top-level r.foo stays whole.
-_HIERARCHICAL = re.compile(r"([a-z])\.((x.*?)\.\1.*)")
+# ngspice ends a node at any of these, including "=". The second group tells
+# whether one follows, as it does after a parameter's name.
+_FIELD = re.compile(r"([^\s(),=]+)[\s(),]*(=?)")
+# The leading fields that are nodes even if "=" follows. Values, gains and
+# controlling source names are not counted. D, M and Q can have more nodes.
+# A coupling K references inductors and has no node terminals of its own.
+NODE_COUNTS = {
+    "k": 0,
+    **dict.fromkeys("bcdfhilrvw", 2),
+    **dict.fromkeys("jquz", 3),
+    **dict.fromkeys("egmosty", 4),
+}
 
 
 @dataclass(slots=True)
 class Element:
     kind: str
-    path: str
-    parent: str
+    #: As flattened, e.g. ``m.x1.m1``.
+    name: str
+    line: str
+    #: Everything after the name, including parameter names and values.
+    fields: list[str]
+    #: The fields before the first parameter.
     positional: list[str]
 
-    def selectors(self) -> Iterator[str]:
-        """The exact device name and its enclosing X calls, innermost first."""
-        yield self.path
-        parent = self.parent
-        while parent:
-            yield parent
-            parent = parent.rpartition(".x")[0]
+
+@dataclass
+class Hierarchy:
+    """The ``.subckt`` scopes and X calls. A dot can separate two calls or be
+    part of a name, so a flattened name alone does not tell them apart."""
+
+    #: Line number to a device's own name and the ``.subckt`` holding it.
+    devices: dict[str, tuple[str, str]] = field(default_factory=dict)
+    #: ``.subckt`` to the names of its calls and the scopes they appear in.
+    calls: dict[str, dict[str, set[str]]] = field(default_factory=dict)
+    #: Every ``.subckt`` defined inside another.
+    nested: set[str] = field(default_factory=set)
+    _known: dict[tuple[str, str, str], set[tuple[str, ...]]] = field(
+        default_factory=dict
+    )
+
+    def paths(self, element: Element) -> list[str]:
+        """The enclosing calls from the outermost, then the device itself.
+        Empty unless there is exactly one way to read the name."""
+        name, scope = self.devices.get(element.line, ("", ""))
+        if not scope:
+            return [name] if name == element.name else []
+        kind, _, rest = element.name.partition(".")
+        if not rest.endswith(f".{name}"):
+            return []
+        key = (kind, rest.removesuffix(f".{name}"), scope)
+        if key not in self._known:
+            self._known[key] = self._chains(*key)
+        if len(self._known[key]) != 1:
+            return []
+        (chain,) = self._known[key]
+        parts = (*chain, name)
+        return [".".join(parts[: i + 1]) for i in range(len(parts))]
+
+    def _chains(self, kind: str, parent: str, scope: str) -> set[tuple[str, ...]]:
+        if not scope:
+            return set() if parent else {()}
+        found = set()
+        parts = parent.split(".")
+        for i in range(len(parts)):
+            call = ".".join(parts[i:])
+            above = [parts[:i]]
+            # ngspice flattens a nested definition first and then prefixes the
+            # kind again: r.x1.r.x2.r1 is r1 in x2 in x1.
+            if scope in self.nested and parts[:i][-1:] == [kind]:
+                above.append(parts[: i - 1])
+            for outer in self.calls.get(scope, {}).get(call, ()):
+                for rest in above:
+                    chains = self._chains(kind, ".".join(rest), outer)
+                    found |= {(*chain, call) for chain in chains}
+        return found
 
 
 @dataclass
@@ -48,50 +107,79 @@ class Expanded:
     mos_levels: dict[str, float | None] = field(default_factory=dict)
     #: One bin of each binned family: ``nm`` for ``.model nm.1``.
     bins: dict[str, str] = field(default_factory=dict)
+    #: Read separately, and only for terminal reports.
+    hierarchy: Hierarchy = field(default_factory=Hierarchy)
+
+
+def _cards(path: str, errors: str) -> list[tuple[str, str]]:
+    """The numbered cards of a listing, or none if it is not complete."""
+    try:
+        with open(path, encoding="utf-8", errors=errors) as handle:
+            cards = [(m[1], m[2]) for m in map(_LINE.match, handle) if m]
+    except (OSError, UnicodeError):
+        return []
+    # ngspice can exit successfully after a short write. The generated deck
+    # always ends with a numbered .end, even when the subsequent solve fails.
+    return cards if cards and cards[-1][1].rstrip().lower() == ".end" else []
 
 
 def read(path: str, *, errors: str = "strict") -> Expanded:
     """Collect the numbered device and model cards. Models may follow their
     instances. An unreadable file yields no elements, never a partial list."""
     listing = Expanded()
-    last_card = ""
-    try:
-        with open(path, encoding="utf-8", errors=errors) as handle:
-            for line in handle:
-                match = _LINE.match(line)
-                if match:
-                    last_card = match[1]
-                    _add_card(listing, last_card)
-    except (OSError, UnicodeError):
-        return Expanded()
-    # ngspice can exit successfully after a short write. The generated deck
-    # always ends with a numbered .end, even when the subsequent solve fails.
-    return listing if last_card.rstrip().lower() == ".end" else Expanded()
+    for line, card in _cards(path, errors):
+        _add_card(listing, line, card)
+    return listing
 
 
-def _add_card(listing: Expanded, card: str) -> None:
+def read_hierarchy(path: str) -> Hierarchy:
+    """An unreadable file yields a hierarchy that locates no device."""
+    hierarchy = Hierarchy()
+    scopes = [""]
+    definitions: set[str] = set()
+    calls: list[tuple[str, list[str], str]] = []
+    for line, card in _cards(path, "strict"):
+        name, *fields = [token for token, _ in _FIELD.findall(card.lower())] or [""]
+        if name == ".subckt" and fields:
+            definitions.add(fields[0])
+            if scopes[-1]:
+                hierarchy.nested.add(fields[0])
+            scopes.append(fields[0])
+        elif name == ".ends" and len(scopes) > 1:
+            scopes.pop()
+        elif name.startswith("x"):
+            calls.append((name, fields, scopes[-1]))
+        elif not name.startswith("."):
+            hierarchy.devices[line] = (name, scopes[-1])
+    for name, fields, scope in calls:
+        # Only parameter values follow the definition. A net can share its name.
+        target = next((f for f in reversed(fields) if f in definitions), "")
+        hierarchy.calls.setdefault(target, {}).setdefault(name, set()).add(scope)
+    return hierarchy
+
+
+def _add_card(listing: Expanded, line: str, card: str) -> None:
     if card.startswith((".", "*")):
         tokens = _MODEL_SEPARATORS.split(card.lower())
         if len(tokens) >= 3 and tokens[0] == ".model":
             _add_model(listing, tokens[1], tokens[2], tokens[3:])
         return
-    # The expanded listing retains commas, even between the name and first node.
-    fields = card.replace(",", " ").split()
-    if not fields:
+    matches = _FIELD.findall(card)
+    if not matches:
         return
-    name, *rest = fields
+    name, *fields = [token for token, _ in matches]
     kind = name[0].lower()
     listing.has_device_cards = True
-    # ngspice lists but ignores a passive without anything after its two
-    # nodes. Check before dropping assignments, since r=1k is a valid value.
-    if kind in "rcl" and len(rest) < 3:
+    # ngspice lists but ignores a passive without anything after its two nodes.
+    if kind in "rcl" and len(fields) < 3:
         return
+    # An XSPICE A card has no parameters, only ports and the model.
+    nodes = len(fields) if kind == "a" else NODE_COUNTS.get(kind, 0)
+    rest = takewhile(lambda match: not match[1], matches[1 + nodes :])
+    positional = fields[:nodes] + [token for token, _ in rest]
     # ngspice converts a polynomial source to e.g. a$poly$e.x1.e1.
     instance = name.lower().removeprefix("a$poly$")
-    nested = _HIERARCHICAL.fullmatch(instance)
-    path, parent = (nested[2], nested[3]) if nested else (instance, "")
-    positional = list(takewhile(lambda token: "=" not in token, rest))
-    listing.elements.append(Element(kind, path, parent, positional))
+    listing.elements.append(Element(kind, instance, line, fields, positional))
 
 
 def _mos_level(params: list[str]) -> float | None:

@@ -16705,12 +16705,12 @@ to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
   regard to case. Each corner returns one entry per path in request order.
   A subcircuit path selects all its descendants. For example, `X1` selects
   all three elements inside it and excludes `X10`. The `X` calls themselves
-  disappear when ngspice flattens the circuit. A primitive device requires
-  its full name, including any dots. Selecting `X1.M2` excludes a sibling
-  named `X1.M2.copy`. Use `X1` to select both. The report omits resistors,
-  capacitors and inductors that ngspice ignores because their cards end
-  after the nodes. For example, `Rb sub! 0` is ignored and `Rb sub! 0 r=1k`
-  is included.
+  disappear when ngspice flattens the circuit. Calls and primitive devices
+  require their full names, including any dots. Selecting `X1.M2` excludes a
+  sibling named `X1.M2.copy`. Use `X1` to select both. A separate call named
+  `X1.mos` is not part of `X1`. The report omits resistors, capacitors and
+  inductors that ngspice ignores because their cards end after the nodes.
+  For example, `Rb sub! 0` is ignored and `Rb sub! 0 r=1k` is included.
 - Each element gives its hierarchical `path`, card letter `kind`, model as
   listed (`null` for a device without a model), and all terminals in card
   order. Positions start at 1. Only fixed terminal roles get a `name`. The
@@ -16730,22 +16730,26 @@ to `x1.sub!`. Adding `.global sub!` to the body changes the fourth node to
   `terminal_instance_unmatched` warning naming the path. If the listing is
   missing, unreadable or truncated, or the corner never ran, every path has
   `status: "listing_unavailable"` and `elements: null`. The corner emits a
-  `terminal_listing_unavailable` warning.
+  `terminal_listing_unavailable` warning. The same happens when a flattened
+  name fits two different calls, such as a call `X1.X2` beside a call `X2`
+  inside `X1`, both to the same subcircuit.
 
 The report observes connectivity without grading the tie. Compare the
 returned nodes with the expected ones. The example has no graded checks,
 so a successful solve gives a passing corner and an overall `not_checked`
 (exit 4). The runner takes `listing expand` after corner setup and before the
-analysis, so nodes remain available if the solve fails. It removes the
-listing after reading it, even with `options.keep_artifacts`.
+analysis, so nodes remain available if the solve fails. It also takes
+`listing logical`, which shows the calls and device names before flattening.
+It removes both after reading them, even with `options.keep_artifacts`.
 
 Use one ngspice `op`, `dc`, `ac` or `tran` analysis. Invalid selections,
 `analysis_steps`, `analysis.passes`, `twoport`, `decks`, `commands` and
 `engine: "xyce"` are refused before launch (exit 1). Batch and remote
 workers must support the option. Changing the selection invalidates
 `--resume` reuse. `klt sim-merge` keeps each corner's observations and
-`--regrade` records them for both attempts. Omitting the option leaves the
-deck and report unchanged.
+`--regrade` records them for both attempts. Omitting the option adds nothing
+to the deck or report. `checks.terminal_voltage` still takes its own listing,
+now named `netlist.expanded.listing` instead of `terminal_voltage.listing`.
 
 ## Peak MOS terminal voltages against model ratings (`checks.terminal_voltage`)
 
