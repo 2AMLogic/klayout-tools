@@ -133,7 +133,7 @@ def prepare_hierarchical_layers(
     l2n.connect(nfet_gate, poly)
     l2n.connect(pfet_gate, poly)
     l2n.connect(nwell)
-    connect_tap_ties(l2n, nwell, tap, contact, (tap_substrate,))
+    connect_tap_ties(l2n, nwell, tap, contact, ((tap_substrate, contact),))
     l2n.connect(nwell, well_label)
     l2n.connect(poly, poly_label)
     l2n.connect(contact)

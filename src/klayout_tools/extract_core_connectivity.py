@@ -18,7 +18,7 @@ def connect_tap_ties(
     nwell: kdb.Region,
     tap: kdb.Region,
     contact: kdb.Region,
-    substrate_slices: Sequence[kdb.Region],
+    substrate_ties: Sequence[tuple[kdb.Region, kdb.Region]],
 ) -> None:
     """Tie ``tap`` to its well and contacts, and each substrate slice too.
 
@@ -26,12 +26,21 @@ def connect_tap_ties(
     subset of ``tap``), so it needs its own ``contact`` connection to join
     the tap ring's routed net (issue #490). It is never a device terminal,
     which is what makes an ordinary ``connect`` safe for it.
+
+    Each slice comes with the cuts that may tie it: ``contact`` itself, or one
+    shared subset of it, without the cuts that belong to another body's slice
+    of the same tap (issue #12617).
     """
     l2n.connect(tap)
     l2n.connect(nwell, tap)
     l2n.connect(tap, contact)
-    for substrate_slice in substrate_slices:
-        l2n.connect(substrate_slice, contact)
+    subset: kdb.Region | None = None
+    for substrate_slice, cuts in substrate_ties:
+        if cuts is not contact and cuts is not subset:
+            subset = cuts
+            l2n.register(cuts)
+            l2n.connect(cuts, contact)
+        l2n.connect(substrate_slice, cuts)
 
 
 def connect_metal_stack(

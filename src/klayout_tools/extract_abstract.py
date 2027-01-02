@@ -39,7 +39,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._layout import complement_well_tie as _complement_well_tie
 from ._layout import region as _region
@@ -274,62 +274,32 @@ def _abstract_cell_mask_layers(deck: ExtractionDeck) -> set[tuple[int, int]]:
     }
 
 
+class BodyIdentityCover(NamedTuple):
+    """Field geometry contributed by abstracted instances in top-cell coordinates."""
+
+    nwell: kdb.Region
+    isolation: kdb.Region
+    isolation_wells: kdb.Region
+
+
 def _abstract_cell_body_identity_cover(
     layout: kdb.Layout,
     deck: ExtractionDeck,
     instances: list[tuple[int, kdb.ICplxTrans]],
-) -> tuple[kdb.Region, kdb.Region]:
-    """The well / substrate-isolation **cover** every ``--abstract-cells``
-    instance contributes, in top-cell coordinates -- issue #1911.
+) -> BodyIdentityCover:
+    """Capture well geometry before :func:`_erase_abstracted_cell_geometry`.
 
-    Returns ``(nwell cover, substrate-isolation cover)``. Must be computed
-    **before** :func:`_erase_abstracted_cell_geometry` mutates ``layout``
-    (the caller -- ``tests/helpers/extract_klayout_oracle.py``
-    -- already guarantees this, alongside
-    :func:`_local_pin_candidate_points`).
+    Body classification crosses cell boundaries. Erasing one cell's nwell
+    can turn a neighbouring well tie into a substrate tie (#1911), merging
+    its net with every other tie on the global substrate. Erasing a deep
+    well can put an isolated NMOS on that same global instead (#1128).
+    On gf180mcu, removing even one cell's LVPWELL can split a continuous
+    row inside a DNWELL and disconnect the far end from its tap (#12617).
 
-    **Why an abstracted cell's well is not just "erased geometry".**
-    ``deck.nwell``/``deck.substrate_isolation`` are *field* layers: nothing
-    downstream reads them only as "this cell's own shapes". They are the
-    right-hand side of whole-layout **classification** expressions that
-    decide, for geometry anywhere in the design, which body identity it
-    belongs to -- ``tap_substrate = tap - nwell`` (a well tie vs. a
-    substrate tie, issue #490), the derived-tap split for a deck with no
-    drawn ``tap`` layer (``tap_nplus``/``tap_pplus``, issue #1084), and the
-    per-isolated-region substrate identities ``substrate_isolation`` mints
-    (issue #1128). Erasing an abstracted cell's well therefore does **not**
-    stay inside that cell's black box: a tap drawn *outside* the cell but
-    inside the well the cell happened to draw silently flips from "well tie"
-    to "substrate tie" and is ``connect_global``-ed onto the deck's
-    synthesized ``substrate_net``.
-
-    That flip is not a local degradation, because ``connect_global`` is not
-    geometric: the substrate net spans the whole design, so one
-    misclassified tie merges its net with *every* other substrate-tied net
-    anywhere in the layout, and KLayout comma-joins all of their drawn
-    labels into one composite ``Net.name`` (reported as ``a|b|c|...`` after
-    :func:`~klayout_tools.extract_parasitics.spice_safe_net_name`). That is
-    the corruption issue #1911 reports -- unrelated, physically distant nets
-    in other macros collapsing into one bogus composite name purely because
-    a *different* macro was black-boxed. Reproduced directly: a cell drawing
-    a wide ``nwell``, a well tie in a second cell inside that well, and a
-    substrate tie in a third cell far away extract as three clean nets flat
-    (and with either of the other two cells abstracted), but collapse to
-    ``VDDTAP|VSSG`` as soon as the well-drawing cell is abstracted.
-
-    The cover is captured here, pre-erasure, and unioned back into the
-    classification regions (``nwell_body_cover``/``isolation_region``).
-    The nwell cover also restores the actual well conductor for body-pin
-    probing and connectivity (#2082). Abutted standard cells share this
-    physical conductor: erasing it split one real well into false per-cell
-    body-pin islands. Exact polygons and placement transforms preserve real
-    well gaps; no pin names or bounding boxes are used to invent continuity.
-    Active/poly and other device-recognition layers remain erased, so this
-    does not reintroduce devices or internal signal ties into black boxes.
-
-    The restored well conductor is only *reachable* from the parent when
-    something still bridges it to the surviving contact/metal stack --
-    :func:`_abstract_cell_well_tie_cover` captures that bridge (issue #2398).
+    Restore the exact placed polygons for classification so real gaps
+    remain gaps. Only nwell also serves as a conductor for body-pin probing
+    (#2082), with the contact bridge from :func:`_abstract_cell_well_tie_cover`
+    (#2398). Active and poly stay erased inside the black box.
     """
     import klayout.db as kdb
 
@@ -353,7 +323,11 @@ def _abstract_cell_body_identity_cover(
             cover += shapes.transformed(trans)
         return cover.merged()
 
-    return cover_for(deck.nwell), cover_for(deck.substrate_isolation)
+    return BodyIdentityCover(
+        nwell=cover_for(deck.nwell),
+        isolation=cover_for(deck.substrate_isolation),
+        isolation_wells=cover_for(deck.substrate_isolation_wells),
+    )
 
 
 def _abstract_cell_well_tie_cover(

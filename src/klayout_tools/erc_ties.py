@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .erc_tie_join import net_tap_polygons
+
 #: The stable ``erc_coverage`` skip reason for a ``ties[]`` entry whose
 #: declared tap region is indistinguishable from ordinary source/drain
 #: contacts (issue #2199). See :func:`_degenerate_tie_reasons` for exactly
@@ -115,42 +117,6 @@ def _tie_skip_record(identity: str, reason: str, tie: dict[str, Any]) -> dict[st
     ):
         record["missing"] = [f"tap-site contact with connect_to {tie['connect_to']!r}"]
     return record
-
-
-def _register_tie_join(
-    l2n: Any, regions: dict[str, Any], tie: dict[str, Any], tap_sites: Any
-) -> tuple[int, bool]:
-    """Register this tie's tap sites in the tie extraction graph and wire
-    them to the declared ``connect_to`` role -- a pure move out of
-    :func:`_extract_connectivity` (issue #7419), so the connect-target
-    degeneracy measurement lives beside the join it grades.
-
-    Returns ``(tap_index, connect_target_disjoint)``: the tap region's
-    layer index in the graph, and whether -- for a through-less tie, whose
-    direct ``l2n.connect(tap_sites, target)`` overlap join is its only
-    pass path -- no tap site interacts with the target role's conductor
-    region anywhere in the stream. Always ``False`` for a ``through``
-    tie, whose join is contact-qualified and out of scope. Measured once
-    here on the tie's declared ``tap_region``, not on ``tap_sites``, which
-    a substrate assertion may narrow (issue #9659); read by
-    :func:`_degenerate_tie_reasons`.
-    """
-    tap_index = l2n.register(tap_sites, f"{tie['name']}__tap")
-    l2n.connect(tap_sites)
-    target = regions[tie["connect_to"]]
-    connect_target_disjoint = (
-        tie["through"] is None and tie["tap_region"].interacting(target).is_empty()
-    )
-    if tie["through"] is None:
-        l2n.connect(tap_sites, target)
-    else:
-        # Keep each whole cut that lands on both sides. A cut landing only
-        # on the other endpoint of the declared via cannot tie this role.
-        contacts = regions[tie["through"]].overlapping(target).overlapping(tap_sites)
-        l2n.register(contacts)
-        l2n.connect(tap_sites, contacts)
-        l2n.connect(contacts, target)
-    return tap_index, connect_target_disjoint
 
 
 def match_net_clusters(circuit: Any, name: str) -> list[Any]:
@@ -315,7 +281,7 @@ def _tie_findings(
     for tie in tie_layers:
         tied_taps = kdb.Region()
         for net in _tie_nets(circuit, tie):
-            tied_taps += l2n.polygons_of_net(net, tie["tap_index"])
+            tied_taps += net_tap_polygons(l2n, net, tie)
         tied_taps = tied_taps.merged()
 
         for well_poly in tie["well_region"].merged().each():

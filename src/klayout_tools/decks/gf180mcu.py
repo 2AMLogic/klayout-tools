@@ -2882,12 +2882,12 @@ EXTRACTION_DECK = ExtractionDeck(
     # docstring note above this deck's definition for the full derivation).
     tap_nplus=(32, 0),  # Nplus -- well-tie implant (n+ diffusion inside Nwell)
     tap_pplus=(31, 0),  # Pplus -- substrate-tie implant (p+ diffusion outside Nwell)
-    # DNWELL (issue #1128): NMOS active/substrate-tie geometry inside a
-    # connected DNWELL island resolves to that island's own synthesized
-    # substrate identity instead of the single deck-wide `vsubs` global --
-    # see `ExtractionDeck.substrate_isolation`'s docstring for the full
-    # derivation. Geometry outside every DNWELL island is unaffected.
+    # DNWELL (#1128): NMOS active/substrate-tie geometry inside a connected
+    # DNWELL island takes that island's synthesized substrate identity, not
+    # the deck-wide `vsubs` (see `ExtractionDeck.substrate_isolation`).
+    # LVPWELL (#12617): disjoint wells in one island are separate bodies.
     substrate_isolation=(12, 0),  # DNWELL
+    substrate_isolation_wells=(204, 0),  # foundry: `'W' => lvpwell_con`
     poly_label=(30, 10),  # Poly2 pin/label purpose -- names a bare-poly gate (#210)
     # Dummy-device marker (issue #2599, the gf180mcu counterpart of sky130's
     # own issue #491 declaration -- see `decks/sky130.py`'s `dummy=(83, 20)`

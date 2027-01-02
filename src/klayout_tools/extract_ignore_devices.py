@@ -21,15 +21,15 @@ def _local_device_layers(deck: ExtractionDeck) -> set[tuple[int, int]]:
     """Device-forming layers excluding well/implant overhang layers.
 
     Excludes routing/labels (via ``_abstract_cell_mask_layers``) plus field
-    and implant layers (``nwell``, ``substrate_isolation``, ``tap_nplus``,
-    ``tap_pplus``, ``tap_nplus_complement``) that routinely overhang cell
-    boundaries into neighboring cells.
+    and implant layers that routinely extend into neighbouring cells.
+    Their footprints can include devices that belong to those neighbours.
     """
     overhang = {
         layer
         for layer in (
             deck.nwell,
             deck.substrate_isolation,
+            deck.substrate_isolation_wells,
             deck.tap_nplus,
             deck.tap_pplus,
             getattr(deck, "tap_nplus_complement", None),

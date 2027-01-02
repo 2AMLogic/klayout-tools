@@ -639,34 +639,33 @@ class ExtractionDeck:
     that makes this possible.
 
     ``substrate_isolation`` (issue #1128) is an optional isolation/deep-well
-    layer (e.g. gf180mcu's ``DNWELL``) that, when declared, splits the NMOS
-    body/``substrate_net`` identity above into more than one synthesized
-    net. An NMOS device's recognised active-diffusion island, or a
-    substrate-tie tap's slice of geometry (drawn or derived -- ``tap``/
-    ``tap_nplus``/``tap_pplus`` above), that overlaps a connected component
-    of this layer resolves to a *per-island* identity (named
-    ``f"{substrate_net}_iso{n}"``, with ``n`` assigned in deterministic
-    bounding-box order, not raw ``Region`` iteration order -- see
-    :func:`~klayout_tools.erc_islands.partition_region_by_islands`) instead of
-    the single, deck-wide ``substrate_net`` global -- letting two physically
-    separate, isolated NMOS domains (e.g. deep-nwell/isolated-p-well tubs)
-    extract as two genuinely distinct nets rather than always collapsing
-    onto one. Geometry that does not overlap any component of this layer at
-    all keeps today's single shared ``substrate_net`` identity, matching
-    real silicon (an un-isolated p-substrate genuinely is one continuous
-    node) -- this is a per-*isolated-region* split, not a full per-instance
-    one. ``None`` (the default) disables this scoping entirely: every NMOS
-    body/substrate-tie shares one identity. Applies to this deck's NMOS
-    device recognition, default class and ``mos_flavours`` alike (flavours
-    since issue #8337), and to the ``tap``/derived-tap substrate-tie slice.
-    A ``bulk_to_substrate`` resistor's ``W`` terminal or a collector-less
-    :class:`BipolarDevice`'s collector inside an isolated region still
-    resolves to the global ``substrate_net``: a known, documented gap.
+    layer (e.g. gf180mcu's ``DNWELL``) that splits the NMOS
+    body/``substrate_net`` identity above into more than one synthesized net.
+    An NMOS device's recognised active-diffusion island, or a substrate-tie
+    tap's slice of geometry (drawn or derived --
+    ``tap``/``tap_nplus``/``tap_pplus`` above), that overlaps a connected
+    component of this layer resolves to a *per-island* identity
+    (``f"{substrate_net}_iso{n}"``, ``n`` in deterministic bounding-box order
+    -- see :func:`~klayout_tools.erc_islands.partition_region_by_islands`)
+    instead of the deck-wide ``substrate_net`` global, so two physically
+    separate, isolated NMOS domains extract as two distinct nets. Geometry
+    overlapping no component of this layer keeps the single shared
+    ``substrate_net`` identity (an un-isolated p-substrate is one node): a
+    per-*isolated-region* split, not a per-instance one. ``None`` (the default)
+    disables this scoping. Applies to NMOS device recognition, default class
+    and ``mos_flavours`` alike (since issue #8337), and to the
+    ``tap``/derived-tap substrate-tie slice. A ``bulk_to_substrate`` resistor's
+    ``W`` terminal or a collector-less :class:`BipolarDevice`'s collector
+    inside an isolated region still resolves to the global ``substrate_net``: a
+    known, documented gap.
 
     ``substrate_isolation_needs_nwell_ring`` (#5344, default ``False``): an
     island counts only when ``nwell`` closes its outline
     (:func:`~klayout_tools.erc_islands.is_ring_closed`), as sky130's deep
     n-well isolates only with a ring; ``False`` keeps every island (gf180mcu).
+    ``substrate_isolation_wells`` (#12617): the drawn isolated-p-well layer
+    (gf180mcu ``LVPWELL``); disjoint wells in one island split its identity,
+    see :func:`~klayout_tools.erc_islands.split_islands_by_wells`.
 
     ``bipolars`` is an optional tuple of :class:`BipolarDevice` entries (empty
     by default) declaring this deck's drawn vertical-BJT device-recognition
@@ -798,6 +797,7 @@ class ExtractionDeck:
     capacitor_variant_selected: str | None = None
     inductors: tuple[InductorDevice, ...] = ()
     labelled_mos_capacitors: tuple[LabelledMosCapacitor, ...] = ()
+    substrate_isolation_wells: tuple[int, int] | None = None
 
     @property
     def unselected_capacitors(self) -> tuple[tuple[str, CapacitorDevice], ...]:
@@ -998,8 +998,8 @@ class ExtractionDeck:
         than ``metals``/``vias`` connectivity or bipolar/capacitor/resistor/
         diode device recognition -- ``active``/``poly``/``nwell``/
         ``contact``, the optional ``tap``/``tap_nplus``/``tap_pplus``/
-        ``tap_nplus_complement``/``well_label``/``poly_label``/``dummy``,
-        and every ``metal_labels`` entry. ``None`` optionals are skipped.
+        ``tap_nplus_complement``/``well_label``/``poly_label``/``dummy``/
+        ``substrate_isolation_wells``, and every ``metal_labels`` entry.
 
         Subtracted from :attr:`device_recognition_only_layers` (issue #619):
         a bipolar device can legitimately reuse the deck's own MOS-core
@@ -1008,8 +1008,7 @@ class ExtractionDeck:
         active region -- see ``sky130.py``'s ``bipolars`` comment), so
         without this exclusion, *any* routine PMOS/NMOS layout -- with no
         bipolar device drawn at all -- would trigger a spurious "device
-        recognition only" report from the coincidental layer-number overlap
-        alone, defeating this diagnostic's only-fire-on-a-real-gap intent.
+        recognition only" report from the coincidental layer-number overlap.
         """
         layers: set[tuple[int, int]] = {
             self.active,
@@ -1025,6 +1024,7 @@ class ExtractionDeck:
             self.well_label,
             self.poly_label,
             self.dummy,
+            self.substrate_isolation_wells,
         ):
             if optional is not None:
                 layers.add(optional)

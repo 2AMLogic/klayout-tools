@@ -27,6 +27,7 @@ from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 from ._unionfind import UnionFind
+from .erc_tie_join import net_tap_polygons, register_tie_join
 
 
 def _is_drawn_well(tie: dict[str, Any]) -> bool:
@@ -57,11 +58,15 @@ def _drawn_wells(tie_layers: list[dict[str, Any]]) -> Any:
 
 
 def _register_tie_graph(
-    l2n: Any, regions: dict[str, Any], tie_layers: list[dict[str, Any]]
+    l2n: Any,
+    regions: dict[str, Any],
+    tie_layers: list[dict[str, Any]],
+    islands: list[Any],
 ) -> None:
     """Register every tie's tap conductor in the tie extraction graph, in
-    declaration order, and record on each tie's entry the ``tap_index`` and
-    ``connect_target_disjoint`` that :func:`_register_tie_join` returns.
+    declaration order, and retain its tap layer indices, disjointness flag
+    and join geometry for the substrate pass. ``islands`` are the deck's
+    isolation islands, which cut a substrate tie's taps (#12617).
 
     Deferred until every tie's ``well_region`` exists (issue #9659): a
     substrate tie may be declared before the drawn-well tie whose well its
@@ -82,15 +87,15 @@ def _register_tie_graph(
     Only the ``well_boxes`` form narrows. ``well_complement_of`` already
     excludes the wells it names, and a drawn-well tie keeps its own sites.
     """
-    from .erc_ties import _register_tie_join
-
     wells = _drawn_wells(tie_layers)
     for tie in tie_layers:
         sites = tie["tap_region"]
         if tie["well_boxes"] and not wells.is_empty():
             sites = (sites - wells).merged()
-        tie["tap_index"], tie["connect_target_disjoint"] = _register_tie_join(
-            l2n, regions, tie, sites
+        tie["tap_indices"], tie["connect_target_disjoint"], tie["tap_joins"] = (
+            register_tie_join(
+                l2n, regions, tie, sites, [] if _is_drawn_well(tie) else islands
+            )
         )
 
 
@@ -143,7 +148,7 @@ def _substrate_bodies(
     """Bodies for a tie whose substrate comes from an assertion or a
     complement: isolation-box islands first, then declared islands, then the
     shared ``vsubs`` remainder."""
-    from .erc_islands import partition_region_by_islands
+    from .erc_islands import partition_substrate_taps
 
     sites = tie["tap_region"]
     if wells is not None and not wells.is_empty():
@@ -156,7 +161,9 @@ def _substrate_bodies(
     if box_region is not None and not box_region.is_empty():
         outside, box_bodies = _box_island_bodies(sites, box_region)
         bodies.extend(box_bodies)
-    outside, per_island = partition_region_by_islands(outside, islands)
+    outside, per_island = partition_substrate_taps(
+        outside, islands, joins=tie["tap_joins"]
+    )[:2]
     if not outside.is_empty():
         bodies.append((("substrate", "vsubs"), outside))
     for index, part in enumerate(per_island):
@@ -304,7 +311,8 @@ def _attribute_net(
     on another net's rail under that net, with ``declared_net`` (issue
     #9117)."""
     for body_key, body_sites in tie_bodies:
-        hit = net_taps.interacting(body_sites)
+        # Positive area: a slice also touches the next body's slice (#12617).
+        hit = net_taps.overlapping(body_sites)
         if hit.is_empty():
             continue
         info = bodies.setdefault(
@@ -373,7 +381,7 @@ def _assign_bodies(
         tie_bodies = _tie_bodies(tie, islands, box_region, wells)
         box_regions = _asserted_box_regions(tie, layout)
         for net in tie_circuit.each_net():
-            net_taps = tie_l2n.polygons_of_net(net, tie["tap_index"])
+            net_taps = net_tap_polygons(tie_l2n, net, tie)
             if net.cluster_id == 0 or net_taps.is_empty():
                 continue
             _attribute_net(

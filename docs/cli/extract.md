@@ -1604,6 +1604,66 @@ inside an isolated region, still resolves to the single global
 `substrate_net` identity: a known, documented residual gap left for a
 follow-up.
 
+#### Disjoint isolated wells inside one island (issue #12617)
+
+The gf180mcu deck uses `LVPWELL` (204/0) to distinguish NMOS bodies
+inside a single `DNWELL` island. The deck declares this layer in
+`ExtractionDeck.substrate_isolation_wells`. Other decks leave it `None`.
+
+| `LVPWELL` drawn in one `DNWELL` island | Body identities |
+|---|---|
+| none | one, the whole island (unchanged) |
+| one connected component, however many boxes draw it | one, the whole island (unchanged) |
+| two or more disjoint components | one per well, plus one for the rest of the island |
+
+In a split island, an NMOS takes the body of the well its channel lies in,
+even if its source or drain reaches another well. A channel partly outside
+one well still belongs to that well. A channel lying in two or more wells has
+no single body: it is bound to an extra, untied `vsubs_iso<n>` net numbered
+after every island, and `warnings[]` names that net and the channel. A
+reference that ties the body therefore cannot match. Body assignment and
+this warning use the NMOS channels left after flavour exclusions and dummy
+suppression.
+
+A P+ tap must overlap the well by a positive area. If the tap crosses a well
+edge, only the part inside the well can connect its body to a contact cut. A
+cut can reach tap diffusion in several wells. Once it reaches a well, it
+cannot also tie the same tap to the island's remainder, even if the cut
+crosses the well edge. A separate cut entirely on the remainder can tie it.
+The parts of a crossing tap are separate conductors, so cuts on two parts
+share a net only if metal joins them. The foundry runset treats the tap the
+same way. A tap outside the wells belongs to the remainder, even if it
+touches a well along an edge or at a corner.
+
+Two channels in different wells can share a source/drain diffusion. They
+share its area and perimeter whatever the shape of their gates, and even when
+metal connects both terminals of one transistor to the same net. The outer
+junction keeps its own dimensions.
+
+If just one of two wells has a contacted tap, the other well's NMOS keeps
+its own `vsubs_iso<n>` net. Inline `klt lvs` reports `mismatch` against a
+reference that ties both bodies to the contacted tap. In an island with
+only one well, a tap anywhere in the island still ties that body.
+
+The wells take consecutive `vsubs_iso<n>` numbers in bounding-box order,
+followed by the remainder. For example, if the first island contains two
+wells, they get `vsubs_iso0` and `vsubs_iso1`, the remainder gets
+`vsubs_iso2`, and the next island starts at `vsubs_iso3`. `klt erc` uses
+the same numbering for `provenance.substrate_bodies`.
+
+Overlapping or abutting `LVPWELL` shapes form one well. With
+`--abstract-cells`, extraction retains the placed well polygons for body
+assignment. Abstracting the middle cell of a row leaves a continuous well
+connected to a tap at either end, while a gap in that cell's well still
+separates the bodies. The cell's internal transistors stay hidden.
+
+The gf180mcu foundry runset uses `lvpwell_con` for the NMOS body inside
+`DNWELL`. Its geometry differs from this deck in two ways. This deck
+clips `LVPWELL` to each `DNWELL` before counting components, so arms
+joined only outside the island count as separate wells. The runset also
+subtracts `RES_MK` from `LVPWELL`. Here a resistor marker crossing a well
+leaves it connected, so a tap across a P-well resistor can mask an open tap.
+
 #### The #8337 binding can turn a matching design into a `mismatch` (issue #10304)
 
 The #8337 half of the sentence above changes what a `klt lvs` reference has

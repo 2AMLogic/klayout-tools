@@ -307,40 +307,31 @@ def _isolated_nfet_passes(
 
     ``nfet`` is the flavour's ``(sd, gate)`` NMOS pair. Returns ``(passes,
     registered)``: one ``(gate, W)`` pair per extraction pass, and the new
-    gate layers. The flavour's NMOS active (``sd + gate``) is partitioned
-    with :func:`~klayout_tools.erc_islands.partition_region_by_islands`, the
-    component test the default class uses, so a flavoured and a default
-    NMOS in one island share one body net. The source/drain layer is not
-    split: a diffusion polygon lies in one active component, so each pass
-    sees every gate that shares it and KLayout's AS/AD division is
-    unchanged.
+    gate layers. The flavour's channels are partitioned
+    with :func:`~klayout_tools.erc_islands.partition_gates_by_islands`, the
+    test the default class uses, so a flavoured and a default NMOS in one
+    island share one body net. The source/drain layer is not split. In a whole
+    island each pass sees every gate that shares a diffusion polygon, so
+    KLayout's AS/AD division is unchanged. Channels in two wells of a split
+    island can share one (#12617); :func:`apportion_shared_sd` divides it.
 
     With no island, or no flavoured NMOS touching one, the result is the
     single pass ``(gate, nfet_body)`` on the already-registered layer, so
     that path's output does not change.
     """
-    import klayout.db as kdb
 
-    from .erc_islands import partition_region_by_islands
+    from .erc_islands import partition_gates_by_islands
 
     sd, gate = nfet
     islands, bodies = isolation
-    all_islands = kdb.Region()
-    for island in islands:
-        all_islands += island
-    active = (sd + gate).merged().interacting(all_islands)
-    if active.is_empty() or gate.interacting(active).is_empty():
+    outside, isolated = partition_gates_by_islands(gate, sd + gate, islands)
+    if all(part.is_empty() for part in isolated):
         return [(gate, nfet_body)], []
-    _outside, isolated_active = partition_region_by_islands(active, islands)
     name = f"nfet_gate_{flavour.flavour}"
-    outside = gate.not_interacting(active)
     l2n.register(outside, f"{name}_substrate_outside")
     passes = [(outside, nfet_body)]
     registered = [outside]
-    for index, (island_active, body) in enumerate(
-        zip(isolated_active, bodies, strict=True)
-    ):
-        island_gate = gate.interacting(island_active)
+    for index, (island_gate, body) in enumerate(zip(isolated, bodies, strict=True)):
         if island_gate.is_empty():
             continue
         l2n.register(island_gate, f"{name}_iso{index}")
@@ -385,21 +376,18 @@ def apportion_shared_sd(
     mixed = _mixed_sd_region(passes)
     if mixed.is_empty():
         return
-    dbu = l2n.internal_layout().dbu
     polygons = list(mixed.each())
     pass_gates = [(g.merged() & g.merged().interacting(mixed)) for g, _sd in passes]
     for device in circuit.each_device():
-        found = _owning_pass(pass_gates, device, dbu)
+        cls = device.device_class()
+        if not all(cls.has_terminal(name) for name in ("S", "G", "D")):
+            continue
+        found = _owning_pass(l2n, pass_gates, device)
         if found is None:
             continue
         owner, gate = found
-        defs = {td.name: td.id() for td in device.device_class().terminal_definitions()}
-        if "S" not in defs or "D" not in defs:
-            continue
         for polygon in polygons:
-            _rescale_for_polygon(
-                l2n, device, defs, polygon, gate, pass_gates, passes[owner][1], owner
-            )
+            _rescale_for_polygon(l2n, device, polygon, gate, pass_gates, owner)
 
 
 def _mixed_sd_region(passes: list[tuple[kdb.Region, kdb.Region]]) -> kdb.Region:
@@ -410,43 +398,45 @@ def _mixed_sd_region(passes: list[tuple[kdb.Region, kdb.Region]]) -> kdb.Region:
     for _g, sd in passes:
         all_sd += sd
     all_sd = all_sd.merged()
-    touched = [all_sd.interacting(g) for g, _sd in passes]
-    mixed = kdb.Region()
-    for i in range(len(touched)):
-        for j in range(i + 1, len(touched)):
-            mixed += touched[i] & touched[j]
+    seen, mixed = kdb.Region(), kdb.Region()
+    for g, _sd in passes:
+        touched = all_sd.interacting(g)
+        mixed += touched & seen
+        seen += touched
     return mixed.merged()
 
 
 def _owning_pass(
-    pass_gates: list[kdb.Region], device: kdb.Device, dbu: float
+    l2n: kdb.LayoutToNetlist, pass_gates: list[kdb.Region], device: kdb.Device
 ) -> tuple[int, kdb.Region] | None:
-    """Index of the pass whose gate sits at the device centre, plus that gate."""
+    """Index of the pass that extracted ``device``, plus its gate polygon.
+
+    Read the gate terminal's own shape. The device centre is the centre of
+    the channel's bounding box, which a bent or ring gate need not cover.
+    """
     import klayout.db as kdb
 
-    centre = device.trans.disp
-    cx, cy = round(centre.x / dbu), round(centre.y / dbu)
-    probe = kdb.Region(kdb.Box(cx - 1, cy - 1, cx + 1, cy + 1))
+    channel = kdb.Region()
+    for shape in l2n.shapes_of_terminal(device.terminal_ref("G")).values():
+        channel += shape
     for k, g in enumerate(pass_gates):
-        if not g.interacting(probe).is_empty():
-            return k, g.interacting(probe)
+        gate = g.overlapping(channel)
+        if not gate.is_empty():
+            return k, gate
     return None
 
 
 def _rescale_for_polygon(
     l2n: kdb.LayoutToNetlist,
     device: kdb.Device,
-    defs: dict[str, int],
     polygon: kdb.Polygon,
     gate: kdb.Region,
     pass_gates: list[kdb.Region],
-    owner_sd: kdb.Region,
     owner: int,
 ) -> None:
     """Scale the terminal params of ``device`` for one shared S/D polygon."""
     import klayout.db as kdb
 
-    dbu = l2n.internal_layout().dbu
     region = kdb.Region(polygon)
     if region.interacting(gate).is_empty():
         return
@@ -454,14 +444,12 @@ def _rescale_for_polygon(
     total = sum(counts)
     if total <= counts[owner] or counts[owner] == 0:
         return
-    vertex = next(iter(polygon.each_point_hull()))
-    net = l2n.probe_net(owner_sd, kdb.DPoint(vertex.x * dbu, vertex.y * dbu))
-    if net is None:
-        return
+    # Metal can short S and D onto the same cluster. MOS4's two terminal
+    # shapes still identify which physical junction owns this polygon.
     factor = counts[owner] / total
     for term, params in (("S", ("AS", "PS")), ("D", ("AD", "PD"))):
-        t_net = device.net_for_terminal(defs[term])
-        if t_net is not None and t_net.cluster_id == net.cluster_id:
+        shapes = l2n.shapes_of_terminal(device.terminal_ref(term))
+        if any(not shape.overlapping(region).is_empty() for shape in shapes.values()):
             for name in params:
                 device.set_parameter(name, device.parameter(name) * factor)
             return

@@ -182,7 +182,12 @@ from .decks import (
 from .decks import get_parasitics_deck as get_parasitics_deck
 from .decks.parasitics import device_deck_options
 from .decks.user_deck import DeckChanged
-from .erc_islands import partition_region_by_islands, sorted_islands
+from .erc_islands import (
+    add_straddling_gates,
+    partition_mos_by_islands,
+    partition_substrate_taps,
+    sorted_islands,
+)
 from .evidence_canonicalize import rerun_result_for
 
 # The cell-level (black-box + pins) abstraction subsystem lives in its own
@@ -196,6 +201,7 @@ from .evidence_canonicalize import rerun_result_for
 # `klayout_tools.extract` by name.
 from .extract_abstract import DEF_NET_NAME_PROPERTY_ID as DEF_NET_NAME_PROPERTY_ID
 from .extract_abstract import (
+    BodyIdentityCover,
     _abstract_cell_body_identity_cover,
     _abstract_cell_global_net_ports,
     _abstract_cell_mask_layers,
@@ -3479,7 +3485,7 @@ def extract_netlist_from_layout(
     abstract_cell_global_net_ports: dict[int, int] = {}
     abstract_cell_lef_layer_roles: dict[str, str] = {}
     abstract_cell_file_labels: FileLabels | None = None
-    abstract_body_identity_cover: tuple[kdb.Region, kdb.Region] | None = None
+    abstract_body_identity_cover: BodyIdentityCover | None = None
     abstract_capacitor_top_via_exclusions: dict[int, kdb.Region] | None = None
     abstract_well_tie_cover: kdb.Region | None = None
     terminal_poly_cover: kdb.Region | None = None
@@ -4784,7 +4790,7 @@ def _extract_netlist(
     abstract_cell_global_net_ports: dict[int, int] | None = None,
     abstract_cell_lef_layer_roles: dict[str, str] | None = None,
     abstract_cell_file_labels: FileLabels | None = None,
-    abstract_body_identity_cover: tuple[kdb.Region, kdb.Region] | None = None,
+    abstract_body_identity_cover: BodyIdentityCover | None = None,
     abstract_capacitor_top_via_exclusions: dict[int, kdb.Region] | None = None,
     abstract_well_tie_cover: kdb.Region | None = None,
     terminal_poly_cover: kdb.Region | None = None,
@@ -5027,15 +5033,10 @@ def _extract_netlist(
 
     ``abstract_body_identity_cover``/``abstract_cell_global_net_ports``
     (issue #1911) are likewise computed by the same caller from the
-    *pre*-erasure geometry. The first is
-    :func:`_abstract_cell_body_identity_cover`'s ``(nwell cover,
-    substrate-isolation cover)`` pair, unioned back into the whole-layout
-    **body-identity classification** split below (``nwell_body_cover`` /
-    ``isolation_region``) -- never into the conductor ``nwell`` region -- so
-    black-boxing a cell that draws a well cannot silently reclassify a tie
-    drawn *outside* it from "well tie" to "substrate tie" and merge its net,
-    via ``connect_global``, with every other substrate-tied net in the
-    design. The second is :func:`_abstract_cell_global_net_ports`' per-cell
+    *pre*-erasure geometry. The first restores the nwell conductor and
+    body classification across abstracted cells, including the isolation
+    islands and any wells inside them (#12617). The second is
+    :func:`_abstract_cell_global_net_ports`' per-cell
     count of ports that only ever resolve through that same global, passed
     through to :func:`_wire_abstract_cells` for its ``warnings[]`` entry.
     Both ``None`` (the default) restore this function's pre-#1911
@@ -5143,18 +5144,10 @@ def _extract_netlist(
     # gaps remain gaps. Active/poly and other device-recognition geometry
     # stay erased inside black boxes; restoring well geometry cannot restore
     # their transistor channels or internal signal ties.
-    abstract_nwell_cover, abstract_isolation_cover = (
-        abstract_body_identity_cover
-        if abstract_body_identity_cover is not None
-        else (kdb.Region(), kdb.Region())
+    cover = abstract_body_identity_cover or BodyIdentityCover(
+        kdb.Region(), kdb.Region(), kdb.Region()
     )
-    nwell_body_cover = (
-        nwell if abstract_nwell_cover.is_empty() else nwell + abstract_nwell_cover
-    )
-    # Wells conduct across abutting cell boundaries even when the devices
-    # inside those cells are abstracted. Keep the captured, transformed well
-    # geometry for connectivity and body-pin probing (#2082); active/poly
-    # geometry remains erased, so the black boxes still contain no devices.
+    nwell_body_cover = nwell if cover.nwell.is_empty() else nwell + cover.nwell
     nwell = nwell_body_cover
 
     # All device families share this dummy marker and suppression count.
@@ -5368,39 +5361,18 @@ def _extract_netlist(
     # sharing the deck-wide `substrate_net` global. See
     # `ExtractionDeck.substrate_isolation`'s own docstring for the full
     # derivation. `isolation_islands` is sorted by bounding box (not raw
-    # `Region` iteration order, which is not a documented stability
-    # guarantee) so the per-island identities synthesized below are stable
-    # across re-runs. Empty -- and every downstream partition a guaranteed
-    # no-op via `partition_region_by_islands` -- for a deck leaving this
+    # `Region` iteration order), so the identities synthesized below are
+    # stable; disjoint isolated wells split their island (#12617). Empty
+    # -- every downstream partition a no-op -- for a deck leaving this
     # field `None`, or a layout drawing nothing on the isolation layer.
-    # Unioned with the `--abstract-cells` cover for the same reason
-    # `nwell_body_cover` is (issue #1911): an isolation island is a
-    # body-identity *classification* for every NMOS body and substrate tie
-    # inside it, so erasing a black-boxed cell's isolation layer would fold
-    # an isolated block's `<substrate_net>_iso<n>` identity back into the
-    # deck-wide `substrate_net` global -- merging the two, and every net on
-    # them, design-wide. Empty (and inert) unless `--abstract-cells` matched
-    # a cell drawing on this layer.
-    isolation_region = (
-        _region(layout, top_cell, deck.substrate_isolation) + abstract_isolation_cover
-    )
-    isolation_islands: list[kdb.Region] = sorted_islands(
-        isolation_region,
+    # Restore both levels before finding components. An abstracted cell
+    # may bridge either the deep well or a p-well inside it (#1911, #12617).
+    isolation_islands = sorted_islands(
+        _region(layout, top_cell, deck.substrate_isolation) + cover.isolation,
         nwell if deck.substrate_isolation_needs_nwell_ring else None,
+        _region(layout, top_cell, deck.substrate_isolation_wells)
+        + cover.isolation_wells,
     )
-    # `nfet_active_outside`/`nfet_active_isolated` feed only the device-
-    # recognition ("W" terminal) split below -- `nfet_gate`/`nfet_sd` above
-    # stay the full (unpartitioned) region for every *other* purpose
-    # (ordinary gate/SD net connectivity, the `_compute_parasitics` poly-
-    # role gate exclusion), so a transistor's signal terminals route
-    # normally regardless of which body-identity group it falls into.
-    nfet_active_outside, nfet_active_isolated = partition_region_by_islands(
-        nfet_active, isolation_islands
-    )
-    nfet_gate_outside = nfet_active_outside & poly
-    nfet_sd_outside = nfet_active_outside - poly
-    nfet_gate_isolated = [region & poly for region in nfet_active_isolated]
-    nfet_sd_isolated = [region - poly for region in nfet_active_isolated]
 
     # Same NMOS/PMOS + gate/SD split, per declared flavour (index-aligned
     # with `deck.mos_flavours`/`flavour_active` above).
@@ -5512,6 +5484,23 @@ def _extract_netlist(
         pfet_gate = pfet_gate - dummy
         flavour_nfet_gate = [gate - dummy for gate in flavour_nfet_gate]
         flavour_pfet_gate = [gate - dummy for gate in flavour_pfet_gate]
+
+    # Classify only surviving channels, for both the warning and the body
+    # passes. Signal connectivity still uses the full gate and SD layers.
+    straddling_warnings = add_straddling_gates(
+        isolation_islands, (nfet_gate, *flavour_nfet_gate), deck.substrate_net
+    )
+    (nfet_gate_outside, nfet_sd_outside), *nfet_isolated = partition_mos_by_islands(
+        nfet_active, nfet_gate, nfet_sd, isolation_islands
+    )
+    # `nwell_body_cover`, not `nwell` (issue #1911): a tie on the wrong side
+    # of an erased `--abstract-cells` well feeds the wrong `connect_global`.
+    tap_substrate = tap - nwell_body_cover
+    tap_bodies = partition_substrate_taps(
+        tap_substrate, isolation_islands, joins=contact
+    )
+    # `tap` is now the conductor: no slice that must avoid some cuts (#12617).
+    drawn_tap, tap = tap, tap_bodies.conductor(tap)
 
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
     # `register` returns the layer index `polygons_of_net(net, index)` needs
@@ -5628,12 +5617,6 @@ def _extract_netlist(
     # identity as before this fix.
     nfet_body = kdb.Region()
     l2n.register(nfet_body, "nfet_body")
-    # `nwell_body_cover`, not `nwell` (issue #1911): "which side of the well
-    # is this tie on" is a body-identity classification, and getting it
-    # wrong here is the single most damaging way `--abstract-cells` erasure
-    # can leak, because the answer feeds `connect_global` -- see
-    # `nwell_body_cover`'s own comment above for the full derivation.
-    tap_substrate = tap - nwell_body_cover
     # Captured into `layer_index` (issue #2561), unlike the other
     # `connect_global`-only registrations around it: `klt extract
     # --substrate-spreading <net>` reads this net's own substrate-tie
@@ -5647,22 +5630,15 @@ def _extract_netlist(
     # registered under its own name -- the exact same "shared, permanently
     # empty, `connect_global`-only" contract `nfet_body` above documents,
     # just one instance per isolated region instead of one for the whole
-    # layout. `tap_substrate` is likewise split into the slice outside
-    # every isolation island (`tap_substrate_outside` -- ties to
-    # `nfet_body`/`deck.substrate_net` exactly as `tap_substrate` did before
-    # this field existed) and one slice per island
-    # (`tap_substrate_isolated`, aligned with `nfet_body_isolated`) tied to
-    # that island's own synthesized identity instead. Both partitions are
-    # true no-ops (`tap_substrate_outside is tap_substrate`,
-    # `nfet_body_isolated == []`) when `isolation_islands` is empty.
+    # layout. Tap slices align with these bodies. Only tap diffusion inside
+    # a split well can connect its body to a contact (#12617). Outside all
+    # islands, taps still tie the global body. No islands leaves taps intact.
     nfet_body_isolated: list[kdb.Region] = []
     for index in range(len(isolation_islands)):
         island_body = kdb.Region()
         l2n.register(island_body, f"nfet_body_iso{index}")
         nfet_body_isolated.append(island_body)
-    tap_substrate_outside, tap_substrate_isolated = partition_region_by_islands(
-        tap_substrate, isolation_islands
-    )
+    tap_substrate_outside, tap_substrate_isolated = tap_bodies[:2]
     substrate_tap_layers = {deck.substrate_net: layer_index["tap_substrate"]}
     if isolation_islands:
         substrate_tap_layers[deck.substrate_net] = l2n.register(
@@ -5676,23 +5652,22 @@ def _extract_netlist(
     nfet_extractor = kdb.DeviceExtractorMOS4Transistor(deck.nfet_class)
     pfet_extractor = kdb.DeviceExtractorMOS4Transistor(deck.pfet_class)
     if isolation_islands:
-        # Devices whose active island overlaps no isolation component still
-        # extract through this same default pass, just against the
-        # `_outside` subset of `nfet_sd`/`nfet_gate` rather than the full
-        # region -- the per-island pass just below extracts the rest, so
-        # together they cover exactly the same geometry `nfet_sd`/
-        # `nfet_gate` do, split only by which "W" placeholder each
-        # transistor's recognised device lands on.
+        # Devices outside every isolation island still extract through this
+        # default pass, against the `_outside` subset of `nfet_sd`/`nfet_gate`.
+        # The per-island passes below extract the rest, so together they
+        # recognise every NMOS once, split by its "W" placeholder.
         l2n.register(nfet_sd_outside, "nfet_sd_substrate_outside")
         l2n.register(nfet_gate_outside, "nfet_gate_substrate_outside")
         l2n.extract_devices(
             nfet_extractor,
             {"SD": nfet_sd_outside, "G": nfet_gate_outside, "W": nfet_body},
         )
+        nfet_passes = [(nfet_gate_outside, nfet_sd_outside), *nfet_isolated]
     else:
         l2n.extract_devices(
             nfet_extractor, {"SD": nfet_sd, "G": nfet_gate, "W": nfet_body}
         )
+        nfet_passes = [(nfet_gate, nfet_sd)]
     l2n.extract_devices(pfet_extractor, {"SD": pfet_sd, "G": pfet_gate, "W": nwell})
 
     _extract_mos_capacitors(l2n, mos_capacitors)
@@ -5703,7 +5678,7 @@ def _extract_netlist(
             poly,
             nwell,
             nfet_body,
-            tap,
+            drawn_tap,
             contact,
             metals[0],
             layout,
@@ -5720,8 +5695,8 @@ def _extract_netlist(
     # scoping, only each device's own "W"/body net identity is. The
     # `mos_flavours` passes below apply the same split to flavoured NMOS
     # gates (issue #8337).
-    for index, (sd_region, gate_region, body_region) in enumerate(
-        zip(nfet_sd_isolated, nfet_gate_isolated, nfet_body_isolated, strict=True)
+    for index, ((gate_region, sd_region), body_region) in enumerate(
+        zip(nfet_isolated, nfet_body_isolated, strict=True)
     ):
         l2n.register(sd_region, f"nfet_sd_iso{index}")
         l2n.register(gate_region, f"nfet_gate_iso{index}")
@@ -5753,7 +5728,7 @@ def _extract_netlist(
     # correlation back to a device after the fact.
     #
     # A flavoured NMOS "W" terminal takes the default class's isolation
-    # split (issue #8337): a gate whose active touches `isolation_islands[i]`
+    # split (issue #8337): a gate belonging to `isolation_islands[i]`
     # binds `nfet_body_isolated[i]`, any other `nfet_body`. The gate layers
     # registered for it are connected below (`flavour_isolated_gates`).
     flavour_isolated_gates: list[kdb.Region] = []
@@ -5777,7 +5752,7 @@ def _extract_netlist(
     ):
         circuit = l2n.netlist().circuit_by_name(top_cell.name)
         before_ids = {device.id() for device in circuit.each_device()}
-        flavour_isolated_gates += _extract_flavour_devices(
+        split_gates = _extract_flavour_devices(
             l2n,
             deck,
             flavour,
@@ -5788,6 +5763,8 @@ def _extract_netlist(
             (isolation_islands, nfet_body_isolated),
             recognition,
         )
+        flavour_isolated_gates += split_gates
+        nfet_passes += [(gate, f_nfet_sd) for gate in split_gates or [f_nfet_gate]]
         for device in l2n.netlist().circuit_by_name(top_cell.name).each_device():
             if device.id() not in before_ids:
                 device.set_property(MOS_FLAVOUR_PROPERTY, flavour.flavour)
@@ -5915,7 +5892,7 @@ def _extract_netlist(
     # filters recognised junctions and diffusion resistor heads (#9427)
     # before comparing candidates.
     diode_near_miss_warnings = _collect_diode_near_miss_warnings(
-        layout, top_cell, deck, diode_terminals, poly, tap, dummy, resistors
+        layout, top_cell, deck, diode_terminals, poly, drawn_tap, dummy, resistors
     )
 
     # MiM capacitor device recognition (issue #225): each of the deck's
@@ -6064,6 +6041,7 @@ def _extract_netlist(
 
     warnings = (
         [str(entry.message) for entry in l2n.each_log_entry()]
+        + straddling_warnings
         + unmodelled_device_warnings
         # Declared resistor marker no spec claims (issue #3138).
         + _detect_unclaimed_resistor_markers(layout, top_cell, deck)
@@ -6126,18 +6104,17 @@ def _extract_netlist(
     # "G" regions actually passed to `extract_devices` above (issue #1128):
     # KLayout connects terminals through the exact registered layer objects.
     if isolation_islands:
-        diffusion.extend((nfet_sd_outside, *nfet_sd_isolated))
-        l2n.connect(nfet_sd_outside)
-        l2n.connect(nfet_gate_outside)
-        l2n.connect(nfet_gate_outside, poly)
-        l2n.connect(nfet_sd_outside, contact)
-        for sd_region, gate_region in zip(
-            nfet_sd_isolated, nfet_gate_isolated, strict=True
+        for gate_region, sd_region in (
+            (nfet_gate_outside, nfet_sd_outside),
+            *nfet_isolated,
         ):
+            diffusion.append(sd_region)
             l2n.connect(sd_region)
             l2n.connect(gate_region)
             l2n.connect(gate_region, poly)
             l2n.connect(sd_region, contact)
+            # A diffusion between channels in two wells is one net (#12617).
+            l2n.connect(sd_region, nfet_sd)
     l2n.connect(nwell)
     for body_region in flavour_body.values():
         l2n.connect(body_region)
@@ -6150,7 +6127,7 @@ def _extract_netlist(
             nwell,
             tap,
             contact,
-            (tap_substrate_outside, *tap_substrate_isolated),
+            tap_bodies.ties(isolation_islands, contact),
         )
     # Re-join an abstracted macro's own well to the contact/metal stack its
     # tie was contacted up through (issue #2398) -- the `tap`/`nwell`/
@@ -6273,10 +6250,16 @@ def _extract_netlist(
     netlist = l2n.netlist()
     advance("netlist_postprocess")
 
-    # Asymmetric-MOS orientation (issue #4570): KLayout's MOS4 extractor orders
-    # S/D by geometry and ignores `tS`/`tD` (as the PDK's own `gf180mcu.lvs`
-    # does), so re-point each LDMOS's S/D onto the marked diffusion it touches.
     top_circuit = netlist.circuit_by_name(top_cell.name)
+    # Scale shared junctions while MOS4's terminal shapes still correspond
+    # to their original parameters, before LDMOS orientation can swap them.
+    apportion_shared_sd(
+        l2n,
+        top_circuit,
+        [*nfet_passes, (pfet_gate, pfet_sd)]
+        + list(zip(flavour_pfet_gate, flavour_pfet_sd, strict=True)),
+    )
+    # Re-point each LDMOS's S/D onto the marked diffusion it touches (#4570).
     orient_asymmetric_mos(
         l2n,
         top_circuit,
@@ -6285,14 +6268,6 @@ def _extract_netlist(
         (flavour_nfet_gate, flavour_pfet_gate),
     )
     _split_terminal.orient_terminals(l2n, top_circuit, resistors, contact)  # #4312
-    # Issue #5311: re-divide S/D shared across the per-gate flavour split.
-    apportion_shared_sd(
-        l2n,
-        top_circuit,
-        [(nfet_gate, nfet_sd), (pfet_gate, pfet_sd)]
-        + list(zip(flavour_nfet_gate, flavour_nfet_sd, strict=True))
-        + list(zip(flavour_pfet_gate, flavour_pfet_sd, strict=True)),
-    )
     drop_ignored_cell_devices(
         layout,
         top_cell,
