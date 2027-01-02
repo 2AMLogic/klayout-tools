@@ -42,6 +42,7 @@ class _ShardTracker:
         self._retired_jobs: set[str] = set()
         self._retries_spent = 0
         self._stall_request: tuple[str, float] | None = None
+        self._expired: str | None = None
         self._outstanding: list[str] = []
         self._closed = False
         self._settled = False
@@ -183,10 +184,19 @@ class _ShardTracker:
             if job["last_state"] != state:
                 job["since"] = self._clock()
                 job.pop("error", None)
+                job.pop("held_state", None)
                 self._historical_jobs.discard(job_id)
             job["last_state"] = state
             if state == "interrupted":
                 job["interrupted_observations"] += 1
+
+    def on_held_state(self, job_id: str, state: str) -> None:
+        """A job seen started after its member ended: reported, slot kept (#12638)."""
+        with self._lock:
+            job = self._jobs[job_id]
+            if ShardSnapshot.latest(job)["last_state"] != state:
+                job["interrupted_observations"] += state == "interrupted"
+            job["held_state"] = state
 
     def on_replaced_job(self, job_id: str) -> None:
         """The resume policy will replace a failed or interrupted job."""
@@ -258,7 +268,10 @@ class _ShardTracker:
         with self._lock:
             if self._failed_job() is not None:
                 return None
-            return self._stalled_job(self._clock(), budget_s, include_acknowledged=True)
+            self._expired = self._stalled_job(
+                self._clock(), budget_s, include_acknowledged=True
+            )
+            return self._expired
 
     def pending_job(self) -> str | None:
         """First job last seen pending, even after its worker returns (#5849)."""
@@ -476,9 +489,10 @@ class _ShardTracker:
         """Copy the observations and retry history under one lock (#12638)."""
         with self._lock:
             return ShardSnapshot(
-                {key: job.copy() for key, job in self._jobs.items()},
+                {key: ShardSnapshot.latest(job) for key, job in self._jobs.items()},
                 self._retired_jobs | self._historical_jobs,
                 bool(self._outstanding),
+                self._expired,
             )
 
     def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:

@@ -28,6 +28,14 @@ class ShardSnapshot(NamedTuple):
     jobs: dict[str, dict[str, Any]]
     superseded: set[str]
     outstanding: bool
+    expired: str | None  # the job a worker's own ``not_launched`` error names
+
+    @staticmethod
+    def latest(job: dict[str, Any]) -> dict[str, Any]:
+        """A copy of a tracked job for reporting. The tracker's ``last_state``
+        also charges the member's slot, so it keeps the state of a started job
+        that the slot watcher saw apart."""
+        return {**job, "last_state": job.get("held_state", job["last_state"])}
 
     def summary(self, report: dict[str, Any] | None) -> list[dict[str, Any]]:
         """Public rows in first-seen order, including unfinished partial reads."""
@@ -51,6 +59,12 @@ class ShardSnapshot(NamedTuple):
                 )
         return [{"job_id": job_id, **row} for job_id, row in jobs.items()]
 
+    def refresh(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """A worker's ``rows`` with the latest states. A row known only from its
+        report stays as it was."""
+        latest = {row["job_id"]: row for row in (*rows, *self.summary(None))}
+        return list(latest.values())
+
     def evidence(self, job_id: str) -> str | None:
         job = self.jobs[job_id]
         return launch_evidence(job, job.get("launch_error"))
@@ -65,9 +79,10 @@ class ShardSnapshot(NamedTuple):
             )
         return None
 
-    def unfinished(self) -> dict[str, dict[str, Any]]:
-        return {
-            job_id: job
+    def refusals(self) -> frozenset[str]:
+        """Capacity refusals of the current jobs that never finished."""
+        return RETRYABLE_LAUNCH_CODES & {
+            job.get("launch_error")
             for job_id, job in self.jobs.items()
             if job_id not in self.superseded
             and job["last_state"] not in BATCH_TERMINAL_STATES
@@ -165,10 +180,9 @@ def reconcile_stall(
     """Prefer the worker's own result, never a file left by another run.
 
     A dispatch stopped by this very stall is still a refusal. A report can omit
-    the job of a shard it lost, so each ``unfinished`` job (active, with its
-    launch evidence) stays named; cancelled and superseded ones are not in it.
-    An error without explicit recovery IDs keeps the current attempts, even
-    failed jobs. Replaced attempts belong only in the shard history (#12160).
+    the job of a shard it lost, which may even finish after the worker returned,
+    so every current job stays named whatever its state. Replaced attempts belong
+    only in the shard history (#12160).
     """
     seen = [*stalled["job_ids"], *snapshot.jobs]
     if returned is None or (returned["error"] or {}).get("code") == NOT_LAUNCHED_CODE:
@@ -177,18 +191,27 @@ def reconcile_stall(
             entry["error"] = {"code": NOT_LAUNCHED_CODE, "message": message}
         return entry
 
-    unfinished = snapshot.unfinished()
-    ids = [*returned["job_ids"], *unfinished]
+    named = returned["job_ids"]
     if returned["report"] is None:
-        recovery = ids if returned["job_ids"] else seen
-        current = (key for key in recovery if key not in snapshot.superseded)
-        return {**returned, **_job_fields(current)}
-
-    entry = {**returned, **_job_fields(ids)}
-    # The closure can replace the refusal as the reason a shard was lost.
-    refused = RETRYABLE_LAUNCH_CODES & {
-        job.get("launch_error") for job in unfinished.values()
+        named, seen = [], [*named, *seen]
+    current = (key for key in seen if key not in snapshot.superseded)
+    entry = {
+        **returned,
+        **_job_fields([*named, *current]),
+        "shards": snapshot.refresh(returned["shards"]),
     }
-    if codes := sorted(refused.union(returned.get("refused_codes", ()))):
+    if returned["report"] is None:
+        return entry
+    # The closure can replace the refusal as the reason a shard was lost.
+    if codes := sorted(snapshot.refusals().union(returned.get("refused_codes", ()))):
         entry["refused_codes"] = codes
+    return entry
+
+
+def refresh_held(entry: dict[str, Any], snapshot: ShardSnapshot) -> dict[str, Any]:
+    """Show what the slot watcher read after this member's own result."""
+    entry = {**entry, "shards": snapshot.refresh(entry["shards"])}
+    if (entry["error"] or {}).get("code") == NOT_LAUNCHED_CODE and snapshot.expired:
+        if message := snapshot.uncollected_message(snapshot.expired):
+            entry["error"] = {**entry["error"], "message": message}
     return entry

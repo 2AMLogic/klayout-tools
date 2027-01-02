@@ -6010,10 +6010,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   the worker returns a report or an error before the set takes its final
   snapshot, that result replaces the provisional `not_launched` refusal in
   the envelope, text summary and `set-manifest.json`. A collected report
-  appears in `requests[].report`. If that report lost a shard whose job is
-  still on the fleet, `job_ids` also names that job. If a retry ends in an
-  error, the replaced jobs remain in `shards` and only the current jobs
-  appear in the recovery IDs.
+  appears in `requests[].report`. If that report lost a shard, `job_ids`
+  still names the shard's current job, even one that finished after the worker
+  returned. If a retry ends in an error, the replaced jobs remain in `shards`
+  and only the current jobs appear in the recovery IDs.
 
   If the member still has no result at that point, the refusal keeps
   `report: null` and shows the latest observed state of each shard. A member
@@ -6317,7 +6317,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   jobs are checked with bounded, read-only fleet status probes so an external
   cancellation or other terminal state can release its slot. An unreadable
   status or nonterminal state keeps the hold, and the reads do not block the
-  other slots' admission scans. Each held job gets a full `--wait-for-capacity`
+  other slots' admission scans. The ended member's `shards` show the last
+  state these checks saw, and a job seen `running` or `interrupted` is no
+  longer recommended for cancellation. Each held job gets a full `--wait-for-capacity`
   window starting at abandonment or at its acceptance, whichever came later
   ([#6324](https://github.com/2AMLogic/klayout-tools/issues/6324)). Once
   that window expires, a live member can still drain the queue at reduced

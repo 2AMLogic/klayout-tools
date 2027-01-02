@@ -181,7 +181,8 @@ def test_late_report_omits_cancelled_and_superseded_jobs():
     tracker.retire_for_retry(["withdrawn"])
     tracker.retire_for_retry(["superseded"], queued=True)
     tracker.on_state("done", "done")
-    returned = {"error": None, "report": "r.json", "job_ids": ["done"]}
+    rows = [{"job_id": "done", "last_state": "done", "interrupted_observations": 0}]
+    returned = {"error": None, "report": "r.json", "job_ids": ["done"], "shards": rows}
     entry = reconcile_stall("queued", {"job_ids": jobs}, returned, tracker.snapshot())
     assert entry["job_ids"] == ["done", "queued"] and entry["job_id"] is None
 

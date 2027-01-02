@@ -6,7 +6,11 @@ from collections.abc import Callable
 from threading import Condition, Event
 from typing import TYPE_CHECKING
 
-from .sim_batch_contract import BATCH_TERMINAL_STATES, BatchError
+from .sim_batch_contract import (
+    BATCH_TERMINAL_STATES,
+    BATCH_WAITING_STATES,
+    BatchError,
+)
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -22,6 +26,7 @@ def watch_held_slot(
     slot_is_held: Callable[[], bool],
 ) -> None:
     """Poll on the idle worker and wake the scheduler on a terminal status.
+    A started job still holds the slot, but its state is kept for the report.
 
     Check the slot under the scheduler condition, then release it before
     reading fleet status so other slots can be admitted during the read.
@@ -36,15 +41,18 @@ def watch_held_slot(
         for job_id in jobs:
             if stop.is_set():
                 return
-            if state := _read_terminal_state(fleet, job_id):
+            state = _read_state(fleet, job_id)
+            if state in BATCH_TERMINAL_STATES:
                 tracker.on_state(job_id, state)
                 with condition:
                     condition.notify_all()
+            elif state in BATCH_WAITING_STATES:
+                tracker.on_held_state(job_id, state)
         stop.wait(poll_interval_s)
 
 
-def _read_terminal_state(config: BatchConfig, job_id: str) -> str | None:
-    """One bounded read; missing, unreadable or nonterminal status holds the slot."""
+def _read_state(config: BatchConfig, job_id: str) -> str:
+    """One bounded read; empty if the status is missing or unreadable."""
     from . import sim_batch
 
     try:
@@ -54,6 +62,6 @@ def _read_terminal_state(config: BatchConfig, job_id: str) -> str | None:
             lambda argv, timeout: sim_batch._run_subprocess(argv, min(timeout, 30.0)),
         )
     except (BatchError, UnicodeDecodeError):
-        return None
+        return ""
     state = (status or {}).get("state")
-    return state if isinstance(state, str) and state in BATCH_TERMINAL_STATES else None
+    return state if isinstance(state, str) else ""

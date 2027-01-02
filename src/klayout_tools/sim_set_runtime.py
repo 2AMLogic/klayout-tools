@@ -25,6 +25,7 @@ from .sim_set_stall import (
     HeldSlot,
     not_launched_message,
     reconcile_stall,
+    refresh_held,
 )
 from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
 
@@ -435,17 +436,19 @@ class _MemberScheduler:
     def _finalize_stalls(self) -> None:
         """Take the final snapshot without waiting for any abandoned worker."""
         with self.cond, self._publication:
-            indices = set(self._stalls)
+            # Every member that gave up its slot, including each stalled one.
+            snapshots = {i: self.trackers[i].snapshot() for i in self.abandoned_at}
             if hold := self._blocked_by:
-                indices.add(hold.holder)
-            snapshots = {i: self.trackers[i].snapshot() for i in indices}
-            if hold:
                 hold.finalize(self.results, snapshots[hold.holder])
-            for index, job_id in self._stalls.items():
+            for index, snapshot in snapshots.items():
                 stalled = self.results[index]
                 assert stalled is not None
+                job_id = self._stalls.get(index)
+                if job_id is None:
+                    self.results[index] = refresh_held(stalled, snapshot)
+                    continue
                 entry = reconcile_stall(
-                    job_id, stalled, self._returned.get(index), snapshots[index]
+                    job_id, stalled, self._returned.get(index), snapshot
                 )
                 if entry == stalled:
                     continue

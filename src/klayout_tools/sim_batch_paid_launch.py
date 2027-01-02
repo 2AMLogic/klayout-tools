@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 from . import sim_batch_observer
 from .sim_batch_contract import SIM_IMAGE_PROFILES, BatchError
 from .sim_batch_launch import _classify_launch_failure, hold_launch, is_refusal
-from .sim_batch_refusal import BatchLaunchUnknown
+from .sim_batch_refusal import LAUNCH_UNKNOWN, BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
 from .sim_errors import SimError
 
@@ -86,7 +86,9 @@ def run_paid_launch(
     except BatchError as exc:
         if not _timed_out(exc):
             raise
-        # Record the doubt first: the reads below can be interrupted.
+        # Record the doubt first: the reads below can be interrupted, or still
+        # be blocked when a batch set reports this job (#12638).
+        sim_batch_observer.report_launch_error(job_id, LAUNCH_UNKNOWN)
         on_phase("launch_unknown")
         if _launch_evidence(config, job_id, run):
             return True
