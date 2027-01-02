@@ -4,7 +4,8 @@ search and its independent simulation replay (#1313, #1349, #2223).
 Runs only when stage 1 -- and, since #8185, the register-transition check
 that follows it -- left the pair undecided. It rebuilds the pairing with
 ``equiv_make -make_assert`` and runs a bounded ``sat -seq <depth>
--set-init-zero`` search. After refinement it compares output ports directly.
+-set-init-zero`` search. After refinement, or when the first trace shows no
+output difference (#12649), it compares output ports directly.
 A replay through ``iverilog``/``vvp`` (or Verilator) that cannot reproduce
 the divergence downgrades the trace to ``"inconclusive"``. A request
 naming a reset (``request.reset``, issue
@@ -48,6 +49,7 @@ from .equiv_seq_trace import (
 from .equiv_yosys import (
     _classify_sat_result,
     _write_yosys_log,
+    _YosysRunResult,
 )
 
 if TYPE_CHECKING:
@@ -86,7 +88,7 @@ def _write_sequential_stage2_script(
     ports: dict[str, str],
     bmc_depth: int,
     sat_timeout_s: int,
-    refined: bool = False,
+    outputs_only: bool = False,
     encfile: str | None = None,
     elaborated_path: str | None = None,
     reset: dict[str, Any] | None = None,
@@ -105,8 +107,10 @@ def _write_sequential_stage2_script(
     interface -- :func:`_parse_module_ports` discovers ``ports`` from the
     plain netlist stage 1 already wrote.
 
-    After stage 1 has refined the pairing, search only for a difference
-    on ports visible to replay. An internal wire alone cannot witness one.
+    ``outputs_only`` searches only for a difference on ports visible to
+    replay. An internal wire alone cannot witness one. :func:`run_stage2`
+    sets it after stage 1 has refined the pairing, and to search again after
+    a trace that :func:`_only_internal_difference` rejects.
 
     ``encfile`` (issue #10176) rebuilds the pairing with the same FSM
     encoding map stage 1 used, so the two stages speak of the same
@@ -132,7 +136,7 @@ def _write_sequential_stage2_script(
         if direction != "input":
             outputs.append(f"-prove {name}_gold {name}_gate")
     proof = "-prove-asserts"
-    if refined:
+    if outputs_only:
         # equiv_make provides the two designs with shared inputs. Drop its
         # name-based assertions before lowering and compare only ports that
         # replay observes. A design without outputs cannot witness divergence.
@@ -153,6 +157,27 @@ def _write_sequential_stage2_script(
         raise EquivError(
             f"could not write equiv script '{script_path}': {exc}"
         ) from exc
+
+
+def _only_internal_difference(
+    stage2: _YosysRunResult, ports: dict[str, str], skipped_cycles: int
+) -> bool:
+    """Whether the search stopped at a trace on which every output agrees.
+
+    Only an internal wire pair then differs, such as an unread bit one side
+    ties off. Replay cannot confirm that, while another trace within the same
+    bound may show an output difference (issue #12649). The first
+    ``skipped_cycles`` cycles hold the request's reset and are not searched,
+    so a difference there is not what the solver found."""
+    if stage2.timed_out or stage2.returncode != 0:
+        return False
+    if _classify_sat_result(stage2.stdout)[0] != "counterexample":
+        return False
+    trace = _build_sequential_counterexample(
+        _parse_multicycle_signal_table(stage2.stdout), ports
+    )
+    searched = [cycle for cycle in trace["cycles"] if cycle["time"] > skipped_cycles]
+    return bool(searched) and not any(cycle["diverging_outputs"] for cycle in searched)
 
 
 def run_stage2(
@@ -201,30 +226,45 @@ def run_stage2(
     script2_path = os.path.join(output_dir, "equiv_seq_stage2.ys")
     log2_path = os.path.join(output_dir, "equiv_seq_stage2.log")
 
-    _write_sequential_stage2_script(
-        script_path=script2_path,
-        gold=gold,
-        gate=gate,
-        port_map=port_map,
-        ports=ports,
-        bmc_depth=induction_depth + (RESET_CYCLES if reset is not None else 0),
-        sat_timeout_s=int_timeout,
-        refined=active_blacklist_path is not None,
-        encfile=encfile,
-        elaborated_path=report_ctx.elaborated_path,
-        reset=reset,
-        clock_names=clock_names,
-    )
+    skipped_cycles = RESET_CYCLES if reset is not None else 0
 
-    stage2 = run_yosys(
-        script2_path,
-        effective_timeout_s,
-        yosys_binary,
-        **engine_run_kwargs(encfile),
-    )
-    _write_yosys_log(log2_path, stage2)
+    def search(timeout_s: float, *, outputs_only: bool) -> _YosysRunResult:
+        _write_sequential_stage2_script(
+            script_path=script2_path,
+            gold=gold,
+            gate=gate,
+            port_map=port_map,
+            ports=ports,
+            bmc_depth=induction_depth + skipped_cycles,
+            sat_timeout_s=min(int_timeout, max(1, round(timeout_s))),
+            outputs_only=outputs_only,
+            encfile=encfile,
+            elaborated_path=report_ctx.elaborated_path,
+            reset=reset,
+            clock_names=clock_names,
+        )
+        result = run_yosys(
+            script2_path, timeout_s, yosys_binary, **engine_run_kwargs(encfile)
+        )
+        _write_yosys_log(log2_path, result)
+        return result
 
+    outputs_only = active_blacklist_path is not None
+    stage2 = search(effective_timeout_s, outputs_only=outputs_only)
     total_elapsed_s = round(total_elapsed_s + stage2.elapsed_s, 3)
+
+    # Search again, in what is left of this stage's budget, when the trace
+    # witnesses no output difference. No trace can change the verdict of a
+    # map-based pair (see the end of this function), so its first one stands.
+    remaining_s = effective_timeout_s - stage2.elapsed_s
+    if (
+        not outputs_only
+        and encfile is None
+        and remaining_s > 0
+        and _only_internal_difference(stage2, ports, skipped_cycles)
+    ):
+        stage2 = search(remaining_s, outputs_only=True)
+        total_elapsed_s = round(total_elapsed_s + stage2.elapsed_s, 3)
 
     if stage2.timed_out:
         return report_ctx.build(

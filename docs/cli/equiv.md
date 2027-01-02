@@ -260,7 +260,12 @@ engine already made for `miter`/`sat`. Two stages:
    `sat -seq <induction_depth> -set-init-zero` search for a violating trace.
    After stage 1 blacklists an internal wire, stage 2 compares the gold and
    gate output ports directly. Otherwise it uses `-prove-asserts` on the
-   original pairing. `-set-init-zero` sets registers without explicit
+   original pairing. That can stop at a trace on which only an internal wire
+   differs, such as an unread bit one side ties off. Stage 2 then searches
+   once more, comparing only the output ports, within the same budget; the
+   script and log artifacts are those of the last search (issue #12649). A
+   run with an FSM encoding map keeps its first trace, which never decides
+   its verdict. `-set-init-zero` sets registers without explicit
    initial values to zero on both sides. Without it, an
    *unconstrained* free initial state diverges trivially regardless of
    whether the designs actually differ once reachable from reset (a known
