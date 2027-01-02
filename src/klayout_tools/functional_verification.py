@@ -181,8 +181,8 @@ Engines: ``"icarus"`` (default -- the CI-cheap interpreter) and
 ``dependencies`` but in its own ``functional-verification`` extra: it is a
 compiled package with a simulator toolchain behind it, and the large
 majority of ``klt`` installs never verify anything. It is discovered at call
-time and a missing install is a clear, actionable error -- exactly the
-posture ``klt synthesize`` takes toward a missing ``yosys`` binary. (Until
+time. Missing and known unsupported versions raise an actionable
+``missing_optional_dependency`` error before the build. (Until
 issue #2593 the extra also carried a ``python_version < "3.14"`` marker,
 because cocotb 2.0.1 refused to run on 3.14+; cocotb 2.1.0 added 3.14
 support, the marker is gone, and CI now covers 3.11 through 3.14.)
@@ -303,7 +303,9 @@ from .functional_verification_sdf_units import (
 )
 from .functional_verification_tools import (
     _ENGINE_VERSION_COMMANDS,
+    _check_cocotb_version,
     _check_required_tool,
+    _cocotb_dependency_error,
 )
 from .functional_verification_verilator_python import verilator_build_python
 from .functional_verification_visibility import public_in_effect, resolve_build_args
@@ -1152,15 +1154,8 @@ def _import_runner():
     try:
         from cocotb_tools import runner
     except ImportError as exc:  # pragma: no cover - exercised via monkeypatch
-        raise FunctionalVerificationError(
-            f"cocotb is not installed (import failed: {exc}; interpreter: "
-            f"{sys.executable}) -- for a tool install (`uv tool install` / "
-            "`pipx install` / `uvx --from`) reinstall with the extra on the "
-            "install spec: `klayout-tools[functional-verification] @ "
-            "<url-or-version>`; for a source checkout run `uv sync --extra "
-            "functional-verification`; `pip install cocotb` only works if "
-            "that `pip` belongs to the interpreter above",
-            code="missing_optional_dependency",
+        raise _cocotb_dependency_error(
+            f"cocotb is not installed (import failed: {exc})"
         ) from exc
     return runner
 
@@ -1627,6 +1622,9 @@ def run_functional_verification(
     runs = resolve_runs(request_doc["testbench"], options)
     parameters = _resolve_parameters(request_doc.get("parameters"))
     env = _resolve_env(request_doc.get("env"), verilog_top=verilog_tb is not None)
+    # SDF preparation can probe Icarus well before the runner is imported.
+    cocotb_version = _cocotb_version() if verilog_tb is None else None
+    _check_cocotb_version(cocotb_version)
     tools = _resolve_requires_tools(request_doc.get("requires_tools"), env)
     source_defines = _resolve_source_defines(
         options, sources, request_dir, run_inputs.moved_sources
@@ -1856,7 +1854,7 @@ def run_functional_verification(
                 "engine": engine,
                 "engine_version": _engine_version(engine),
                 "tools": tools,
-                "cocotb_version": _cocotb_version(),
+                "cocotb_version": cocotb_version,
                 "testbench_module": testbench_module,
                 "results_xml": output_envelope(results_xml),
                 # Additive (issue #3013): the simulator/cocotb console and build

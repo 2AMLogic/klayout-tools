@@ -409,7 +409,7 @@ def _stub_functional_verification(monkeypatch) -> None:
         fv, "_import_runner", lambda: types.SimpleNamespace(get_runner=get_runner)
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
 
 
 # --------------------------------------------------------------------------- #

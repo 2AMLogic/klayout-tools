@@ -351,7 +351,7 @@ def _stub_runner(monkeypatch, runner: FakeCocotbRunner) -> None:
         lambda: types.SimpleNamespace(get_runner=lambda name: runner),
     )
     monkeypatch.setattr(fv, "_engine_version", lambda engine: "13.0")
-    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.0.1")
+    monkeypatch.setattr(fv, "_cocotb_version", lambda: "2.1.0")
 
 
 def test_twinless_run_refuses_before_building(tmp_path, monkeypatch):
