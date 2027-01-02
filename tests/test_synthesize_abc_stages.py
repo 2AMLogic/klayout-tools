@@ -79,10 +79,55 @@ def test_invalid_budget(tmp_path, monkeypatch, capsys, value):
     )
 
 
-def test_timeout_partial_and_cheap_check(tmp_path, monkeypatch, capsys):
-    path = setup_run(
-        tmp_path, monkeypatch, synthesis={"abc_timeout_s": 0.25}, run_id="bounded"
+@pytest.mark.parametrize(
+    ("native", "generic"),
+    [(True, "abc -fast"), (False, "abc -script +strash;dretime;map")],
+)
+@pytest.mark.parametrize("staged", [False, True])
+def test_fast_generic_with_custom_liberty(
+    tmp_path, monkeypatch, native, generic, staged
+):
+    mapping = {"abc_fast": True, "abc_script": "+custom map.abc"}
+    if staged:
+        mapping["abc_timeout_s"] = 5
+    data = b"strash\r\nmap\r\n"
+    (tmp_path / mapping["abc_script"]).write_bytes(data)
+    path = setup_run(tmp_path, monkeypatch, synthesis=mapping)
+    monkeypatch.setattr(
+        synthesize, "_abc_supports_option", lambda opt: opt != "-fast" or native
     )
+    if staged:
+        intercept_stage(monkeypatch, fail_stage=None)
+    report = synthesize.run_synthesize(path)
+    tail = tmp_path / report["script_path"]["path"]
+    frontend = tail.with_suffix(".pre_abc.ys") if staged else tail
+    middle = tail.with_suffix(".generic_abc.ys") if staged else tail
+    assert "synth -noabc -top gcd " in frontend.read_text()
+    assert generic in middle.read_text().splitlines()
+    tail_text = tail.read_text()
+    lines = tail_text.splitlines()
+    liberty = next(line for line in lines if "abc -liberty " in line)
+    assert lines.index("opt -fast") < lines.index(liberty)
+    assert "abc -fast -liberty" not in tail_text
+    staged_script = tail.parent / "abc_mapping.script"
+    assert liberty.split(" -script ")[1].split()[0] == str(
+        staged_script.relative_to(tmp_path)
+    )
+    assert staged_script.read_bytes() == data
+
+
+@pytest.mark.parametrize(
+    "native", [None, True, False], ids=["default", "native", "inline"]
+)
+def test_timeout_partial_and_cheap_check(tmp_path, monkeypatch, capsys, native):
+    mapping = {"abc_timeout_s": 0.25}
+    if native is not None:
+        mapping.update(abc_fast=True, abc_script="map.abc")
+        (tmp_path / "map.abc").write_text("strash\nmap\n")
+        monkeypatch.setattr(
+            synthesize, "_abc_supports_option", lambda opt: opt != "-fast" or native
+        )
+    path = setup_run(tmp_path, monkeypatch, synthesis=mapping, run_id="bounded")
     calls = intercept_stage(monkeypatch)
     assert main(["synthesize", path, "--verify-equivalence", "--format", "json"]) == 4
     report = json.loads(capsys.readouterr().out)
@@ -286,7 +331,15 @@ def real_run(path, **opts):
 
 
 @requires_sky130
-@pytest.mark.parametrize("mapping", [{}, {"abc_fast": True}, {"abc_script": "map.abc"}])
+@pytest.mark.parametrize(
+    "mapping",
+    [
+        {},
+        {"abc_fast": True},
+        {"abc_script": "map.abc"},
+        {"abc_fast": True, "abc_script": "map.abc"},
+    ],
+)
 def test_live_staged_mapping_with_library_instance(tmp_path, mapping):
     (tmp_path / ".git").mkdir()
     (tmp_path / "map.abc").write_text("strash\nmap\n")
