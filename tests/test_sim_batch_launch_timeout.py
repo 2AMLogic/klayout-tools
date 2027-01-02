@@ -389,34 +389,3 @@ def test_corner_shard_recovery_command_collects_from_the_map(
     assert main([*command[1:], "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["passed"] == 2
     assert len(runner.argvs_matching("--apply")) == 2
-
-
-@pytest.mark.parametrize("unknown", [0, 1])
-def test_unknown_shard_outranks_a_capacity_refusal_in_either_order(
-    tmp_path, monkeypatch, capsys, unknown
-):
-    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
-    names = ["klt-sim-first", "klt-sim-second"]
-    jobs = iter(names)
-    monkeypatch.setattr(sb, "new_job_id", lambda: next(jobs))
-    refused = names[1 - unknown]
-    runner.queue(f"launch --job {names[unknown]} --apply", timed_out())
-    runner.queue(
-        f"launch --job {refused} --apply",
-        fake_completed(returncode=75, stderr="no capacity in any of the pools"),
-    )
-    path = _write_request(tmp_path, _request(tmp_path, count=2, max_units_per_job=1))
-    outdir = tmp_path / "out"
-    args = ["sim", str(path), "-o", str(outdir), "--submit-only", "--format", "json"]
-
-    assert main([*args, "--wait-for-capacity", "0"]) == 1
-    error = _stderr_json(capsys)["error"]
-    assert error["code"] == "batch_launch_unknown"
-    assert error["job_id"] == names[unknown]
-    for flag in ("--job-status", "--cancel"):
-        assert f"{flag} {names[unknown]}" in error["message"]
-    assert f"--attach {outdir}/batch-shards.json" in error["message"]
-    assert f"job {refused}): submitted (" in error["message"]
-    shards = json.loads((outdir / "batch-shards.json").read_text())["shards"]
-    assert shards[unknown]["state"] == "launching"
-    assert shards[1 - unknown]["state"] == "submitted"

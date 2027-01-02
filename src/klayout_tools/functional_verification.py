@@ -198,7 +198,6 @@ import subprocess
 import sys
 from typing import Any
 
-from . import _verilog_top
 from ._artifact_envelope import ANCHOR_CWD as ANCHOR_CWD
 from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
@@ -238,6 +237,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     _unbuffered_test_kwargs,
     model_path_delays_in_force,
 )
+from .functional_verification_cocotb_import import ModulePin
 from .functional_verification_command import resolve_command, run_command
 from .functional_verification_from_synthesize import (  # noqa: F401
     _resolve_sources,
@@ -435,43 +435,6 @@ def load_request_arg(
 # ---------------------------------------------------------------------------
 # request field validation
 # ---------------------------------------------------------------------------
-
-
-def _resolve_testbench(
-    testbench: Any, request_dir: str, *, require_module: bool = True
-) -> tuple[str, list[str], str | list[str] | None]:
-    """Resolve a cocotb module name, ordered search directories, and selected testcases.
-
-    A run needs the module in a directory on ``testbench.search_path`` (defaulting
-    to the request directory). An offline check only validates the declaration.
-    During execution this check catches a missing module before cocotb imports
-    it inside the simulator. In that case cocotb can exit zero and write no
-    ``results.xml``, leaving no test results to grade.
-    """
-    if not isinstance(testbench, dict):
-        raise FunctionalVerificationError("request.testbench must be a JSON object")
-
-    module = testbench.get("module")
-    if not isinstance(module, str) or not module:
-        raise FunctionalVerificationError(
-            "request.testbench.module must be a non-empty string"
-        )
-    if module.endswith(".py") or os.sep in module or "/" in module:
-        raise FunctionalVerificationError(
-            f"request.testbench.module must be a Python module name, not a "
-            f"path: {module!r}"
-        )
-
-    module_dirs = resolve_testbench_search_dirs(
-        testbench.get("search_path"), request_dir, module, require_module=require_module
-    )
-
-    testcase = _verilog_top.testcase(
-        testbench.get("testcase"),
-        "request.testbench.testcase",
-        FunctionalVerificationError,
-    )
-    return module, module_dirs, testcase
 
 
 def _resolve_options(
@@ -725,20 +688,25 @@ def _parse_run_results(
         raise FunctionalVerificationError(f"{exc} -- {hint}") from exc
 
 
-def _run_spec_test(engine_runner, spec: dict[str, Any], **kwargs: Any) -> None:
-    """One :func:`_run_test` for a run spec, after clearing its stale results
-    file (a leftover must never be mistaken for this run's evidence)."""
-    try:
-        os.remove(spec["results_xml"])
-    except OSError:
-        pass
-    _run_test(
-        engine_runner,
-        results_xml=spec["results_xml"],
-        log_path=spec["test_log"],
-        plusargs=spec["plusargs"],
-        **kwargs,
-    )
+def _run_spec_test(
+    engine_runner,
+    spec: dict[str, Any],
+    *,
+    module_pin: ModulePin,
+    extra_env: dict[str, str],
+    **kwargs: Any,
+) -> None:
+    """Verify the entry import for each process, including failing regressions."""
+    with module_pin.verify_import(extra_env, spec["results_xml"], spec.get("index")):
+        _run_test(
+            engine_runner,
+            module=module_pin.name,
+            results_xml=spec["results_xml"],
+            log_path=spec["test_log"],
+            plusargs=spec["plusargs"],
+            extra_env=extra_env,
+            **kwargs,
+        )
 
 
 def _initial_state_echo(
@@ -1372,10 +1340,10 @@ def _run_test(
     from "one test failed" to "nothing ran". The verdict comes from
     :func:`parse_results_xml` instead, which the caller runs next.
 
-    Cocotb forwards ``sys.path`` as the simulator's ``PYTHONPATH``. Prepend
-    ``module_dirs`` in order, except that a single directory already on the
-    path keeps its position. The runtime probe adds its scratch directory
-    ahead of that same path for its own test module.
+    Cocotb forwards ``sys.path`` as the simulator's ``PYTHONPATH``. Put the
+    declared directories first even when already present, so an ambient
+    copy cannot shadow the pinned module. The runtime probe prepends its
+    scratch directory for its own test module.
 
     ``random_seed``, when given, is forwarded to ``Runner.test()``'s own
     ``seed`` parameter, which sets ``COCOTB_RANDOM_SEED`` in the simulator
@@ -1403,11 +1371,10 @@ def _run_test(
     for where each engine writes it.
     """
     original_path = sys.path
-    if len(module_dirs) > 1 or (module_dirs and module_dirs[0] not in original_path):
-        sys.path = [
-            *module_dirs,
-            *(path for path in original_path if path not in module_dirs),
-        ]
+    sys.path = [
+        *module_dirs,
+        *(path for path in original_path if path not in module_dirs),
+    ]
     try:
         if probe_dir is not None:
             sys.path = [probe_dir, *sys.path]
@@ -1637,8 +1604,8 @@ def run_functional_verification(
     verilog_tb = _resolve_verilog_top(
         request_doc["testbench"], sources, engine, options
     )
-    module, module_dirs, testcase, plusargs = _resolve_testbench_target(
-        verilog_tb, request_doc["testbench"], request_dir
+    target = _resolve_testbench_target(
+        verilog_tb, request_doc["testbench"], request_dir, test_dir=output_dir
     )
     (
         coverage_requested,
@@ -1772,10 +1739,18 @@ def run_functional_verification(
             run_inputs,
         )
 
+    assert target.module_path is not None
+    module_pin = ModulePin(
+        target.module, os.path.realpath(target.module_path), target.module_sha256()
+    )
+    testbench_module = {
+        **_path_envelope(target.module_path, repo_root=repo_root),
+        "sha256": module_pin.sha256,
+    }
     runner_module = _import_runner()
     _check_cocotb_abi_compatibility()
     _check_icarus_python_runtime(
-        runner_module, engine, module_dirs, env, timescale, output_dir
+        runner_module, engine, target.module_dirs, env, timescale, output_dir
     )
     engine_runner = _run_build(
         runner_module,
@@ -1794,8 +1769,8 @@ def run_functional_verification(
     run_specs = resolve_run_specs(
         runs,
         initial_state,
-        testcase=testcase,
-        plusargs=plusargs,
+        testcase=target.testcase,
+        plusargs=target.plusargs,
         env=env,
         engine=engine,
         output_dir=output_dir,
@@ -1808,10 +1783,10 @@ def run_functional_verification(
             engine_runner,
             spec,
             engine=engine,
-            module=module,
-            module_dirs=module_dirs,
+            module_pin=module_pin,
+            module_dirs=target.module_dirs,
             hdl_toplevel=build_hdl_toplevel,
-            testcase=spec.get("testcase", testcase),
+            testcase=spec.get("testcase", target.testcase),
             random_seed=random_seed,
             build_dir=build_dir,
             test_dir=output_dir,
@@ -1838,7 +1813,7 @@ def run_functional_verification(
         _collect_run_results(
             run_specs,
             engine=engine,
-            module=module,
+            module=target.module,
             build_log=build_log,
             repo_root=repo_root,
         )
@@ -1868,7 +1843,7 @@ def run_functional_verification(
             "schema_version": SCHEMA_VERSION,
             "engine": engine,
             "hdl_toplevel": hdl_toplevel,
-            "testbench": module,
+            "testbench": target.module,
             "status": "fail" if failed_count else "pass",
             "test_count": len(tests),
             "passed_count": passed_count,
@@ -1882,6 +1857,7 @@ def run_functional_verification(
                 "engine_version": _engine_version(engine),
                 "tools": tools,
                 "cocotb_version": _cocotb_version(),
+                "testbench_module": testbench_module,
                 "results_xml": output_envelope(results_xml),
                 # Additive (issue #3013): the simulator/cocotb console and build
                 # transcripts, named by path (never inlined) like `results_xml`.
@@ -1894,7 +1870,7 @@ def run_functional_verification(
                 "env": env,
                 # Additive (issue #5697): `request.parameters` echo; `{}` when absent.
                 "parameters": parameters,
-                "plusargs": plusargs,  # additive, issue #6906; `[]` when absent
+                "plusargs": target.plusargs,  # additive, issue #6906; `[]` when absent
                 "public": public_in_effect(options, user_build_args),  # #11911
                 # Additive (#2998): `null` unless `options.initial_state` was set;
                 # `seeds` the effective seeds (empty for mode "x"), `runs` one per seed.
@@ -1923,7 +1899,9 @@ def run_functional_verification(
             },
         }
     )
-    sdf_monitor_verdicts(sdf, report, run_specs, bench=module, repo_root=repo_root)
+    sdf_monitor_verdicts(
+        sdf, report, run_specs, bench=target.module, repo_root=repo_root
+    )
     with_run_inputs(report, run_inputs)
     report.local_paths = {
         "coverage_info_path": coverage_info_path,
@@ -1966,8 +1944,10 @@ from .functional_verification_runs import (  # noqa: E402, F401
     resolve_run_specs,
     resolve_runs,
 )
-from .functional_verification_search_path import (  # noqa: E402
+from .functional_verification_search_path import (  # noqa: E402, F401
     _reject_env_pythonpath,
+    _resolve_testbench,
+    _TestbenchTarget,
     resolve_testbench_search_dirs,
 )
 from .functional_verification_verilog_top import (  # noqa: E402, F401

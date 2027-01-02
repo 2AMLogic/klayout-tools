@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_receipt, sim_batch_run_jobs, sim_batch_shards
+from .sim_batch_instance_time import attach_remote, with_run_total
 from .sim_batch_resume import NEVER_RAN_CODES
 from .sim_errors import SimError
 
@@ -286,6 +287,27 @@ def begin(
     return history
 
 
+def _with_run_time(
+    history: RunHistory,
+    environment: dict[str, Any] | None,
+    followed: Any,
+    jobs: list[dict[str, Any]],
+    unattributed: int,
+) -> dict[str, Any] | None:
+    """``environment`` with the run's instance time summed over every job of
+    the run on a ``--resume`` (issue #12524). Any other invocation followed
+    all of them itself."""
+    if not history.resume:
+        return environment
+    return with_run_total(
+        environment,
+        followed,
+        jobs,
+        from_start=history.from_start,
+        unattributed=unattributed,
+    )
+
+
 def finish(
     history: RunHistory | None,
     environment: dict[str, Any] | None,
@@ -296,6 +318,9 @@ def finish(
     replaced_launch = remote.pop(sim_batch_resume_receipt.REPLACED_RECEIPT_LAUNCH, None)
     if history is None:
         return environment
+    # Issue #12524: read before a job's block is retained, so its history
+    # record, the run's job list and a later replay all carry the reading.
+    followed = attach_remote(environment, history.request, "batch")
     if replaced_launch is not None:
         history.observe(*replaced_launch)
     history.observe_map(_map(history.root, history.fingerprint, history.request))
@@ -303,8 +328,13 @@ def finish(
     if ordinary and "fleet" not in remote:
         # An opt-in split policy can still submit one ordinary, unsharded job.
         history.write(closed=True)
-        return environment
+        run_jobs = sim_batch_run_jobs.listing(history.jobs, corners)
+        return _with_run_time(history, environment, followed, *run_jobs)
     history.observe_environment(remote)
+    jobs_listed, unattributed = sim_batch_run_jobs.listing(history.jobs, corners)
+    environment = _with_run_time(
+        history, environment, followed, jobs_listed, unattributed
+    )
     completed = sum(
         not any(diag["code"] in NEVER_RAN_CODES for diag in corner["diagnostics"])
         for corner in corners
@@ -321,13 +351,11 @@ def finish(
     history.write(closed=complete)
     listed: dict[str, Any] = {}
     if history.resume:
-        listed["jobs"], listed["unattributed_units"] = sim_batch_run_jobs.listing(
-            history.jobs, corners
-        )
+        listed.update(jobs=jobs_listed, unattributed_units=unattributed)
     jobs = history.jobs.values()
     launches = sum(job.get("launched") is True for job in jobs)
     return {
-        **remote,
+        **(environment or {}),
         "run": {
             "declared_hosts": history.declared_hosts,
             "rounds": history.rounds if history.from_start else None,

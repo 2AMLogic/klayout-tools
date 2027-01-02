@@ -19,11 +19,12 @@ from . import sim_batch_launch_process as launch_process
 from .sim_batch_contract import BATCH_INTERRUPTED_CODE
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_refusal import (
+    LAUNCH_UNKNOWN,
     RETRYABLE_LAUNCH_CODES,
-    BatchLaunchUnknown,
     SplitSubmitUnconfirmed,
     unfinished_shard_cause,
 )
+from .sim_batch_transport import LAUNCH_LIMIT_EXHAUSTED
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 
@@ -177,6 +178,25 @@ def _launch_shard(
     manifest.mark(index, "launched")
 
 
+def _submit_failure(
+    causes: Mapping[str, sim_batch.BatchError | SimError], unconfirmed: list[str]
+) -> tuple[sim_batch.BatchError | SimError, str]:
+    """Select the cause and public code from failures in shard order."""
+    if not unconfirmed:
+        first = next(iter(causes.values()))
+        return first, first.code or "batch_error"
+
+    # Even an ordinary launcher error can leave a paid job outstanding.
+    # Preserve an interruption, and distinguish exit 76, which launches nothing.
+    for cause in causes.values():
+        if cause.code == BATCH_INTERRUPTED_CODE:
+            return cause, BATCH_INTERRUPTED_CODE
+    first = causes[unconfirmed[0]]
+    if all(causes[job].code == LAUNCH_LIMIT_EXHAUSTED for job in unconfirmed):
+        return first, LAUNCH_LIMIT_EXHAUSTED
+    return first, LAUNCH_UNKNOWN
+
+
 def refuse_unfinished(
     manifest: sim_batch._ShardManifest,
     errors: Mapping[int, sim_batch.BatchError | SimError | None],
@@ -188,7 +208,7 @@ def refuse_unfinished(
     holds each failed shard's error by index; ``units`` (``"corners"`` or
     ``"decks"``) words the recovery of an unconfirmed launch."""
     failures = []
-    causes = []
+    causes = {}
     unconfirmed = []
     launched = []
     for entry in manifest._merged_entries():
@@ -207,13 +227,10 @@ def refuse_unfinished(
             + (f" ({error})" if error else "")
         )
         if error is not None:
-            causes.append(error)
+            causes[entry["job_id"]] = error
     if not failures:
         return
-    # An unknown launch may still start, so it outranks a settled failure:
-    # callers branch on the code and need that job's id.
-    cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
-    code = cause.code or "batch_error"
+    cause, code = _submit_failure(causes, unconfirmed)
     listed = "\n".join(failures)
     failure = f"--submit-only: {listed}\nShard map '{manifest.path}' retained."
     if unconfirmed:

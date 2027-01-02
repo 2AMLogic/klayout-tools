@@ -6,7 +6,10 @@ points ``func`` here to handle offline comparisons before dispatching a run.
 It also owns ``--closure-ignored-paths`` (issue #10246), the writer-side
 opt-in ``--check`` reads back: the flag is bound around the run it defers
 to (:func:`klayout_tools.sim_closure_paths.recording_ignored_paths`), and
-refused by name in every mode that captures no closure to apply it to.
+refused by name in every mode that captures no closure to apply it to --
+and the ``--corner`` misuse check (issue #12548): only a plain sweep,
+``--regrade`` and ``--compare-decks`` read a selection, so any other mode
+that receives one refuses it instead of dropping it.
 """
 
 from __future__ import annotations
@@ -32,11 +35,9 @@ EXIT_DRIFTED = 3
 _NETLIST_AT_ONLY_WITH_CHECK = "--netlist-at only applies with --check"
 _INDEX = re.compile(r"[0-9]+")
 
-#: ``(flag, argparse dest)`` of the ``klt sim`` modes that write no report
-#: with an ``environment.netlist_closure`` of this invocation's own capture.
-#: A set (``--batch-set``) is here too: its members run on worker threads the
-#: opt-in's binding does not reach, so it is refused rather than dropped.
-_NO_CLOSURE_MODES = (
+#: Modes that neither select units nor capture a closure for a single sweep.
+#: A batch set runs separate requests on worker threads outside the binding.
+_NO_SINGLE_SWEEP_MODES = (
     ("--batch-set", "batch_set"),
     ("--op-lint", "op_lint"),
     ("--job-status", "job_status"),
@@ -47,13 +48,22 @@ _NO_CLOSURE_MODES = (
 )
 
 
+def _non_sweep_mode(args: argparse.Namespace) -> str | None:
+    """Return the supplied mode flag, even for an empty path or job id."""
+    for mode, dest in _NO_SINGLE_SWEEP_MODES:
+        value = getattr(args, dest, None)
+        if value is not None and value is not False:
+            return mode
+    return None
+
+
 def closure_ignored_paths_misuse(args: argparse.Namespace) -> str | None:
     """The usage error for ``--closure-ignored-paths`` (issue #10246) given
     where nothing would honour it, or ``None`` when it is absent or usable.
 
     The opt-in changes what a *run* records about its own closure, so it is
     refused with the two modes that only read a finished report (``--check``,
-    ``--regrade``) and with every mode in :data:`_NO_CLOSURE_MODES` -- a named
+    ``--regrade``) and with every mode in :data:`_NO_SINGLE_SWEEP_MODES` -- a named
     refusal, never an opt-in silently left off."""
     if not getattr(args, "closure_ignored_paths", False):
         return None
@@ -64,10 +74,8 @@ def closure_ignored_paths_misuse(args: argparse.Namespace) -> str | None:
                 f"{flag} applies to a run that writes a report; --{reader} "
                 "reads what a finished report already recorded"
             )
-    for mode, dest in _NO_CLOSURE_MODES:
-        value = getattr(args, dest, None)
-        if value is not None and value is not False:
-            return f"{flag} cannot be combined with {mode}"
+    if (mode := _non_sweep_mode(args)) is not None:
+        return f"{flag} cannot be combined with {mode}"
     return None
 
 
@@ -220,6 +228,8 @@ def _regrade_misuse(
 
 
 def _no_check_misuse(args: argparse.Namespace) -> int | None:
+    if getattr(args, "corners", None) and (mode := _non_sweep_mode(args)) is not None:
+        return _emit_usage(f"--corner cannot be combined with {mode}", args)
     if args.root is not None:
         return _emit_usage("--root only applies with --check", args)
     if getattr(args, "netlist_at", None) is not None:
@@ -228,6 +238,8 @@ def _no_check_misuse(args: argparse.Namespace) -> int | None:
 
 
 def _check_misuse(args: argparse.Namespace, check_models: str | None) -> int | None:
+    if getattr(args, "corners", None):
+        return _emit_usage("--corner cannot be combined with --check", args)
     if args.request is not None or getattr(args, "batch_set", None) is not None:
         return _emit_usage(
             "--check takes its report as its own argument and "

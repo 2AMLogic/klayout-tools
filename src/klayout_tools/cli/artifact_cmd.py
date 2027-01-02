@@ -5,7 +5,8 @@ client (issue #4063). The logic lives in :mod:`klayout_tools.artifact_objects`
 :mod:`klayout_tools.artifact_preflight` (``preflight``: put's broker question,
 asked with no file),
 :mod:`klayout_tools.artifact_verify` (the verify closure),
-:mod:`klayout_tools.artifact_verify_local` (``verify --local``) and
+:mod:`klayout_tools.artifact_verify_local` (``verify --local``),
+:mod:`klayout_tools.artifact_presence` (``verify --presence``) and
 :mod:`klayout_tools.artifact_restore` (``get --all``); this module only maps
 arguments and emits through the shared envelope in
 :mod:`.output` (``docs/json-contract.md``, ``docs/cli/artifact.md``).
@@ -24,14 +25,17 @@ Exit codes:
     0 - put: every file stored (or already present). preflight: the broker
         accepts a put for the resolved repo. get: the object was
         fetched, re-hashed, matched and written (``--all``: every entry
-        restored or already present). verify: every checked entry ok.
+        restored or already present). verify: every checked entry ok
+        (``--presence``: in the store with its recorded size, not re-hashed).
     1 - not done: no broker configured, a broker refusal (its ``error`` and
         ``message`` are in the error envelope), an unreachable broker, a
         malformed manifest, an unreadable input, a verify ``#SELECTOR``
         naming no entry or entries of different digests
         (``entry_not_found``), or -- for get -- fetched
         bytes that did not re-hash to the manifest's digest and the key's
-        (nothing is written) -- ``output.ERROR_EXIT_CODE``. put adds: a
+        (nothing is written) -- ``output.ERROR_EXIT_CODE``. A verify that
+        stops after it has begun checking entries names the ones it had
+        checked in ``error.partial`` (issue #12599). put adds: a
         ``--manifest`` that cannot be written (``write_failed``; the files
         are stored already). preflight: any of the above that a put with
         no file can meet, its ``error`` naming the resolved ``repo`` and
@@ -48,10 +52,13 @@ Exit codes:
         broker without a delete op (404/405/501) is code
         ``unsupported_operation``, other refusals ``broker_refused``.)
     3 - verify: ran, and at least one checked entry is missing or
-        mismatched (broker-backed or --local; with a ``#SELECTOR`` the one
-        selected entry). get --all: ran, and at least
+        mismatched (broker-backed, --presence or --local; with a
+        ``#SELECTOR`` the one selected entry). get --all: ran, and at least
         one entry was not restored (missing, mismatched, ``output_exists``
         or ``no_name``)
+    130, 143 - verify: stopped by SIGINT or SIGTERM (``128 + N``). The error
+        envelope on stderr has code ``interrupted`` and, like any verify
+        that stops early, the entries it had checked.
 (2 is reserved for argparse usage errors.)
 """
 
@@ -65,7 +72,9 @@ from typing import Any
 
 from .. import artifact_objects as store
 from .. import artifact_preflight as preflight
+from .. import artifact_presence as presence
 from .. import artifact_restore as restore
+from .. import artifact_verify as verify
 from .. import artifact_verify_local as verify_local
 from .output import emit_error, emit_success
 
@@ -79,11 +88,17 @@ def _error(command: str, exc: store.ArtifactError, fmt: str, client: Any = None)
     so, whether or not the store could be reached."""
     marker = store.store_marker(client)
     message = str(exc)
-    if marker and fmt != "json":
-        message += f"\n{store.TEST_STORE_NOTICE}"
+    if fmt != "json":
+        message = verify.error_text(exc)
+        message += f"\n{store.TEST_STORE_NOTICE}" if marker else ""
     details = {**exc.details, **marker}
     return emit_error(
-        f"artifact {command}", message, fmt, code=exc.code, details=details or None
+        f"artifact {command}",
+        message,
+        fmt,
+        exit_code=verify.exit_code(exc),
+        code=exc.code,
+        details=details or None,
     )
 
 
@@ -368,28 +383,34 @@ def _print_restore_text(payload: dict[str, Any]) -> None:
     )
 
 
+def _verify_usage_problem(args: argparse.Namespace) -> str | None:
+    quick = getattr(args, "presence", False)
+    if getattr(args, "local", False):
+        return "--presence asks the store; it takes no --local" if quick else None
+    return "--root applies to --local only" if getattr(args, "root", None) else None
+
+
 def run_verify(args: argparse.Namespace) -> int:
+    problem = _verify_usage_problem(args)
+    if problem is not None:
+        return emit_error("artifact verify", problem, args.format, exit_code=2)
     if getattr(args, "local", False):
         return _run_verify_local(args)
-    if getattr(args, "root", None):
-        return emit_error(
-            "artifact verify",
-            "--root applies to --local only",
-            args.format,
-            exit_code=2,
-        )
     path, _, selector = args.manifest.partition("#")
+    progress = store.progress_to_stderr
     client = None
     try:
         client = store.resolve_broker(args.broker)
-        if selector:
-            report = store.verify_selected(
-                client, path, selector, progress=store.progress_to_stderr
-            )
-        else:
-            report = store.verify_manifest(
-                client, path, progress=store.progress_to_stderr
-            )
+        # A signal that stops the check is reported like an error that does.
+        with verify.stoppable():
+            if getattr(args, "presence", False):
+                report = presence.verify_presence(
+                    client, path, selector or None, progress
+                )
+            elif selector:
+                report = store.verify_selected(client, path, selector, progress)
+            else:
+                report = store.verify_manifest(client, path, progress)
     except store.ArtifactError as exc:
         return _error("verify", exc, args.format, client)
     payload = {"schema_version": 1, "manifest": path, **report}
@@ -418,6 +439,8 @@ def _print_verify_text(payload: dict[str, Any]) -> None:
         f"{payload['manifest']}: {payload['status']} "
         f"({payload['failed_count']} of {payload['entry_count']} failed)"
     )
+    if payload.get("rehashed") is False:
+        print(presence.NOT_REHASHED_NOTICE)
 
 
 def run_delete(args: argparse.Namespace) -> int:

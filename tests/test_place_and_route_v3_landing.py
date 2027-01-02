@@ -27,6 +27,7 @@ from klayout_tools.place_and_route_v3_landing import (
     v3_landing_report,
     v3_landing_warnings,
 )
+from klayout_tools.place_and_route_warnings import merge_warnings
 from test_place_and_route_m4_grid import LEF_TO_GDS, M4, V3, _Builder, _nm
 
 
@@ -221,6 +222,20 @@ def test_warning_names_the_rule_and_the_counts_once():
         "510 V3 cuts fail V3.M4.AUX.2 in the merged GDS (1020 markers from"
     )
     assert "m4_grid_repair.v3_landing_check" in warning
+
+
+def test_merge_reports_the_landing_and_an_empty_macro_master_together():
+    """The landing entry and the missing-macro-view entry (issue #12594)
+    are independent: one merge can carry both, and neither needs the other."""
+    check = {**v3_landing_report("violations"), "cuts": 1, "edges": 2}
+    landing = {"m4_grid_repair": {"v3_landing_check": check}}
+    macro = {"lef_only_macros": ["BLOCKX"]}
+    (landing_entry,) = merge_warnings(landing)
+    (macro_entry,) = merge_warnings(macro)
+    assert "V3.M4.AUX.2" in landing_entry
+    assert "'BLOCKX' is missing its GDS view" in macro_entry
+    assert merge_warnings({**landing, **macro}) == [landing_entry, macro_entry]
+    assert merge_warnings({}) == []
 
 
 def test_text_rendering_prints_nothing_for_a_report_without_the_check(capsys):

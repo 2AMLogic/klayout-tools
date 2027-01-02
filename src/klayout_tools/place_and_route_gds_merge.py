@@ -378,7 +378,9 @@ def _merge_def_to_gds(
     with post_route_pass("merge_checks"):
         view_grid_um = top_only.dbu
         check_collapsed_library_cells(top_only, library.rounded)
-        check_empty_and_orphan_cells(top_only, hdl_toplevel, macros, placed, library)
+        lef_only_macros = check_empty_and_orphan_cells(
+            top_only, hdl_toplevel, macros, placed, library
+        )
         die_area_um = check_die_area_bounds(
             def_path,
             top_only,
@@ -474,6 +476,7 @@ def _merge_def_to_gds(
 
     return {
         "master_gds": library.master_gds,
+        **({"lef_only_macros": lef_only_macros} if lef_only_macros else {}),
         "output_dbu_um": top_only.dbu,
         "path": layer_map_path,
         "resolution": layer_map_resolution,

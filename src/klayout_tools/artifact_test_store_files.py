@@ -27,6 +27,9 @@ KEY_RE = re.compile(
 )
 
 
+_SHARD_RE = re.compile(r"[0-9a-f]{2}")
+
+
 def object_parts(key: str) -> list[str]:
     """Only the broker's fixed key layout may name a file under objects/."""
     if not KEY_RE.fullmatch(key):
@@ -57,6 +60,13 @@ def _regular(parent: FileDirectory, name: str) -> os.stat_result:
     if not stat.S_ISREG(info.st_mode):
         raise OSError("expected a regular file in the test store")
     return info
+
+
+def _names(directory: FileDirectory) -> list[str]:
+    """The names in a held directory, sorted."""
+    return sorted(
+        os.listdir(directory.fd if directory.fd is not None else directory.path)
+    )
 
 
 class StoreFiles:
@@ -95,6 +105,28 @@ class StoreFiles:
                 return info
             except FileNotFoundError:
                 return None
+
+    def listing(self, repo_dir: str) -> list[tuple[str, int]]:
+        """Key and size of every object under ``evidence/<repo_dir>/``, sorted
+        by key. A name that cannot be part of a key (an upload in progress) is
+        passed over. One that can must be what ``lookup`` requires of it."""
+        found: list[tuple[str, int]] = []
+        with ExitStack() as files:
+            try:
+                repo = self._bind(files)
+                for part in (OBJECTS_DIR, "evidence", repo_dir):
+                    repo = _child(files, repo, part, create=False)
+            except FileNotFoundError:
+                return found
+            for shard_name in filter(_SHARD_RE.fullmatch, _names(repo)):
+                with ExitStack() as held, suppress(FileNotFoundError):
+                    shard = _child(held, repo, shard_name, create=False)
+                    for name in _names(shard):
+                        key = f"evidence/{repo_dir}/{shard_name}/{name}"
+                        if KEY_RE.fullmatch(key):
+                            with suppress(FileNotFoundError):  # deleted since named
+                                found.append((key, _regular(shard, name).st_size))
+        return found
 
     def open_read(self, key: str | None = None) -> BinaryIO:
         """Read an object, or the fault settings if no key was supplied."""
