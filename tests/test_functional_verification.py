@@ -46,6 +46,7 @@ import pytest
 
 from helpers.artifact_envelope import env as _envelope
 from helpers.cocotb_fakes import FakeCocotbRunner as _FakeRunner
+from helpers.cocotb_fakes import record_testbench_import
 from helpers.sdf_receipts import annotated_1ns as _receipt
 from helpers.subprocess_fakes import _stub_verilator_coverage
 from helpers.tool_probes import HAVE_ICARUS, SKIP_NO_COCOTB
@@ -368,31 +369,19 @@ def test_testbench_search_path_must_be_a_nonempty_string(tmp_path):
         run_functional_verification(request_path)
 
 
-def test_testbench_search_path_relative_resolves_against_request_dir(tmp_path):
-    """`testbench.search_path` follows the same absolute-or-relative-to-the-
-    request convention `sources` entries already use (issue #1003) -- a
-    testbench that lives in a sibling directory is found without being
-    copied or symlinked next to the request."""
+@pytest.mark.parametrize("absolute", [False, True], ids=["relative", "absolute"])
+def test_testbench_search_path_resolves_shared_module(tmp_path, absolute):
+    """A relative search directory resolves against the request (issue #1003)."""
     shared = tmp_path / "shared-testbenches"
     shared.mkdir()
     _write(shared / "test_gcd.py", _TESTBENCH)
-    module, module_dirs, _testcase = fv._resolve_testbench(
-        {"module": "test_gcd", "search_path": "shared-testbenches"}, str(tmp_path)
+    search_path = str(shared) if absolute else shared.name
+    target = fv._resolve_testbench(
+        {"module": "test_gcd", "search_path": search_path}, str(tmp_path)
     )
-    assert module == "test_gcd"
-    assert module_dirs == [str(shared.resolve())]
-
-
-def test_testbench_search_path_absolute(tmp_path):
-    _write(tmp_path / "gcd.v", _GCD_RTL)
-    shared = tmp_path / "elsewhere"
-    shared.mkdir()
-    _write(shared / "test_gcd.py", _TESTBENCH)
-    module, module_dirs, _testcase = fv._resolve_testbench(
-        {"module": "test_gcd", "search_path": str(shared)}, str(tmp_path)
-    )
-    assert module == "test_gcd"
-    assert module_dirs == [str(shared.resolve())]
+    assert target.module == "test_gcd"
+    assert target.module_dirs == [str(shared.resolve())]
+    assert target.module_path == str(shared.resolve() / "test_gcd.py")
 
 
 def test_testbench_search_path_missing_module_names_resolved_location(tmp_path):
@@ -418,11 +407,10 @@ def test_testbench_search_path_omitted_resolves_next_to_request(tmp_path):
     """Omitting `search_path` is fully additive -- behavior is byte-for-byte
     unchanged from before this key existed."""
     _setup_inputs(tmp_path)
-    module, module_dirs, _testcase = fv._resolve_testbench(
-        {"module": "test_gcd"}, str(tmp_path)
-    )
-    assert module == "test_gcd"
-    assert module_dirs == [str(tmp_path.resolve())]
+    target = fv._resolve_testbench({"module": "test_gcd"}, str(tmp_path))
+    assert target.module == "test_gcd"
+    assert target.module_dirs == [str(tmp_path.resolve())]
+    assert target.module_path == str(tmp_path.resolve() / "test_gcd.py")
 
 
 @pytest.mark.parametrize("testcase", [7, [], [""], ""])
@@ -1280,6 +1268,7 @@ def test_stubbed_run_reports_the_full_contract_shape(tmp_path, monkeypatch):
         "initial_state": None,  # additive (#2998): null without initial_state
         "runs": None,  # additive (#11696): null without testbench.runs
         "sources": [_envelope(None, "external")],  # additive (#5771)
+        "testbench_module": _envelope(None, "external"),
     }
     results_xml = report.local_paths["results_xml"]
     assert os.path.isabs(results_xml) and os.path.isfile(results_xml)
@@ -1936,12 +1925,10 @@ def test_stubbed_trace_run_on_verilator_reports_vcd_format(tmp_path, monkeypatch
     )
     runner = _stub_runner(monkeypatch, _FakeRunner(_RESULTS_XML_WITH_SKIP))
 
+    original_test = runner.test
+
     def fake_test(**kwargs):
-        runner.test_kwargs = kwargs
-        with open(kwargs["log_file"], "w", encoding="utf-8") as handle:
-            handle.write("fake test log\n")
-        with open(kwargs["results_xml"], "w", encoding="utf-8") as handle:
-            handle.write(_RESULTS_XML_WITH_SKIP)
+        original_test(**kwargs)
         # Verilator's own `dump.vcd` convention: written into `test_dir`,
         # not `build_dir` (see `_find_trace_artifact`'s own docstring).
         with open(os.path.join(kwargs["test_dir"], "dump.vcd"), "wb") as handle:
@@ -5813,6 +5800,7 @@ class _ContentAwareFakeRunner:
             handle.write("fake build log\n")
 
     def test(self, **kwargs):
+        record_testbench_import(kwargs["test_module"])
         with open(kwargs["log_file"], "w", encoding="utf-8") as handle:
             handle.write("fake test log\n")
         xml = (
@@ -5839,6 +5827,7 @@ class _HangingMutantRunner:
             handle.write("fake build log\n")
 
     def test(self, **kwargs):
+        record_testbench_import(kwargs["test_module"])
         with open(kwargs["log_file"], "w", encoding="utf-8") as handle:
             handle.write("fake test log\n")
         if "mutants" in kwargs["test_dir"].replace(os.sep, "/"):
@@ -6110,6 +6099,7 @@ def test_mutations_timeout_is_classified_killed(tmp_path, monkeypatch):
     assert mutation_testing["results"][0]["first_killing_test"] is None
     assert mutation_testing["killed_count"] == 1
     assert mutation_testing["survived_count"] == 0
+    assert not list(tmp_path.rglob(".klt-cocotb-import-*"))
 
 
 def test_mutations_out_of_scope_file_is_rejected_not_a_whole_document_failure(

@@ -187,13 +187,20 @@ def add_artifact_parser(
     verify_parser = artifact_sub.add_parser(
         "verify",
         help="check manifest entries' size and sha256 against the store "
-        "(every entry, or the one MANIFEST#SELECTOR names), or re-hash local "
+        "(every entry, or the one MANIFEST#SELECTOR names), check only that "
+        "the store holds them with --presence, or re-hash local "
         "files in place with --local",
         description=(
             "Against the broker: stat each entry, then fetch and re-hash "
             "it. MANIFEST[#SELECTOR] checks that one entry alone (SELECTOR "
             "is an entry's sha256 or name): no other entry is stat'ed or "
             "fetched, and the report and exit code describe it alone. With "
+            "--presence nothing is fetched: the store is asked which "
+            "objects it holds, a page of up to 1000 at a time, and each "
+            "entry must be there under its exact key with its recorded "
+            "size. That is no proof of an object's contents, and the "
+            'report (mode "presence") is not store verification for '
+            "`klt signoff`. With "
             "--local no broker is contacted at all: each entry "
             "whose name resolves to a file under --root is re-hashed in "
             "place and its sha256 and size compared to the manifest, so a "
@@ -201,7 +208,11 @@ def add_artifact_parser(
             "credential. Exits 3 if any checked entry is missing or "
             "mismatched, 1 on a broker refusal, a bad manifest, a selector "
             "matching no entry, a local run in which no entry resolved, or "
-            "a local entry name that escapes the verify root."
+            "a local entry name that escapes the verify root. A "
+            "broker-backed run that stops early (an error, SIGINT or "
+            "SIGTERM) writes nothing to stdout: the entries it had checked "
+            "are in the error on stderr (--format json: error.partial), "
+            "and a signal exits 128 plus its number."
         ),
     )
     verify_parser.add_argument(
@@ -210,6 +221,13 @@ def add_artifact_parser(
         help="manifest to check; MANIFEST[#SELECTOR] checks one entry "
         "(SELECTOR is an entry's sha256 or name), against the broker or "
         "with --local",
+    )
+    verify_parser.add_argument(
+        "--presence",
+        action="store_true",
+        help="check only that the store holds each entry under its exact "
+        "key with its recorded size: a few broker calls, no download, "
+        "contents not re-hashed",
     )
     verify_parser.add_argument(
         "--local",

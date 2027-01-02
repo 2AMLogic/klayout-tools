@@ -11,7 +11,12 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from . import _warn, sim_batch_legacy_fingerprint, sim_closure_paths
+from . import (
+    _warn,
+    sim_batch_legacy_fingerprint,
+    sim_closure_paths,
+    sim_report_terminals,
+)
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
 from .sim_model_closure_requirement import refuse_unobservable_request
@@ -198,6 +203,7 @@ def refuse_corner_only_flags(
     refuse_unobservable_request(request)
     if "commands" not in request and "decks" not in request:
         return
+    sim_report_terminals.resolve(request)
     if sim_closure_paths.ignored_paths_requested():
         raise SimError(
             f"{sim_closure_paths.FLAG} only applies to corner requests: a "

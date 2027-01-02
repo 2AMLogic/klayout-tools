@@ -39,6 +39,12 @@ which settings, and **both** values -- the first result is never silently
 replaced. A completed tightened run can still FAIL; a timeout, a missing
 result or an unusable solve is an ``unresolved`` grade with its reason, never
 a PASS. No check definition is relaxed by any of this.
+
+A plain ``klt sim --corner`` run (:mod:`klayout_tools.sim_unit_select`, issue
+#12548) is *not* a regrade: it selects units of the request's own expansion
+and tightens nothing. It rides the same internal field so an off-host worker
+applies the identical filter; :func:`is_unit_selection` tells the two apart
+where their messages and report entries differ.
 """
 
 from __future__ import annotations
@@ -55,7 +61,11 @@ TIGHTENED_RERUN_OPTION = "tightened_rerun"
 #: The internal request field that carries one regrade's selection. Set only
 #: by :func:`run_regrade`'s derived request document -- never by an external
 #: author -- and shipped verbatim to an off-host worker, which applies the
-#: same deterministic selection itself (see :func:`prepare_regrade`).
+#: same deterministic selection itself (see :func:`prepare_regrade`). A plain
+#: ``klt sim --corner`` selection (:mod:`klayout_tools.sim_unit_select`, issue
+#: #12548) rides the same field with no ``tmax`` and no solver options, so the
+#: worker's filter and every ``_regrade`` runner gate apply to it unchanged;
+#: :func:`is_unit_selection` tells the two apart.
 REGRADE_REQUEST_FIELD = "_regrade"
 
 #: ``SimError.code`` when an off-host worker returned corners that do not
@@ -252,6 +262,38 @@ def validate_regrade_field(value: Any) -> dict[str, Any]:
     }
 
 
+def is_unit_selection(spec: Any) -> bool:
+    """Whether a :data:`REGRADE_REQUEST_FIELD` document is a plain ``klt sim
+    --corner`` unit selection (:mod:`klayout_tools.sim_unit_select`, issue
+    #12548) rather than a regrade: the selected ids alone, with no ``tmax``
+    and no solver options. A regrade always tightens something --
+    :func:`validate_tightened_rerun` refuses an empty declaration -- so a
+    document that tightens nothing is a selection by construction."""
+    return (
+        isinstance(spec, dict)
+        and "select_corner_ids" in spec
+        and spec.get("tmax") is None
+        and not spec.get("ngspice_options")
+    )
+
+
+def _absent_ids_error(plain: bool, missing: list[str], expanded: int) -> SimError:
+    """The refusal for selected ids the request's expansion does not have."""
+    if plain:
+        return SimError(
+            "--corner names corner id(s) absent from this request's expansion: "
+            f"{', '.join(missing)} (the request expands to {expanded} unit(s); "
+            "the ids are `klt sim --dry-run` units[].corner_id values, and a "
+            "unit `exclude` removed is not among them)"
+        )
+    return SimError(
+        "the regrade selection names corner id(s) absent from this request's "
+        f"expansion: {', '.join(missing)} (the request expands to "
+        f"{expanded} unit(s); the ids come from the source "
+        "report's corners[].corner_id and must match this request)"
+    )
+
+
 def prepare_regrade(
     corner_points: list[Any],
     request: dict[str, Any],
@@ -273,6 +315,11 @@ def prepare_regrade(
     selected point whose swept ``corners.options`` axis already varies one of
     the tightened names is refused -- the sweep and the regrade would be
     racing to set the same solver option.
+
+    A plain ``klt sim --corner`` document (:func:`is_unit_selection`) takes
+    the same filter with nothing to tighten, so a selected unit is the
+    unrestricted sweep's own row -- same id, ``params``, sample index and
+    seeds (issue #12548).
     """
     from . import sim_analysis_overrides as _sao
     from . import sim_steps
@@ -304,12 +351,7 @@ def prepare_regrade(
         by_id.setdefault(point.corner_id, point)
     missing = [i for i in spec["select_corner_ids"] if i not in by_id]
     if missing:
-        raise SimError(
-            "the regrade selection names corner id(s) absent from this request's "
-            f"expansion: {', '.join(missing)} (the request expands to "
-            f"{len(corner_points)} unit(s); the ids come from the source "
-            "report's corners[].corner_id and must match this request)"
-        )
+        raise _absent_ids_error(is_unit_selection(spec), missing, len(corner_points))
     selected = [by_id[i] for i in spec["select_corner_ids"]]
     clash = sorted(
         {name for p in selected for name in (p.options or {})}
@@ -341,6 +383,11 @@ def require_regrade_echo(
     matrix. The returned corner ids must match the selected units exactly."""
     if request.get(REGRADE_REQUEST_FIELD) is None:
         return
+    kind = (
+        "--corner unit selection"
+        if is_unit_selection(request[REGRADE_REQUEST_FIELD])
+        else "regrade selection"
+    )
     expected = [p.corner_id for p in points]
     actual = [c.get("corner_id") for c in corners if isinstance(c, dict)]
     if actual == expected:
@@ -357,7 +404,7 @@ def require_regrade_echo(
             f"and received {actual[index]!r}"
         )
     raise SimError(
-        f"the {backend} worker did not apply the regrade selection -- {problem}. "
+        f"the {backend} worker did not apply the {kind} -- {problem}. "
         "Check that the runner image matches this klt release. No result was reported",
         code=REGRADE_UNSUPPORTED_WORKER_CODE,
     )
@@ -371,10 +418,12 @@ def regrade_environment_entries(
     """The additive ``environment`` entries of a run whose request declared
     tightened-rerun settings (``environment.tightened_rerun``, the resolved
     declaration, present in *both* passes so the first report already states
-    what a regrade would use) and/or carried a live selection
+    what a regrade would use) and/or carried a live regrade selection
     (``environment.regrade``: the selected ids and the settings the re-run
     applied). Purely derived from the request document, so the re-run's own
-    report echoes what the worker received."""
+    report echoes what the worker received. A plain ``--corner`` selection is
+    not a regrade and is reported by :mod:`klayout_tools.sim_unit_select`
+    instead."""
     from . import sim_steps
 
     entries: dict[str, Any] = {}
@@ -386,6 +435,7 @@ def regrade_environment_entries(
     )
     if declaration is not None:
         entries["tightened_rerun"] = declaration
-    if request.get(REGRADE_REQUEST_FIELD) is not None:
-        entries["regrade"] = validate_regrade_field(request[REGRADE_REQUEST_FIELD])
+    spec = request.get(REGRADE_REQUEST_FIELD)
+    if spec is not None and not is_unit_selection(spec):
+        entries["regrade"] = validate_regrade_field(spec)
     return entries

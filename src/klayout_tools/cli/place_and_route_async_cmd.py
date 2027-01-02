@@ -1,7 +1,8 @@
 """``klt place-and-route``'s submit-and-collect-later flags (issue #9761):
 ``--submit-only``, ``--attach MANIFEST`` and ``--job-status JOB_ID``, split out
 of ``place_and_route_cmd.py`` to keep that module under its per-file size
-ceiling (the move ``sim_job_status.py`` made for ``klt sim``).
+ceiling (the move ``sim_job_status.py`` made for ``klt sim``). ``--attach
+JOB_ID --request-sha256 DIGEST`` collects without the manifest (issue #12597).
 
 The flow itself lives in :mod:`klayout_tools.place_and_route_batch_async`; this
 module owns the flag registration, the combinations refused before a request
@@ -16,12 +17,14 @@ wrote its manifest, and for a status read that succeeded (whatever state the
 from __future__ import annotations
 
 import argparse
+import os
 from collections.abc import Callable
 
 from ..output_lock import OutputLockError
 from ..place_and_route import PlaceAndRouteError, load_request
 from ..place_and_route_batch_async import (
     ASYNC_UNSUPPORTED_CODE,
+    MANIFEST_INVALID_CODE,
     job_status,
     run_place_and_route_async,
 )
@@ -30,7 +33,7 @@ from .sim_job_text import print_job_status_text
 
 
 def add_async_arguments(parser: argparse.ArgumentParser) -> None:
-    """Register the three flags on ``klt place-and-route``."""
+    """Register the async flags on ``klt place-and-route``."""
     parser.add_argument(
         "--submit-only",
         dest="submit_only",
@@ -41,6 +44,8 @@ def add_async_arguments(parser: argparse.ArgumentParser) -> None:
             "launch the job, write .klt/place-and-route/par-submit.json and "
             "exit 0 immediately -- no polling, no collection (issue #9761). "
             "Read the job later with --job-status, collect it with --attach. "
+            "To collect from another checkout or host, save the `job_id` and "
+            "`request_sha256` it prints. "
             "Refused with --resume, --check, --from-def, a multi-corner "
             "pdk.rebuild_corners, or a local backend. See "
             "docs/cli/place-and-route.md, 'Submit now, collect later'"
@@ -49,7 +54,7 @@ def add_async_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--attach",
         dest="attach_manifest",
-        metavar="MANIFEST",
+        metavar="MANIFEST|JOB_ID",
         default=None,
         help=(
             "collect a --submit-only run: wait for the job the "
@@ -57,8 +62,26 @@ def add_async_arguments(parser: argparse.ArgumentParser) -> None:
             "`batch.poll_timeout_s`), install its artifacts into "
             ".klt/place-and-route/ and report as a blocking run would. Pass "
             "the request the job was submitted from, with --backend batch; "
-            "never launches a job. See docs/cli/place-and-route.md, 'Submit "
-            "now, collect later'"
+            "never launches a job. Where the manifest is not available "
+            "(another checkout or host), pass the JOB_ID with "
+            "--request-sha256 instead. See docs/cli/place-and-route.md, "
+            "'Submit now, collect later'"
+        ),
+    )
+    parser.add_argument(
+        "--request-sha256",
+        dest="request_sha256",
+        metavar="DIGEST",
+        default=None,
+        help=(
+            "with --attach JOB_ID, collect that job without its manifest "
+            "(issue #12597): DIGEST is the `request_sha256` --submit-only "
+            "printed, and the request given here must hash to it. The bucket, "
+            "region and jobs prefix resolve as for --job-status; the image "
+            "profile and job timeout are read from the job's own job.json, "
+            "and the digest the job recorded must be this one. The Liberty deck "
+            "is checked against the one this host resolves. See "
+            "docs/cli/place-and-route.md, 'Collecting without the manifest'"
         ),
     )
     parser.add_argument(
@@ -89,6 +112,11 @@ def async_conflict(args: argparse.Namespace) -> str | None:
         )
         if active
     ]
+    if getattr(args, "request_sha256", None) is not None and used != ["--attach"]:
+        return (
+            "--request-sha256 is the digest of a job to collect: pass it "
+            "with --attach JOB_ID alone"
+        )
     if not used:
         return None
     first = used[0]
@@ -145,9 +173,10 @@ def handle_async_flags(
             threads=getattr(args, "threads", None),
             resume=args.resume,
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
+            request_sha256=getattr(args, "request_sha256", None),
         )
     except (PlaceAndRouteError, OutputLockError) as exc:
-        return _emit_failure(exc, args.format)
+        return _emit_failure(exc, args.format, hint=_by_id_hint(args, exc))
     if submit:
         return emit_submitted(report, args.format)
     return emit_report(report, args.format)
@@ -164,12 +193,32 @@ def run_job_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def _emit_failure(exc: PlaceAndRouteError | OutputLockError, fmt: str) -> int:
+def _by_id_hint(args: argparse.Namespace, exc: Exception) -> str:
+    """Where a job id goes, for an ``--attach`` value that names no file and
+    came without a digest: ``--attach`` alone reads a manifest and never
+    guesses that it was given an id (issue #12597)."""
+    attach = getattr(args, "attach_manifest", None)
+    if (
+        getattr(exc, "code", None) != MANIFEST_INVALID_CODE
+        or attach is None
+        or getattr(args, "request_sha256", None) is not None
+        or os.path.exists(attach)
+    ):
+        return ""
+    return (
+        ". To collect a job by its id, pass the id with --request-sha256 DIGEST "
+        "(the `request_sha256` --submit-only printed)"
+    )
+
+
+def _emit_failure(
+    exc: PlaceAndRouteError | OutputLockError, fmt: str, hint: str = ""
+) -> int:
     """``emit_error`` carrying the batch ``code``/``details`` an error has
     (an :class:`OutputLockError` has a code and no details)."""
     return emit_error(
         "place-and-route",
-        str(exc),
+        str(exc) + hint,
         fmt,
         code=exc.code,
         details=getattr(exc, "details", None),
@@ -187,10 +236,15 @@ def _print_submitted_text(payload: dict) -> None:
     print(f"target_stage: {payload['target_stage']}")
     print(f"launched_at: {payload['launched_at']}")
     print(f"job_uri: {payload['job_uri']}")
+    print(f"request_sha256: {payload['request_sha256']}")
     print(f"manifest: {payload['manifest_path']}")
     print()
     print(f"read it:    klt place-and-route REQUEST --job-status {payload['job_id']}")
     print(
         "collect it: klt place-and-route REQUEST --backend batch "
         f"--attach {payload['manifest_path']}"
+    )
+    print(
+        "elsewhere:  klt place-and-route REQUEST --backend batch "
+        f"--attach {payload['job_id']} --request-sha256 {payload['request_sha256']}"
     )

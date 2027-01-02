@@ -18,6 +18,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_find_completed import read_document, reread_results, search_matches
 from .sim_batch_fleet_status import read_fleet_inventory
+from .sim_batch_instance_time import attach_remote
 from .sim_errors import SimError, request_options
 from .sim_pin_settle import check_offhost_engine_version_pin
 
@@ -177,7 +178,23 @@ def finish_run(
     """:func:`sim_batch_complete.finish`, for a run that may have collected
     matches. No map or receipt names a collected sweep, so only a completion
     record can answer a later ``--resume``. Another request's map or receipt
-    stays usable: no record is written over it and the checkpoint is kept."""
+    stays usable: no record is written over it and the checkpoint is kept.
+
+    The jobs this invocation followed first get the fleet's instance time
+    (issue #12524) unless the run's history already read it, so the record
+    keeps the reading and a later replay of it re-emits the report as it
+    was, without asking the fleet again."""
+    attach_remote(kwargs["remote"], kwargs["request"], kwargs["backend"])
+    return _finish_run(plan, artifacts_dir, fingerprint, *args, **kwargs)
+
+
+def _finish_run(
+    plan: ReusePlan,
+    artifacts_dir: str,
+    fingerprint: Callable[[], str],
+    *args: Any,
+    **kwargs: Any,
+) -> bool:
     from .sim_batch_complete import finish
 
     if plan.jobs:

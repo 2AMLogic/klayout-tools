@@ -289,7 +289,7 @@ class AbcStatsCapture:
 
     #: The staged ``-script`` file (engine-derived commands, ``stime -pd``
     #: tail), or ``None`` when the mapping commands already carry the dump
-    #: flag inline (all constrained ``abc_fast`` runs).
+    #: flag inline (the built-in constrained ``abc_fast`` script).
     staged_script_path: str | None
 
     #: Where ABC's dump is expected to land: the run directory Yosys is
@@ -313,7 +313,7 @@ def plan_abc_stats_capture(
     For default mapping, klt parses the engine's constrained script from
     ``help abc``, substitutes the delay target, widens the report and stages
     the script in the run directory for ``abc -script``. With ``abc_fast``,
-    klt always inlines the constrained Liberty script, even when the generic
+    klt inlines the built-in constrained Liberty script, even when the generic
     pass uses native ``-fast``. Only its ``stime`` tail needs widening, so no
     file is staged. Both forms get :attr:`AbcStatsCapture.stats_path` under
     ``output_dir``, with any stale dump removed first. ABC appends, so a

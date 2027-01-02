@@ -129,28 +129,28 @@ def add_sim_parser(
     add_store_read_args(sim_parser)
     sim_parser.add_argument(
         "--cancel",
-        metavar="JOB_ID_OR_SHARD_MAP",
+        metavar="JOB_ID_OR_MANIFEST",
         help=(
-            "cancel one batch job by id through 2am's "
-            "batch-fleet-provision.sh cancel --apply: its pending/running "
-            "fleet instances are terminated and the job's status.json "
-            "reports cancelled, while its S3 prefix and partial results "
-            "are left in place (issue #4351). The positional request, "
-            "when given, supplies the bucket/region/profile; without one "
-            "they resolve from the KLT_BATCH_* environment and the fleet "
-            "batch-fleet.env. The bucket and jobs prefix must match that "
-            "file. --dry-run conflicts with --cancel. A refusal saying "
-            "nothing to cancel has error.code "
-            "batch_cancel_nothing_to_cancel; a finished job's refusal has "
-            "none. A batch-shards.json path instead cancels, one at a time, "
-            "each submitted, launching or launched job still eligible in "
-            "the map, skipping jobs cleared for replacement, and records "
-            "each outcome (issue #12375). With the request, repeat the split "
-            "and override flags of the submit. A repeat skips jobs recorded "
-            "cancelled or "
-            "finished and sends the cancel again for every other one. Exit 0 "
-            "when every job is settled and recorded, else 4. See "
-            "docs/cli/sim.md."
+            "cancel one batch job by id through 2am's batch-fleet-provision.sh cancel "
+            "--apply: its pending/running fleet instances are terminated and the job's "
+            "status.json reports cancelled, while its S3 prefix and partial results "
+            "are left in place (issue #4351). The positional request, when given, "
+            "supplies the bucket/region/profile; without one they resolve from the "
+            "KLT_BATCH_* environment and the fleet batch-fleet.env. The bucket and "
+            "jobs prefix must match that file. --dry-run conflicts with --cancel. A "
+            "refusal saying nothing to cancel has error.code "
+            "batch_cancel_nothing_to_cancel; a finished job's refusal has none. A "
+            "batch-shards.json path instead cancels, one at a time, each submitted, "
+            "launching or launched job still eligible in the map, skipping jobs "
+            "cleared for replacement, and records each outcome (issue #12375). With "
+            "the request, repeat the split and override flags of the submit. A "
+            "set-manifest.json (bare name or path) instead cancels every job a stopped "
+            "--batch-set lists, retries and shards included, and records each outcome "
+            "(issue #12616): klt sim --cancel out/set-manifest.json. The resolved "
+            "fleet must match the members' batch receipts and shard maps. For either "
+            "file, a repeat skips jobs recorded cancelled or finished and sends the "
+            "cancel again for every other one. Exit 0 when every job is settled and "
+            "recorded, else 4. See docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(
@@ -176,11 +176,10 @@ def add_sim_parser(
         "--backend",
         default=None,
         help=(
-            "execution backend (default: local, or the request's `backend` "
-            "field); overrides the request field when given. `local`, "
-            "`local-parallel`, `remote` (provisions an EC2 instance), and "
-            "`batch` (submits an S3 job contract to 2am's EDA batch fleet) "
-            "are implemented -- see docs/cli/sim.md."
+            "execution backend (default: local, or the request's `backend` field); "
+            "overrides the request field when given. `local`, `local-parallel`, "
+            "`remote` (provisions an EC2 instance), and `batch` (submits an S3 job "
+            "contract to 2am's EDA batch fleet) are implemented -- see docs/cli/sim.md."
         ),
     )
     sim_parser.add_argument(
@@ -487,10 +486,11 @@ def add_sim_parser(
         metavar="CORNER_ID",
         default=None,
         help=(
-            "with --regrade: one corners[].corner_id from the source report "
-            "to re-run tightened (repeatable; each unit is dispatched "
-            "exactly once; zero --corner flags submits zero jobs). "
-            "With --compare-decks, select exactly one corner in both reports."
+            "plain run: one units[].corner_id from --dry-run to run instead of "
+            "the whole grid (repeatable; an unknown id exits 1 before any unit "
+            "runs; the report reads N of M units). --regrade: one corners[]."
+            "corner_id from the source report to re-run tightened. "
+            "--compare-decks: exactly one corner in both reports."
         ),
     )
     add_sim_check_args(sim_parser)

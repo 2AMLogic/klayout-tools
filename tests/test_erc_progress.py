@@ -299,15 +299,16 @@ posix_pipes = pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe sem
 
 # `klt erc <argv>` with a 10 ms heartbeat, whose gate loop waits until one of
 # its heartbeat lines has been handled, so every run meets the stderr it is
-# given without depending on how fast the machine is.
+# given without depending on how fast the machine is. A forked process writes
+# those lines, so it says so through memory the two share.
 _ERC_CHILD = """
-    import sys, threading
+    import mmap, sys, time
     import klayout_tools.erc as erc
     import klayout_tools.erc_progress as erc_progress
     from klayout_tools.cli import main
     from klayout_tools.extract_progress import StageTimer
 
-    beaten = threading.Event()
+    beaten = mmap.mmap(-1, 1)
 
     class Timer(StageTimer):
         def __init__(self, **kwargs):
@@ -316,12 +317,15 @@ _ERC_CHILD = """
         def _emit(self, message):
             super()._emit(message)
             if message.startswith("gate_loop still running"):
-                beaten.set()
+                beaten[0] = 1
 
     accumulate = erc._accumulated_levels
 
     def after_a_heartbeat(*args, **kwargs):
-        assert beaten.wait(20)
+        deadline = time.monotonic() + 20
+        while not beaten[0]:
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
         return accumulate(*args, **kwargs)
 
     erc_progress.StageTimer = Timer

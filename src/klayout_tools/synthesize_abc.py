@@ -83,10 +83,9 @@ class AbcMapping:
                 "path": self.script_name,
                 "sha256": hashlib.sha256(self.script_bytes).hexdigest(),
             }
-        mapping_pass = "generic_gates" if self.generic else "liberty"
-        reduced_passes = ["synth_internal", mapping_pass] if self.fast else []
-        if script is not None:
-            reduced_passes = ["liberty"]
+        reduced_passes = ["synth_internal"] if self.fast else []
+        if self.fast or script is not None:
+            reduced_passes.append("generic_gates" if self.generic else "liberty")
         disclosure: dict[str, Any] = {
             "abc_fast": self.fast,
             "abc_script": script,
@@ -215,11 +214,6 @@ def resolve_mapping(
             preserve_state=preserve_state,
             tie_undriven=tie,
         )
-    if "abc_fast" in spec:
-        raise error_cls(
-            "request.synthesis.abc_fast and request.synthesis.abc_script "
-            "are mutually exclusive"
-        )
     if genlib:
         raise error_cls(
             "request.synthesis.abc_genlib and request.synthesis.abc_script "
@@ -242,7 +236,7 @@ def resolve_mapping(
         ) from exc
     name = os.path.relpath(path, directory)
     return AbcMapping(
-        False,
+        fast,
         name,
         data,
         timeout_s,
@@ -375,29 +369,28 @@ def liberty_command(
     delay_ps: int | None,
     stats_dump: bool = False,
 ) -> str:
+    command = f"abc -liberty {liberty}"
+    # With a supplied Liberty script, fast mode only affects generic ABC.
+    if script_text is not None:
+        # ABC reserves a leading '+' for inline commands, even in a file path.
+        if script_text.startswith("+"):
+            script_text = "./" + script_text
+        return f"{command} -script {script_text}"
+    if fast is None:
+        return command
     if fast == "native" and not constrained:
         return f"abc -fast -liberty {liberty}"
-    if fast is not None:
-        # Inline the 0.67 fast script when -fast is unavailable or we need
-        # to insert cleanup before buffer. Keep its delay-target substitution.
-        target = f",-D,{delay_ps}" if delay_ps is not None else ""
-        retime = f";retime,-o{target}" if target else ""
-        commands = f"strash;dretime{retime};map{target}"
-        if constrained:
-            # map can leave dangling gates, which buffer rejects (#12647).
-            commands += ";cleanup;buffer"
-            # Issue #7010: `-pd` keeps the log report and additionally dumps
-            # ABC's statistics file, recovered when the log line is lost.
-            stime = _stime_flags(stats_dump)
-            commands += f";upsize{target};dnsize{target};stime,{stime}"
-        script_text = "+" + commands
-    elif script_text and script_text.startswith("+"):
-        # ABC reserves a leading '+' for inline commands, even in a file path.
-        script_text = "./" + script_text
-    command = f"abc -liberty {liberty}"
-    if script_text is not None:
-        command += f" -script {script_text}"
-    return command
+
+    # Inline the Yosys 0.67 fast script when -fast is unavailable or we
+    # need to insert cleanup before buffer. Keep its delay substitution.
+    target = f",-D,{delay_ps}" if delay_ps is not None else ""
+    retime = f";retime,-o{target}" if target else ""
+    commands = f"strash;dretime{retime};map{target}"
+    if constrained:
+        # map can leave dangling gates, which buffer rejects (#12647).
+        commands += f";cleanup;buffer;upsize{target};dnsize{target}"
+        commands += f";stime,{_stime_flags(stats_dump)}"
+    return f"{command} -script +{commands}"
 
 
 def genlib_command(genlib: str, fast: FastMode) -> str:
@@ -420,11 +413,12 @@ def _identity(report: Any) -> dict[str, Any] | None:
         case {"abc_fast": bool() as fast, "abc_script": None, "reduced_passes": passes}:
             digest = None
         case {
-            "abc_fast": False,
+            "abc_fast": bool() as fast,
             "abc_script": {"path": str() as path, "sha256": str() as digest},
             "reduced_passes": passes,
-        } if path and not os.path.isabs(path):
-            fast = False
+        }:
+            if not path or os.path.isabs(path):
+                return None
         case _:
             return None
     identity = {

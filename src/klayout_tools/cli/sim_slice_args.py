@@ -6,9 +6,10 @@ import argparse
 
 from .. import sim_slice
 
-#: Modes that run no sweep of the request's own units, so a slice of those
-#: units means nothing there: ``(flag, argparse dest)``.
+#: A slice needs the whole expansion. These modes either select units
+#: themselves or run no sweep of the request's own units.
 _OTHER_MODES = (
+    ("--corner", "corners"),
     ("--batch-set", "batch_set"),
     ("--regrade", "regrade"),
     ("--check", "check"),

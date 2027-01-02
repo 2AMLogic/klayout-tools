@@ -1,11 +1,8 @@
 """How far a ``measurements[].search`` corner got (issues #4121, #11980).
 
-The bisection block of :mod:`klayout_tools.sim_search` leaves two kinds of line
-in the ngspice log: a begin marker ahead of each search's first probe
-(:func:`begin_line`) and the ``print`` of its final state after its loop
-(:func:`parse_state`). :func:`killed_clause` turns them into the clause an
-``engine_killed`` diagnostic carries, so a caller can tell a signal that hit
-during a search from one that came after every search had reported.
+The bisection block of :mod:`klayout_tools.sim_search` logs a begin marker,
+one record per probe and a final state for each search. Only the final
+state establishes completion, even when all expected probes are present.
 
 The evidence is one-sided: a line present in the log was reached; an absent one
 may never have run, or may have been lost with the process. Each statement here
@@ -14,14 +11,36 @@ is therefore no stronger than what the captured output supports.
 
 from __future__ import annotations
 
+import math
 import re
-from typing import Any
+from typing import Any, TypedDict
 
-_PRINT_RE = re.compile(
-    r"^\s*klt_s(\d+)_(lo|hi|n|st|x)\s*=\s*([-+0-9.eE]+(?:inf|nan)?)\s*$",
+_STATE_FIELDS = ("lo", "hi", "n", "st", "x")
+# A search index exactly as the deck writes it. Anything else, such as a run of
+# digits too long for int(), is ordinary output and does not end a section.
+_INDEX = "(?:0|[1-9][0-9]{0,8})"
+# Match one contiguous print, including the newline after x. At EOF even a
+# valid number like "3" can be the start of "3.750000000000000e-01".
+_STATE_RE = re.compile(
+    r"^[ \t]*(?P<prefix>(?:const\.)?klt_s(?P<k>"
+    + _INDEX
+    + "))"
+    + r"[ \t]*(?P=prefix)".join(
+        rf"_{field}[ \t]*=[ \t]*(?P<{field}>\S+)[ \t]*\r?\n" for field in _STATE_FIELDS
+    ),
     re.MULTILINE,
 )
-_BEGIN_RE = re.compile(r"^\s*klt_s(\d+)_begin\s*$", re.MULTILINE)
+_BEGIN_RE = re.compile(rf"^[ \t]*klt_s({_INDEX})_begin[ \t]*\r?$", re.MULTILINE)
+_PROBE_RE = re.compile(
+    rf"^[ \t]*klt_s({_INDEX})_probe[ \t]+(\d+)[ \t]+(\S+)[ \t]+(-1|0|1)[ \t]*$",
+    re.MULTILINE,
+)
+
+
+class Probe(TypedDict):
+    round: int
+    input: float
+    predicate: bool | None
 
 
 def begin_line(k: int) -> str:
@@ -29,22 +48,82 @@ def begin_line(k: int) -> str:
     return f"echo klt_s{k}_begin"
 
 
-def parse_state(log_text: str) -> dict[int, dict[str, float]]:
-    """``{k: {"lo": ..., "hi": ..., "n": ..., "st": ..., "x": ...}}`` for
-    whatever each search's final ``print`` left in the log."""
-    states: dict[int, dict[str, float]] = {}
-    for match in _PRINT_RE.finditer(log_text):
+def probe_line(k: int) -> str:
+    """Echo the same ``$&`` expansion the engine received for alter/alterparam."""
+    pre = f"klt_s{k}"
+    return f"echo {pre}_probe $&{pre}_round $&{pre}_x $&{pre}_f"
+
+
+def parse_probes(log_text: str) -> dict[int, list[Probe]]:
+    """Group complete probe records by search, preserving their observed order."""
+    probes: dict[int, list[Probe]] = {}
+    for match in _PROBE_RE.finditer(log_text):
         try:
-            number = float(match.group(3))
+            k, number = int(match[1]), int(match[2])
+            value = float(match[3])
         except ValueError:
             continue
-        states.setdefault(int(match.group(1)), {})[match.group(2)] = number
+        if math.isfinite(value):
+            probes.setdefault(k, []).append(
+                Probe(
+                    round=number,
+                    input=value,
+                    predicate=None if match[4] == "-1" else match[4] == "1",
+                )
+            )
+    return probes
+
+
+def state_line(k: int) -> str:
+    """Qualify the vectors so their prints cannot overwrite user expressions."""
+    return "print " + " ".join(f"const.klt_s{k}_{field}" for field in _STATE_FIELDS)
+
+
+def parse_state(log_text: str) -> dict[int, dict[str, float]]:
+    """Read only complete final records, including older unqualified prints."""
+    states: dict[int, dict[str, float]] = {}
+    for match in _STATE_RE.finditer(log_text):
+        try:
+            k = int(match["k"])
+            state = {field: float(match[field]) for field in _STATE_FIELDS}
+        except ValueError:
+            continue
+        if all(math.isfinite(value) for value in state.values()):
+            states[k] = state
     return states
 
 
-def is_complete(state: dict[str, float] | None) -> bool:
-    """Whether a parsed state is enough to report that search's outcome."""
-    return state is not None and {"lo", "hi", "n", "st"} <= set(state)
+def search_logs(
+    log_text: str,
+) -> tuple[dict[int, str], dict[int, dict[str, float]], dict[int, list[Probe]]]:
+    """Each search's own section of the log, with the final state and the probes
+    read from that section only. A matching line in the preamble or under another
+    search is not this search's record. Older logs without begin markers have no
+    sections, so their records are read from the whole log."""
+    parts = _BEGIN_RE.split(log_text)
+    logs = {int(parts[i]): parts[i + 1] for i in range(1, len(parts), 2)}
+    if not logs:
+        return {}, parse_state(log_text), parse_probes(log_text)
+    states, probes = {}, {}
+    for k, section in logs.items():
+        if (state := parse_state(section).get(k)) is not None:
+            states[k] = state
+        if (observed := parse_probes(section).get(k)) is not None:
+            probes[k] = observed
+    return logs, states, probes
+
+
+def log_before_searches(measurements_spec: list[dict[str, Any]], log_text: str) -> str:
+    """What the engine printed before the first search, which the deck runs last.
+
+    Ordinary measurements are read from this part only. ngspice repeats every
+    ``.meas`` card in a probe of the same analysis kind, and the final state can
+    share a ``.meas`` name. The last marker wins, as in :func:`search_logs`, so
+    a matching line in the preamble hides nothing."""
+    if all(spec.get("search") is None for spec in measurements_spec):
+        return log_text
+    starts = [m.start() for m in _BEGIN_RE.finditer(log_text) if int(m[1]) == 0]
+    return log_text[: starts[-1]] if starts else log_text
 
 
 def killed_clause(measurements_spec: list[dict[str, Any]], log_text: str) -> str:
@@ -60,15 +139,15 @@ def killed_clause(measurements_spec: list[dict[str, Any]], log_text: str) -> str
     ]
     if not names:
         return ""
-    states = parse_state(log_text)
-    printed = [k for k in range(len(names)) if is_complete(states.get(k))]
+    logs, states, probes = search_logs(log_text)
+    printed = [k for k in range(len(names)) if k in states]
     if len(printed) == len(names):
         return (
             f"; [search_finished] every search printed its final state "
             f"({_quoted(names, printed)}), so the signal came after the searches; "
             "earlier memory corruption is not ruled out"
         )
-    begun = {int(k) for k in _BEGIN_RE.findall(log_text)}
+    begun = logs.keys() | probes.keys()
     reached = [k for k in range(len(names)) if k in begun or k in printed]
     if not reached:
         return (

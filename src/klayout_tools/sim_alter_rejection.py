@@ -39,6 +39,7 @@ parameter and not the device, and no ``alter`` form ``klt`` writes earns it
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -108,6 +109,12 @@ def deck_alter_targets(deck_text: str) -> dict[str, str]:
     return targets
 
 
+def missing_devices(log_text: str) -> Iterator[str]:
+    """Yield normalized names for comparison with known ``alter`` targets."""
+    for match in _NO_DEVICE_RE.finditer(log_text):
+        yield match.group("name").rstrip(".,;:").lower()
+
+
 def rejected_alters(deck_text: str, log_text: str) -> list[dict[str, str]]:
     """One ``error`` diagnostic per ``alter`` target of ``deck_text`` that the
     engine reported as no device it has, in first-mention order: ``[]`` when
@@ -117,8 +124,7 @@ def rejected_alters(deck_text: str, log_text: str) -> list[dict[str, str]]:
         return []
     diagnostics: list[dict[str, str]] = []
     seen: set[str] = set()
-    for match in _NO_DEVICE_RE.finditer(log_text):
-        named = match.group("name").rstrip(".,;:").lower()
+    for named in missing_devices(log_text):
         spelled = targets.get(named)
         if spelled is None or spelled in seen:
             continue

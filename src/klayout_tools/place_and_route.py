@@ -1260,6 +1260,9 @@ def _run_single_corner(
             cell_lef,
             request.get("pin_audit_timeout_s"),
             io_lefs,
+            macros,
+            merge_info["path"],
+            tech_lef,
         )
         route_open = apply_pin_connectivity(stages[-1], check)
         # Issue #10203: advisory -- the physical-only cells' N-well against each
@@ -1268,10 +1271,7 @@ def _run_single_corner(
             gds_path, hdl_toplevel, pdk_info, macros, cell_library, library, power
         )
         gds_dbu_um = merge_info["output_dbu_um"]
-        layer_map_info = {
-            "path": merge_info["path"],
-            "resolution": merge_info["resolution"],
-        }
+        layer_map_info = {key: merge_info[key] for key in ("path", "resolution")}
         model_corners = corners if views.requested else []
         with repair_corners.post_route_sessions(model_corners, macros):
             # Extract SPEF from the merged GDS and read it in a fresh timing session.

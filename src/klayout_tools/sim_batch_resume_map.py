@@ -392,7 +392,13 @@ def merge_resume_environment(
     entries and dispatch-level signals. A job observed in both phases uses
     the newer dispatch observation once. A single-job completion record or
     dispatch contributes one job to ``fleet[]``. Neither input is mutated.
+
+    ``dispatched`` also names the jobs this invocation followed, which are
+    the ones whose instance time it reads (issue #12524).
     """
+    from .sim_batch_instance_time import note_followed
+
+    note_followed(dispatched)
     merged = _merged_jobs(harvested, dispatched)
     submitter = sim_batch_owner.report_fields()
     return {**(merged or {}), **submitter} if submitter else merged

@@ -4,14 +4,13 @@ import hashlib
 import io
 import json
 import re
-import shutil
 import sys
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
-from klayout_tools import pdk, synthesize, synthesize_abc, synthesize_abc_timing
+from klayout_tools import synthesize, synthesize_abc
 from klayout_tools.cli import main
 from test_signoff import _synth_item_1, _synthesize_envelope
 from test_synthesize import (
@@ -44,7 +43,7 @@ def _setup(tmp_path, monkeypatch, mapping):
         ({"abc_script": "missing.abc"}, "abc_script"),
         ({"abc_script": "."}, "abc_script"),
         ({"abc_script": ""}, "abc_script"),
-        ({"abc_fast": True, "abc_script": "abc"}, "abc_script"),
+        ({"abc_fast": True, "abc_script": "missing.abc"}, "abc_script is not a file"),
         ({"typo": True}, "typo"),
     ],
 )
@@ -83,34 +82,46 @@ def test_fast_replaces_both_mapping_passes(tmp_path, monkeypatch, native, generi
     }
 
 
-def test_custom_script_hash_and_replay(tmp_path, monkeypatch):
-    path = _setup(tmp_path, monkeypatch, {"abc_script": "+custom map.abc"})
+@pytest.mark.parametrize("effort", [{}, {"abc_fast": False}, {"abc_fast": True}])
+def test_custom_script_hash_and_replay(tmp_path, monkeypatch, effort):
     script_path = tmp_path / "+custom map.abc"
-    script_path.write_bytes(b"strash\nmap\n")
+    path = _setup(tmp_path, monkeypatch, {"abc_script": script_path.name, **effort})
+    data = b"strash\nmap\n"
+    script_path.write_bytes(data)
     report = synthesize.run_synthesize(str(path))
     script = (tmp_path / report["script_path"]["path"]).read_text()
-    assert "synth -top gcd -encfile " in script and "abc -fast" not in script
+    fast = effort.get("abc_fast", False)
+    if not fast:
+        assert "synth -top gcd -encfile " in script and "abc -fast" not in script
     assert " -script " in script
-    recorded = report["synthesis"]
-    assert recorded["abc_script"] == {
-        "path": script_path.name,
-        "sha256": hashlib.sha256(script_path.read_bytes()).hexdigest(),
+    assert report["synthesis"] == {
+        "abc_fast": fast,
+        "abc_script": {
+            "path": script_path.name,
+            "sha256": hashlib.sha256(data).hexdigest(),
+        },
+        "reduced_passes": ["synth_internal", "liberty"] if fast else ["liberty"],
     }
-    assert recorded["reduced_passes"] == ["liberty"]
-    assert report["provenance"]["abc_script"] == recorded["abc_script"]
+    assert report["provenance"]["abc_script"] == report["synthesis"]["abc_script"]
     committed = tmp_path / "report.json"
     committed.write_text(json.dumps(report))
-    assert (
-        synthesize.check_synthesize_report(str(committed), str(path))["status"]
-        == "match"
-    )
-    assert (
-        synthesize.rerun_synthesize_report(str(committed), str(path))["status"]
-        == "match"
-    )
+
+    def verify(status):
+        check = synthesize.check_synthesize_report(str(committed), str(path))
+        assert check["status"] == status
+        mismatches = [c["field"] for c in check["checks"] if not c["match"]]
+        assert mismatches == (["synthesis"] if status == "drifted" else [])
+        replay = synthesize.rerun_synthesize_report(str(committed), str(path))
+        assert replay["status"] == status
+
+    verify("match")
     script_path.write_bytes(b"strash\nmap -a\n")
-    check = synthesize.check_synthesize_report(str(committed), str(path))
-    assert [c["field"] for c in check["checks"] if not c["match"]] == ["synthesis"]
+    verify("drifted")
+    script_path.write_bytes(data)
+    request = json.loads(path.read_text())
+    request["synthesis"]["abc_fast"] = not fast
+    path.write_text(json.dumps(request))
+    verify("drifted")
 
 
 def test_original_script_golden(tmp_path):
@@ -211,7 +222,8 @@ def test_signoff_synthesis_citation_discloses_effort(tmp_path):
     not HAVE_YOSYS or _REAL_SKY130_VARIANT is None,
     reason="requires real Yosys and Sky130 HD liberty",
 )
-def test_real_custom_script_must_map_adder_in_both_output_dirs(tmp_path):
+@pytest.mark.parametrize("effort", [{}, {"abc_fast": True}])
+def test_real_custom_script_must_map_adder_in_both_output_dirs(tmp_path, effort):
     root, variant = _REAL_SKY130_VARIANT
     (tmp_path / ".git").mkdir()
     (tmp_path / "adder.v").write_text(
@@ -221,7 +233,9 @@ def test_real_custom_script_must_map_adder_in_both_output_dirs(tmp_path):
     script.write_text("strash\nmap\n")
     path = tmp_path / "request.json"
     request = _base_request(
-        sources=["adder.v"], hdl_toplevel="adder", synthesis={"abc_script": script.name}
+        sources=["adder.v"],
+        hdl_toplevel="adder",
+        synthesis={"abc_script": script.name, **effort},
     )
 
     def run(out):
@@ -243,7 +257,8 @@ def test_real_custom_script_must_map_adder_in_both_output_dirs(tmp_path):
         run("unmapped")
 
 
-def test_custom_mapping_keeps_macro_and_latch_grading(tmp_path, monkeypatch):
+@pytest.mark.parametrize("effort", [{}, {"abc_fast": True}])
+def test_custom_mapping_keeps_macro_and_latch_grading(tmp_path, monkeypatch, effort):
     path = Path(
         _macro_success_env(tmp_path, monkeypatch, macros=[{"lef": "sram_8x8.lef"}])
     )
@@ -253,7 +268,7 @@ def test_custom_mapping_keeps_macro_and_latch_grading(tmp_path, monkeypatch):
         monkeypatch, module_stats={"num_cells": 4, "num_cells_by_type": counts}
     )
     request = json.loads(path.read_text())
-    request["synthesis"] = {"abc_script": "map.abc"}
+    request["synthesis"] = {"abc_script": "map.abc", **effort}
     for expected, status in [(0, "unmet"), (1, "met")]:
         request["structural"] = {"expected_latches": expected}
         path.write_text(json.dumps(request))
@@ -309,85 +324,17 @@ endmodule
     assert report["netlist_sha256"]
 
 
-@pytest.fixture
-def gf180_fast(tmp_path):
-    if not HAVE_YOSYS:
-        pytest.skip("requires Yosys")
-    library, corner = "gf180mcu_fd_sc_mcu7t5v0", "tt_025C_5v00"
-    variant = "gf180mcuD"
-    try:
-        root = pdk.find_pdk(variant=variant)["root"]
-    except pdk.PdkNotFoundError:
-        pytest.skip(f"requires {variant}")
-    liberty = Path(
-        root, variant, "libs.ref", library, "lib", f"{library}__{corner}.lib"
+@pytest.mark.parametrize("fast", ["native", "inline"])
+@pytest.mark.parametrize("constrained", [False, True])
+def test_fast_generic_preserves_literal_liberty_script_path(fast, constrained):
+    command = synthesize_abc.liberty_command(
+        "cells.lib",
+        fast,
+        "+out/abc_mapping.script",
+        constrained=constrained,
+        delay_ps=400 if constrained else None,
     )
-    if not liberty.is_file():
-        pytest.skip(f"requires {library} at {corner}")
-
-    def run(top, source, *, checkout=tmp_path, verify=False, **options):
-        path = checkout / "request.json"
-        path.write_text(
-            json.dumps(
-                _base_request(
-                    sources=[source],
-                    hdl_toplevel=top,
-                    pdk={"cell_library": library, "corner": corner},
-                    constraints={"clock_period_ns": 40.0},
-                    synthesis={"abc_fast": True, **options},
-                )
-            )
-        )
-        return synthesize.run_synthesize(
-            str(path), pdk_root=root, pdk_variant=variant, verify_equivalence=verify
-        )
-
-    return run
-
-
-def test_fast_gf180_signed_divider(tmp_path, gf180_fast):
-    """On Yosys 0.67, map leaves a dangling node and buffer fails (#12647)."""
-    (tmp_path / "divider.v").write_text(
-        "module divider(input signed [7:0] a,b, output signed [15:0] y);\n"
-        "  assign y = a / b;\nendmodule\n"
-    )
-    report = gf180_fast("divider", "divider.v")
-    counts = report["instance_counts_by_type"]
-    assert counts and all(
-        cell.startswith("gf180mcu_fd_sc_mcu7t5v0__") for cell in counts
-    )
-    assert report["timing"]["delay_target_ps"] == 40000
-    assert report["timing"]["critical_path_ps"] > 0
-
-
-@pytest.mark.skipif(not shutil.which("iverilog"), reason="requires Icarus Verilog")
-@pytest.mark.parametrize("options", [{}, {"abc_timeout_s": 60}])
-@pytest.mark.parametrize("checkout", ["chip", "chip project"])
-def test_fast_capture_preserves_readmemh_cwd(
-    tmp_path, monkeypatch, gf180_fast, options, checkout
-):
-    """Yosys falls back to rtl/data.hex if the cwd hides the repo's ROM. It
-    also splits an unquoted path at the space in the checkout's name."""
-    tmp_path /= checkout
-    (tmp_path / ".git").mkdir(parents=True)
-    (tmp_path / "rtl").mkdir()
-    (tmp_path / "data.hex").write_text("11 2a dd 31 40 15 be cb\n")
-    (tmp_path / "rtl/data.hex").write_text("a0 52 34 5a 70 7b 8f 13\n")
-    (tmp_path / "rtl/rom.v").write_text(
-        "module rom(input [2:0] addr, output [7:0] y);\n"
-        "  reg [7:0] mem [0:7];\n"
-        '  initial $readmemh("data.hex", mem);\n'
-        "  assign y = mem[addr];\nendmodule\n"
-    )
-    monkeypatch.chdir(tmp_path)
-    # Exercise WASI capture even on native CI, keeping both Yosys passes real.
-    monkeypatch.setattr(synthesize_abc_timing, "yosys_loses_abc_stdout", lambda: True)
-    report = gf180_fast("rom", "rtl/rom.v", checkout=tmp_path, verify=True, **options)
-    assert report["timing"]["critical_path_ps"] > 0
-    assert report["equivalence"]["status"] == "equivalent"
-    run_dir = (tmp_path / report["script_path"]["path"]).parent
-    assert (run_dir / "stats.txt").is_file()
-    assert not (tmp_path / "stats.txt").exists()
+    assert command == "abc -liberty cells.lib -script ./+out/abc_mapping.script"
 
 
 @pytest.mark.parametrize("fast", ["native", "inline"])

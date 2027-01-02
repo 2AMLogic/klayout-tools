@@ -1,4 +1,4 @@
-"""A fleet launcher lives no longer than its client (issue #11158).
+"""Tie each fleet launcher's lifetime to its client (issues #11158, #12619).
 
 ``batch-fleet-provision.sh launch`` polls for admission for minutes. Run as a
 plain ``subprocess.run`` child, it and its subshells outlived a terminated
@@ -33,6 +33,7 @@ from typing import Any, ParamSpec, TypeVar
 from ._broken_pipe import print_diagnostic
 from .remote_launcher import _signal_handlers_install, _signal_handlers_restore
 from .sim_batch_contract import BatchClientInterrupted
+from .sim_batch_launch_supervisor import _signal_group
 from .sim_batch_observer import ignore_phase
 
 #: Seconds a stopped launcher's process group has between SIGTERM and SIGKILL:
@@ -75,6 +76,14 @@ class LaunchNotStarted(BatchClientInterrupted):
 
     #: Read by ``sim_batch_observer.launch_phase``: the job is still unlaunched.
     not_launched = True
+
+
+class LaunchCleanupTimeout(subprocess.TimeoutExpired):
+    """A launch timed out and its local group may still be running."""
+
+    def __init__(self, argv: list[str], timeout_s: float, pid: int) -> None:
+        super().__init__(argv, timeout_s)
+        self.launcher_pid = pid
 
 
 def stop_signum() -> int | None:
@@ -368,12 +377,21 @@ def _interrupted(
     )
 
 
-def _withdrawn(status: io.BufferedIOBase | io.RawIOBase) -> bool:
-    """Whether the supervisor of an interrupted launch confirms that its
-    launcher never ran; ``False`` when it cannot say."""
-    if not select.select([status], [], [], TERM_GRACE_S + _REPORT_SLACK_S)[0]:
-        return False
-    return os.read(status.fileno(), 64) == b"not-started"
+def _status(fd: int, wait_s: float = 0.0) -> tuple[int | None, list[str]]:
+    """Read up to two short, atomic writes, possibly delivered together.
+    A stalled supervisor can keep the pipe open past the cleanup deadline."""
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    deadline = time.monotonic() + wait_s
+    pid = None
+    while poller.poll(max(0, (deadline - time.monotonic()) * 1000)):
+        started, newline, result = os.read(fd, 64).rpartition(b"\n")
+        if newline:
+            pid = int(started)
+            if not result:
+                continue
+        return pid, result.decode("ascii").split()
+    return pid, []
 
 
 def _run_launcher(
@@ -384,7 +402,7 @@ def _run_launcher(
     status_read, status_write = os.pipe()
     with (
         os.fdopen(lifeline_write, "wb", buffering=0) as lifeline,
-        os.fdopen(status_read, "rb") as status,
+        os.fdopen(status_read, "rb", buffering=0),
     ):
         try:
             try:
@@ -414,13 +432,22 @@ def _run_launcher(
             finally:
                 os.close(lifeline_read)
                 os.close(status_write)
-            stdout, stderr = _communicate(supervisor, lifeline, argv, timeout_s)
-            outcome = status.read().decode("ascii").split()
+            # A late supervisor must not block relaying output to a client
+            # that has stopped reading but is still alive (e.g. --batch-set).
+            assert supervisor.stdout is not None and supervisor.stderr is not None
+            with supervisor.stdout, supervisor.stderr:
+                stdout, stderr = _communicate(
+                    supervisor, lifeline, status_read, argv, timeout_s
+                )
+            _, outcome = _status(status_read)
         except BatchClientInterrupted as exc:
-            # A signal handler raised past the status read below. Keep what the
+            # A signal handler raised past the status read. Keep what the
             # supervisor confirmed: the job is then safe to launch again.
             lifeline.close()
-            if isinstance(exc, LaunchNotStarted) or not _withdrawn(status):
+            if isinstance(exc, LaunchNotStarted):
+                raise
+            _, outcome = _status(status_read, TERM_GRACE_S + _REPORT_SLACK_S)
+            if outcome != ["not-started"]:
                 raise
             raise _interrupted(job_id, exc.signum, started=False) from exc
         finally:
@@ -445,6 +472,7 @@ def _run_launcher(
 def _communicate(
     supervisor: subprocess.Popen[str],
     lifeline: io.IOBase,
+    status_fd: int,
     argv: list[str],
     timeout_s: float,
 ) -> tuple[str, str]:
@@ -455,5 +483,10 @@ def _communicate(
         with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
             supervisor.communicate(timeout=TERM_GRACE_S + _REPORT_SLACK_S)
         if isinstance(exc, subprocess.TimeoutExpired):
+            pid, outcome = _status(status_fd)
+            # Without a final report the supervisor may still be cleaning
+            # up. Probe only: signalling a recycled group could hit other work.
+            if pid is not None and not outcome and _signal_group(pid, 0):
+                raise LaunchCleanupTimeout(argv, timeout_s, pid) from None
             raise subprocess.TimeoutExpired(argv, timeout_s) from None
         raise

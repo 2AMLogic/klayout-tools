@@ -241,7 +241,9 @@ def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
     status, out, err = _Client(fleet, args, mode="ok").finish()
 
     assert status == 0, err
-    assert fleet.launches() == job_ids
+    # This client has the default launch limit, so both shards launch at once
+    # and either launcher may record itself first: each exactly once, any order.
+    assert sorted(fleet.launches()) == sorted(job_ids)
     assert shards() == [(job_id, "launched") for job_id in job_ids]
     # The first shard's upload was read back and launched, not replaced.
     assert sorted(uploaded_jobs(fleet.root)) == sorted(job_ids)

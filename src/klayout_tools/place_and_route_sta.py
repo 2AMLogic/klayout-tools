@@ -35,6 +35,7 @@ from ._paths import count_spef_nets_annotated, tcl_net_list
 from ._sta_multicycle import multicycle_lines
 from ._sta_request_diag import SPEF_SKIP_EXEMPT_NET
 from ._tcl import tcl_literal as _tcl_literal
+from .def_pin_declarations import DefPinNames
 from .pdk_io_library import timing_gap_lines, timing_report
 from .place_and_route_base import (
     _HOLD_VIOLATIONS_BEGIN,
@@ -121,9 +122,9 @@ def _corner_sweep_script_lines(
     (``estimate_parasitics -global_routing``) since ``write_db``/``read_db``
     does not carry Sta's own parasitics state across the process boundary
     any more than it carries SDC/linked-library state (same docstring) --
-    this reproduces the *same* global-routing RC estimate the route stage's
-    own existing ``worst_slack_ns`` is already based on, not a fidelity
-    regression or a second, differently-sourced number.
+    this is the global-routing RC estimate the route stage's own
+    ``worst_slack_ns`` uses: both load the checkpoint's saved guides
+    (``place_and_route_wire_rc.route_estimate``, issue #12633).
 
     ``report_worst_slack_metric -setup``/``-hold`` (run here for the first
     and only time in this session, so no scoping concern applies) writes
@@ -367,7 +368,9 @@ _DEF_PIN_START_RE = re.compile(r"^\s*-\s+(\S+)")
 _DEF_PIN_NET_RE = re.compile(r"\bNET\s+(\S+)")
 
 
-def _def_pin_net_names(def_path: str) -> frozenset[str] | None:
+def _def_pin_net_names(
+    def_path: str, records_out: dict[str, set[str]] | None = None
+) -> frozenset[str] | None:
     """Parse ``def_path``'s own ``PINS`` section for the design's genuine
     top-level port *net* names (issue #961's defect 1: ``klt extract``'s
     ``--def-net-names`` mode names every routed net from DEF geometry, which
@@ -399,11 +402,9 @@ def _def_pin_net_names(def_path: str) -> frozenset[str] | None:
     ``target_stage: "place"`` on), so an empty result here is always a parse
     failure, never a real design with no I/O.
 
-    Also exported under the public name :data:`def_pin_names` (issue #1390):
-    ``klt extract --def-pins <path>`` reuses this same parser to derive the
-    declared top-level port set automatically from a routed DEF, for a
-    caller who has not separately hand-derived a ``--pins`` list -- see
-    ``docs/cli/extract.md``'s "DEF-derived declared pins" section.
+    ``records_out``, when given, receives each net name's record names:
+    :func:`def_pin_names` (issue #1390), the same scan for ``klt extract
+    --def-pins <path>``, reads a port's second spelling from it.
     """
     try:
         with open(def_path, encoding="utf-8", errors="replace") as handle:
@@ -411,7 +412,7 @@ def _def_pin_net_names(def_path: str) -> frozenset[str] | None:
     except OSError:
         return None
 
-    names: set[str] = set()
+    records: dict[str, set[str]] = {} if records_out is None else records_out
     in_pins = False
     current_pin: str | None = None
     current_net: str | None = None
@@ -419,7 +420,7 @@ def _def_pin_net_names(def_path: str) -> frozenset[str] | None:
     def _flush() -> None:
         nonlocal current_pin, current_net
         if current_pin is not None:
-            names.add(current_net if current_net is not None else current_pin)
+            records.setdefault(current_net or current_pin, set()).add(current_pin)
         current_pin = None
         current_net = None
 
@@ -442,20 +443,19 @@ def _def_pin_net_names(def_path: str) -> frozenset[str] | None:
         if line.rstrip().endswith(";"):
             _flush()
 
-    return frozenset(names) if names else None
+    return frozenset(records) if records else None
 
 
-#: Public alias for :func:`_def_pin_net_names` (issue #1390): ``klt extract
-#: --def-pins <path>`` reuses this exact DEF ``PINS``-section parser to
-#: derive the declared top-level port set automatically from a routed DEF,
-#: instead of requiring a caller to hand-list it via ``--pins``. Exported
-#: under a public name (no leading underscore) because it is now a
-#: cross-module entry point (``cli/extract_cmd.py`` imports it), while
-#: ``_def_pin_net_names`` itself stays as the name this module's own
-#: internal call site (:func:`_post_route_spef_metrics`) and its existing
-#: direct-import tests (``tests/test_place_and_route.py``) already use --
-#: same function object, two names, no behavior difference either way.
-def_pin_names = _def_pin_net_names
+def def_pin_names(def_path: str) -> DefPinNames | None:
+    """The port set ``--def-pins`` and ``layout.def_pins`` read (issue #1390):
+    :func:`_def_pin_net_names`'s net names and ``None`` contract, plus each
+    record's own name where it differs from its net (issue #12590). A DEF->GDS
+    merge labels a port by its record name, so the extractor takes either
+    spelling; a SPEF ``*PORTS`` list is spelled by net, so that flow keeps the
+    plain set (see ``docs/cli/extract.md``, "DEF-derived declared pins")."""
+    records: dict[str, set[str]] = {}
+    nets = _def_pin_net_names(def_path, records)
+    return None if nets is None else DefPinNames(nets, records)
 
 
 def _post_route_spef_metrics(

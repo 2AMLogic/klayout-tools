@@ -32,9 +32,9 @@ population the engine itself evaluates, established on OpenROAD
   clock. A register clock pin no clock reaches is skipped (no waveform to
   measure).
 
-Every member but ``count_unit`` is ``null`` when the census did not run or
-could not be read -- never ``0`` -- and the violator tables are parsed
-independently of it, so a failed census changes no existing field.
+Counts and samples are ``null`` when the census did not run or could not
+be read. Only a census disabled by request carries ``omitted_reason``
+(issue #12641). The violator tables are parsed independently.
 """
 
 from __future__ import annotations
@@ -385,12 +385,22 @@ def _parse_min_slack(
 
 
 def _limit_report_fields(
-    stdout: str, begin: str, end: str, unit: str, *, with_slack: bool = False
+    stdout: str,
+    begin: str,
+    end: str,
+    unit: str,
+    *,
+    with_slack: bool = False,
+    enabled: bool = True,
 ) -> dict[str, Any]:
     """The census and (for minimum limits) its optional all-check minimum."""
-    block = _extract_block(stdout, begin, end, whole_lines=True) or ""
-    lines = [line.strip() for line in block.splitlines() if line.strip()]
-    census = _parse_limit_census(lines, unit)
+    if enabled:
+        block = _extract_block(stdout, begin, end, whole_lines=True) or ""
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        census = _parse_limit_census(lines, unit)
+    else:
+        lines = []
+        census = {**_empty_census(unit), "omitted_reason": "disabled_by_request"}
     fields: dict[str, Any] = {"limit_census": census}
     if with_slack:
         slack, pin = (

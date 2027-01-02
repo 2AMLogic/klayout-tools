@@ -1,16 +1,7 @@
 """Yosys runner and SAT-output helpers shared by every ``klt equiv`` engine.
 
-Leaf module of the ``equiv`` verb group (#8630): ``yosys`` binary resolution,
-the one ``yosys -s`` subprocess launcher, the combinational ``.ys`` script
-builder, and the ``sat -prove-asserts`` output classifier / counterexample
-parser. Split out of ``equiv.py`` so that ``equiv_sequential``,
-``equiv_transition`` and ``equiv_counterexample`` import these helpers
-directly instead of back through the ``equiv`` facade, which is what broke the
-``equiv`` <-> ``equiv_sequential`` import cycle. Behaviour and JSON output are
-unchanged; ``equiv.py`` re-exports every name moved here.
-
-Within the ``equiv`` group it imports the error, flatten, gold-``x`` policy
-and path helpers.
+Proof stages import these helpers directly to avoid an import cycle
+through the ``equiv`` facade (#8630).
 """
 
 from __future__ import annotations
@@ -239,6 +230,15 @@ def _side_read_lines(side: dict[str, Any], *, marker: str = "") -> list[str]:
     return lines
 
 
+def _top_rename_lines(side: dict[str, Any]) -> list[str]:
+    """Restore the requested name before port mapping or copying (#12625).
+
+    After ``chparam``, ``hierarchy`` can reprocess the top under a ``$paramod``
+    name. ``rename -top`` uses the elaborated root and accepts an unchanged name.
+    """
+    return [f"rename -top {side['top']}"] if side.get("parameters") else []
+
+
 def _port_rename_lines(label: str, top: str, port_map: dict[str, str]) -> list[str]:
     lines: list[str] = []
     if label == "gate" and port_map:
@@ -282,6 +282,8 @@ def _side_prep_lines(
             lines = _side_read_lines(side)
             # Module-qualified overrides defer elaboration until hierarchy (#9770).
             lines += [f"hierarchy -check -top {side['top']}", "proc", INSTANCE_GUARD]
+        # Checked RTLIL retains the top attribute set by hierarchy.
+        lines += _top_rename_lines(side)
         if extra_opt:
             # Defer cleanup until flatten exposes constants from tie cells and
             # submodules on unread bits compared at FSM reset (#12421).

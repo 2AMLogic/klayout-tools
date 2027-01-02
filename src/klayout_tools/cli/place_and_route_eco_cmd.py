@@ -28,6 +28,7 @@ _VALUE_CONFLICTS = (
     ("--backend", "backend"),
     ("--wait-for-capacity", "wait_for_capacity"),
     ("--attach", "attach_manifest"),
+    ("--request-sha256", "request_sha256"),
     ("--job-status", "job_status"),
     ("--route-checkpoint", "route_checkpoint"),
 )

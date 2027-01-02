@@ -971,13 +971,13 @@ def indexed_pin_candidate_points(
             for polygon in kdb.Region(shapes).merged().each():
                 if crossed and not any(polygon.inside(own) for own in own_points):
                     continue
-                candidate = (_polygon_interior_point(polygon), metal_index)
+                candidate = (polygon_interior_point(polygon), metal_index)
                 if candidate not in points:
                     points.append(candidate)
     return extra_points
 
 
-def _polygon_interior_point(polygon: kdb.Polygon) -> kdb.Point:
+def polygon_interior_point(polygon: kdb.Polygon) -> kdb.Point:
     """A point *guaranteed* to lie inside ``polygon`` -- never merely inside
     its bounding box (issue #1296).
 

@@ -33,8 +33,10 @@ Producers:
   here;
 - what the DEF-to-GDS merge says about the stream it wrote
   (:func:`merge_warnings`): library views rounded onto the merge grid (issue
-  #12174) and single-pin net markers left off the manufacturing grid (issue
-  #12379), for both the ``route`` stage and ``--from-def``;
+  #12174), single-pin net markers left off the manufacturing grid (issue
+  #12379), ASAP7 V3 cuts that still fail ``V3.M4.AUX.2`` on their M4
+  landing (issue #12601) and placed macros without a GDS view (issue
+  #12594), for both the ``route`` stage and ``--from-def``;
 - the Liberty-model caveat (issue #7411,
   :func:`liberty_model_response_warnings` and the stage-loop accumulators):
   when any stage's own Liberty read made OpenSTA **discard a timing model**
@@ -79,13 +81,22 @@ from .place_and_route_script import (
 )
 from .place_and_route_single_pin_nets import off_grid_marker_warnings
 from .place_and_route_unconstrained import unconstrained_warnings
+from .place_and_route_v3_landing import v3_landing_warnings
 
 
 def merge_warnings(merge_info: dict[str, Any]) -> list[str]:
     """The DEF-to-GDS merge's own entries; none when no merge ran."""
-    return view_rounding_warnings(
-        merge_info.get("gds_view_rounding")
-    ) + off_grid_marker_warnings(merge_info.get("def_net_names"))
+    warnings = view_rounding_warnings(merge_info.get("gds_view_rounding"))
+    warnings.extend(off_grid_marker_warnings(merge_info.get("def_net_names")))
+    warnings.extend(v3_landing_warnings(merge_info.get("m4_grid_repair")))
+    for name in merge_info.get("lef_only_macros", []):
+        warnings.append(
+            f"Macro master '{name}' is missing its GDS view. Its cell is empty "
+            "in the merged GDS, so vias on its LEF pins can leave isolated pads "
+            "without the macro pin metal. Supply macros[].gds for one placement "
+            "of this master."
+        )
+    return warnings
 
 
 def unclocked_registers_warning(stage: dict[str, Any]) -> list[str]:

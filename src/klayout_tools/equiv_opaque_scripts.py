@@ -11,7 +11,7 @@ from .equiv_flatten import flatten_command
 from .equiv_opaque_buffers import TAG_BUFFERS_LINE
 from .equiv_opaque_interface import PROBE_MODULE, Interface, probe_source
 from .equiv_opaque_marker import declaration_marker_lines
-from .equiv_yosys import OPAQUE_CUT_READY, _port_rename_lines
+from .equiv_yosys import OPAQUE_CUT_READY, _port_rename_lines, _top_rename_lines
 
 STORED = "equiv_opaque_cut_stored"
 
@@ -42,6 +42,7 @@ def inspect_lines(
     """Preserve the direction of assignments while flattening the design."""
     return [
         f"hierarchy -check -top {side['top']}",
+        *_top_rename_lines(side),
         *declaration_marker_lines(marker),
         "insbuf",
         "proc -noopt -norom",  # Keep each 'case' recognisable as one.

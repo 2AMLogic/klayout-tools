@@ -17,6 +17,7 @@ klt artifact get REF -o OUT|- [--repo OWNER/NAME] [--force] [--broker URL]
 klt artifact get MANIFEST --all -o DIR [--prefix NAME/] [--force] [--broker URL]
     [--format text|json]
 klt artifact verify MANIFEST[#SELECTOR] [--broker URL] [--format text|json]
+klt artifact verify MANIFEST[#SELECTOR] --presence [--broker URL] [--format text|json]
 klt artifact verify MANIFEST[#SELECTOR] --local [--root DIR] [--format text|json]
 klt artifact test-store --dir DIR [--port N] [--format text|json]
 ```
@@ -62,6 +63,10 @@ copy or a direct store path.
 `klt` sends `POST <broker>/v1/put|get|stat|delete` with a JSON body
 `{"kind": "evidence", "repo": "owner/name", "sha256": "<hex>", "size": N}`.
 `size` is sent for `put` only. `delete` takes the `stat` body.
+[`verify --presence`](#quick-presence-check---presence-issue-12599) also sends
+`POST <broker>/v1/list`, whose body names a repo and no object:
+`{"kind": "evidence", "repo": "owner/name", "limit": 1000, "cursor": "<next>"}`,
+with `cursor` left out of the first call.
 
 Every such `POST`, each 429 retry included, also carries three
 caller-reported run headers, read from the environment (2AMLogic/2am#9181):
@@ -94,8 +99,18 @@ and costs nothing else (2AMLogic/2am `infra/artifact-store/README.md` §
   two answers comes back.
 - **get** answers a presigned GET URL, or a 404 `not_found`.
 - **stat** answers `{key, exists, size}`.
+- **list** answers `{objects: [{key, size}, ...], next}`: objects stored
+  under the repo's prefix, at most `limit` of them (1 to 1000; the broker's
+  own default is 100), and `next` only while more follow. `klt` sends `next`
+  back as the `cursor` of the following call, treats it as opaque, and
+  relies on no order among the objects. An object with no `key` or no
+  integer `size`, an `objects` that is not a list, or a `next` that is not
+  a string makes the answer unusable (`broker_bad_response`). Repeated
+  observations of a manifest key must agree on its size, even across pages.
+  A broker without the route answers 404, 405 or 501. A caller without a
+  `list` grant for the requested repo gets 403 `not_granted`.
 - **delete** answers any 200 JSON object. The broker owns authorization and
-  any retention policy; the client has no list op, so it deletes only objects
+  any retention policy; `delete` never lists, so it deletes only objects
   it is told to name. A broker without `/v1/delete` answers a route-level
   refusal (404, 405 or 501) — since `stat` had already confirmed the object
   present, `klt` surfaces that as `unsupported_operation` (exit 1).
@@ -683,6 +698,12 @@ entry_count, failed_count, entries: [{sha256, name, size, uri, status, ...}]}`.
 A [test store](#testing-against-a-test-store-test-store) run instead carries
 `mode: "test_store"` and `test_store: true`. Signoff rejects it as evidence.
 
+Two things are additions to that check and leave it as it is.
+[`--presence`](#quick-presence-check---presence-issue-12599) asks only whether
+the store holds each entry, in a few broker calls and with no download. And a
+run that [stops early](#a-run-that-stops-early-issue-12599) now names the
+entries it had checked in its error.
+
 ### Verifying one entry (`#SELECTOR`, issue #12452)
 
 ```
@@ -703,6 +724,152 @@ selector follows `get`'s rules: repeated entries for one digest count once,
 and a selector matching no entry — or entries of different digests — exits `1`
 with `entry_not_found` before any broker request. A broker refusal exits `1`
 as for a whole-manifest run.
+
+### Quick presence check (`--presence`, issue #12599)
+
+```
+klt artifact verify MANIFEST[#SELECTOR] --presence [--broker URL] [--format text|json]
+```
+
+A full `verify` makes two broker calls and one download per entry, and the
+broker limits how fast one caller may call it (see
+[Rate limiting](#rate-limiting)). A manifest of 5,011 small objects was
+reported to take over an hour that way. `--presence` answers a narrower
+question in a handful of calls: **is every entry in the store, under its
+exact key, with its recorded size?**
+
+- It asks the broker's `list` op which objects each repo in the manifest
+  holds, up to 1000 a call, until every entry of that repo is found or the
+  listing ends. A repo that holds 5,000 objects is listed in five calls. A
+  manifest whose entries belong to several repos lists each of them.
+- Nothing is downloaded and no `get` is sent.
+- A 403 `not_granted` on `list` switches that repo to `stat`. The check
+  still tries `list` for other repos. A missing route (404, 405 or 501)
+  switches all remaining repos to `stat`.
+- For a repo with N distinct manifest keys, the check requests at most N−1
+  pages, then uses `stat` for each undecided key. A single key therefore
+  needs just one `stat`. To confirm presence, the answer must say
+  `exists: true`, name the entry's own key and give an integer size.
+- Conflicting sizes for a manifest key, or a missing size for a listed
+  or existing object, stop the run with `broker_bad_response` and exit `1`.
+  Other refusals and exhausted retries also exit `1`. The check never
+  falls back to a local copy.
+- `MANIFEST#SELECTOR` checks the one selected entry. `--presence` with
+  `--local` is a usage error (exit `2`).
+
+| Entry status | Meaning |
+|---|---|
+| `ok` | The store holds an object under the entry's exact key, and its size is the entry's `size`. Its contents were not read |
+| `missing` | The store holds no object under that key |
+| `size_mismatch` | The object is there with another size, reported as `stored_size` |
+| `key_mismatch` | From `stat` only: the key the broker gives the entry's repo and digest is not the key in the entry's `uri` |
+
+The exit code is `0` when every entry is `ok` and `3` otherwise, as for a
+full verify.
+
+With `--format json` the report is `{schema_version: 1, manifest, mode:
+"presence", rehashed: false, status: "ok"|"failed", entry_count,
+failed_count, entries: [{sha256, name, size, uri, status, stored_size?}]}`.
+Against a [test store](#testing-against-a-test-store-test-store) `mode` is
+`"test_store"`, as for a full verify, and `rehashed: false` still says which
+check ran. The text report ends with the line `presence check: keys and sizes
+were compared with the store; contents were not re-hashed`.
+
+#### What a presence check proves — and what it does not
+
+- **It shows** that, when it ran, the broker's listing (or its `stat`)
+  named an object under each entry's exact key with the recorded size. That
+  is the question to ask after a large `put`, before citing the manifest:
+  did everything land?
+- **It does not prove contents.** No byte of any object was read. An object
+  of the right size with other bytes is `ok` here and `hash_mismatch` in a
+  full verify. To re-hash chosen entries, run `klt artifact verify
+  MANIFEST#SELECTOR` for each. To re-hash all of them, run the full verify
+  where its run time is acceptable.
+- **It is not store verification for `klt signoff`.** The report's `mode` is
+  neither `"store"` nor `"local"`, and it says `rehashed: false`.
+  [Offline item 2](signoff.md#grading-a-store-held-layout-offline) rejects
+  it as `artifact_verification`, whatever its rows say.
+
+The standalone `artifact_verify.py` has no presence check: `--presence` is a
+`klt artifact verify` option.
+
+### A run that stops early (issue #12599)
+
+A broker-backed verify can stop before it has checked every entry: SIGINT or
+SIGTERM, a broker refusal, a throttle that outlasts its retries, or a
+download that fails in transit. Once at least one entry has been checked,
+the error that ends the run says what had been checked:
+
+```json
+{
+  "schema_version": 1,
+  "error": {
+    "command": "artifact verify",
+    "message": "stopped by SIGTERM",
+    "code": "interrupted",
+    "signal": "SIGTERM",
+    "partial": {
+      "incomplete": true,
+      "entry_count": 5011,
+      "checked_count": 2,
+      "failed_count": 1,
+      "entries": [
+        {"sha256": "9f86…", "name": "sim/a.raw", "size": 10240,
+         "uri": "artifact:evidence/owner__name/9f/9f86…", "status": "ok"},
+        {"sha256": "2c26…", "name": "sim/b.raw", "size": 10240,
+         "uri": "artifact:evidence/owner__name/2c/2c26…", "status": "missing"}
+      ]
+    }
+  }
+}
+```
+
+- **Where it is written.** On **stderr**, as the error envelope under
+  `--format json`. **stdout stays empty**, so a stopped run is never taken
+  for a report. If stderr is closed at launch, the error is discarded and
+  the exit code is unchanged. Heartbeat lines can precede the envelope on
+  stderr. Read the JSON from its first `{`.
+- **`error.partial`.** `incomplete` is always `true`. `entry_count` is the
+  number of entries the run set out to check (the manifest's total),
+  `checked_count` the number it finished, and `failed_count` the number of
+  those that are not `ok`. `entries` holds one row per checked entry, in
+  manifest order, with the fields and statuses of a report row. A stopped
+  `--presence` run adds `rehashed: false`. Each listing page can decide
+  entries anywhere in the manifest. If a later page or repo fails, the
+  block retains those results and omits undecided keys and any key with
+  conflicting sizes. The check infers absence from a listing only after
+  it reaches the last page.
+- **The error itself is unchanged.** A broker or transfer error keeps its
+  `code`, `message`, other fields and exit `1`. A signal is `code:
+  "interrupted"` with `signal: "SIGINT"` or `"SIGTERM"`.
+- **Exit code.** `1` for an error. `130` for SIGINT and `143` for SIGTERM
+  (`128` plus the signal number), the status a shell reports for a process
+  that signal killed. A process that was started with a signal ignored
+  still ignores it: a non-interactive shell starts a background job (`klt
+  artifact verify ... &`) with SIGINT ignored, so stop that one with SIGTERM.
+- **When nothing had been checked**, there is no `partial`, and the error is
+  what it always was. That covers a malformed manifest, an unconfigured
+  broker and a failure on the first entry. A signal that arrives then is
+  still `interrupted`, with the exit code above.
+- **Text.** `--format text` writes the error line to stderr and, after it,
+  `incomplete: 2 of 5011 entries checked, 1 failed (--format json lists
+  them)`.
+- **It is not a verification.** The block has no `mode` and no `status`, and
+  it sits inside an error. `klt signoff` rejects it as
+  `artifact_verification` even when every checked entry is `ok`, and also
+  rejects a document that carries `incomplete`, `checked_count`, `partial`
+  or `rehashed` beside `mode: "store"`. Resuming a stopped run is not
+  supported: run `verify` again, or check the remaining entries one at a
+  time with `#SELECTOR`.
+
+`klt artifact verify` and the standalone verifier behave the same way. In
+Python, `verify_manifest`, `verify_selected` and `verify_presence` raise the
+`ArtifactError` with the block in `details["partial"]`. They install no
+signal handler: the two command lines wrap the call in
+`artifact_verify.stoppable()`, which makes SIGINT and SIGTERM raise an
+`interrupted` `ArtifactError` for the length of the check and then puts the
+previous handlers back.
 
 ### Recording store verification for a layout
 
@@ -730,16 +897,19 @@ reuse the row.
 Offline grading discloses the prior report and leaves both input
 verification fields `null`. Only a fresh read can confirm current
 availability. Run `verify` again or grade with `--artifact-manifest
-storage.json` to fetch again. A local check, manifest validation, an
-interrupted run, an untracked copy, a release asset or a regeneration
-claim cannot supply this observation.
+storage.json` to fetch again. A local check, a
+[presence check](#quick-presence-check---presence-issue-12599), manifest
+validation, an [interrupted run](#a-run-that-stops-early-issue-12599), an
+untracked copy, a release asset or a regeneration claim cannot supply this
+observation.
 
 ### Progress on a long verify (issue #8985)
 
-Entries are checked one at a time, and the report is written only once the
-last one has been checked, so a large manifest can run for many minutes with
-nothing on stdout. To tell a slow verify from a hung one, a broker-backed
-`verify` still going after 30 s writes one line to **stderr** every 30 s:
+The report is written after the last entry has been checked, so a large
+manifest can run for many minutes with nothing on stdout. A run that stops
+before then [reports the entries it had checked](#a-run-that-stops-early-issue-12599)
+on stderr. During a long broker-backed `verify`, a progress line on
+**stderr** shows how many entries have been checked.
 
 ```
 klt artifact verify: 120 of 553 entries checked
@@ -748,11 +918,11 @@ klt artifact verify: 120 of 553 entries checked
 - The lines go to **stderr only**, in `--format text` and `--format json`
   alike. stdout still carries the report alone, and the exit codes are
   unchanged.
-- The heartbeat is time-based. A line follows an entry only once at least 30 s
-  have passed since the start or the previous line, so a run that finishes
-  inside 30 s writes nothing to stderr. The clock is read after an entry
-  completes, so a single slow entry — or a rate-limit backoff inside one (see
-  [Rate limiting](#rate-limiting)) — is silent until it returns.
+- The clock is checked after each entry in a full verify and after each
+  listing page or `stat` in a presence check. A line is written once at
+  least 30 s have passed since the start or the previous line. A single
+  slow request, including any [rate-limit backoff](#rate-limiting), is
+  silent until it returns.
 - A run that later ends in the `--format json` error envelope can have
   heartbeat lines ahead of it on stderr, as with `klt extract` today: read the
   envelope from its first `{`.
@@ -854,14 +1024,26 @@ bytes from the checkout:
 
 ### Rate limiting
 
-Every broker call (`put`, `get`, `stat`, so `verify` too) retries HTTP 429 up to
-8 attempts. It sleeps for the broker's `Retry-After` (seconds form) when sent,
-else a random time in `[0, 1s]`, `[0, 2s]`, `[0, 4s]`, … (full jitter, so
+Every broker call (`put`, `get`, `stat`, `list`, so `verify` too) retries HTTP 429 up to
+8 attempts. It uses the broker's `Retry-After` when it can read the value
+as a finite number of whole seconds. Otherwise it sleeps for a random
+time in `[0, 1s]`, `[0, 2s]`, `[0, 4s]`, … (full jitter, so
 concurrent publishers do not retry in lockstep), capped at 30s per sleep and
 180s in total. Retries are silent on
 success and no other status is retried. When they run out the error has
 `code: "broker_rate_limited"` and `details` with `broker_status: 429`,
-`attempts` and, if sent, `retry_after_s`. The exit code stays `1`.
+`attempts` and, for a usable header, `retry_after_s`. The exit code stays `1`.
+
+The limit is per caller, and it sets how long a full verify takes. Measured
+against the fleet broker for issue #12599, the first hundred or so calls were
+answered at once and the rest at about two a second. A full verify makes two
+calls per entry (`stat`, then `get`), so a long run settled at about one
+entry a second whatever the object sizes, with most of that time spent in
+these silent retries. Splitting a manifest across several processes did not
+help, because they share the one limit. To learn whether a large manifest's
+objects are all in the store, use
+[`--presence`](#quick-presence-check---presence-issue-12599), which needs a
+few calls in all.
 
 ## Standalone verifier (no `klt` install)
 
@@ -875,8 +1057,10 @@ python artifact_verify.py MANIFEST --broker URL [--format text|json]
 ```
 
 (`--broker` may be omitted when `KLT_ARTIFACT_BROKER` is set.) It takes a plain
-`MANIFEST` and checks every entry; the `MANIFEST#SELECTOR` form above is a
-`klt artifact verify` argument. Vendor it by
+`MANIFEST` and checks every entry; the `MANIFEST#SELECTOR` form and
+`--presence` above are `klt artifact verify` arguments. A run that
+[stops early](#a-run-that-stops-early-issue-12599) writes the same error, with
+the same `error.partial` and exit code, as `klt artifact verify`. Vendor it by
 copying that one file out of a `klayout-tools` release tag, or out of the
 installed wheel's `klayout_tools/` directory. It runs under `python -I` with
 no `klt`, no `klayout` and no third-party packages, emits the same
@@ -939,6 +1123,10 @@ fake controls both, so every verdict (`ok`, `missing`, `size_mismatch`,
 `hash_mismatch`, `key_mismatch`) can be rehearsed offline. Never log or
 print anything `fetch_into` is handed if your fake mints URLs.
 
+`klayout_tools.artifact_presence.verify_presence(client, path)` takes the same
+fake. A client with no `call` method cannot be asked to `list`, so each entry
+is decided by `presign("stat", ...)` alone and `fetch_into` is never used.
+
 ## Testing against a test store (`test-store`)
 
 Scripts that call `klt artifact put`, `preflight`, `get`, `verify` or `delete`
@@ -996,7 +1184,7 @@ before it sends anything, that it is talking to a test store:
 | Output | How it is marked |
 |---|---|
 | `put`, `preflight`, `get`, `get --all`, `verify` and `delete` reports (`--format json`) | `test_store: true` |
-| `verify` report | also `mode: "test_store"`, never `mode: "store"` |
+| `verify` report, `--presence` included | also `mode: "test_store"`, never `mode: "store"` or `mode: "presence"` |
 | error envelope (`--format json`) | `error.test_store: true` |
 | text report or text error | a last line `test store: not evidence storage` |
 | `get -o -` | stdout is the object's bytes alone, as always; the line `klt artifact get: test store: not evidence storage` goes to stderr |
@@ -1025,7 +1213,9 @@ The store keeps two things in `DIR`:
 
 - `objects/<key>` — one file per stored object. `<key>` is the key `put`
   reports in `objects[].key` and a manifest entry carries after `artifact:`
-  in its `uri`: `evidence/<owner>__<name>/<aa>/<sha256>`.
+  in its `uri`: `evidence/<owner>__<name>/<aa>/<sha256>`. `list` names the
+  files at such a key under the repo's directory, in key order, and passes
+  over any other name (a test's own notes, an upload in progress).
 - `faults.json` — optional. It names the failures the store is to produce.
   The store reads it on every request, so a test writes it to select a
   failure and removes it to have a healthy store again.
@@ -1054,6 +1244,21 @@ from the store at all. The results are what the real client gives:
 | Store cuts the download short | `{"download_short": true}` | `1`, `transfer_failed` | `1`, `transfer_failed` |
 | `put` refused | `{"refuse": {"status": 403, "ops": ["put"]}}` (or `503`) | — | `put` and `preflight` both exit `1` with `broker_refused` |
 
+The test store answers `POST .../v1/list` too, so
+[`verify --presence`](#quick-presence-check---presence-issue-12599) runs
+against it unchanged. Its conditions are selected the same way:
+
+| Condition | How to select it | `verify --presence` |
+|---|---|---|
+| Healthy | nothing | `0`, `ok` |
+| Object missing | delete `objects/<key>` | `3`, entry `missing` |
+| Object has another size | rewrite `objects/<key>` with bytes of another length, or edit `size` in the manifest | `3`, entry `size_mismatch` with `stored_size` |
+| Same-length content change | rewrite `objects/<key>` with other bytes of the same length | `0`, `ok`: a presence check reads no contents |
+| Broker has no `list` | `{"refuse": {"status": 404, "ops": ["list"]}}` (or `405`, `501`) | each entry is asked for with `stat`: the exit code and statuses are those of the store's objects |
+| Broker refuses everything | `{"refuse": {"status": 503}}` | `1`, `broker_refused` |
+| The store reports another size | `{"stat_size": N}` | `3`, entry `size_mismatch` |
+| Broker returns another key | `{"wrong_key": true}` | `3`: entry `missing` when a listing decided it, `key_mismatch` when `stat` did |
+
 A failed `get` writes no output file. The 429 case does not wait out the
 [retry backoff](#rate-limiting): the test store sends `Retry-After: 0` with
 each 429, so the client makes its 8 attempts at once and reports
@@ -1063,9 +1268,9 @@ each 429, so the client makes its 8 attempts at once and reports
 
 | Field | Value | Effect |
 |---|---|---|
-| `refuse` | `{"status": 400–599, "error"?, "message"?, "ops"?}` | The broker answers each call with this refusal. `ops` limits it to some of `put`, `get`, `stat` and `delete`; without it every call is refused. `error` and `message` default to `test_store_fault` and a sentence naming `faults.json`. |
-| `stat_size` | integer ≥ 0 | `stat` reports this size for an object that exists. |
-| `wrong_key` | `true` | The broker answers with the key of another object (an all-zero digest). |
+| `refuse` | `{"status": 400–599, "error"?, "message"?, "ops"?}` | The broker answers each call with this refusal. `ops` limits it to some of `put`, `get`, `stat`, `delete` and `list`; without it every call is refused. `error` and `message` default to `test_store_fault` and a sentence naming `faults.json`. |
+| `stat_size` | integer ≥ 0 | `stat` and `list` report this size for an object that exists. |
+| `wrong_key` | `true` | The broker answers with the key of another object (an all-zero digest), in `list` for every object it names. |
 | `download_status` | 400–599 | The store answers a presigned GET with this status. |
 | `download_short` | `true` | The store announces the object's full length, sends half of it and closes. |
 | `upload_status` | 400–599 | The store answers a presigned PUT with this status and stores nothing: `put` exits `1` with `transfer_failed`. |
@@ -1190,8 +1395,10 @@ nothing was deleted. Other refusals, including 403 `not_granted` and
 run each object also carries `exists`, `size` and `would_delete`. `status` is
 `would_delete`, `deleted` or `absent`.
 
-Listing the store or finding unreferenced objects is out of scope: it needs a
-broker `list` op and a retention policy, which belong broker-side.
+Finding unreferenced objects is out of scope: it needs a retention policy,
+which belongs broker-side. `klt` uses the broker's `list` op only to look up
+the keys a manifest names (`verify --presence`), never to choose what to
+delete.
 
 ## Citing a stored artifact from `klt signoff --manifest`
 
@@ -1220,10 +1427,11 @@ Campaign outputs are cited the same way.
 
 | Code | Meaning |
 |---|---|
-| `0` | Done: stored, a put accepted by the broker (`preflight`), fetched and verified, every entry ok — checked by `verify`, or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
+| `0` | Done: stored, a put accepted by the broker (`preflight`), fetched and verified, every entry ok — checked by `verify` (with `--presence`: in the store with its recorded size, not re-hashed), or of a `get --all` restore restored or already present — or delete (dry run, deleted or absent) |
 | `1` | Not done: no broker, a broker refusal (`error.code: "broker_refused"` with `broker_status`, `broker_error` and `broker_message`; a route-level 404/405/501 on delete — a broker with no `/v1/delete` — is code `"unsupported_operation"` instead), a broker still rate-limiting after retries (`broker_rate_limited`), an unreachable broker (`broker_unreachable`), a malformed manifest, unreadable input, a `put` upload the store rejected — a `403` that outlived its one fresh presign, a `500` or `503` that outlived its 3 attempts, or any other status at once — or that failed in transit after its retries (`transfer_failed`; a rejection carries `http_status`, `store_code` and `store_request_id`, and from `put` also `name`, `key` and `sha256`; `attempts` is present when the attempts ran out), a `put --manifest` that cannot be written (`write_failed`), a single-object `get` whose bytes failed verification, a `put`, `get` or `delete` whose broker key disagrees with the requested digest, or — `get` and `delete` only — with the key in an `artifact:<key>` URI / `MANIFEST[#SELECTOR]` entry, or — `put` only — an upload the broker bound to an `x-amz-checksum-sha256` that is not the file's digest (each `key_mismatch`), a `delete` of a still-referenced object (`still_referenced`), or — `verify` with a `#SELECTOR` — a selector matching no entry or entries of different digests (`entry_not_found`), or — `verify --local` only — a run in which no entry resolved (`nothing_verified`), or — `verify --local` and `get --all` — an entry name escaping the root (`name_escapes_root`), or — `get --all` only — an empty selection (`entry_not_found`: a manifest or `--prefix` with no entry to restore), two entries with different digests restoring to one file (`duplicate_name`), or an entry of a kind the client cannot fetch (`bad_kind`), or — a single-object `get` and `get --all` alike — an output path that cannot be written (`write_failed`). [`preflight`](#a-refusal-names-the-repo-that-was-refused) reports broker, configuration and response errors with `repo` and `repo_source` once the repo is known |
 | `2` | Usage error |
-| `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed or `--local`; with a `#SELECTOR`, the one selected entry) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
+| `3` | `verify`, or `get --all`: ran to the end, and at least one entry is missing or mismatched (broker-backed, `--presence` or `--local`; with a `#SELECTOR`, the one selected entry) or not restored (`missing`, a mismatch, `output_exists` or `no_name`) |
+| `130`, `143` | A broker-backed `verify` stopped by SIGINT or SIGTERM (`128` plus the signal number). stdout is empty and the error on stderr has `code: "interrupted"`; like an exit `1` after some entries, it [names the entries already checked](#a-run-that-stops-early-issue-12599) |
 
 `test-store` exits `0` when it is interrupted after serving and `1` when it
 cannot start (`test_store_failed`). The codes above are the same against a
@@ -1234,6 +1442,7 @@ The library behind the verb is `klayout_tools.artifact_verify` (the verify
 path, vendorable standalone as above), `klayout_tools.artifact_objects`
 (put/get/delete), `klayout_tools.artifact_put` (the upload step of `put`),
 `klayout_tools.artifact_preflight` (`preflight`),
+`klayout_tools.artifact_presence` (`verify --presence`),
 `klayout_tools.artifact_manifest_write` (`put`'s manifest write),
 `klayout_tools.artifact_fetch` (the download step of `get`) and
 `klayout_tools.artifact_restore` (`get --all`, built on

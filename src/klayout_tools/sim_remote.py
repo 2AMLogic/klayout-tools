@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import remote_fleet, remote_transport, sim_derive, sim_staging, sim_steps
 from .remote_launcher import RemoteLaunchError
-from .sim_artifact_paths import report_entries
+from .sim_artifact_paths import reported_paths
 from .sim_corner_axes import units_carry_params_key
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
@@ -1037,10 +1037,6 @@ def _rewrite_remote_artifact_paths(
     Only path strings are rewritten. Metadata such as ``raw_bytes`` is kept.
     """
     for corner in corners:
-        artifacts = corner.get("artifacts") or {}
-        slots = [(artifacts, key) for key in artifacts]
-        slots.extend((entry, "raw") for entry in report_entries(corner.get("passes")))
-        for entry, key in slots:
-            if isinstance(value := entry.get(key), str) and value:
-                relative = os.path.relpath(value, remote_root)
-                entry[key] = os.path.join(local_root, relative)
+        for _name, entry, key in reported_paths(corner):
+            relative = os.path.relpath(entry[key], remote_root)
+            entry[key] = os.path.join(local_root, relative)

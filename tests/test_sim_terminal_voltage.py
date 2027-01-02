@@ -158,7 +158,7 @@ def test_deck_dumps_before_linearize():
     assert "save all" in lines
     write = lines.index("write terminal_voltage.raw all")
     assert lines.index("tran 0.1n 10n") < write < lines.index("linearize")
-    assert "listing expand > terminal_voltage.listing" in lines
+    assert "listing expand > netlist.expanded.listing" in lines
 
 
 def _rawfile(names: list[str], rows: list[list[float]], plot="Transient Analysis"):
@@ -215,6 +215,7 @@ def test_listing_tells_transistors_from_other_osdi_elements(tmp_path):
         "     7 : .model res r3_cmc\n"
         "     8 : m1 d g s b nm w=1u\n"
         "     9 : r1 a b 1k\n"
+        "    10 : .end\n"
     )
     parsed = observed.read_listing(str(listing))
     found = {p.path: (p.model, p.is_mos) for p in parsed.primitives}
@@ -224,6 +225,12 @@ def test_listing_tells_transistors_from_other_osdi_elements(tmp_path):
         "m1": ("nm", True),
     }
     assert observed.read_listing(str(tmp_path / "absent")) is None
+
+
+def test_voltage_check_rejects_a_partial_listing(tmp_path):
+    listing = tmp_path / "l.txt"
+    listing.write_text("1 : m1 d g s b nm\n2 : m2 d g")
+    assert observed.read_listing(str(listing)) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -298,7 +305,9 @@ def test_truncated_transient_is_incomplete(tmp_path):
     (tmp_path / "terminal_voltage.raw").write_text(
         _rawfile(["v(d)"], [[0, 0], [5e-9, 1]])
     )
-    (tmp_path / "terminal_voltage.listing").write_text("  1 : m1 d 0 0 0 nm\n")
+    (tmp_path / "netlist.expanded.listing").write_text(
+        "  1 : m1 d 0 0 0 nm\n  2 : .end\n"
+    )
     block = tv.extract_corner(
         {"nm": _all(5.0)}, str(tmp_path / "dut.cir"), str(tmp_path), "0.1n 10n"
     )
@@ -437,7 +446,7 @@ def test_a_conditional_wrapper_beside_a_lib_section_is_unprovable(
 )
 def test_the_listing_says_whether_gnd_is_still_a_name(tmp_path, card, literal):
     listing = tmp_path / "l.txt"
-    listing.write_text(f"\t* t\n     4 : {card}\n")
+    listing.write_text(f"\t* t\n     4 : {card}\n     5 : .end\n")
     assert observed.read_listing(str(listing)).literal_gnd is literal
 
 

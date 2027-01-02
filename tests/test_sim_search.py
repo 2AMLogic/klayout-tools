@@ -312,6 +312,8 @@ def test_real_ngspice_aborted_probe_fails_search(
     assert trip["value"] is None
     assert trip["search"]["converged"] is False
     assert trip["search"]["iterations"] == iterations
+    assert trip["search"]["probes"][-1]["round"] == (2 if iterations else 0)
+    assert trip["search"]["probes"][-1]["predicate"] is None
     assert any(d["code"] == "analysis_aborted" for d in corner["diagnostics"])
     assert any(
         d["message"].startswith("[search_probe_failed]") for d in corner["diagnostics"]

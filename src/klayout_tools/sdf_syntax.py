@@ -45,11 +45,14 @@ VALUE_BODY_RE = re.compile(
 _CELL_RE = re.compile(r"\(\s*CELL\b", re.IGNORECASE)
 _DELAY_RE = re.compile(r"\(\s*DELAY\b", re.IGNORECASE)
 _INTERCONNECT_RE = re.compile(r"\(\s*INTERCONNECT\b", re.IGNORECASE)
+_INSTANCE_RE = re.compile(r"\(\s*INSTANCE\b", re.IGNORECASE)
 # mask_syntax replaces escaped characters with identifier characters and
 # comments with spaces. A divider can have whitespace on either side.
 _PORT_COMPONENT = r"[A-Za-z0-9_$]+(?:\s*\[\s*[0-9]+\s*\])*"
 _PORT_PATH = rf"{_PORT_COMPONENT}(?:\s*[./]\s*{_PORT_COMPONENT})*"
-_INTERCONNECT_PORTS = re.compile(rf"\s+{_PORT_PATH}\s+{_PORT_PATH}\s*")
+_INTERCONNECT_PORTS = re.compile(rf"\s+({_PORT_PATH})\s+({_PORT_PATH})\s*")
+#: An escaped character, kept, or the whitespace a path can have at a divider.
+_PATH_SPACE = re.compile(r"(\\.)|\s+", re.DOTALL)
 
 
 def is_value_list(syntax: str, start: int, end: int) -> bool:
@@ -98,38 +101,84 @@ def _entry_is_delayed(syntax: str, head_start: int, entry_end: int) -> bool | No
     return not delay_is_zero(syntax[values[0][0] : entry_end - 1])
 
 
+def _interconnect_entries(syntax: str) -> Iterator[tuple[int | None, int, int]]:
+    """``(cell, operands, end)`` of every ``INTERCONNECT`` delay entry of a
+    :func:`mask_syntax` text: the offset of the enclosing ``CELL`` (``None``
+    at the annotation root), the offset just past the keyword, and the
+    entry's end.
+
+    Walks ``(DELAY ...)`` -> ``(ABSOLUTE|INCREMENT ...)`` structurally --
+    inside each ``CELL`` and at the annotation root, the two places a retained
+    delay can sit -- so an ``INTERCONNECT`` inside a comment or a quoted
+    ``CELLTYPE`` is not an entry.
+    """
+    delays: list[tuple[int | None, int]] = []
+    for start, _ in file_clauses(syntax):
+        if _CELL_RE.match(syntax, start):
+            delays.extend(
+                (start, child)
+                for child, _ in child_clauses(syntax, start + 1)
+                if _DELAY_RE.match(syntax, child)
+            )
+        elif _DELAY_RE.match(syntax, start):
+            delays.append((None, start))
+    for cell, delay in delays:
+        for group, _ in child_clauses(syntax, delay + 1):
+            for entry, entry_end in child_clauses(syntax, group + 1):
+                if match := _INTERCONNECT_RE.match(syntax, entry):
+                    yield cell, match.end(), entry_end
+
+
+def interconnect_endpoints(text: str) -> Iterator[tuple[str, tuple[str, str] | None]]:
+    """``(instance, endpoints)`` of every entry
+    :func:`interconnect_delay_counts` counts in ``text``, in file order.
+
+    ``instance`` is the enclosing ``CELL``'s ``INSTANCE`` path, empty for the
+    design's own. ``endpoints`` are the two port paths, or ``None`` when the
+    entry does not name two. Paths keep their backslash escapes and lose the
+    comments and whitespace SDF allows around a divider.
+    """
+    syntax = mask_syntax(text)
+    names = mask_comments(text)
+
+    def path(start: int, end: int) -> str:
+        return _PATH_SPACE.sub(r"\1", names[start:end])
+
+    instances: dict[int | None, str] = {None: ""}
+    for cell, operands, end in _interconnect_entries(syntax):
+        if cell is not None and cell not in instances:
+            instances[cell] = next(
+                (
+                    path(match.end(), child_end - 1)
+                    for child, child_end in child_clauses(syntax, cell + 1)
+                    if (match := _INSTANCE_RE.match(syntax, child))
+                ),
+                "",
+            )
+        values = syntax.find("(", operands, end)
+        ports = _INTERCONNECT_PORTS.fullmatch(
+            syntax, operands, end - 1 if values < 0 else values
+        )
+        yield (
+            instances[cell],
+            None if ports is None else (path(*ports.span(1)), path(*ports.span(2))),
+        )
+
+
 def interconnect_delay_counts(text: str) -> tuple[int, int, int]:
     """``(total, non_zero, unclassified)`` over the ``INTERCONNECT`` delay
     entries of ``text``: how many the file carries, how many of those carry a
     non-zero delay at any corner (:func:`delay_is_zero` inverted), and how
     many could not be read either way.
 
-    Walks ``(DELAY ...)`` -> ``(ABSOLUTE|INCREMENT ...)`` structurally on the
-    masked text -- inside each ``CELL`` and at the annotation root, the two
-    places a retained delay can sit -- so an ``INTERCONNECT`` inside a
-    comment or a quoted ``CELLTYPE`` is not counted, and reads the entry's
-    value lists only: never its endpoint names, whose bit-select digits are
-    not delays.
+    Reads the value lists of the entries :func:`_interconnect_entries` walks:
+    never their endpoint names, whose bit-select digits are not delays.
     """
     syntax = mask_syntax(text)
-    delays: list[int] = []
-    for start, _ in file_clauses(syntax):
-        if _CELL_RE.match(syntax, start):
-            delays.extend(
-                child
-                for child, _ in child_clauses(syntax, start + 1)
-                if _DELAY_RE.match(syntax, child)
-            )
-        elif _DELAY_RE.match(syntax, start):
-            delays.append(start)
-    found: list[bool | None] = []
-    for delay in delays:
-        for group, _ in child_clauses(syntax, delay + 1):
-            found.extend(
-                _entry_is_delayed(syntax, match.end(), entry_end)
-                for entry, entry_end in child_clauses(syntax, group + 1)
-                if (match := _INTERCONNECT_RE.match(syntax, entry))
-            )
+    found = [
+        _entry_is_delayed(syntax, operands, end)
+        for _, operands, end in _interconnect_entries(syntax)
+    ]
     return len(found), found.count(True), found.count(None)
 
 
