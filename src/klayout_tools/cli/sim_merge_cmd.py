@@ -18,18 +18,37 @@ Exit codes:
     8 - refused: a report whose corners differ from every planned shard's
     9 - refused: a planned request file is not the one the plan pinned
    10 - refused: shards disagree on measurements/netlist/schema (not one grid)
+   11 - refused (``--slices`` only): two unit slices overlap
+
+``--slices`` (issue #12425) merges the unit slices of one request instead
+(:mod:`klayout_tools.sim_slice_merge`): the first positional is then that
+request, and the refusals keep their codes -- 5 a gap in the units, 6 the same
+slice twice, 8 a slice of another expansion, 9 a slice of another request, 10
+slices that disagree on what they simulated.
 """
 
 import argparse
 
 from ..sim_merge import MergeError, merge_reports
-from .output import emit_error, emit_success
+from ..sim_slice_merge import merge_slices
+from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 from .sim_cmd import EXIT_CORNER_ERRORED, EXIT_MEASUREMENT_FAILED, EXIT_PASS
 
 
 def run(args: argparse.Namespace) -> int:
+    pdk_root = getattr(args, "pdk_root", None)
+    if pdk_root is not None and not getattr(args, "slices", False):
+        return emit_error(
+            "sim-merge",
+            "--pdk-root only applies with --slices",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
     try:
-        report = merge_reports(args.manifest, args.reports)
+        if getattr(args, "slices", False):
+            report = merge_slices(args.manifest, args.reports, pdk_root=pdk_root)
+        else:
+            report = merge_reports(args.manifest, args.reports)
     except MergeError as exc:
         if exc.code is None:
             return emit_error("sim-merge", str(exc), args.format)

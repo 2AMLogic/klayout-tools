@@ -7,18 +7,60 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from klayout_tools import artifact_objects as store
 from klayout_tools import artifact_verify as av
+from klayout_tools.artifact_preflight import preflight_put
 from klayout_tools.artifact_restore import restore_manifest
 from klayout_tools.cli import main
 from test_artifact_test_store import (  # noqa: F401  (fixtures)
     NOTICE,
+    REPO,
     TAMPERED,
+    _faults,
     no_url_leak,
     run,
     server,
     stored,
 )
+
+
+@pytest.mark.parametrize(
+    "outcome", ["accepted", "broker_refused", "broker_unreachable"]
+)
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_preflight_marks_the_test_store_even_when_it_cannot_answer(
+    server,  # noqa: F811
+    run,  # noqa: F811
+    outcome,
+    fmt,
+):
+    if outcome == "broker_refused":
+        _faults(server, refuse={"status": 403, "ops": ["put"]})
+    elif outcome == "broker_unreachable":
+        server.close()
+
+    code, out, err = run("preflight", "--repo", REPO, "--format", fmt)
+
+    assert code == (0 if outcome == "accepted" else 1)
+    assert (err if code == 0 else out) == ""
+    if fmt == "json":
+        document = json.loads(out or err)
+        report = document["error"] if code else document
+        assert report["code" if code else "status"] == outcome
+        assert report["repo"] == REPO
+        assert report["test_store"] is True
+    else:
+        first, last = (out or err).splitlines()
+        assert REPO in first
+        assert last == NOTICE
+
+
+def test_a_python_callers_preflight_report_is_marked_too(server):  # noqa: F811
+    report = preflight_put(av.BrokerClient(server.broker_url), REPO)
+    assert report["status"] == "accepted"
+    assert report["test_store"] is True
 
 
 def test_a_python_callers_verify_report_is_marked_too(

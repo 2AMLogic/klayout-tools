@@ -79,7 +79,7 @@ from .sim_batch_launch_fields import annotate as _annotate_capacity
 from .sim_decks_batch import ClientTimestamps
 from .sim_decks_collect_outputs import read_deck_report, read_job_identity
 from .sim_errors import request_options
-from .sim_exit_reason import failed_job_detail
+from .sim_exit_reason import exit_reason_env, failed_job_detail
 
 #: What a report without a collected worker capture grades as: no observed
 #: stamp, so nothing to compare.
@@ -466,6 +466,7 @@ def collect(
             sim_decks_resume.stamp_units(units, collected, grading)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
+                **exit_reason_env(status, report),  # the worker's own verdict
                 **read_job_identity(collected, grading, report=report),
                 **sim_batch.capacity_wait_field(config, capacity_wait),
             }

@@ -40,8 +40,11 @@ def failed_job_detail(status: dict[str, Any]) -> str:
 
 def _unit_summary(report: dict[str, Any]) -> dict[str, Any] | None:
     """Counts by unit status plus the first :data:`MAX_NAMED_UNITS` units that
-    did not pass, with their first diagnostic ``code``/``message``."""
-    corners = report.get("corners")
+    did not pass, with their first diagnostic ``code``/``message``. A deck-list
+    report's units are its ``units[]``, each named by its ``id`` (issue #12541)."""
+    corners, id_field = report.get("corners"), "corner_id"
+    if report.get("mode") == "decks":
+        corners, id_field = report.get("units"), "id"
     if not isinstance(corners, list) or not corners:
         return None
     by_status: dict[str, int] = {}
@@ -58,7 +61,7 @@ def _unit_summary(report: dict[str, Any]) -> dict[str, Any] | None:
         first = first if isinstance(first, dict) else {}
         named.append(
             {
-                "corner_id": corner.get("corner_id"),
+                id_field: corner.get(id_field),
                 "status": status,
                 "code": first.get("code"),
                 "message": str(first.get("message") or "")[:300] or None,

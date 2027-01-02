@@ -1,8 +1,11 @@
-"""Register the resume and retry flags for ``klt sim``."""
+"""Register the ``klt sim`` flags that run part of a sweep: resume, retry and,
+through :mod:`klayout_tools.cli.sim_slice_args`, the unit-slice selectors."""
 
 from __future__ import annotations
 
 import argparse
+
+from .sim_slice_args import add_slice_args
 
 
 def add_resume_args(sim_parser: argparse.ArgumentParser) -> None:
@@ -46,3 +49,4 @@ def add_resume_args(sim_parser: argparse.ArgumentParser) -> None:
             "every request. See docs/cli/sim.md."
         ),
     )
+    add_slice_args(sim_parser)
