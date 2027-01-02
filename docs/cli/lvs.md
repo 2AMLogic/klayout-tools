@@ -2383,6 +2383,71 @@ independently of the topology verdict. With Netgen inline extraction and
 The temporary SPICE input to Netgen uses the single top-cell label for each
 unambiguous port, so the compared name can differ from the extracted name.
 
+##### DEF ports the compare cannot see (issue #12590)
+
+`status`, `top_level_pin_anchoring` and `pin_set_difference` all read the two
+circuits being compared. A port the DEF declares that reached **neither**
+circuit is therefore invisible to all three: the topology matches, every pin
+that exists is anchored, and no name is one-sided. With `layout.def_pins` the
+report carries `def_pin_promotion`, the extraction's own count of declared
+DEF ports against promoted layout pins, so the gap is stated as data and not
+only in a warning string.
+
+Read the three together:
+
+| Question | Field |
+|---|---|
+| Did every port the DEF declares become a layout pin? | `def_pin_promotion.promoted == def_pin_promotion.declared` |
+| Which did not? | `def_pin_promotion.unmatched` (net names); `pin_names` gives the DEF record name where it differs |
+| Were the pins that exist bound by name? | `top_level_pin_anchoring.anchored_pin_count` |
+| Does either circuit have a port the other lacks? | `pin_set_difference.*_only_pins` |
+
+A DEF whose `PINS` section is
+
+```
+- in    + NET in      + DIRECTION INPUT  + USE SIGNAL ;
+- out   + NET out     + DIRECTION OUTPUT + USE SIGNAL ;
+- extra + NET u.extra + DIRECTION INPUT  + USE SIGNAL ;
+```
+
+over a layout and a reference that both have only `in` and `out` reports
+
+```json
+"status": "match",
+"top_level_pin_anchoring": {"enabled": true, "anchored_pin_count": 2},
+"pin_set_difference": {"layout_only_pins": [], "reference_only_pins": [], "...": "..."},
+"def_pin_promotion": {
+  "declared": 3,
+  "promoted": 2,
+  "unmatched": ["u.extra"],
+  "findings": [],
+  "pin_names": {"u.extra": ["extra"]}
+}
+```
+
+The unpromoted DEF pin is the record `extra`, on the net `u.extra`:
+
+```
+$ jq -r '.def_pin_promotion | .pin_names as $p
+         | .unmatched[] | ($p[.] // [.])[]' lvs.json
+extra
+```
+
+`unmatched` does not say why. A port absent from the layout, a DEF name
+nothing draws, and a port whose geometry sits on a layer the deck does not
+read all land there; only the last also adds a `findings` entry. `klt
+extract`'s ["`def_pin_promotion`"](extract.md#def_pin_promotion-how-the-declared-port-set-actually-landed-issue-2473)
+section has the full contract.
+
+The same issue fixed the case that made this gap common. A record named
+differently from its net (`- out + NET u.out`, which is how a port assigned
+from an internal net is written) used to declare only `u.out`, so a pad
+labelled `out` was kept internal and `OUT` showed up under
+`reference_only_pins` while `status` stayed `match`. The pad is now promoted
+as `out` and anchors with the reference port. A pad named `u.out` instead is
+promoted as `u_out`, which is the reference's internal net and not a port
+name, so that pin still compares by topology alone.
+
 ##### Routed multi-cell blocks (issue #4610)
 
 Measured on `tests/test_asap7_routed_block.py`: two abutted `INVx1` cells
@@ -6895,7 +6960,7 @@ are unknown fields like any other.
 | `layout.rename_declared_pins` | boolean | Optional, issue #2854, default `false`. The request-document counterpart of `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose comma-joined component labels contain **exactly one** `layout.declared_pins` name to that name, so the layout side's pin names are the canonical interface names — which is what lets `options.anchor_top_level_pins` pair a boundary pin with a same-named reference pin even when the boundary conductor carries extra drawn labels (a macro's internal node label plus the parent's boundary label, extracted as one joined `Y\|dout`-style name). A net matching 2+ declared names is reported as a `pin.declared_short` `mismatches[]` entry (a short between interface pins — reported, never repaired); a rename colliding with an existing net name is skipped and stays extract-report-only. **Inline extraction only** — like `top_cell_pins`/`declared_pins` it has no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. A non-boolean value, and `true` without `layout.declared_pins` or `layout.def_pins`, are request errors (exit 1). `false` (the default) is byte-identical to before this field existed. An applied `true` is echoed as the response's top-level `rename_declared_pins` and replayed by `--check --rerun` (issue #8203). See `klt extract`'s "Renaming promoted pins to their declared name" section ([`docs/cli/extract.md`](extract.md)) for the full mechanism. |
 | `layout.form` | string | Optional, issue #8306. `"plain-element"` (default behaviour) or `"subckt-call"`; see "Conversion (opt-in): `layout.form`". `layout.netlist` only. Echoed as `layout_conversion` and replayed by `--check --rerun`. Also accepts `layout.device_map` with the same shape as `reference.device_map`. |
 | `layout.def_net_names` | boolean | Optional, issue #4347, default `false`. The request-document counterpart of `klt extract --def-net-names`: recovers the design's real net names from the DEF-merged GDS that `klt place-and-route` writes (property 1 on routed shapes). **Inline extraction only**: `true` on the pre-extracted `layout.netlist` shape, or a non-boolean, is a request error (exit 1). Echoed as the response's top-level `def_net_names` (only when `true`) and replayed by `--check --rerun`. `false` is byte-identical to before this field existed. |
-| `layout.def_pins` | string | Optional, issue #4347. The request-document counterpart of `klt extract --def-pins`: a DEF path (relative paths resolve against the request document's directory) whose `PINS` section supplies the declared top-level port net names, reconciling promoted pins against the design's real interface. Also satisfies `layout.rename_declared_pins` without `layout.declared_pins`. A DEF with no parseable `PINS` section, a non-string value, or use on the pre-extracted `layout.netlist` shape is a request error (exit 1). Echoed as given as the response's top-level `def_pins` and replayed by `--check --rerun` (a relative path then resolves against the current directory). |
+| `layout.def_pins` | string | Optional, issue #4347. The request-document counterpart of `klt extract --def-pins`: a DEF path (relative paths resolve against the request document's directory) whose `PINS` section supplies the declared top-level port net names, reconciling promoted pins against the design's real interface. Also satisfies `layout.rename_declared_pins` without `layout.declared_pins`. A DEF with no parseable `PINS` section, a non-string value, or use on the pre-extracted `layout.netlist` shape is a request error (exit 1). Echoed as given as the response's top-level `def_pins` and replayed by `--check --rerun` (a relative path then resolves against the current directory). A record named differently from its net (`- out + NET u.out`) declares one port with two spellings, and a pad carrying either is promoted under the name it carries (issue #12590); the run's outcome is reported as the response's `def_pin_promotion`. |
 | `layout.abstract_cells` | string \| array\<string\> | Optional, issue #2853. The request-document counterpart of `klt extract --abstract-cells <glob>` (issue #620): the same shape `klt extract`'s own `abstract_cells` request field takes (a bare string is a one-element list). Every instantiated cell whose name matches one of these `fnmatch` globs is extracted as a pin-only black box: its devices are erased, and its pins are resolved from in-cell labels or `layout.abstract_cell_lef`. It does not contribute devices to the flat top circuit. One request can then compare a transistor-level region next to placed cells against a reference carrying pin-only stubs for those cells (see "Mixed-level LVS" below). **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape is an application error (exit 1). Abstract with `klt extract --abstract-cells` instead, or give `layout.file`. Omitting it, or giving `null` or `[]`, extracts exactly as before this field existed. A value that is neither a string nor an array of strings is an application error. Echoed as the response's top-level `abstract_cells`, with the per-cell report as `abstracted_cells`, and replayed by `--check --rerun`. |
 | `layout.abstract_cell_lef` | string \| array\<string\> | Optional, issue #2853. The counterpart of `klt extract --abstract-cell-lef <path>`: LEF files whose `MACRO`/`PIN`/`PORT` data supplies pins for a `layout.abstract_cells`-matched cell type: an in-cell label wins per pin name and LEF-only pins are merged in on top (issue #3749, see `klt extract` "LEF merge"), so a LEF's well/substrate ports are added even to types whose label pins were complete. Paths resolve against the request document's directory (the same rule as `layout.file`) and are echoed as given. Requires a non-empty `layout.abstract_cells` on the inline-extraction shape (an application error otherwise, mirroring `klt extract`). **On the pre-extracted `layout.netlist` shape it is accepted alone, as a disclosure-only input (issue #5842):** nothing is extracted, and the LEF only populates `power_connectivity.excluded_pins` (well/substrate-layer LEF pins), so a two-step `klt extract --abstract-cells --abstract-cell-lef … -o out.spice && klt lvs` run discloses the same pins as the inline route. An unreadable LEF there yields an empty `excluded_pins` rather than an error. An unreadable LEF, or a matched cell type that resolves no pins from either source, is an application error. `klt lvs` has no `layout.pdk`, so a LEF `PORT` is probed the way `klt extract --abstract-cell-lef` probes it without `--pdk`: bottom-up across the deck's metals, with no PDK `.map`-file layer lookup. |
 | `layout.abstract_cell_pins` | object | Optional, issue #9145. The pin texts an abstracted cell is missing, declared instead of restored in a scratch GDS: `{"<exact cell name>": {"<pin name>": [[layer, datatype, x, y], ...]}}`. Every key must name a cell `layout.abstract_cells` selected, exactly (never a glob, never a cell with no selected instance, not even when the globs matched nothing); each access point is a GDS label layer and an integer point in **cell-local** database units, and a pin may declare several access points (the same rule as repeated in-cell labels, issue #1181: every point is probed and the routed one wins). A layer must be one the effective deck reads a pin from -- its `poly_label` or a `metal_labels` entry (`layout.label_layers` overrides apply); a well label is not a declared pin source. One label layer and point names one pin, whether the other name is declared or already drawn in the cell, and a declared point that repeats a label the cell already draws is merged with it. Inline extraction draws each label once into the matched cell's definition **in memory**, before pin resolution and terminal-poly collection, so the file on disk is never written and the report's layout digest stays the digest of the committed stream. From there a declared pin behaves exactly as an in-cell one: it wins per pin name over a `layout.abstract_cell_lef` port and LEF-only pins still merge, while `abstracted_cells[].resolution_source` still names the request (`request`, or `in_cell_labels+request` beside labels the cell draws; issue #9929). An unknown cell, an unsupported layer or a conflicting point is an application error (exit 1) naming the cell or the `layout.abstract_cell_pins.<cell>.<pin> [layer, datatype, x, y]` entry; a malformed entry (wrong length, a non-integer, a negative layer or datatype, an empty pin or cell) is an application error naming the entry. **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape, or without `abstract_cells`, is an application error; the `klayout-runset` engine does not support it. Omitting it, or giving `null` or `{}`, changes nothing. Echoed as the response's top-level `abstract_cell_pins` and replayed by `--check --rerun`. |
@@ -7415,6 +7480,7 @@ section this engine buckets rather than fully structures:
 | `label_scope` | string | Issue #9298. Present **only** when the run applied `layout.label_scope: "top"` (omitted otherwise, so every report from a request without it — and every report committed before the field existed — is unchanged): the applied scope, `"top"`. Records that layout nets were named from the labels drawn directly in the top cell only, with sub-cell labels ignored; `warnings[]` carries the matching "extraction is flat" disclosure. On a `klayout-runset` report (issue #10608) it records that the runset read a copy of the stream without the sub-cell text on the layers `warnings[]` names, which makes the report diagnostic: `klt signoff` refuses it for T1 items 4 and 11. `--check --rerun` replays it as `layout.label_scope`. |
 | `def_net_names` | boolean | Issue #4347. Present **only** when the request set `layout.def_net_names: true`. Replayed by `--check --rerun`. |
 | `def_pins` | string | Issue #4347. Present **only** when the request gave `layout.def_pins`; the DEF path as given. Replayed by `--check --rerun`. |
+| `def_pin_promotion` | object | Issue #12590. Present **only** when the request gave `layout.def_pins`: inline extraction's own block of that name, as `klt extract` reports it — `declared` (the DEF's declared ports, counted by net name), `promoted` (how many reached a top-level layout pin), `unmatched` (the net names of those that did not, sorted), `findings` (the `error`-severity `def_pin_geometry_outside_connectivity_graph` entries, usually `[]`) and, only when a DEF record is named differently from its net, `pin_names` (`{net name: [record names]}`). A result of the extraction, not an input: it never changes `status`, and `--check --rerun` recomputes it (a report committed before the block existed does not drift on it). A run resumed by `options.resume_extract` reports the retained extraction's block. See "DEF ports the compare cannot see" below. |
 | `abstract_cells` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |
 | `abstract_cell_lef` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cell_lef` (alone, on the pre-extracted netlist shape, no `abstracted_cells` accompanies it): the LEF paths, as given (unresolved). `--check --rerun` replays it. |
 | `abstract_cell_pins` | object | Issue #9145. Present **only** when the request gave a non-empty `layout.abstract_cell_pins`, and omitted otherwise, so every other report is unchanged: `{"<cell>": {"<pin>": [[layer, datatype, x, y], ...]}}`, cells and pins sorted and each pin's access points in the order given (cell-local database units). `--check --rerun` replays it. |

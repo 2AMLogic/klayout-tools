@@ -24,6 +24,8 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any
 
+from . import def_pin_declarations
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -106,18 +108,23 @@ def duplicated_declared_pin_names(
     ``pin_source_cells`` that includes the pin-source demotion, which is why
     the caller defers this check until after it and passes
     ``selected_by_cluster`` (see :func:`declared_pin_hits`).
+
+    A DEF record whose own name differs from its NET name is one declaration
+    with two spellings (issue #12590): two disconnected nets carrying one
+    spelling each are reported under its NET name.
     """
     circuit = netlist.circuit_by_name(top_name)
     if circuit is None or not declared:
         return []
 
+    label_nets = def_pin_declarations.label_nets(declared)
     name_net_ids: dict[str, set[int]] = {}
     for pin in circuit.each_pin():
         net = circuit.net_for_pin(pin.id())
         if net is None or not net.name:
             continue
-        for component in declared_pin_hits(net, declared, selected_by_cluster):
-            name_net_ids.setdefault(component, set()).add(net.cluster_id)
+        for component in declared_pin_hits(net, label_nets, selected_by_cluster):
+            name_net_ids.setdefault(label_nets[component], set()).add(net.cluster_id)
 
     return sorted(name for name, ids in name_net_ids.items() if len(ids) > 1)
 

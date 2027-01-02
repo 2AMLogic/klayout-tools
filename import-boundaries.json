@@ -1807,6 +1807,7 @@
         "klayout_tools.coverage_work",
         "klayout_tools.deck_hash_assertion",
         "klayout_tools.deck_module_replay",
+        "klayout_tools.def_pin_declarations",
         "klayout_tools.design_evidence_tiers",
         "klayout_tools.erc_islands",
         "klayout_tools.erc_spec_digest",
