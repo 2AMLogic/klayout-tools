@@ -112,7 +112,7 @@ def _partial_diagnostics(
     }
 
 
-def _electrical_check_lines() -> list[str]:
+def _electrical_check_lines(*, min_pulse_width_census: bool = True) -> list[str]:
     """Marker-delimited max-transition / max-capacitance / min-pulse-width /
     min-period violator reports (issues #3005, #5241), run in the same
     session as the timing numbers once its parasitics are set up: against
@@ -132,10 +132,11 @@ def _electrical_check_lines() -> list[str]:
     redirect so later output is not swallowed; a missing
     block is ``not_run``). For every violating pin a ``KLT_ELECTRICAL_NET``
     row maps it to its net (ports are their own net) so distinct nets can be
-    counted. Each violator block is followed by its own limit-census block
+    counted. By default each violator block has its own limit-census block
     (issue #11278): the same report with every check listed, counted inside
     the session, after the violator block's end marker so the two are read
-    independently."""
+    independently. On large clock trees callers can omit the expensive
+    pulse-width table while keeping its violator report (#12641)."""
     lines = ["set_cmd_units -time ns -capacitance pF"]
     for flag, begin, end, census_begin, census_end, population in (
         (
@@ -216,7 +217,8 @@ def _electrical_check_lines() -> list[str]:
             "}",
             f'puts "{end}"',
         ]
-        lines += _limit_census_lines(census_begin, census_end, flag, population)
+        if flag != "-min_pulse_width" or min_pulse_width_census:
+            lines += _limit_census_lines(census_begin, census_end, flag, population)
     return lines
 
 
@@ -299,11 +301,18 @@ def _electrical_slack_check(
     census_begin: str,
     census_end: str,
     count_unit: str,
+    *,
+    census_enabled: bool = True,
 ) -> dict[str, Any]:
     """Combine the violators and all-check census for one minimum-limit class."""
     coverage, rows, unparsed = _slack_violator_rows(stdout, begin, end)
     report = _limit_report_fields(
-        stdout, census_begin, census_end, count_unit, with_slack=True
+        stdout,
+        census_begin,
+        census_end,
+        count_unit,
+        with_slack=True,
+        enabled=census_enabled,
     )
     worst = min(rows, key=lambda row: row[1], default=None)
     minimum = report["min_slack_ns"]
@@ -388,7 +397,9 @@ def _parse_electrical_check(
     return _electrical_class("checked", unit, rows, nets)
 
 
-def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
+def _electrical_checks_block(
+    stdout: str, has_spef: bool, *, min_pulse_width_census: bool = True
+) -> dict[str, Any]:
     """The per-corner ``electrical_checks`` response block (issue #3005).
 
     ``parasitics_source`` is ``"spef"`` when the numbers are against the
@@ -400,7 +411,7 @@ def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
     or checks had a limit, how many had none, and how many the engine
     skipped, read from that class's own census block independently of the
     violator table. The two minimum-limit classes also report the smallest
-    slack and its pin from this all-check report."""
+    slack and its pin when the all-check report establishes them."""
     return {
         "parasitics_source": "spef" if has_spef else "none",
         "max_transition": {
@@ -422,6 +433,7 @@ def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
             _MIN_PULSE_CENSUS_BEGIN,
             _MIN_PULSE_CENSUS_END,
             "checks",
+            census_enabled=min_pulse_width_census,
         ),
         "min_period": _electrical_slack_check(
             stdout,
