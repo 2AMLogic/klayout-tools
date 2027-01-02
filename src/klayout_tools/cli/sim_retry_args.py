@@ -7,6 +7,29 @@ import argparse
 
 from .sim_slice_args import add_slice_args
 
+#: Modes that run no sweep, and do not check the flag themselves.
+_NO_SWEEP_MODES = (
+    ("--check", "check"),
+    ("--regrade", "regrade"),
+    ("--check-models", "check_models"),
+    ("--list-jobs", "list_jobs"),
+    ("--op-lint", "op_lint"),
+    ("--cancel", "cancel"),
+    ("--job-status", "job_status"),
+)
+
+
+def refresh_misuse(args: argparse.Namespace) -> str | None:
+    """The usage error of ``--refresh-instance-time`` beside a mode that would
+    run in its place (``None`` = fine), before any mode is dispatched: one of
+    them cancels a job."""
+    if not getattr(args, "refresh_instance_time", False):
+        return None
+    for flag, dest in _NO_SWEEP_MODES:
+        if getattr(args, dest, None) not in (None, False):
+            return f"--refresh-instance-time cannot be combined with {flag}"
+    return None
+
 
 def add_resume_args(sim_parser: argparse.ArgumentParser) -> None:
     sim_parser.add_argument(

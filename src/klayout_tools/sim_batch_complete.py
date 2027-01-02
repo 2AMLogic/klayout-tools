@@ -230,6 +230,7 @@ def finish(
     outstanding: int,
     remote: dict[str, Any] | None = None,
     history: dict[str, Any] | None = None,
+    refreshed: bool = False,
 ) -> bool:
     """Save the complete reports and their provenance before removing any map.
 
@@ -241,8 +242,10 @@ def finish(
     The checkpoint supplies worker library evidence and retry attempts. Keep a
     complete record on replay. Replace a reopened one with the whole result,
     including timed-out retries. Return False if the last receipt is still needed.
+    A ``refreshed`` replay saved its readings itself (#12613): what is here now
+    may be another host's run, so nothing is written or removed.
     """
-    if backend != "batch" or attach_job_id is not None:
+    if backend != "batch" or attach_job_id is not None or refreshed:
         return True
     path = record_path(artifacts_dir)
     if outstanding:

@@ -5,7 +5,8 @@ completion records its collection was too early for.
 Driven end to end against the faked transport and ledger. What a reading and a
 sum mean is in ``test_sim_batch_instance_records.py`` and
 ``test_sim_batch_instance_run_total.py``; the flag's refusals are in
-``test_sim_batch_instance_refresh_refusals.py``.
+``test_sim_batch_instance_refresh_refusals.py``, and a record that lost a job,
+changed or vanished in ``test_sim_batch_instance_refresh_evidence.py``.
 """
 
 from __future__ import annotations

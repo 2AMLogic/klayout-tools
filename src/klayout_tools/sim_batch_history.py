@@ -131,9 +131,12 @@ class RunHistory:
     #: is written or reported unless it has something to say (issue #12137).
     quiet: bool = False
     #: ``--refresh-instance-time`` (issue #12613): read every job's ledger again.
-    refresh: bool = False
+    #: Set from the caller's flag, never from anything a file says.
+    refresh: sim_batch_instance_refresh.Refresh | None = None
     #: The saved total was complete: it already counted every job of the run.
     counted: bool = False
+    #: The saved report counted a job that nothing names any more.
+    lost: bool = False
     #: Jobs whose ledger the refresh could not read.
     unread: int = 0
 
@@ -262,6 +265,7 @@ def begin(
     reused: bool,
     attach: str | None,
     record: dict[str, Any] | None = None,
+    refresh: sim_batch_instance_refresh.Refresh | None = None,
 ) -> RunHistory | None:
     """Open the run's history for one invocation. ``record`` is the completion
     record's stored observations when this invocation reads that record (issue
@@ -303,9 +307,9 @@ def begin(
         set() if resume else {row["job_id"] for row in entries},
         resume,
         quiet,
+        refresh,
     )
     history.observe_prior(_entries(prior, "jobs"))
-    history.refresh = bool(record and record.get(sim_batch_instance_refresh.REFRESH))
     if resume:
         history.observe_map(entries)
         probed = _read(root / sim_batch.BATCH_SHARDS_FILENAME).get(
@@ -335,6 +339,7 @@ def _with_run_time(
         jobs,
         from_start=history.from_start or history.counted,
         unattributed=unattributed,
+        lost=history.lost,
     )
 
 
@@ -373,7 +378,7 @@ def finish(
     replaced_launch = remote.pop(sim_batch_resume_receipt.REPLACED_RECEIPT_LAUNCH, None)
     if history is None:
         return environment
-    if not history.refresh:
+    if history.refresh is None:
         # Issue #12524: read before a job's block is retained, so its history
         # record, the run's job list and a later replay all carry the reading.
         followed = attach_remote(environment, history.request, "batch")

@@ -188,9 +188,12 @@ this document (and the code) win.
   Launches nothing and changes no corner or verdict. The readings are saved in
   `batch-complete.json`, where a later plain `--resume` finds them. Refused
   without `--resume`, off `batch`, with `--attach`, `--submit-only`,
-  `--dry-run`, `--retry-errored` or `--batch-set`, on `decks`/`commands`
-  requests, and when `-o` holds no completed run (`error.code:
-  "batch_refresh_incomplete_run"`). See
+  `--dry-run`, `--retry-errored`, `--collect-partial`,
+  `--adopt-legacy-fingerprint` or `--batch-set`, with a mode that runs no sweep
+  (`--cancel`, `--job-status`, `--list-jobs` and the like, exit 2), on
+  `decks`/`commands` requests, and when `-o` holds no completed run
+  (`error.code: "batch_refresh_incomplete_run"`). A refused refresh changes no
+  file. See
   [Retries, `--attach` and `--resume`](#instance-time-refresh) below.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
   `klt sim` prints on stderr at launch) instead of submitting a new one.
@@ -8105,6 +8108,13 @@ it dispatched, or attached to with `--attach`.
     status and how many jobs' records could not be read.
   - The result is saved in `batch-complete.json`. Running it again reads the
     ledgers again, and never adds to what was saved.
+  - Only the record that was replayed is written. If the file changed, went
+    missing or became unreadable while the ledgers were read (another host can
+    share the directory; the output lock covers one host), it is left alone, a
+    warning on stderr says why, and the readings are in this report only.
+  - A job missing from the run's saved history is taken from the saved
+    `run.jobs[]` and `instance_time.jobs[]`. If the record counts more jobs than
+    it names, the sum has no total (`partial`) and the record is not rewritten.
 - **`--resume` that dispatches the outstanding units** reads the jobs it
   dispatches. A job an earlier invocation finished is not read again. Nor is
   one this `--resume` harvests: a harvest collects the outputs of jobs that had

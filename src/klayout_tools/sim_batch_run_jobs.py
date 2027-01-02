@@ -36,6 +36,11 @@ _NOT_JOB_FIELDS = frozenset(
     | set(REMOTE_DIAGNOSTIC_KEYS)
 )
 
+#: What :func:`listing` adds to a job's record.
+_LISTED_ONLY = frozenset(
+    {RECORD_STATUS, "contributed_units", "launched_at", "terminal_states"}
+)
+
 #: What a job with no retained record reports: every value unknown.
 _UNKNOWN_RECORD: dict[str, Any] = {
     "state": None,
@@ -89,6 +94,23 @@ def keep_reading(row: dict[str, Any], reading: dict[str, Any]) -> None:
     record = row.get(RECORD)
     target = record if isinstance(record, dict) else row
     target[FIELD] = copy.deepcopy(reading)
+
+
+def restored(listed: dict[str, Any]) -> dict[str, Any]:
+    """The history row a ``run.jobs[]`` entry was listed from, for a run whose
+    history no longer has it (issue #12613): the inverse of :func:`listing`."""
+    row: dict[str, Any] = {
+        "job_id": listed["job_id"],
+        "launched_at": listed.get("launched_at"),
+        "terminal_states": listed.get("terminal_states"),
+        # A job no unit names is listed for its launch alone.
+        "launched": not listed.get("contributed_units"),
+    }
+    if listed.get(RECORD_STATUS) == RECORD_OBSERVED:
+        row[RECORD] = {k: v for k, v in listed.items() if k not in _LISTED_ONLY}
+    elif (reading := reading_of(listed)) is not None:
+        row[FIELD] = reading
+    return row
 
 
 def _named_units(corners: list[dict[str, Any]]) -> tuple[Counter[str], int]:

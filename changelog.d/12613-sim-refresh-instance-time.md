@@ -9,7 +9,7 @@
   changes no corner or verdict, and is refused with
   `batch_refresh_incomplete_run` when the output directory holds no completed
   run. A read that fails keeps what was known. The result is saved in
-  `batch-complete.json`; a plain `--resume` still makes no fleet call and
+  `batch-complete.json`, unless that file changed during the read; a plain `--resume` still makes no fleet call and
   replays it. A split `--submit-only` now starts `batch-run-history.json`, so
   the `--resume` that collects its jobs reports `history_coverage:
   "from_start"`, with `declared_hosts` and `rounds`, in place of `partial` and

@@ -239,6 +239,7 @@ def with_run_total(
     *,
     from_start: bool = True,
     unattributed: int = 0,
+    lost: bool = False,
 ) -> dict[str, Any] | None:
     """A ``--resume`` report's ``environment.remote`` with the sum over the
     whole run at ``instance_time``, not over this invocation's jobs alone.
@@ -247,8 +248,8 @@ def with_run_total(
     jobs, each with the reading the invocation that followed it kept. The
     jobs the report lists keep their positions and the run's other jobs come
     after them. One with no reading is unknown. ``unattributed`` units ran
-    under no named job, and a run not observed ``from_start`` may have had
-    more jobs: neither sum is a total.
+    under no named job, a run not observed ``from_start`` may have had more
+    jobs, and a ``lost`` one is known to be missing: no such sum is a total.
 
     One job that is the whole run keeps its own block there. A replay
     (``current`` is ``None``) stays as the run recorded it."""
@@ -267,7 +268,7 @@ def with_run_total(
         ]
     named = {job[0] for job in current if job is not None}
     others = [job_id for job_id in kept if job_id not in named]
-    if not split and not others and not unattributed:
+    if not (split or others or unattributed or lost):
         return environment
     jobs: _Jobs = []
     for job in [*current, *((job_id, unknown_job(NOT_FOLLOWED)) for job_id in others)]:
@@ -277,7 +278,7 @@ def with_run_total(
         job_id, reading = job
         followed = None if reading["reason"] == NOT_FOLLOWED else reading
         jobs.append((job_id, better_reading(followed, kept.get(job_id)) or reading))
-    total = summarize_jobs(jobs, covered=from_start and not unattributed)
+    total = summarize_jobs(jobs, covered=from_start and not unattributed and not lost)
     result = {**remote, FIELD: copy.deepcopy(total)}
     if isinstance(remote.get("fleet"), list):
         result["fleet"] = [_own_reading(entry, kept) for entry in remote["fleet"]]

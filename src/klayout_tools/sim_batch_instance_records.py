@@ -321,6 +321,20 @@ def better_reading(
 # --- several jobs ---
 
 
+def summed_readings(total: Any) -> dict[str, dict[str, Any] | None]:
+    """The reading of each job a roll-up lists (:func:`summarize_jobs`), by job
+    id; ``None`` for one whose entry is not a reading. Empty for anything else."""
+    jobs = total.get("jobs") if isinstance(total, dict) else None
+    shared = {"source": SOURCE, "basis": BASIS}
+    return {
+        job["job_id"]: reading_of(
+            {FIELD: {**shared, **{k: v for k, v in job.items() if k != "job_id"}}}
+        )
+        for job in (jobs if isinstance(jobs, list) else [])
+        if isinstance(job, dict) and isinstance(job.get("job_id"), str)
+    }
+
+
 def summarize_jobs(
     jobs: Sequence[tuple[str, dict[str, Any]] | None], *, covered: bool = True
 ) -> dict[str, Any]:

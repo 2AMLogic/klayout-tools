@@ -10,8 +10,9 @@ import json
 import pytest
 
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_complete
-from klayout_tools.cli import main
+from klayout_tools import sim_batch_complete, sim_batch_record_resume
+from klayout_tools.cli import main, sim_cmd
+from klayout_tools.sim_batch_instance_refresh import Refresh
 from klayout_tools.sim_errors import SimError
 from test_sim_batch import _launches
 from test_sim_batch_errored_retry_run import _sweep
@@ -35,6 +36,11 @@ _CODE = "batch_refresh_incomplete_run"
         (["--resume", "--submit-only"], "does not apply with --submit-only"),
         (["--resume", "--dry-run"], "does not apply with --dry-run"),
         (["--resume", "--retry-errored"], "does not apply with --retry-errored"),
+        (["--resume", "--collect-partial"], "does not apply with --collect-partial"),
+        (
+            ["--resume", "--adopt-legacy-fingerprint"],
+            "does not apply with --adopt-legacy-fingerprint",
+        ),
         (["--resume"], "holds no completed run"),
     ],
 )
@@ -49,6 +55,95 @@ def test_misuse_is_refused_before_anything_is_written(
     assert message in json.loads(capsys.readouterr().err)["error"]["message"]
     assert not sweep.fleet.argvs_matching("launch")
     assert not sweep.local.exists()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"collect_partial": True},
+        {"adopt_legacy_fingerprint": True},
+        {"adopt_legacy_fingerprint": True, "collect_partial": True},
+        {"retry_errored": True},
+        {"submit_only": True},
+        {"dry_run": True},
+        {"reuse_matching": True},
+        {"attach_job_id": "klt-sim-none"},
+    ],
+    ids=lambda extra: "+".join(extra),
+)
+def test_a_refused_refresh_leaves_a_completed_run_as_it_was(
+    tmp_path, monkeypatch, extra
+):
+    """Two of these together turn ``--resume`` off further on, where a run
+    without it discards the completion record."""
+    runner, run, _, artifacts = _harvest_run_fixture(
+        tmp_path, monkeypatch, fail_second_shard=False
+    )
+    run()
+    before = {p: p.read_bytes() for p in artifacts.rglob("*") if p.is_file()}
+    assert artifacts / sim_batch_complete.COMPLETE_FILENAME in before
+    calls = len(runner.calls)
+
+    with pytest.raises(SimError):
+        run(resume=True, refresh_instance_time=True, **extra)
+
+    assert {p: p.read_bytes() for p in artifacts.rglob("*") if p.is_file()} == before
+    assert len(runner.calls) == calls
+
+
+def test_a_refresh_that_would_not_replay_is_refused_before_a_file_is_removed(tmp_path):
+    """Whatever admitted it: a run that is no resume discards the record."""
+    record = tmp_path / sim_batch_complete.COMPLETE_FILENAME
+    record.write_text("{}")
+
+    with pytest.raises(SimError) as err:
+        sim_batch_record_resume.prepare(
+            retry_errored=False,
+            dry_run=False,
+            checkpoint=None,
+            artifacts_dir=str(tmp_path),
+            corner_points=[],
+            pre_completed={},
+            refresh=Refresh(str(tmp_path), str(record)),
+            resume=False,
+            backend="batch",
+            attach_job_id=None,
+            submit_only=False,
+        )
+
+    assert err.value.code == _CODE
+    assert record.read_text() == "{}"
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        ["--cancel", "klt-sim-none"],
+        ["--job-status", "klt-sim-none"],
+        ["--list-jobs"],
+        ["--op-lint"],
+        ["--find-completed"],
+        ["--check", "report.json"],
+        ["--regrade", "report.json"],
+        ["--check-models", "request.json"],
+        ["--reuse-matching"],
+    ],
+    ids=lambda mode: mode[0],
+)
+def test_a_mode_that_runs_no_sweep_is_a_usage_error(monkeypatch, capsys, mode):
+    """Refused before the mode is dispatched: ``--cancel`` stops a job."""
+
+    def dispatched(*_, **__):
+        raise AssertionError("the mode was dispatched")
+
+    monkeypatch.setattr(sim_cmd, "_run_job_cancel", dispatched)
+    monkeypatch.setattr(sim_cmd, "_run_job_status", dispatched)
+    monkeypatch.setattr(sb, "_run_subprocess", dispatched)
+
+    assert main(["sim", "request.json", "--resume", _FLAG, *mode]) == 2
+
+    err = capsys.readouterr().err
+    assert "cannot be combined with" in err and mode[0] in err
 
 
 @pytest.mark.parametrize("mode", ["decks", "commands"])

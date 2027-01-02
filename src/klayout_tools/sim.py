@@ -2679,13 +2679,10 @@ def _run_sim_corners(
     )
     analysis = resolved.analysis
     _refuse_retry_misuse(retry_errored, resolved, attach_job_id, submit_only)
-    sim_batch_instance_refresh.refuse_misuse(
-        refresh_instance_time,
-        resolved,
-        attach_job_id,
-        submit_only,
-        dry_run,
-        retry_errored,
+    modes = (attach_job_id, submit_only, dry_run, retry_errored)
+    legacy = (collect_partial, adopt_legacy_fingerprint)
+    refresh = sim_batch_instance_refresh.admit(
+        refresh_instance_time, resolved, *modes, *legacy
     )
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
     continuing = resolved.resume or attach_job_id is not None
@@ -2822,7 +2819,7 @@ def _run_sim_corners(
             request_dir=request_dir,
             pre_completed=pre_completed,
             retry_errored=retry_errored,
-            refresh=refresh_instance_time,
+            refresh=refresh,
         )
     else:
         batch_resume = (None, None, None, {})
@@ -3134,6 +3131,7 @@ def _run_sim_corners(
             bool(pre_completed),
             attach_job_id,
             record=carried,
+            refresh=refresh,
         )
     )
     backend_kwargs: dict[str, Any] = {
@@ -3278,6 +3276,7 @@ def _run_sim_corners(
         outstanding=outstanding,
         remote=remote_environment,
         history=history.carried() if history is not None else None,
+        refreshed=refresh is not None,
     )
     checkpoint_retained = close_resume_checkpoint(
         checkpoint, outstanding or not completion_saved
