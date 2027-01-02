@@ -7,6 +7,7 @@ from itertools import permutations
 
 from .place_and_route_via_index import (
     FixedContacts,
+    PadSides,
     TipMetal,
     merged_grid,
     via_cell_indices,
@@ -116,23 +117,13 @@ def _m1_spacing_created(kdb, before, after, dbu, around):
     return created
 
 
-def _partial_landing_sides(kdb, landings):
-    """Index the recessed sides of single-cut landings with a cut-flush side."""
-    cut_flush_pads = {pad for pad, flush in landings.values() if flush}
-    sides = kdb.Shapes()
-    for side, (pad, flush) in landings.items():
-        if not flush and pad in cut_flush_pads:
-            sides.insert(kdb.Edge(side.p1, side.p2))
-    return sides
-
-
-def _notch_wire(kdb, pair, partial_sides, pad_sides, nearby, dbu):
+def _notch_wire(kdb, pair, sides, nearby, dbu):
     """Grow the routed lip of an S.5 notch opposite an exposed part of a pad."""
     wire, narrow = pair.first, pair.second
     projection = _facing_span(kdb, wire, narrow.bbox())
     if projection is None or projection.length() != narrow.length():
         return None
-    if _on_pad_side(kdb, wire, pad_sides):
+    if _on_pad_side(kdb, wire, sides.placed):
         return None
     strip = _wire_end(wire, _nm_to_dbu_ceil(18, dbu))
     conductor = nearby.interacting(kdb.Region(strip))
@@ -142,7 +133,7 @@ def _notch_wire(kdb, pair, partial_sides, pad_sides, nearby, dbu):
     # merely touching a pad, or a second wire across a gap, is insufficient.
     if not (kdb.Region(_wire_end(narrow, 1)) - conductor).is_empty():
         return None
-    for shape in partial_sides.each_touching(narrow.bbox()):
+    for shape in sides.recessed.each_touching(narrow.bbox()):
         side = shape.edge
         if (
             side.length() > narrow.length()
@@ -201,9 +192,7 @@ def _try_extensions(
     return None
 
 
-def _repair_pair(
-    kdb, pair, landings, partial_sides, pad_sides, metal, protected, dbu, mode, lef_step
-):
+def _repair_pair(kdb, pair, landings, sides, metal, protected, dbu, mode, lef_step):
     """``(added metal, "pad" | "wire" | "edge" | "notch")`` or ``None``."""
     if not pair.first.is_parallel(pair.second):
         return None
@@ -223,11 +212,11 @@ def _repair_pair(
         # The other way round: neither edge is a pad side, one is what a pad
         # left of a longer edge.
         if not full_side:
-            trials = _cut_edge_strips(kdb, pair, pad_sides, boundary, dbu)
+            trials = _cut_edge_strips(kdb, pair, sides.placed, boundary, dbu)
     elif full_side:
-        trials = _trial_sources(kdb, pair, landings, pad_sides, nearby, dbu, mode)
+        trials = _trial_sources(kdb, pair, landings, sides.placed, nearby, dbu, mode)
     elif mode == "s5":
-        wire = _notch_wire(kdb, pair, partial_sides, pad_sides, nearby, dbu)
+        wire = _notch_wire(kdb, pair, sides, nearby, dbu)
         trials = () if wire is None else [((wire,), True)]
     for source, mixed in trials:
         added = _try_extensions(
@@ -245,7 +234,7 @@ def _repair_pair(
         if added is not None:
             return added, "edge" if mode == "s3" else "wire" if mixed else "pad"
     # No edge can grow: fill the notch when one conductor bounds it (#12600).
-    fill = notch_fill(kdb, pair, pad_sides, nearby, protected)
+    fill = notch_fill(kdb, pair, sides.eligible, nearby, protected)
     if fill is not None and _m1_spacing_clear(
         kdb, (nearby + fill).merged(), dbu, window
     ):
@@ -313,12 +302,8 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused, lef_step, via_indice
     landings = _landing_edges(kdb, top, metal_index, cut_index, indices)
     if not landings:
         return Counter()
-    # Even an ineligible landing (e.g. nested, V0-only or multi-cut) is via
-    # metal and cannot supply the routed-wire face of a mixed repair.
-    pad_sides = kdb.Shapes()
-    pad_sides.insert(_placed_pads(kdb, top, metal_index, indices).edges())
+    sides = PadSides(kdb, _placed_pads(kdb, top, metal_index, indices), landings)
     protected = _protected_contacts(kdb, layout, top, cut_index)
-    partial_sides = _partial_landing_sides(kdb, landings)
     # Keep the full merged conductor polygons available for later boundary checks.
     indexed_metal = merged_grid(metal, layout.dbu)
     repaired = Counter()
@@ -328,8 +313,7 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused, lef_step, via_indice
                 kdb,
                 pair,
                 landings,
-                partial_sides,
-                pad_sides,
+                sides,
                 indexed_metal,
                 protected,
                 layout.dbu,
@@ -341,7 +325,7 @@ def _repair_m1_pairs(kdb, layout, top, lef_to_gds, refused, lef_step, via_indice
                 top.shapes(metal_index).insert(extra)
                 _merge_repair(kdb, indexed_metal, extra)
                 repaired[kind] += 1
-            elif refused is not None and _wire_pair(kdb, pair, landings, pad_sides):
+            elif refused is not None and _wire_pair(kdb, pair, landings, sides.placed):
                 refused.append(pair)
     return repaired
 

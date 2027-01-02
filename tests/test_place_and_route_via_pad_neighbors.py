@@ -69,16 +69,28 @@ def test_pad_faces_wire_with_another_via_further_along_its_side(rotation, crowde
     assert (_region(layout, top, 19) ^ after).is_empty()
 
 
+def _via12(layout, name="VIA_VIA12", obstruction=None):
+    via = layout.create_cell(name)
+    via.shapes(layout.layer(19, 0)).insert(kdb.Box(0, 0, 18, 22))
+    if obstruction == "v0":
+        via.shapes(layout.layer(18, 0)).insert(kdb.Box(0, 2, 18, 20))
+    elif obstruction == "multi_cut":
+        cuts = via.shapes(layout.layer(21, 0))
+        cuts.insert(kdb.Box(0, 2, 8, 20))
+        cuts.insert(kdb.Box(10, 2, 18, 20))
+    else:
+        inset = int(obstruction == "inset")
+        via.shapes(layout.layer(21, 0)).insert(kdb.Box(inset, 2, 18 - inset, 20))
+    return via
+
+
 def _notch(rotation, obstruction):
     # Relative to (3042, 34864) nm on the public slice, the 27 nm routed lip
     # faces just 9 nm of a placed pad across a 27 nm notch in the CLK metal.
     layout = kdb.Layout()
     layout.dbu = 0.001
-    top, via = layout.create_cell("top"), layout.create_cell("VIA_VIA12")
-    m1, v1 = layout.layer(19, 0), layout.layer(21, 0)
-    via.shapes(m1).insert(kdb.Box(0, 0, 18, 22))
-    inset = int(obstruction == "inset")
-    via.shapes(v1).insert(kdb.Box(inset, 2, 18 - inset, 20))
+    top, via = layout.create_cell("top"), _via12(layout, obstruction=obstruction)
+    m1 = layout.layer(19, 0)
     target = via
     if obstruction == "nested":
         target = layout.create_cell("wrapper")
@@ -101,7 +113,7 @@ def _notch(rotation, obstruction):
         top.shapes(layout.layer(19, 251)).insert(
             kdb.Text("OTHER", 46, 45).transformed(turn)
         )
-    return layout, top, route, turn, inset
+    return layout, top, route, turn
 
 
 @pytest.mark.parametrize("rotation", [0, 1])
@@ -109,7 +121,7 @@ def _notch(rotation, obstruction):
     "obstruction", [None, "cut", "passive", "label", "inset", "nested", "separate"]
 )
 def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
-    layout, top, route, turn, inset = _notch(rotation, obstruction)
+    layout, top, route, turn = _notch(rotation, obstruction)
     before, master, cuts = (
         _region(layout, top, 19),
         _region(layout, route, 19),
@@ -159,6 +171,48 @@ def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
     assert (_region(layout, top, 19) ^ after).is_empty()
 
 
+@pytest.mark.parametrize("placement", ["nested", "v0", "multi_cut"])
+def test_a_distant_landing_cannot_enable_a_fill_at_an_ineligible_pad(placement):
+    layout, top, _, _ = _notch(0, placement)
+    # For the nested case even the same master has an eligible placement.
+    via = (
+        layout.cell("VIA_VIA12")
+        if placement == "nested"
+        else _via12(layout, "VIA_OTHER")
+    )
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans(1000, 1000)))
+    before = _region(layout, top, 19)
+
+    report = _repair(layout, top)
+
+    assert report["m1_landing_notches_filled"] == 0
+    assert (_region(layout, top, 19) ^ before).is_empty()
+    (rule,) = report["tip_check"]["rules"]
+    assert rule["rule"] == "M1.S.5"
+    assert rule["markers"][0]["box_um"] == [0.018, 0.054, 0.027, 0.081]
+
+
+def test_a_pad_further_along_the_wire_cannot_enable_a_notch_fill():
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top, via = layout.create_cell("top"), _via12(layout)
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans()))
+    # The pad shares the wire's x = 18 edge but ends 170 nm below the notch.
+    for box in ((0, 7, 18, 218), (18, 200, 90, 218), (39, 192, 90, 218)):
+        top.shapes(layout.layer(19, 0)).insert(kdb.Box(*box))
+    before = _region(layout, top, 19)
+
+    report = _repair(layout, top)
+
+    assert report["m1_landing_notches_filled"] == 0
+    assert (_region(layout, top, 19) ^ before).is_empty()
+    (rule,) = report["tip_check"]["rules"]
+    assert rule["rule"] == "M1.S.2"
+    (marker,) = rule["markers"]
+    assert marker["box_um"] == [0.018, 0.192, 0.039, 0.2]
+    assert marker["via_pad"] is False
+
+
 @pytest.mark.skipif(
     shutil.which("klayout") is None, reason="requires the KLayout binary"
 )
@@ -177,7 +231,7 @@ def test_notch_obstruction_gains_its_enclosure_and_no_deck_marker(
     tmp_path, obstruction, counter, cleared
 ):
     """Either repair removes ``V1.M1.EN.1`` and adds no marker."""
-    layout, top, _, _, _ = _notch(0, obstruction)
+    layout, top, _, _ = _notch(0, obstruction)
     path = tmp_path / "notch.gds"
 
     def deck():

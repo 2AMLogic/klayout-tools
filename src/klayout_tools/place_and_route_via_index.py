@@ -119,6 +119,27 @@ def wire_index(kdb, wire):
     return shapes
 
 
+class PadSides:
+    """Spatial indexes for the different uses of M1 pad edges in tip repair.
+
+    All placed pads exclude via metal from wire repairs. Only top-level pads
+    enclosing one V1 cut qualify for notch fills. Growing the opposite wire
+    lip further requires a recessed side on a pad with a cut-flush side.
+    """
+
+    def __init__(self, kdb, pads, landings):
+        self.placed = kdb.Shapes()
+        self.placed.insert(pads.edges())
+        self.eligible = kdb.Shapes()
+        self.recessed = kdb.Shapes()
+        cut_flush_pads = {pad for pad, flush in landings.values() if flush}
+        for side, (pad, flush) in landings.items():
+            edge = kdb.Edge(side.p1, side.p2)
+            self.eligible.insert(edge)
+            if not flush and pad in cut_flush_pads:
+                self.recessed.insert(edge)
+
+
 class FixedContacts:
     """The V0 and V1 cuts, passive markers and M1 pin labels an M1 repair must
     not meet. No repair edits these layers, so each is flattened and indexed

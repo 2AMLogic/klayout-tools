@@ -34,14 +34,14 @@ def _facing_gap(kdb, pair):
     return gap if low < high and near < far else None
 
 
-def notch_fill(kdb, pair, pad_sides, nearby, protected):
+def notch_fill(kdb, pair, eligible_sides, nearby, protected):
     """The M1 that fills the notch between ``pair``'s two edges, or ``None``.
 
     ``nearby`` holds the complete merged conductors around the pair. The fill
     is the gap between the facing edges and is proposed only when
 
-    * one of the edges runs along a placed pad's side, so the notch is a
-      landing's doing and not the library's or a wire's own;
+    * a top-level single-cut V1 landing side overlaps one of the edges
+      for a positive length within the facing span;
     * both are complete boundary edges of the one conductor the gap meets, and
       the gap holds no metal: the fill joins nothing to it;
     * the conductor stays one polygon with as many holes as before: the fill
@@ -49,11 +49,14 @@ def notch_fill(kdb, pair, pad_sides, nearby, protected):
     * ``protected`` accepts it: no passive marker, no M1 pin label and no cut
       other than one already inside that conductor, which it may abut.
     """
-    edges = pair.first, pair.second
-    if not any(_on_pad_side(kdb, edge, pad_sides) for edge in edges):
-        return None
     gap = _facing_gap(kdb, pair)
     if gap is None:
+        return None
+    # The pair holds whole edges. A pad elsewhere on a long wire cannot
+    # qualify a notch outside the pad's span.
+    edges = pair.first, pair.second
+    spans = (edge.clipped(gap) for edge in edges)
+    if not any(_on_pad_side(kdb, span, eligible_sides) for span in spans if span):
         return None
     fill = kdb.Region(gap)
     conductor = nearby.interacting(fill)

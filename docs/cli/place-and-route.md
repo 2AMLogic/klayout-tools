@@ -7712,7 +7712,7 @@ uncapped.
 | `via_pad_trim.m1_landing_pairs_extended` | integer | On ASAP7, the number of pairs of placed V1 landing pads extended along their facing M1 edges to resolve `M1.S.4`. The pass adds top-level metal only where the complete narrow edges belong to these pads and the edit preserves nearby conductor isolation and M1 spacing. Unresolved pairs remain in `tip_check`. |
 | `via_pad_trim.m1_landing_pad_wire_pairs_extended` | integer | Counts repaired ASAP7 M1 spacing pairs between a placed V1 landing and a wire. For `M1.S.2`, the pass grows a cut-flush short landing face opposite a long wire. A via elsewhere along the wire is clear of the edit when it lies outside the facing span. For `M1.S.4` and `M1.S.5`, the pass tries growing a cut-flush landing and then both faces if needed. An `M1.S.5` notch in one conductor can also be repaired by extending the routed edge when it faces an exposed segment of a recessed pad side and the full 18 nm wire strip is already metal. Each edit adds only top-level M1, preserves conductor isolation, clears the local M1 width and spacing checks, and avoids V0/V1 cuts, passive markers and M1 labels. Unresolved pairs remain in `tip_check`. |
 | `via_pad_trim.m1_landing_cut_edges_extended` | integer | Additive field (issue #12102); no `schema_version` bump. On ASAP7, the number of M1 edges a placed `VIA_*` pad had cut to a tip (`M1.S.3`) that the merge lengthened past 36 nm again, by adding top-level M1 at the edge's free end. An edit count; a pair it could not safely repair remains in `tip_check`. See [A landing that cuts a library pin edge to a tip](#asap7-cut-edge-tip-issue-12102). |
-| `via_pad_trim.m1_landing_notches_filled` | integer | Additive field (issue #12600); no `schema_version` bump. On ASAP7, the number of M1 notches between a placed `VIA_*` pad and its own conductor that the merge filled with top-level M1. It is the fallback for a tip pair (`M1.S.2`–`M1.S.5`) that no extension resolved: one of the two facing edges runs along a pad's side, both bound the same M1 polygon, and the gap between them is the fill. The fill is drawn only when it meets no other conductor, encloses no hole, meets no passive marker, M1 label or cut other than a V0 or V1 already inside that conductor, and leaves the local `M1.W.1` and `M1.S.1`–`S.6` checks clear. An edit count; a notch it could not safely fill remains in `tip_check`. See [A landing pad that re-enters its own pin's notch](#asap7-same-pin-notch-issue-12600). |
+| `via_pad_trim.m1_landing_notches_filled` | integer | This additive field leaves `schema_version` unchanged (issue #12600). On ASAP7, it counts notches between a top-level `VIA_*` landing and its own conductor that the merge filled with M1. If no extension resolves a tip pair (`M1.S.2`–`M1.S.5`), the merge can fill the gap where the edges face each other. Both edges must bound the same M1 polygon, and part of a single-cut V1 pad side must lie along the gap. The fill must preserve conductor isolation and hole count, avoid passive markers, M1 labels and cuts outside that conductor, and leave the local `M1.W.1` and `M1.S.1`–`S.6` checks clear. Unresolved notches remain in `tip_check`. See [A landing pad that re-enters its own pin's notch](#asap7-same-pin-notch-issue-12600). |
 | `via_pad_trim.m1_landing_wire_tips_retracted` | integer | Additive field (issue #9335); no `schema_version` bump. On ASAP7, the number of routed wire tips cut back to resolve a landing refused by both M1 repairs at once: a placed V1 landing whose `V1.M1.EN.1` addition the local spacing refused because a tip pair (`M1.S.2`–`M1.S.5`) sits in its window, and whose tip repair also refused because the landing's face cannot grow alone and the facing wire's end cannot widen. Once the two add-only repairs settle, the short end (36 nm or less) of a top-level wire facing such a landing is retracted by the smallest amount that leaves the local M1 width and spacing clear (from the deck's own threshold for the pair, in 1 nm steps, at most 36 nm further), and the enclosure repair then runs again. The end is cut only when the removed strip is a dangling tip: entirely within that one conductor, meeting no cut (V0 or V1), passive marker, M1 label, library-cell M1 or other conductor, and leaving one polygon above the deck's 504 nm² minimum M1 area, so every extracted net is unchanged. A long facing edge (a wire's side), via metal, a library-cell wire and a bare pad are never touched; such landings stay in `m1_v1_enclosures_remaining` and `tip_check` as before. Unlike the other `m1_*` counters' repairs it removes metal, never adding any. See [the paired case](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122). |
 | `via_pad_trim.tip_check` | object | Additive sub-object (issue #4495), always present whenever `via_pad_trim` is. The **deck-vs-router disagreement, reported**: a count of the packaged ASAP7 deck's length-conditioned tip rules (`M1`–`M3` `S.2`–`S.5`, Table 3.12.1) in the merged GDS, and of how many of those hits touch router-inserted `VIA_*` landing geometry. `route_drc_violation_count` cannot report them — it is TritonRoute's own count, and TritonRoute's ASAP7 rule set does not carry those rules — so a routed block can read `route_drc_violation_count: 0` while the deck flags hundreds of tip violations against the geometry the router inserted. Measured inside `trim_via_pads` — **after** the trim, **before** `_refine_dbu` — i.e. on the in-memory layout at the tech LEF's dbu (or already at `gds_dbu_um`, when library cells the LEF grid rounded were recovered, issue #12174) rather than on the written `gds_path` (the dbu refinement is a lossless integer scale whose class bounds land in the same inter-multiple gaps, so no count changes), and it writes no geometry: the merged GDS is byte-identical whether this pass runs or not, on every PDK. `status` — `"violations"`, `"clean"` (ran, none) or `"skipped"` (`reason` says why; every non-ASAP7 PDK reports `"skipped"`). `violations` / `via_pad_violations` / `router_fill_violations` (issue #5740, additive) — totals over every rule: all hits, the `VIA_*`-attributed subset, and the subset attributable to the router's own `SHAPE DRCFILL` patch metal — the min-area patches OpenROAD's PDN builder inserts on via-stack intermediate layers (`pdn/src/via.cpp`), which KLayout's reader draws into the merged GDS without preserving the SHAPE annotation. The patch region is reconstructed from the routed DEF's own text (`place_and_route_def_drcfill.scan_def_drcfill`, the same targeted-text-scan convention as the die-area parse) whenever the merge runs on ASAP7; a pair touching both a landing pad and a patch counts in both subsets, and the total is unchanged by the attribution. A DEF whose router wrote no DRCFILL, a scan that could not run, and a run with no DEF at all all read `router_fill` 0 — `router_fill_scan` (issue #6100, additive; no `schema_version` bump) is what tells them apart: the DEF scan's own `status` (`"scanned"`, or `"skipped"` with `reason` saying why — unreadable file, no `UNITS DISTANCE MICRONS` statement), `reason` and `unresolved` (items the scan saw but could not reconstruct into geometry — e.g. a width-less `NETS`-section item, which this pass never supplies tech-LEF widths for) whenever the scan was attempted, and `null` when it was not — no DEF was handed in, or the PDK family is not ASAP7 (`status`/`reason` above then say so), so "measured, zero patches" stays distinguishable from "never measured" the way `min_area_repair` keeps a `"skipped"` pass from reading as clean. `rules` — one entry per deck rule id with a non-zero count: `rule`, `layer`, `threshold_nm`, `violations`, the `via_pads`/`router_fill` subsets, and `markers`/`markers_truncated` (issue #7405, additive; no `schema_version` bump, the same additive-field precedent as `router_fill`/`router_fill_scan`): one marker per hit — `box_um` (`[left, bottom, right, top]`: the edge pair's bounding box, clipped by the check's own projection metric to the fragments that face each other, in **microns** in top-cell coordinates and therefore independent of the layout dbu) plus that pair's own `via_pad`/`router_fill` flags, evaluated by the same interacting predicates as the subset counts so per-marker flags and counts cannot disagree — sorted by box for determinism and capped at 200 per rule entry, with `markers_truncated: true` when the cap cut the list; `violations` and the subset counts stay full and uncapped, so a hit-heavy report carries a bounded, attributable sample instead of a bare count. This is a **targeted measurement, not a deck run** (it loads no `.drc` script and needs no `klayout` binary): only `M1`–`M3` and only the tip family — not `S.1` (side-to-side), `S.6` (corner-to-corner), widths, areas or enclosures — and attribution is geometric, so it cannot tell a pad's own tip edge from a routed wire edge abutting that pad. The packaged ASAP7 deck ([`drc.md`](drc.md#asap7-deck---engine-klayout-issues-2760-2810-2811)) stays the signoff verdict; the two agree rule-for-rule on the tip family (`tests/test_place_and_route_via_tip.py` runs the real deck as the oracle). Cost is a few edge checks per layer: 2.1 s on the in-repo ASAP7 canary block (`blocks/asap7-ucie-phy`, 23 x 44 um, 52,747 instances), where it counts 142 tip violations, 135 of them on `VIA_*` landing pads — the same counts the real deck reports for those four rules on that layout. Because the rules are conditioned on a 36.25 nm edge length, a layout coarser than the deck's own 0.25 nm dbu cannot express the bound exactly — the asap7 default `gds_path` is written at that dbu (issue #12081); a request that overrides `output_dbu_um` coarser gets counts rounded to the coarser grid. |
 | `pin_conductor` | object \| null | Additive field (issue #5700); no `schema_version` bump. `null` unless `stage_reached` is `"route"`. Reports whether the DEF→GDS merge drew each top-level DEF `PINS` rectangle on its routing layer's **conductor** `(layer, datatype)` as well as its pin purpose — see "Top-level pins on the conductor layer" below. `status` — `"staged"` (a derived layer map was applied; `layers[]` lists each affected layer as `layer_name`, `layer`, `datatype` — the conductor pair the pin is now also drawn on), `"unchanged"` (no layer declares `NET` and `PIN` purposes on separate lines, so the PDK map was applied as-is) or `"skipped"` (`reason` says why, e.g. no layer map resolved). The derived map is a throwaway file: `layer_map.path`/`resolution` keep naming the PDK's own map, byte-identical to before, and no host path is added to the response, so `--portable-paths` needs no rewriting for this field. |
@@ -7875,17 +7875,19 @@ loses the cut's enclosure (`V1.M1.EN.1`).
 
 Both edges bound the one pin, so the merge fills the gap between them, the
 marker's own box, with top-level M1 and counts it in
-`via_pad_trim.m1_landing_notches_filled`. It is the fallback for a tip pair
-that no extension resolved, and it fills only when:
+`via_pad_trim.m1_landing_notches_filled`. When no extension resolves a tip
+pair, the merge checks all four conditions before filling the gap.
 
-- one of the two edges runs along a placed pad's side, so a notch the library
-  or a wire drew on its own is left alone;
-- both edges are on the same M1 polygon and the gap meets no other: the fill
-  joins nothing, and it may not enclose a hole;
-- the fill meets no passive marker, no M1 label and no cut, except a V0 or V1
-  that already lies inside that polygon, which it may abut (here the V0 under
-  the foot and the landing's own V1);
-- the local `M1.W.1` and `M1.S.1`–`S.6` checks are clear afterwards.
+- A rectangular pad on a top-level via encloses one V1 cut. Its side must
+  overlap one of the two edges for a positive length where they face each
+  other. A pad farther along the wire, a single point of contact, a nested
+  via, a V0-only pad or a multi-cut pad cannot qualify the notch.
+- Both edges belong to the same M1 polygon. The fill must meet no other
+  conductor and enclose no hole.
+- The fill meets no passive marker, M1 label or cut, except that it may abut
+  a V0 or V1 already inside that polygon (here the V0 under the foot and the
+  landing's own V1).
+- The local `M1.W.1` and `M1.S.1`–`S.6` checks are clear afterwards.
 
 Otherwise the hit stays in `tip_check`. No request field controls it, and
 `--from-def` applies it to a committed routed DEF. On `AO21x2` the three
@@ -8030,8 +8032,8 @@ left, gains only the 2 nm right end (`m1_v1_enclosures_repaired` 1,
 drops exactly that landing's `V1.M1.EN.1` marker. With an M1 neighbour, a
 V0, a V1, a resistor marker, a capacitor marker or an M1 label on each
 candidate site, it gains nothing (`repaired` 0, `remaining` 2) and its M1 is
-unchanged. The tip extensions are refused by the same guards. `M1.S.2` and
-`M1.S.4` pairs are eligible only on complete sides of such landings:
+unchanged. The same guards apply to tip extensions. Extending a landing for
+`M1.S.2` or `M1.S.4` requires a complete side of the landing.
 `tests/test_place_and_route_via_tip_repair.py` leaves an `M1.S.4` pair in
 `tip_check` with `m1_landing_pairs_extended: 0` when a V0 sits on each side
 the landing could grow toward, and on the public UCIe slice all 24 `M1.S.4`
@@ -8045,8 +8047,12 @@ just part of a recessed pad side. In
 (`tests/test_place_and_route_via_pad_neighbors.py`), a lip opposite 9 nm of
 exposed pad gains one extension (`m1_landing_pad_wire_pairs_extended` 1) and
 loses its target `M1.S.5` marker. If a V0 cut, passive marker or M1 label
-sits on the extension, or the pad's cut is inset, its via is nested under
-another cell, or the wire is split, M1 is unchanged and the marker stays.
+blocks the extension, or the pad's cut is inset, the merge instead fills
+the notch (`m1_landing_notches_filled` 1). The fill clears both `M1.S.5`
+and the cut's enclosure violation. With a nested via, M1 stays unchanged
+and the marker remains. With a split wire, the edges belong to separate
+conductors, so the marker remains even though the enclosure repair adds
+a 3 nm strip above the cut (`m1_v1_enclosures_repaired` 1).
 
 **The paired case (issue #9335): a tip marker that blocks the enclosure.**
 The two refusals can be one failure. The enclosure check is "no local M1
@@ -8092,7 +8098,7 @@ the retraction its turn: a landing the relaxed check repaired would leave
 `tests/test_place_and_route_via_tip_repair_paired.py` pins that order: with a
 wire end 22 nm above the landing, the tip is still cut back and the deck is
 clean. But when the marker in the window is between two pins of one master,
-or between a landing pad's edge and a master pin's edge, neither add-only
+or between a landing pad's edge and a different pin's edge, neither add-only
 repair takes the pair and no top-level wire end faces the landing, so the
 refusal never lifts although the enclosure addition is legal on its own
 ([reported in #11085](https://github.com/2AMLogic/klayout-tools/issues/11085)
@@ -8115,9 +8121,10 @@ pair between two pins of one master. The strict repair refuses it
 2 nm its right side is short of (`m1_v1_enclosures_repaired` 1,
 `m1_v1_enclosures_remaining` 0, `m1_landing_wire_tips_retracted` 0), and the
 packaged deck reports `V1.M1.EN.1` and `M1.S.2` before and the same
-`M1.S.2` after. Likewise, in `test_routed_notch_opposite_exposed_part_of_via`
-an obstructed notch now gains the pad's 5 nm side beside it while the lip
-stays with its `M1.S.5` marker, and the deck gains nothing.
+`M1.S.2` after. In the split-wire case of
+`test_routed_notch_opposite_exposed_part_of_via`, the pad likewise gains
+its 5 nm enclosure while the lip keeps its `M1.S.5` marker. The deck
+reports no new marker.
 
 The reported block's geometry was not available here, so which guard left
 each of its 269 remaining placements short is not attributed:

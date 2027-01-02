@@ -316,6 +316,14 @@ def test_a_notch_no_pad_bounds_is_left_alone():
     assert notch_fill(kdb, pair, _sides((100, 32, 118, 54)), metal, _never) is None
 
 
+@pytest.mark.parametrize("end, filled", [(32, False), (33, True)])
+def test_pad_side_must_overlap_the_facing_span_by_more_than_a_point(end, filled):
+    metal = kdb.Region(_polygon("0,0 0,58 60,58 60,32 42,32 42,40 18,40 18,0"))
+    pair = kdb.EdgePair(_edge(metal, 18, 0, 18, 40), _edge(metal, 42, 32, 42, 40))
+    sides = _sides((0, end - 22, 18, end))
+    assert (notch_fill(kdb, pair, sides, metal, _never) is not None) == filled
+
+
 def test_a_gap_between_two_conductors_is_never_filled():
     """The same two edges, with the foot cut loose from the arm."""
     metal = kdb.Region(_polygon("0,62 0,80 60,80 60,32 42,32 42,62"))
