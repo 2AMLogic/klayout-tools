@@ -113,6 +113,7 @@ def _build_two_inv_with_fills_gds(
     short_signal_to_vss: bool = False,
     poly_short_to_vdd: bool = False,
     nwell_overhang_left: int = 0,
+    lvpwell_overhang_left: int = 0,
     include_empty_fill: bool = False,
     nested_array_fills: bool = False,
 ) -> Path:
@@ -131,6 +132,10 @@ def _build_two_inv_with_fills_gds(
         short_signal_y_to_vss=1850 if short_signal_to_vss else None,
         poly_short_y_to_vdd=1850 if poly_short_to_vdd else None,
     )
+    if lvpwell_overhang_left:
+        fill4.shapes(ly.layer(204, 0)).insert(
+            _box(-lvpwell_overhang_left, 0, 2000, 2000)
+        )
     fill8 = _draw_gf180_decap_fill_cell(ly, layers, "fl_sc__filltype_8", width=2000)
 
     top.insert(kdb.CellInstArray(inv.cell_index(), kdb.Trans(0, 0)))
@@ -285,10 +290,13 @@ def test_poly_signal_to_rail_short_inside_fill_cell_is_still_reported(tmp_path, 
     assert report["error_count"] > 0
 
 
-def test_nwell_overhang_from_fill_cell_does_not_drop_neighbor_device(tmp_path, capsys):
-    # fill4's nwell overhangs 1200 dbu left into inv1 (past inv1's PMOS gate at x=1000)
+@pytest.mark.parametrize("well", ["nwell", "lvpwell"])
+def test_well_overhang_from_fill_cell_does_not_drop_neighbor_device(
+    tmp_path, capsys, well
+):
+    # The well extends left past the neighboring inverter's gate at x=1000.
     gds = _build_two_inv_with_fills_gds(
-        tmp_path / "overhang.gds", nwell_overhang_left=1200
+        tmp_path / "overhang.gds", **{f"{well}_overhang_left": 1200}
     )
     req = _write_request(tmp_path, gds, ignore=["*fill*"])
     rc, report = _run_json(capsys, ["lvs", str(req), "--format", "json"])

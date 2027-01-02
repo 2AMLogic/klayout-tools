@@ -53,6 +53,15 @@ def _tap_contact(x0: int) -> kdb.Box:
     return kdb.Box(x0 - 680, -650, x0 - 520, -150)
 
 
+def _contacted_nmos(cell: kdb.Cell, x0: int, index: int, six_volt: bool) -> None:
+    _nmos(cell, x0, 0, index, six_volt=six_volt)
+    # Gate contact, landing and label on the poly end above the active.
+    _draw(cell, (30, 0), kdb.Box(x0 + 800, 1200, x0 + 1200, 1500))
+    _draw(cell, (33, 0), kdb.Box(x0 + 900, 1250, x0 + 1100, 1450))
+    _draw(cell, (34, 0), kdb.Box(x0 + 800, 1200, x0 + 1200, 1500))
+    _label(cell, f"G{index}", x0 + 1000, 1350)
+
+
 def _two_well_layout(
     *,
     open_taps: tuple[int, ...] = (),
@@ -74,13 +83,8 @@ def _two_well_layout(
     _draw(top, (12, 0), kdb.Box(-1500, -1500, 23500, 2500))  # one DNWELL
     for index, x0 in enumerate(X0):
         _draw(top, LVPWELL, kdb.Box(x0 - 900, -900, x0 + 2900, 1900))
-        _nmos(top, x0, 0, index, six_volt=six_volt[index])
+        _contacted_nmos(top, x0, index, six_volt[index])
         _tie(top, x0, tie_labels[index])
-        # Gate contact, landing and label on the poly end above the active.
-        _draw(top, (30, 0), kdb.Box(x0 + 800, 1200, x0 + 1200, 1500))
-        _draw(top, (33, 0), kdb.Box(x0 + 900, 1250, x0 + 1100, 1450))
-        _draw(top, (34, 0), kdb.Box(x0 + 800, 1200, x0 + 1200, 1500))
-        _label(top, f"G{index}", x0 + 1000, 1350)
     if joined:
         _draw(top, LVPWELL, kdb.Box(0, -900, 20000, -500))
     if strap:
@@ -147,6 +151,58 @@ def test_joined_wells_share_the_one_contacted_tap_and_match(tmp_path):
     bodies, lvs = _extract_and_lvs(layout, tmp_path)
     assert bodies == ["S0", "S0"]
     assert lvs["status"] == "match"
+
+
+@pytest.mark.parametrize("gap", [False, True], ids=["continuous", "gap-in-B"])
+def test_abstract_middle_cell_preserves_lvpwell_connectivity(tmp_path, gap):
+    """Only A has a tap. B's well joins A to C unless B has a real gap."""
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+    _draw(top, (12, 0), kdb.Box(-1500, -1500, 11500, 2500))
+    for index, name in enumerate(("A", "B", "C")):
+        cell = layout.create_cell(name)
+        top.insert(kdb.CellInstArray(cell.cell_index(), kdb.Trans(4000 * index, 0)))
+        _contacted_nmos(cell, 0, index, False)
+        if name == "B" and gap:
+            _draw(cell, LVPWELL, kdb.Box(-1100, -900, 2400, 1900))
+            _draw(cell, LVPWELL, kdb.Box(2600, -900, 3100, 1900))
+        else:
+            _draw(cell, LVPWELL, kdb.Box(-1100, -900, 3100, 1900))
+    a = layout.cell("A")
+    _tie(a, 0, None)
+    _draw(a, (34, 0), kdb.Box(-750, -600, -450, 800))
+    _draw(a, (34, 0), kdb.Box(-750, 200, 400, 800))
+    # The parent names the three pins exposed by the black box.
+    _label(top, "S1", 4200, 500)
+    _label(top, "G1", 5000, 1350)
+    _label(top, "D1", 5800, 500)
+    gds = _write_gds(layout, tmp_path / "row.gds")
+    report = run_extract(
+        gds,
+        "gf180mcu",
+        output=str(tmp_path / "row.spice"),
+        abstract_cell_patterns=("B",),
+    )
+    assert report["device_counts"] == {"nfet": 2}
+    bodies = [_nfet_by_drain(report["devices"], f"D{i}")["nets"]["b"] for i in (0, 2)]
+    reference = tmp_path / "row_ref.spice"
+    reference.write_text(
+        """.SUBCKT TOP D0 G0 S0 D1 G1 S1 D2 G2 S2
+M0 D0 G0 S0 S0 nfet W=1u L=0.4u
+X1 D1 G1 S1 B
+M2 D2 G2 S2 S0 nfet W=1u L=0.4u
+.ENDS TOP
+.SUBCKT B D1 G1 S1
+.ENDS B
+"""
+    )
+    request = {
+        "layout": {"file": gds, "deck": "gf180mcu", "abstract_cells": ["B"]},
+        "reference": {"netlist": str(reference)},
+    }
+    lvs = run_lvs(json.dumps(request))
+    assert bodies == ["S0", "vsubs_iso1" if gap else "S0"]
+    assert lvs["status"] == ("mismatch" if gap else "match"), lvs["mismatches"]
 
 
 @pytest.mark.parametrize(

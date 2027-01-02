@@ -1603,14 +1603,9 @@ follow-up.
 
 #### Disjoint isolated wells inside one island (issue #12617)
 
-A deep-n-well tub isolates each p-well drawn in it from the substrate and
-from the tub's other p-wells. `ExtractionDeck.substrate_isolation_wells`
-names that drawn well layer (gf180mcu declares `LVPWELL`, 204/0; every other
-deck leaves it `None`). An island that holds **two or more disjoint
-connected components** of it is split: each well gets its own identity, and
-so does the island's remainder outside every well. The foundry runset draws
-the same boundary: an NMOS inside `DNWELL` takes `'W' => lvpwell_con`, and
-only `ptap_dw` (P+ `COMP` inside `LVPWELL`) connects to it.
+The gf180mcu deck uses `LVPWELL` (204/0) to distinguish NMOS bodies
+inside a single `DNWELL` island. The deck declares this layer in
+`ExtractionDeck.substrate_isolation_wells`. Other decks leave it `None`.
 
 | `LVPWELL` drawn in one `DNWELL` island | Body identities |
 |---|---|
@@ -1618,27 +1613,31 @@ only `ptap_dw` (P+ `COMP` inside `LVPWELL`) connects to it.
 | one connected component, however many boxes draw it | one, the whole island (unchanged) |
 | two or more disjoint components | one per well, plus one for the rest of the island |
 
-The split identities use the same `vsubs_iso<n>` numbering, in the island's
-place: its wells in bounding-box order, then its remainder. A `DNWELL` with
-two wells, followed by a second `DNWELL`, is `vsubs_iso0` and `vsubs_iso1`
-(the wells), `vsubs_iso2` (the remainder) and `vsubs_iso3`; a layout with no
-split island is numbered as before. `klt erc` numbers its
-`provenance.substrate_bodies` with the same code.
+In a split island, a contacted P+ tap names only its own well's body.
+If just one of two wells has a contacted tap, the other well's NMOS keeps
+its own `vsubs_iso<n>` net. Inline `klt lvs` reports `mismatch` against a
+reference that ties both bodies to the contacted tap. A tap outside both
+wells belongs to the island's remainder. In an island with only one well,
+a tap anywhere in the island still ties that body.
 
-What this changes for a reader: a contacted P+ tap in one well no longer
-names the body of an NMOS in another. Before, two NMOS in two `LVPWELL`s in
-one `DNWELL` with only one tap contacted both reported that tap's net, and
-inline `klt lvs` could `match` a reference that ties both bodies. Now the
-untapped well's NMOS reports its own `vsubs_iso<n>` and the compare is a
-`mismatch`. Two wells joined by overlapping or abutting `LVPWELL` geometry
-are one component and still share one tap. Geometry that reaches a well is
-assigned to the well, not to the remainder around it; P+ in the island but
-outside every well ties no well body.
+The wells take consecutive `vsubs_iso<n>` numbers in bounding-box order,
+followed by the remainder. For example, if the first island contains two
+wells, they get `vsubs_iso0` and `vsubs_iso1`, the remainder gets
+`vsubs_iso2`, and the next island starts at `vsubs_iso3`. `klt erc` uses
+the same numbering for `provenance.substrate_bodies`.
 
-Wells are counted after clipping to the island, so one `LVPWELL` polygon
-whose arms meet only outside the `DNWELL` counts as two. With
-`--abstract-cells`, an abstracted cell's own `LVPWELL` is erased with the
-rest of its device layers and is not counted.
+Overlapping or abutting `LVPWELL` shapes form one well. With
+`--abstract-cells`, extraction retains the placed well polygons for body
+assignment. Abstracting the middle cell of a row leaves a continuous well
+connected to a tap at either end, while a gap in that cell's well still
+separates the bodies. The cell's internal transistors stay hidden.
+
+The gf180mcu foundry runset uses `lvpwell_con` for the NMOS body inside
+`DNWELL`. Its geometry differs from this deck in two ways. This deck
+clips `LVPWELL` to each `DNWELL` before counting components, so arms
+joined only outside the island count as separate wells. The runset also
+subtracts `RES_MK` from `LVPWELL`. Here a resistor marker crossing a well
+leaves it connected, so a tap across a P-well resistor can mask an open tap.
 
 #### The #8337 binding can turn a matching design into a `mismatch` (issue #10304)
 

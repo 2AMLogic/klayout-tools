@@ -195,6 +195,7 @@ from .evidence_canonicalize import rerun_result_for
 # `klayout_tools.extract` by name.
 from .extract_abstract import DEF_NET_NAME_PROPERTY_ID as DEF_NET_NAME_PROPERTY_ID
 from .extract_abstract import (
+    BodyIdentityCover,
     _abstract_cell_body_identity_cover,
     _abstract_cell_global_net_ports,
     _abstract_cell_mask_layers,
@@ -3478,7 +3479,7 @@ def extract_netlist_from_layout(
     abstract_cell_global_net_ports: dict[int, int] = {}
     abstract_cell_lef_layer_roles: dict[str, str] = {}
     abstract_cell_file_labels: FileLabels | None = None
-    abstract_body_identity_cover: tuple[kdb.Region, kdb.Region] | None = None
+    abstract_body_identity_cover: BodyIdentityCover | None = None
     abstract_capacitor_top_via_exclusions: dict[int, kdb.Region] | None = None
     abstract_well_tie_cover: kdb.Region | None = None
     terminal_poly_cover: kdb.Region | None = None
@@ -4780,7 +4781,7 @@ def _extract_netlist(
     abstract_cell_global_net_ports: dict[int, int] | None = None,
     abstract_cell_lef_layer_roles: dict[str, str] | None = None,
     abstract_cell_file_labels: FileLabels | None = None,
-    abstract_body_identity_cover: tuple[kdb.Region, kdb.Region] | None = None,
+    abstract_body_identity_cover: BodyIdentityCover | None = None,
     abstract_capacitor_top_via_exclusions: dict[int, kdb.Region] | None = None,
     abstract_well_tie_cover: kdb.Region | None = None,
     terminal_poly_cover: kdb.Region | None = None,
@@ -5023,15 +5024,10 @@ def _extract_netlist(
 
     ``abstract_body_identity_cover``/``abstract_cell_global_net_ports``
     (issue #1911) are likewise computed by the same caller from the
-    *pre*-erasure geometry. The first is
-    :func:`_abstract_cell_body_identity_cover`'s ``(nwell cover,
-    substrate-isolation cover)`` pair, unioned back into the whole-layout
-    **body-identity classification** split below (``nwell_body_cover`` /
-    ``isolation_region``) -- never into the conductor ``nwell`` region -- so
-    black-boxing a cell that draws a well cannot silently reclassify a tie
-    drawn *outside* it from "well tie" to "substrate tie" and merge its net,
-    via ``connect_global``, with every other substrate-tied net in the
-    design. The second is :func:`_abstract_cell_global_net_ports`' per-cell
+    *pre*-erasure geometry. The first restores the nwell conductor and
+    body classification across abstracted cells, including the isolation
+    islands and any wells inside them (#12617). The second is
+    :func:`_abstract_cell_global_net_ports`' per-cell
     count of ports that only ever resolve through that same global, passed
     through to :func:`_wire_abstract_cells` for its ``warnings[]`` entry.
     Both ``None`` (the default) restore this function's pre-#1911
@@ -5139,18 +5135,10 @@ def _extract_netlist(
     # gaps remain gaps. Active/poly and other device-recognition geometry
     # stay erased inside black boxes; restoring well geometry cannot restore
     # their transistor channels or internal signal ties.
-    abstract_nwell_cover, abstract_isolation_cover = (
-        abstract_body_identity_cover
-        if abstract_body_identity_cover is not None
-        else (kdb.Region(), kdb.Region())
+    cover = abstract_body_identity_cover or BodyIdentityCover(
+        kdb.Region(), kdb.Region(), kdb.Region()
     )
-    nwell_body_cover = (
-        nwell if abstract_nwell_cover.is_empty() else nwell + abstract_nwell_cover
-    )
-    # Wells conduct across abutting cell boundaries even when the devices
-    # inside those cells are abstracted. Keep the captured, transformed well
-    # geometry for connectivity and body-pin probing (#2082); active/poly
-    # geometry remains erased, so the black boxes still contain no devices.
+    nwell_body_cover = nwell if cover.nwell.is_empty() else nwell + cover.nwell
     nwell = nwell_body_cover
 
     # All device families share this dummy marker and suppression count.
@@ -5368,21 +5356,13 @@ def _extract_netlist(
     # stable; disjoint isolated wells split their island (#12617). Empty
     # -- every downstream partition a no-op -- for a deck leaving this
     # field `None`, or a layout drawing nothing on the isolation layer.
-    # Unioned with the `--abstract-cells` cover for the same reason
-    # `nwell_body_cover` is (issue #1911): an isolation island is a
-    # body-identity *classification* for every NMOS body and substrate tie
-    # inside it, so erasing a black-boxed cell's isolation layer would fold
-    # an isolated block's `<substrate_net>_iso<n>` identity back into the
-    # deck-wide `substrate_net` global -- merging the two, and every net on
-    # them, design-wide. Empty (and inert) unless `--abstract-cells` matched
-    # a cell drawing on this layer.
-    isolation_region = (
-        _region(layout, top_cell, deck.substrate_isolation) + abstract_isolation_cover
-    )
-    isolation_islands: list[kdb.Region] = sorted_islands(
-        isolation_region,
+    # Restore both levels before finding components. An abstracted cell
+    # may bridge either the deep well or a p-well inside it (#1911, #12617).
+    isolation_islands = sorted_islands(
+        _region(layout, top_cell, deck.substrate_isolation) + cover.isolation,
         nwell if deck.substrate_isolation_needs_nwell_ring else None,
-        _region(layout, top_cell, deck.substrate_isolation_wells),
+        _region(layout, top_cell, deck.substrate_isolation_wells)
+        + cover.isolation_wells,
     )
     # `nfet_active_outside`/`nfet_active_isolated` feed only the device-
     # recognition ("W" terminal) split below -- `nfet_gate`/`nfet_sd` above
