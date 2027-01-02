@@ -336,6 +336,8 @@ def _run_cross_check_replay(
 def _searched_divergence(trace: dict[str, Any], reset_cycles: int) -> set[str]:
     """Outputs that diverge after ``trace``'s leading ``reset_cycles`` cycles,
     which hold ``request.reset`` and which the search does not prove."""
+    if not reset_cycles:
+        return set(trace["diverging_outputs"])
     searched = (cycle for cycle in trace["cycles"] if cycle["time"] > reset_cycles)
     return {name for cycle in searched for name in cycle["diverging_outputs"]}
 
