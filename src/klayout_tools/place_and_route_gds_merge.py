@@ -476,7 +476,7 @@ def _merge_def_to_gds(
 
     return {
         "master_gds": library.master_gds,
-        "lef_only_macros": lef_only_macros,
+        **({"lef_only_macros": lef_only_macros} if lef_only_macros else {}),
         "output_dbu_um": top_only.dbu,
         "path": layer_map_path,
         "resolution": layer_map_resolution,
