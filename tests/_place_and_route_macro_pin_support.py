@@ -174,6 +174,7 @@ def _route(
     before="",
     after="",
     via_in_cell_lef=False,
+    adjacent_lef=None,
     **options,
 ):
     macro = {"instance": "u", "cell": "blk", "lef": lef_name, "x_um": 5, "y_um": 2}
@@ -181,6 +182,10 @@ def _route(
         foreign=foreign, port=port, before=before, after=after
     )
     (tmp_path / lef_name).write_bytes(comment + lef.encode())
+    if adjacent_lef is not None:
+        directory = tmp_path / ".klt/place-and-route"
+        directory.mkdir(parents=True)
+        (directory / "extra.lef").write_bytes(adjacent_lef)
     if view != "abstract":
         macro["gds"] = "blk.gds"
         _macro_view(tmp_path / "blk.gds", view)

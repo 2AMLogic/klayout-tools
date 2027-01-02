@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 from ._c_stdout import native_stdout_to_stderr
 from .extract_abstract import polygon_interior_point
 from .extract_spef import DefName
-from .lef_blocks import lef_statements, pin_statements, top_level_blocks
+from .lef_blocks import lef_statements, macro_statements, top_level_blocks
 from .lef_header import parse_lef_header
 from .place_and_route_pin_conductor import _lef_net_layer_gds_map
 
@@ -31,10 +31,6 @@ _TOP = "klt-macro-pins"
 # KLayout's ``macro_resolution_mode``: leave a macro with a FOREIGN to its GDS
 # view, as the merge does, or draw it from the LEF all the same.
 _AS_MERGED, _ALWAYS_LEF = 0, 1
-# KLayout ends a token only at whitespace, so a name can contain a semicolon.
-# One right before a keyword still counts as the end of a statement here. If
-# KLayout reads a name there, its vias differ and the pins stay unresolved.
-_COMPACT_END = re.compile(r";(?=(?:END|LAYER|PATH|POLYGON|RECT|VIA)\s)", re.IGNORECASE)
 # KLayout appends the mask numbers to the name of a colored via's cell.
 _MASK_SUFFIX = re.compile(r"(?:_\d+)+$")
 
@@ -84,11 +80,14 @@ class MacroPins:
         return points
 
 
-def _port_vias(body: str) -> list[tuple[str, str]]:
-    """Each pin's PORT VIA statements, without the MASK that only colors one."""
+def _macro_vias(body: str) -> list[tuple[str | None, str]]:
+    """VIA statements and their owners, including unowned obstructions.
+
+    As in KLayout, only a standalone semicolon ends a statement. Even
+    ``I;RECT`` and ``V23;END`` are whole identifiers. Strip only the color mask.
+    """
     vias = []
-    tokens = iter(_COMPACT_END.sub(" ; ", body).split())
-    for pin, keyword, args in pin_statements(tokens):
+    for pin, keyword, args in macro_statements(iter(body.split())):
         if keyword == "VIA":
             at = 1 if args[0].upper() == "ITERATE" else 0
             if "".join(args[at : at + 1]).upper() == "MASK":
@@ -213,28 +212,24 @@ def _landings(
 def _add_via_contacts(
     masters: dict[str, MacroPins],
     contacts: dict[str, list[tuple[str, Contact]]],
-    drawn: kdb.Layout,
+    remaining: dict[str, Counter[tuple[str, str]]],
     probed: kdb.Layout,
-    probes: dict[str, tuple[str, str, str]],
+    probes: dict[str, tuple[str, str | None, str]],
     layers: dict[str, tuple[int, int]],
 ) -> None:
     """Add the landings of each probed PORT VIA to the contacts of its pin."""
     mapped = _mapped_layers(probed, layers)
-    found: dict[str, Counter[tuple[str, str]]] = {}
     for probe, (name, pin, statement) in probes.items():
         cell = probed.cell(probe)
         vias = _vias(cell)
-        found[name] = found.get(name, Counter()) + vias
+        remaining[name].subtract(vias)
+        if pin is None:
+            continue  # An obstruction accounts for a placement but has no pin.
         contacts[name] += [(pin, landing) for landing in _landings(cell, mapped)]
         if not vias:
             # A contact that cannot be located could sit on another island.
             error = f"pin {pin}: VIA '{statement}' was not placed"
             masters[name].pin_errors.setdefault(DefName(pin), error)
-    for name, vias in found.items():
-        # Anything else means that KLayout reads the macro's text differently.
-        # It can have more vias: those of its obstructions.
-        if vias - _vias(drawn.cell(name)):
-            masters[name].error = "KLayout reads other vias in its PORTs"
 
 
 def _read_ports(
@@ -250,7 +245,8 @@ def _read_ports(
     statement is read in a macro of its own, apart from the macro that has it.
     """
     contacts: dict[str, list[tuple[str, Contact]]] = {}
-    probes: dict[str, tuple[str, str, str]] = {}
+    probes: dict[str, tuple[str, str | None, str]] = {}
+    remaining: dict[str, Counter[tuple[str, str]]] = {}
     frames: dict[str, kdb.Trans] = {}
     with TemporaryDirectory(prefix="klt-macro-lef-") as tmp:
         merged = _place(masters, lefs, tmp, dbu)
@@ -260,7 +256,8 @@ def _read_ports(
         for name, pins in masters.items():
             body = _read_header(pins)
             contacts[name] = _pin_shapes(drawn.cell(name), mapped)
-            for via in _port_vias(body):
+            remaining[name] = _vias(drawn.cell(name))
+            for via in _macro_vias(body):
                 probes[f"klt-port-via-{len(probes)}"] = (name, *via)
             try:
                 frames[name] = _frame(drawn, drawn.cell(name), placed[name])
@@ -274,8 +271,13 @@ def _read_ports(
             )
             lef.write_text("".join([*macros, "END LIBRARY\n"]), encoding="utf-8")
             probed = _place(probes, [*lefs, str(lef)], tmp, dbu)
-            _add_via_contacts(masters, contacts, drawn, probed, probes, layers)
+            _add_via_contacts(masters, contacts, remaining, probed, probes, layers)
     for name, pins in masters.items():
+        # A dropped statement is as unsafe as an extra one. Every placement,
+        # including every repeated via at the same point, must be accounted for.
+        if any(remaining[name].values()):
+            pins.error = "KLayout reads other vias in the macro"
+            continue
         for pin, (level, index, polygon) in contacts[name]:
             if pins.error_for(DefName(pin)) is None:
                 pins.ports.setdefault(DefName(pin), []).append(
@@ -299,8 +301,7 @@ def macro_pins(
     layer_map_path: str | None,
     lefs: Sequence[str],
 ) -> dict[str, MacroPins]:
-    """Index only requested instances, using the layer map and LEF files of the
-    merge. ``lefs`` are those it reads before the macros' own, technology first."""
+    """Index requested instances using the merge's layer map and ordered LEFs."""
     if not macros or not lefs:
         return {}
     levels = {pair: i for i, pair in enumerate(deck.metals)}
@@ -314,9 +315,8 @@ def macro_pins(
         name = macro["cell_name"]
         pins = masters.setdefault(name, MacroPins(name, macro["lef"]))
         pins.drawn = pins.drawn or macro.get("gds") is not None
-    files = [str(Path(lef).resolve()) for lef in [*lefs, *(m["lef"] for m in macros)]]
     try:
-        _read_ports(masters, list(dict.fromkeys(files)), layout.dbu, layers)
+        _read_ports(masters, lefs, layout.dbu, layers)
     except (OSError, RuntimeError, ValueError) as exc:
         # Unavailable geometry leaves just the macro fallback unresolved.
         for pins in masters.values():

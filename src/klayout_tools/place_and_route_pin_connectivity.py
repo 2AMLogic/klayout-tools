@@ -8,6 +8,7 @@ import os
 import time
 from collections import defaultdict
 from collections.abc import Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from klayout_tools._bounded_call import (
@@ -323,6 +324,34 @@ def _unchecked(reason: str) -> dict:
     }
 
 
+def _merge_lefs(
+    def_path: str,
+    tech_lef: str | None,
+    cell_lefs: Sequence[str],
+    macros: Sequence[dict[str, Any]],
+) -> list[str]:
+    """Reproduce the routed DEF reader's LEF search for the isolated pin reads.
+
+    KLayout appends visible LEFs beside the DEF in directory order. Sorting
+    them can change the last definition of a via. Keep distinct symlink names
+    and count each path only on its first occurrence, as the reader does.
+    """
+    if not macros or tech_lef is None:
+        return []
+    patterns = os.environ.get(
+        "KLAYOUT_LEF_FORMAT", "*.lef *.LEF *.lef.gz *.LEF.gz"
+    ).split()
+    files = [tech_lef, *cell_lefs, *(m["lef"] for m in macros)]
+    files.extend(
+        str(p)
+        for p in Path(def_path).parent.iterdir()
+        if not p.name.startswith(".")
+        and any(p.match(pat) for pat in patterns)
+        and p.is_file()
+    )
+    return list(dict.fromkeys(os.path.abspath(p) for p in files))
+
+
 def _audit(
     def_path: str,
     gds_path: str,
@@ -361,7 +390,7 @@ def _audit(
             get_extraction_deck(deck_name),
             macros,
             layer_map_path,
-            (tech_lef, *cell_lefs) if tech_lef is not None else (),
+            _merge_lefs(def_path, tech_lef, cell_lefs, macros),
         )
         outputs = {
             (macro["name"], pin["name"])

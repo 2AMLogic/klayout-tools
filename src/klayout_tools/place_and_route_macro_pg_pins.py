@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ._tcl import tcl_literal
-from .lef_blocks import lef_statements, pin_statements
+from .lef_blocks import lef_statements, macro_statements
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_macro_pg_contact import contact_report
 
@@ -31,11 +31,13 @@ _WARNING_PINS = 10
 def _lef_pin_statements(
     tokens: Iterator[str], cell: str
 ) -> Iterator[tuple[str, str, list[str]]]:
-    """:func:`~.lef_blocks.pin_statements` of ``MACRO cell``."""
+    """Statements inside the pins of ``MACRO cell``, their PORT blocks included."""
     for word in tokens:
         if word.upper() == "MACRO" and next(tokens, None) == cell:
             break
-    yield from pin_statements(tokens)
+    for pin, keyword, args in macro_statements(tokens):
+        if pin is not None:
+            yield pin, keyword, args
 
 
 def _lef_supply_pins(lef_path: str, cell: str) -> dict[str, list[str]]:

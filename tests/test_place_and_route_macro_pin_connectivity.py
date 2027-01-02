@@ -3,7 +3,8 @@
 import pytest
 
 from _place_and_route_macro_pin_support import _PORT, _route
-from klayout_tools.place_and_route_macro_pin_connectivity import _port_vias
+from klayout_tools import place_and_route_gds_merge as merge
+from klayout_tools import place_and_route_macro_pin_connectivity as pins
 from test_place_and_route_pin_connectivity import audit_process as audit_process
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git", "audit_process")
@@ -24,6 +25,14 @@ END V23_1_0_0
 _SEMICOLON_VIA = {
     "port": "VIA 0.1 1.2 V23;X ;",
     "comment": _LOCAL_VIA.replace(b"V23_1_0_0", b"V23;X"),
+}
+_END_VIA = {
+    "port": "VIA 0.1 1.2 V23;END ;",
+    "comment": _LOCAL_VIA.replace(b"V23_1_0_0", b"V23;END"),
+}
+_ADJACENT_VIA = {
+    "port": "VIA 0.1 1.2 V23 ;",
+    "adjacent_lef": _LOCAL_VIA.replace(b"V23_1_0_0", b"V23") + b"END LIBRARY\n",
 }
 # Both on one point. With a FOREIGN the merge draws neither, so it accepts them.
 _SAME_VIA_CELL = {
@@ -150,16 +159,79 @@ def test_undefined_port_via_names_pin_and_via(tmp_path, monkeypatch):
     assert "ALSO_UNDEFINED" not in check["reason"]
 
 
-def test_via_that_klayout_reads_differently_is_not_trusted(tmp_path, monkeypatch):
-    """``V23;END`` is one name for KLayout. Here it looks like V23 and an END."""
-    _, _, check = _route(
-        tmp_path,
-        monkeypatch,
-        port="VIA 0.1 1.2 V23;END ;",
-        comment=_LOCAL_VIA.replace(b"V23_1_0_0", b"V23;END"),
+@pytest.mark.parametrize("view", ["abstract", "stacked-vias"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        {
+            "port": "VIA 0.1 1.2 V2 ;",
+            "after": _OTHER_PIN.format("I;RECT", "VIA 0.1 1.2 V23"),
+        },
+        _END_VIA,
+        {**_END_VIA, "after": "OBS VIA 0.1 1.2 V23 ; END"},
+        _ADJACENT_VIA,
+    ],
+    ids=["other-pin", "via-name", "obstruction", "adjacent-lef"],
+)
+def test_metal2_wire_cannot_reach_metal4_via(tmp_path, monkeypatch, view, case):
+    """Only the upper via belongs to I, even with a lower via at the same point."""
+    status, partial, check = _route(tmp_path, monkeypatch, view=view, **case)
+    pin = {"instance": "u", "pin": "I"}
+    if view == "abstract":
+        assert (status, partial, check["status"]) == ("ok", None, "unchecked"), check
+        assert check["unresolved_nets"] == [{"net": "sig", "pins": [pin]}]
+        assert check["checked_net_count"] == 1
+    else:
+        assert (status, partial, check["status"]) == ("failed", 1, "open"), check
+        assert check["checked_net_count"] == 2
+        (opened,) = check["open_nets"]
+        assert opened["net"] == "sig"
+        assert opened["affected_pins"] == [pin]
+
+
+def test_adjacent_lefs_follow_the_merges_via_order(tmp_path, monkeypatch):
+    """Use the actual DEF import as the reference, independent of directory order."""
+    directory = tmp_path / ".klt/place-and-route"
+    directory.mkdir(parents=True)
+    upper = _ADJACENT_VIA["adjacent_lef"]
+    lower = (
+        upper.replace(b"Metal4", b"Metal2")
+        .replace(b"Via4", b"Via2")
+        .replace(b"Metal5", b"Metal3")
+    )
+    (directory / "z.lef").write_bytes(lower)
+    (directory / "a.LEF").write_bytes(upper)
+    (directory / ".hidden.lef").write_bytes(b"invalid LEF\n")
+    clear = merge.clear_lef_abstracts
+    layers = []
+
+    def record_landing(layout, top):
+        via = layout.cell("VIA_V23")
+        layers.extend(
+            layer
+            for layer in (10, 50)
+            if not via.shapes(layout.layer(layer, 0)).is_empty()
+        )
+        return clear(layout, top)
+
+    monkeypatch.setattr(merge, "clear_lef_abstracts", record_landing)
+    status, partial, check = _route(
+        tmp_path, monkeypatch, view="stacked-vias", port="VIA 0.1 1.2 V23 ;"
+    )
+    (layer,) = layers
+    expected = ("ok", 0, "checked") if layer == 10 else ("failed", 1, "open")
+    assert (status, partial, check["status"]) == expected, check
+
+
+def test_unaccounted_via_cannot_hide_a_split_pin(tmp_path, monkeypatch):
+    """If the statement reader misses a placement, the other contact cannot pass."""
+    monkeypatch.setattr(pins, "_macro_vias", lambda body: [])
+    _, partial, check = _route(
+        tmp_path, monkeypatch, view="via", port=_PORT + " VIA 1.3 1.3 V23 ;"
     )
     assert check["status"] == "unchecked"
-    assert "KLayout reads other vias in its PORTs" in check["reason"]
+    assert partial is None
+    assert "KLayout reads other vias" in check["reason"]
 
 
 def test_port_vias_belong_to_their_own_pin():
@@ -171,19 +243,20 @@ def test_port_vias_belong_to_their_own_pin():
       OBS VIA 7 8 V12 ; END
       PIN pin PORT LAYER M1 ; RECT 0 0 1 1 ; END END pin
       PIN B PORT VIA 9 9 V12 ; END END B
-      PIN obs PORT VIA 1 1 V12 ; END END obs PIN C PORT VIA 2 2 V12;END END C
-      PIN I;B PORT VIA 3 3 V12;X ; VIA 4 4 V12;VIA 5 5 V12 ; END END I;B
+      PIN obs PORT VIA 1 1 V12 ; END END obs PIN C PORT VIA 2 2 V12;END ; END END C
+      PIN I;B PORT VIA 3 3 V12;X ; VIA 4 4 V12;VIA ; VIA 5 5 V12 ; END END I;B
     """
-    assert _port_vias(body) == [
+    assert pins._macro_vias(body) == [
         ("A", "1 2 V12"),
         ("A", "( 3 4 ) V23"),
         ("A", "5 6 V12"),
         ("A", "iterate 5 6 V12 DO 2 BY 1 STEP 1 0"),
+        (None, "7 8 V12"),
         ("B", "9 9 V12"),
         ("obs", "1 1 V12"),
-        ("C", "2 2 V12"),
+        ("C", "2 2 V12;END"),
         ("I;B", "3 3 V12;X"),
-        ("I;B", "4 4 V12"),
+        ("I;B", "4 4 V12;VIA"),
         ("I;B", "5 5 V12"),
     ]
 
@@ -219,6 +292,8 @@ def test_via_landing_on_pin_layer_counts(tmp_path, monkeypatch, view):
             "comment": _LOCAL_VIA,
         },
         {"layer": "Metal4", **_SEMICOLON_VIA},
+        {"layer": "Metal4", **_END_VIA},
+        {"layer": "Metal4", **_ADJACENT_VIA},
         {"port": "VIA 0.1 1.2 V23 ;", "via_in_cell_lef": True},
         {"port": "LAYER Metal2 ; POLYGON 0 1 0.6 1 0.6 1.2 0.2 1.2 0.2 1.6 0 1.6 ;"},
         {"foreign": "FOREIGN alt 0 0 ; FOREIGN blk 0 0.6 ;"},
@@ -238,6 +313,8 @@ def test_via_landing_on_pin_layer_counts(tmp_path, monkeypatch, view):
         "via-array-signed-count",
         "via-defined-in-macro-lef",
         "via-with-semicolon",
+        "via-named-with-end",
+        "via-defined-beside-def",
         "via-defined-in-cell-lef",
         "polygon",
         "last-foreign",
@@ -266,11 +343,16 @@ def test_placed_port_geometry(tmp_path, monkeypatch, case):
         {"view": "split", "port": _PORT + " PATH 1.1 1.3 1.5 1.3 ;"},
         {"view": "via", "port": _PORT + " VIA 1.3 1.3 V23 ;"},
         {"view": "via", "port": "VIA ITERATE 0.3 1.3 V23 DO 2 BY 1 STEP 1 0 ;"},
-        {
-            "view": "via",
-            "port": _PORT + " VIA 1.3 1.3 V23 ;",
-            "before": _OTHER_PIN.format("pin", "LAYER Metal2 ; RECT 1.7 1.7 1.8 1.8"),
-        },
+        *(
+            {
+                "view": "via",
+                "port": _PORT + " VIA 1.3 1.3 V23 ;",
+                "before": _OTHER_PIN.format(
+                    name, "LAYER Metal2 ; RECT 1.7 1.7 1.8 1.8"
+                ),
+            }
+            for name in ("pin", "B;RECT", "blk;RECT")
+        ),
         # The wire only reaches a via of something else.
         {"port": "VIA 0.1 1.2 V2 ;", "after": _OTHER_VIA},
         {"port": "VIA 0.1 1.2 V2 ;", "after": "OBS VIA 0.1 1.2 V23 ; END"},
@@ -305,6 +387,8 @@ def test_placed_port_geometry(tmp_path, monkeypatch, case):
         "disconnected-via-pad",
         "disconnected-via-array",
         "disconnected-via-after-pin-named-pin",
+        "disconnected-via-after-pin-with-semicolon",
+        "disconnected-via-after-pin-with-master-prefix",
         "via-above-another-pin",
         "via-above-obstruction",
         "undefined-via-name-prefix",

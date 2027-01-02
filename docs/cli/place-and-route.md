@@ -4557,10 +4557,11 @@ the engine's raw values:
   master's own conductors.
   For a `request.macros` signal pin without a usable label, the audit looks
   for metal overlapping the placed LEF `PORT` shapes on their mapped routing
-  layers. This includes the landings of a `PORT` `VIA`, which any LEF file of
-  the merge can define, and a `PATH` without a `WIDTH` takes its layer's width
-  from the technology LEF. With a GDS view,
-  the macro must supply that metal. A wire that stops short of an isolated pad
+  layers. For a `PORT` `VIA`, the audit uses the last via definition the merge
+  reads, including definitions in LEFs beside the routed DEF. Only the pin's
+  own via landings count. A `PATH` without a `WIDTH` takes its layer's width
+  from the technology LEF. With a GDS view, the macro must supply that
+  metal. A wire that stops short of an isolated pad
   leaves an open. For a LEF-only macro, the routed metal itself must reach the
   port. A gap leaves the pin unresolved.
   The fallback requires a single metal and via island. Conflicting labels
