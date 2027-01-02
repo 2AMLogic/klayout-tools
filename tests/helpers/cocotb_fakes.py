@@ -25,7 +25,7 @@ from pathlib import Path
 def record_testbench_import(module):
     """Stand in for the simulator's entry observation without importing a bench."""
     if "_KLT_COCOTB_IMPORT" in os.environ:
-        output, _, _ = json.loads(os.environ["_KLT_COCOTB_IMPORT"])
+        output, *_ = json.loads(os.environ["_KLT_COCOTB_IMPORT"])
         entry = Path(PathFinder.find_spec(module, sys.path).origin).resolve()
         digest = hashlib.sha256(entry.read_bytes()).hexdigest()
         observed = {"name": module, "path": str(entry), "sha256": digest}

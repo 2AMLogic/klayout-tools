@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import os
 import py_compile
 import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -186,21 +189,44 @@ def test_observer_preserves_startup_hooks_and_requires_fresh_evidence(
     monkeypatch.setenv("PYGPI_USERS", "startup:record")
     monkeypatch.setenv("_KLT_COCOTB_IMPORT", "user value")
 
+    class RegressionManager:
+        def start_regression(self):
+            # The evidence must already be on disk when the first test runs.
+            (record,) = tmp_path.glob(".klt-cocotb-import-*")
+            assert json.loads(record.read_text()) == pin._asdict()
+            results.write_text("results")
+
     def load_entry():
         assert os.environ["PYGPI_USERS"] == "startup:record"
         assert os.environ["_KLT_COCOTB_IMPORT"] == "user value"
+        assert "cocotb.regression" not in sys.modules
+        regression = SimpleNamespace(RegressionManager=RegressionManager)
+        monkeypatch.setitem(sys.modules, "cocotb.regression", regression)
+        for _ in range(2):
+            pygpi.importlib.import_module("cocotb.regression")
         spec = importlib.util.spec_from_file_location("bench", entry)
         monkeypatch.setitem(sys.modules, "bench", importlib.util.module_from_spec(spec))
-        results.write_text("results")
+        RegressionManager().start_regression()
 
-    monkeypatch.setitem(
-        sys.modules, "pygpi.entry", SimpleNamespace(load_entry=load_entry)
-    )
+    monkeypatch.delitem(sys.modules, "cocotb.regression", raising=False)
+    pygpi = SimpleNamespace(load_entry=load_entry)
+    monkeypatch.setitem(sys.modules, "pygpi.entry", pygpi)
     env = {"PYGPI_USERS": "overridden:hook"}
-    with pin.verify_import(env, str(results)):
+    with pin.verify_import(env, str(results)) as check:
         imports.observe_entry()
+        assert not check.verified
+    assert check.verified
     assert os.environ["PYGPI_USERS"] == "startup:record"
     assert os.environ["_KLT_COCOTB_IMPORT"] == "user value"
+    # The bench is now loaded, as it would be after a Python startup hook.
+    with pytest.raises(FunctionalVerificationError, match="already imported"):
+        with pin.verify_import(env, str(results)) as check:
+            with pytest.raises(ImportError, match="Cannot verify"):
+                imports.observe_entry()
+    assert not check.verified
+    with pin.verify_import(env, str(results)) as check:
+        pass
+    assert not check.verified
     with pytest.raises(FunctionalVerificationError, match="could not verify"):
         with pin.verify_import(env, str(results)):
             results.write_text("results without an observation")
@@ -295,7 +321,10 @@ def test_imported_test_does_not_change_the_entry_pin(tmp_path):
 
 @SKIP_NO_COCOTB
 @SKIP_NO_ICARUS
-def test_same_size_edit_with_cached_bytecode_runs_the_pinned_source(tmp_path):
+@pytest.mark.parametrize("preloaded", [False, True])
+def test_same_size_edit_cannot_run_cached_bytecode_under_the_new_pin(
+    tmp_path, preloaded
+):
     _setup_inputs(tmp_path)
     entry = tmp_path / "test_gcd.py"
     entry.write_text(_PASSING_BENCH)
@@ -311,8 +340,58 @@ def test_same_size_edit_with_cached_bytecode_runs_the_pinned_source(tmp_path):
         tmp_path / "request.json",
         _base_request(env={"COCOTB_REWRITE_ASSERTION_FILES": ""}),
     )
+    if preloaded:
+        (tmp_path / "sitecustomize.py").write_text("import test_gcd\n")
+        with pytest.raises(FunctionalVerificationError, match="already imported"):
+            run_functional_verification(request)
+        return
     report = run_functional_verification(request)
     assert [test["name"] for test in report["tests"]] == ["edited"]
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_hung_shadow_bench_cannot_kill_a_mutant(tmp_path, monkeypatch):
+    request = _write_mutation_request(tmp_path)
+    proposals = _write_mutation_proposals(tmp_path, indices=(1,))
+    output = tmp_path / "out"
+    mutants = output / "mutants"
+    other = mutants / "other" / "test_dut.py"
+    other.parent.mkdir(parents=True)
+    (mutants / "pytest.ini").write_text("[pytest]\npythonpath = other\n")
+    (tmp_path / "test_dut.py").write_text(_PASSING_BENCH)
+    marker = tmp_path / "shadow-ran"
+    other.write_text(
+        "import time\nfrom pathlib import Path\n"
+        + _PASSING_BENCH.replace(
+            "    pass", f"    Path({str(marker)!r}).touch()\n    time.sleep(150)"
+        )
+    )
+    # Long enough to start the simulator. Crediting the hang would pass.
+    monkeypatch.setattr(fv, "DEFAULT_MUTATION_TIMEOUT_S", 30)
+
+    with pytest.raises(FunctionalVerificationError, match="import mismatch") as exc:
+        fv.run_functional_verification_with_mutations(request, proposals, str(output))
+    assert str(other) in str(exc.value)
+    assert not marker.exists()
+
+
+def test_timeout_without_a_verified_bench_is_not_a_kill(tmp_path, monkeypatch):
+    request = _write_mutation_request(tmp_path)
+    proposals = _write_mutation_proposals(tmp_path, indices=(1,))
+
+    class HungBuild(_FakeRunner):
+        def build(self, **kwargs):
+            super().build(**kwargs)
+            if "mutants" in Path(kwargs["build_dir"]).parts:
+                time.sleep(999)
+
+    _stub_runner(monkeypatch, HungBuild(_MUTATION_BASELINE_XML))
+    monkeypatch.setattr(fv, "DEFAULT_MUTATION_TIMEOUT_S", 0.5)
+    with pytest.raises(
+        FunctionalVerificationError, match="rejected .* timed out .* before the sim"
+    ):
+        fv.run_functional_verification_with_mutations(request, proposals)
 
 
 @pytest.mark.parametrize("shadow", ["test_gcd/__init__.py", "out/test_gcd.py"])

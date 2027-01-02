@@ -2878,8 +2878,8 @@ The baseline run's own response fields (`status`, `test_count`, `tests[]`,
 | `mutation_testing.schema_version` | integer | Versioned per *feature*, independent of the outer envelope's own `schema_version` — the same way `klt extract`'s `parasitics` sub-block could evolve independently of `devices[]`. |
 | `mutation_testing.proposal_count` | integer | Total entries in `<proposals>.proposals[]`, before validation. |
 | `mutation_testing.valid_count` | integer | `proposal_count - rejected_count`. The score's denominator. |
-| `mutation_testing.rejected_count` | integer | Proposals that failed anchor validation (bad `file`/duplicate anchor/`original_code` not found or ambiguous on `line`/empty or identical text) or failed to build in isolation (a syntax error the mutation itself introduced) — never run against the testbench at all. |
-| `mutation_testing.killed_count` / `survived_count` | integer | Of the `valid_count` proposals actually run: how many produced at least one test failure the baseline did not (`killed`) vs. reproduced the baseline's own all-passing structure exactly (`survived`). **A timed-out variant counts as `killed`** — ported verbatim from booley's own rule: "a timed-out mutant counts as detected because the mutation can wedge the design." |
+| `mutation_testing.rejected_count` | integer | Proposals that failed anchor validation (bad `file`/duplicate anchor/`original_code` not found or ambiguous on `line`/empty or identical text) or failed to build in isolation (a syntax error the mutation itself introduced), or timed out before the simulator had verified the testbench import (for example, in the build). |
+| `mutation_testing.killed_count` / `survived_count` | integer | Of the `valid_count` proposals actually run: how many produced at least one test failure the baseline did not (`killed`) vs. reproduced the baseline's own all-passing structure exactly (`survived`). **A variant that times out after the simulator has verified the testbench counts as `killed`** — ported verbatim from booley's own rule: "a timed-out mutant counts as detected because the mutation can wedge the design." |
 | `mutation_testing.mutation_score` | number \| null | `killed_count / valid_count`, or `null` when `valid_count == 0` (every proposal was rejected, or the proposal set was empty) — never silently reported as a perfect or zero score. |
 | `mutation_testing.results[]` | array\<object\> | One entry per proposal, in the order `<proposals>.proposals[]` declared them. `status` is `"killed"`/`"survived"`/`"rejected"`. `reason` (string) is present **only** on `"rejected"`, naming the validation/build failure verbatim. `first_killing_test` (string \| null) is the first `@cocotb.test()` name whose failure the baseline did not have, `null` on `"survived"`/`"rejected"`/a timed-out `"killed"`. `log_path` is the `{path, scope}` envelope of the isolated variant's own captured build+test transcript (`{path: null, scope: "absent"}` for a proposal rejected before any build ran — an out-of-scope `file` or an anchor mismatch) — the same "artifacts are paths, kept, never deleted" convention this document's "Artifacts" section already establishes, extended per-mutant under `.klt/functional-verification/mutants/`. When the request's directory is git-ignored the envelope is `external` with a `request_dir_path` locator relative to the request's directory (issue #11483; see "Artifacts"). |
 
@@ -2904,9 +2904,10 @@ the testbench's own code has. cocotb 2.0.1's own `Runner.test()` has no
 timeout parameter at all — every simulator invocation is a bare, unbounded
 `subprocess.run(...)` — so a mutation that wedges the DUT's FSM, paired with
 a testbench that `await`s an event with no cycle bound, would otherwise hang
-the whole `--mutations` run forever. When this timeout fires, the variant is
-killed outright and classified `"killed"` (per the rule above), never
-`"rejected"`.
+the whole `--mutations` run forever. When this timeout fires, `klt` stops the
+variant. It classifies it as `"killed"` if the simulator had already verified
+that it imported the baseline's testbench file, which happens before the first
+test runs. Otherwise the timeout is `"rejected"` and stays out of the score.
 
 Cost model: total wall time is `(N + 1) × per-run cost`, sequential (each
 isolated build is independent, so parallelizing them is a real, low-risk
@@ -3602,8 +3603,10 @@ file in the simulator's working directory, which cocotb searches first.
 Startup hooks and pytest's `pythonpath` setting can change that order
 inside the simulator. For each process, `klt` checks the imported entry
 module's path and SHA-256 against the file selected before the build.
-It refuses the verdict if it cannot verify the import or either value
-differs. For example, a run that writes a new copy into the working
+The check happens before the first test runs. `klt` refuses the verdict
+if it cannot verify the import or either value differs. It also refuses a
+bench that a Python startup file such as `sitecustomize.py` has already
+imported, because that copy may come from stale bytecode. For example, a run that writes a new copy into the working
 directory can cause the next run to exit **1**. Tests defined in helper
 files still use the entry module's pin.
 

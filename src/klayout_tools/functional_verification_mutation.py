@@ -335,7 +335,10 @@ def run_functional_verification_with_mutations(
         )
 
         # The parent owns the observation file even if it kills a hung variant.
-        with plan.applied(index), module_pin.verify_import(env, mutant_results_xml):
+        with (
+            plan.applied(index),
+            module_pin.verify_import(env, mutant_results_xml) as import_check,
+        ):
             timed_out, (status_kind, detail) = _fv._run_isolated_variant(
                 timeout_s=_fv.DEFAULT_MUTATION_TIMEOUT_S,
                 engine=engine,
@@ -363,6 +366,9 @@ def run_functional_verification_with_mutations(
             )
         _write_mutant_combined_log(combined_log, build_log, test_log)
 
+        timed_out, status_kind, detail = import_check.settle(
+            timed_out, status_kind, detail
+        )
         if timed_out:
             # Booley's own rule, ported verbatim (spike §1a): "a timed-out
             # mutant counts as detected because the mutation can wedge the
